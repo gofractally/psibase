@@ -31,6 +31,36 @@ export type ClientPluginErrorCode =
     | "no-leave";
 
 /**
+ * HOW A QUESTION ENDED WITH NOTHING DECIDED, IN THE DOCK (packages/user/Supervisor/DOCK-APPS.md, section 5). Another
+ * app's question to the person is that app's own page, which the dock puts up over the page that asked:
+ *   "closed"       the person closed it (its ×, Escape, or the window going);
+ *   "busy"         another question was up: one at a time, and none is kept for later;
+ *   "blocked"      the person blocked this app's requests (the dock's Settings let it ask again);
+ *   "cannot-show"  the page that asked is not in front, or the owning app has no page the dock may show.
+ * THE WORD AND NOTHING ELSE: which request, whose page and what it asked are not the asking page's to be told. The
+ * dock says it (`undecided`, `how`), and the supervisor hands the asking page that word beside the failure
+ * (`reply`, `undecided`): its own word from the dock's channel, never anything read out of a plugin's text.
+ */
+export const UNDECIDED = ["closed", "busy", "blocked", "cannot-show"] as const;
+export type Undecided = (typeof UNDECIDED)[number];
+export const isUndecided = (value: unknown): value is Undecided => typeof value === "string" && (UNDECIDED as readonly string[]).includes(value);
+/** The word a FAILED reply carries of how the dock's question ended: one of the four, or none. Nothing else of the reply is read. */
+export const undecidedOf = (payload: unknown): Undecided | undefined => {
+    const reply = payload as { kind?: unknown; ok?: unknown; undecided?: unknown } | null;
+    return !!reply && reply.kind === "reply" && reply.ok === false && isUndecided(reply.undecided) ? reply.undecided : undefined;
+};
+/**
+ * IN THE DOCK, ANOTHER APP'S QUESTION TO THE PERSON ENDED WITH NOTHING DECIDED, and that is why this call failed
+ * (DOCK-APPS.md, section 5): how, in one of the four words (`Undecided`). Null for every other failure. The page
+ * says so calmly in its own words, keeps what the person typed and lets them press again; the failure's text is
+ * the plugin's, and is not for the person.
+ */
+export const undecidedHow = (error: unknown): Undecided | null => {
+    const e = error as { name?: unknown; undecided?: unknown } | null | undefined;
+    return !!e && e.name === "ClientPluginError" && isUndecided(e.undecided) ? e.undecided : null;
+};
+
+/**
  * ONE TRANSACTION THIS BROWSER SENT, as the supervisor's log holds it and hands it to an app the person gave leave
  * (`signed`; Supervisor ui/src/host/signed-rows.ts). What was sent is read from the transaction's own bytes; `answer`
  * is THE NODE'S WORD, not a proof, and `state` is what that word comes to.
@@ -270,9 +300,10 @@ export type ClientPluginRequest = {
     /**
      * THE DOCK ONLY (gofractally/psibase#2444): the page it put on top for `app`'s request `request`, at the
      * supervisor's asking (`dock-present`), was closed with nothing decided. Taken only on the channel that
-     * request was shown on; from any other page it does nothing.
+     * request was shown on; from any other page it does nothing. `how`: the way it ended (`Undecided`), which the
+     * supervisor hands the page that asked beside its failure; a dock's page of before says none, and none is handed.
      */
-    | { action: "undecided"; app: string; request: string }
+    | { action: "undecided"; app: string; request: string; how?: Undecided }
     /** The person pressed: the page asks to go where its refusal pointed (`needsUser.hop`, as the frame gave it). */
     | { action: "proceed"; hop: string }
     | { action: "close" }
@@ -349,6 +380,8 @@ export type ClientPluginPayload =
           message: string;
           /** The call ended in another app's `needs-user`: that app (the supervisor's word) and a token to `proceed` with. */
           needsUser?: { app: string; hop: string };
+          /** IN THE DOCK ONLY: another app's question to the person ended with nothing decided, and how (`Undecided`: the word, and nothing of the request). */
+          undecided?: Undecided;
       }
     /**
      * One answer of the live query `id`, as of `block`; `pending`: it includes what the user did and the chain has not yet said;
@@ -445,7 +478,7 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
         (data.action === "roles-use" && typeof data.id === "number" && typeof data.as === "string" && (data.account === undefined || typeof data.account === "string")) ||
         ((data.action === "roles-wrap" || data.action === "roles-send" || data.action === "roles-render" || data.action === "roles-working") && typeof data.id === "number" && typeof data.as === "string" && typeof data.account === "string" && Array.isArray(data.actions) && (data.parent === undefined || typeof data.parent === "string") && (data.said === undefined || typeof data.said === "string")) ||
         (data.action === "switch-intent" && typeof data.id === "number" && typeof data.account === "string" && typeof data.n === "string") ||
-        (data.action === "undecided" && typeof data.app === "string" && typeof data.request === "string") ||
+        (data.action === "undecided" && typeof data.app === "string" && typeof data.request === "string" && (data.how === undefined || isUndecided(data.how))) ||
         (data.action === "proceed" && typeof data.hop === "string" && data.hop.length <= 64) ||
         (data.action === "live" && typeof data.id === "number" && isBytes(data.query, LIVE_QUERY_MAX_BYTES)) ||
         (data.action === "live-stop" && typeof data.id === "number") ||

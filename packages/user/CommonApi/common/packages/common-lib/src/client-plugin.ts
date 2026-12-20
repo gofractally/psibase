@@ -218,6 +218,8 @@ import {
     packBeside,
     type SignedLogRow,
     transferOfBeside,
+    type Undecided,
+    undecidedOf,
     unpackBeside,
 } from "./messaging/client-plugin";
 import { dock, dockOrigin } from "./dock";
@@ -247,6 +249,11 @@ export class ClientPluginError extends Error {
          * see `needsUser`. Never set in the dock, where that app's page is shown and the call waits.
          */
         readonly needs?: { app: string; hop: string },
+        /**
+         * Set, IN THE DOCK ONLY, when the call ended because another app's question to the person ended with nothing
+         * decided: how it ended, in one word. See `undecidedHow`.
+         */
+        readonly undecided?: Undecided,
     ) {
         super(message);
         this.name = "ClientPluginError";
@@ -270,6 +277,14 @@ export const needsUser = (error: unknown): NeedsUser | null => {
     const at = e.message.indexOf(": ", "needs-user: ".length);
     return { app: e.needs.app, hop: e.needs.hop, sentence: at < 0 ? e.message : e.message.slice(at + 2) };
 };
+
+/**
+ * IN THE DOCK, ANOTHER APP'S QUESTION TO THE PERSON ENDED WITH NOTHING DECIDED and the call failed for it
+ * (packages/user/Supervisor/DOCK-APPS.md, section 5): `undecidedHow(error)` is how, "closed", "busy", "blocked" or
+ * "cannot-show"; null for every other failure. The page says so calmly in its own words, keeps what the person
+ * typed and lets them press again. It never shows the failure's text: that is the plugin's.
+ */
+export { type Undecided, UNDECIDED, undecidedHow } from "./messaging/client-plugin";
 
 /** A plugin's methods: for each, its arguments by name and its result. */
 export type MethodMap = Record<string, { args: object; result: unknown }>;
@@ -589,6 +604,8 @@ const connect = (): ClientPlugin => {
                         payload.message,
                         payload.code,
                         payload.needsUser && typeof payload.needsUser.app === "string" && typeof payload.needsUser.hop === "string" ? payload.needsUser : undefined,
+                        // (How the dock's question ended: the supervisor's one word, or none.)
+                        undecidedOf(payload),
                     ),
                 );
             answeredAt = Date.now();
