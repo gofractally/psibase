@@ -410,19 +410,6 @@ pub struct NetworkRow {
     pub tokens: Vec<CardToken>,
 }
 
-/// The chains something has crossed to or from (hex), as the bridge counted.
-pub async fn crossed() -> Result<Vec<String>> {
-    let data = data("query { crossed }".to_string()).await?;
-    Ok(data["crossed"]
-        .as_array()
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| row.as_str().map(str::to_lowercase))
-                .collect()
-        })
-        .unwrap_or_default())
-}
-
 /// Each asked network as this one holds it (none: relay holds no such
 /// channel), in the order asked: (chain, a channel to look on where the
 /// producers accepted none).

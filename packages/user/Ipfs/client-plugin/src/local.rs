@@ -16,7 +16,9 @@
 
 use crate::api::local::{events, ApiHandler as LocalHandler, Chosen, Estimate};
 use crate::api::{state, tier, ApiHandler, Cost, Download, TreeFile};
-use crate::{account_of, clean, node, own_view, signed_in, Files, UploadChunks, UploadRow};
+use crate::{
+    account_of, clean, is_users, node, own_view, signed_in, Files, UploadChunks, UploadRow,
+};
 use ipfs_core::Cid;
 use ipfs_core::{self as core, CHUNK};
 use psibase_client_plugin::command::Progress;
@@ -612,7 +614,7 @@ fn cost_line(estimate: &Estimate) -> String {
 async fn begin_upload(to: Option<String>, as_folder: bool) -> Result<Progress> {
     let user = signed_in()?;
     let (account, path) = place(to.as_deref().unwrap_or("/"))?;
-    if account != user {
+    if !is_users(&account) {
         return Err(Error::new(format!(
             "you are signed in as {user}: only your own files can be changed (@me)"
         )));

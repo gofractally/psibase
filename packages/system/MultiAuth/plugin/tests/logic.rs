@@ -1523,6 +1523,148 @@ fn a_level_and_a_time_are_said_in_the_pages_words_and_no_two_times_read_the_same
     }
 }
 
+// FAULT: the send packs another proposal's number, or another action (an approval sent again is
+// refused: already approved); or what it says where a person is shown what they sign (the member's
+// own send, for an account that is out of fuel) is not its own name.
+#[test]
+fn the_send_is_the_one_action_send_pre_approved_of_that_proposal() {
+    let (method, data) = send_of(35);
+    assert_eq!(
+        (method, psio::from_pssz::<(u64,)>(&data).ok()),
+        ("sendPreApproved", Some((35,)))
+    );
+    assert_eq!(
+        headline(&act("dan", "auth-multi", method, &data)),
+        "Send approved proposal 35"
+    );
+}
+
+/// The host's error for a `push-pre-approved` the node refused: code 8, "node-refused: " and the
+/// node's words.
+fn node_refused(words: &str) -> (u32, String) {
+    (8, format!("node-refused: {words}"))
+}
+
+// FAULT: "out of fuel" is said of a send that was refused for something else (the page then offers
+// the person to pay for a send that would be refused to them as well, or hides why it was refused):
+// the resource service's words about ANOTHER account, the words INSIDE A LONGER TEXT, a text the host
+// CUT OFF, another refusal of the node's, a refusal that is not the node's at all; or it is not said
+// of the one refusal that is it (the account never gets its offer), for an account whose name fits
+// its number and for one whose name does not.
+#[test]
+fn out_of_fuel_is_the_nodes_refusal_in_the_resource_services_words_about_that_account_and_nothing_else(
+) {
+    let fuel = |account: &str, (code, message): (u32, String)| {
+        refused_for_fuel(account_number(account).unwrap(), code, &message)
+    };
+    // It: the node refused the send of acme2, and the words are the resource service's, about acme2.
+    assert!(fuel(
+        "acme2",
+        node_refused("acme2 has insufficient resource balance")
+    ));
+    // (An account's name may have a dash and a digit.)
+    assert!(fuel(
+        "team-2",
+        node_refused("team-2 has insufficient resource balance")
+    ));
+    // AN ACCOUNT WHOSE NAME DOES NOT FIT ITS NUMBER: the resource service says it as the text of
+    // the number (`#` and 13 characters), and that is what it is held against; its name spelled
+    // out is not what the node says of it, and another such account is another account.
+    let long = "acme-treasury-2026-main1";
+    let number = account_number(long).unwrap();
+    assert!(
+        number.is_hashed(),
+        "{long} is to be a name that does not fit"
+    );
+    assert_ne!(number.to_string(), long);
+    assert!(fuel(
+        long,
+        node_refused(&format!("{number} has insufficient resource balance"))
+    ));
+    assert!(!fuel(
+        long,
+        node_refused(&format!("{long} has insufficient resource balance"))
+    ));
+    let other = account_number("acme-treasury-2026-main2").unwrap();
+    assert!(other.is_hashed() && other != number);
+    assert!(!fuel(
+        long,
+        node_refused(&format!("{other} has insufficient resource balance"))
+    ));
+
+    // The same words about ANOTHER ACCOUNT (somebody else is billed, another account's name ends
+    // or begins as this one's does, or it is a reserve of the account and not the account).
+    for other in ["dan4", "acme", "acme22", "xacme2", "acme2.sub"] {
+        assert!(
+            !fuel(
+                "acme2",
+                node_refused(&format!("{other} has insufficient resource balance"))
+            ),
+            "{other}"
+        );
+    }
+    // The words INSIDE A LONGER TEXT: before them, after them, or both.
+    for longer in [
+        "the transaction failed: acme2 has insufficient resource balance",
+        "acme2 has insufficient resource balance for 3 more actions",
+        "acme2 has insufficient resource balance.",
+        " acme2 has insufficient resource balance",
+        "acme2 has insufficient resource balance ",
+        "trial_failed: acme2 has insufficient resource balance",
+        "dan4 said \"acme2 has insufficient resource balance\"",
+    ] {
+        assert!(!fuel("acme2", node_refused(longer)), "{longer}");
+    }
+    // A text the host CUT OFF at 300 characters: one that ends inside the words, and a long one
+    // that only begins with them.
+    let cut = "acme2 has insufficient resource bal";
+    assert!(!fuel("acme2", node_refused(cut)));
+    let long = format!(
+        "acme2 has insufficient resource balance{}",
+        " and more".repeat(40)
+    );
+    let cut_at_300: String = long.chars().take(300).collect();
+    assert_eq!(cut_at_300.chars().count(), 300);
+    assert!(!fuel("acme2", node_refused(&cut_at_300)));
+    // ANOTHER REFUSAL of the node's.
+    for other in [
+        "Authorization for acme2 -> auth-multi::sendPreApproved failed",
+        "proposal expired",
+        "the node answered 500",
+        "insufficient resource balance",
+        "acme2 has insufficient balance",
+        "",
+    ] {
+        assert!(!fuel("acme2", node_refused(other)), "{other}");
+    }
+    // NOT THE NODE'S REFUSAL: the same words under another of the host's kinds or codes (the push
+    // never left), or with no kind.
+    let words = "acme2 has insufficient resource balance";
+    assert!(!fuel("acme2", (7, format!("rate: {words}"))));
+    assert!(!fuel("acme2", (7, format!("node-refused: {words}"))));
+    assert!(!fuel("acme2", (8, format!("rate: {words}"))));
+    assert!(!fuel("acme2", (8, words.to_string())));
+    assert!(!fuel("acme2", (8, format!("chain: node-refused: {words}"))));
+    // No account (the number 0, whose text is empty): nothing is anybody's fuel.
+    assert!(!refused_for_fuel(
+        psibase::AccountNumber::new(0),
+        8,
+        "node-refused:  has insufficient resource balance"
+    ));
+}
+
+// FAULT: the plugin's own error for it does not begin with the kind the pages go by, or does not
+// name the account whose send was refused.
+#[test]
+fn the_plugins_out_of_fuel_error_begins_with_its_kind_and_names_the_account() {
+    // (The page's hooks hold the same kind: packages/system/MultiAuth/ui/site/hooks.js, `OUT_OF_FUEL`.)
+    assert_eq!(out_of_fuel("acme2"), "out-of-fuel: acme2 is out of fuel");
+    assert_eq!(
+        out_of_fuel("acme-treasury-2026-main1").strip_prefix(OUT_OF_FUEL),
+        Some("acme-treasury-2026-main1 is out of fuel")
+    );
+}
+
 /// A METHOD IS A NUMBER (gofractally/psibase#2718 item 8): the text of the
 /// number of a method with a long name is `#` and the digits of a hash,
 /// which is no name. Nothing gives a plugin another service's own spelling of its

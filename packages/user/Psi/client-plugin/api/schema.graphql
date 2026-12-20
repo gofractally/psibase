@@ -200,7 +200,8 @@ type Pool {
   """
   What one bond costs as the pool stands, in the smallest unit of
   psi: `paid` over `bonds`, rounded down; 0 where nothing was paid
-  in. Everyone in the pool pays it. Derived.
+  in, and where a bond costs less than one such unit (`priceTiny`
+  says which). Everyone in the pool pays it. Derived.
   """
   price: UInt64!
   "When the pool closes, in seconds since 1970. Derived."
@@ -208,11 +209,13 @@ type Pool {
   "When its bonds mature. Derived."
   maturesAt: UInt64!
   """
-  What a bond earns a year at `price`, in hundredths of a percent
-  (1234 is 12.34%): bought at the closing, paid one psi at its
-  maturity, compounded over a year of 365.2425 days. Nothing where
-  nothing was paid in; 0 where the pool is full. At most 100000000
-  (a million percent): more is said as that. Derived.
+  What a bond earns a year as the pool stands, in hundredths of a
+  percent (1234 is 12.34%): bought at the closing for `paid` over
+  `bonds` of a psi (the price before it is rounded), paid one psi at
+  its maturity, compounded over a year of 365.2425 days. Nothing
+  where nothing was paid in; 0 where the pool is full. At most
+  100000000 (a million percent): more is said as that, and
+  `yearlyAtLeast` says so. Derived.
   """
   yearly: UInt64
   """
@@ -222,6 +225,19 @@ type Pool {
   `config.forSale`.
   """
   carried: UInt64!
+  """
+  Something was paid in and a bond costs LESS THAN THE SMALLEST UNIT
+  of psi, so that `price` is 0: a view says "less than the smallest
+  unit" and not "nothing". False where `price` is the price, and
+  where nothing was paid in. Derived.
+  """
+  priceTiny: Boolean!
+  """
+  `yearly` is the most that is said, and the bond earns AT LEAST
+  that: a view says so. False where `yearly` is what it earns, and
+  where there is none. Derived.
+  """
+  yearlyAtLeast: Boolean!
 }
 
 "A day's btc pool: `psi` is sold for `btc`. From the service, but `ends_at`."
@@ -240,8 +256,9 @@ type Day {
   psi: UInt64!
   """
   What one psi costs as the day stands, in the smallest unit of
-  btc: `btc` over `psi`, rounded down; 0 where nothing was paid in.
-  Derived.
+  btc: `btc` over `psi`, rounded down; 0 where nothing was paid in,
+  and where a psi costs less than one such unit (`priceTiny` says
+  which). Derived.
   """
   price: UInt64!
   "When the day is over, in seconds since 1970. Derived."
@@ -252,6 +269,12 @@ type Day {
   somebody did. 0: none. Derived: `psi` less `config.btcRate`.
   """
   carried: UInt64!
+  """
+  Something was paid in and a psi costs LESS THAN THE SMALLEST UNIT
+  of btc, so that `price` is 0: a view says "less than the smallest
+  unit" and not "nothing". Derived.
+  """
+  priceTiny: Boolean!
 }
 
 """
@@ -467,6 +490,10 @@ type Quote {
   pool's bonds, rounded down.
   """
   bonds: UInt64!
+  "As `Pool.priceTiny` says it, of the pool with the payment in it."
+  priceTiny: Boolean!
+  "As `Pool.yearlyAtLeast` says it, of the pool with the payment in it."
+  yearlyAtLeast: Boolean!
 }
 
 """
@@ -490,6 +517,8 @@ type BtcQuote {
   day's psi, rounded down.
   """
   psi: UInt64!
+  "As `Day.priceTiny` says it, of the day with the payment in it."
+  priceTiny: Boolean!
 }
 
 """

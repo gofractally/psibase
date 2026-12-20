@@ -14,8 +14,9 @@
 import { type SignupProvider, type StatusAnswer, answerOf, newHereOf } from "./new-here";
 import { noteRelogin, noteTakeover, takeRelogin, takeTakeover } from "./switch-sent";
 import { type Arrival, arrivedAt, forgetArrivals, settleArrivals } from "../arrived-list";
+import { SUPERVISOR_APP } from "../host/origin";
 import { dropHostSession } from "../host/sign-out";
-import { endLeft, takeUpLeft } from "../left-list";
+import { endLeft, endOwn, takeUpLeft } from "../left-list";
 import { type HandOver, keepForVaultReturn, leaveBy, submitting } from "./last-step";
 import {
     type GuestSession,
@@ -71,6 +72,7 @@ import {
     credentialFor,
     dropPendingName,
     dropFromDevice,
+    enteredHereAs,
     fetchRecord,
     forgetAccount,
     heldAccounts,
@@ -78,6 +80,7 @@ import {
     markSignedOut,
     rememberChoice,
     setCurrent,
+    signedOutAccounts,
     loadDevice,
     loginFor,
 } from "./device";
@@ -1901,6 +1904,10 @@ const start = async () => {
     // of "Log out" below: an app the dock's sign-out left for this page to end, or could not end itself. One whose
     // host kept its session is noted again for the next sign-in page: left-list.ts `endLeft`.)
     await endLeft(leftElsewhere, { logout: session ? logoutFor : undefined, drop: async (app) => dropHostSession(await resolveAppOrigin(app)) });
+    // (And THIS HOST'S OWN session, where this page's key store still has it as an account the record marks as signed
+    // out: the frame that signed it out was kept apart from this key store, or did not end this host's. `endOwn`.)
+    if (session && window.top === window)
+        await endOwn({ signedOut: signedOutAccounts, entered: enteredHereAs, logout: () => logoutFor(SUPERVISOR_APP) }).catch((e) => console.warn("sign-in: this host's own session was not ended:", e));
     // A session with no account behind it is a sign-up in progress, or it
     // is left over: a sign-up that was abandoned, a passkey that turned out
     // not to be the account's, an earlier version of this page. Only the

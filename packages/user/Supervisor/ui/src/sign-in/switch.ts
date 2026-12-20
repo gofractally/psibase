@@ -104,6 +104,7 @@ import { ENTERED, ENTERED_DONE } from "../entered-message";
 import { leaveBy, submitting } from "./last-step";
 import { loadGuestSession, rootHost } from "../guest-session";
 import { serviceFromOrigin } from "../host/origin";
+import { lifeOf } from "../token-life";
 import { accountNamePattern as ACCOUNT_NAME } from "../../../../../shared-ui/lib/account-form.ts";
 import { readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
 import { accountFor, connectedAccounts, heldAccounts, loginFor, rememberChoice, tokenFor } from "./device";
@@ -356,17 +357,6 @@ const visitorStarted = (): boolean => {
 
 // ------------------------------------------------------------- switching
 
-/** When a session's token runs out, in seconds from now; nothing if it does not say. */
-const lifeOf = (token: string): number | undefined => {
-    try {
-        const body = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-        const exp: unknown = (JSON.parse(atob(body)) as { exp?: unknown }).exp;
-        return typeof exp === "number" ? Math.max(0, Math.floor(exp - Date.now() / 1000)) : undefined;
-    } catch {
-        return undefined;
-    }
-};
-
 /** How long "Switching to ..." is shown where nothing was asked (as the vault's page shows what it did unasked). */
 const SHOWN_MS = 1500;
 
@@ -407,8 +397,10 @@ const proceed = async (appOrigin: string, said: Promise<unknown>): Promise<void>
             return await new Promise<never>(() => undefined);
         }
         const token = await tokenFor(app, wanted);
+        // (A session with no life left, like one that does not say when it runs out, is no session: nothing is posted
+        // for it, as an arriving account's is not set. arrive.ts.)
         const life = token ? lifeOf(token) : undefined;
-        if (!token || life === undefined) return await toSignIn(true);
+        if (!token || !life) return await toSignIn(true);
         // The node's switch: the form the entering route takes with
         // `mode=switch`, posted from this origin (the browser writes the
         // Origin, and the route takes it from no other) to the app named
@@ -457,8 +449,9 @@ const proceedHere = async (opener: Opener, appOrigin: string, shared: boolean, s
     const statement = request ? await vaultEnterAs(app, wanted, request) : undefined;
     if (!shared && !statement) return await toSignIn();
     const token = await tokenFor(app, wanted);
+    // (No life left is no session here too, as in the same window.)
     const life = token ? lifeOf(token) : undefined;
-    if (!token || life === undefined) return await toSignIn();
+    if (!token || !life) return await toSignIn();
     // The node's switch, as in the same window (`proceed`): from this origin, to the app named, which is the opener's.
     await fetch(`${appOrigin}/common/enter`, {
         method: "POST",
