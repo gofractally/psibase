@@ -203,7 +203,10 @@ impl Chain {
     /// block) is a mistake in the test, and panics.
     pub fn mine(&mut self, timestamp: u64, transactions: Vec<Tx>) -> &Block {
         let parent = self.head();
-        assert!(timestamp > parent.timestamp, "a block is later than its parent");
+        assert!(
+            timestamp > parent.timestamp,
+            "a block is later than its parent"
+        );
         let (number, parent_hash) = (parent.number + 1, parent.hash);
         let base_fee = next_base_fee(parent.gas_used, parent.base_fee);
         let block = self.env(number, timestamp, base_fee);
@@ -424,9 +427,9 @@ impl Chain {
             rlp::uint(BLOCK_GAS),
             rlp::uint(gas_used),
             rlp::uint(timestamp),
-            rlp::bytes(&[]),        // extra data
-            rlp::bytes(&[0; 32]),   // prevrandao: what the EVM was given
-            rlp::bytes(&[0; 8]),    // nonce: none since the merge
+            rlp::bytes(&[]),      // extra data
+            rlp::bytes(&[0; 32]), // prevrandao: what the EVM was given
+            rlp::bytes(&[0; 8]),  // nonce: none since the merge
             rlp::uint(base_fee),
             rlp::bytes(trie::root(vec![]).as_slice()), // no withdrawals
         ]);

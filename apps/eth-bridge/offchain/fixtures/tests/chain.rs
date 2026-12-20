@@ -227,8 +227,7 @@ fn each_transaction_of_a_block_is_signed_by_its_sender() {
             word[32 - payload(item).len()..].copy_from_slice(payload(item));
             word
         };
-        let signature =
-            Signature::from_scalars(word(fields[10]), word(fields[11])).unwrap();
+        let signature = Signature::from_scalars(word(fields[10]), word(fields[11])).unwrap();
         let parity = payload(fields[9]).first().copied().unwrap_or(0);
         let key = VerifyingKey::recover_from_prehash(
             keccak256(&unsigned).as_slice(),
