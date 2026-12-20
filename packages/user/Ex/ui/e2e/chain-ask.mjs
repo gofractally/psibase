@@ -10,7 +10,13 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { RUN, cli, handOff, keeper } from "./chain-lib.mjs";
+import { OTHERS, RUN, cli, handOff, keeper } from "./chain-lib.mjs";
+
+// (Another's chain is asked, stopped and installed on by its own keeper's asker, never by this one.)
+if (OTHERS) {
+    console.error("not asked: the environment names another's chain (EX_WALK_...). This asks only the keeper of chain.mjs: run it without them.");
+    process.exit(2);
+}
 
 const [cmd, ...rest] = process.argv.slice(2);
 if (cmd === "install") {

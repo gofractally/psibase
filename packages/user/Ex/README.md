@@ -86,6 +86,25 @@ and of the keeper's scripts, written before head had its own
 moving onto head's needs two things of it first: a time zone for a
 person, and a press on a long page that a person scrolls to.
 
+ON ANOTHER'S CHAIN WITHOUT THE LOADER (since those runs): a walk takes a
+chain that is not this keeper's from the environment, all six or none:
+`EX_WALK_HOST`, `EX_WALK_PORT`, `EX_WALK_RUN` (the folder of the chain's
+`handoff.json`), `EX_WALK_CA` (the folder of its `ca.pem`), `EX_WALK_OUT`
+(a folder of the walker's own for what the walk writes) and
+`EX_WALK_PROXY_PORT` (0: none; then Chromium only). The top of
+`ui/e2e/chain-lib.mjs` says what each is and what is read of the
+hand-off. With a keeper of this shape the admin's token is asked of it;
+with none, the hand-off's own `token` is given to the command line, or no
+token. The producer's account is `prod` in every case (the tokens the
+walk makes are named after it). The keeper and its asker refuse to run
+with these variables. NOT RUN ON A CHAIN THIS WAY: checked by syntax and
+by starts with no chain up (the default, a variable missing, the
+keeper's refusal, how the command line is called with and without a
+token and a proxy, and the walk as far as the tool's own refusal of a
+key file that is not there). `production-people.mjs` also needs, in
+`EX_WALK_OUT/walk`, the copy of Home's walk library the keeper makes for
+its own chain, and a chain with no test flag.
+
 A walk presses what is drawn where it is drawn: it says so where a
 control was outside the window or under something else, and never
 presses twice for one answer. What is not mended is said in red and the

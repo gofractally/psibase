@@ -18,15 +18,15 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { isHashed } from "../../../Tokens/ui/e2e/names.mjs";
-import { CA, HOST, PORT, RUN, handOff } from "./chain-lib.mjs";
+import { CA, HOST, OUT, PORT, handOff } from "./chain-lib.mjs";
 
 const hand = handOff();
 if (hand.admin?.development !== false) throw new Error(`this is not a production chain: admin.development = ${JSON.stringify(hand.admin?.development)}`);
 process.argv[2] = String(PORT);
 process.env.PSIBASE_HOST = HOST;
 process.env.PSIBASE_CA = CA;
-process.env.SHOTS = path.join(RUN, "shots");
-const { person, step, check, carryOn, pressSignInAtWww, frameOf, root, HOME, T, done } = await import(pathToFileURL(path.join(RUN, "walk/lib.mjs")).href);
+process.env.SHOTS = path.join(OUT, "shots");
+const { person, step, check, carryOn, pressSignInAtWww, frameOf, root, HOME, T, done } = await import(pathToFileURL(path.join(OUT, "walk/lib.mjs")).href);
 
 const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
 // (Free names: four characters or more, with a digit, and of the READABLE kind, drawn until one is: about one name

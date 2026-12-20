@@ -21,13 +21,13 @@ import path from "node:path";
 import { isHashed } from "../../../Tokens/ui/e2e/names.mjs";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
-import { CA, HOST, ONLY_THIS_MACHINE, PORT, PROXY, ROOT, RUN, handOff, originOf } from "./chain-lib.mjs";
+import { CA, HOST, ONLY_THIS_MACHINE, OUT, PORT, PROXY, PROXY_PORT, ROOT, handOff, originOf } from "./chain-lib.mjs";
 
 export const ENGINE = process.env.ENGINE === "webkit" ? "webkit" : "chromium";
 export const T = 60000;
 export const HOME = originOf("home");
 export const WWW = originOf("www");
-export const SHOTS = path.join(RUN, "shots");
+export const SHOTS = path.join(OUT, "shots");
 /**
  * THE DEVICE'S TIME ZONE in the walk: one where neither the hour nor, most of a day, the date is UTC's (+14 h), so
  * that a time a page shows or reads as UTC's is seen.
@@ -56,8 +56,10 @@ let browser;
 /** The walk's browser. Chromium knows the chain's names as this machine and no other name; WebKit goes through the keeper's proxy. */
 export const launch = async () => {
     if (browser) return browser;
-    if (ENGINE === "webkit") browser = await pw.webkit.launch({ headless: true });
-    else {
+    if (ENGINE === "webkit") {
+        if (!PROXY_PORT) throw new Error("WebKit is not walked on a chain with no proxy (EX_WALK_PROXY_PORT=0): it would look the chain's names up");
+        browser = await pw.webkit.launch({ headless: true });
+    } else {
         const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
         // (The node's own certificate is pinned: the leaf this run's CA signed.)
         const key = execFileSync("openssl", ["x509", "-in", path.join(hand.network.chainDir, "tls.leaf.pem"), "-pubkey", "-noout"]);

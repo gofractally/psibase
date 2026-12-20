@@ -32,7 +32,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { act as walletAct, heldFor } from "../../../Tokens/ui/e2e/groups.mjs";
-import { HOST, PORT, ROOT, RUN, handOff, keeper, originOf, pushAsProducer, cli } from "./chain-lib.mjs";
+import { HOST, OUT, PORT, ROOT, handOff, keeper, originOf, pushAsProducer, cli } from "./chain-lib.mjs";
 import {
     ENGINE, HOME, T, ZONE, askNode, check, closeBrowser, counts, frameOf, freeName, homeScreen, homeState, hostOf, inView, note, notes, openApp, person, press, red, reds,
     shot, signIn, signOut, signUp, step, storeList, type, until, words, scrolled,
@@ -40,8 +40,11 @@ import {
 
 const EX_VEC = process.env.EX_VEC;
 if (!EX_VEC || !fs.existsSync(EX_VEC)) throw new Error("EX_VEC: the model's tool, built from this tree (cargo build -p ex-model --bin ex-vec)");
-const SETUP = path.join(RUN, "walk", "setup.json");
+const SETUP = path.join(OUT, "walk", "setup.json");
 const hand = handOff();
+// (The walk's own files: in the keeper's run folder, which has the place, or with another's chain in the walker's
+// own folder. After the hand-off was read: nothing is made where no chain is up.)
+fs.mkdirSync(path.join(OUT, "walk"), { recursive: true });
 const PAIR = "prod.aurum/prod.argent"; // (a token's name is its issuer's: the token service's way of saying it)
 // THE TWO TOKENS DIFFER IN PLACES: aurum has 4, argent 8. (A price in atoms is 10,000 times the price a person reads.)
 const PB = 4, PQ = 8, SCALE = 10 ** (PQ - PB); // prettier-ignore
@@ -372,7 +375,7 @@ const metThere = (went) => (went.drawn.length + went.frames.length + went.asks.l
 // ------------------------------------------------------------------ the model's word
 /** The steps the two took, run through the model: its answers a step, and the rows at the end. */
 const model = (accounts, funds, steps) => {
-    const file = path.join(RUN, "walk", `model-${ENGINE}.vec.json`);
+    const file = path.join(OUT, "walk", `model-${ENGINE}.vec.json`);
     const vector = {
         v: 1, name: `walk-${ENGINE}`, rules: [], note: "the node walk's markets, as the pages were pressed", config: { max_levels: 32 },
         tokens: [{ id: 1, precision: PB, listable: true }, { id: 2, precision: PQ, listable: true }],
