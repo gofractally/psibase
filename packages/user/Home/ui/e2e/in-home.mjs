@@ -12,6 +12,7 @@
 //   await wallet.locator("main").waitFor();         // in the app's document, wherever it is
 //   wallet.at()                                     // the app's own address now (a URL), or undefined: not open here
 //   wallet.where()                                  // "home" | "tab" | undefined
+//   const loads = wallet.loads();                   // counts, from here on, each load of the app's page as a document
 //
 //   const page = appIn(tab, "tokens", root).asPage();   // FOR A LONG WALK: `tab`, answering as the app's document
 //
@@ -99,16 +100,17 @@ const ASKED_OF_IT = new Set([
 export const appIn = (page, app, root, { home = "home" } = {}) => {
     const appHost = `${app}.${root}`;
     const homeHost = `${home}.${root}`;
-    // Home's frame of an app (Home/ui/src/main.ts: `frame.dataset.app`, appended to `#stage`). The sheet Home shows
-    // for a question (`/approve.html`) is not under `#stage` by that mark, and is never this.
+    // Home's frame of an app (Home/ui/src/main.ts: `frame.dataset.app`, appended to `#stage`). A sheet Home shows
+    // over it at the app's own host (`SHEETS`) is not under `#stage` by that mark, and is never this.
     const FRAME = `#stage > iframe[data-app="${app}"]`;
+    // The documents at an app's host that are not the app's page: the question's sheet and the ask's.
+    const SHEETS = new Set(["/approve.html", "/ask.html"]);
 
     /** Home's frame of the app (a Playwright Frame), while the tab is Home and has it. */
     const frame = () => {
         if (hostOf(page.url()) !== homeHost) return undefined;
-        const ofApp = page.frames().filter((f) => f.parentFrame() === page.mainFrame() && !f.isDetached() && hostOf(f.url()) === appHost);
-        // (The app's own page before a question's sheet of the same app, which is at /approve.html.)
-        return ofApp.find((f) => pathOf(f.url()) !== "/approve.html") ?? ofApp[0];
+        // (The app's own page, and never a sheet at its host: with only a sheet in the tab, the app is not shown.)
+        return page.frames().find((f) => f.parentFrame() === page.mainFrame() && !f.isDetached() && hostOf(f.url()) === appHost && !SHEETS.has(pathOf(f.url())));
     };
 
     /** Where the app's document is: in Home's frame, the tab itself, or (undefined) not in this tab now. */
@@ -188,16 +190,22 @@ export const appIn = (page, app, root, { home = "home" } = {}) => {
 
     /**
      * The app's own address typed into the tab, `https://<app>.<network><path>`, unless the app's page is already
-     * at that path. Waits until the app's page has drawn at that path, wherever it is, and answers its document.
+     * at that place. Waits until the app's page has drawn at that place, wherever it is, and answers its document.
+     * A PLACE IS THE PATH WITH ITS QUERY (compared as what it says, not as it is written: `a%20b` and `a+b` are one
+     * place, and the hand-over to Home writes the second), and with what follows `#` where `path` has any.
      */
     const open = async (path = "/", { ms = OPEN_MS, between } = {}) => {
         const to = new URL(`https://${appHost}${path.startsWith("/") ? path : `/${path}`}`);
-        const there = () => at()?.pathname === to.pathname;
+        const says = (url) => new URLSearchParams(url.search).toString();
+        const there = () => {
+            const now = at();
+            return !!now && now.pathname === to.pathname && says(now) === says(to) && (!to.hash || now.hash === to.hash);
+        };
         if (!there()) await send(to.href);
         const end = Date.now() + ms;
         for (;;) {
             if (there() && (await drawn())) return view();
-            if (Date.now() > end) throw new Error(`${app}'s page was not shown at ${to.pathname} in ${ms} ms; the tab is at ${page.url()}${at() ? ` and ${app} at ${at().href}` : ""}`);
+            if (Date.now() > end) throw new Error(`${app}'s page was not shown at ${to.pathname}${to.search}${to.hash} in ${ms} ms; the tab is at ${page.url()}${at() ? ` and ${app} at ${at().href}` : ""}`);
             if (between) await between(page);
             await page.waitForTimeout(LOOK_MS);
         }
@@ -213,7 +221,10 @@ export const appIn = (page, app, root, { home = "home" } = {}) => {
             /** The app's own address while the tab shows the app, the tab's otherwise. */
             url: () => here().url(),
             goto: async (address, options) => {
-                if (hostOf(address) !== appHost) return page.goto(address, options);
+                // (The app's own address, or Home's address of a place of the app, `/@<app>/...`: either ends with
+                // the app's page shown, and is waited for. Any other address is the tab's own affair.)
+                const ofApp = hostOf(address) === appHost || (hostOf(address) === homeHost && (pathOf(address) === `/@${app}` || pathOf(address).startsWith(`/@${app}/`)));
+                if (!ofApp) return page.goto(address, options);
                 const response = await send(address, options);
                 await settled();
                 return response;
@@ -249,6 +260,23 @@ export const appIn = (page, app, root, { home = "home" } = {}) => {
         });
     };
 
+    /**
+     * Counts, from this call on, each time the app's page is loaded as a document, wherever it is: a document asked
+     * of the app's host by the tab itself or by a frame in it. (Not a sheet at its host, and not the node's own page
+     * on the way in, `/common/...`. Not the page's own moves within itself, which ask for no document.) A hand-over
+     * counts as what it is: the address typed is one load, and Home's frame of the app the next. Answers
+     * `{ n }`, which a walk reads and may set back to 0.
+     */
+    const loads = () => {
+        const seen = { n: 0 };
+        page.on("request", (request) => {
+            if (!request.isNavigationRequest() || hostOf(request.url()) !== appHost) return;
+            const path = pathOf(request.url());
+            if (!SHEETS.has(path) && !path.startsWith("/common/")) seen.n++;
+        });
+        return seen;
+    };
+
     return {
         where,
         view,
@@ -256,6 +284,7 @@ export const appIn = (page, app, root, { home = "home" } = {}) => {
         at,
         shown,
         open,
+        loads,
         asPage,
         /** A locator in the app's document: see "A LOCATOR IS BOUND WHERE IT IS MADE" above. */
         locator: (selector, options) => scope().locator(selector, options),
