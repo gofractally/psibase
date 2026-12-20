@@ -162,6 +162,11 @@ fn expiry_order(chain: &Chain) -> Vec<u64> {
     rows.iter().map(|row| row.id).collect()
 }
 
+/// The inbox table's rows as they are kept: by the reader's ACCOUNT NUMBER, then the mail's id. That is not
+/// the order of the alphabet. The numbers of the tests' people, by the tree's Python coder
+/// (programs/psinode/tests/name.py; alice and bob are also in doc/consensus/vectors/account-names.json):
+///   alice 0x09178f0000000000 < carol 0x4af8ec0000000000 < bob 0x5c5dc00000000000
+/// so alice's rows are first, then carol's, then bob's.
 fn inbox_rows(chain: &Chain) -> Vec<(AccountNumber, u64)> {
     chain
         .open::<Inbox, InboxTable>()
@@ -517,7 +522,8 @@ fn a_mail_is_stored_for_its_recipients_and_told_to_exactly_them(chain: psibase::
     );
     assert_eq!(
         inbox_rows(&chain),
-        vec![(alice, 2), (alice, 3), (bob, 1), (carol, 1)]
+        vec![(alice, 2), (alice, 3), (carol, 1), (bob, 1)],
+        "by the reader's number (alice, carol, bob: see inbox_rows), then the id"
     );
     assert_eq!(expiry_order(&chain), vec![3, 1, 2]);
 
@@ -891,7 +897,8 @@ fn a_mail_is_kept_until_its_last_recipient_acknowledges(chain: psibase::Chain) -
     assert_eq!(expiry_order(&chain), vec![id, other]);
     assert_eq!(
         inbox_rows(&chain),
-        vec![(bob, other), (carol, id), (carol, other)]
+        vec![(carol, id), (carol, other), (bob, other)],
+        "by the reader's number (carol before bob: see inbox_rows), then the id"
     );
     assert_eq!(
         (inbox_ids(&chain, bob), inbox_ids(&chain, carol)),

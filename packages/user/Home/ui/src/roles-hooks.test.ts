@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MAX_OWNERS, connectRoles, roles, standingAsked } from "./roles-hooks";
+import { readFileSync } from "node:fs";
+
+import { isNetworksOwn, mayFrame } from "./arrive";
+import { MAX_OWNERS, NEW_ACCOUNT_PATH, OWNED_AUTH, SHARED_AUTH, connectRoles, makeAccountWays, menuOffers, roles, standingAsked } from "./roles-hooks";
 import { COULD_NOT_ASK } from "./roles-core";
 
 /** The accounts service's answer through the dock's host, and what was asked of it. */
@@ -119,5 +122,60 @@ describe("where an account stands (roles-hooks standingAsked, standingOf): the p
         vi.stubGlobal("fetch", async (at: string) => (at === "/proxy/accounts/graphql" ? json({ data: { getAccount: { authService: "auth-delg" } } }) : json({ data: { owner: { owner: 'x") { owner } }' }, ownerAuth: "auth-delg" } })));
         connectRoles(noPlugin, () => "alice");
         expect(await roles.standingOf("accounts")).toEqual({ there: true, producers: false });
+    });
+});
+
+describe("the rows that make an account (roles-hooks makeAccountWays)", () => {
+    it("are two, each the auth service's own page that makes one: an owned account, then a shared one", () => {
+        expect(makeAccountWays()).toEqual([
+            { way: "make", id: "me-make-owned", label: "＋ New account", app: OWNED_AUTH, path: NEW_ACCOUNT_PATH },
+            { way: "make", id: "me-make-shared", label: "＋ New shared account", app: SHARED_AUTH, path: NEW_ACCOUNT_PATH },
+        ]);
+        expect([OWNED_AUTH, SHARED_AUTH, NEW_ACCOUNT_PATH]).toEqual(["auth-delg", "auth-multi", "/new.html"]);
+    });
+
+    it("a row offers a page of its own service, and of no other app (menuOffers): read from the one list", () => {
+        for (const row of makeAccountWays()) expect(menuOffers(row.app), row.app).toBe(true);
+        for (const other of ["tokens", "accounts", "appstore", "auth-sig", "auth-fake", "auth", "", NEW_ACCOUNT_PATH, "me-make-shared"]) expect(menuOffers(other), other).toBe(false);
+    });
+
+    it("open a page the dock frames ONLY BY ITS OWN RULE: the producers speak for the service's account, WHETHER THE STORE LISTS IT OR NOT", async () => {
+        // Each service's account is owned by the network's root, which is the producers' own; another service of
+        // the same kind somebody else made is owned by them. (`tokens`: an app of the network's that no row offers.)
+        const auth: Record<string, string> = { "auth-delg": "auth-delg", "auth-multi": "auth-delg", tokens: "auth-delg", root: "producers", "auth-fake": "auth-delg", mallory: "auth-sig" };
+        const owner: Record<string, string> = { "auth-delg": "root", "auth-multi": "root", tokens: "root", "auth-fake": "mallory" };
+        const standing = (app: string) =>
+            standingAsked(
+                app,
+                async (account) => auth[account],
+                async (account) => (owner[account] ? { owner: owner[account], auth: auth[owner[account]] } : undefined),
+            );
+        // (As main.ts `mayShow` asks it: whether a row offers a page of the app is `menuOffers`' to say.)
+        const framed = async (app: string, listed: boolean, on = standing) => mayFrame({ app, inDock: false, networksOwn: isNetworksOwn({ listed, offered: menuOffers(app), standing: await on(app) }) });
+        for (const row of makeAccountWays()) {
+            expect(await framed(row.app, false)).toBe(true);
+            // THE FAULT THIS HOLDS: listed in the store, the row's own page was held to "add the app first".
+            expect(await framed(row.app, true)).toBe(true);
+            // (THE ROW ALONE FRAMES NOTHING: on a network where somebody else speaks for an account of that name.)
+            const theirs = () => standingAsked(row.app, async (account) => ({ [row.app]: "auth-delg", mallory: "auth-sig" })[account], async () => ({ owner: "mallory", auth: "auth-sig" }));
+            expect(await framed(row.app, true, theirs)).toBe(false);
+            expect(await framed(row.app, false, theirs)).toBe(false);
+        }
+        expect(await framed("auth-fake", false)).toBe(false);
+        // ANY OTHER APP THE STORE LISTS IS THE PERSON'S TO ADD, though the producers speak for it too: as it was.
+        expect(await framed("tokens", true)).toBe(false);
+        expect(await framed("tokens", false)).toBe(true);
+        // (Not asked yet, or it could not be asked: never framed, listed or not.)
+        expect(mayFrame({ app: OWNED_AUTH, inDock: false, networksOwn: isNetworksOwn({ listed: false, offered: menuOffers(OWNED_AUTH), standing: undefined }) })).toBe(false);
+        expect(mayFrame({ app: SHARED_AUTH, inDock: false, networksOwn: isNetworksOwn({ listed: true, offered: menuOffers(SHARED_AUTH), standing: undefined }) })).toBe(false);
+    });
+
+    it("are drawn a finger high, and pressed open the row's own page in the dock", () => {
+        const css = readFileSync(new URL("./dock.css", import.meta.url), "utf8");
+        expect(css).toMatch(/\.item\.make \{ min-height: 44px; \}/);
+        const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+        expect(main).toContain('class: "item make", type: "button", id: row.id, "data-do": "make-account", "data-make": row.id }, row.label)');
+        expect(main).toContain("return show(make.app, make.path, true, undefined, \"pressed\");");
+        expect(main).toContain("accountWays(isListed(INVITE_APP), makeAccountWays())");
     });
 });

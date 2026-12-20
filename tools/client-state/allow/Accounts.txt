@@ -3,3 +3,5 @@ accounts action freeze memo?
 accounts action unfreeze memo?
 accounts event froze memo?
 accounts event unfroze memo?
+# The spelling of a long name: the number of a hashed name does not hold it, so it is given as text.
+accounts action newNamed name

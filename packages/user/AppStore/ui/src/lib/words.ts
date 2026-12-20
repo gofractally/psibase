@@ -38,7 +38,7 @@ export const controlLabel = (control: string) =>
 /** What the address says is open: the front page, or an app's page. */
 export type Route = { app: string | null; terms?: boolean };
 export const routeOf = (pathname: string): Route => {
-    const match = /^\/app\/([a-z0-9-]{1,18})(\/terms)?\/?$/.exec(pathname);
+    const match = /^\/app\/((?=[a-z0-9-]{1,24}(?:\/|$))[a-z0-9]+(?:-[a-z0-9]+)*)(\/terms)?\/?$/.exec(pathname);
     return match ? { app: match[1], terms: !!match[2] } : { app: null };
 };
 export const pathOf = (route: Route) => (route.app ? `/app/${route.app}${route.terms ? "/terms" : ""}` : "/");

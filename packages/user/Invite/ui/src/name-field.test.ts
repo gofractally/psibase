@@ -33,7 +33,7 @@ describe("the field where a new account's name is chosen", () => {
     it("states the rule the service has: eight or more, and no upper end it does not have", () => {
         expect(RULE).toBe("8 or more lowercase letters, digits or hyphens, starting with a letter.");
         expect(RULE).not.toMatch(/8 to 10/);
-        expect(LONGEST).toBe(18);
+        expect(LONGEST).toBe(24);
     });
 
     it("takes what is typed as a name is written, and asks nobody to fix it", () => {
@@ -45,7 +45,7 @@ describe("the field where a new account's name is chosen", () => {
         expect(asTyped("9-alice-1")).toBe("alice-1");
         expect(asTyped("-")).toBe("");
         expect(asTyped("alice-1-")).toBe("alice-1-");
-        expect(asTyped("a".repeat(30))).toBe("a".repeat(18));
+        expect(asTyped("a".repeat(30))).toBe("a".repeat(24));
         expect(asTyped("")).toBe("");
     });
 });

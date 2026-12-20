@@ -19,7 +19,7 @@ import {
     accountPath,
 } from "@/lib/bitcoin/accounts";
 import type { Coins } from "@/lib/bitcoin/coins";
-import { type ChainSource, Esplora } from "@/lib/bitcoin/esplora";
+import { type ChainSource, Esplora, type ProofSource } from "@/lib/bitcoin/esplora";
 import { type FeeTier, feeTiers } from "@/lib/bitcoin/fees";
 import {
     NETWORKS,
@@ -64,6 +64,8 @@ export interface WalletState {
     accountError: Error | null;
     /** Fee estimates and broadcasting. */
     source: ChainSource;
+    /** What a proof of a payment is made of, read from the same servers. */
+    proofs: ProofSource;
     /**
      * The wallet's coins, kept by BDK: it builds payments. Undefined until
      * the library has loaded and the wallet is open.
@@ -319,6 +321,7 @@ export const WalletProvider = ({ children }: { children: ReactNode }) => {
         account,
         accountError: xpubQuery.error,
         source,
+        proofs: source,
         coins,
         scan,
         searched: whole !== undefined,

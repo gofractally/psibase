@@ -2686,9 +2686,10 @@ TEST_CASE("Accounts: a sequence is a field of the account's row, stored for tran
    const auto before    = accountRow(t, c.alice);
    CHECK(before.authSequence == 1);
    CHECK(before.txSequence == 0);
-   // The row: two names, authSequence, the four bytes of the sequence, and
-   // the one byte a packed record of this shape begins with.
-   CHECK(rawBefore.size() == 1 + 8 + 8 + 8 + 4);
+   // The row: two names, authSequence, the four bytes of the sequence, the
+   // sixteen bytes of the packed full name, and the one byte a packed record
+   // of this shape begins with.
+   CHECK(rawBefore.size() == 1 + 8 + 8 + 8 + 4 + 16);
 
    CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 1)}, now + 7)).succeeded());
    const auto rawAfter = accountRaw(t, c.alice);

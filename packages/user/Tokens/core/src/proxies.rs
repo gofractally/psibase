@@ -101,6 +101,7 @@ fn token_of(l: &mut MemLedger, issuer: Account) -> Tid {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     l.push(
         issuer,
@@ -785,12 +786,18 @@ fn a_base_action_is_the_issuers_alone_only_while_the_group_is_proxied_and_asks_n
                 },
             )
             .unwrap();
-            let expected = if set == group {
-                Ok(None)
-            } else {
-                Err(Error::NotProxied)
-            };
-            assert_eq!(l.push(ISSUER, &action), expected, "{set}: {action:?}");
+            // (A base transfer answers its number: any `Ok` is the group's
+            // bit letting it through.)
+            let done = l.push(ISSUER, &action);
+            assert_eq!(
+                done.map(|_| ()),
+                if set == group {
+                    Ok(())
+                } else {
+                    Err(Error::NotProxied)
+                },
+                "{set}: {action:?}"
+            );
         }
     }
     // With every bit set on both tokens: a stranger, a holder, and THE
@@ -832,6 +839,7 @@ fn a_base_action_is_the_issuers_alone_only_while_the_group_is_proxied_and_asks_n
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     l.push(
         ISSUER,
@@ -1025,7 +1033,11 @@ fn a_token_that_may_be_proxied_keeps_its_issuers_rights_and_the_two_exclude_each
         "a refused creation used a number"
     );
 
-    let t = l.push(ISSUER, &create(sees, proxy::ALL)).unwrap().unwrap();
+    let t = l
+        .push(ISSUER, &create(sees, proxy::ALL))
+        .unwrap()
+        .token()
+        .unwrap();
     assert!(l.events.contains(&(
         Audience::Public,
         Event::ProxiesSet {
@@ -1446,7 +1458,7 @@ fn what_a_hostile_issuer_does_stays_inside_its_own_token() {
     // What it tries on B from inside its handler for A, each of which is
     // refused. (A handler in the model can swallow a refusal; on chain
     // the transaction would abort at the first.)
-    let refused: Rc<RefCell<Vec<(Action, Result<Option<Tid>>)>>> = Rc::default();
+    let refused: Rc<RefCell<Vec<(Action, Result<crate::actions::Done>)>>> = Rc::default();
     let log = refused.clone();
     answers(&mut l, ISSUER, move |l, token, ask| {
         assert_eq!(token, 1);
@@ -1704,9 +1716,22 @@ fn the_issuers_own_account_of_a_movement_is_this_services_event_marked_as_the_is
     l.events.clear();
     // An amount nobody has, to an account that never accepted the token:
     // the books are the issuer's.
-    l.push(ISSUER, &event(own(ALICE), own(STRANGER), 5_000_000))
-        .unwrap();
-    assert_eq!(l.state, before, "an event changed a row");
+    let reported = l
+        .push(ISSUER, &event(own(ALICE), own(STRANGER), 5_000_000))
+        .unwrap()
+        .transfer()
+        .expect("an issuer's event answers its number");
+    assert_eq!(
+        l.state.without_log(),
+        before.without_log(),
+        "an event changed a row"
+    );
+    // (Its one log entry, marked as the issuer's own account.)
+    assert!(matches!(
+        l.state.log.get(&reported),
+        Some(crate::log::Entry::Transfer { flags, amount: 5_000_000, .. }) if *flags == flag::BY_ISSUER
+    ));
+    assert_eq!(l.state.log.len(), before.log.len() + 1);
     assert!(
         l.proofs.is_empty(),
         "the issuer's account of a movement was proven"
@@ -1718,6 +1743,7 @@ fn the_issuers_own_account_of_a_movement_is_this_services_event_marked_as_the_is
             Audience::of(&[ISSUER, ALICE, STRANGER]),
             Event::Transferred {
                 token: t,
+                seq: reported,
                 from: own(ALICE),
                 from_terms: 0,
                 to: own(STRANGER),
@@ -1860,6 +1886,7 @@ fn a_trustees_own_sub_account_reads_what_its_trustee_holds() {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     l.push(
         issuer,
@@ -1972,6 +1999,7 @@ fn a_trustees_opening_transfer_states_the_terms_and_a_read_answers_the_row() {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     l.push(
         issuer,

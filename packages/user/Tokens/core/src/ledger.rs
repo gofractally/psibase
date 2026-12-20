@@ -12,11 +12,13 @@
 //!
 //! Absent means zero: a row that is not stored holds nothing, and one
 //! that becomes empty is removed ([`Row::is_empty`]). Memo and data are
-//! in no row.
+//! in no row of an address: they are in the transfer's log entry
+//! (`crate::log`) and nowhere else.
 
 use crate::events::{Audience, Event};
+use crate::log::{Entry, Seq};
 use crate::name::TokenName;
-use crate::stats::Stats;
+use crate::stats::{DayTotals, Stats};
 use crate::{kind, orders, terms, Account, Amount, Handle, Holder, Tid};
 use core::ops::Bound;
 
@@ -360,11 +362,32 @@ pub trait Ledger {
 
     // Other services, and the transaction.
     fn account_exists(&self, account: Account) -> bool;
-    /// The time of the block being built, in seconds.
-    fn now(&self) -> u32;
-    /// The day of the block being built (`stats::day_of`): asked once by
-    /// each movement that counts toward a token's totals.
-    fn day(&self) -> u16;
+    /// ONE NUMBER OF THE CHAIN'S SEQUENCE. Each call gives a larger
+    /// number than the one before in this transaction; none is given
+    /// twice on the chain. Its high 32 bits are the block's time in
+    /// seconds (`log::seconds`). Not a write. An action takes one for
+    /// each log entry it makes, and nowhere else but `Sweep` and
+    /// `CleanLog` (for the time).
+    fn sequence(&mut self) -> Seq;
+    /// Puts one entry in the history log and removes up to two expired
+    /// ones (`log::record`). `for_issuer`: also list it for the token's
+    /// issuer (the token lets its issuer see all and keeps a history).
+    fn log(&mut self, seq: Seq, entry: &Entry, for_issuer: bool);
+    /// THE HEAD OF A PAIR'S CHAIN (`a` < `b`, `log::pair`): the number of
+    /// the newest transfer on it. Read only by a transfer that touches a
+    /// row whose terms have `terms::LINKS`, once for each pair.
+    fn pair_head(&self, a: Account, b: Account) -> Option<Seq>;
+    /// Writes a pair's head; `None` removes the row.
+    fn set_pair_head(&mut self, a: Account, b: Account, head: Option<Seq>);
+    /// `CleanLog`: removes up to `n` entries that are expired as of `now`
+    /// (seconds); how many went.
+    fn clean_log(&mut self, now: u32, n: u32) -> u32;
+    /// A TOKEN'S DAY CLOSED: writes its totals at the close of `day`, and
+    /// removes up to `stats::PRUNE_DAYS_PER_CLOSE` of that token's day
+    /// rows that are older than the log's retention as of `now` (seconds).
+    fn close_day(&mut self, token: Tid, day: u16, totals: &DayTotals, now: u32);
+    /// Removes every day row of a token (its record is being swept).
+    fn remove_days(&mut self, token: Tid);
     /// THE CALL TO A TOKEN'S ISSUER: a proxied action asks the issuer's
     /// service what to do. `Err`: the issuer refused (on chain the
     /// issuer's service aborts with its own message and this does not
@@ -375,14 +398,6 @@ pub trait Ledger {
     fn ask(&mut self, issuer: Account, token: Tid, question: &Ask) -> crate::Result<Reply>;
     /// Whether `data` is valid pjson.
     fn data_ok(&self, data: &[u8]) -> bool;
-    /// The tag of a transfer that waits: the first 8 bytes of a hash of
-    /// the id of the transaction being run and `about`, never 0. The same
-    /// for the same transaction and the same `about`; otherwise different
-    /// but for a collision of 64 bits. (A LATER STEP REPLACES THE SOURCE:
-    /// every transfer is then given a sequence number by the chain, and
-    /// a waiting transfer's tag is that number.)
-    fn pending_tag(&mut self, about: &[u8]) -> u64;
-
     /// Emits an event to its readers.
     fn emit(&mut self, audience: Audience, event: Event);
     /// Emits the merkle event of a transfer: consensus, provable to

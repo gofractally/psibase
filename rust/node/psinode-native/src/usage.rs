@@ -356,7 +356,11 @@ impl UsageIdentity {
                 // C++ `AccountNumber{string_view}`: text that names no
                 // account is the null account.
                 let account: AccountNumber = id.parse().unwrap_or_default();
-                account.value != 0 && account.to_string() == id
+                // Diagnostic hex can also represent an unassigned arithmetic
+                // code. Only tagged hashes can name an account in hex.
+                account.value != 0
+                    && (!id.starts_with('#') || account.is_hashed())
+                    && account.to_string() == id
             }
             UsageKind::Peer => matches!(id, "unix" | "loopback" | "unknown") || is_address_id(id),
             UsageKind::Visitor => {

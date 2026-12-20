@@ -28,10 +28,18 @@ export const Soon = ({ id, title, what }: { id: string; title: string; what: str
     </Card>
 );
 
-/** Why a part could not be read. */
-export const Unread = ({ problem }: { problem: string }) => (
-    <p role="alert" className="py-4 text-sm">
-        This could not be read: {problem}
+/**
+ * Why a part could not be read, and the one thing to do about it: "Try again" opens the page's queries anew (the
+ * plugin then reads again what failed). Nothing tries by itself.
+ */
+export const Unread = ({ problem, onRetry }: { problem: string; onRetry?: () => void }) => (
+    <p role="alert" className="flex flex-wrap items-center gap-3 py-4 text-sm">
+        <span>This could not be read: {problem}</span>
+        {onRetry && (
+            <button type="button" className="rounded-md border px-3 py-1 text-xs" onClick={onRetry} data-testid="try-again">
+                Try again
+            </button>
+        )}
     </p>
 );
 

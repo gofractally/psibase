@@ -282,6 +282,9 @@ namespace
                                  {Volume{}, Volume{2600}, Volume{(1ull << 53) + 1},
                                   Volume{psio::uint128{1} << 64}, Volume{max128}});
          f.add<Tag>("Tag", {Tag{}, Tag{7}, Tag{max64}});
+         // A transfer's number: every real one is above 2^53, and from
+         // 2038 above 2^63.
+         f.add<Seq>("Seq", {Seq{}, Seq{7}, Seq{0xf000'0000'0000'0007ull}});
       }
 
       // Core records.
@@ -568,7 +571,10 @@ namespace
       f.add<SystemService::Response>(
           "Response",
           {SystemService::Response{},
-           SystemService::Response{7, AccountNumber{"alice"}, 0x0102030405060708, true}});
+           SystemService::Response{
+               7, AccountNumber{"alice"}, 0x0102030405060708, true,
+               {SystemService::Backer{AccountNumber{"bob"}, 3},
+                SystemService::Backer{AccountNumber{"carol"}, 0x0807060504030201}}}});
 
       // Enums that are their name in JSON, and the types that are one string
       // there (a PEM key, an address, an endpoint).
@@ -646,7 +652,9 @@ namespace
           ServiceMethod{AccountNumber{"tokens"}, MethodNumber{"credit"}}, std::vector{claim, Claim{}});
       CALL(AuthDelegate, "auth-delg", canAuthUserSys, alice);
       CALL(AuthDelegate, "auth-delg", getDlgsSys, alice);
-      CALL(AuthDelegate, "auth-delg", isAuthSys, alice, std::vector{alice, bob});
+      CALL(AuthDelegate, "auth-delg", isAuthSys, alice, std::vector{alice, bob},
+                                       std::optional{ServiceMethod{
+                                           AccountNumber{"accounts"}, MethodNumber{"setAuthServ"}}});
       CALL(AuthDelegate, "auth-delg", isRejectSys, alice,
                                          std::vector<AccountNumber>{});
       CALL(AuthDelegate, "auth-delg", setOwner, bob);
@@ -720,6 +728,8 @@ namespace
       CALL(Tokens, "tokens", setOffer, 1, Tokens::Kind::own(1), std::optional<Tokens::Terms>{});
       CALL(Tokens, "tokens", setOffer, 1, Tokens::Kind::firstFree,
            std::optional{Tokens::Terms::trusteeWithdraws | Tokens::Terms::keepZero});
+      CALL(Tokens, "tokens", setHistory, 1, true);
+      CALL(Tokens, "tokens", cleanLog, 64);
       CALL(Tokens, "tokens", setTokenConf, 1,
            Tokens::TokenSettings::unrecallable | Tokens::TokenSettings::uncancellable);
       CALL(Tokens, "tokens", allowHolder, 1, alice);

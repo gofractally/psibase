@@ -10,6 +10,26 @@ Project rules that bind it: there are no existing chains (no migration, no compa
 code); a row nobody reads again is not kept; the action service's memory is limited and its
 footprint test must pass unchanged.
 
+**What step 3 changed** (gofractally/psibase#2582, built after this design; the reference
+of what the code does is `docs/tokens.md`). Where this document says otherwise, this note
+holds:
+
+- Every transfer takes one number of the chain's sequence (`Seq`) and the transfer actions
+  return it. A waiting transfer's tag is that number, not a hash; two transfers alike in
+  everything wait as two rows.
+- There is no history event. Every event is a UI event, and `Transferred` carries the
+  transfer's number. What is kept of a transfer, with its memo and data, is its entry in
+  the service's history log (main state, kept 18 months, billed to the transfer's payer).
+  So "memo and data are in no row" now reads: in no address row; they are in the
+  transfer's log entry.
+- The two entries of a waiting transfer are linked by that number: it is the tag of the
+  temporary escrow, the key of the sending entry, and `waited` of the entry that ends it.
+- The query service's `eventsOf` is replaced by `transfersOf` and `transfersIn`; `history`
+  pages by number.
+- The memory test no longer limits the service's data bytes (pages and grow sites stay).
+- A trustee also opens a row empty with no standing order: `setOrder(.., false, terms)`
+  with the keep-zero term.
+
 ## (a) The address
 
 `{trustee, beneficiary, kind, tag}` in one token: the trustee holds the funds for the
@@ -39,7 +59,7 @@ line under "who may take". Not built here.
 ### What a row of an address holds
 
 `amount` (u64), `terms` (u8) and `orders` (u8). Nothing else: **owner:** memo and data are
-in no row.
+in no row. (Since step 3 they are in the transfer's log entry, which is no address row.)
 
 `terms`, fixed when an escrow opens (from its trustee's offer), except the two arrival bits
 of an account's own balance, which the account sets (`setState`):
@@ -348,6 +368,9 @@ Other bits are refused.
 
 ## (d) Events
 
+(Step 3 replaced the history event by the history log and the hash tag by the transfer's
+number: see the note at the top. The section is kept as it was designed.)
+
 - **owner:** every transfer emits one history event and one UI event; both carry the memo
   and the data; no row does.
 - The history event `transferred`: token, the two addresses whole (trustee, beneficiary,
@@ -580,8 +603,8 @@ All **chosen, to confirm**.
 - **Genesis, Invite, Credentials' test:** the same mechanical changes. Every typed caller
   of `transfer` passes `terms`: billing passes 0; the wallet's deposit into somebody
   else's escrow passes the terms it showed the user.
-- **Exchange:** it calls the old `tokens` service, not this one; nothing changes for it
-  here. Its balances are the model for the long-lived escrow in the table.
+- **Exchange:** removed since, with its package. Its balances were the model for the
+  long-lived escrow in the table.
 
 ## Accepting a token (owner, 5 December; built; C is the `ACCEPT` proxy of "Issuer overrides")
 
@@ -780,7 +803,7 @@ interpret the transfer memos for it."
 |---|---|
 | the address's trustee, its beneficiary | the row (`getEscrow`: amount, terms, orders, and whether a row is stored at all; `getBalance`: the amount of an own balance; the queries `address`, `mine`, `heldByMe`) and the stored transfers in and out of it (the query `history`) |
 | the issuer of a token created "issuer sees all" | any address of the token, its holders, its whole history |
-| **a sub-account of the address's TRUSTEE** (`T+1`: a service's query service) | as the trustee: `getEscrow` / `getBalance` (the one read rule: `addr.trustee == parent(sender)`), and two read-only actions of this service's QUERY service: `heldBy(trustee, after, limit)` (the rows `trustee` holds for others, by the by-trustee list, 100 a page) and `eventsOf(trustee, token_id?, kind?, tag?, after, limit)` (the stored `transferred` events, memo and data included, in which `trustee` is the trustee of the from- or the to-address; oldest first, paged by row number). Nothing new is stored |
+| **a sub-account of the address's TRUSTEE** (`T+1`: a service's query service) | as the trustee: `getEscrow` / `getBalance` (the one read rule: `addr.trustee == parent(sender)`), and two read-only actions of this service's QUERY service: `heldBy(trustee, after, limit)` (the rows `trustee` holds for others, by the by-trustee list, 100 a page) and `eventsOf(trustee, token_id?, kind?, tag?, after, limit)` (the stored `transferred` events, memo and data included, in which `trustee` is the trustee of the from- or the to-address; oldest first, paged by row number; since step 3 `transfersOf(party, seqs)` and `transfersIn(party, ...)`, read from the history log, for a party and its sub-accounts). Nothing new is stored |
 | anybody else | refused: another account's sub-account, a beneficiary's sub-account (**to confirm**: his sentence names the trustee), a plain account |
 
 **owner (6 December, from #2410): the read action answers the ROW.** `getEscrow`,

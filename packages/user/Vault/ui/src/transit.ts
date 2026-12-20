@@ -1,3 +1,4 @@
+import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // A value handed from one of the vault's documents to another that does not
 // share its storage: the vault's own page to a frame in a partition, or a
 // frame to the vault's page (gofractally/psibase#2334, #2380).
@@ -75,7 +76,7 @@ export const take = async (slot: Slot): Promise<string | undefined> => {
 
 export type Kind = "otk" | "keys" | "login" | "intent";
 export const KIND_MAX: Record<Kind, number> = { otk: 256, keys: 1024, login: 1024, intent: 256 };
-const APP = /^[a-z][a-z0-9-]{0,17}$/;
+const APP = appNamePattern;
 
 /**
  * Whether `name` may name an APP's slot. Never the supervisor's or the

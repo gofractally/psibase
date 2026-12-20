@@ -302,6 +302,7 @@ dependencies = [
 name = "auth-multi"
 version = "0.29.0"
 dependencies = [
+ "auth-multi-core",
  "auth-multi-pkg",
  "event-wire",
  "p256",
@@ -317,6 +318,14 @@ dependencies = [
  "t-definer",
  "test-definer-pkg",
  "virtual-server",
+]
+
+[[package]]
+name = "auth-multi-core"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psio",
 ]
 
 [[package]]
@@ -2410,7 +2419,6 @@ name = "psibase_names"
 version = "0.29.0"
 dependencies = [
  "psibase-rust-workspace-hack",
- "seahash",
 ]
 
 [[package]]
@@ -2540,6 +2548,7 @@ name = "r-auth-multi"
 version = "0.29.0"
 dependencies = [
  "auth-multi",
+ "auth-multi-core",
  "psibase",
  "psibase-system-workspace-hack",
  "psibase_service",
@@ -2750,9 +2759,18 @@ dependencies = [
  "psibase_macros",
  "psibase_service",
  "psio",
+ "roles-core",
  "roles-pkg",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "roles-core"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-system-workspace-hack",
 ]
 
 [[package]]
@@ -2920,12 +2938,6 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
-
-[[package]]
-name = "seahash"
-version = "4.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
 
 [[package]]
 name = "sec1"

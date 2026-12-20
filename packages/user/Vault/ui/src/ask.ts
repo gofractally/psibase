@@ -16,13 +16,13 @@
 import { concatBytes, utf8ToBytes } from "@noble/hashes/utils";
 
 import { type Whose, appSecret, extendedPrivate, extensionOf, firstContactPrivate, plainPrivate, publicKeyOf } from "./app-keys";
-import { type AppScope, KeyRootError, type Xprv, type Xpub, boxOpen, boxSeal, ckdPriv, ckdPub, decapsulate, decodeXpub, encapsulate, encodeXpub, publicOf } from "./key-roots";
+import { type AppScope, appNumber, KeyRootError, type Xprv, type Xpub, boxOpen, boxSeal, ckdPriv, ckdPub, decapsulate, decodeXpub, encapsulate, encodeXpub, publicOf } from "./key-roots";
 
 /** "ask", then three zeros. */
 export const ASK_PATH = [0x0061736b, 0, 0, 0] as const;
 export const ASK_DOMAIN = "psibase/key-ask/v1";
 /** The account number of `key-roots`: the app in the scope of every ask. */
-export const KEY_ROOTS = 676351353697392640n;
+export const KEY_ROOTS = appNumber("key-roots");
 export const ASK_NONCE = 16;
 export const ASK_LEN = ASK_NONCE + 33;
 /** The kinds of key an answer holds: what a row would hold. */

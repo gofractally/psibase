@@ -284,31 +284,10 @@ const transferArgs = (d) => {
         terms: d[71],
     };
 };
-// An account's name as the chain's number (rust/psibase_names; the same arithmetic as the chain's).
-const accountNumber = (name) => {
-    const tail = [{ withSep: 1n, withoutSep: 0n }];
-    for (let i = 1; i < 10; ++i) {
-        const withoutSep = 36n * tail[i - 1].withSep;
-        tail.push({ withoutSep, withSep: tail[i - 1].withoutSep + withoutSep + 1n });
-    }
-    let result = 0n;
-    let maxlen = 10;
-    let allowsSep = false;
-    let allowsEnd = true;
-    for (const ch of name) {
-        const idx = ch === "-" ? 0n : ch <= "9" ? BigInt(ch.charCodeAt(0) - 48 + 1) : BigInt(ch.charCodeAt(0) - 97 + 11);
-        if (allowsEnd) result += 1n;
-        if (idx !== 0n) {
-            result += (idx - 1n) * tail[maxlen - 1].withSep;
-            if (allowsSep) result += tail[maxlen - 1].withoutSep;
-        }
-        allowsEnd = allowsSep = idx !== 0n;
-        --maxlen;
-    }
-    return result << 8n;
-};
+import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 // Method numbers as the Rust type gave them (src/host/transaction.fixture.json).
-const METHOD = { transfer: 885881747009n, refresh_res: 67632748937170514n };
+const { methods } = JSON.parse(fs.readFileSync(path.join(here, "../src/host/transaction.fixture.json"), "utf8"));
+const METHOD = { transfer: BigInt(methods.transfer), refresh_res: BigInt(methods.refresh_res) };
 const SERVICES = Object.fromEntries(["tokens", "vserver", "transact", "accounts", "auth-sig"].map((name) => [accountNumber(name), name]));
 /** Every transaction pushed by any page, frame or worker of this browser, in order. */
 const pushes = [];
@@ -570,7 +549,7 @@ await step("that first transaction, and only it, loaded the legacy path into the
 await step("two transactions back to back, the second depending on the first: a sub-account is made with an amount, and that amount is withdrawn from it as soon as the first receipt is in (the host waits for the node's head to reach the first's block: not refused, not re-sent)", async () => {
     // A receipt names the block its transaction is IN while that block is still being produced, and the
     // node tries the next transaction against its last head: sent at once, the withdrawal would be tried
-    // on a state that has no such sub-account. (The Exchange page's "limit order, then cancel" is this.)
+    // on a state that has no such sub-account.
     const name = `e2e${Date.now() % 100000}`;
     const from = pushes.length;
     const result = await page.evaluate(async (name) => {
@@ -1933,6 +1912,12 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
 
                     await step("APPROVE: the user declines: the page goes back, the shop hears \"declined\", nothing is pushed, and the id is used up", async () => {
                         const from = pushes.length;
+                        // THE PERSON READS FOR MORE THAN TEN SECONDS BEFORE PRESSING. The page follows the supervisor's
+                        // `go` back to the asker only when it answers something the page asked; a rule that knew
+                        // only "a call was answered in the last ten seconds" left a slow reader on "You declined
+                        // this" (and, since the page reads by live queries and no call is answered before the
+                        // press, a fast one too): the press's own call, still open, is what the `go` answers.
+                        await tab.waitForTimeout(11000);
                         await Promise.all([backAtShop(tab), tab.getByTestId("approve-no").click()]);
                         await walletHere();
                         const r = await walletRequest(id);
@@ -1953,6 +1938,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                         await settled(tab);
                         const says = (await tab.getByTestId("approve-standing").innerText()).trim();
                         expect(says.includes(`@${SHOP} also asked to make payments like this one without asking again. That is not given here`) && !(await tab.getByTestId("approve-also").isVisible()), `the page says: ${says}`);
+                        // (As for the decline above: Approve pressed after more than ten seconds on the page still goes back.)
+                        await tab.waitForTimeout(11000);
                         await Promise.all([backAtShop(tab), tab.getByTestId("approve-yes").click()]);
                         await walletHere();
                         const given = await walletTab.evaluate(() => window.plugin.call("payment_permissions", window.page1));

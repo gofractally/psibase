@@ -120,7 +120,9 @@ set(UI_PROJECTS
     user/Mining/ui:Mining_js
     system/VirtualServer/ui:VServer_js
     system/Accounts/ui:Accounts_js
+    system/AuthDelegate/ui:AuthDelegate_js
     user/Profiles/ui:Profiles_js
+    user/Psi/ui:Psi_js
     user/Forum/ui:Forum_js
     user/Chat/ui:Chat_js
     user/Mail/ui:Mail_js
@@ -156,6 +158,15 @@ foreach(UI ${UI_PROJECTS})
     set(${TARGET_NAME}_DEP ${TARGET_NAME} ${OUTPUT_FILEPATH})
 endforeach()
 
+# auth-multi's "New shared account" page (packages/system/MultiAuth/ui/new): a page of the yarn project as the
+# ones above, whose one file is new.html (the site's index is the page of one shared account, ../site).
+add_page_build(AuthMultiNew_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/MultiAuth/ui/new
+    BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/MultiAuth/ui/new/dist/new.html
+    DEPENDS ${YARN_INSTALL_STAMP} CommonApiCommonLib_js
+    COMMAND yarn build
+)
+set(AuthMultiNew_js_DEP AuthMultiNew_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/MultiAuth/ui/new/dist/new.html)
+
 # The pages outside the yarn project. Each is built from its own directory
 # alone (--own-sources).
 set(IF_BUILD_NEEDED ${PSIBASE_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/packages/if-build-needed.mjs --own-sources)
@@ -166,14 +177,6 @@ add_page_build(Favor_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Favor/ui
     COMMAND ${IF_BUILD_NEEDED} "node build.mjs"
 )
 set(Favor_js_DEP Favor_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Favor/ui/dist/index.html)
-
-# The Exchange's page: plain files copied by Node alone (no Yarn, no
-# dependencies); a view of the exchange's client plugin.
-add_page_build(Exchange_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui
-    BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui/dist/index.html
-    COMMAND ${IF_BUILD_NEEDED} "node build.mjs"
-)
-set(Exchange_js_DEP Exchange_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui/dist/index.html)
 
 # PSIO's JavaScript (the pinned external/psio/js), built once for the build
 # directory: what prepares a page's queries (tools/pql-prepare.mjs and the
@@ -305,6 +308,46 @@ function(psibase_page_queries TARGET_NAME)
     # The page's own step waits for it.
     add_custom_command(OUTPUT ${WEB_APPS_DIR}/${TARGET_NAME}.stamp APPEND DEPENDS ${stamp})
 endfunction()
+
+# The wallet's page: its live queries (packages/user/Tokens/ui/src/queries),
+# prepared against the schema the wallet's client plugin publishes.
+set(TOKENS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Tokens)
+psibase_page_queries(Tokens_js
+    SCHEMA ${TOKENS_DIR}/client-plugin/api/schema.bin
+    SDL ${TOKENS_DIR}/client-plugin/api/schema.graphql
+    QUERIES ${TOKENS_DIR}/ui/src/queries
+    OUT ${TOKENS_DIR}/ui/src/generated
+)
+
+# The Resources page: its live queries (packages/system/VirtualServer/ui/src/queries),
+# prepared against the schema vserver's client plugin publishes.
+set(VSERVER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/VirtualServer)
+psibase_page_queries(VServer_js
+    SCHEMA ${VSERVER_DIR}/client-plugin/schema.bin
+    SDL ${VSERVER_DIR}/client-plugin/schema.graphql
+    QUERIES ${VSERVER_DIR}/ui/src/queries
+    OUT ${VSERVER_DIR}/ui/src/generated
+)
+
+# The App Store's page: its live queries (packages/user/AppStore/ui/src/queries),
+# each prepared against the schema its app's client plugin publishes. (The
+# Contacts page prepares its own when it is built: its pql-prepared.vite.ts.)
+set(APPSTORE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/AppStore)
+psibase_page_queries(AppStore_js
+    SCHEMA ${APPSTORE_DIR}/client-plugin/api/schema.bin
+    SDL ${APPSTORE_DIR}/client-plugin/api/schema.graphql
+    QUERIES ${APPSTORE_DIR}/ui/src/queries
+    OUT ${APPSTORE_DIR}/ui/src/generated
+)
+# psi's page: its live queries (packages/user/Psi/ui/src/queries), prepared the
+# same way against the schema psi's client plugin publishes.
+set(PSI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Psi)
+psibase_page_queries(Psi_js
+    SCHEMA ${PSI_DIR}/client-plugin/api/schema.bin
+    SDL ${PSI_DIR}/client-plugin/api/schema.graphql
+    QUERIES ${PSI_DIR}/ui/src/queries
+    OUT ${PSI_DIR}/ui/src/generated
+)
 
 # The example and test of the step above (tools/page-queries-example): a
 # page built as every yarn page is, with one prepared query. It is in no

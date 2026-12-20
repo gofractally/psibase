@@ -481,10 +481,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "btcrelay-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "btcrelay-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "btcrelay",
+ "btcrelay-client-api",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "btcrelay-pkg"
 version = "0.29.0"
 dependencies = [
  "btcrelay",
+ "btcrelay-query",
+]
+
+[[package]]
+name = "btcrelay-query"
+version = "0.29.0"
+dependencies = [
+ "btcrelay",
+ "psibase",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1078,6 +1113,12 @@ name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
+
+[[package]]
+name = "foldhash"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "form_urlencoded"
@@ -1923,6 +1964,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "p384"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe42f1670a52a47d448f14b6a5c61dd78fce51856e68edaa38f7ae3a46b8d6b6"
+dependencies = [
+ "ecdsa",
+ "elliptic-curve",
+ "primeorder",
+]
+
+[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2176,6 +2228,7 @@ dependencies = [
  "lazy_static",
  "mime_guess",
  "p256",
+ "p384",
  "paste",
  "pem",
  "percent-encoding",
@@ -2245,6 +2298,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "824a4a32ab0318fedcd1c101a8d644d157741c9de1cf716a94368e6447a67946"
 
 [[package]]
+name = "psibase_client_plugin"
+version = "0.29.0"
+dependencies = [
+ "paste",
+ "psio",
+]
+
+[[package]]
 name = "psibase_macros"
 version = "0.29.0"
 dependencies = [
@@ -2257,7 +2318,6 @@ name = "psibase_names"
 version = "0.29.0"
 dependencies = [
  "psibase-rust-workspace-hack",
- "seahash",
 ]
 
 [[package]]
@@ -2700,12 +2760,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
-name = "seahash"
-version = "4.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
-
-[[package]]
 name = "sec1"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2854,6 +2908,8 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash",
+ "indexmap",
  "itoa 1.0.19",
  "memchr",
  "serde",

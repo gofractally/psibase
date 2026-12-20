@@ -176,6 +176,28 @@ export type Standing = { there: boolean; producers: boolean };
 export const PRODUCERS_AUTH = "producers";
 /** The auth service of an account that one other account speaks for whole: its owner. */
 export const OWNED_AUTH = "auth-delg";
+/** The auth service of an account that several people approve for: a shared account. */
+export const SHARED_AUTH = "auth-multi";
+/** The page of an auth service where an account under it is made. */
+export const NEW_ACCOUNT_PATH = "/new.html";
+/**
+ * THE ACCOUNT'S PANEL, ITS ROWS THAT MAKE AN ACCOUNT under an auth service: which service, and the page of it that
+ * makes one. THE ONE PLACE where these services are named for it (`OWNED_AUTH`, `SHARED_AUTH`): a registry of the
+ * auth services that can make an account, when the network has one, replaces both names and this list is read from
+ * it. Whether a row's page is framed is the dock's rule as for any page (arrive.ts `mayFrame`): nothing here says so.
+ */
+export type MakeWay = { way: "make"; id: string; label: string; app: string; path: string };
+export const makeAccountWays = (): MakeWay[] => [
+    { way: "make", id: "me-make-owned", label: "＋ New account", app: OWNED_AUTH, path: NEW_ACCOUNT_PATH },
+    { way: "make", id: "me-make-shared", label: "＋ New shared account", app: SHARED_AUTH, path: NEW_ACCOUNT_PATH },
+];
+/**
+ * WHETHER A ROW OF THE DOCK'S OWN MENU OFFERS A PAGE OF `app`: read from the one list (`makeAccountWays`), and no
+ * name is written a second time. It frames nothing by itself. What it changes is in the dock's rule: for such an app
+ * the store's list does not count, and its page is framed where the chain says the producers speak for its account
+ * (arrive.ts `isNetworksOwn`, `offered`), so that a row the dock offers opens its page and not the store's.
+ */
+export const menuOffers = (app: string): boolean => makeAccountWays().some((row) => row.app === app);
 /** The most owners that are followed upward from an account (an app, the network's root, the producers). */
 export const MAX_OWNERS = 4;
 /**
@@ -203,9 +225,9 @@ export const standingAsked = async (account: string, authOf: (account: string) =
 // ---------------------------------------------------------------------
 // THE CHAIN'S ANSWERS.
 
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT = /^[a-z][a-z0-9-]{0,23}$/;
 /** An account's name as an owner may have it: a service's second account has a `+` and a digit after its name. */
-const OWNED_NAME = /^[a-z][a-z0-9-]{0,17}(\+[0-9])?$/;
+const OWNED_NAME = /^[a-z][a-z0-9-]{0,23}(\+[0-9])?$/;
 const LEVELS: ReadonlySet<string> = new Set(["none", "view", "propose", "approve"]);
 /**
  * A query service asked in GraphQL text through the dock's own host, FOR the signed-in account (asks.ts: there is no
@@ -347,7 +369,7 @@ export const roles: RolesHooks = {
                     const id = m.id;
                     const asked = m.action as { service?: unknown; method?: unknown; rawData?: unknown } | undefined;
                     const mine = handed.whole.find((a) => a.service === asked?.service && a.method === asked?.method && a.data === asked?.rawData);
-                    const plain = { headline: `${String(asked?.service ?? "").slice(0, 18)}: ${String(asked?.method ?? "").slice(0, 32)}`, detail: null };
+                    const plain = { headline: `${String(asked?.service ?? "").slice(0, 24)}: ${String(asked?.method ?? "").slice(0, 32)}`, detail: null };
                     void (mine ? request("roles-render", { account: handed.account, actions: [wire(mine)] }) : Promise.resolve(null)).then(
                         (said) => {
                             const line = said as { headline?: unknown; detail?: unknown } | null;

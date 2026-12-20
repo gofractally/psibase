@@ -1,7 +1,9 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
 
+import { useLiveQuery } from "@/hooks/use-live-query";
 import { useWallet } from "@/hooks/use-wallet";
+import { bridgeQuery } from "@/generated/bridge.pql";
+import { creditedQuery } from "@/generated/credited.pql";
 import { type NetworkId, networkOfBridge } from "@/lib/bitcoin/networks";
 import {
     type DepositPayment,
@@ -9,57 +11,48 @@ import {
     depositPayments,
     depositsInProgress,
     onBridgeNetwork,
+    outpointOf,
 } from "@/lib/bridge";
 import { bridgePlugin } from "@/lib/bridge-plugin";
 import { isMock } from "@/lib/keys-select";
 
 export interface BridgeState {
-    /** Undefined until the plugin has answered. */
+    /** Undefined until the plugin has answered (or while it cannot). */
     overview: Overview | undefined;
-    error: Error | null;
+    /** Why there is nothing to show, in the plugin's words; undefined: nothing failed. */
+    error: string | undefined;
     /** The Bitcoin network the bridge holds its bitcoin on, where the wallet knows it. */
     network: NetworkId | undefined;
     /** The wallet is looking at that network: bitcoin can be moved in and out. */
     sameNetwork: boolean;
     /** The wallet's payments to the account's deposit addresses that the bridge has not credited yet. */
     deposits: DepositPayment[];
-    /** Reads the bridge again. */
-    refresh: () => void;
+    /** Opens the page's queries anew: what "Try again" presses, and nothing else calls. */
+    retry: () => void;
 }
 
-const KEY = ["btc", "bridge"];
+const NO_VARIABLES = {};
 
 /**
- * What the bridge holds for the signed-in account, read through the app's
- * client plugin AS THAT ACCOUNT (`callAs`: a page that shows one account
- * never acts as another). It is read when the page opens, when the plugin
- * says something changed, and again whenever the wallet has looked at
- * Bitcoin (which is when a deposit's confirmations can have moved).
+ * What the bridge holds for the signed-in account: the answer of the page's
+ * live query (src/queries/bridge.graphql), which the app's client plugin
+ * answers at once and again whenever it changes. THIS HOOK READS NOTHING
+ * AND DECIDES NOTHING ABOUT WHEN TO READ: it names the query, and joins the
+ * answer with what the wallet half knows of Bitcoin (which of the wallet's
+ * payments went to the account's deposit addresses; the bridge is asked,
+ * by a second live query, which of those it has credited).
  */
 export const useBridge = (): BridgeState => {
     const { status, network, scan } = useWallet();
-    const queryClient = useQueryClient();
     const account = status?.account ?? null;
     const enabled = !isMock() && account !== null;
+    const plugin = enabled ? bridgePlugin() : undefined;
 
-    const overviewQuery = useQuery({
-        queryKey: [...KEY, "overview", account],
-        queryFn: () => bridgePlugin().callAs(account, "overview", {}),
-        enabled,
-        staleTime: 5_000,
-        retry: 1,
-    });
-    const overview = overviewQuery.data;
-
-    useEffect(() => {
-        if (!enabled) return;
-        return bridgePlugin().on("changed", () => void queryClient.invalidateQueries({ queryKey: KEY }));
-    }, [enabled, queryClient]);
-    // The wallet looked at Bitcoin again: the bridge may have moved too.
-    // (`scan` is a new record each time the wallet has looked.)
-    useEffect(() => {
-        if (enabled && scan !== undefined) void queryClient.invalidateQueries({ queryKey: KEY });
-    }, [enabled, scan, queryClient]);
+    const live = useLiveQuery(plugin, "bridge", bridgeQuery, enabled ? NO_VARIABLES : undefined, account);
+    const overview = useMemo((): Overview | undefined => {
+        const data = live.data;
+        return data && data.bridge && data.mine ? { user: data.user, bridge: data.bridge, mine: data.mine } : undefined;
+    }, [live.data]);
 
     const bridgeNetwork = overview?.bridge.ready ? networkOfBridge(overview.bridge.network) : undefined;
     const sameNetwork = onBridgeNetwork(network.id, bridgeNetwork);
@@ -74,24 +67,20 @@ export const useBridge = (): BridgeState => {
                 : [],
         [sameNetwork, scan, overview],
     );
-    const asked = payments.map((p) => `${p.txid}:${p.vout}`).join(",");
-    const creditedQuery = useQuery({
-        queryKey: [...KEY, "credited", account, asked],
-        queryFn: () =>
-            bridgePlugin().callAs(account, "credited", {
-                outpoints: payments.map((p) => ({ txid: p.txid, vout: p.vout })),
-            }),
-        enabled: enabled && payments.length > 0,
-        staleTime: 5_000,
-        retry: 1,
-    });
+    // (A new list only when the outputs asked about are others: the query is named by its variables.)
+    const asked = payments.map(outpointOf).join(",");
+    const outpoints = useMemo(() => (asked ? { outpoints: asked.split(",") } : undefined), [asked]);
+    const credited = useLiveQuery(plugin, "credited", creditedQuery, outpoints, null);
 
     return {
         overview,
-        error: overviewQuery.error ?? creditedQuery.error,
+        error: live.error ?? credited.error,
         network: bridgeNetwork,
         sameNetwork,
-        deposits: depositsInProgress(payments, creditedQuery.data),
-        refresh: () => void queryClient.invalidateQueries({ queryKey: KEY }),
+        deposits: depositsInProgress(payments, credited.data?.credited),
+        retry: () => {
+            live.retry();
+            credited.retry();
+        },
     };
 };

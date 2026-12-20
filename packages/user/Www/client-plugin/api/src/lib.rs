@@ -59,7 +59,7 @@ pub struct NetworkApp {
 /// in a terminal. Which of them a network HAS is asked of the network
 /// (`apps`); one that is not installed is not shown.
 pub const CANDIDATES: &[&str] = &[
-    "ipfs", "favor", "exchange", "contacts", "profiles", "vserver",
+    "ipfs", "favor", "contacts", "profiles", "vserver",
     // The network's own terminal page (gofractally/psibase#2439).
     "cli",
 ];

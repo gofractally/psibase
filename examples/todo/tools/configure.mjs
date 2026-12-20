@@ -31,11 +31,10 @@ const fail = (text) => {
 
 const app = JSON.parse(readFileSync(join(root, "psibase.json"), "utf8"));
 const account = app.account;
-// An account name: lower-case letters, digits and hyphens, starting with a
-// letter, at most 18 characters. (The chain has the last word: a few longer
-// or rarer names exist. This catches typing mistakes early.)
-if (typeof account !== "string" || !/^[a-z][a-z0-9-]{0,17}$/.test(account)) {
-    fail(`"account" in psibase.json must be an account name (a-z, 0-9, -; at most 18 characters), not ${JSON.stringify(account)}`);
+// The app's primary account is used as its subdomain.
+if (typeof account !== "string" || !/^[a-z][a-z0-9-]{0,23}$/.test(account) ||
+    account.endsWith("-") || account.includes("--")) {
+    fail(`"account" in psibase.json must be an account name (a-z, 0-9, single internal hyphens, at most 24 characters). Received ${JSON.stringify(account)}`);
 }
 
 // file, what follows the name on the line, how many such lines there are

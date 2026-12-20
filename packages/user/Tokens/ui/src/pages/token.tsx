@@ -338,7 +338,7 @@ const Details = ({
  * beside the token list, with its head laid out across.
  */
 export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
-    const { user, wallet, fuel, stamp } = useWallet();
+    const { user, wallet } = useWallet();
     const [open, setOpen] = useState(false);
     // The rows whose details are open, and how many rows are read.
     const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
@@ -354,13 +354,7 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
     const lookup = useToken(tokenId, held === undefined);
     const token = held ?? lookup.data ?? undefined;
     // The token's balances in their three groups, as the plugin says them.
-    const groups = useGroups(
-        user,
-        token === undefined ? undefined : tokenId,
-        fuel,
-        stamp,
-        rows,
-    );
+    const groups = useGroups(user, token === undefined ? undefined : tokenId, rows);
     // Whether the user has accepted the token: the plugin's answer says;
     // until it is here the live wallet does for the balances it holds,
     // and where it has no balance of the token the chain is asked (which
@@ -570,7 +564,7 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                     funds it: it then stands under what the user holds for
                     others. */}
                 {!cancelled && accepted && (
-                    <SetUpEscrow tokenId={tokenId} me={user} onDone={actions.again} />
+                    <SetUpEscrow tokenId={tokenId} me={user} />
                 )}
                 <RowActionDialog
                     user={user}

@@ -12,7 +12,7 @@ use psibase_app_keys as keys;
 
 /// An account's number; None for what is not an account's name.
 pub fn number_of(name: &str) -> Option<u64> {
-    (!name.is_empty() && name.len() <= 18)
+    (!name.is_empty() && name.len() <= 24)
         .then(|| roots::number_of(name))
         .flatten()
 }
