@@ -74,6 +74,7 @@ before anything is booted.
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -2806,6 +2807,236 @@ def two_terminals_of_one_process(bob, terminal):
     w.close()
 
 
+class Dumps:
+    """A headless terminal's dumps AS THEY COME, each with the time it came
+    (seconds since the terminal was started), so that a driver can do
+    something between two of them: it waits for what the terminal shows,
+    and for no time to pass. It can also be asked whether the terminal has
+    written anything it has not read yet (`untouched`): that is how a
+    driver knows that what it just did came BEFORE the terminal's next
+    dump. The terminal's error output is taken too."""
+
+    def __init__(self, process):
+        self.process = process
+        self.began = time.monotonic()
+        self.dumps = []       # (the screen, when it came), in the order written
+        self.unread = b''     # what came after the last whole dump
+        self.rest = None      # what was written after the last dump, once the output ended
+        self.ended = None     # when the output ended
+        self.error = ''
+        self.came = threading.Condition()
+        # (The pipe itself, not the text reader over it: nothing is ever held where `untouched` cannot see it.)
+        self.pipe = process.stdout.fileno()
+        self.readers = [threading.Thread(target=self._output, daemon=True), threading.Thread(target=self._errors, daemon=True)]
+        for reader in self.readers:
+            reader.start()
+
+    def now(self):
+        return time.monotonic() - self.began
+
+    def _output(self):
+        while True:
+            select.select([self.pipe], [], [])
+            with self.came:
+                data = os.read(self.pipe, 65536)
+                if not data:
+                    self.rest, self.ended = self.unread.decode('utf-8', 'replace'), self.now()
+                    self.came.notify_all()
+                    return
+                self.unread += data
+                while b'\n----\n' in self.unread:
+                    screen, _, self.unread = self.unread.partition(b'\n----\n')
+                    self.dumps.append((screen.decode('utf-8', 'replace') + '\n', self.now()))
+                self.came.notify_all()
+
+    def _errors(self):
+        self.error = self.process.stderr.read()
+
+    def _until(self, there, bound):
+        # (`bound`: a terminal that has not got there by then is ended, so that no run waits for ever. It is
+        # no wait for something to happen: what is waited for is said by the reader, the moment it comes.)
+        with self.came:
+            if not self.came.wait_for(lambda: there() or self.ended is not None, timeout=bound):
+                self.process.kill()
+                self.came.wait_for(lambda: self.ended is not None, timeout=10)
+
+    def dump(self, index, bound=120):
+        """The screen of the dump number `index` (from 0), waited for. None: the terminal's output ended
+        without it."""
+        self._until(lambda: len(self.dumps) > index, bound)
+        with self.came:
+            return self.dumps[index][0] if len(self.dumps) > index else None
+
+    def untouched(self, count):
+        """Whether, NOW, the terminal has written nothing after its first `count` dumps: nothing more was
+        read, and nothing waits in the pipe (asked of the pipe while the reader is held off). What a driver
+        did before it asked this, it did before the terminal's next dump was written."""
+        with self.came:
+            return (len(self.dumps) == count and not self.unread and self.ended is None
+                    and not select.select([self.pipe], [], [], 0)[0])
+
+    def end(self, bound=120):
+        """The terminal's end, waited for: (what it wrote after its last dump, its error output)."""
+        self._until(lambda: False, bound)
+        try:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+        for reader in self.readers:
+            reader.join(timeout=10)
+        return self.rest or '', self.error
+
+    def stop(self):
+        """A terminal that still runs is ended: a driver that failed leaves none behind."""
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+
+    def when(self, index):
+        return '%.2f' % self.dumps[index][1] if len(self.dumps) > index else 'never'
+
+
+def signed_in_elsewhere(bob, terminal, signed_out):
+    """Signed in as somebody in another terminal: a terminal that sat there
+    (nobody signed in, the landing page, a row chosen) shows nothing new
+    while no key is pressed, says who the home is now at its next key, and
+    does not go on as them before Enter; the key is not theirs.
+    (Where nobody is signed in, a terminal has a broker of its own in
+    either mode: nobody tells it, and it reads the home on no clock.)
+    `signed_out`: this home's signed-out screen of a moment ago.
+
+    NO CLOCK DECIDES THE ORDER HERE. The check was once a race of two
+    clocks: the terminal typed its first key `wait:1500` after its opening
+    pause, which on the landing page lasts its whole 5 s, and the driver
+    signed bob in 4 s after starting it. So the key came AFTER the sign-in,
+    the terminal rightly said so at that key, and "nothing new with no key
+    pressed" was red with nothing wrong in clpsi. Now:
+
+      1. The terminal takes a key (Down) and dumps. The driver reads the
+         terminal's output as it comes, and signs bob in when it HAS that
+         dump: the key was before the sign-in.
+      2. The terminal then waits for its own screen to show a later block
+         of the chain (`until:`; the landing page shows the head block,
+         which ticks with no key pressed) and dumps again. When the
+         sign-in has returned, the driver asks whether the terminal has
+         written anything since its first dump (`Dumps.untouched`):
+         nothing, so that second dump, when it comes, was written AFTER
+         the sign-in, by a terminal that went on stepping and drawing
+         (its block is a later one) with no key pressed. THE NOTICE IS
+         NOT ON IT.
+      3. The key `1`: the notice, on the whole screen. A second later
+         Enter, which ends the session.
+
+    A round in which the order cannot be told is no verdict and is played
+    again, at most twice (the terminal had already written its second dump
+    when the sign-in returned; or it came to its `until:` after the block
+    it waits for had gone by: a machine under load). Nothing is asserted
+    of such a round.
+
+    The one `wait:` left is before the Enter and is clpsi's own rule, on
+    the terminal's own clock: an Enter counts 0.7 s after the notice came
+    up. Nothing of another process is waited for there.
+
+    A clpsi that reads the home's session at a step of its own shows the
+    notice in place of the landing page: the block the terminal waits for
+    never shows, its `until:` gives up, the notice is on what it wrote
+    last, and the check is red. (The first key was `2`, "a number half
+    typed": in a list of fewer than twenty apps a `2` opens the second
+    app at once. Down leaves the landing page, and its head block, in
+    front.)
+
+    A red check says what it saw: of every round the times, the screens
+    and the terminal's error output."""
+    notice = 'clpsi: this home is now signed in as bob (changed in another terminal).'
+
+    def block_on(screen):
+        found = re.search(r'block #(\d+)', screen or '')
+        return int(found.group(1)) if found else None
+
+    def top(screen):
+        return ((screen or '').splitlines() or [''])[0]
+
+    def played(seen):
+        # The block the terminal waits for: the landing page says `block #<number>`, and the text waited for
+        # is that without its last digit, so it is on the screen for ten blocks and cannot be stepped over.
+        # It begins 12 to 21 blocks after `seen`: the terminal's first dump comes 7 s after its start.
+        tens = (seen + 21) // 10 if seen is not None else None
+        waits_for = 'block_#%d' % tens if tens is not None else 'block_#'
+        other = terminal('Down dump until:%s dump text:1 dump wait:1000 Enter' % waits_for)
+        shown = Dumps(other)
+        r = {'shown': shown, 'waits for': waits_for.replace('_', ' '), 'at': {}, 'sure': False, 'idle': None, 'key': None, 'last': '', 'err': ''}
+        try:
+            r['before'] = shown.dump(0)
+            if r['before'] is not None:
+                r['at']['sign-in begun'] = shown.now()
+                bob.clpsi('login', 'bob')
+                r['at']['sign-in ended'] = shown.now()
+                r['sure'] = shown.untouched(1)
+            r['idle'] = shown.dump(1)
+            r['key'] = shown.dump(2)
+            r['last'], r['err'] = shown.end()
+        finally:
+            shown.stop()
+        # No verdict: the second dump was (or may have been) written before the sign-in returned; or the
+        # terminal gave up waiting for a block that had gone by before it looked, with no notice on its screen.
+        late = (r['idle'] is None and 'never showed' in r['err'] and notice not in r['last'] and tens is not None
+                and (block_on(r['last']) or 0) >= tens * 10 + 10)
+        r['verdict'] = r['before'] is None or (r['sure'] and not late)
+        r['why not'] = '' if r['verdict'] else ('the block it waits for had gone by when it looked' if late
+                                                else 'it had written past its first dump when the sign-in returned')
+        return r
+
+    def times(r):
+        def at(name):
+            return '%.2f' % r['at'][name] if name in r['at'] else 'never'
+        shown = r['shown']
+        return ('times, in seconds since the terminal was started: dumped after its key at %s; `clpsi login bob` from %s to %s (the terminal had '
+                '%s since that dump); it waited for `%s` and dumped, no key pressed, at %s; dumped after the key `1` at %s; its output ended at %s'
+                % (shown.when(0), at('sign-in begun'), at('sign-in ended'), 'written nothing' if r['sure'] else 'WRITTEN, or may have,',
+                   r['waits for'], shown.when(1), shown.when(2), 'never' if shown.ended is None else '%.2f' % shown.ended))
+
+    rounds = []
+    seen = block_on(signed_out)
+    while True:
+        rounds.append(played(seen))
+        r = rounds[-1]
+        if r['verdict'] or len(rounds) == 3:
+            break
+        # Again, from the signed-out home: the round signed bob in.
+        print('  no verdict (%s): played again. %s' % (r['why not'], times(r)))
+        bob.clpsi('logout')
+        seen = block_on(bob.headless('dump', size='110x24', app=None))
+    print('  ' + times(r))
+    before, idle, key, err = r['before'], r['idle'], r['key'], r['err']
+
+    def saw():
+        def screen(name, text):
+            if text is None:
+                return ['%s: NOT WRITTEN' % name]
+            return (['%s (%s):' % (name, 'THE NOTICE IS ON IT' if notice in text else 'no notice on it')]
+                    + ['    | ' + line.rstrip() for line in text.splitlines() if line.strip()])
+        lines = ['WHAT THE CHECK SAW, in %d round%s.' % (len(rounds), '' if len(rounds) == 1 else 's')]
+        for number, each in enumerate(rounds):
+            lines += ['ROUND %d%s. %s' % (number + 1, '' if each['verdict'] else ' (NO VERDICT: %s)' % each['why not'], times(each))]
+            lines += screen('the screen before the sign-in (one key was pressed: Down)', each['before'])
+            lines += screen('the screen after the sign-in, no key pressed since', each['idle'])
+            lines += screen('the screen after the key `1`', each['key'])
+            lines += screen('what the terminal wrote after its last dump', each['last'])
+            lines += ['the terminal\'s error output: ' + (each['err'].strip() or '(nothing)')]
+        return '\n'.join(lines)
+
+    def said(condition, what):
+        check(condition, what if condition else what + '\n' + saw())
+
+    said(r['verdict'] and before is not None and idle is not None and 'not signed in' in top(before) and notice not in before
+         and 'not signed in' in top(idle) and notice not in idle and (block_on(idle) or 0) > (block_on(before) or 0) > 0,
+         'signed in elsewhere as bob: a terminal where nobody is signed in reads the home on no clock: nothing new with no key pressed')
+    said(key is not None and notice in key and 'Press Enter to continue as bob.' in key and 'Wallet' not in key,
+         'its next key: said on the whole screen, with who, before anything goes on; a key that is not Enter opens nothing as the new user')
+    said('this home is now signed in as bob (changed in another terminal)' in err, 'Enter ends the old session, which says why: ' + err.strip()[-70:])
+
+
 def c18_two_terminals(bob):
     print('C18: two clpsi of one user on one home: the user\'s lock, the second view says it is one, and a sign-out in one ends the other\'s session')
 
@@ -2905,21 +3136,7 @@ def c18_two_terminals(bob):
     signed_out = bob.headless('wait:1500 dump', size='110x24', app=None)
     check('not signed in' in signed_out.splitlines()[0], 'and the next screen of this home is the signed-out one')
 
-    # Signed in as somebody in another terminal: a terminal that sat
-    # there (signed out, a number half typed) says who the home is now and
-    # does not go on as them before Enter; the half-typed keys are not theirs.
-    # (Where nobody is signed in, a terminal has a broker of its own in
-    # either mode: nobody tells it, and it says so at its next key.)
-    other = terminal('wait:1500 text:2 wait:9000 dump text:1 wait:1000 dump Enter wait:5000 dump')
-    time.sleep(4)
-    bob.clpsi('login', 'bob')
-    out, err = ended(other)
-    parts = out.split('\n----\n')
-    notice = 'clpsi: this home is now signed in as bob (changed in another terminal).'
-    check(len(parts) >= 2 and notice not in parts[0], 'signed in elsewhere as bob: a terminal where nobody is signed in reads the home on no clock: nothing new with no key pressed')
-    check(len(parts) >= 2 and notice in parts[1] and 'Press Enter to continue as bob.' in parts[1] and 'Wallet' not in parts[1],
-          'its next key: said on the whole screen, with who, before anything goes on; a key that is not Enter opens nothing as the new user')
-    check('this home is now signed in as bob (changed in another terminal)' in err, 'Enter ends the old session, which says why: ' + err.strip()[-70:])
+    signed_in_elsewhere(bob, terminal, signed_out)
     back = bob.headless('until:Your_apps dump', size='110x24', app=None)
     check('bob @' in back.splitlines()[0] and 'second view' not in back, 'and bob is signed in on this home again, in a first view')
     w = bob.session('tokens')
