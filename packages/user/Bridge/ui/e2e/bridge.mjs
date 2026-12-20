@@ -1553,20 +1553,32 @@ const dockHome = async (p) => {
     await p.page.locator('#panel-net.open [data-do="desktop"]:visible').first().click({ timeout: T });
     await p.page.waitForSelector("#desktop:not([hidden])", { timeout: T });
 };
-/** The account's apps as the dock lists them (the rows of "Your apps"): each app's account and its name. */
-const dockApps = (p) => p.page.evaluate(() => Object.fromEntries([...document.querySelectorAll("#tiles [data-open]")].map((t) => [t.getAttribute("data-open"), t.querySelector("b")?.textContent ?? ""])));
 /**
- * An app that is not among the account's apps is added as a person adds one: "Add", in the store's list on the dock's
- * front page. Whether it was added now. (The Bridge is not among a new account's apps.)
+ * The account's apps as the dock shows them (the icons of its home screen, which are in the page once that screen has
+ * been in front: in sight, or behind the store's list): each app's account and its name.
+ */
+const dockApps = async (p) => {
+    await dockHome(p);
+    await p.page.waitForSelector("#track .slot", { state: "attached", timeout: T });
+    return p.page.evaluate(() => Object.fromEntries([...document.querySelectorAll("#track .slot")].map((slot) => [slot.dataset.key, slot.querySelector(".name")?.textContent ?? ""])));
+};
+/**
+ * An app that is not among the account's apps is added as a person adds one: "Add", in the store's list behind the
+ * App Store's icon on the dock's home screen. Whether it was added now. (The Bridge is not among a new account's apps.)
  */
 const addToDock = async (p, app) => {
     await p.page.waitForFunction(() => window.__home?.store?.read === true, null, { timeout: 60000 });
     if (app in (await dockApps(p))) return false;
     await dockHome(p);
-    const add = p.page.locator(`#desktop [data-add="${app}"]`);
-    if (!(await add.count())) throw new Error(`${app} is neither among ${p.name}'s apps (${Object.keys(await dockApps(p)).join(", ")}) nor in the store's list on the dock's front page`);
-    await add.click();
-    await p.page.waitForSelector(`#tiles [data-open="${app}"]`, { timeout: 60000 });
+    // (The store's list stays up where it was left; where it is not, the App Store's icon brings it.)
+    if (!(await p.page.locator("#store-screen:not([hidden])").isVisible())) await p.page.locator('#track .slot[data-key="appstore"] .launch').click({ timeout: T });
+    await p.page.waitForSelector("#store-screen:not([hidden])", { timeout: T });
+    await p.page.waitForSelector(`#store-screen [data-store-app="${app}"]`, { timeout: T }).catch(() => {});
+    const add = p.page.locator(`#store-screen [data-add="${app}"]`);
+    if (!(await add.count())) throw new Error(`${app} is neither among ${p.name}'s apps (${Object.keys(await dockApps(p)).join(", ")}) nor in the store's list behind the App Store's icon`);
+    await add.first().click();
+    // (Added: its icon is on the home screen, behind the list.)
+    await p.page.waitForSelector(`#track .slot[data-key="${app}"]`, { state: "attached", timeout: 60000 });
     return true;
 };
 /**
@@ -1635,7 +1647,7 @@ const DOCK_AMOUNT = process.env.DOCK_AMOUNT ?? "3";
 
 if (process.env.DOCK !== "0") {
     let tabA = [];
-    await step("D1", `the dock of chain A opens as ${NAME.A} and lists the Wallet among the account's apps; the Bridge is in the store's list on the front page, and “Add” puts it among them as Token Bridge; the Wallet, opened from the bar, runs in a frame and shows the account's tokens`, a, async (page) => {
+    await step("D1", `the dock of chain A opens as ${NAME.A} and lists the Wallet among the account's apps; the Bridge is in the store's list behind the App Store's icon, and “Add” puts it among them as Token Bridge; the Wallet, opened from the bar, runs in a frame and shows the account's tokens`, a, async (page) => {
         tabA = watchTab(a);
         const pressed = await enterDock(a);
         const before = Object.values(await dockApps(a));

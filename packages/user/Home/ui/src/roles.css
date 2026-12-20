@@ -24,7 +24,7 @@ body[data-width="narrow"][data-role="1"] #top { grid-template-columns: auto minm
 /* The Roles section of the account's panel. */
 .item.role-row { gap: 9px; }
 .item.role-row > div { display: grid; min-width: 0; }
-.item.role-row small { color: var(--dim); }
+.item.role-row small { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item .lvl { margin-left: auto; }
 .item .waits { margin-left: auto; font-size: 12px; font-weight: 650; color: var(--warn); white-space: nowrap; }
 .item .waits + .lvl { margin-left: 0; }
@@ -60,8 +60,13 @@ body[data-width="narrow"] #ask-layer { height: 260px; }
 /* A send in a role: the window has no page of another app's, only the layer's own. */
 #ask[data-own] #ask-body { display: none; }
 #ask[data-own] #ask-role { width: min(var(--ask-w), 100%); background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 12px 12px; overflow: hidden; }
-/* (As tall as the window leaves under its title, strip and foot: the layer's own page keeps its buttons in reach; a longer page scrolls in its frame.) */
-#ask[data-own] #ask-layer { height: min(640px, calc(100vh - 230px)); min-height: 220px; }
+/* (As tall as the window leaves under its title, strip and foot: the layer's own page keeps its buttons in reach; a longer page scrolls in its frame.
+   THE DOCK'S OWN FOOT IS NEVER PUSHED OUT OF THE WINDOW: where the title bar's sentence runs to many lines, on a phone and with long names, it is
+   the layer's page that gives way, down to a height a line and a button of its own still fit in.) */
+#ask[data-own] #ask-role { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; }
+#ask[data-own] #ask-layer-box:not(:empty) { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; }
+#ask[data-own] #ask-layer { flex: 0 1 min(640px, calc(100vh - 230px)); height: auto; min-height: 120px; }
+#ask[data-own] #ask-approve, #ask[data-own] #ask-role-foot { flex: none; }
 /* The dock's own notice after a send in a role became a proposal. */
 #role-note { position: fixed; z-index: 30; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; max-width: min(560px, calc(100vw - 24px)); padding: 10px 14px; background: var(--card); color: var(--ink, inherit); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 28px rgba(0, 0, 0, .18); font-size: 14px; }
 
@@ -73,9 +78,16 @@ body[data-width="narrow"] #ask-layer { height: 260px; }
 /* THE DOCK'S OWN APPROVAL before a key is used in a role's send that no layer asked about on a page of its own
    (roles-core.ts `mustApprove`): every action the app asked for, each with its argument behind "Details". */
 #ask-approve { width: 100%; max-height: min(46vh, 360px); overflow: auto; background: var(--card); }
+/* The dock's own sentence of what "Approve" does, and its line that says whose naming the list under it is (approvals.ts). */
+#ask-approve-says { margin: 0; padding: 12px 16px 2px; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+#ask-approve-named { display: block; padding: 8px 16px 0; color: var(--soft); font-size: 12px; line-height: 1.35; }
 #ask-approve-list { list-style: none; margin: 0; padding: 4px 16px; }
 #ask-approve-list li { padding: 8px 0; border-top: 1px solid var(--line); }
 #ask-approve-list li:first-child { border-top: 0; }
 #ask-approve-list .what { display: block; font-weight: 600; overflow-wrap: anywhere; }
 #ask-approve-list summary { display: inline-flex; align-items: center; min-height: 44px; color: var(--acc); cursor: pointer; }
+/* A send that was refused: the reason somebody else gave, under the dock's line of who gave it. */
+#ask-said { display: grid; gap: 6px; }
+#ask-said-by { color: var(--soft); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
+#ask-said-text { overflow-wrap: anywhere; }
 #ask-approve-list code { display: block; padding: 0 0 8px; font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }

@@ -28,13 +28,18 @@ fn kept(name: &str, bytes: &[u8]) {
 #[test]
 fn the_pages_query_and_its_answers() {
     let mut node = sample();
-    node.propose(
+    let (own, _) = node.propose(
         "larimerllc",
         "alice",
         "",
         &[("tokens", "credit"), ("invite", "send")],
     );
     node.set_record("famtrust", &[("alice", 1), ("bob", 3), ("carol", 3)], 2, 2);
+    // What has its approvals: her own proposal, which bob approves too (hers
+    // to send), and one of the account she only views (not hers to send).
+    node.approve(own, "bob");
+    let (roof, _) = node.propose("famtrust", "bob", "the roof", &[("tokens", "credit")]);
+    node.approve(roof, "carol");
     // Somebody is invited to an account of hers; and she is invited to one she is not in.
     node.invite_members("larimerllc", &[("erin", 3)], "bob");
     node.set_record("bookclub", &[("bob", 3), ("carol", 3), ("dave", 1)], 2, 2);

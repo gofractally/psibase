@@ -1,0 +1,29 @@
+# THE CLIENT PLUGIN OF THE APP OF HOME'S NODE WALK OF "BACKGROUND TRANSACTIONS" (../../background.mjs), and of
+# nothing else. It is the four `bg_*` methods of clpsi's test plugin (rust/clpsi/tests/echo-plugin), with ONE
+# difference: that plugin takes the action's packed arguments from whoever calls it, and a page has nothing to pack
+# them with; this one sends its own service's one action (../service: `stamp`) and packs it itself, with psio.
+#
+# Built by hand from this manifest for wasm32-unknown-unknown (the walk's head says how) and copied to
+# ../dist/client/client-plugin.wasm, where the package (../service/Cargo.toml) takes it from. It is in no build.
+[package]
+name = "stamp-card-plugin"
+description = "background.mjs: a client plugin that asks for background transactions and sends one of its own accord"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+doctest = false
+
+[dependencies]
+psibase_client_plugin = { path = "../../../../../../../rust/psibase_client_plugin" }
+psio = { path = "../../../../../../../external/psio/rust/psio" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
