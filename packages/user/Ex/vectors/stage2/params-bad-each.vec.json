@@ -12,42 +12,192 @@
       "time": 1000,
       "sender": "ex",
       "action": "setParams",
-      "args": { "market": 0, "params": { "speedPpm": 25000, "slowWindow": 0, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8 } },
+      "args": {
+        "market": 0,
+        "params": {
+          "speedPpm": 25000,
+          "slowWindow": 0,
+          "exitRatePpm": 50000,
+          "exitDay": 86400,
+          "exitGapCap": 600,
+          "exitGenerationsMax": 8,
+          "openMarginPpm": 1250000,
+          "maintMarginPpm": 55000,
+          "penaltyPpm": 1000,
+          "debtLimitPpm": 500000,
+          "stepCapPpm": 1000000,
+          "stepsMax": 32,
+          "minBorrow": 10000,
+          "ratePeriod": 3600,
+          "rateGainPpm": 125000,
+          "rateMaxStepPpm": 50000,
+          "rateTargetPpm": 105573,
+          "rateFloorPpm": 5000,
+          "rateCeilingPpm": 5000000,
+          "rateInitialPpm": 50000,
+          "rateCatchupMax": 512
+        }
+      },
       "expect": { "refused": "bad params" }
     },
     {
       "time": 1001,
       "sender": "ex",
       "action": "setParams",
-      "args": { "market": 0, "params": { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 0, "exitGapCap": 600, "exitGenerationsMax": 8 } },
+      "args": {
+        "market": 0,
+        "params": {
+          "speedPpm": 25000,
+          "slowWindow": 600,
+          "exitRatePpm": 50000,
+          "exitDay": 0,
+          "exitGapCap": 600,
+          "exitGenerationsMax": 8,
+          "openMarginPpm": 1250000,
+          "maintMarginPpm": 55000,
+          "penaltyPpm": 1000,
+          "debtLimitPpm": 500000,
+          "stepCapPpm": 1000000,
+          "stepsMax": 32,
+          "minBorrow": 10000,
+          "ratePeriod": 3600,
+          "rateGainPpm": 125000,
+          "rateMaxStepPpm": 50000,
+          "rateTargetPpm": 105573,
+          "rateFloorPpm": 5000,
+          "rateCeilingPpm": 5000000,
+          "rateInitialPpm": 50000,
+          "rateCatchupMax": 512
+        }
+      },
       "expect": { "refused": "bad params" }
     },
     {
       "time": 1002,
       "sender": "ex",
       "action": "setParams",
-      "args": { "market": 0, "params": { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 1000001, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8 } },
+      "args": {
+        "market": 0,
+        "params": {
+          "speedPpm": 25000,
+          "slowWindow": 600,
+          "exitRatePpm": 1000001,
+          "exitDay": 86400,
+          "exitGapCap": 600,
+          "exitGenerationsMax": 8,
+          "openMarginPpm": 1250000,
+          "maintMarginPpm": 55000,
+          "penaltyPpm": 1000,
+          "debtLimitPpm": 500000,
+          "stepCapPpm": 1000000,
+          "stepsMax": 32,
+          "minBorrow": 10000,
+          "ratePeriod": 3600,
+          "rateGainPpm": 125000,
+          "rateMaxStepPpm": 50000,
+          "rateTargetPpm": 105573,
+          "rateFloorPpm": 5000,
+          "rateCeilingPpm": 5000000,
+          "rateInitialPpm": 50000,
+          "rateCatchupMax": 512
+        }
+      },
       "expect": { "refused": "bad params" }
     },
     {
       "time": 1003,
       "sender": "ex",
       "action": "setParams",
-      "args": { "market": 0, "params": { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 0 } },
+      "args": {
+        "market": 0,
+        "params": {
+          "speedPpm": 25000,
+          "slowWindow": 600,
+          "exitRatePpm": 50000,
+          "exitDay": 86400,
+          "exitGapCap": 600,
+          "exitGenerationsMax": 0,
+          "openMarginPpm": 1250000,
+          "maintMarginPpm": 55000,
+          "penaltyPpm": 1000,
+          "debtLimitPpm": 500000,
+          "stepCapPpm": 1000000,
+          "stepsMax": 32,
+          "minBorrow": 10000,
+          "ratePeriod": 3600,
+          "rateGainPpm": 125000,
+          "rateMaxStepPpm": 50000,
+          "rateTargetPpm": 105573,
+          "rateFloorPpm": 5000,
+          "rateCeilingPpm": 5000000,
+          "rateInitialPpm": 50000,
+          "rateCatchupMax": 512
+        }
+      },
       "expect": { "refused": "bad params" }
     },
     {
       "time": 1004,
       "sender": "ex",
       "action": "setParams",
-      "args": { "market": 0, "params": { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 33 } },
+      "args": {
+        "market": 0,
+        "params": {
+          "speedPpm": 25000,
+          "slowWindow": 600,
+          "exitRatePpm": 50000,
+          "exitDay": 86400,
+          "exitGapCap": 600,
+          "exitGenerationsMax": 33,
+          "openMarginPpm": 1250000,
+          "maintMarginPpm": 55000,
+          "penaltyPpm": 1000,
+          "debtLimitPpm": 500000,
+          "stepCapPpm": 1000000,
+          "stepsMax": 32,
+          "minBorrow": 10000,
+          "ratePeriod": 3600,
+          "rateGainPpm": 125000,
+          "rateMaxStepPpm": 50000,
+          "rateTargetPpm": 105573,
+          "rateFloorPpm": 5000,
+          "rateCeilingPpm": 5000000,
+          "rateInitialPpm": 50000,
+          "rateCatchupMax": 512
+        }
+      },
       "expect": { "refused": "bad params" }
     },
     {
       "time": 1005,
       "sender": "ex",
       "action": "setParams",
-      "args": { "market": 0, "params": { "speedPpm": 25000, "slowWindow": 1, "exitRatePpm": 50000, "exitDay": 1, "exitGapCap": 600, "exitGenerationsMax": 1 } },
+      "args": {
+        "market": 0,
+        "params": {
+          "speedPpm": 25000,
+          "slowWindow": 1,
+          "exitRatePpm": 50000,
+          "exitDay": 1,
+          "exitGapCap": 600,
+          "exitGenerationsMax": 1,
+          "openMarginPpm": 1250000,
+          "maintMarginPpm": 55000,
+          "penaltyPpm": 1000,
+          "debtLimitPpm": 500000,
+          "stepCapPpm": 1000000,
+          "stepsMax": 32,
+          "minBorrow": 10000,
+          "ratePeriod": 3600,
+          "rateGainPpm": 125000,
+          "rateMaxStepPpm": 50000,
+          "rateTargetPpm": 105573,
+          "rateFloorPpm": 5000,
+          "rateCeilingPpm": 5000000,
+          "rateInitialPpm": 50000,
+          "rateCatchupMax": 512
+        }
+      },
       "expect": {
         "refused": null,
         "result": null,
@@ -57,7 +207,29 @@
             "name": "paramsChanged",
             "fields": [
               0,
-              { "speedPpm": 25000, "slowWindow": 1, "exitRatePpm": 50000, "exitDay": 1, "exitGapCap": 600, "exitGenerationsMax": 1 }
+              {
+                "speedPpm": 25000,
+                "slowWindow": 1,
+                "exitRatePpm": 50000,
+                "exitDay": 1,
+                "exitGapCap": 600,
+                "exitGenerationsMax": 1,
+                "openMarginPpm": 1250000,
+                "maintMarginPpm": 55000,
+                "penaltyPpm": 1000,
+                "debtLimitPpm": 500000,
+                "stepCapPpm": 1000000,
+                "stepsMax": 32,
+                "minBorrow": 10000,
+                "ratePeriod": 3600,
+                "rateGainPpm": 125000,
+                "rateMaxStepPpm": 50000,
+                "rateTargetPpm": 105573,
+                "rateFloorPpm": 5000,
+                "rateCeilingPpm": 5000000,
+                "rateInitialPpm": 50000,
+                "rateCatchupMax": 512
+              }
             ]
           }
         ]
@@ -67,7 +239,32 @@
       "time": 1006,
       "sender": "ex",
       "action": "setParams",
-      "args": { "market": 0, "params": { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 32 } },
+      "args": {
+        "market": 0,
+        "params": {
+          "speedPpm": 25000,
+          "slowWindow": 600,
+          "exitRatePpm": 50000,
+          "exitDay": 86400,
+          "exitGapCap": 600,
+          "exitGenerationsMax": 32,
+          "openMarginPpm": 1250000,
+          "maintMarginPpm": 55000,
+          "penaltyPpm": 1000,
+          "debtLimitPpm": 500000,
+          "stepCapPpm": 1000000,
+          "stepsMax": 32,
+          "minBorrow": 10000,
+          "ratePeriod": 3600,
+          "rateGainPpm": 125000,
+          "rateMaxStepPpm": 50000,
+          "rateTargetPpm": 105573,
+          "rateFloorPpm": 5000,
+          "rateCeilingPpm": 5000000,
+          "rateInitialPpm": 50000,
+          "rateCatchupMax": 512
+        }
+      },
       "expect": {
         "refused": null,
         "result": null,
@@ -77,7 +274,29 @@
             "name": "paramsChanged",
             "fields": [
               0,
-              { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 32 }
+              {
+                "speedPpm": 25000,
+                "slowWindow": 600,
+                "exitRatePpm": 50000,
+                "exitDay": 86400,
+                "exitGapCap": 600,
+                "exitGenerationsMax": 32,
+                "openMarginPpm": 1250000,
+                "maintMarginPpm": 55000,
+                "penaltyPpm": 1000,
+                "debtLimitPpm": 500000,
+                "stepCapPpm": 1000000,
+                "stepsMax": 32,
+                "minBorrow": 10000,
+                "ratePeriod": 3600,
+                "rateGainPpm": 125000,
+                "rateMaxStepPpm": 50000,
+                "rateTargetPpm": 105573,
+                "rateFloorPpm": 5000,
+                "rateCeilingPpm": 5000000,
+                "rateInitialPpm": 50000,
+                "rateCatchupMax": 512
+              }
             ]
           }
         ]
@@ -87,7 +306,32 @@
       "time": 1007,
       "sender": "ex",
       "action": "setParams",
-      "args": { "market": 0, "params": { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 1000000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8 } },
+      "args": {
+        "market": 0,
+        "params": {
+          "speedPpm": 25000,
+          "slowWindow": 600,
+          "exitRatePpm": 1000000,
+          "exitDay": 86400,
+          "exitGapCap": 600,
+          "exitGenerationsMax": 8,
+          "openMarginPpm": 1250000,
+          "maintMarginPpm": 55000,
+          "penaltyPpm": 1000,
+          "debtLimitPpm": 500000,
+          "stepCapPpm": 1000000,
+          "stepsMax": 32,
+          "minBorrow": 10000,
+          "ratePeriod": 3600,
+          "rateGainPpm": 125000,
+          "rateMaxStepPpm": 50000,
+          "rateTargetPpm": 105573,
+          "rateFloorPpm": 5000,
+          "rateCeilingPpm": 5000000,
+          "rateInitialPpm": 50000,
+          "rateCatchupMax": 512
+        }
+      },
       "expect": {
         "refused": null,
         "result": null,
@@ -97,7 +341,29 @@
             "name": "paramsChanged",
             "fields": [
               0,
-              { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 1000000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8 }
+              {
+                "speedPpm": 25000,
+                "slowWindow": 600,
+                "exitRatePpm": 1000000,
+                "exitDay": 86400,
+                "exitGapCap": 600,
+                "exitGenerationsMax": 8,
+                "openMarginPpm": 1250000,
+                "maintMarginPpm": 55000,
+                "penaltyPpm": 1000,
+                "debtLimitPpm": 500000,
+                "stepCapPpm": 1000000,
+                "stepsMax": 32,
+                "minBorrow": 10000,
+                "ratePeriod": 3600,
+                "rateGainPpm": 125000,
+                "rateMaxStepPpm": 50000,
+                "rateTargetPpm": 105573,
+                "rateFloorPpm": 5000,
+                "rateCeilingPpm": 5000000,
+                "rateInitialPpm": 50000,
+                "rateCatchupMax": 512
+              }
             ]
           }
         ]
@@ -107,7 +373,32 @@
       "time": 1008,
       "sender": "ex",
       "action": "setParams",
-      "args": { "market": 0, "params": { "speedPpm": 0, "slowWindow": 600, "exitRatePpm": 0, "exitDay": 86400, "exitGapCap": 0, "exitGenerationsMax": 8 } },
+      "args": {
+        "market": 0,
+        "params": {
+          "speedPpm": 0,
+          "slowWindow": 600,
+          "exitRatePpm": 0,
+          "exitDay": 86400,
+          "exitGapCap": 0,
+          "exitGenerationsMax": 8,
+          "openMarginPpm": 1250000,
+          "maintMarginPpm": 55000,
+          "penaltyPpm": 1000,
+          "debtLimitPpm": 500000,
+          "stepCapPpm": 1000000,
+          "stepsMax": 32,
+          "minBorrow": 10000,
+          "ratePeriod": 3600,
+          "rateGainPpm": 125000,
+          "rateMaxStepPpm": 50000,
+          "rateTargetPpm": 105573,
+          "rateFloorPpm": 5000,
+          "rateCeilingPpm": 5000000,
+          "rateInitialPpm": 50000,
+          "rateCatchupMax": 512
+        }
+      },
       "expect": {
         "refused": null,
         "result": null,
@@ -117,7 +408,29 @@
             "name": "paramsChanged",
             "fields": [
               0,
-              { "speedPpm": 0, "slowWindow": 600, "exitRatePpm": 0, "exitDay": 86400, "exitGapCap": 0, "exitGenerationsMax": 8 }
+              {
+                "speedPpm": 0,
+                "slowWindow": 600,
+                "exitRatePpm": 0,
+                "exitDay": 86400,
+                "exitGapCap": 0,
+                "exitGenerationsMax": 8,
+                "openMarginPpm": 1250000,
+                "maintMarginPpm": 55000,
+                "penaltyPpm": 1000,
+                "debtLimitPpm": 500000,
+                "stepCapPpm": 1000000,
+                "stepsMax": 32,
+                "minBorrow": 10000,
+                "ratePeriod": 3600,
+                "rateGainPpm": 125000,
+                "rateMaxStepPpm": 50000,
+                "rateTargetPpm": 105573,
+                "rateFloorPpm": 5000,
+                "rateCeilingPpm": 5000000,
+                "rateInitialPpm": 50000,
+                "rateCatchupMax": 512
+              }
             ]
           }
         ]
@@ -130,14 +443,38 @@
       {
         "query": "public { config { open built } }",
         "answer": {
-          "public": { "config": { "open": 0, "built": 34 } }
+          "public": { "config": { "open": 0, "built": 35 } }
         }
       },
       {
-        "query": "public { config { defaults { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax } } }",
+        "query": "public { config { defaults { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax } } }",
         "answer": {
           "public": {
-            "config": { "defaults": { "speedPpm": 0, "slowWindow": 600, "exitRatePpm": 0, "exitDay": 86400, "exitGapCap": 0, "exitGenerationsMax": 8 } }
+            "config": {
+              "defaults": {
+                "speedPpm": 0,
+                "slowWindow": 600,
+                "exitRatePpm": 0,
+                "exitDay": 86400,
+                "exitGapCap": 0,
+                "exitGenerationsMax": 8,
+                "openMarginPpm": 1250000,
+                "maintMarginPpm": 55000,
+                "penaltyPpm": 1000,
+                "debtLimitPpm": 500000,
+                "stepCapPpm": 1000000,
+                "stepsMax": 32,
+                "minBorrow": 10000,
+                "ratePeriod": 3600,
+                "rateGainPpm": 125000,
+                "rateMaxStepPpm": 50000,
+                "rateTargetPpm": 105573,
+                "rateFloorPpm": 5000,
+                "rateCeilingPpm": 5000000,
+                "rateInitialPpm": 50000,
+                "rateCatchupMax": 512
+              }
+            }
           }
         }
       }

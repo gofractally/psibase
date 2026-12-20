@@ -235,6 +235,11 @@ pub fn check_step(
         | Action::ExitPool { market, .. }
         | Action::CancelAll { market }
         | Action::Take { market, .. } => Some(*market),
+        // Margin, part 2: a move steps its market's clock (the debt is up
+        // to the second before it is read).
+        Action::ToMargin { market, .. }
+        | Action::ToSpot { market, .. }
+        | Action::WithdrawMargin { market, .. } => Some(*market),
         Action::PlaceLimit(o) => Some(o.market),
         Action::Cancel { order } | Action::Claim { order } => {
             before.orders.get(order).map(|o| o.market)

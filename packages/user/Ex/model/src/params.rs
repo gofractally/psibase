@@ -23,10 +23,11 @@ pub mod bit {
     pub const REST: u32 = 512;
     pub const ALL: u32 = 1023;
     /// Never cleared once set.
-    pub const KEPT: u32 = BAND | QUEUE;
-    /// What THIS build of the model contains: 2b (the clock and the band)
-    /// and 2f (the gradual pool exit). Every other bit is `not built`.
-    pub const BUILT: u32 = BAND | QUEUE;
+    pub const KEPT: u32 = BAND | QUEUE | MARGIN;
+    /// What THIS build of the model contains: 2b (the clock and the band),
+    /// 2f (the gradual pool exit) and margin part 2 (positions, interest, the
+    /// rate: src/margin.rs). Every other bit is `not built`.
+    pub const BUILT: u32 = BAND | QUEUE | MARGIN;
 }
 
 pub const PPM: u64 = 1_000_000;
@@ -41,6 +42,8 @@ pub struct MarginParams {
     pub exit_gap_cap: u32,
     /// Rule 18: the most generations of the exit queue that may hold waiting shares at once.
     pub exit_generations_max: u32,
+    /// Margin, part 2: the fields it appends (src/margin.rs), after part 1's.
+    pub pos: crate::margin::PositionParams,
 }
 
 impl Default for MarginParams {
@@ -54,6 +57,7 @@ impl Default for MarginParams {
             exit_day: 86_400,
             exit_gap_cap: 600,
             exit_generations_max: 8,
+            pos: crate::margin::PositionParams::default(),
         }
     }
 }
@@ -63,15 +67,17 @@ pub type Field = (&'static str, u64);
 
 impl MarginParams {
     /// Every field in the schema's order.
-    pub fn fields(&self) -> [Field; 6] {
-        [
+    pub fn fields(&self) -> Vec<Field> {
+        let mut all = vec![
             ("speedPpm", self.speed_ppm as u64),
             ("slowWindow", self.slow_window as u64),
             ("exitRatePpm", self.exit_rate_ppm as u64),
             ("exitDay", self.exit_day as u64),
             ("exitGapCap", self.exit_gap_cap as u64),
             ("exitGenerationsMax", self.exit_generations_max as u64),
-        ]
+        ];
+        all.extend(self.pos.fields());
+        all
     }
 
     /// Sets one field by its schema name. False: no such field, or the
@@ -87,7 +93,7 @@ impl MarginParams {
             "exitDay" => &mut self.exit_day,
             "exitGapCap" => &mut self.exit_gap_cap,
             "exitGenerationsMax" => &mut self.exit_generations_max,
-            _ => return false,
+            other => return self.pos.set(other, n),
         };
         *slot = n;
         true
@@ -101,5 +107,6 @@ impl MarginParams {
             && p.exit_day >= 1
             && p.exit_rate_ppm <= million
             && (1..=32).contains(&p.exit_generations_max)
+            && p.pos.valid()
     }
 }

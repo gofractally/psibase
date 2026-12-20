@@ -746,8 +746,8 @@ fn nothing_but_the_clock_depends_on_the_time() {
 fn the_parts_this_build_has() {
     let mut m = state("clock-average", 1);
     let open = |bits| Action::Two(ex_model::stage2::Action2::SetOpen { bits });
-    assert_eq!((m.s2.built, m.s2.open), (34, 2));
-    for bits in [1, 4, 8, 16, 64, 35] {
+    assert_eq!((m.s2.built, m.s2.open), (35, 2));
+    for bits in [4, 8, 16, 64, 39] {
         assert_eq!(m.step(2000, "ex", &open(bits)).unwrap_err(), "not built");
     }
     assert_eq!(m.step(2000, "bob", &open(2)).unwrap_err(), "not owner");

@@ -23,7 +23,10 @@ pub fn pool_more(m: &Model, market: u32) -> [i128; 2] {
     let Some(m2) = m.s2.markets.get(&market) else {
         return [0, 0];
     };
-    [0, 1].map(|t| m2.exit_due[t] as i128)
+    // Margin, part 2: less what the pool's row has lent (more, once interest is paid in).
+    let mk = &m.markets[&market];
+    let lent = [mk.base, mk.quote].map(|token| m.s2.margin.lent(market, token));
+    [0, 1].map(|t| m2.exit_due[t] as i128 - lent[t])
 }
 
 /// I5': the shares slices retired and nobody has burnt yet.
@@ -36,7 +39,8 @@ pub fn known_row(m: &Model, a: &Address, token: u32) -> bool {
     let Some(mk) = m.markets.get(&(a.tag as u32)) else {
         return false;
     };
-    a.kind == kind::QUEUE && token == mk.share_token
+    (a.kind == kind::QUEUE && token == mk.share_token)
+        || (a.kind == kind::MARGIN && (token == mk.base || token == mk.quote))
 }
 
 /// The market a stage 2 action names.
@@ -49,6 +53,7 @@ pub fn named(action: &Action) -> Option<u32> {
 
 /// What must hold of any state.
 pub fn check_state(m: &Model) -> Result<(), String> {
+    crate::margin::check_state(m)?;
     let (l, s) = (&m.ledger, &m.s2);
     if s.open & !s.built != 0 {
         return fail(format!(

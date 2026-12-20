@@ -8262,3 +8262,69 @@ read what they change: the service is on part 1 and the page reads no step.
    action can fall off it. Collateral under the lowest step is no collateral at all: `under
    the opening margin` for a loan, `collateral in use` for taking out, the part 3 failure
    otherwise.
+
+## 20 Dec, 17:07: MARGIN PART 2: THE ARITHMETIC AS BUILT (bit 1 is built; forced covers are not)
+
+`built` is 35 (MARGIN 1, BAND 2, QUEUE 32). Everything of the sections of 16:24 and its
+amendment is in `model/src/margin.rs` under "the arithmetic", wired into `model.rs` (`take`,
+`place`, `settle`, the three moves, `send`) and `stage2.rs` (`clock_step`, `set_open`,
+`more2`). What a port needs beyond those two sections:
+
+- ORDER INSIDE AN ACTION that names a market with bit 1 open: the clock step (the average;
+  then, for each token, interest and the rate's whole periods; then the queue's slice); the
+  sender's position leaves its step; the loan, if the margin row lacks what the action hands
+  over (transfer `borrow`, pool row to margin row); the action's own transfers with the margin
+  row where the spot row stood; the loan's books (`sd`, `shares`, the position's units,
+  `principal`, `cost`); the payment, if the margin row now holds the token owed (transfer
+  `repay`); the position is filed again from the margin row alone; the tests, in the order of
+  16:24, against the pool as it stood BEFORE the action's own trade. Any refusal refuses the
+  whole action.
+- THE POOL'S ROW (I1'): `X + FX + EXITDUE - lent`, `lent = (sd - earned - residual) / 2^32`, a
+  whole number at all times (checked after every step: `margin: lent`).
+- A margin row is debited only in an action of its own account (`fault: margin`).
+- Event 11 once for each token whose `Debt` row changed (so a clock step with debt sends it:
+  `sd`, `earned`, `time`; a rate period: `rate`, `rateTime`). Event 10 once for the sender
+  when its position or either of its margin rows of the market changed.
+- UNTIL PART 3: after every accepted action that names a market, each occupied step is held
+  to the line at the slow average; if one fails the action is refused `a cover is due and part
+  3 is not built`. No vector holds that text.
+- `pool is lent out` is said by the transfer guard when the pool's row cannot pay because of
+  what it has lent. No vector and no test holds it: what an exit does while the pool is lent
+  is part 5's.
+- `openMarginPpm` 1,000,000 makes the opening test the tested model's own creation test.
+
+THE VECTORS (`vectors/stage2/margin-*`, seven files; rules MG1 to MG7 are the seven points of
+the design in the order of the brief: custody, one position, the implicit loan, filing, the
+1.25, orders, interest and the rate): `margin-sell-borrows`, `margin-buy-borrows`,
+`margin-loan-refusals` (every refusal of a loan in its turn; the collateral that passes at
+the pool and not at the average is found by the script), `margin-order`, `margin-rate`,
+`margin-far-near-one` (steps 1,890 and -1,818), `margin-far-atom-ratio` (steps 2,936 and
+-2,864). Figures the vectors pin: a sale of 10,000,000 base at 0.1% hands over 10,010,011 and
+borrows all of it; a purchase of 3,000,000 against a debt of that size pays 2,999,998 (the
+tested model's parts per million: 2 atoms stay in the row beside what is left owed).
+`open-bits-each` now has bit 1: alone it is `missing part`, with BAND it opens and is never
+cleared.
+
+THE TESTS (`model/tests/margin.rs`): each play is run clean and then once for every fault
+planted in the model that it names, and the check it names must be the one that turns red.
+After every accepted action of a play the invariants hold and a picture kept by events 10 and
+11 alone equals a fresh read (`tests/common/picture2.rs`). Planted, 31, each seen red:
+`MgBorrowsAll`, `MgCollateralPooled`, `MgFiledAbove`, `MgCostNotKept`, `MgOpeningAtOne`,
+`MgPoolAfterTrade`, `MgOwesBoth`, `MgMinBorrowOff`, `MgDebtLimitOff`, `MgStepCapOff`,
+`MgStepsMaxOff`, `MgOutUntested`, `MgStepNotLeft`, `MgPositionEventSkipsMoves`,
+`MgInterestByTheHour`, `MgInterestNotBooked`, `MgDebtEventLate`, `MgRateOneStep`,
+`MgRateLimitIgnored`, `MgPaymentRoundsUp`, `MgCostStaysAtPayment`, `MgResidualDropped`,
+`MgUnitsRoundDown`, `MgLineAtSpot`, `MgCoverSilent`, `MgOrderLoanAtFill`, `MgClaimToSpot`,
+`MgRestCounted`, `MgLadderEndsAtT`, `MgLadderFigureOff` (all with no family: held by these
+tests; 27 of them also fail at least one vector), and `MgOpensWithoutBand` (family
+`open-bits`).
+
+THE JUDGE: the ladder. The tested model's table has 1,401 ticks and files positions on every
+2nd; tick by tick, each even one is this model's figure of that step bit for bit (701
+figures), and each odd one is no step here. Planted: one figure of the middle one more
+(`MgLadderFigureOff`), seen at its step. Beyond 700 there is nothing of the tested model to
+compare with: `tests/margin.rs` redoes the recurrence there.
+
+NOT BUILT YET, in this order: `Debt.earned` counted in a share's worth (the coordinator's
+ruling on who is paid the interest); the judge's margin streams (this model against the
+tested model action by action). The random runs (`tests/fuzz2.rs`) do not open bit 1.

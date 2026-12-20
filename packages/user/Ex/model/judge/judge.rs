@@ -863,6 +863,48 @@ fn leaving_the_pool_agrees_up_to_the_last_collect() {
     assert!(r.refused.is_empty(), "{:?}", r.refused);
 }
 
+// ----- margin, part 2: the ladder ---------------------------------------------------------
+
+/// The tested model's ladder against this model's, in all of the tested model's span: the
+/// first step where the two differ. The tested model's table has 1,401 ticks (-700 to 700)
+/// and files positions on every 2nd (`ratio_stride` 2): tick by tick, an even one must be
+/// this model's figure of that step, bit for bit and over 2^48, and an odd one must be no
+/// step here (as the tested model refuses it as a level).
+fn ladder_differs(faults: Faults) -> Option<String> {
+    let wallets = vec![[RICH, RICH]; PEOPLE.len()];
+    let t = tm::Market::genesis(Params::r4(), &PEOPLE, &wallets, 0, X0, Y0);
+    assert_eq!(
+        (t.p.ticks, t.p.ratio_stride),
+        (
+            ex_model::margin::LADDER_TICKS,
+            ex_model::margin::LADDER_STRIDE
+        ),
+        "one span and one stride in both"
+    );
+    for step in -t.p.ticks..=t.p.ticks {
+        let ours = ex_model::margin::rung_raw(step, faults);
+        let tested = (step % t.p.ratio_stride == 0).then(|| (t.rprice(step), 48));
+        if ours != tested {
+            return Some(format!(
+                "the ladder at step {step}: {ours:?} here, {tested:?} in the tested model"
+            ));
+        }
+    }
+    None
+}
+
+#[test]
+fn the_ladder_is_the_tested_models_in_all_of_its_span() {
+    assert_eq!(ladder_differs(Faults::NONE), None);
+    // PLANTED in this model: one figure of the middle one more.
+    let said = ladder_differs(Faults::one(Fault::MgLadderFigureOff))
+        .expect("a figure off by one is not seen");
+    assert!(
+        said.starts_with("the ladder at step 300:"),
+        "seen, but as: {said}"
+    );
+}
+
 /// The planted faults the judge must see. Each is a fault in OUR model; the stream and the
 /// tested model are as in the tests above.
 fn seen(stream: &[Op], fault: Fault, says: &str) {

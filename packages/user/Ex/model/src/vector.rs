@@ -508,6 +508,7 @@ fn expect(r: &Result<Outcome, String>, stage2: bool) -> Value {
             let mut result = answer(&out.result);
             let events = if stage2 {
                 crate::vector2::take_more(out, &mut result);
+                crate::vector2::lent_more(out, &mut result);
                 crate::vector2::events(out, event)
             } else {
                 out.events.iter().map(event).collect::<Vec<_>>()
