@@ -761,7 +761,9 @@
         if (first) return openConversation(first, true);
         if (team && thread) {
             const answer = await data.thread(team, thread.conversation, thread.root.id);
-            if (still() && state.thread === thread) state.thread = Object.assign({ conversation: thread.conversation }, answer);
+            // (A thread goes with its first message: once that is past the conversation's limit, its pane is closed.)
+            if (still() && state.thread === thread) state.thread = answer ? Object.assign({ conversation: thread.conversation }, answer) : null;
+            if (!state.thread && root.getAttribute("data-pane") === "thread") pane("main");
         }
         draw();
     };
@@ -789,7 +791,10 @@
         await refresh();
     };
     const openThread = async (where, rootId) => {
-        state.thread = Object.assign({ conversation: where }, await data.thread(state.team.id, where, rootId));
+        const thread = await data.thread(state.team.id, where, rootId);
+        // (What an answer answers is its writer's word: the first message it names may not be there.)
+        if (!thread) return notice(rows.UNSHOWN.thread);
+        state.thread = Object.assign({ conversation: where }, thread);
         pane("thread");
         draw();
     };

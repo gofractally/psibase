@@ -484,3 +484,44 @@ each("a channel that is open, with a thread, and is not in what the team answers
     assert.deepEqual([titleOf(page), page.all(".thread").length], ["# general", 0]);
     assert.deepEqual(drawn(page, ".main").map((row) => row.at(-1)), ["Today", "Hello."]);
 });
+
+// ---- a thread that is not there ----
+//
+// What reading shows can happen: a thread goes with its first message, so one that is open when that message
+// passes the conversation's limit has nothing to show; and what an answer answers is its writer's word, so an
+// answer can name a first message that never was.
+
+each("an answer that names a first message that is not there: its row is drawn, and pressing it opens nothing, says so, and leaves the page as it was", async (me) => {
+    const plans = [line(BOBBY, noon(0), "Hello."), line(CAROL, noon(0) + MIN, "An answer to nothing.", { parent: "no-such-message", also: true })];
+    const page = await open(layerOf(me, { plans }));
+    await page.page.openConversation("plans");
+    const replied = page.all(".main .line .replied");
+    assert.deepEqual(replied.map(words), ["replied to a thread: an earlier message"]);
+    await page.press(replied[0]);
+    assert.deepEqual(page.failures, []);
+    assert.deepEqual(noticeOf(page), ["This thread cannot be shown.", ""]);
+    assert.equal(page.page.state.thread, null);
+    assert.deepEqual([page.all(".thread").length, page.root.getAttribute("data-pane"), page.root.classList.contains("with-thread")], [0, "main", false]);
+    // The page still draws: the next thing that arrives is shown.
+    plans.push(line(BOBBY, noon(0) + 2 * MIN, "Still here."));
+    await page.page.openConversation("plans");
+    assert.deepEqual(drawn(page, ".main").map((row) => row.at(-1)), ["Today", "Hello.", "An answer to nothing.", "Still here."]);
+});
+
+each("a thread that is open when its first message goes (past the conversation's limit): its pane is closed, and the conversation stays", async (me) => {
+    const root = line(CAROL, noon(0), "The plan.");
+    let there = true;
+    const layer = layerOf(me, { plans: [root] }, { thread: async () => (there ? { root, replies: [line(BOBBY, noon(0) + MIN, "Good.", { parent: root.id })] } : null) });
+    const page = await open(layer);
+    await page.page.openConversation("plans");
+    await page.page.openThread("plans", root.id);
+    assert.deepEqual([page.all(".thread").length, page.root.getAttribute("data-pane"), page.root.classList.contains("with-thread")], [1, "thread", true]);
+    there = false;
+    layer.tell("changed");
+    await page.settle();
+    assert.deepEqual(page.failures, []);
+    assert.equal(page.page.state.thread, null);
+    assert.deepEqual([page.all(".thread").length, page.root.getAttribute("data-pane"), page.root.classList.contains("with-thread")], [0, "main", false]);
+    assert.equal(titleOf(page), "# plans");
+    assert.equal(noticeOf(page), null);
+});
