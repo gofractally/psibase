@@ -175,8 +175,14 @@ export function leftSignedOut(t) {
 // ---------------------------------------------------------------------------------------------------------
 export async function askedOnce(t) {
     const { check } = t;
+    const from = t.mark();
     await t.reloaded();
-    await t.until("Home to know the chain's time", async () => (await t.home())?.badges.known === true);
+    // (Where it never comes to know it, the line says what Home's own plugin answered when it was asked: for whoever reads it.)
+    if (!(await comes(t, "Home to know the chain's time", async () => (await t.home())?.badges.known === true, 60000))) {
+        const asked = t.asks(from).filter((one) => one.app === t.dock && isCall(TIME)(one)).length;
+        const answered = t.answers(from, t.dock, TIME).map((one) => (one.ok ? one.said.slice(0, 120) : `refused: ${one.said.slice(0, 300)}`));
+        t.need(false, `Home to know the chain's time: not in 60 s. Its own plugin was asked "${TIME}" ${asked} time${asked === 1 ? "" : "s"} and answered: ${answered.join(" | ") || "nothing"}. On the dock's own channel since the reload: ${channelSaid(t, from, t.dock)}`);
+    }
     const knownAt = Date.now();
     await t.up();
     const { home, followed, asks, badge } = await askedHere(t);
