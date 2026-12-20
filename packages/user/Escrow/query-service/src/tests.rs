@@ -51,28 +51,44 @@ fn packed(
     }))
 }
 
-/// One row as the token service's `eventsOf` writes it.
+/// One transfer as the token service's `transfersIn` answers it: `seq`
+/// is its number, its place in history. (`data`: hex digits.)
 #[allow(clippy::too_many_arguments)]
 fn transfer(
-    rowid: u64,
+    seq: u64,
     from: (u64, u64, u8),
     to: (u64, u64, u8),
     amount: u64,
     memo: &str,
     data: &str,
     by: u64,
-) -> serde_json::Value {
-    let tag = |kind: u8| if kind == 0 { 0 } else { stored(ID) };
-    serde_json::json!({
-        "ROWID": rowid, "token_id": 7, "a": name(from.0), "b": name(from.1), "c": name(to.0), "d": name(to.1),
-        "from_kind": from.2, "to_kind": to.2, "from_tag": tag(from.2), "to_tag": tag(to.2),
-        "amount": amount.to_string(), "flags": 0, "memo": memo, "data": data, "by": name(by),
-    })
+) -> r_tokens::TransferRecord {
+    use psibase::services::tokens::{Address, Kind, Seq, Tag, TransferFlags};
+    let address = |(trustee, beneficiary, kind): (u64, u64, u8)| Address {
+        trustee: AccountNumber::new(trustee),
+        beneficiary: AccountNumber::new(beneficiary),
+        kind: Kind(kind),
+        tag: Tag(if kind == 0 { 0 } else { ID }),
+    };
+    r_tokens::TransferRecord {
+        seq: Seq(seq),
+        token_id: 7,
+        from: address(from),
+        to: address(to),
+        amount,
+        flags: TransferFlags(0),
+        by: AccountNumber::new(by),
+        memo: memo.to_string(),
+        data: unhex(data).expect("hex digits"),
+    }
 }
 
-/// One row of the escrow's stored `stepped` events.
+/// One row of the escrow's stored `stepped` events. `seq` is the step's
+/// place in history (the number the escrow took for it); the row's
+/// number in the stored history runs THE OTHER WAY here, so that a merge
+/// by it would put the steps in the wrong places.
 fn said(
-    rowid: u64,
+    seq: u64,
     parties: &Parties,
     by: u64,
     step: u8,
@@ -81,7 +97,7 @@ fn said(
     memo: &str,
 ) -> serde_json::Value {
     serde_json::json!({
-        "ROWID": rowid.to_string(), "ticket": stored(ID), "token_id": 7, "buyer": name(parties.buyer), "seller": name(parties.seller),
+        "ROWID": (100_000 - seq).to_string(), "seq": stored(seq), "ticket": stored(ID), "token_id": 7, "buyer": name(parties.buyer), "seller": name(parties.seller),
         "agent": name(parties.agent), "by": name(by), "step": step, "expires": 5000, "disputed": disputed, "proposer": "",
         "prop_seller": "0", "prop_buyer": "0", "closed": closed, "memo": memo, "data": "0a0b",
     })
@@ -100,9 +116,8 @@ fn own(party: u64) -> (u64, u64, u8) {
     (party, party, 0)
 }
 
-fn read(transfers: &[serde_json::Value], stepped: &[serde_json::Value]) -> Vec<Deal> {
-    let transfers =
-        transfers_from_json(&serde_json::Value::Array(transfers.to_vec()).to_string()).unwrap();
+fn read(transfers: &[r_tokens::TransferRecord], stepped: &[serde_json::Value]) -> Vec<Deal> {
+    let transfers: Vec<Transfer> = transfers.iter().map(Transfer::of).collect();
     let stepped =
         stepped_from_json(&serde_json::Value::Array(stepped.to_vec()).to_string()).unwrap();
     deals(ESCROW, merge(ESCROW, transfers, stepped))
@@ -110,7 +125,7 @@ fn read(transfers: &[serde_json::Value], stepped: &[serde_json::Value]) -> Vec<D
 
 /// A deal: opened (row 10), a release with a memo (12), then, where
 /// `disputed`, a dispute (14) and the agent's split (16, 17).
-fn a_deal(disputed: bool) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+fn a_deal(disputed: bool) -> (Vec<r_tokens::TransferRecord>, Vec<serde_json::Value>) {
     let mut transfers = vec![
         transfer(
             10,
@@ -212,57 +227,58 @@ fn the_parties_read_all_the_agent_only_once_disputed_and_nobody_else_anything() 
     assert!(roles(DAVE, &p).is_empty());
 }
 
+/// A TRANSFER OF THE TOKEN SERVICE'S LOG IS KEPT WHOLE: its number (its
+/// place in history), both full addresses with their kinds and tags, the
+/// amount, the memo, the data and whose act it was.
 #[test]
-fn a_stored_transfer_is_read_whatever_way_the_numbers_are_written() {
-    let row = transfer(10, funding(ALICE), held(BOB), 1000, "a bicycle", "", ESCROW);
-    let mut other = row.clone();
-    other["ROWID"] = serde_json::Value::Null;
-    other["rowid"] = "10".into();
-    other["amount"] = 1000.into();
-    other["from_kind"] = "16".into();
-    for row in [row, other] {
-        let got = transfers_from_json(&serde_json::Value::Array(vec![row]).to_string()).unwrap();
-        assert_eq!(got.len(), 1);
-        let t = &got[0];
-        assert_eq!(
-            (t.rowid, t.token, t.amount, t.memo.as_str(), t.by),
-            (10, 7, 1000, "a bicycle", ESCROW)
-        );
-        assert_eq!(
-            (t.from.trustee, t.from.beneficiary, t.from.kind),
-            (ALICE, ESCROW, 16)
-        );
-        assert_eq!(
-            (t.to.trustee, t.to.beneficiary, t.to.kind, t.to.tag),
-            (ESCROW, BOB, KIND_HELD, ID)
-        );
-        assert_eq!(t.from.tag, ID, "the funding row's tag in this fixture");
-    }
-    // A TAG COLUMN IS THE TAG'S BITS AS A SIGNED NUMBER: a number, or its digits; 0 is no tag.
+fn a_transfer_of_the_log_keeps_its_number_both_addresses_and_its_data() {
+    let record = transfer(
+        0x8000_0000_0000_000a,
+        funding(ALICE),
+        held(BOB),
+        1000,
+        "a bicycle",
+        "0a0b",
+        ESCROW,
+    );
+    let t = Transfer::of(&record);
+    assert_eq!(
+        (t.rowid, t.token, t.amount, t.memo.as_str(), t.by),
+        (0x8000_0000_0000_000a, 7, 1000, "a bicycle", ESCROW)
+    );
+    assert_eq!(
+        (t.from.trustee, t.from.beneficiary, t.from.kind, t.from.tag),
+        (ALICE, ESCROW, 16, ID)
+    );
+    assert_eq!(
+        (t.to.trustee, t.to.beneficiary, t.to.kind, t.to.tag),
+        (ESCROW, BOB, KIND_HELD, ID)
+    );
+    assert_eq!(t.data, [10, 11]);
+    // An own balance has no tag.
+    let none = Transfer::of(&transfer(12, own(ALICE), own(BOB), 1, "", "", ALICE));
+    assert_eq!((none.from.tag, none.to.tag), (0, 0));
+    // A STEP'S NUMBER IN A STORED EVENT IS ITS BITS AS A SIGNED NUMBER: a
+    // number, or its digits; never hex text.
     assert!(stored(ID) < 0);
-    let mut digits = transfer(11, funding(ALICE), held(BOB), 1, "", "", ESCROW);
-    digits["from_tag"] = "7".into();
-    digits["to_tag"] = stored(ID).to_string().into();
-    let got =
-        transfers_from_json(&serde_json::Value::Array(vec![digits.clone()]).to_string()).unwrap();
-    assert_eq!((got[0].from.tag, got[0].to.tag), (7, ID));
-    let none = transfer(12, own(ALICE), own(BOB), 1, "", "", ALICE);
-    let got = transfers_from_json(&serde_json::Value::Array(vec![none]).to_string()).unwrap();
-    assert_eq!((got[0].from.tag, got[0].to.tag), (0, 0));
+    let mut step = said(ID, &deal(), BOB, step::DISPUTE, true, false, "");
+    let seq_of = |row: &serde_json::Value| {
+        stepped_from_json(&serde_json::Value::Array(vec![row.clone()]).to_string())
+            .map(|rows| rows[0].seq)
+    };
+    assert_eq!(seq_of(&step), Ok(ID));
+    step["seq"] = stored(ID).to_string().into();
+    assert_eq!(seq_of(&step), Ok(ID));
+    step["seq"] = 7.into();
+    assert_eq!(seq_of(&step), Ok(7));
     for bad in [
         serde_json::json!("0x7"),
         serde_json::json!("abc"),
         serde_json::Value::Null,
     ] {
-        digits["to_tag"] = bad;
-        assert!(
-            transfers_from_json(&serde_json::Value::Array(vec![digits.clone()]).to_string())
-                .is_err(),
-            "a tag is a number, never hex text"
-        );
+        step["seq"] = bad;
+        assert!(seq_of(&step).is_err(), "a number, never hex text");
     }
-    assert!(transfers_from_json("{}").is_err());
-    assert!(transfers_from_json(r#"[{"ROWID": 1}]"#).is_err());
     assert_eq!(unhex("0A0b"), Some(vec![10, 11]));
     assert_eq!(unhex("0"), None);
     assert_eq!(unhex("zz"), None);
@@ -291,12 +307,7 @@ fn a_stored_transfer_is_read_whatever_way_the_numbers_are_written() {
 #[test]
 fn only_a_transfer_the_escrow_sent_is_a_step() {
     let (transfers, _) = a_deal(false);
-    let read = |row: serde_json::Value| {
-        let t = transfers_from_json(&serde_json::Value::Array(vec![row]).to_string())
-            .unwrap()
-            .remove(0);
-        entry_of(ESCROW, t)
-    };
+    let read = |row: r_tokens::TransferRecord| entry_of(ESCROW, Transfer::of(&row));
     // The escrow's own release: a step, with what the escrow recorded.
     let release = read(transfers[1].clone());
     let What::Paid(e) = &release.what else {
@@ -339,7 +350,7 @@ fn only_a_transfer_the_escrow_sent_is_a_step() {
     assert_eq!(alike.what, What::Moved);
     // And in one the escrow did send, but that touches no row of a ticket.
     let mut elsewhere = transfer(22, own(ESCROW), own(BOB), 1, "", &forged, ESCROW);
-    elsewhere["to_tag"] = 0.into();
+    elsewhere.to.tag = psibase::services::tokens::Tag(0);
     assert_eq!(read(elsewhere).what, What::Moved);
     // A party collecting has no envelope and is no step.
     assert_eq!(

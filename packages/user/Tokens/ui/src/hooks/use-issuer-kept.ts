@@ -1,13 +1,13 @@
-import { useQueries } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
+import { keptByIssuerQuery } from "@/generated/keptByIssuer.pql";
 import { ownAddress } from "@/lib/commands";
-import QueryKey from "@/lib/query-keys";
 import { type TokenInfo, zAddressState } from "@/lib/schemas";
 import { noteTokens } from "@/lib/wallet";
 
-import { zPluginToken } from "@/lib/groups";
-import { callWallet, callWalletAs, pluginAddress } from "@/lib/plugin";
+import { addressVariables } from "./use-address-state";
+import { tokenOfAnswer } from "./use-live-wallet";
+import { useLiveQueries } from "./use-live-query";
 
 // BALANCES KEPT BY ITS ISSUER. A token that routes reads to its issuer's
 // contract keeps its balances in that contract's own tables: the token
@@ -52,27 +52,12 @@ export type KeptBalance = {
     failed: boolean;
 };
 
-/** The user's own balance of one token whose issuer keeps its balances. */
-const fetchKept = async (user: string, tokenId: number) => {
-    const token = zPluginToken
-        .nullish()
-        .parse(await callWallet("token", { id: tokenId }));
-    if (!token) return null;
-    noteTokens([token]);
-    const state = zAddressState.parse(
-        await callWalletAs(user, "address_at", {
-            token: tokenId,
-            address: pluginAddress(ownAddress(user)),
-        }),
-    );
-    return { token, amount: state.amount };
-};
-
 /**
  * The tokens kept by their issuers that this user has opened on this
  * device, each with the user's balance as the issuer's contract says it
- * now. Asked each time: nothing tells the wallet when such a balance
- * changes.
+ * now: a live query for each, which the plugin reads again when something
+ * of the user's changed (nothing tells it when such a balance changes
+ * otherwise).
  */
 export const useIssuerKept = (user: string, also?: number): KeptBalance[] => {
     const [ids, setIds] = useState(() => read(user));
@@ -82,27 +67,27 @@ export const useIssuerKept = (user: string, also?: number): KeptBalance[] => {
         changed.add(tell);
         return () => void changed.delete(tell);
     }, [user]);
-    const all = also !== undefined && !ids.includes(also) ? [...ids, also] : ids;
-    const answers = useQueries({
-        queries: all.map((tokenId) => ({
-            queryKey: [...QueryKey.addressState(tokenId, ownAddress(user)), "kept"],
-            enabled: user !== "",
-            staleTime: 0,
-            retry: false,
-            queryFn: () => fetchKept(user, tokenId),
-        })),
+    const all = useMemo(
+        () => (also !== undefined && !ids.includes(also) ? [...ids, also] : ids),
+        [ids, also],
+    );
+    // One live query for each: the token, and the user's own balance of
+    // it by its address, which the node answers through the issuer.
+    const list = useMemo(
+        () => (user === "" ? [] : all.map((tokenId) => addressVariables(tokenId, ownAddress(user)))),
+        [user, all],
+    );
+    const answers = useLiveQueries("keptByIssuer", keptByIssuerQuery, list, user, (data) => {
+        if (!data.token) return null;
+        const token = tokenOfAnswer(data.token);
+        noteTokens([token]);
+        return { token, amount: data.addressAt ? zAddressState.parse(data.addressAt).amount : undefined };
     });
     // (A token that no longer routes its reads is an ordinary token
     // again, and is in the wallet's own lists.)
     return answers.flatMap((answer) =>
-        answer.data && (answer.data.token.proxies & 8) !== 0
-            ? [
-                  {
-                      token: answer.data.token,
-                      amount: answer.data.amount,
-                      failed: false,
-                  },
-              ]
+        answer && (answer.token.proxies & 8) !== 0
+            ? [{ token: answer.token, amount: answer.amount, failed: false }]
             : [],
     );
 };

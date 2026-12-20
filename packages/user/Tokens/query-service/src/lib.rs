@@ -43,6 +43,11 @@ mod types;
 pub const MAX_IDS: usize = 100;
 /// The page of history returned when neither `first` nor `last` is given.
 pub const DEFAULT_PAGE: i32 = 50;
+/// THE MOST INDEX ENTRIES ONE CALL OF `transfersIn` READS while it leaves
+/// out a party's entries that are no transfers: a page may then be
+/// short, with more to follow from its `last`. A page of `history` or
+/// `tokenHistory` costs exactly its rows: they take no filter.
+pub const SCAN_BUDGET: usize = 512;
 
 /// The header the node puts on a request it hands on from another app's
 /// host (`https://<app>/proxy/<this service>/<path>`), naming that app.
@@ -68,84 +73,13 @@ pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
         .any(|header| header.matches(VIA_HEADER))
 }
 
-/// Added to the history's condition to leave out what one trustee's
-/// service did, by itself, with what it holds for the account under one
-/// of its kinds (a billing service taking the price of each transaction
-/// out of what the account prepaid, and giving part back). That is a
-/// movement out of `{trustee, account, kind}`, unless it went to the
-/// account's own balance (the account taking it out); and a movement
-/// into it out of the trustee's own balance. Which trustee and kind is
-/// the asker's to say: this service knows none.
-///
-/// The kind is written into the text as a number (it is a `u8`; a number
-/// given as a parameter is text to the events reader and equals no
-/// number: with the kind as a parameter this left nothing out). Six
-/// parameters follow: trustee, account, account, account, trustee,
-/// account.
-pub fn not_held_use(kind: u8) -> String {
-    format!(
-        concat!(
-            " AND NOT (from_kind = {kind} AND a = ? AND b = ? AND NOT (c = ? AND d = ? AND to_kind = 0))",
-            " AND NOT (to_kind = {kind} AND c = ? AND d = ? AND from_kind = 0 AND a = c AND b = c)",
-        ),
-        kind = kind
-    )
-}
+/// The refusal of `transfer` and `transfers` to an asker that is no party
+/// of the transfer.
+pub const NOT_ITS_TRANSFER: &str = "permission denied: a transfer is read by the accounts of its two addresses, and by the issuer of a token created to let its issuer see all";
 
-/// The condition for the activity of ONE address (trustee, beneficiary,
-/// type, tag) in one token. `any_address` is a column group the token
-/// service's package declares with the events service at install: the rows
-/// that have these four values on the side funds left OR on the side they
-/// are at now, read from an index of each side, merged in row order. The
-/// token is written into the text by the caller (a number).
-pub const ONE_ADDRESS: &str =
-    "any_address_0 = ? AND any_address_1 = ? AND any_address_2 = ? AND any_address_3 = ?";
-
-/// A tag as the stored `transferred` event's columns `from_tag` and
-/// `to_tag` have it: its 64 bits as a signed number (the stored history
-/// is read through SQLite, which has no unsigned 64-bit number; see the
-/// event's own description in the token service). A tag is written into
-/// a condition, or given as a parameter of an index, as the digits of
-/// this number.
-pub const fn stored_tag(tag: u64) -> i64 {
-    tag as i64
-}
-
-/// The tag a stored column's number is (`stored_tag` back).
-pub const fn tag_of_stored(stored: i64) -> u64 {
-    stored as u64
-}
-
-/// The one address whose activity is asked for, if one is: (trustee,
-/// beneficiary, type, tag). `user`, whose session asks, is one of the
-/// address's two accounts: the one that is not named. Nothing named is no
-/// address (the whole history of the account).
-///
-/// An address's activity is its trustee's and its beneficiary's to read,
-/// as its amount is: both are party to every movement of it.
-pub fn one_address(
-    user: psibase::AccountNumber,
-    trustee: Option<psibase::AccountNumber>,
-    beneficiary: Option<psibase::AccountNumber>,
-    kind: Option<u8>,
-    tag: Option<u64>,
-) -> Result<Option<(psibase::AccountNumber, psibase::AccountNumber, u8, u64)>, &'static str> {
-    if trustee.is_none() && beneficiary.is_none() && kind.is_none() && tag.is_none() {
-        return Ok(None);
-    }
-    let trustee = trustee.unwrap_or(user);
-    let beneficiary = beneficiary.unwrap_or(user);
-    if trustee != user && beneficiary != user {
-        return Err("permission denied: an account's activity is told to its trustee and to its beneficiary; `user` has to be one of the two");
-    }
-    Ok(Some((
-        trustee,
-        beneficiary,
-        kind.unwrap_or(tokens_core::kind::NONE),
-        // No tag named is the address with no tag (0).
-        tag.unwrap_or(0),
-    )))
-}
+/// The refusal of `tokenHistory` for a token whose issuer has not turned
+/// its history on.
+pub const NO_HISTORY: &str = tokens_core::log::NO_HISTORY;
 
 /// The refusal of an issuer's question about what is not its own.
 pub const NOT_SEEN: &str = "permission denied: a token's holders and its whole history are read by its issuer, and only where the token was created to let its issuer see all";
@@ -186,7 +120,8 @@ pub struct HeldRow {
     pub amount: u64,
     /// The row's terms (`Terms` bits): 1 the trustee may
     /// withdraw, 2 the beneficiary may withdraw, 4 somebody other than
-    /// the two may deposit, 32 the row stays when it is empty, 64 funds
+    /// the two may deposit, 8 the trustee links the row's transfers by
+    /// counterparty, 32 the row stays when it is empty, 64 funds
     /// leave only as the whole amount.
     pub terms: psibase::services::tokens::Terms,
     /// The row's orders (`Orders` bits): 1 the trustee's
@@ -243,77 +178,174 @@ pub struct HeldPage {
     pub more: bool,
 }
 
-/// The refusal of `heldBy` and `eventsOf` to anybody but the trustee and
-/// its own sub-accounts.
+/// The refusal of `heldBy` to anybody but the trustee and its own
+/// sub-accounts.
 pub const NOT_THE_TRUSTEE: &str =
     "permission denied: what a trustee holds, and its transfers, are read by the trustee and its own sub-accounts";
 
-/// The condition and parameters of `eventsOf`: the stored transfers in
-/// which `trustee` is the trustee of the address the funds left (column
-/// `a`) or of the address they are at now (column `c`), optionally of one
-/// token, one kind and one tag on that same side. `any_account` is read
-/// from the account columns' indexes; the rest filters those rows.
-///
-/// ONE TICKET: with a token, a kind AND a tag the answer is read from the
-/// `trustee_tag` index (declared at install: the trustee, kind and tag of
-/// either side, with the token) and costs what it returns, however much
-/// else the trustee has done.
-pub fn events_of(
-    trustee: &str,
+/// The refusal of `transfersOf` and `transfersIn` to anybody but the
+/// party and its own sub-accounts.
+pub const NOT_THE_PARTY: &str =
+    "permission denied: a party's transfers are read by the party and its own sub-accounts";
+
+/// ONE TRANSFER, as `transfersOf` and `transfersIn` answer it to a
+/// party's own services: its log entry, with its number.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct TransferRecord {
+    /// The transfer's number: its id and its place in history. Its high
+    /// 32 bits are the time of its block in seconds (`Seq::seconds`).
+    pub seq: psibase::services::tokens::Seq,
+    /// The token that moved.
+    pub token_id: u32,
+    /// The address the funds left.
+    pub from: psibase::services::tokens::Address,
+    /// The address the funds are at after the movement (the temporary
+    /// escrow, where the transfer waits).
+    pub to: psibase::services::tokens::Address,
+    /// What moved, in the token's smallest unit.
+    pub amount: u64,
+    /// The transfer's flags (128: the issuer's own account of a movement
+    /// in books it keeps).
+    pub flags: psibase::services::tokens::TransferFlags,
+    /// The account whose act it was.
+    pub by: psibase::AccountNumber,
+    /// The transfer's memo; at most 80 bytes.
+    pub memo: String,
+    /// The pjson the transfer carried; at most 256 bytes.
+    pub data: Vec<u8>,
+}
+
+impl TransferRecord {
+    /// The record of a log entry that is a transfer.
+    pub fn of(seq: u64, entry: &tokens_core::log::Entry) -> Option<TransferRecord> {
+        let tokens_core::log::Entry::Transfer {
+            token,
+            from,
+            to,
+            amount,
+            flags,
+            by,
+            memo,
+            data,
+            ..
+        } = entry
+        else {
+            return None;
+        };
+        Some(TransferRecord {
+            seq: psibase::services::tokens::Seq(seq),
+            token_id: *token,
+            from: tokens::Address::of(from).into(),
+            to: tokens::Address::of(to).into(),
+            amount: *amount,
+            flags: psibase::services::tokens::TransferFlags(*flags),
+            by: psibase::AccountNumber::new(*by),
+            memo: memo.clone(),
+            data: data.clone(),
+        })
+    }
+}
+
+/// THE CHAIN OF TWO ACCOUNTS, WALKED NEWEST FIRST from its head: the
+/// transfers on it whose numbers are below `before` (and of `token`,
+/// where one is given), at most `limit`. One point read for each record
+/// walked, at most [`SCAN_BUDGET`] of them; the walk ends at the first of
+/// the chain (`prev` 0) and at the first record that is no longer there
+/// (entries expire oldest first: what is older is gone too).
+pub fn walk(
+    reader: &tokens::history::Reader,
+    party: u64,
+    counterparty: u64,
     token: Option<u32>,
-    kind: Option<u8>,
-    tag: Option<u64>,
-) -> (String, Vec<String>) {
-    if let (Some(token), Some(kind), Some(tag)) = (token, kind, tag) {
-        // (An index's component takes a number as its digits.)
-        return (
-            format!("trustee_tag_0 = ? AND trustee_tag_1 = ? AND trustee_tag_2 = ? AND token_id = {token}"),
-            vec![trustee.to_string(), kind.to_string(), stored_tag(tag).to_string()],
-        );
-    }
-    let mut params = vec![trustee.to_string()];
-    let mut side = |account: &str, kind_column: &str, tag_column: &str| {
-        let mut text = format!("({account} = ?");
-        params.push(trustee.to_string());
-        if let Some(kind) = kind {
-            // (A number is written into the text: as a parameter it is
-            // text to the events reader and equals no number.)
-            text.push_str(&format!(" AND {kind_column} = {kind}"));
-        }
-        if let Some(tag) = tag {
-            // (Written into the text, as the kind is and for the same
-            // reason; as the stored column has it, a signed number.)
-            text.push_str(&format!(" AND {tag_column} = {}", stored_tag(tag)));
-        }
-        text.push(')');
-        text
+    before: Option<u64>,
+    limit: usize,
+) -> TransferPage {
+    let pair = tokens_core::log::pair(party, counterparty);
+    let mut page = TransferPage {
+        transfers: Vec::new(),
+        last: psibase::services::tokens::Seq::NONE,
+        more: false,
     };
-    let from = side("a", "from_kind", "from_tag");
-    let to = side("c", "to_kind", "to_tag");
-    let mut condition = format!("any_account = ? AND ({from} OR {to})");
-    if let Some(token) = token {
-        condition.push_str(&format!(" AND token_id = {token}"));
+    let mut next = reader.head(party, counterparty).unwrap_or(0);
+    let mut walked = 0;
+    while next != 0 {
+        if page.transfers.len() >= limit || walked >= SCAN_BUDGET {
+            // (There is a record before the last one walked.)
+            page.more = true;
+            break;
+        }
+        let seq = next;
+        let Some(entry) = reader.entry(seq) else {
+            break;
+        };
+        walked += 1;
+        page.last = psibase::services::tokens::Seq(seq);
+        next = tokens_core::log::links(&entry)
+            .iter()
+            .find(|link| (link.a, link.b) == pair)
+            .map_or(0, |link| link.prev);
+        let wanted = before.is_none_or(|before| seq < before)
+            && token.is_none_or(|token| entry.token() == token);
+        if let Some(record) = TransferRecord::of(seq, &entry).filter(|_| wanted) {
+            page.transfers.push(record);
+        }
     }
-    (condition, params)
+    page
+}
+
+/// A page of `transfersIn`.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct TransferPage {
+    /// The party's transfers before `before`, newest first, at most
+    /// `limit`.
+    pub transfers: Vec<TransferRecord>,
+    /// The number of the last entry READ (answered or left out): the
+    /// `before` of the next call. `Seq::NONE` (0) where nothing was read.
+    pub last: psibase::services::tokens::Seq,
+    /// Whether the party has more entries before `last`.
+    pub more: bool,
 }
 
 #[psibase::service(name = "tokens+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
     use crate::pages::{self, connection, cursor};
-    use crate::types::{Activity, AddressRow, Token, TokenStats};
-    use crate::{page_size, DEFAULT_PAGE, MAX_IDS};
+    use crate::types::{Activity, AddressRow, Token, TokenStats, Transfer};
+    use crate::{page_size, DEFAULT_PAGE, MAX_IDS, SCAN_BUDGET};
     use core::ops::Bound;
-    use psibase::pql::EventConnection;
     use psibase::services::http_server;
     use psibase::services::token_types::TokenName;
     use psibase::services::tokens::{
-        Address, HolderState, IssuerName, Kind, Orders, Tag, Terms, TokenId,
+        Address, HolderState, IssuerName, Kind, Orders, Seq, Tag, Terms, TokenId,
     };
     use psibase::*;
-    use psio::graphql::Connection;
+    use psio::graphql::{Connection, PageInfo};
     use tokens::chain::Chain;
+    use tokens::history::Reader;
     use tokens_core::ledger::{Addr, Ledger, LedgerRead};
+    use tokens_core::log::Entry;
     use tokens_core::view;
 
     /// The token service's tables, opened to read. This service has no
@@ -343,6 +375,88 @@ mod service {
             .flatten()
             .and_then(|status| status.head)
             .map_or(0, |head| head.header.blockNum)
+    }
+
+    /// The token service's history log, opened to read.
+    fn log() -> Reader {
+        Reader::of(tokens::SERVICE)
+    }
+
+    /// A PAGE OF A HISTORY, read from one index of the log: `read(after,
+    /// before, n)` gives up to `n` numbers between the bounds in the
+    /// order asked. Entries that do not pass `keep` are read and left
+    /// out; no more than `SCAN_BUDGET` index entries are read. Gives the
+    /// entries kept (with their numbers), the number of the last entry
+    /// read, and whether the index has more beyond it.
+    pub(crate) fn page_of(
+        reader: &Reader,
+        read: impl Fn(Option<u64>, Option<u64>, usize) -> Vec<u64>,
+        keep: impl Fn(&Entry) -> bool,
+        (mut after, mut before): (Option<u64>, Option<u64>),
+        newest_first: bool,
+        limit: usize,
+    ) -> (Vec<(u64, Entry)>, Option<u64>, bool) {
+        let (mut kept, mut last_read, mut done, mut more) = (Vec::new(), None, 0usize, false);
+        while kept.len() < limit && done < SCAN_BUDGET {
+            let want = (limit - kept.len()).min(SCAN_BUDGET - done);
+            // (One more than is used: whether the index goes on.)
+            let numbers = read(after, before, want + 1);
+            more = numbers.len() > want;
+            for seq in numbers.into_iter().take(want) {
+                done += 1;
+                last_read = Some(seq);
+                // (An index entry whose log row is gone is left out.)
+                if let Some(entry) = reader.entry(seq).filter(|entry| keep(entry)) {
+                    kept.push((seq, entry));
+                }
+            }
+            if !more {
+                break;
+            }
+            if newest_first {
+                before = last_read;
+            } else {
+                after = last_read;
+            }
+        }
+        (kept, last_read, more)
+    }
+
+    /// The connection of a page read by `page_of`: edges in the order
+    /// read; `endCursor` the number of the last entry READ (kept or not),
+    /// so that the next request goes on from there; "more" told for the
+    /// direction read.
+    fn activity_connection(
+        (kept, last_read, more): (Vec<(u64, Entry)>, Option<u64>, bool),
+        newest_first: bool,
+    ) -> Connection<Activity, Seq> {
+        let edges: Vec<psio::graphql::Edge<Activity, Seq>> = kept
+            .iter()
+            .map(|(seq, entry)| psio::graphql::Edge {
+                node: Activity::of(*seq, entry),
+                cursor: Seq(*seq),
+            })
+            .collect();
+        let page_info = PageInfo {
+            has_previous_page: newest_first && more,
+            has_next_page: !newest_first && more,
+            start_cursor: edges.first().map(|edge| edge.cursor),
+            end_cursor: last_read.map(Seq),
+        };
+        Connection { edges, page_info }
+    }
+
+    /// `first`/`last` as a direction and a size: newest first unless
+    /// `first` is given; the default page where neither is.
+    fn direction(first: Option<i32>, last: Option<i32>) -> Answer<(bool, usize)> {
+        if first.is_some() && last.is_some() {
+            return Err("give `first` or `last`, not both".into());
+        }
+        Ok(match (page_size(first), page_size(last)) {
+            (Some(first), _) => (false, first as usize),
+            (None, Some(last)) => (true, last as usize),
+            (None, None) => (true, DEFAULT_PAGE as usize),
+        })
     }
 
     /// A token's public details by its number, as of this request: its
@@ -444,6 +558,25 @@ mod service {
             Ok(chain
                 .at(token, addr)
                 .map(|row| AddressRow::new(token, addr, &row)))
+        }
+
+        /// One transfer by its number, for `user`: the one rule of
+        /// `transfer` and `transfers`. Null: no entry has the number (or
+        /// it expired), or the entry is no transfer. Refused: `user` is
+        /// no party of it and not the issuer that sees all.
+        fn read_transfer(&self, reader: &Reader, user: u64, seq: u64) -> Answer<Option<Transfer>> {
+            let Some(entry) = reader.entry(seq) else {
+                return Ok(None);
+            };
+            let Some(transfer) = Transfer::of(seq, &entry) else {
+                return Ok(None);
+            };
+            if !tokens_core::log::is_party(&entry, user)
+                && !sees_all(&ledger(), entry.token(), user)
+            {
+                return Err(crate::NOT_ITS_TRANSFER.into());
+            }
+            Ok(Some(transfer))
         }
 
         /// What a token's issuer recorded for an account, for the account
@@ -737,7 +870,8 @@ mod service {
         /// `kind`, the kind of escrow asked about. The answer is the
         /// offer's terms as a number (bits: 1 the trustee may withdraw, 2
         /// the beneficiary may withdraw, 4 somebody other than the two
-        /// may deposit, 32 the row stays when it is empty, 64 funds
+        /// may deposit, 8 the trustee links the rows' transfers by
+        /// counterparty, 32 the row stays when it is empty, 64 funds
         /// leave only as the whole amount); null where the account
         /// offers nothing for that kind in that token. Never refused.
         fn offer(&self, tokenId: TokenId, account: AccountNumber, kind: Kind) -> Option<Terms> {
@@ -805,30 +939,32 @@ mod service {
         }
 
         /// A TOKEN'S LAST DAYS: its totals at the close of each of the
-        /// last days on which it moved (the stored `dayclosed` events),
-        /// oldest first, at most 100. Cumulative: a day's own figures
-        /// are the difference between two consecutive points; the
-        /// totals of the day that is not closed yet are `tokenStats`.
-        /// Public.
+        /// last days on which it moved (the rows of the token service's
+        /// `DayTable`), oldest first, at most 100. Cumulative: a day's
+        /// own figures are the difference between two consecutive
+        /// points; the totals of the day that is not closed yet are
+        /// `tokenStats`. Public.
         ///
         /// - `tokenId`: the number of the token whose days are asked.
+        /// - `last`: how many of the newest closed days to return; absent,
+        ///   100; a number below 1 is taken as 1 and one above 100 as 100.
         ///
-        /// `last`: how many of the newest closed days to return; absent,
-        /// 100; a number below 1 is taken as 1 and one above 100 as 100.
         /// There is no cursor: the list cannot be read further back than
         /// its newest 100 points. A day on which the token did not move
-        /// has no point. The list is empty (not null) for a token none
-        /// of whose days is closed yet, and for a token that does not
-        /// exist. Each point's `day` is the day it is the close of.
+        /// has no point, and a day older than 18 months may be gone (the
+        /// rows are kept as long as the history log). The list is empty
+        /// (not null) for a token none of whose days is closed yet, and
+        /// for a token that does not exist. Each point's `day` is the day
+        /// it is the close of.
         // (A series by week or month, kept for good, is a later step with
         // an indexer of its own: gofractally/psibase#2470.)
         fn tokenDays(&self, tokenId: TokenId, last: Option<i32>) -> Vec<crate::types::TokenDay> {
-            let tokenId = tokenId.0;
-            let limit = last.unwrap_or(MAX_IDS as i32).clamp(1, MAX_IDS as i32);
-            // (Numbers only are written into the text: nothing a caller typed.)
-            let query = format!("SELECT * FROM \"history.tokens.dayclosed\" WHERE token_id = {tokenId} ORDER BY day DESC LIMIT {limit}");
-            let json = psibase::services::r_events::Wrapper::call().sqlQuery(query, Vec::new());
-            crate::types::days_from_rows(&String::from_utf8(json).unwrap_or_default())
+            let limit = last.unwrap_or(MAX_IDS as i32).clamp(1, MAX_IDS as i32) as usize;
+            ledger()
+                .days(tokenId.0, limit)
+                .iter()
+                .map(|(day, totals)| TokenStats::at_close(*day, totals))
+                .collect()
         }
 
         /// The token an issuer gave this name to (`setName`), if there
@@ -1062,80 +1198,70 @@ mod service {
             ))
         }
 
-        /// THE WHOLE HISTORY OF A TOKEN, FOR ITS ISSUER, where the token
-        /// was created letting its issuer see all: every movement of it,
-        /// whoever's. `user` is the issuer. For any other token it is
-        /// refused, though the stored events exist: what is stored is
-        /// not thereby anybody's to read. (An issuer that wants to follow
-        /// its token's transfers as they happen asks this again.)
+        /// THE WHOLE HISTORY OF A TOKEN, FOR ITS ISSUER: every transfer,
+        /// sweep and change of it, whoever's, from the moment its issuer
+        /// turned its history on (`setHistory`). `user` is the issuer.
+        /// Answered only for a token created to let its issuer see all,
+        /// and only WHILE its history is on (entries listed earlier stay
+        /// until they expire and are read again when it is turned back
+        /// on). Newest first.
         ///
         /// - `user`: the token's issuer; it has to be the account that is
         ///   asking.
         /// - `tokenId`: the number of the token whose history is asked.
-        /// - `first`: how many events to return, oldest first, from after
-        ///   `after`; at most 100. Refused together with `last`.
-        /// - `last`: how many of the newest events to return, from before
-        ///   `before`; at most 100. With neither `first` nor `last`, the
-        ///   newest 50.
-        /// - `before`: a cursor (an event's row number in the stored
-        ///   history, in decimal digits): the page asked with `last` ends
-        ///   before that event.
-        /// - `after`: a cursor (an event's row number in the stored
-        ///   history, in decimal digits): the page asked with `first`
-        ///   starts after that event.
+        /// - `last`: how many of the newest entries to return, from before
+        ///   `before`; at most 100; absent, 50.
+        /// - `before`: a cursor (`Seq`, an entry's number): the page ends
+        ///   before that entry.
         ///
-        /// Each node is one stored `transferred` event with the block it
-        /// was in (`Activity`), in the order the events happened. Paging
-        /// is that of `history`: `first` (oldest first) with `after`, or
-        /// `last` (newest) with `before`; with neither, the newest 50; at
-        /// most 100 a page; a cursor is the event's row number in the
-        /// stored history, in decimal digits.
+        /// Each node is one entry of the log (`Activity`). Edges are
+        /// newest first; `pageInfo.hasPreviousPage` says older entries
+        /// exist, and `endCursor` is the `before` of the next page. The
+        /// log keeps an entry 18 months.
         ///
         /// Refusals: anybody but `user` ("permission denied: '<user>' must
         /// authorize your app to make this query. ..."); a `user` that is
         /// not the issuer, a token not created to let its issuer see all,
         /// or no such token ("permission denied: a token's holders and
         /// its whole history are read by its issuer, and only where the
-        /// token was created to let its issuer see all"); "give `first`
-        /// or `last`, not both".
+        /// token was created to let its issuer see all"); a token whose
+        /// history is off ("this token keeps no history for its issuer:
+        /// its issuer turns that on with setHistory").
         fn tokenHistory(
             &self,
             user: AccountNumber,
             tokenId: TokenId,
-            first: Option<i32>,
             last: Option<i32>,
-            before: Option<String>,
-            after: Option<String>,
-        ) -> Answer<EventConnection<Activity>> {
+            before: Option<Seq>,
+        ) -> Answer<Connection<Activity, Seq>> {
             self.check_user_auth(user)?;
-            let tokenId = tokenId.0;
-            if !sees_all(&ledger(), tokenId, user.value) {
+            let token = tokenId.0;
+            let chain = ledger();
+            if !sees_all(&chain, token, user.value) {
                 return Err(crate::NOT_SEEN.into());
             }
-            if first.is_some() && last.is_some() {
-                return Err("give `first` or `last`, not both".into());
+            if !chain
+                .token(token)
+                .is_some_and(|t| t.flags & tokens_core::token_flag::KEEPS_HISTORY != 0)
+            {
+                return Err(crate::NO_HISTORY.into());
             }
-            let first = page_size(first);
-            let last = match (first, page_size(last)) {
-                (None, None) => Some(DEFAULT_PAGE),
-                (_, last) => last,
-            };
-            EventQuery::new("history.tokens.transferred")
-                .condition(format!("token_id = {tokenId}"))
-                .first(first)
-                .last(last)
-                .before(before)
-                .after(after)
-                .pql()
+            let (newest_first, limit) = direction(None, last)?;
+            let reader = log();
+            let page = page_of(
+                &reader,
+                |after, before, n| reader.of_token(token, after, before, newest_first, n),
+                |_| true,
+                (None, before.map(|seq| seq.0)),
+                newest_first,
+                limit,
+            );
+            Ok(activity_connection(page, newest_first))
         }
 
-        /// The block this answer was read at: the head block. `history`
-        /// is complete up to it and no further. A block's history can be
-        /// read once the block is the head, and the event that tells a
-        /// page of a movement is sent before that, while its block is
-        /// still being built. So a page that was told of a movement in
-        /// block N asks for this beside `history`, and asks again while
-        /// it is below N.
+        /// The block this answer was read at: the head block. Every
+        /// field of one answer is read at it, the history too (the log
+        /// is a table of the token service, complete as of that block).
         ///
         /// Public; no arguments. 0 where the chain has no head block yet.
         fn headBlock(&self) -> u32 {
@@ -1152,183 +1278,129 @@ mod service {
                 .map(|row| row.display_name())
         }
 
-        /// The stored history of `user`'s holdings: the events that name
-        /// the account, optionally of one token. Edges are in the order
-        /// the events happened; `last` and `before` page back from the
-        /// newest, and with neither `first` nor `last` the newest 50 are
-        /// returned. At most 100 a page. The user only.
+        /// ONE TRANSFER BY ITS NUMBER, with its memo and data: for a party
+        /// of it (an account of one of its two addresses) and for the
+        /// issuer of a token created to let its issuer see all.
+        ///
+        /// - `user`: the account that asks; it has to be the session's.
+        /// - `seq`: the transfer's number (`Seq`).
+        ///
+        /// Null: no entry has that number, the entry has expired (the log
+        /// keeps one 18 months), or the number is a token change's or a
+        /// sweep's. A NUMBER IS GUESSABLE, so a transfer `user` is no
+        /// party of is REFUSED, not answered null: "permission denied: a
+        /// transfer is read by the accounts of its two addresses, and by
+        /// the issuer of a token created to let its issuer see all".
+        /// Anybody but `user`: the session refusal.
+        fn transfer(&self, user: AccountNumber, seq: Seq) -> Answer<Option<Transfer>> {
+            self.check_user_auth(user)?;
+            self.read_transfer(&log(), user.value, seq.0)
+        }
+
+        /// UP TO 100 TRANSFERS BY THEIR NUMBERS (`transfer` for each), in
+        /// the order asked; null in place for a number that is no
+        /// transfer's or has expired.
+        ///
+        /// - `user`: the account that asks; it has to be the session's.
+        /// - `seqs`: the numbers, at most 100.
+        ///
+        /// THE SAME RULE AS `transfer`, FOR EVERY ENTRY: one number of a
+        /// transfer `user` is no party of refuses the whole field (no
+        /// partial answer hides a refusal). More than 100: "at most 100
+        /// transfers per query".
+        fn transfers(&self, user: AccountNumber, seqs: Vec<Seq>) -> Answer<Vec<Option<Transfer>>> {
+            self.check_user_auth(user)?;
+            at_most(seqs.len(), "transfers")?;
+            let reader = log();
+            seqs.into_iter()
+                .map(|seq| self.read_transfer(&reader, user.value, seq.0))
+                .collect()
+        }
+
+        /// THE HISTORY OF `user`: the entries of the log that name the
+        /// account (every transfer it is a party of, the sweep of a row
+        /// of its, and the changes of the tokens it issues), optionally
+        /// of one token. Newest first by default. The user only. The log
+        /// keeps an entry 18 months.
         ///
         /// - `user`: the account whose history this is; it has to be the
         ///   account that is asking.
-        /// - `tokenId`: absent, the events of every token. Required where
-        ///   an address is named.
-        /// - `withoutTrustee`: with `withoutKind`, leaves out what this
-        ///   trustee did by itself with what it holds for `user` under that
-        ///   kind. Not looked at where an address is named.
-        /// - `withoutKind`: the kind of the address `withoutTrustee` holds
-        ///   for `user`. It does something only together with
-        ///   `withoutTrustee`.
-        /// - `trustee`: names one address: the account that holds the
-        ///   funds. Absent where an address is named, `user`.
-        /// - `beneficiary`: names one address: the account the funds are
-        ///   held for. Absent where an address is named, `user`.
-        /// - `kind`: names one address: its type. Absent where an address
-        ///   is named, 0.
-        /// - `tag`: names one address: its tag, a 64-bit number (`Tag`).
-        ///   Absent where an address is named, 0 (no tag).
-        /// - `first`: how many events to return, oldest first, from after
-        ///   `after`; at most 100. Refused together with `last`.
-        /// - `last`: how many of the newest events to return, from before
+        /// - `tokenId`: absent, the entries of every token; else the
+        ///   entries of that token only.
+        /// - `last`: how many of the newest entries to return, from before
         ///   `before`; at most 100. With neither `first` nor `last`, the
         ///   newest 50.
-        /// - `before`: a cursor (an event's row number in the stored
-        ///   history, in decimal digits): the page asked with `last` ends
-        ///   before that event.
-        /// - `after`: a cursor (an event's row number in the stored
-        ///   history, in decimal digits): the page asked with `first`
-        ///   starts after that event.
+        /// - `before`: a cursor (`Seq`): the page asked with `last` ends
+        ///   before that entry.
+        /// - `first`: how many entries to return, OLDEST first, from after
+        ///   `after`; at most 100. Refused together with `last`.
+        /// - `after`: a cursor (`Seq`): the page asked with `first` starts
+        ///   after that entry.
         ///
-        /// With `withoutTrustee` and `withoutKind`, what that trustee
-        /// did by itself with what it holds for `user` under that kind
-        /// is left out: on a network that bills, every transaction an
-        /// account sends takes its price out of what the account prepaid
-        /// with the billing service, one more movement for each thing
-        /// the account does. (What the account pays in and takes out
-        /// itself is always there.)
+        /// PAGING. A cursor is an entry's number, typed (`Seq`, 8 bytes
+        /// in a compiled query): text that is no number does not compile
+        /// into a query. Edges are in the order read: newest first for
+        /// `last`, oldest first for `first`. `hasPreviousPage`: older
+        /// entries exist beyond the page (told for `last`);
+        /// `hasNextPage`: newer ones do (told for `first`). `endCursor`
+        /// is the number of the last entry READ: give it as the next
+        /// `before` (or `after`).
         ///
-        /// ONE ACCOUNT'S ACTIVITY. With any of `trustee`, `beneficiary`,
-        /// `kind`, `tag`, the answer is the movements in and out of that
-        /// one address of the token `tokenId` (which is then required):
-        /// what `trustee` holds for `beneficiary` under the type `kind`
-        /// and the tag `tag` (absent or 0: no tag). `user` is one of
-        /// the two accounts and need not be named again: for what an app
-        /// holds for the user, `trustee` and `kind`; for the user's own
-        /// balance, `kind: 0`; for an account the user named, `kind` and
-        /// `tag`; and a trustee asks with itself as `user` and the
-        /// `beneficiary`. It is read from an index of addresses, never by
-        /// going through the account's other movements; while that index
-        /// is being built the answer is a refusal that says so.
-        ///
-        /// WHAT AN EDGE IS. One stored `transferred` event (`Activity`:
-        /// the two addresses, the amount in the token's smallest unit,
-        /// the transfer's flags, its memo and data, the account whose
-        /// act it was) with the block it was in. An event "names the
-        /// account" when the account is the trustee or the beneficiary
-        /// of the address the funds left or of the address they are at.
-        ///
-        /// PAGING. `first` gives the oldest events first, after the
-        /// cursor `after`; `last` gives the newest, before the cursor
-        /// `before`; either way the edges of a page are oldest first. A
-        /// cursor is the event's row number in the stored history, in
-        /// decimal digits; one that is not a number is not refused: it
-        /// is left out, as if it had not been given. A page size above
-        /// 100 is taken as 100 and one below 0 as 0. `hasPreviousPage` is
-        /// told only for a page asked with `last` (or with neither), and
-        /// `hasNextPage` only for one asked with `first`; the other is
-        /// false whatever the list holds.
-        ///
-        /// `withoutTrustee` and `withoutKind` do something only when
-        /// both are given, and only for the whole history: with an
-        /// address named they are not looked at.
+        /// NO FILTER. A page costs exactly its rows: it is one range of the
+        /// account's list (or of its list of one token). A view that
+        /// shows less (one address's movements, the Activity without what
+        /// a billing service did with the account's fuel) leaves the
+        /// rest out of the pages it reads, and may show fewer rows than a
+        /// page has.
         ///
         /// Refusals: anybody but `user` ("permission denied: '<user>' must
         /// authorize your app to make this query. ..."); "give `first` or
-        /// `last`, not both"; an address `user` is no party of
-        /// ("permission denied: an account's activity is told to its
-        /// trustee and to its beneficiary; `user` has to be one of the
-        /// two"); an address with no
-        /// token ("an account's activity is of one token: give
-        /// `tokenId`"). The reader of the stored history stops a query
-        /// that would go through more than 5,000 stored rows: the query
-        /// is then refused in that reader's words, not in these.
+        /// `last`, not both".
         fn history(
             &self,
             user: AccountNumber,
             tokenId: Option<TokenId>,
-            withoutTrustee: Option<AccountNumber>,
-            withoutKind: Option<Kind>,
-            trustee: Option<AccountNumber>,
-            beneficiary: Option<AccountNumber>,
-            kind: Option<Kind>,
-            tag: Option<Tag>,
-            first: Option<i32>,
             last: Option<i32>,
-            before: Option<String>,
-            after: Option<String>,
-        ) -> Answer<EventConnection<Activity>> {
+            before: Option<Seq>,
+            first: Option<i32>,
+            after: Option<Seq>,
+        ) -> Answer<Connection<Activity, Seq>> {
             self.check_user_auth(user)?;
-            if first.is_some() && last.is_some() {
-                return Err("give `first` or `last`, not both".into());
-            }
-            let first = page_size(first);
-            let last = match (first, page_size(last)) {
-                (None, None) => Some(DEFAULT_PAGE),
-                (_, last) => last,
-            };
-
-            if let Some((trustee, beneficiary, kind, tag)) = crate::one_address(
-                user,
-                trustee,
-                beneficiary,
-                kind.map(|v| v.0),
-                tag.map(|v| v.0),
-            )? {
-                let Some(TokenId(token)) = tokenId else {
-                    return Err("an account's activity is of one token: give `tokenId`".into());
-                };
-                return EventQuery::new("history.tokens.transferred")
-                    .condition_with_params(
-                        format!("{} AND token_id = {token}", crate::ONE_ADDRESS),
-                        vec![
-                            trustee.to_string(),
-                            beneficiary.to_string(),
-                            kind.to_string(),
-                            crate::stored_tag(tag).to_string(),
-                        ],
-                    )
-                    .first(first)
-                    .last(last)
-                    .before(before)
-                    .after(after)
-                    .pql();
-            }
-
-            // `any_account`: every row that names the user in one of its
-            // account columns (a, b, c, d), which the events reader takes
-            // from those columns' indexes, merged in row order. An OR of
-            // the four is not planned over the indexes at all and reads
-            // the whole table. What follows it only filters those rows.
-            let mut condition = String::from("any_account = ?");
-            let mut params = vec![user.to_string()];
-            if let Some(TokenId(token)) = tokenId {
-                condition.push_str(&format!(" AND token_id = {token}"));
-            }
-            if let (Some(trustee), Some(kind)) = (withoutTrustee, withoutKind) {
-                condition.push_str(&crate::not_held_use(kind.0));
-                let (t, u) = (trustee.to_string(), user.to_string());
-                params.extend([t.clone(), u.clone(), u.clone(), u.clone(), t, u]);
-            }
-            EventQuery::new("history.tokens.transferred")
-                .condition_with_params(condition, params)
-                .first(first)
-                .last(last)
-                .before(before)
-                .after(after)
-                .pql()
+            let (newest_first, limit) = direction(first, last)?;
+            let token = tokenId.map(|id| id.0);
+            let reader = log();
+            let page = page_of(
+                &reader,
+                |after, before, n| {
+                    reader.of_account(user.value, token, after, before, newest_first, n)
+                },
+                |_| true,
+                (after.map(|seq| seq.0), before.map(|seq| seq.0)),
+                newest_first,
+                limit,
+            );
+            Ok(activity_connection(page, newest_first))
         }
     }
 
     /// Whether the sender asks as `trustee`: it is the trustee, or one of
     /// the trustee's own sub-accounts (its query service, `trustee+1`).
     /// Only an account creates its sub-accounts (the accounts service
-    /// refuses anybody else), which is also what lets a service's own
-    /// sub-accounts read its stored events.
+    /// refuses anybody else).
     ///
     /// A `trustee` that is itself a sub-account is refused whoever asks.
     /// The refusal aborts the action with `NOT_THE_TRUSTEE`.
     fn asks_as(trustee: AccountNumber) {
         if get_sender().base() != trustee || trustee.is_subaccount() {
             abort_message(crate::NOT_THE_TRUSTEE);
+        }
+    }
+
+    /// `asks_as`, for a party's transfers: the refusal is
+    /// `NOT_THE_PARTY`.
+    fn asks_as_party(party: AccountNumber) {
+        if get_sender().base() != party || party.is_subaccount() {
+            abort_message(crate::NOT_THE_PARTY);
         }
     }
 
@@ -1390,66 +1462,118 @@ mod service {
         }
     }
 
-    /// THE STORED TRANSFERS OF WHAT A TRUSTEE HOLDS, FOR THE TRUSTEE'S OWN
-    /// SERVICES: every stored `transferred` event (with its memo and its
-    /// data) in which `trustee` is the trustee of the address the funds
-    /// left or of the address they are at now; optionally of one token,
-    /// and of one kind and one tag on that side (with all three, token,
-    /// kind and tag, it is read from an index of exactly that and costs
-    /// only the rows it returns; with fewer, the trustee's transfers are
-    /// read from the account index and filtered). Oldest first, at most
-    /// `limit` (100 at most) after the row number `after` (0 for the
-    /// start). The answer is the JSON text of the rows as the events
-    /// service gives them: `ROWID` (give the last one as the next
-    /// `after`), then the event's columns (`token_id`, `a`, `b`, `c`,
-    /// `d`, `from_kind`, `to_kind`, `from_tag`, `to_tag`, `amount`,
-    /// `flags`, `memo`, `data`, `by`). For a sender that is `trustee` or
-    /// one of its sub-accounts, and nobody else.
+    /// A PARTY'S TRANSFERS BY THEIR NUMBERS, FOR THE PARTY'S OWN SERVICES:
+    /// the transfers with these numbers that `party` is a party of (an
+    /// account of one of the two addresses), each with its memo and its
+    /// data, in the order asked. `None` in place for a number that is no
+    /// transfer's, has expired (the log keeps an entry 18 months), or is
+    /// a transfer `party` is no party of. A service that moves funds
+    /// keeps the numbers its transfers answered (`tokens.transfer`
+    /// returns one) and reads them back here.
     ///
-    /// IN THOSE ROWS `from_tag` AND `to_tag` ARE SIGNED: the tag's 64
-    /// bits as an `i64` (a bare number, or its digits in quotes beyond
-    /// 2^53), as the stored event has them. A reader takes the tag back
-    /// with `as u64` (`r_tokens::tag_of_stored`).
+    /// - `party`: the account whose transfers are asked.
+    /// - `seqs`: the numbers, at most 100 (more aborts: "at most 100
+    ///   transfers per query").
     ///
-    /// The columns: `a` and `b` are the trustee and the beneficiary of
-    /// the address the funds left, `c` and `d` of the address they are
-    /// at now; the kinds and tags are those two addresses'; `amount` is
-    /// in the token's smallest unit; `by` is the account whose act it
-    /// was. (`psibase::EventQuery` reads the row number of such a row
-    /// under the key `rowid`.)
-    ///
-    /// Arguments. `trustee`: the account whose events are asked: those
-    /// in which it is the trustee of the address the funds left or of
-    /// the address they went to. `token_id`, `kind`, `tag`: each absent for "any"; a
-    /// kind and a tag are of the side on which `trustee` is the
-    /// trustee. A `tag` of 0 matches a side with no tag. `after`: a
-    /// row number; the page
-    /// has only rows with a greater one. `limit`: above 100 it is 100.
-    /// There is no "more" in the answer: a page shorter than `limit` is
-    /// the last.
-    ///
-    /// Like `heldBy` it is called while a query is served, not from a
-    /// transaction. Refusals abort the action: `NOT_THE_TRUSTEE`.
+    /// For a sender that is `party` or one of its sub-accounts, and
+    /// nobody else: the refusal aborts with `NOT_THE_PARTY`. It reads the
+    /// token service's rows, while a query is served or in a transaction.
     #[action]
-    fn eventsOf(
-        trustee: AccountNumber,
+    fn transfersOf(party: AccountNumber, seqs: Vec<Seq>) -> Vec<Option<crate::TransferRecord>> {
+        asks_as_party(party);
+        if seqs.len() > MAX_IDS {
+            abort_message("at most 100 transfers per query");
+        }
+        let reader = log();
+        seqs.into_iter()
+            .map(|seq| {
+                let entry = reader.entry(seq.0)?;
+                tokens_core::log::is_party(&entry, party.value)
+                    .then(|| crate::TransferRecord::of(seq.0, &entry))
+                    .flatten()
+            })
+            .collect()
+    }
+
+    /// A RANGE OF A PARTY'S OWN TRANSFERS, FOR THE PARTY'S OWN SERVICES:
+    /// the transfers `party` is a party of (an account of one of the two
+    /// addresses) whose numbers are before `before`, DESCENDING by number
+    /// (newest first), at most `limit` (100 at most), of every token or
+    /// of one. Read backwards from the party's own list in the history
+    /// log, which reaches back 18 months: a service keeps no list of its
+    /// transfers' numbers. A number's high half is its block's time in
+    /// seconds, so "before a time" is `before = seconds << 32`.
+    ///
+    /// - `party`: the account whose transfers are read.
+    /// - `token_id`: absent, of every token; else of that token only
+    ///   (read from the index of that token: no scan).
+    /// - `counterparty`: only the transfers on the CHAIN of `party` and
+    ///   this account, newest first: read from the pair's head row and
+    ///   then record by record, each naming the one before it (one point
+    ///   read a record; nothing is scanned). ONLY TRANSFERS THAT TOUCHED A
+    ///   LINKED ROW ARE ON A CHAIN: a row whose terms have the bit 8
+    ///   (`Terms::LINKS`), whose trustee is one of the two accounts, the
+    ///   other being any other account of that transfer. A transfer
+    ///   between own balances is on none, nor one of a row opened without
+    ///   the bit. One chain serves both accounts of the pair. A pair with
+    ///   no chain is answered an empty page (nothing is refused: there is
+    ///   no switch to be off). With `token_id` too, the chain's records of
+    ///   other tokens are walked and left out, at most 512 records a
+    ///   call, so a page may be short with `more` true. A chain ends
+    ///   where its older records have expired.
+    /// - `before`: the page has only transfers with a smaller number;
+    ///   `Seq::NONE` (0) for the newest.
+    /// - `limit`: the most transfers wanted; above 100 it is 100.
+    ///
+    /// The answer: `transfers`, newest first, each with BOTH full
+    /// addresses (`from` and `to`, with kind and tag), its memo and its
+    /// data; `last`, the number of the last entry READ (give it as the
+    /// next `before`); `more`, whether the party has entries before
+    /// `last` (on a chain: whether the last record walked names one
+    /// before it). The party's list also holds entries that are no transfers
+    /// (changes of tokens it issues, sweeps): they are read and left out
+    /// (at most 512 entries a call), so a page may be short with `more`
+    /// true.
+    ///
+    /// For a sender that is `party` or one of its sub-accounts, and
+    /// nobody else: the refusal aborts with `NOT_THE_PARTY`.
+    #[action]
+    fn transfersIn(
+        party: AccountNumber,
         token_id: Option<u32>,
-        kind: Option<psibase::services::tokens::Kind>,
-        tag: Option<psibase::services::tokens::Tag>,
-        after: u64,
+        counterparty: Option<AccountNumber>,
+        before: Seq,
         limit: u32,
-    ) -> String {
-        let kind = kind.map(|kind| kind.0);
-        asks_as(trustee);
+    ) -> crate::TransferPage {
+        asks_as_party(party);
         let limit = (limit as usize).min(MAX_IDS);
-        let (condition, params) =
-            crate::events_of(&trustee.to_string(), token_id, kind, tag.map(|tag| tag.0));
-        let query = format!(
-            "SELECT ROWID, * FROM \"history.tokens.transferred\" WHERE {condition} AND ROWID > {after} ORDER BY ROWID ASC LIMIT {limit}"
+        let reader = log();
+        if let Some(counterparty) = counterparty {
+            return crate::walk(
+                &reader,
+                party.value,
+                counterparty.value,
+                token_id,
+                (!before.is_none()).then_some(before.0),
+                limit,
+            );
+        }
+        let (kept, last, more) = page_of(
+            &reader,
+            |after, before, n| reader.of_account(party.value, token_id, after, before, true, n),
+            |entry| matches!(entry, Entry::Transfer { .. }),
+            (None, (!before.is_none()).then_some(before.0)),
+            true,
+            limit,
         );
-        let json = psibase::services::r_events::Wrapper::call()
-            .sqlQuery(query, params.into_iter().map(Into::into).collect());
-        String::from_utf8(json).unwrap_or_default()
+        crate::TransferPage {
+            transfers: kept
+                .iter()
+                .filter_map(|(seq, entry)| crate::TransferRecord::of(*seq, entry))
+                .collect(),
+            last: Seq(last.unwrap_or(0)),
+            more,
+        }
     }
 
     /// THE HTTP REQUESTS THIS SERVICE ANSWERS, for the host
@@ -1539,85 +1663,6 @@ mod tests {
         assert!(came_through_another_app(&request(vec![
             psibase::HttpHeader::new("x-psibase-via", "storeapp")
         ])));
-    }
-
-    #[test]
-    fn the_condition_that_leaves_a_trustees_own_use_out_names_the_kind_as_a_number() {
-        let condition = not_held_use(31);
-        assert_eq!(condition.matches('?').count(), 6);
-        assert!(
-            condition.contains("from_kind = 31 ") && condition.contains("to_kind = 31 "),
-            "{condition}"
-        );
-        assert_eq!(tokens_core::kind::NONE, 0);
-    }
-
-    #[test]
-    fn one_address_is_the_users_own_or_one_it_is_party_to() {
-        let (alice, bob, exchange) = (
-            psibase::account!("alice"),
-            psibase::account!("bob"),
-            psibase::account!("exchange"),
-        );
-        let tag = 0xf000_0000_0000_0007_u64;
-        // Nothing named: the whole history, no address.
-        assert_eq!(one_address(alice, None, None, None, None), Ok(None));
-        // Her own balance, an account she named, and what an app holds for her.
-        assert_eq!(
-            one_address(alice, None, None, Some(0), None),
-            Ok(Some((alice, alice, 0, 0)))
-        );
-        assert_eq!(
-            one_address(alice, None, None, Some(16), Some(tag)),
-            Ok(Some((alice, alice, 16, tag)))
-        );
-        assert_eq!(
-            one_address(alice, Some(exchange), None, Some(16), None),
-            Ok(Some((exchange, alice, 16, 0)))
-        );
-        // A trustee asks about what it holds for one beneficiary.
-        assert_eq!(
-            one_address(exchange, None, Some(alice), Some(16), None),
-            Ok(Some((exchange, alice, 16, 0)))
-        );
-        // Not about an address the asker is no party to.
-        assert!(
-            one_address(bob, Some(exchange), Some(alice), Some(16), None)
-                .unwrap_err()
-                .starts_with("permission denied")
-        );
-        // A tag of 0 is no tag, as none named is.
-        assert_eq!(
-            one_address(alice, None, None, Some(16), Some(0)),
-            one_address(alice, None, None, Some(16), None)
-        );
-        assert_eq!(ONE_ADDRESS.matches('?').count(), 4);
-    }
-
-    #[test]
-    fn a_tag_is_sought_in_the_stored_history_as_the_signed_number_of_its_bits() {
-        // Half of all tags are above what a signed number holds.
-        let tag = 0xf000_0000_0000_0007_u64;
-        assert_eq!(stored_tag(tag), -1152921504606846969);
-        assert_eq!(tag_of_stored(stored_tag(tag)), tag);
-        assert_eq!(tag_of_stored(stored_tag(u64::MAX)), u64::MAX);
-        assert_eq!(stored_tag(7), 7);
-        // One ticket: from the index, the tag a parameter, its digits.
-        let (condition, params) = events_of("escrow", Some(3), Some(16), Some(tag));
-        assert!(condition.starts_with("trustee_tag_0 = ?"), "{condition}");
-        assert_eq!(params, ["escrow", "16", "-1152921504606846969"]);
-        // Without a token: filtered, the tag written into the text as a
-        // number on each side (a parameter would be text, equal to none).
-        let (condition, params) = events_of("escrow", None, Some(16), Some(tag));
-        assert_eq!(params, ["escrow", "escrow", "escrow"]);
-        assert!(
-            condition.contains("from_tag = -1152921504606846969")
-                && condition.contains("to_tag = -1152921504606846969"),
-            "{condition}"
-        );
-        // A tag of 0 is asked for like any other: the side with no tag.
-        let (condition, _) = events_of("escrow", None, None, Some(0));
-        assert!(condition.contains("from_tag = 0") && condition.contains("to_tag = 0"));
     }
 
     #[test]

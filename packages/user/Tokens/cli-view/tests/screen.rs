@@ -1185,10 +1185,7 @@ fn every_movement_of_the_cases_is_drawn_as_its_sentence() {
             let (_, asked) = key("3");
             assert_eq!(asked[0].method, "activity");
             let asked_for = psio::from_pssz::<args::activity>(&asked[0].body).unwrap();
-            assert_eq!(
-                (asked_for.token, asked_for.address, asked_for.fuel_use),
-                (0, None, false)
-            );
+            assert_eq!((asked_for.token, asked_for.address), (0, None));
             let (frame, asked) = reply(&asked[0], &page(chunk.to_vec(), false));
             let screen = no_names(asked).or(frame).unwrap();
             for case in group {

@@ -1,0 +1,4 @@
+query($token: Int!, $trustee: String!, $beneficiary: String!, $kind: Int!, $tag: UInt64!) {
+  user
+  addressAt(token: $token, trustee: $trustee, beneficiary: $beneficiary, kind: $kind, tag: $tag) { amount exists frozen }
+}

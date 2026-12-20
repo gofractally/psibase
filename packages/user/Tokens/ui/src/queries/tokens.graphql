@@ -1,0 +1,1 @@
+query($ids: [Int!]!) { tokens(ids: $ids) { id precision name label unrecallable issued retired maxIssued icon unfreezable issuer approvesHolders openToAll issuerSeesAll keepsHistory uncancellable proxies mayProxy cancelled } }

@@ -1,8 +1,8 @@
-// The resource service's client plugin (../../client-plugin/src/lib.rs and
-// disk.rs), as this page calls it. The page is a VIEW of it: everything
-// shown is one of these answers or one of its events, and each of the
-// page's commands is one of these methods. Nothing else is asked of
-// anything.
+// The resource service's client plugin (../../client-plugin/src/lib.rs,
+// live.rs and disk.rs), as this page uses it. The page is a VIEW of it:
+// everything shown is the answer of one of its live queries (the records
+// below, as the plugin declares them), and each of the page's commands is
+// one of these methods. Nothing else is asked of anything.
 import type { ClientPluginState } from "@psibase/common-lib";
 
 /** A whole number: as one, or as text where it does not fit a JS number. */
@@ -155,22 +155,6 @@ export type Move = {
 
 export type History = { rows: Move[]; more: boolean; cursor: string };
 
-/** The account's disk and fuel after a transaction of its own, as its billing event says it. */
-export type Live = {
-    row: Move;
-    reserved: Count;
-    in_use: Count;
-    reserved_text: string;
-    in_use_text: string;
-    avg_cost_text: string;
-    cost_in_use_text: string;
-    cost_in_use_per_mb_text: string;
-    give_back_text: string;
-    give_back_per_mb_text: string;
-    /** The fuel that remains, as a decimal. */
-    fuel_text: string;
-};
-
 /** The user's fuel: what every transaction, and a reservation, is paid from. */
 export type Fuel = {
     enabled: boolean;
@@ -204,17 +188,14 @@ export type AutoFillSetting = {
 
 type None = Record<string, never>;
 
+/**
+ * WHAT THE PAGE ASKS THE PLUGIN TO DO: its intents. Everything the page
+ * SHOWS is a live query's answer (lib/live.ts, src/queries); nothing is read
+ * by a call.
+ */
 export type Methods = {
-    overview: { args: None; result: Overview };
-    /** The overview as of some blocks after `block`: answered when the node has that block. */
-    overview_after: { args: { block: number }; result: Overview };
-    bars: { args: { days: number }; result: Bar[] };
-    params: { args: None; result: Param[] };
-    holding: { args: None; result: Holding };
-    quote: { args: { bytes: number }; result: Quote };
-    history: { args: { count: number; before: string }; result: History };
-    own_bars: { args: { days: number }; result: OwnBar[] };
-    fuel: { args: None; result: Fuel };
+    /** The person's "read again": the plugin reads anew what the open live queries select, and answers them again. It answers nothing itself. */
+    read_again: { args: None; result: null };
     reserve: { args: { bytes: number }; result: string };
     give_back: { args: { bytes: number }; result: string };
     keep_history: { args: { on: boolean }; result: string };
@@ -223,8 +204,6 @@ export type Methods = {
      * transaction's id; empty: nothing was missing, or there was nothing to buy it with.
      */
     fill: { args: None; result: string };
-    /** The account's auto-fill setting on this device. */
-    auto_fill: { args: None; result: AutoFillSetting };
     /**
      * Keeps the auto-fill setting ON THIS DEVICE: on or off, filled when below `threshold_percent` (1 to 100) of the
      * top-up level, and that level in the smallest unit ("": the account's initial amount). NO TRANSACTION.
@@ -232,17 +211,11 @@ export type Methods = {
     set_auto_fill: { args: { on: boolean; threshold_percent: number; top_up: string; at: number }; result: null };
 };
 
-export type Events = {
-    /** The account's disk changed by this client's own command. */
-    disk_changed: None;
-    /** A transaction the account paid for was applied. */
-    billed: { live: Live };
-    /** The network's figures as of a new block. */
-    network: { overview: Overview };
-};
+/** One answer of a live query, as the page's host hands it on: the answer's bytes are read by the query's own reader. */
+export type LiveItem = { block: number; pending: boolean; followed: boolean; answer: Uint8Array };
 
 /**
- * What the page has of the plugin: `clientPlugin<Methods, Events>()` of
+ * What the page has of the plugin: `clientPlugin<Methods>()` of
  * common-lib is one; the tests give another.
  */
 export interface ResourcesPlugin {
@@ -250,10 +223,8 @@ export interface ResourcesPlugin {
         method: K,
         args: Methods[K]["args"],
     ): Promise<Methods[K]["result"]>;
-    on<K extends keyof Events>(
-        event: K,
-        handler: (args: Events[K]) => void,
-    ): () => void;
+    /** Opens a live query (the bytes of a prepared request); returns what lets go of it. */
+    live(query: Uint8Array, onItem: (item: LiveItem) => void, onEnd?: (error?: string) => void): () => void;
     state(): ClientPluginState;
     onState(handler: (state: ClientPluginState) => void): () => void;
     onSession(handler: (state: ClientPluginState) => void): () => void;
