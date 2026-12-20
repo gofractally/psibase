@@ -461,6 +461,17 @@ pub fn held_rows(
 
 struct Sub {
     text: String,
+    /// The first block whose events it is sent: the one that was open when it was answered.
+    from: u32,
+}
+
+/// A READ OF THE INDEX ALONE: a series (candles, pool points) or a page of the tape. The mock answers `ex`'s
+/// own rows as of the open block so far and the index as of the blocks before it; such a read holds nothing
+/// of the open block, so it is as of the block finished last, and is stamped so.
+fn of_the_index_alone(text: &str) -> bool {
+    ["candles(", "poolPoints(", "trades("]
+        .iter()
+        .any(|root| text.starts_with(&format!("query {{ public {{ {root}")))
 }
 
 /// BOTH REAL HOSTS ANSWER A SLEEP AFTER A MINUTE AT THE MOST, whatever was asked (`Math.min(60_000, ms)` in
@@ -509,6 +520,16 @@ pub struct Host {
     pub early_reads: bool,
     /// The reads that wait for their block: (the request, the block, the query's text).
     late_reads: Vec<(u64, u32, String)>,
+    /// THE EVENTS OF A BLOCK ARE ON THEIR WAY: the block is finished at the node (a read is answered as of
+    /// it, the index took it) and no subscription has been sent its events, until `send_held_events`. (A
+    /// read goes its own way to the node; its answer may be there before the socket's word of the same block.)
+    pub hold_events: bool,
+    held_events: Vec<u32>,
+    /// A READ IS ON ITS WAY TO THE NODE: it is answered as the node is when it gets there (`reads_arrive`),
+    /// not as it was when the plugin asked. (`hold`: the other half of the way; the answer is made at once
+    /// and is late in reaching the plugin.)
+    pub slow_reads: bool,
+    slow: Vec<(u64, u32, String)>,
     /// This many more reads are answered; then the connection is gone (`fail_reads`).
     pub fail_after: Option<usize>,
     /// The device takes no write (its store is full, or gone): a table's write fails.
@@ -860,6 +881,10 @@ impl Host {
             held_submits: Vec::new(),
             early_reads: false,
             late_reads: Vec::new(),
+            hold_events: false,
+            held_events: Vec::new(),
+            slow_reads: false,
+            slow: Vec::new(),
             hold_reply: false,
             txs: BTreeMap::new(),
             next_tx: 1,
@@ -973,7 +998,7 @@ impl Host {
             .chain
             .answered(self.reader().map(str::to_string).as_deref(), text);
         let mut block = self.stamp();
-        if at_least >= self.chain.block {
+        if at_least >= self.chain.block || of_the_index_alone(text) {
             let finished = self.chain.block - 1;
             block = Stamp {
                 number: finished,
@@ -1017,7 +1042,8 @@ impl Host {
             }),
         );
         if self.follows {
-            self.subs.insert(id, Sub { text });
+            let from = self.chain.block;
+            self.subs.insert(id, Sub { text, from });
         } else {
             broker::reply(
                 plugin,
@@ -1358,6 +1384,11 @@ impl Host {
                             }
                         };
                         self.reads.push(text.clone());
+                        // (ON ITS WAY TO THE NODE: answered as the node is when it arrives, `reads_arrive`.)
+                        if self.slow_reads {
+                            self.slow.push((id, at_least, text));
+                            continue;
+                        }
                         // (ASKED AS OF A BLOCK THE NODE HAS NOT FINISHED: it waits for that block's end,
                         // `block_after`.)
                         if at_least >= self.chain.block && !self.early_reads {
@@ -1470,19 +1501,10 @@ impl Host {
     /// block's trades are in the answer's index figures only by its events, each once.
     pub fn block_after(&mut self, seconds: u32) {
         let block = self.chain.block;
-        let ids: Vec<u64> = self.subs.keys().copied().collect();
-        for id in ids {
-            let events = self.chain.events(block, self.reader());
-            broker::reply(
-                plugin,
-                id,
-                NEXT,
-                psio::to_pssz(&Update {
-                    block,
-                    answer: None,
-                    events,
-                }),
-            );
+        if self.hold_events {
+            self.held_events.push(block);
+        } else {
+            self.send_events(block);
         }
         // (A wallet that is `late`: the exchange's plugin has done with the block before the wallet hears of it.)
         if self.wallet.late {
@@ -1511,6 +1533,49 @@ impl Host {
 
     pub fn block(&mut self) {
         self.block_after(1);
+    }
+
+    /// Every subscription that was answered before `block` ended is sent the block's events, whole.
+    fn send_events(&mut self, block: u32) {
+        let ids: Vec<u64> = self
+            .subs
+            .iter()
+            .filter(|(_, sub)| sub.from <= block)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            let events = self.chain.events(block, self.reader());
+            broker::reply(
+                plugin,
+                id,
+                NEXT,
+                psio::to_pssz(&Update {
+                    block,
+                    answer: None,
+                    events,
+                }),
+            );
+        }
+    }
+
+    /// The reads that were on their way (`slow_reads`) reach the node and are answered as it is now; none is
+    /// slow from now on.
+    pub fn reads_arrive(&mut self) {
+        self.slow_reads = false;
+        for (id, at_least, text) in std::mem::take(&mut self.slow) {
+            let (method, body) = self.answer_read(&text, at_least);
+            broker::reply(plugin, id, method, body);
+        }
+        self.serve(None);
+    }
+
+    /// The events of the OLDEST block that were on their way (`hold_events`) arrive. With the last such block,
+    /// none is held from now on.
+    pub fn send_held_block(&mut self) {
+        let block = self.held_events.remove(0);
+        self.hold_events = !self.held_events.is_empty();
+        self.send_events(block);
+        self.serve(None);
     }
 
     /// From now on the wallet's plugin answers from its tables as of the block it heard last ([`Wallet::behind`]).

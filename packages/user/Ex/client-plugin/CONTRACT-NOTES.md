@@ -41,21 +41,72 @@ point).
   that follow are of the next block on, each block whole. So every trade
   is either in the answer (the tape, a row's `last/prevClose/day`) or in an
   event after it, never both and never neither, and the plugin folds each
-  trade it hears, once (`picture.rs`, `Open::fold`, `MarketP::trade`).
+  trade it hears, once (`picture.rs`, `Open::apply`, `MarketP::trade`).
   The plugin as it was asked once more per part when the first block after
   the load was heard (`tradesAfter` for the open market, `markets` for the
   list's rows), against an index a block behind its query: a state a node
   is never in for a query. Those two reads, `tradesAfter`, `indexBlock`,
   the thresholds of the two series reads and the dedup of a trade by its
   seq are gone, from the plugin, the query service and the mock.
-  NOT GUARDED, as before: a series a view asks for (candles, pool points)
-  replaces the one held; where its answer and the events of the same
-  blocks cross on the way (the answer is of a later block than the last
-  event folded, or of an earlier one), a trade is in the series twice or
-  not at all until the series is read again. Tests: `tests/stream.rs`
+  Tests: `tests/stream.rs`
   (`the_picture_kept_by_events_equals_a_fresh_read_after_every_step_and_nothing_is_read_again`:
   700 blocks, no read; `the_trades_of_the_block_the_views_opened_in_are_each_in_the_picture_once_and_nothing_is_read`),
   and the join's fold over a tester chain.
+  INFERRED, NOT SEEN: the terminal host asks a subscription AGAIN UNDER
+  THE SAME NUMBER (`rust/clpsi/src/driver.rs`, `ASK_AGAIN`). If a frame of
+  the old asking reached the plugin after the new answer, its trades would
+  be folded twice: the plugin does not guard against that, and no dedup by
+  `seq` comes back for it. Read in the driver's code, not met on a node:
+  events of a subscription are dropped until its answer is in, and the
+  socket is one ordered stream, so an old frame would have to come after
+  the new answer. Recorded on issue 2776 (its `ASK_AGAIN` item); it is the
+  host's to keep.
+
+- **A SERIES A VIEW ASKS FOR IS JOINED AT ITS ANSWER'S OWN BLOCK
+  (2026-12-19).** The candles and the pool points of an open market are
+  read when a view asks (a navigation), over HTTP, beside the socket the
+  events come by; the answer and the events of the blocks around it cross
+  on the way. The rule (`picture.rs`, `Open::candles_read`,
+  `Open::points_read`, `Open::apply`): the answer REPLACES the series
+  held and the series remembers the block the answer is of
+  (`candles_at`, `points_at`, by interval; the stamp of the read). An
+  event of a LATER block is folded onto it once; an event of that block
+  or an earlier one is not folded onto it, whenever it is heard. The
+  three ways they cross:
+  (a) the answer is of an earlier block than what was heard while it was
+  on its way: WHILE A SERIES READ IS OUT the market keeps the trades and
+  pool changes it hears, each with its block (`heard`), and the answer
+  takes those of a later block than its own, in the order heard;
+  (b) the answer holds a block whose events arrive after it: they are not
+  folded onto the series (they still move the market's pool, tape and
+  last price, which are the subscription's);
+  (c) what was kept is of a block the answer holds: not folded.
+  The fee sums of a point go the same two ways as the candles. The open
+  point's close is the pool as the last pool change of a later block left
+  it, which is the pool the picture holds whenever the picture is ahead
+  of the answer; where the answer is ahead, it is the answer's.
+  WHAT IS KEPT IS KEPT ONLY WHILE A READ IS OUT (`lib.rs`, `SeriesRead`,
+  a guard): from the asking until the read is answered, fails, or is
+  dropped where it waits by a view that let go of its query. With the
+  last read out, the list is emptied; no list grows with time.
+  AN ANSWER THAT SAYS NO BLOCK (a node without the headers) is taken as
+  older than everything kept, as everywhere (`psibase_client_plugin::stamp`).
+  A MARKET ANSWERED AGAIN while a series read is out (its subscription
+  asked for again, the part read again) is another market to that read
+  (`Open.made`, counted by `lib.rs::opened`): it holds none of the series
+  and heard nothing for the read, so the late answer is dropped and the
+  view, whose series is still not held, has it read again.
+  NOT MENDED: an answer of an EARLIER block than the events folded BEFORE
+  the read went out (a node behind the socket's by more than the host's
+  floor forgives, `stamp::against_floor` "far"): those trades are in
+  neither. The host's floor is what keeps a read at or after the last
+  event delivered.
+  Tests: `tests/series.rs`, seven, against the mock's own index after
+  every step; the played host got the three crossings (`hold`: the answer
+  is late; `hold_events`, `send_held_block`: a block's events are late;
+  `slow_reads`, `reads_arrive`: the read is late in reaching the node)
+  and stamps a read of the index alone as of the block finished last (it
+  stamped the open block, whose trades such an answer does not hold).
 
 - **NO TIMER ASKS AGAIN (the owner's rule, 2026-12-18).** A subscription
   that ends, for whatever reason (`no-place`, `reset`, `lost`, `too-slow`,
@@ -368,6 +419,15 @@ INDEX-THREADS.md`, "The block before, case by case"). So:
   stay apart every read that follows an action of hers in that market says
   `behind`. Not mended here: the service's check that shows a loss is per
   market (`indexed`), not per line.
+  NOT MENDED EITHER, BOTH FAULTS AT ONCE: an answer that was too early
+  AND a record the index then did not take. The early answer is of a
+  block before her action, so its `handed` equals its `done` and her
+  action is no longer asked after (`Lines::page` clears it); the once-more
+  read at the right block then asks no stand, and says nothing is behind
+  though the line is missing: THE VIEWS SAY LIVE. A Refresh asks no stand
+  either. Her next action in that market shows it: the counts are apart
+  from then on, and the views say "Not live". The mock cannot play it (its
+  `handed` counts the open block), so no test holds it.
 - THE MOCK'S INDEX holds the blocks that are finished
   (`MockEx::next_block`), and a read of the plugin's tests is of a
   finished block: one asked as of a block is held until the mock has

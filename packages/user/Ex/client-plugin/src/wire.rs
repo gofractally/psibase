@@ -857,8 +857,7 @@ pub fn open(body: &[u8], block: u32) -> Result<Option<Open>, String> {
         max_levels: p.config.ok_or_else(|| missing("config"))?.max_levels,
         sides: [side(p.bids)?, side(p.asks)?],
         tape,
-        candles: BTreeMap::new(),
-        points: BTreeMap::new(),
+        ..Open::default()
     }))
 }
 

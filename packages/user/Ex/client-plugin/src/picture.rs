@@ -485,6 +485,76 @@ pub struct Open {
     /// events. Closed intervals never change.
     pub candles: BTreeMap<u32, BTreeMap<u32, Candle>>,
     pub points: BTreeMap<u32, BTreeMap<u32, Point>>,
+    /// THE BLOCK EACH SERIES WAS READ AT, by interval: its answer's own
+    /// (0: the node said none). An answer holds every trade and pool
+    /// change up to its block, so the series is JOINED there: an event of
+    /// that block or an earlier one is not folded onto it again, whenever
+    /// it is heard, and an event of a later block is folded onto it once.
+    pub candles_at: BTreeMap<u32, u32>,
+    pub points_at: BTreeMap<u32, u32>,
+    /// The series reads that are out (asked, not answered), and this
+    /// market's trades and pool changes heard since the first of them went
+    /// out, each with its block: what an answer of an earlier block does
+    /// not hold. Kept only while a read is out; empty otherwise.
+    pub reads_out: u32,
+    pub heard: Vec<(u32, Ev)>,
+    /// Which answer made this market, as the module counts them
+    /// (`lib.rs::opened`): a series read asked of one market is not taken
+    /// by the one that took its place.
+    pub made: u64,
+}
+
+/// One event of a market onto one series of its candles: a trade into the
+/// candle of its interval.
+fn onto_candles(series: &mut BTreeMap<u32, Candle>, interval: u32, e: &Ev) {
+    if let Some((_, t, _)) = trade_of(e) {
+        Candle::put(series, t.time - t.time % interval, &t);
+        keep(series);
+    }
+}
+
+/// One event of a market onto one series of its pool points: a pool change
+/// is the close of the point of its interval; a trade adds its fee to the
+/// point of its interval.
+fn onto_points(series: &mut BTreeMap<u32, Point>, interval: u32, e: &Ev) {
+    match *e {
+        Ev::PoolChanged {
+            x,
+            y,
+            t,
+            fx,
+            fy,
+            time,
+            ..
+        } => {
+            let start = time - time % interval;
+            let point = series.entry(start).or_insert(Point {
+                start,
+                ..Point::default()
+            });
+            (point.base, point.quote, point.shares) =
+                (x.saturating_add(fx), y.saturating_add(fy), t);
+            keep(series);
+        }
+        Ev::Traded {
+            side, fee, time, ..
+        } => {
+            // The fees of an interval with no pool change are in no point (live.md 5).
+            if let Some(point) = series.get_mut(&(time - time % interval)) {
+                match side {
+                    0 => point.fee_quote = point.fee_quote.saturating_add(fee),
+                    _ => point.fee_base = point.fee_base.saturating_add(fee),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether an event of `block` is news to the series of `interval` read at
+/// the block `at` says (none: never read; it holds nothing to add to).
+fn news(at: &BTreeMap<u32, u32>, interval: u32, block: u32) -> bool {
+    at.get(&interval).is_none_or(|read_at| block > *read_at)
 }
 
 fn keep<T>(series: &mut BTreeMap<u32, T>) {
@@ -499,27 +569,15 @@ impl Open {
     pub fn apply(&mut self, block: u32, e: &Ev) {
         self.block = self.block.max(block);
         match e {
-            Ev::PoolChanged {
-                market,
-                x,
-                y,
-                t,
-                fx,
-                fy,
-                time,
-            } if *market == self.market.id => {
+            Ev::PoolChanged { market, time, .. } if *market == self.market.id => {
                 self.market.pool(e);
                 self.chain_time = self.chain_time.max(*time);
                 self.pool_time = *time;
+                self.hear(block, e);
                 for (interval, series) in &mut self.points {
-                    let start = time - time % interval;
-                    let point = series.entry(start).or_insert(Point {
-                        start,
-                        ..Point::default()
-                    });
-                    (point.base, point.quote, point.shares) =
-                        (x.saturating_add(*fx), y.saturating_add(*fy), *t);
-                    keep(series);
+                    if news(&self.points_at, *interval, block) {
+                        onto_points(series, *interval, e);
+                    }
                 }
             }
             Ev::LevelChanged {
@@ -537,52 +595,91 @@ impl Open {
                 self.sides[*side as usize].level(*side, rank, *generation, *r, *s, *acc, *open);
             }
             Ev::Traded { market, .. } if *market == self.market.id => {
-                let (_, trade, fee) = trade_of(e).expect("event 3");
+                let (_, trade, _) = trade_of(e).expect("event 3");
                 self.chain_time = self.chain_time.max(trade.time);
                 self.tape.insert(trade.seq, trade);
                 while self.tape.len() > TAPE_KEPT {
                     self.tape.pop_first();
                 }
-                self.fold(&trade, fee);
+                self.market.trade(&trade);
+                self.hear(block, e);
+                for (interval, series) in &mut self.candles {
+                    if news(&self.candles_at, *interval, block) {
+                        onto_candles(series, *interval, e);
+                    }
+                }
+                for (interval, series) in &mut self.points {
+                    if news(&self.points_at, *interval, block) {
+                        onto_points(series, *interval, e);
+                    }
+                }
             }
             Ev::ConfigChanged { max_levels } => self.max_levels = *max_levels,
             _ => {}
         }
     }
 
-    /// A trade heard: into everything derived from trades. (An answer holds every trade of its own block and
-    /// of the blocks before it, and the events that follow it are of later blocks: each trade comes once.)
-    fn fold(&mut self, t: &Trade, fee: u64) {
-        self.market.trade(t);
-        for (interval, series) in &mut self.candles {
-            let start = t.time - t.time % interval;
-            Candle::put(series, start, t);
-            keep(series);
-        }
-        for (interval, series) in &mut self.points {
-            let start = t.time - t.time % interval;
-            // The fees of an interval with no pool change are in no point (live.md 5).
-            if let Some(point) = series.get_mut(&start) {
-                match t.side {
-                    0 => point.fee_quote = point.fee_quote.saturating_add(fee),
-                    _ => point.fee_base = point.fee_base.saturating_add(fee),
-                }
-            }
+    /// While a series read is out, what is heard of this market is kept
+    /// for its answer.
+    fn hear(&mut self, block: u32, e: &Ev) {
+        if self.reads_out > 0 {
+            self.heard.push((block, e.clone()));
         }
     }
 
-    /// A series a view asked for, as the node holds it (candles: newest first or in any order): it replaces
-    /// the one held, and the trades heard after follow by events.
-    pub fn candles_read(&mut self, interval: u32, rows: Vec<Candle>) {
+    /// A series read goes out.
+    pub fn series_asked(&mut self) {
+        self.reads_out += 1;
+    }
+
+    /// A series read is over, however it ended (answered, failed, or let
+    /// go of by the view that asked): with the last one out, what was kept
+    /// goes.
+    pub fn series_over(&mut self) {
+        self.reads_out = self.reads_out.saturating_sub(1);
+        if self.reads_out == 0 {
+            self.heard = Vec::new();
+        }
+    }
+
+    /// What was heard, while a series read was out, of a block AFTER the
+    /// one its answer is of. (An answer that says no block, 0, is older
+    /// than anything that says one, as everywhere:
+    /// `psibase_client_plugin::stamp`.)
+    fn heard_after(&self, block: u32) -> impl Iterator<Item = &Ev> {
+        self.heard
+            .iter()
+            .filter(move |(at, _)| *at > block)
+            .map(|(_, e)| e)
+    }
+
+    /// A series a view asked for, as the node holds it AS OF `block`
+    /// (candles: newest first or in any order): it replaces the one held
+    /// and is joined at that block. What was heard of a later block while
+    /// the read was out is folded onto it here, once, in the order it was
+    /// heard; from now on only an event of a later block is.
+    pub fn candles_read(&mut self, interval: u32, rows: Vec<Candle>, block: u32) {
         let mut series: BTreeMap<u32, Candle> = rows.into_iter().map(|c| (c.start, c)).collect();
+        for e in self.heard_after(block) {
+            onto_candles(&mut series, interval, e);
+        }
         keep(&mut series);
         self.candles.insert(interval, series);
+        self.candles_at.insert(interval, block);
     }
 
-    pub fn points_read(&mut self, interval: u32, rows: Vec<Point>) {
+    /// As [`Open::candles_read`]: the fee sums of a point are of the
+    /// answer and of the trades of later blocks, and the close of the open
+    /// point is the pool as the last pool change of a later block left it
+    /// (the pool this market holds, where it heard one).
+    pub fn points_read(&mut self, interval: u32, rows: Vec<Point>, block: u32) {
         let mut series: BTreeMap<u32, Point> = rows.into_iter().map(|p| (p.start, p)).collect();
+        for e in self.heard_after(block) {
+            onto_points(&mut series, interval, e);
+        }
         keep(&mut series);
         self.points.insert(interval, series);
+        self.points_at.insert(interval, block);
     }
 
     pub fn best(&self, side: u8) -> Option<Price> {

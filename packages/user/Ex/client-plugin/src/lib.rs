@@ -497,7 +497,7 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
                     if open.tape.len() < 100 {
                         w.reached.trades.insert(*market);
                     }
-                    w.picture.open.insert(*market, open);
+                    opened(w, *market, open);
                 }
                 None => {
                     w.picture.open.remove(market);
@@ -597,6 +597,15 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
         }
     }
     Ok(())
+}
+
+/// A market as an answer just made it takes the place of the one held. It
+/// has none of that one's series and heard nothing for the series reads
+/// that are out: it is another market to them ([`SeriesRead`]).
+fn opened(w: &mut World, market: u32, mut open: picture::Open) {
+    w.opened += 1;
+    open.made = w.opened;
+    w.picture.open.insert(market, open);
 }
 
 /// A subscription ended. `no-place`: the node answered and does not
@@ -1033,7 +1042,8 @@ async fn read_again() -> Result<()> {
         if let Some(fresh) = wire::open(&body, block).map_err(Error::new)? {
             let mut w = w.borrow_mut();
             if w.picture.open.get(&market).is_some_and(|o| !o.followed) {
-                w.picture.open.insert(
+                opened(
+                    &mut w,
                     market,
                     picture::Open {
                         followed: false,
@@ -1682,14 +1692,16 @@ async fn hold(want: &Want, user: u64) -> Result<()> {
             }
         }
         Want::Candles(market, interval, None) => {
-            let (body, _) = read(wire::candles_query(*market, *interval, None), 0).await?;
+            let out = SeriesRead::of(*market);
+            let (body, block) = read(wire::candles_query(*market, *interval, None), 0).await?;
             let rows = wire::candles(&body).map_err(Error::new)?;
             let mut w = w.borrow_mut();
-            if rows.len() < 500 {
-                w.reached.candles.insert((*market, *interval));
-            }
-            if let Some(open) = w.picture.open.get_mut(market) {
-                open.candles_read(*interval, rows);
+            let w = &mut *w;
+            if let Some(open) = out.market(&mut w.picture) {
+                if rows.len() < 500 {
+                    w.reached.candles.insert((*market, *interval));
+                }
+                open.candles_read(*interval, rows, block);
             }
         }
         Want::Candles(market, interval, Some(before)) => {
@@ -1712,14 +1724,16 @@ async fn hold(want: &Want, user: u64) -> Result<()> {
             }
         }
         Want::Points(market, interval, None) => {
-            let (body, _) = read(wire::points_query(*market, *interval, None), 0).await?;
+            let out = SeriesRead::of(*market);
+            let (body, block) = read(wire::points_query(*market, *interval, None), 0).await?;
             let rows = wire::points(&body).map_err(Error::new)?;
             let mut w = w.borrow_mut();
-            if rows.len() < 500 {
-                w.reached.points.insert((*market, *interval));
-            }
-            if let Some(open) = w.picture.open.get_mut(market) {
-                open.points_read(*interval, rows);
+            let w = &mut *w;
+            if let Some(open) = out.market(&mut w.picture) {
+                if rows.len() < 500 {
+                    w.reached.points.insert((*market, *interval));
+                }
+                open.points_read(*interval, rows, block);
             }
         }
         Want::Points(market, interval, Some(before)) => {
@@ -2031,6 +2045,63 @@ impl Drop for Reading {
         // (`try_with`: the module's own memory may be going.)
         let _ = READING.try_with(|r| r.borrow_mut().remove(&self.0));
         let _ = CHANGED.try_with(Signal::notify_all);
+    }
+}
+
+/// A SERIES READ IS OUT (the candles or the pool points of an open market,
+/// `picture::Open::candles_read`), for as long as this lives: the market
+/// keeps what it hears for the answer, and stops keeping it when this goes,
+/// HOWEVER the read ends: answered, failed, or dropped where it waits by a
+/// view that let go of its query ([`Reading`]). So nothing is kept longer
+/// than a read is out.
+///
+/// The read is asked of ONE market as an answer made it (`made`). A market
+/// answered again since (a subscription asked for again, a part read again)
+/// is another: it heard nothing for this read, so the read's answer is not
+/// taken, and the view, whose series is still not held, asks again.
+struct SeriesRead {
+    market: u32,
+    made: Option<u64>,
+}
+
+impl SeriesRead {
+    fn of(market: u32) -> SeriesRead {
+        let made = world()
+            .borrow_mut()
+            .picture
+            .open
+            .get_mut(&market)
+            .map(|open| {
+                open.series_asked();
+                open.made
+            });
+        SeriesRead { market, made }
+    }
+
+    /// The market the read was asked of, if it is the one held still.
+    fn market<'a>(&self, picture: &'a mut Picture) -> Option<&'a mut picture::Open> {
+        picture
+            .open
+            .get_mut(&self.market)
+            .filter(|open| Some(open.made) == self.made)
+    }
+}
+
+impl Drop for SeriesRead {
+    fn drop(&mut self) {
+        // (`try_with`: the module's own memory may be going. `try_borrow_mut`: nothing holds the world where a
+        // read ends or is dropped; were it held, the count would stay and be wrong, so a test build says so.)
+        let _ = WORLD.try_with(|w| match w.try_borrow_mut() {
+            Ok(mut w) => {
+                if let Some(open) = self.market(&mut w.picture) {
+                    open.series_over();
+                }
+            }
+            Err(_) => debug_assert!(
+                std::thread::panicking(),
+                "a series read ended while the world was borrowed"
+            ),
+        });
     }
 }
 

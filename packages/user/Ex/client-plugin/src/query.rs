@@ -135,6 +135,8 @@ impl Purse {
 #[derive(Debug, Clone, Default)]
 pub struct World {
     pub picture: Picture,
+    /// How many times an answer made an open market (`lib.rs::opened`).
+    pub opened: u64,
     pub tokens: BTreeMap<u32, TokenMeta>,
     pub purse: Purse,
     /// THE WALLET'S OWN LIST of the person's tokens (the lines of its
