@@ -1,10 +1,12 @@
 #![allow(non_snake_case)]
 
-pub mod events;
-
 #[psibase::service_tables]
 pub mod tables {
-    use psibase::{abort_message, get_sender, AccountNumber, Memo, ServiceWrapper, Table};
+    use nft_core::ui::NftUi;
+    use psibase::{
+        abort_message, get_sender, AccountNumber, Memo, ServiceWrapper, Table, UiEvents,
+    };
+    use psio::pssz::BoundedString;
 
     pub type NID = u32;
 
@@ -69,6 +71,17 @@ pub mod tables {
         }
         psibase::services::nft::issuer::Wrapper::call_to(nft.issuer)
             .nftMoved(nft.id, what, from, to);
+    }
+
+    /// The readers of an event, each once (an owner may be the issuer).
+    fn readers(accounts: &[AccountNumber]) -> Vec<AccountNumber> {
+        let mut list: Vec<AccountNumber> = Vec::with_capacity(accounts.len());
+        for account in accounts {
+            if !list.contains(account) {
+                list.push(*account);
+            }
+        }
+        list
     }
 
     #[table(name = "ConfigTable", index = 0)]
@@ -228,10 +241,11 @@ pub mod tables {
                 super::Wrapper::SERVICE,
                 "Minted".into(),
             );
-            crate::events::emit(&crate::events::Event::Minted {
+            NftUi::Minted {
                 nft: nft.id,
-                issuer: sender.value,
-            });
+                issuer: sender,
+            }
+            .emit(&[sender]);
             nft
         }
 
@@ -247,10 +261,12 @@ pub mod tables {
                 super::Wrapper::SERVICE,
                 "Burned".into(),
             );
-            crate::events::emit(&crate::events::Event::Burned {
+            NftUi::Burned {
                 nft: self.id,
-                owner: self.owner.value,
-            });
+                issuer: self.issuer,
+                owner: self.owner,
+            }
+            .emit(&readers(&[self.owner, self.issuer]));
             Burned::add(self.id);
             self.erase();
             tell(self, notify::BURNED, self.owner, AccountNumber::new(0));
@@ -270,7 +286,11 @@ pub mod tables {
         }
     }
 
-    #[table(name = "NftHolderTable", index = 2)]
+    /// THE ISSUERS WHOSE NFTS AN ACCOUNT ACCEPTS AT ONCE when one is sent
+    /// to it with `transfer`. A row is there only while that is on: with
+    /// no row an NFT of that issuer waits until the account accepts it
+    /// (`debit`), which is what every account has without doing anything.
+    #[table(name = "AutoDebitTable", index = 2)]
     #[derive(
         psio::GraphqlObject,
         Debug,
@@ -282,10 +302,9 @@ pub mod tables {
         psio::JsonText,
         psio::Serde,
     )]
-    pub struct NftHolder {
-        #[primary_key]
+    pub struct AutoDebit {
         pub account: AccountNumber,
-        pub autodebit: bool,
+        pub issuer: AccountNumber,
     }
 
     #[table(name = "CreditTable", index = 3)]
@@ -352,12 +371,15 @@ pub mod tables {
             let new_instance = Self::new(nft_id, creditor, debitor);
             new_instance.save();
 
-            crate::events::emit(&crate::events::Event::Offered {
+            let nft = Nft::get_assert(nft_id);
+            NftUi::Offered {
                 nft: nft_id,
-                creditor: creditor.value,
-                debitor: debitor.value,
-                memo: memo.to_string(),
-            });
+                issuer: nft.issuer,
+                creditor,
+                debitor,
+                memo: BoundedString(memo.to_string()),
+            }
+            .emit(&[creditor, debitor]);
             super::Wrapper::emit().history().ownerChange(
                 new_instance.nftId,
                 CREDITED,
@@ -367,7 +389,7 @@ pub mod tables {
             );
 
             UserPending::add(creditor, debitor, nft_id);
-            tell(&Nft::get_assert(nft_id), notify::OFFERED, creditor, debitor);
+            tell(&nft, notify::OFFERED, creditor, debitor);
 
             new_instance
         }
@@ -376,12 +398,14 @@ pub mod tables {
             let mut nft = Nft::get_assert(self.nftId);
             nft.set_owner(self.debitor);
 
-            crate::events::emit(&crate::events::Event::Accepted {
+            NftUi::Accepted {
                 nft: self.nftId,
-                creditor: self.creditor.value,
-                debitor: self.debitor.value,
-                memo: memo.to_string(),
-            });
+                issuer: nft.issuer,
+                creditor: self.creditor,
+                debitor: self.debitor,
+                memo: BoundedString(memo.to_string()),
+            }
+            .emit(&readers(&[self.creditor, self.debitor, nft.issuer]));
             super::Wrapper::emit().history().ownerChange(
                 self.nftId,
                 DEBITED,
@@ -396,17 +420,20 @@ pub mod tables {
         }
 
         pub fn uncredit(&self, memo: Memo) {
+            let nft = Nft::get_assert(self.nftId);
             assert!(
-                Nft::get_assert(self.nftId).owner == get_sender(),
+                nft.owner == get_sender(),
                 "Only the creditor may perform this action",
             );
 
-            crate::events::emit(&crate::events::Event::TakenBack {
+            NftUi::TakenBack {
                 nft: self.nftId,
-                creditor: self.creditor.value,
-                debitor: self.debitor.value,
-                memo: memo.to_string(),
-            });
+                issuer: nft.issuer,
+                creditor: self.creditor,
+                debitor: self.debitor,
+                memo: BoundedString(memo.to_string()),
+            }
+            .emit(&[self.creditor, self.debitor]);
             super::Wrapper::emit().history().ownerChange(
                 self.nftId,
                 UNCREDITED,
@@ -417,12 +444,7 @@ pub mod tables {
 
             UserPending::remove(self.creditor, self.debitor, self.nftId);
             self.erase();
-            tell(
-                &Nft::get_assert(self.nftId),
-                notify::TAKEN_BACK,
-                self.creditor,
-                self.debitor,
-            );
+            tell(&nft, notify::TAKEN_BACK, self.creditor, self.debitor);
         }
 
         fn save(&self) {
@@ -521,52 +543,48 @@ pub mod tables {
         }
     }
 
-    fn account_has_service(account: AccountNumber) -> bool {
-        let native = psibase::KvHandle::new(psibase::DbId::Native, &[], psibase::KvMode::Read);
-        let key = (
-            psibase::CODE_TABLE,
-            psibase::NATIVE_TABLE_PRIMARY_INDEX,
-            account,
-        );
-        psibase::kv_get::<psibase::CodeRow, _>(&native, &key)
-            .unwrap()
-            .is_some_and(|row| row.codeHash != psibase::Checksum256::default())
-    }
+    impl AutoDebit {
+        #[primary_key]
+        fn by_pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.account, self.issuer)
+        }
 
-    impl NftHolder {
-        fn new(account: AccountNumber) -> Self {
-            Self {
-                account,
-                autodebit: !account_has_service(account),
+        /// Whether `account` accepts `issuer`'s NFTs at once.
+        pub fn is_on(account: AccountNumber, issuer: AccountNumber) -> bool {
+            AutoDebitTable::read()
+                .get_index_pk()
+                .get(&(account, issuer))
+                .is_some()
+        }
+
+        /// Turns it on (the row is written) or off (the row is removed).
+        /// Whether anything changed.
+        pub fn set(account: AccountNumber, issuer: AccountNumber, on: bool) -> bool {
+            if Self::is_on(account, issuer) == on {
+                return false;
             }
-        }
-
-        fn get(account: AccountNumber) -> Option<Self> {
-            NftHolderTable::read().get_index_pk().get(&account)
-        }
-
-        pub fn get_or_new(account: AccountNumber) -> Self {
-            Self::get(account).unwrap_or_else(|| Self::new(account))
-        }
-
-        pub fn set(account: AccountNumber, autodebit: bool) {
-            NftHolderTable::read_write()
-                .put(&Self { account, autodebit })
-                .unwrap();
-        }
-
-        /// Drop a stored setting so the next read uses the default.
-        pub fn remove(account: AccountNumber) {
-            NftHolderTable::read_write().erase(&account);
+            let table = AutoDebitTable::read_write();
+            if on {
+                table.put(&Self { account, issuer }).unwrap();
+            } else {
+                table.erase(&(account, issuer));
+            }
+            true
         }
     }
 }
 
-#[psibase::service(name = "nft", tables = "tables", recursive = true)]
+#[psibase::service(
+    name = "nft",
+    tables = "tables",
+    recursive = true,
+    ui_events = "nft_core::ui::NftUi"
+)]
 pub mod service {
     use crate::tables::*;
     use psibase::{
         get_sender, services::events, AccountNumber, EventDb, Memo, MethodNumber, ServiceWrapper,
+        UiEvents,
     };
 
     pub type NID = u32;
@@ -620,25 +638,27 @@ pub mod service {
     #[action]
     pub fn transfer(nft_id: NID, debitor: AccountNumber, memo: Memo) {
         let creditor = get_sender();
-        Nft::get_assert(nft_id).check_is_owner(creditor);
+        let nft = Nft::get_assert(nft_id);
+        nft.check_is_owner(creditor);
 
         let credit_record = CreditRecord::add(nft_id, creditor, debitor, memo.clone());
-        if NftHolder::get_or_new(debitor).autodebit {
+        if AutoDebit::is_on(debitor, nft.issuer) {
             credit_record.debit(memo);
         }
     }
 
-    /// What `account` has said about NFTs offered to it (whether it takes
-    /// them at once). For the account itself; nobody else is told: whoever
-    /// offers it an NFT learns from the offer whether it was taken.
+    /// Whether `account` accepts `issuer`'s NFTs at once when one is sent
+    /// to it with `transfer`. For the account itself; nobody else is told:
+    /// whoever sends it an NFT learns from the transfer whether it was
+    /// accepted.
     #[action]
-    fn getNftHolder(account: AccountNumber) -> NftHolder {
+    fn getAutoDebit(account: AccountNumber, issuer: AccountNumber) -> bool {
         if get_sender() != account {
             psibase::abort_message(
                 "not authorized: an account's NFT settings are told to the account",
             );
         }
-        NftHolder::get_or_new(account)
+        AutoDebit::is_on(account, issuer)
     }
 
     /// Who has offered an NFT to whom, while the offer stands. For the
@@ -684,21 +704,24 @@ pub mod service {
         credit_record.debit(memo);
     }
 
-    /// Set the sender's auto-debit flag, or clear it.
+    /// The sender accepts `issuer`'s NFTs at once when one is sent to it
+    /// with `transfer` (`autodebit`), or no longer does.
     ///
-    /// `Some` stores the choice. `None` deletes the row so the account
-    /// falls back to the default: on for a user, off for a service.
+    /// An account that has said nothing accepts nothing by itself: an NFT
+    /// sent to it is an offer until the account accepts it (`debit`). The
+    /// choice is made issuer by issuer; there is none for every issuer at
+    /// once.
     #[action]
-    pub fn setAutoDebit(autodebit: Option<bool>) {
+    pub fn setAutoDebit(issuer: AccountNumber, autodebit: bool) {
         let account = get_sender();
-        match autodebit {
-            Some(value) => NftHolder::set(account, value),
-            None => NftHolder::remove(account),
+        if AutoDebit::set(account, issuer, autodebit) {
+            nft_core::ui::NftUi::AutoDebitSet {
+                account,
+                issuer,
+                autodebit,
+            }
+            .emit(&[account]);
         }
-        crate::events::emit(&crate::events::Event::AutoAcceptSet {
-            account: account.value,
-            setting: autodebit,
-        });
     }
 
     #[action]

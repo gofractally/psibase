@@ -1,25 +1,32 @@
 //! The plugin's picture of the nft service: what ONE account, the
 //! signed-in one, has there (the NFTs it owns, the offers to it and by it,
-//! its setting), kept in the plugin's own memory, and what the user did
-//! here that the chain has not yet said. Every answer of a live query is
-//! made from it. It is gone with the instance: nothing of it is kept
-//! anywhere else, and nothing repairs it.
+//! the issuers whose NFTs it accepts at once), kept in the plugin's own
+//! memory, and what the user did here that the chain has not yet said.
+//! Every answer of a live query is made from it. It is gone with the
+//! instance: nothing of it is kept anywhere else, and nothing repairs it.
+//!
+//! AN ACCOUNT IS HELD AS ITS NUMBER, and what is the user's is told by
+//! comparing numbers (`names`). A name is asked for only where an answer is
+//! worded for a person (`query`).
 //!
 //! WHERE IT COMES FROM. While a live query is open the plugin keeps ONE
 //! subscription to its service, whose query is the service's
 //! `accountView` of the account ([`follow`]). Its ANSWER is the start; the
 //! service's EVENTS of every block after it are folded in ([`Held::apply`]:
 //! an event only adds, replaces and removes; one about something that is
-//! not held changes nothing, and so does one that comes twice). The node
-//! is not asked again for any of it.
+//! not held changes nothing, and so does one that comes twice). Every
+//! event names its NFT's issuer, so an NFT that is seen for the first time
+//! in an event is held whole: THE NODE IS NOT ASKED BECAUSE AN EVENT CAME,
+//! and not again for any of what the start said.
 //!
 //! THE USER'S OWN CHANGES ([`begin`], [`drop_change`], [`confirm`]). An
 //! intent shows at once, laid over what is held and marked as not yet
 //! confirmed. It is taken off again when the chain has said what became
 //! of it: by the service's event of it, which is folded like any other
 //! (what an action did is the service's to say: the id of a new NFT, for
-//! one), or when the chain refused it. Nothing is written into what is
-//! held on the plugin's own word.
+//! one; whether an NFT that was sent was accepted at once, for another),
+//! or when the chain refused it. Nothing is written into what is held on
+//! the plugin's own word.
 //!
 //! NOT FOLLOWED (the node has no place for another subscriber; the
 //! connection was lost and is not yet back): NOTHING IS READ AS TIME
@@ -32,24 +39,38 @@
 //! changes nothing that is held; it becomes what is held when the events
 //! after it come (following has begun).
 
-use crate::events::{self, Event};
+use crate::events;
+use crate::names;
 use crate::node::{self, Start};
-use psibase_client_plugin::names::AccountNumber;
+use nft_core::ui::NftUi;
+use psibase::AccountNumber;
 use psibase_client_plugin::{self as pcp, host, kind, stamp::Stamp, Error, Result, Signal};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// An offer of an NFT that has not been accepted or taken back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Offer {
+    /// The account that made the NFT.
+    pub issuer: AccountNumber,
+    /// The account that offers it: its owner.
+    pub creditor: AccountNumber,
+    /// The account it is offered to.
+    pub debitor: AccountNumber,
+}
+
 /// What the account has, as the chain has it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Held {
-    /// The NFTs the account owns, including those it has on offer.
-    pub owned: BTreeSet<u32>,
-    /// The offers the account is either side of: NFT to (creditor, debitor).
-    pub offers: BTreeMap<u32, (u64, u64)>,
-    /// The account's stored choice about accepting offers at once; none:
-    /// the service's default applies.
-    pub auto_accept: Option<bool>,
-    /// The account may have more than this (the start came back full).
+    /// The NFTs the account owns, including those it has on offer: each
+    /// with the account that made it.
+    pub owned: BTreeMap<u32, AccountNumber>,
+    /// The offers the account is either side of, by NFT.
+    pub offers: BTreeMap<u32, Offer>,
+    /// The issuers whose NFTs the account accepts at once when one is sent
+    /// to it. An issuer that is not here: its NFTs wait to be accepted.
+    pub auto_accept: BTreeSet<AccountNumber>,
+    /// The account has more than this (the service cut the start).
     pub more: bool,
     /// The block this is as of: the block it was read at, then the block
     /// of the last event that changed it.
@@ -76,66 +97,122 @@ impl Held {
     /// removes, and decides nothing the service decided; an event about
     /// something that is not held changes nothing, and neither does an
     /// event that was put in before.
-    pub fn apply(&mut self, me: u64, event: &Event) -> bool {
-        match *event {
-            Event::Minted { nft, issuer } => issuer == me && self.owned.insert(nft),
-            Event::Burned { nft, owner } => owner == me && self.owned.remove(&nft),
-            Event::Offered {
+    ///
+    /// AN EVENT ALSO REACHES THE ACCOUNT THAT MADE THE NFT (`Burned`,
+    /// `Accepted`: who holds what it made changed). That alone changes
+    /// nothing here: what is held is the account's OWN, so an event is put
+    /// in only where the account is the owner, the creditor or the debitor
+    /// in it.
+    pub fn apply(&mut self, me: AccountNumber, event: &NftUi) -> bool {
+        match event {
+            NftUi::Minted { nft, issuer } => {
+                *issuer == me && self.owned.insert(*nft, *issuer) != Some(*issuer)
+            }
+            NftUi::Burned { nft, owner, .. } => *owner == me && self.owned.remove(nft).is_some(),
+            NftUi::Offered {
+                nft,
+                issuer,
+                creditor,
+                debitor,
+                ..
+            } => {
+                let offer = Offer {
+                    issuer: *issuer,
+                    creditor: *creditor,
+                    debitor: *debitor,
+                };
+                (*creditor == me || *debitor == me)
+                    && self.offers.insert(*nft, offer) != Some(offer)
+            }
+            NftUi::Accepted {
+                nft,
+                issuer,
+                creditor,
+                debitor,
+                ..
+            } => {
+                if *creditor != me && *debitor != me {
+                    return false;
+                }
+                let owned = self.owned.get(nft).copied();
+                let offered = self.offers.remove(nft).is_some();
+                if *creditor == me {
+                    self.owned.remove(nft);
+                }
+                if *debitor == me {
+                    self.owned.insert(*nft, *issuer);
+                }
+                offered || owned != self.owned.get(nft).copied()
+            }
+            NftUi::TakenBack {
                 nft,
                 creditor,
                 debitor,
+                ..
+            } => (*creditor == me || *debitor == me) && self.offers.remove(nft).is_some(),
+            NftUi::AutoDebitSet {
+                account,
+                issuer,
+                autodebit,
             } => {
-                (creditor == me || debitor == me)
-                    && self.offers.insert(nft, (creditor, debitor)) != Some((creditor, debitor))
-            }
-            Event::Accepted {
-                nft,
-                creditor,
-                debitor,
-            } => {
-                let owned = self.owned.contains(&nft);
-                let offered = self.offers.remove(&nft).is_some();
-                if creditor == me {
-                    self.owned.remove(&nft);
-                }
-                if debitor == me {
-                    self.owned.insert(nft);
-                }
-                offered || owned != self.owned.contains(&nft)
-            }
-            Event::TakenBack { nft, .. } => self.offers.remove(&nft).is_some(),
-            Event::AutoAcceptSet { account, setting } => {
-                account == me && std::mem::replace(&mut self.auto_accept, setting) != setting
+                *account == me
+                    && if *autodebit {
+                        self.auto_accept.insert(*issuer)
+                    } else {
+                        self.auto_accept.remove(issuer)
+                    }
             }
         }
     }
 
     /// What the user did and the chain has not yet said, laid over what is
     /// held: what the action does if the chain takes it.
-    fn lay(&mut self, me: u64, change: &Change) {
+    fn lay(&mut self, me: AccountNumber, change: &Change) {
         match *change {
             // (Its id is the service's to give: it shows when the chain says.)
             Change::Mint => {}
+            // (Sent, it is on offer. Whether `to` accepts this issuer's
+            // NFTs at once is `to`'s alone to know: if it does, the
+            // service says so in the same block, and the NFT is gone.)
             Change::Give { nft, to } => {
-                if self.owned.contains(&nft) {
-                    self.offers.insert(nft, (me, to));
+                if let Some(issuer) = self.owned.get(&nft).copied() {
+                    self.offers.insert(
+                        nft,
+                        Offer {
+                            issuer,
+                            creditor: me,
+                            debitor: to,
+                        },
+                    );
                 }
             }
             Change::Take { nft } => {
-                if self.offers.get(&nft).is_some_and(|offer| offer.1 == me) {
-                    self.offers.remove(&nft);
-                    self.owned.insert(nft);
+                if let Some(offer) = self.offers.get(&nft).copied() {
+                    if offer.debitor == me {
+                        self.offers.remove(&nft);
+                        self.owned.insert(nft, offer.issuer);
+                    }
                 }
             }
             Change::TakeBack { nft } => {
-                if self.offers.get(&nft).is_some_and(|offer| offer.0 == me) {
+                if self
+                    .offers
+                    .get(&nft)
+                    .is_some_and(|offer| offer.creditor == me)
+                {
                     self.offers.remove(&nft);
                 }
             }
             Change::Burn { nft } => {
                 self.owned.remove(&nft);
             }
-            Change::AutoAccept(setting) => self.auto_accept = setting,
+            Change::AutoAccept { issuer, on } => {
+                if on {
+                    self.auto_accept.insert(issuer);
+                } else {
+                    self.auto_accept.remove(&issuer);
+                }
+            }
         }
     }
 }
@@ -145,46 +222,65 @@ impl Held {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
     Mint,
-    Give { nft: u32, to: u64 },
-    Take { nft: u32 },
-    TakeBack { nft: u32 },
-    Burn { nft: u32 },
-    AutoAccept(Option<bool>),
+    /// The NFT is sent to `to` (the service's `transfer`).
+    Give {
+        nft: u32,
+        to: AccountNumber,
+    },
+    Take {
+        nft: u32,
+    },
+    TakeBack {
+        nft: u32,
+    },
+    Burn {
+        nft: u32,
+    },
+    /// The NFTs of `issuer` are accepted at once (`on`), or wait.
+    AutoAccept {
+        issuer: AccountNumber,
+        on: bool,
+    },
 }
 
 /// Whether `event` is the service's word of what became of `change`, made
 /// by the account `me`.
-fn settles(change: &Change, me: u64, event: &Event) -> bool {
+fn settles(change: &Change, me: AccountNumber, event: &NftUi) -> bool {
     match (change, event) {
-        (Change::Mint, Event::Minted { issuer, .. }) => *issuer == me,
+        (Change::Mint, NftUi::Minted { issuer, .. }) => *issuer == me,
+        // (An NFT that was sent is OFFERED first, whatever comes of it: if
+        // `to` accepts it at once, the service's `Accepted` follows in the
+        // same block and is folded like any other.)
         (
             Change::Give { nft, to },
-            Event::Offered {
+            NftUi::Offered {
                 nft: of,
                 creditor,
                 debitor,
+                ..
             },
         ) => of == nft && *creditor == me && debitor == to,
         (
             Change::Take { nft },
-            Event::Accepted {
+            NftUi::Accepted {
                 nft: of, debitor, ..
             },
         ) => of == nft && *debitor == me,
         (
             Change::TakeBack { nft },
-            Event::TakenBack {
+            NftUi::TakenBack {
                 nft: of, creditor, ..
             },
         ) => of == nft && *creditor == me,
-        (Change::Burn { nft }, Event::Burned { nft: of, owner }) => of == nft && *owner == me,
+        (Change::Burn { nft }, NftUi::Burned { nft: of, owner, .. }) => of == nft && *owner == me,
         (
-            Change::AutoAccept(setting),
-            Event::AutoAcceptSet {
+            Change::AutoAccept { issuer, on },
+            NftUi::AutoDebitSet {
                 account,
-                setting: set,
+                issuer: of,
+                autodebit,
             },
-        ) => *account == me && set == setting,
+        ) => *account == me && of == issuer && autodebit == on,
         _ => false,
     }
 }
@@ -215,12 +311,6 @@ enum Status {
 struct State {
     /// None: not read yet.
     held: Option<Held>,
-    /// Who made each NFT, once learnt: it never changes, and is not read again.
-    issuers: BTreeMap<u32, u64>,
-    /// The NFTs whose issuer was asked for: not asked for again.
-    asked: BTreeSet<u32>,
-    /// The issuers are being looked up now.
-    learning: bool,
     /// In the order they were made.
     unconfirmed: Vec<Unconfirmed>,
     /// The open live queries.
@@ -249,10 +339,6 @@ thread_local! {
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
-}
-
-fn me() -> u64 {
-    pcp::rt::user_number().value
 }
 
 /// The signal every live query waits on.
@@ -284,14 +370,12 @@ pub fn followed() -> bool {
 pub struct Shown {
     /// What is held, with the user's unconfirmed changes laid over it.
     pub held: Held,
-    /// Who made each NFT, where that is known.
-    pub issuers: BTreeMap<u32, u64>,
     /// The user did something here that the chain has not yet said.
     pub pending: bool,
 }
 
 /// What the account `me` has, as it is shown; none: it is not read yet.
-pub fn shown(me: u64) -> Option<Shown> {
+pub fn shown(me: AccountNumber) -> Option<Shown> {
     with(|s| {
         let mut held = s.held.clone()?;
         for unconfirmed in &s.unconfirmed {
@@ -299,7 +383,6 @@ pub fn shown(me: u64) -> Option<Shown> {
         }
         Some(Shown {
             held,
-            issuers: s.issuers.clone(),
             pending: !s.unconfirmed.is_empty(),
         })
     })
@@ -471,7 +554,7 @@ async fn read_start() -> Result<bool> {
         },
         Err(error) => return Err(error),
     };
-    let start = node::start(&got.body, me())?;
+    let start = node::start(&got.body)?;
     let block = got.block.map(|block| block.number);
     let changed = with(|s| {
         // While the service's events are followed, what is held is as the
@@ -487,76 +570,8 @@ async fn read_start() -> Result<bool> {
     });
     if changed {
         announce();
-        learn();
     }
     Ok(true)
-}
-
-// ------------------------------------------------------------ the issuers
-
-/// The NFTs held whose issuer is not known and was not asked for: those
-/// the account owns, and those on offer to it.
-fn unknown(s: &State) -> (BTreeSet<u32>, BTreeSet<u32>) {
-    let Some(held) = &s.held else {
-        return Default::default();
-    };
-    let new = |nft: &&u32| !s.issuers.contains_key(nft) && !s.asked.contains(nft);
-    (
-        held.owned.iter().filter(new).copied().collect(),
-        held.offers
-            .keys()
-            .filter(new)
-            .filter(|nft| !held.owned.contains(nft))
-            .copied()
-            .collect(),
-    )
-}
-
-/// Has the issuers of the NFTs that were just seen for the first time
-/// looked up, in a task of its own: once for each NFT, and never because
-/// time passed.
-fn learn() {
-    let start = with(|s| {
-        let (owned, offered) = unknown(s);
-        let start = !s.learning && !(owned.is_empty() && offered.is_empty());
-        s.learning |= start;
-        start
-    });
-    if start {
-        pcp::spawn(learn_issuers());
-    }
-}
-
-async fn learn_issuers() -> Result<()> {
-    let user = host::user();
-    loop {
-        let (owned, offered) = with(|s| {
-            let (owned, offered) = unknown(s);
-            s.asked.extend(owned.iter().chain(&offered));
-            s.learning = !(owned.is_empty() && offered.is_empty());
-            (owned, offered)
-        });
-        if owned.is_empty() && offered.is_empty() {
-            return Ok(());
-        }
-        match node::issuers(&user, &owned, &offered).await {
-            Ok(found) => {
-                with(|s| s.issuers.extend(found));
-                announce();
-            }
-            Err(error) => {
-                // Not learnt. They are asked for again when the picture
-                // next changes, not as time passes.
-                with(|s| {
-                    for nft in owned.iter().chain(&offered) {
-                        s.asked.remove(nft);
-                    }
-                    s.learning = false;
-                });
-                return Err(error);
-            }
-        }
-    }
 }
 
 // ---------------------------------------------------- the open live queries
@@ -653,11 +668,10 @@ fn begin_following(answered: u32) {
 /// The events of `block`, as the node sent them (all of the block's, or
 /// some): each is folded into what is held, and takes off the user's own
 /// change it is the chain's word of. Whether anything changed.
-fn fold(me: u64, block: u32, events: &[Event]) -> bool {
+fn fold(me: AccountNumber, block: u32, events: &[NftUi]) -> bool {
     with(|s| {
         let State {
             held,
-            issuers,
             unconfirmed,
             through,
             ..
@@ -668,12 +682,6 @@ fn fold(me: u64, block: u32, events: &[Event]) -> bool {
                 if held.apply(me, event) {
                     held.block = held.block.max(block);
                     changed = true;
-                }
-                // (A new NFT's event says who made it.)
-                if let Event::Minted { nft, issuer } = *event {
-                    if issuer == me {
-                        issuers.entry(nft).or_insert(issuer);
-                    }
                 }
                 if let Some(at) = unconfirmed
                     .iter()
@@ -699,8 +707,9 @@ fn fold(me: u64, block: u32, events: &[Event]) -> bool {
 /// nothing here reads because time passed.
 async fn follow() -> Result<()> {
     let user = host::user();
-    let me = me();
-    let service = AccountNumber::from_text(&host::service()).map_or(0, |service| service.value);
+    let me = names::me();
+    // (The plugin's own service, as the node names the emitter of an event.)
+    let service = names::number_of(&host::service()).unwrap_or_default();
     loop {
         // The block of this subscription's answer, once it came.
         let mut answered = None;
@@ -723,7 +732,7 @@ async fn follow() -> Result<()> {
                 break;
             };
             let changed = match (&update.answer, answered) {
-                (Some(answer), _) => match node::start(answer, me) {
+                (Some(answer), _) => match node::start(answer) {
                     Ok(start) => {
                         answered = Some(update.block);
                         answer_came(start, update.block)
@@ -747,7 +756,7 @@ async fn follow() -> Result<()> {
                     if began {
                         begin_following(from);
                     }
-                    let events: Vec<Event> = update
+                    let events: Vec<NftUi> = update
                         .events
                         .iter()
                         .filter_map(|body| events::decode(body, service))
@@ -758,7 +767,6 @@ async fn follow() -> Result<()> {
             };
             if changed {
                 announce();
-                learn();
             }
         }
         // It ended (the node has no place, the connection was lost, the

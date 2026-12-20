@@ -179,6 +179,7 @@ members = [
     "Tokens/test-issuers/hold-query",
     "Nft/client-plugin",
     "Nft/client-plugin/api",
+    "Nft/core",
     "Sites/client-plugin",
     "Sites/client-plugin/api",
     "Invite/client-plugin",

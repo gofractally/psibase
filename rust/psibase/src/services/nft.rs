@@ -38,25 +38,6 @@ pub struct Nft {
     psio::JsonText,
     psio::Serde,
 )]
-#[graphql(input_name = "NftHolderRecordInput")]
-pub struct NftHolderRecord {
-    account: AccountNumber,
-    autodebit: bool,
-}
-
-#[derive(
-    Debug,
-    Copy,
-    Clone,
-    SimpleObject,
-    InputObject,
-    psio::PsszPack,
-    psio::PsszUnpack,
-    psio::PsszView,
-    psio::ToPsszSchema,
-    psio::JsonText,
-    psio::Serde,
-)]
 #[graphql(input_name = "CreditRecordInput")]
 pub struct CreditRecord {
     pub nftId: NID,
@@ -141,7 +122,7 @@ mod service {
     }
 
     #[action]
-    fn setAutoDebit(autodebit: Option<bool>) {
+    fn setAutoDebit(issuer: AccountNumber, autodebit: bool) {
         unimplemented!()
     }
 
@@ -151,7 +132,7 @@ mod service {
     }
 
     #[action]
-    fn getNftHolder(account: AccountNumber) -> crate::services::nft::NftHolderRecord {
+    fn getAutoDebit(account: AccountNumber, issuer: AccountNumber) -> bool {
         unimplemented!()
     }
 

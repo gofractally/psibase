@@ -18,17 +18,22 @@
 //! ```
 //!
 //! `mine` is ONE ACCOUNT'S PICTURE of the nft service: what the signed-in
-//! account owns, what is on offer to it and by it, and its own setting. It
-//! is started once from the service's `accountView` and kept current from
-//! the service's events, so an open query is answered again when any of it
-//! changes, by whoever: nothing is asked of the node again.
+//! account owns, what is on offer to it and by it, and the issuers whose
+//! NFTs it accepts at once. It is started once from the service's
+//! `accountView` and kept current from the service's events, so an open
+//! query is answered again when any of it changes, by whoever: nothing is
+//! asked of the node again.
+//!
+//! EVERY ACCOUNT IS SAID BY ITS NAME, for a person to read: the name the
+//! account is registered under, which for an account whose number does not
+//! give its name back the host is asked for.
 //!
 //! Each item says the block it is as of, and `pending`: it includes what
 //! the user did here and the chain has not yet said (an NFT offered, taken,
-//! taken back, destroyed; the setting; an NFT being made, which shows only
-//! as `pending`, since its id is the service's to give). The next item
-//! replaces it: with the chain's word, or with what was there before if the
-//! chain refused.
+//! taken back, destroyed; an issuer added to or taken off those accepted
+//! at once; an NFT being made, which shows only as `pending`, since its id
+//! is the service's to give). The next item replaces it: with the chain's
+//! word, or with what was there before if the chain refused.
 
 use psio::{GraphqlObject, PsszPack, PsszUnpack, ToPsszSchema};
 
@@ -36,8 +41,9 @@ use psio::{GraphqlObject, PsszPack, PsszUnpack, ToPsszSchema};
 /// (Kept the plugin's own by a test of the plugin's crate.)
 pub const SCHEMA: &[u8] = include_bytes!("../schema.bin");
 
-/// The most NFTs, and the most offers each way, the picture starts with
-/// (the service's `accountView` gives no more): [`Mine::more`].
+/// The most NFTs, the most offers each way and the most issuers accepted
+/// at once that the picture starts with (the service's `accountView` gives
+/// no more, and says when it cut a list): [`Mine::more`].
 pub const MOST: usize = 1000;
 
 /// Whoever is not this app's own view, of `live` and of every intent.
@@ -51,7 +57,8 @@ pub const NOT_SIGNED_IN: &str = "not-signed-in";
 // does it is written with `//`.
 
 /// The signed-in account's NFTs: what it owns, what is on offer to it and
-/// by it, and its setting. Only the nft app's own view may select it.
+/// by it, and the issuers whose NFTs it accepts at once. Only the nft app's
+/// own view may select it.
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
 )]
@@ -67,14 +74,17 @@ pub struct Mine {
     /// The NFTs the account offered to other accounts that have not been
     /// accepted yet, in ascending order of their ids.
     pub outgoing: Vec<Offer>,
-    /// The account's stored choice about accepting offers at once: true,
-    /// false, or null if it has stored none and the service's default
-    /// applies (accept at once for a person's account, not for a service).
-    pub auto_accept: Option<bool>,
-    /// Whether the account has more NFTs or offers than are listed here:
-    /// at most 1000 NFTs, and 1000 offers each way, are read when the
-    /// lists are first filled.
-    // (True when one of the three came back full: [`MOST`].)
+    /// The issuers whose NFTs the account accepts at once: an NFT one of
+    /// them made, sent to the account, is the account's without waiting to
+    /// be accepted. By name, in ascending order of the accounts' numbers.
+    /// An NFT of any other issuer waits for the account to accept it,
+    /// which is how every account starts: the list is empty until the
+    /// account adds to it.
+    pub auto_accept: Vec<String>,
+    /// Whether the account has more NFTs, offers or issuers accepted at
+    /// once than are listed here: at most 1000 NFTs, 1000 offers each
+    /// way and 1000 issuers are read when the lists are first filled.
+    // (As the service's `accountView` said when it cut a list: [`MOST`].)
     pub more: bool,
 }
 
@@ -85,7 +95,7 @@ pub struct Mine {
 pub struct Held {
     /// The NFT's id.
     pub id: u32,
-    /// The account that made the NFT; empty while that is not yet known.
+    /// The account that made the NFT.
     pub issuer: String,
     /// The account the NFT is on offer to; empty if it is not on offer.
     pub offered_to: String,
@@ -99,7 +109,7 @@ pub struct Held {
 pub struct Offer {
     /// The NFT's id.
     pub id: u32,
-    /// The account that made the NFT; empty while that is not yet known.
+    /// The account that made the NFT.
     pub issuer: String,
     /// The account that offers it: its owner.
     pub from: String,

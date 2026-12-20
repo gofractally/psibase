@@ -1,105 +1,92 @@
-//! The plugin's own reader of the nft service's events (`events::decode`)
-//! is held to THE SERVICE'S OWN BYTES: each event the service can emit
-//! (`nft::events::Event`, linked here for the test only), packed by the
-//! service and sent as the node sends it to a subscriber, reads as the
-//! same change. When the service's events change shape, this is the test
-//! that says the plugin's reader has to follow.
+//! The plugin reads the nft service's events BY THE SERVICE'S OWN
+//! DECLARATION (`nft_core::ui::NftUi`): each of the six, packed by the
+//! declaration's own packing and sent as the node sends it to a
+//! subscriber, is read back as the same event (`events::decode`); another
+//! service's event, an event past the declared ones and bytes that are not
+//! the declared record are no event of this service.
 
 mod common;
 
-use common::{number, sent, sent_by};
-use nft::events::Event as Emitted;
-use nft_client_plugin::events::{decode, Event};
+use common::{account, sent, sent_by};
+use nft_client_plugin::events::decode;
+use nft_core::ui::NftUi;
+use psibase::UiEvents;
+use psio::pssz::BoundedString;
 
 #[test]
-fn every_event_of_the_service_reads_from_the_services_own_bytes() {
-    let (nft, alice, bob) = (7u32, number("alice"), number("bob"));
-    let moved = |memo: &str| (nft, alice, bob, memo.to_string());
+fn every_declared_event_is_read_from_the_bytes_a_subscriber_is_sent() {
+    let nft = 7u32;
+    let (issuer, alice, bob) = (account("carol"), account("alice"), account("bob"));
+    let service = account("nft");
+    let memo = |text: &str| BoundedString(text.to_string());
     let all = [
-        (
-            Emitted::Minted { nft, issuer: alice },
-            Event::Minted { nft, issuer: alice },
-        ),
-        (
-            Emitted::Burned { nft, owner: alice },
-            Event::Burned { nft, owner: alice },
-        ),
-        {
-            let (nft, creditor, debitor, memo) = moved("for you");
-            (
-                Emitted::Offered {
-                    nft,
-                    creditor,
-                    debitor,
-                    memo,
-                },
-                Event::Offered {
-                    nft,
-                    creditor,
-                    debitor,
-                },
-            )
+        NftUi::Minted { nft, issuer },
+        NftUi::Burned {
+            nft,
+            issuer,
+            owner: alice,
         },
-        {
-            let (nft, creditor, debitor, memo) = moved("");
-            (
-                Emitted::Accepted {
-                    nft,
-                    creditor,
-                    debitor,
-                    memo,
-                },
-                Event::Accepted {
-                    nft,
-                    creditor,
-                    debitor,
-                },
-            )
+        NftUi::Offered {
+            nft,
+            issuer,
+            creditor: alice,
+            debitor: bob,
+            memo: memo("for you"),
         },
-        {
-            let (nft, creditor, debitor, memo) = moved("no");
-            (
-                Emitted::TakenBack {
-                    nft,
-                    creditor,
-                    debitor,
-                    memo,
-                },
-                Event::TakenBack {
-                    nft,
-                    creditor,
-                    debitor,
-                },
-            )
+        NftUi::Accepted {
+            nft,
+            issuer,
+            creditor: alice,
+            debitor: bob,
+            memo: memo(""),
         },
-    ]
-    .into_iter()
-    .chain([Some(true), Some(false), None].map(|setting| {
-        (
-            Emitted::AutoAcceptSet {
-                account: alice,
-                setting,
-            },
-            Event::AutoAcceptSet {
-                account: alice,
-                setting,
-            },
-        )
-    }));
-    let mut indexes = std::collections::BTreeSet::new();
-    for (emitted, read) in all {
-        indexes.insert(emitted.index());
-        let body = sent(&emitted);
-        assert_eq!(decode(&body, number("nft")), Some(read), "{emitted:?}");
+        NftUi::TakenBack {
+            nft,
+            issuer,
+            creditor: alice,
+            debitor: bob,
+            // (The longest memo there is.)
+            memo: memo(&"m".repeat(nft_core::MAX_MEMO_BYTES)),
+        },
+        NftUi::AutoDebitSet {
+            account: alice,
+            issuer,
+            autodebit: true,
+        },
+        NftUi::AutoDebitSet {
+            account: alice,
+            issuer,
+            autodebit: false,
+        },
+    ];
+    let mut bits = std::collections::BTreeSet::new();
+    for event in all {
+        bits.insert(event.ui_event_bit());
+        let body = sent(&event);
+        assert_eq!(decode(&body, service), Some(event.clone()), "{event:?}");
         // Another service's event that looks the same is not this service's.
-        assert_eq!(decode(&sent_by("tokens", &emitted), number("nft")), None);
-        // Bytes that end early, or go on, are no event.
-        assert_eq!(decode(&body[..body.len() - 1], number("nft")), None);
-        assert_eq!(decode(&[&body[..], &[0]].concat(), number("nft")), None);
+        assert_eq!(decode(&sent_by("tokens", &event), service), None);
+        // Bytes that end before the record's fixed part does are no event.
+        // (A memo is the END of its record, and as long as what is left of
+        // the data: bytes that end inside it are the same event with a
+        // shorter memo, by the declaration. The picture keeps no memo.)
+        let memo = match &event {
+            NftUi::Offered { memo, .. }
+            | NftUi::Accepted { memo, .. }
+            | NftUi::TakenBack { memo, .. } => memo.0.len(),
+            _ => 0,
+        };
+        let short = &body[..body.len() - memo - 1];
+        assert_eq!(decode(short, service), None, "{event:?}");
     }
-    // All six of the service's events were read here; a seventh is none.
-    assert_eq!(indexes.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
-    let mut seventh = sent(&Emitted::Minted { nft, issuer: alice });
+    // All six of the declared events were read here; a seventh is none.
+    assert_eq!(bits.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+    let minted = NftUi::Minted { nft, issuer };
+    let mut seventh = sent(&minted);
+    assert_eq!(seventh[10], 1 << 0, "the byte of the event's number");
     seventh[10] = 1 << 6;
-    assert_eq!(decode(&seventh, number("nft")), None);
+    assert_eq!(decode(&seventh, service), None);
+    // And bytes that are no body at all.
+    assert_eq!(decode(&[1, 2, 3], service), None);
+    assert_eq!(decode(&[], service), None);
 }

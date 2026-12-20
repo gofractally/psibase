@@ -6,25 +6,25 @@
 //! it. Nobody but the nft app's own view may do any of it. And `accept`
 //! and `offer`, for another app's plugin, are as they were.
 //!
+//! `give` SENDS (the service's `transfer`): the NFT is offered, and
+//! accepted in the same action where the receiver accepts its issuer's
+//! NFTs at once. `set_auto_accept` is that choice, issuer by issuer.
+//!
 //! No node and no broker: a host is played here. What an action's bytes
 //! are held to is THE SERVICE'S OWN WRAPPER (`nft::Wrapper`, linked here
-//! for the test only), and what an answer is held to is the service's own
-//! fold of its own event (`nft::events::View`).
+//! for the test only), and what an answer is held to is the reference fold
+//! of the service's own events (`common::View`).
 
 mod common;
 
-use common::{mine, sent, some_nfts, Host, Node, Prepared, MINE, VIEW};
-use nft::events::Event;
-use psibase::{AccountNumber, Memo, MethodNumber, ServiceWrapper};
+use common::{account, mine, sent, some_nfts, written, Host, Node, Prepared, HASHED, MINE, VIEW};
+use nft_core::ui::NftUi;
+use psibase::{Memo, MethodNumber, ServiceWrapper};
 use psibase_client_plugin::envelope::OK;
 use psibase_client_plugin::kind;
 use serde_json::{json, Value};
 
 type Service = nft::Wrapper;
-
-fn account(name: &str) -> AccountNumber {
-    AccountNumber::from_exact(name).unwrap()
-}
 
 fn memo(text: &str) -> Memo {
     Memo::new(text.to_string()).unwrap()
@@ -39,8 +39,8 @@ struct Intent {
     /// as the service's own wrapper packs it.
     action: &'static str,
     packed: psibase::Action,
-    /// The service doing it: the event it emits.
-    does: fn(&mut Node) -> Event,
+    /// The service doing it: the events it emits.
+    does: fn(&mut Node) -> Vec<NftUi>,
 }
 
 fn intents() -> Vec<Intent> {
@@ -50,42 +50,42 @@ fn intents() -> Vec<Intent> {
             args: psio::to_pssz(&()),
             action: "mint",
             packed: Service::pack().mint(None),
-            does: |node| node.mint(11, "alice"),
+            does: |node| vec![node.mint(11, "alice")],
         },
         Intent {
             method: "give",
             args: psio::to_pssz(&(3u32, "carol".to_string(), "for you".to_string())),
-            action: "credit",
-            packed: Service::pack().credit(3, account("carol"), memo("for you")),
-            does: |node| node.credit(3, "carol"),
+            action: "transfer",
+            packed: Service::pack().transfer(3, account("carol"), memo("for you")),
+            does: |node| node.transfer(3, "carol"),
         },
         Intent {
             method: "take",
             args: psio::to_pssz(&(9u32, "thanks".to_string())),
             action: "debit",
             packed: Service::pack().debit(9, memo("thanks")),
-            does: |node| node.debit(9),
+            does: |node| vec![node.debit(9)],
         },
         Intent {
             method: "take_back",
             args: psio::to_pssz(&(5u32, "not now".to_string())),
             action: "uncredit",
             packed: Service::pack().uncredit(5, memo("not now")),
-            does: |node| node.uncredit(5),
+            does: |node| vec![node.uncredit(5)],
         },
         Intent {
             method: "burn",
             args: psio::to_pssz(&(3u32,)),
             action: "burn",
             packed: Service::pack().burn(3),
-            does: |node| node.burn(3),
+            does: |node| vec![node.burn(3)],
         },
         Intent {
             method: "set_auto_accept",
-            args: psio::to_pssz(&(Some(true),)),
+            args: psio::to_pssz(&("bob".to_string(), true)),
             action: "setAutoDebit",
-            packed: Service::pack().setAutoDebit(Some(true)),
-            does: |node| node.set_auto("alice", Some(true)),
+            packed: Service::pack().setAutoDebit(account("bob"), true),
+            does: |node| node.set_auto("alice", "bob", true),
         },
     ]
 }
@@ -139,7 +139,7 @@ impl Page {
     /// What the service says alice has now, as the page words it.
     fn said(&self) -> Value {
         let view = self.host.node.view("alice");
-        json!({"data": {"mine": mine("alice", &view, &self.host.node.nfts, false)}})
+        json!({"data": {"mine": mine("alice", &view, false)}})
     }
 }
 
@@ -167,6 +167,14 @@ fn each_intent_is_one_transaction_of_one_action_of_the_service_and_answers_its_i
             (host.added.len(), host.reads.len(), host.subscriptions.len()),
             (0, 0, 0)
         );
+        // A NAME THE PERSON TYPED is asked of the host, once: the account
+        // under exactly that spelling is the one the action names.
+        let typed: &[&str] = match intent.method {
+            "give" => &["carol"],
+            "set_auto_accept" => &["bob"],
+            _ => &[],
+        };
+        assert_eq!(host.typed, typed, "{}", intent.method);
     });
 }
 
@@ -178,9 +186,12 @@ fn an_intent_shows_at_once_as_not_confirmed_and_the_services_event_confirms_it()
         // What the service will say of it, and what that makes of the
         // account: worked out beside the node, which has not done it yet.
         let mut then = page.host.node.clone();
-        let event = (intent.does)(&mut then);
+        let events = (intent.does)(&mut then);
+        assert_eq!(events.len(), 1, "{events:?}");
         let mut expected = page.host.node.view("alice");
-        expected.apply(&event);
+        for event in &events {
+            expected.apply(event);
+        }
 
         let request = page.host.view(intent.method, intent.args.clone());
         // AT ONCE, before the chain said anything: marked as not confirmed.
@@ -197,7 +208,7 @@ fn an_intent_shows_at_once_as_not_confirmed_and_the_services_event_confirms_it()
             assert_ne!(item.answer, page.first.answer);
             assert_eq!(
                 page.query.read(&item.answer),
-                json!({"data": {"mine": mine("alice", &expected, &page.host.node.nfts, false)}})
+                json!({"data": {"mine": mine("alice", &expected, false)}})
             );
         }
         assert_eq!(page.host.submitted.len(), 1);
@@ -205,8 +216,8 @@ fn an_intent_shows_at_once_as_not_confirmed_and_the_services_event_confirms_it()
 
         // THE CHAIN'S WORD: the block with the service's event of it. The
         // answer is what the service says, and no longer marked.
-        let events = page.host.chain(|node| vec![(intent.does)(node)]);
-        assert_eq!(events, [event]);
+        let said = page.host.chain(|node| (intent.does)(node));
+        assert_eq!(said, events);
         let item = page.host.item(page.page);
         assert_eq!(
             (item.pending, item.followed, item.block),
@@ -240,8 +251,8 @@ fn the_hosts_word_that_it_was_applied_comes_first_and_the_event_still_confirms_i
         assert_eq!(page.host.reply(request).expect("answered").method, OK);
         assert!(page.host.items(page.page).is_empty());
         // That block's events: the service's word of it.
-        let event = (intent.does)(&mut page.host.node);
-        page.host.block(vec![sent(&event)]);
+        let events = (intent.does)(&mut page.host.node);
+        page.host.block(events.iter().map(sent).collect());
         let item = page.host.item(page.page);
         assert_eq!((item.pending, item.block), (false, page.host.node.block));
         assert_eq!(page.query.read(&item.answer), page.said());
@@ -289,7 +300,7 @@ fn a_change_applied_without_its_block_being_said_stays_marked_until_the_event() 
     page.host.applied();
     assert_eq!(page.host.reply(request).expect("answered").method, OK);
     assert!(page.host.items(page.page).is_empty());
-    page.host.chain(|node| vec![node.credit(3, "carol")]);
+    page.host.chain(|node| node.transfer(3, "carol"));
     let item = page.host.item(page.page);
     assert_eq!((item.pending, item.block), (false, page.host.node.block));
     assert_eq!(page.query.read(&item.answer), page.said());
@@ -385,7 +396,7 @@ fn while_the_events_are_not_followed_an_applied_change_is_read_for_once() {
     // The chain applies it. No event will say so here: the account's NFTs
     // are read, ONCE, and the answer is what the node said.
     host.node.block += 1;
-    host.node.credit(3, "carol");
+    host.node.transfer(3, "carol");
     host.applied();
     let item = host.item(opened);
     assert_eq!(
@@ -395,7 +406,7 @@ fn while_the_events_are_not_followed_an_applied_change_is_read_for_once() {
     let said = host.node.view("alice");
     assert_eq!(
         query.read(&item.answer)["data"]["mine"],
-        mine("alice", &said, &host.node.nfts, false)
+        mine("alice", &said, false)
     );
     assert_eq!(host.reads.len(), reads + 1, "{:?}", host.reads);
     assert!(
@@ -433,7 +444,7 @@ fn a_change_that_was_applied_when_the_events_are_lost_is_read_for_once() {
     // Applied, says the host; and before the block's events come the
     // connection is lost: the service's event of it will not come.
     page.host.node.block += 1;
-    page.host.node.credit(3, "carol");
+    page.host.node.transfer(3, "carol");
     page.host.applied();
     assert!(page.host.items(page.page).is_empty());
     page.host.end_subscription(kind::LOST);
@@ -520,11 +531,18 @@ fn what_cannot_be_sent_is_refused_before_a_transaction_is_made_and_nothing_shows
     let mut page = Page::open();
     let long = "x".repeat(81);
     let give = |to: &str, memo: &str| psio::to_pssz(&(3u32, to.to_string(), memo.to_string()));
+    let auto = |issuer: &str, on: bool| psio::to_pssz(&(issuer.to_string(), on));
+    // (The text of a number is no name a person types.)
+    let number_text = written(account(HASHED));
     for (method, args, why) in [
-        // To oneself, and to what is no account.
+        // To oneself.
         ("give", give("alice", ""), "alice is you"),
+        // To what is no name at all: nobody is asked about it.
         ("give", give("Not An Account", ""), "is not an account"),
         ("give", give("", ""), "is not an account"),
+        ("give", give(&number_text, ""), "is not an account"),
+        // To a name nobody registered: the host says there is no such account.
+        ("give", give("nobody1", ""), "nobody1 is not an account"),
         // A memo the service does not take.
         ("give", give("carol", &long), "the memo is too long"),
         (
@@ -537,6 +555,29 @@ fn what_cannot_be_sent_is_refused_before_a_transaction_is_made_and_nothing_shows
             psio::to_pssz(&(5u32, long.clone())),
             "the memo is too long",
         ),
+        // An issuer that is no account: no name at all, and a name nobody
+        // registered, on or off.
+        (
+            "set_auto_accept",
+            auto("Not An Account", true),
+            "Not An Account is not an account",
+        ),
+        ("set_auto_accept", auto("", true), "is not an account"),
+        (
+            "set_auto_accept",
+            auto(&number_text, true),
+            "is not an account",
+        ),
+        (
+            "set_auto_accept",
+            auto("nobody1", true),
+            "nobody1 is not an account",
+        ),
+        (
+            "set_auto_accept",
+            auto("nobody1", false),
+            "nobody1 is not an account",
+        ),
     ] {
         let refused = page
             .host
@@ -546,6 +587,12 @@ fn what_cannot_be_sent_is_refused_before_a_transaction_is_made_and_nothing_shows
     }
     assert!(page.host.submitted.is_empty(), "{:?}", page.host.submitted);
     assert!(page.host.items(page.page).is_empty());
+    assert_eq!(page.host.reads.len(), page.reads);
+    // (The host was asked only about what can be a name.)
+    assert_eq!(
+        page.host.typed,
+        ["alice", "nobody1", "carol", "nobody1", "nobody1"]
+    );
     // (A memo of the longest the service takes is sent.)
     let most = "x".repeat(80);
     assert!(page
@@ -553,6 +600,172 @@ fn what_cannot_be_sent_is_refused_before_a_transaction_is_made_and_nothing_shows
         .call_on("nft", VIEW, "give", give("carol", &most))
         .is_ok());
     assert_eq!(page.host.submitted.len(), 1);
+}
+
+#[test]
+fn an_nft_sent_to_an_account_that_accepts_it_at_once_shows_on_offer_until_the_service_says() {
+    let mut page = Page::open();
+    // carol accepts alice's NFTs at once. That is carol's alone to know:
+    // alice's plugin is told nothing of it.
+    assert!(page.host.node.set_auto("carol", "alice", true).len() == 1);
+    page.host.hold_transactions = true;
+    let give = psio::to_pssz(&(3u32, "carol".to_string(), String::new()));
+    let request = page.host.view("give", give);
+    // AT ONCE: on offer to carol, marked as not confirmed.
+    let item = page.host.item(page.page);
+    assert!(item.pending);
+    let shown = page.query.read(&item.answer);
+    assert_eq!(
+        shown["data"]["mine"]["owned"][0],
+        json!({"id": 3, "issuer": "alice", "offeredTo": "carol"})
+    );
+    // ONE action, the service's `transfer`.
+    assert_eq!(page.host.submitted.len(), 1);
+    assert_eq!(page.host.submitted[0][0].method, "transfer");
+    // THE CHAIN'S WORD: offered AND accepted, in one block. The NFT is
+    // carol's: gone from what alice owns and from what she has on offer.
+    let said = page.host.chain(|node| node.transfer(3, "carol"));
+    assert!(
+        matches!(
+            said.as_slice(),
+            [NftUi::Offered { .. }, NftUi::Accepted { .. }]
+        ),
+        "{said:?}"
+    );
+    let item = page.host.item(page.page);
+    assert_eq!((item.pending, item.block), (false, page.host.node.block));
+    let shown = page.query.read(&item.answer);
+    assert_eq!(shown, page.said());
+    assert_eq!(owned(&shown), [5, 8]);
+    assert_eq!(
+        shown["data"]["mine"]["outgoing"],
+        json!([{"id": 5, "issuer": "alice", "from": "alice", "to": "bob"}])
+    );
+    page.host.applied();
+    assert_eq!(page.host.reply(request).expect("answered").method, OK);
+    assert!(page.host.items(page.page).is_empty());
+    assert_eq!(page.host.reads.len(), page.reads, "{:?}", page.host.reads);
+}
+
+#[test]
+fn an_nft_somebody_else_made_keeps_who_made_it_from_the_start_and_through_what_the_user_does() {
+    let mut host = Host::start();
+    some_nfts(&mut host);
+    // carol made NFT 21; bob has it, and offers it to alice. Who made it
+    // is neither side of the offer.
+    host.node.mint(21, "carol");
+    host.node.credit(21, "bob");
+    host.node.debit(21);
+    host.node.credit(21, "alice");
+    let mut page = Page::of(host);
+    let first = page.query.read(&page.first.answer);
+    assert_eq!(
+        first["data"]["mine"]["incoming"][1],
+        json!({"id": 21, "issuer": "carol", "from": "bob", "to": "alice"})
+    );
+    page.host.hold_transactions = true;
+    // alice takes it: hers at once, with who made it; and so the service says.
+    page.host
+        .view("take", psio::to_pssz(&(21u32, String::new())));
+    let item = page.host.item(page.page);
+    assert!(item.pending);
+    let hers = json!({"id": 21, "issuer": "carol", "offeredTo": ""});
+    assert_eq!(
+        page.query.read(&item.answer)["data"]["mine"]["owned"][3],
+        hers
+    );
+    page.host.chain(|node| vec![node.debit(21)]);
+    let item = page.host.item(page.page);
+    assert!(!item.pending);
+    assert_eq!(page.query.read(&item.answer), page.said());
+    assert_eq!(
+        page.query.read(&item.answer)["data"]["mine"]["owned"][3],
+        hers
+    );
+    page.host.applied();
+    // She sends it on to dave: on offer at once, with who made it.
+    let give = psio::to_pssz(&(21u32, "dave".to_string(), String::new()));
+    page.host.view("give", give);
+    let item = page.host.item(page.page);
+    assert!(item.pending);
+    let sent_on = json!({"id": 21, "issuer": "carol", "from": "alice", "to": "dave"});
+    let shown = page.query.read(&item.answer);
+    assert_eq!(shown["data"]["mine"]["outgoing"][1], sent_on);
+    page.host.chain(|node| node.transfer(21, "dave"));
+    let item = page.host.item(page.page);
+    assert!(!item.pending);
+    assert_eq!(page.query.read(&item.answer), page.said());
+    assert_eq!(
+        page.query.read(&item.answer)["data"]["mine"]["outgoing"][1],
+        sent_on
+    );
+    assert_eq!(page.host.reads.len(), page.reads, "{:?}", page.host.reads);
+}
+
+#[test]
+fn auto_accept_is_set_issuer_by_issuer_and_shows_at_once() {
+    let mut page = Page::open();
+    page.host.hold_transactions = true;
+    let auto = |issuer: &str, on: bool| psio::to_pssz(&(issuer.to_string(), on));
+    let list = |page: &mut Page| -> (Value, bool) {
+        let item = page.host.item(page.page);
+        (
+            page.query.read(&item.answer)["data"]["mine"]["autoAccept"].clone(),
+            item.pending,
+        )
+    };
+    let first = page.query.read(&page.first.answer);
+    assert_eq!(first["data"]["mine"]["autoAccept"], json!(["carol"]));
+    // OFF for carol, the one issuer that was on: taken off at once, marked.
+    page.host.view("set_auto_accept", auto("carol", false));
+    assert_eq!(list(&mut page), (json!([]), true));
+    let action = &page.host.submitted[0][0];
+    assert_eq!(action.method, "setAutoDebit");
+    assert_eq!(
+        action.data,
+        Service::pack()
+            .setAutoDebit(account("carol"), false)
+            .rawData
+            .to_vec()
+    );
+    // The service's word of it.
+    page.host
+        .chain(|node| node.set_auto("alice", "carol", false));
+    assert_eq!(list(&mut page), (json!([]), false));
+    page.host.applied();
+    // ON for bob, then for carol again, both before the chain says
+    // anything: both show, in the order of their numbers.
+    page.host.view("set_auto_accept", auto("bob", true));
+    assert_eq!(list(&mut page), (json!(["bob"]), true));
+    page.host.view("set_auto_accept", auto("carol", true));
+    let mut both = ["bob", "carol"];
+    both.sort_by_key(|name| account(name));
+    assert_eq!(list(&mut page), (json!(both), true));
+    // The service's word of the second only: the first is still marked.
+    page.host
+        .chain(|node| node.set_auto("alice", "carol", true));
+    assert_eq!(list(&mut page), (json!(both), true));
+    page.host.chain(|node| node.set_auto("alice", "bob", true));
+    let item = page.host.item(page.page);
+    assert!(!item.pending);
+    let shown = page.query.read(&item.answer);
+    assert_eq!(shown["data"]["mine"]["autoAccept"], json!(both));
+    assert_eq!(shown, page.said());
+    page.host.applied();
+    // WHAT IS ON ALREADY, turned on: the service changes nothing and says
+    // nothing. Nothing shows differently but the mark, which comes off
+    // when the block after the one it was applied in comes.
+    page.host.view("set_auto_accept", auto("bob", true));
+    assert_eq!(list(&mut page), (json!(both), true));
+    page.host.node.block += 1;
+    page.host.applied();
+    let none = page.host.node.clone().set_auto("alice", "bob", true);
+    assert!(none.is_empty(), "{none:?}");
+    page.host.block(vec![]);
+    assert!(page.host.items(page.page).is_empty());
+    page.host.chain(|_| vec![]);
+    assert_eq!(list(&mut page), (json!(both), false));
+    assert_eq!(page.host.reads.len(), page.reads, "{:?}", page.host.reads);
 }
 
 #[test]
@@ -590,7 +803,14 @@ fn accept_and_offer_are_as_they_were_for_another_apps_plugin_and_for_nobody_else
         );
         assert_eq!(actions[0].data, packed.rawData.to_vec());
     }
-    assert!(!host.other.iter().any(|asked| asked == "ask"));
+    assert_eq!(
+        host.added
+            .iter()
+            .map(|(_, actions)| actions[0].method.as_str())
+            .collect::<Vec<_>>(),
+        ["debit", "credit"]
+    );
+    assert!(host.questions.is_empty(), "{:?}", host.questions);
     // This app's own view, and the host: refused, as before.
     for (origin, from) in [("nft", VIEW), ("shop", "shop/view"), ("", "host")] {
         for (method, args) in [("accept", &accept), ("offer", &offer)] {

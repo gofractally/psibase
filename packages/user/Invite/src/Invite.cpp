@@ -93,9 +93,6 @@ void Invite::init()
    auto init      = (initTable.get({}));
    initTable.put(InitializedRecord{});
 
-   // Configure auto debit for self on NFT
-   to<Nft>().setAutoDebit(false);
-
    // Register event indices
    to<EventConfig>().addIndex(EventDb::historyEvent, Invite::service, "updated"_m, 0);
    to<EventConfig>().addIndex(EventDb::historyEvent, Invite::service, "updated"_m, 1);

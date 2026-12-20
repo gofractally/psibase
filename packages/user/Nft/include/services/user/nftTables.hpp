@@ -16,16 +16,21 @@ namespace UserService
    using NftConfigTable = psibase::Table<NftConfigRow, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(NftConfigTable)
 
-   struct NftHolderRecord
+   /// An account accepts an issuer's NFTs at once (`transfer`) while its
+   /// row is here. A choice that is off is no row: an account that has
+   /// said nothing accepts nothing by itself.
+   struct AutoDebitRecord
    {
       psibase::AccountNumber account;
-      bool                   autodebit;
+      psibase::AccountNumber issuer;
 
-      auto operator<=>(const NftHolderRecord&) const = default;
+      auto operator<=>(const AutoDebitRecord&) const = default;
    };
-   PSIO_REFLECT(NftHolderRecord, account, autodebit);
-   using NftHolderTable = psibase::Table<NftHolderRecord, &NftHolderRecord::account>;
-   PSIO_REFLECT_TYPENAME(NftHolderTable)
+   PSIO_REFLECT(AutoDebitRecord, account, issuer);
+   using AutoDebitTable =
+       psibase::Table<AutoDebitRecord,
+                      psibase::CompositeKey<&AutoDebitRecord::account, &AutoDebitRecord::issuer>{}>;
+   PSIO_REFLECT_TYPENAME(AutoDebitTable)
 
    struct NftRecord
    {

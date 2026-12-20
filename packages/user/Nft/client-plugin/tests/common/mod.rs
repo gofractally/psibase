@@ -1,53 +1,227 @@
 //! The host the nft plugin's tests play: a node that has NFTs and answers
 //! what the plugin asks of the nft service's queries, the subscription to
-//! the service's events, transactions, and what the plugin answered its
-//! views. No node and no broker.
+//! the service's events, transactions, what the host says about names, and
+//! what the plugin answered its views. No node and no broker.
 //!
-//! The node here is moved BY THE SERVICE'S OWN TYPES: what a subscriber is
-//! sent is `nft::events::Event` packed as the service packs it, and what
-//! the plugin's answer is compared with is `nft::events::View`, the
-//! service's own fold of those events.
+//! The node here is moved BY THE SERVICE'S OWN DECLARATION: what a
+//! subscriber is sent is `nft_core::ui::NftUi`, packed by its own packing
+//! (`psibase::UiEvents`). What the plugin's answer is compared with is
+//! [`View`], a fold of those events written here, apart from the plugin's:
+//! the one the service's own test holds the service to
+//! (`packages/user/Nft/service/src/tests.rs`, `View::apply`).
+//!
+//! AN ACCOUNT IS ITS NUMBER. The node says an account as the text of its
+//! number, as the service's queries do; for an account whose name is
+//! hashed that is `#...`, and its name is the host's to say
+//! (`psibase_client_plugin::names::testing::Played`: every host's rule).
 #![allow(dead_code)]
 
-use nft::events::{Event, View};
 use nft_client_plugin::__dispatcher as plugin;
-use psibase::AccountNumber;
+use nft_core::ui::NftUi;
+use psibase::{AccountNumber, UiEvents};
 use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK, VIEWS};
 use psibase_client_plugin::host::api::args;
-use psibase_client_plugin::host::{Action, Applied, Update};
+use psibase_client_plugin::host::{Action, Applied, Question, Update};
 use psibase_client_plugin::live::Live;
+use psibase_client_plugin::names::testing::Played;
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::stamp::{Stamp, Stamped};
+use psio::pssz::BoundedString;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const VIEW: &str = "nft/view";
 
+/// The names of gofractally/psibase#2718's rule: one that is hashed, one
+/// that reads back; and another account whose name is hashed.
+pub const HASHED: &str = "tkbznonku";
+pub const READABLE: &str = "tkaghnhqw";
+pub const OTHER_HASHED: &str = "mhcfhrdpw";
+/// A name of 24 characters: every long name is hashed.
+pub const LONGEST: &str = "abcdefghijklmnopqrstuvwx";
+
+/// THE ACCOUNTS THERE ARE: the node has a row for each, so the host knows
+/// each by its name. Any other name is nobody's.
+pub const ACCOUNTS: &[&str] = &[
+    "alice",
+    "bob",
+    "carol",
+    "dave",
+    "shop",
+    HASHED,
+    READABLE,
+    OTHER_HASHED,
+    LONGEST,
+];
+
+/// An account, from its name.
+pub fn account(name: &str) -> AccountNumber {
+    AccountNumber::from_exact(name).unwrap()
+}
+
 /// An account's number.
-pub fn number(account: &str) -> u64 {
-    AccountNumber::from_exact(account).unwrap().value
+pub fn number(name: &str) -> u64 {
+    account(name).value
 }
 
-/// An account's name.
-pub fn name(account: u64) -> String {
-    AccountNumber::new(account).to_string()
+/// An account as the nft service's queries write it: the text of its
+/// number (`#...` for an account whose name is hashed).
+pub fn written(account: AccountNumber) -> String {
+    account.to_string()
 }
 
-/// One event of `service`, as the node sends it to a subscriber: the body
-/// the service packed (`event_wire::pack`), with the emitting service and
-/// the kind written into it by the node.
-pub fn sent_by(service: &str, event: &Event) -> Vec<u8> {
-    let packed = event_wire::pack(&event.audience(), event.index(), &event.data());
-    let (_, body) = event_wire::unpack(&packed).expect("a packed event");
-    let mut body = body.to_vec();
-    body[2..10].copy_from_slice(&number(service).to_le_bytes());
-    body[17] = 1; // (The kind, in the top byte of the type: a UI event.)
+/// An account's NAME, as a person reads it: the spelling it is registered
+/// under ([`ACCOUNTS`]); an account that is not there, as the text of its
+/// number.
+pub fn name(account: AccountNumber) -> String {
+    ACCOUNTS
+        .iter()
+        .find(|name| number(name) == account.value)
+        .map_or_else(|| written(account), |name| name.to_string())
+}
+
+/// What the tests take of the three names of the rule, asked of the names
+/// coder (this is about the tests' own names, and says nothing of the plugin).
+pub fn the_names_are_what_the_tests_take_them_for() {
+    for name in [HASHED, OTHER_HASHED, LONGEST] {
+        assert!(account(name).is_hashed(), "{name} is to be hashed");
+        let text = written(account(name));
+        assert!(
+            text.starts_with('#') && text != name,
+            "{name} is written {text}"
+        );
+    }
+    assert!(!account(READABLE).is_hashed(), "{READABLE} is to read back");
+    assert_eq!(written(account(READABLE)), READABLE);
+}
+
+/// Plays each case on a thread of its own (an instance of the plugin of
+/// its own), under the test's name.
+pub fn each_case<T: Send + 'static>(cases: impl IntoIterator<Item = T>, play: fn(T)) {
+    let test = std::thread::current()
+        .name()
+        .unwrap_or("a case")
+        .to_string();
+    for case in cases {
+        let played = std::thread::Builder::new()
+            .name(test.clone())
+            .spawn(move || play(case))
+            .expect("a thread")
+            .join();
+        assert!(played.is_ok(), "a case of {test} failed");
+    }
+}
+
+/// One event of `service`, as the node sends it to a subscriber: the
+/// event's number and its data as the declaration packs them
+/// (`UiEvents::ui_event_bit`, `into_data`), in the body the node writes
+/// (the emitting service, and the kind in the top byte of the type: a UI
+/// event).
+pub fn sent_by(service: &str, event: &NftUi) -> Vec<u8> {
+    let bit = event.ui_event_bit();
+    let mut body = Vec::new();
+    body.extend_from_slice(&18u16.to_le_bytes());
+    body.extend_from_slice(&number(service).to_le_bytes());
+    body.extend_from_slice(&((1u64 << 56) | (1u64 << bit)).to_le_bytes());
+    body.extend_from_slice(&18u16.to_le_bytes());
+    body.extend_from_slice(&event.clone().into_data());
     body
 }
 
 /// The same, of the nft service.
-pub fn sent(event: &Event) -> Vec<u8> {
+pub fn sent(event: &NftUi) -> Vec<u8> {
     sent_by("nft", event)
+}
+
+fn memo(text: &str) -> BoundedString<{ nft_core::MAX_MEMO_BYTES }> {
+    BoundedString(text.to_string())
+}
+
+/// ONE ACCOUNT'S PICTURE of the nft service, as the service means it: what
+/// the account owns, the offers it is either side of, and the issuers
+/// whose NFTs it accepts at once. Started by a read and kept current by
+/// applying the events, and by nothing else. THE FOLD THE PLUGIN'S IS HELD
+/// TO: written here as the service's own test writes it, and sharing no
+/// code with the plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct View {
+    pub me: AccountNumber,
+    /// The NFTs the account owns, including ones it has on offer: each
+    /// with its issuer.
+    pub owned: BTreeMap<u32, AccountNumber>,
+    /// Offers the account is either side of: NFT to (issuer, creditor,
+    /// debitor).
+    pub offers: BTreeMap<u32, (AccountNumber, AccountNumber, AccountNumber)>,
+    /// The issuers whose NFTs the account accepts at once.
+    pub auto: BTreeSet<AccountNumber>,
+}
+
+impl View {
+    pub fn apply(&mut self, event: &NftUi) {
+        let me = self.me;
+        match event {
+            NftUi::Minted { nft, issuer } => {
+                if *issuer == me {
+                    self.owned.insert(*nft, *issuer);
+                }
+            }
+            NftUi::Burned { nft, owner, .. } => {
+                if *owner == me {
+                    self.owned.remove(nft);
+                }
+            }
+            NftUi::Offered {
+                nft,
+                issuer,
+                creditor,
+                debitor,
+                ..
+            } => {
+                if *creditor == me || *debitor == me {
+                    self.offers.insert(*nft, (*issuer, *creditor, *debitor));
+                }
+            }
+            NftUi::Accepted {
+                nft,
+                issuer,
+                creditor,
+                debitor,
+                ..
+            } => {
+                if *creditor == me {
+                    self.offers.remove(nft);
+                    self.owned.remove(nft);
+                }
+                if *debitor == me {
+                    self.offers.remove(nft);
+                    self.owned.insert(*nft, *issuer);
+                }
+            }
+            NftUi::TakenBack {
+                nft,
+                creditor,
+                debitor,
+                ..
+            } => {
+                if *creditor == me || *debitor == me {
+                    self.offers.remove(nft);
+                }
+            }
+            NftUi::AutoDebitSet {
+                account,
+                issuer,
+                autodebit,
+            } => {
+                if *account == me {
+                    if *autodebit {
+                        self.auto.insert(*issuer);
+                    } else {
+                        self.auto.remove(issuer);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// What the node has now: the nft service's rows.
@@ -55,11 +229,12 @@ pub fn sent(event: &Event) -> Vec<u8> {
 pub struct Node {
     pub block: u32,
     /// NFT -> (issuer, owner).
-    pub nfts: BTreeMap<u32, (u64, u64)>,
+    pub nfts: BTreeMap<u32, (AccountNumber, AccountNumber)>,
     /// NFT -> (creditor, debitor).
-    pub offers: BTreeMap<u32, (u64, u64)>,
-    /// account -> its stored choice.
-    pub auto_accept: BTreeMap<u64, bool>,
+    pub offers: BTreeMap<u32, (AccountNumber, AccountNumber)>,
+    /// (account, issuer): the account accepts that issuer's NFTs at once.
+    /// A row is there only while that is on.
+    pub auto: BTreeSet<(AccountNumber, AccountNumber)>,
     /// The service refuses `accountView` (as it does for anybody but the
     /// account itself).
     pub refuses: bool,
@@ -69,101 +244,180 @@ pub struct Node {
 
 impl Node {
     /// The service's `mint`, by `issuer`: the event it emits.
-    pub fn mint(&mut self, nft: u32, issuer: &str) -> Event {
-        self.nfts.insert(nft, (number(issuer), number(issuer)));
-        Event::Minted {
+    pub fn mint(&mut self, nft: u32, issuer: &str) -> NftUi {
+        self.nfts.insert(nft, (account(issuer), account(issuer)));
+        NftUi::Minted {
             nft,
-            issuer: number(issuer),
+            issuer: account(issuer),
         }
     }
 
     /// The service's `burn`, by the owner.
-    pub fn burn(&mut self, nft: u32) -> Event {
-        let (_, owner) = self.nfts.remove(&nft).expect("an NFT");
-        Event::Burned { nft, owner }
+    pub fn burn(&mut self, nft: u32) -> NftUi {
+        let (issuer, owner) = self.nfts.remove(&nft).expect("an NFT");
+        NftUi::Burned { nft, issuer, owner }
     }
 
     /// The service's `credit`: the owner offers it to `to`.
-    pub fn credit(&mut self, nft: u32, to: &str) -> Event {
-        let creditor = self.nfts[&nft].1;
-        self.offers.insert(nft, (creditor, number(to)));
-        Event::Offered {
+    pub fn credit(&mut self, nft: u32, to: &str) -> NftUi {
+        let (issuer, creditor) = self.nfts[&nft];
+        self.offers.insert(nft, (creditor, account(to)));
+        NftUi::Offered {
             nft,
+            issuer,
             creditor,
-            debitor: number(to),
-            memo: "for you".into(),
+            debitor: account(to),
+            memo: memo("for you"),
         }
     }
 
     /// The service's `debit`: whoever it is on offer to accepts it.
-    pub fn debit(&mut self, nft: u32) -> Event {
+    pub fn debit(&mut self, nft: u32) -> NftUi {
         let (creditor, debitor) = self.offers.remove(&nft).expect("an offer");
-        self.nfts.get_mut(&nft).unwrap().1 = debitor;
-        Event::Accepted {
+        let row = self.nfts.get_mut(&nft).unwrap();
+        row.1 = debitor;
+        NftUi::Accepted {
             nft,
+            issuer: row.0,
             creditor,
             debitor,
-            memo: String::new(),
+            memo: memo(""),
         }
+    }
+
+    /// The service's `transfer`: the owner offers it to `to`, and it is
+    /// accepted in the same action if `to` accepts its issuer's NFTs at
+    /// once. One event, or the two in that order.
+    pub fn transfer(&mut self, nft: u32, to: &str) -> Vec<NftUi> {
+        let mut events = vec![self.credit(nft, to)];
+        if self.auto.contains(&(account(to), self.nfts[&nft].0)) {
+            events.push(self.debit(nft));
+        }
+        events
     }
 
     /// The service's `uncredit`: the owner takes the offer back.
-    pub fn uncredit(&mut self, nft: u32) -> Event {
+    pub fn uncredit(&mut self, nft: u32) -> NftUi {
         let (creditor, debitor) = self.offers.remove(&nft).expect("an offer");
-        Event::TakenBack {
+        NftUi::TakenBack {
             nft,
+            issuer: self.nfts[&nft].0,
             creditor,
             debitor,
-            memo: "no".into(),
+            memo: memo("no"),
         }
     }
 
-    /// The service's `setAutoDebit`, by `account`.
-    pub fn set_auto(&mut self, account: &str, setting: Option<bool>) -> Event {
-        match setting {
-            Some(setting) => self.auto_accept.insert(number(account), setting),
-            None => self.auto_accept.remove(&number(account)),
+    /// The service's `setAutoDebit`, by `who`: its event, or none where
+    /// nothing changed (the service says nothing then).
+    pub fn set_auto(&mut self, who: &str, issuer: &str, on: bool) -> Vec<NftUi> {
+        let row = (account(who), account(issuer));
+        let changed = if on {
+            self.auto.insert(row)
+        } else {
+            self.auto.remove(&row)
         };
-        Event::AutoAcceptSet {
-            account: number(account),
-            setting,
+        if !changed {
+            return vec![];
         }
+        vec![NftUi::AutoDebitSet {
+            account: row.0,
+            issuer: row.1,
+            autodebit: on,
+        }]
     }
 
-    /// The NFTs `user` owns, in the order of the service's index of them
-    /// (by issuer, then id).
-    fn owned(&self, user: u64) -> Vec<(u32, u64)> {
-        let mut rows: Vec<(u32, u64)> = self
-            .nfts
-            .iter()
-            .filter(|(_, (_, owner))| *owner == user)
-            .map(|(nft, (issuer, _))| (*nft, *issuer))
-            .collect();
-        rows.sort_by_key(|(nft, issuer)| (*issuer, *nft));
-        rows
-    }
-
-    /// What the service's `accountView(user)` says, as the service's own
-    /// picture of the account: what the plugin's answer is held to.
+    /// WHAT THE SERVICE HAS OF `user`, whole: what a read of it would say
+    /// where no list is cut.
     pub fn view(&self, user: &str) -> View {
-        let me = number(user);
-        let most = self.most;
-        let by_me = self.offers.iter().filter(|(_, o)| o.0 == me).take(most);
-        let to_me = self.offers.iter().filter(|(_, o)| o.1 == me).take(most);
+        let me = account(user);
         View {
             me,
             owned: self
-                .owned(me)
-                .into_iter()
-                .take(most)
-                .map(|(nft, _)| nft)
+                .nfts
+                .iter()
+                .filter(|(_, (_, owner))| *owner == me)
+                .map(|(nft, (issuer, _))| (*nft, *issuer))
                 .collect(),
-            offers: by_me.chain(to_me).map(|(nft, o)| (*nft, *o)).collect(),
-            auto_accept: self.auto_accept.get(&me).copied(),
+            offers: self
+                .offers
+                .iter()
+                .filter(|(_, (creditor, debitor))| *creditor == me || *debitor == me)
+                .map(|(nft, (creditor, debitor))| (*nft, (self.nfts[nft].0, *creditor, *debitor)))
+                .collect(),
+            auto: self
+                .auto
+                .iter()
+                .filter(|(who, _)| *who == me)
+                .map(|(_, issuer)| *issuer)
+                .collect(),
         }
     }
 
+    /// The service's `accountView(user)`, as its query service answers it:
+    /// each list in the order of the service's index of it and cut at
+    /// `most`, `more` where one was cut, and every account as the text of
+    /// its number.
+    fn account_view(&self, user: &str) -> Value {
+        let me = account(user);
+        let most = self.most;
+        // (By issuer, then id.)
+        let mut owned: Vec<(AccountNumber, u32)> = self
+            .nfts
+            .iter()
+            .filter(|(_, (_, owner))| *owner == me)
+            .map(|(nft, (issuer, _))| (*issuer, *nft))
+            .collect();
+        owned.sort();
+        let offer = |(nft, (creditor, debitor)): (&u32, &(AccountNumber, AccountNumber))| {
+            json!({
+                "nftId": nft,
+                "issuer": written(self.nfts[nft].0),
+                "creditor": written(*creditor),
+                "debitor": written(*debitor),
+            })
+        };
+        let made: Vec<Value> = self
+            .offers
+            .iter()
+            .filter(|(_, o)| o.0 == me)
+            .map(offer)
+            .collect();
+        let received: Vec<Value> = self
+            .offers
+            .iter()
+            .filter(|(_, o)| o.1 == me)
+            .map(offer)
+            .collect();
+        // (Ascending by the issuer's number: the order of the table's key.)
+        let auto: Vec<AccountNumber> = self
+            .auto
+            .iter()
+            .filter(|(who, _)| *who == me)
+            .map(|(_, issuer)| *issuer)
+            .collect();
+        let more =
+            owned.len() > most || made.len() > most || received.len() > most || auto.len() > most;
+        json!({
+            "owned": owned
+                .iter()
+                .take(most)
+                .map(|(issuer, nft)| json!({"nftId": nft, "issuer": written(*issuer)}))
+                .collect::<Vec<_>>(),
+            "offers": made
+                .into_iter()
+                .take(most)
+                .chain(received.into_iter().take(most))
+                .collect::<Vec<_>>(),
+            "autoAccept": auto.iter().take(most).map(|issuer| written(*issuer)).collect::<Vec<_>>(),
+            "more": more,
+        })
+    }
+
     /// The answer to one query of the plugin's (GraphQL text), as JSON.
+    /// THE PLUGIN ASKS TWO THINGS OF THE SERVICE AND NO OTHER: the start
+    /// (`accountView`), and, for another app's plugin that offers an NFT,
+    /// who made it (`nftDetails`). Anything else fails the test that asks.
     fn answer(&self, query: &str) -> String {
         let quoted = |after: &str| -> Option<String> {
             let rest = &query[query.find(after)? + after.len()..];
@@ -174,69 +428,25 @@ impl Node {
                 return json!({"data": {"accountView": null}, "errors": [{"message": "permission denied"}]})
                     .to_string();
             }
-            let view = self.view(&quoted("accountView(user: \"").expect("a user"));
-            let offers: Vec<Value> = view
-                .offers
-                .iter()
-                .map(|(nft, (creditor, debitor))| {
-                    json!({"nftId": nft, "creditor": name(*creditor), "debitor": name(*debitor)})
-                })
-                .collect();
-            return json!({"data": {"accountView": {
-                "owned": view.owned.iter().collect::<Vec<_>>(),
-                "offers": offers,
-                "autoAccept": view.auto_accept,
-            }}})
-            .to_string();
+            let user = quoted("accountView(user: \"").expect("a user");
+            return json!({"data": {"accountView": self.account_view(&user)}}).to_string();
         }
-        if query.contains("nfts(") {
-            let user = number(&quoted("nfts(user: \"").expect("a user"));
-            let first: usize = query[query.find("first: ").unwrap() + 7..]
+        if query.contains("nftDetails(") {
+            let at = query.find("nftDetails(nftId: ").expect("an NFT") + 18;
+            let nft: u32 = query[at..]
                 .chars()
                 .take_while(char::is_ascii_digit)
                 .collect::<String>()
                 .parse()
                 .unwrap();
-            // (A cursor is the row's place, in hex.)
-            let from = quoted("after: \"").map_or(0, |c| usize::from_str_radix(&c, 16).unwrap());
-            let rows = self.owned(user);
-            let page: Vec<Value> = rows
-                .iter()
-                .skip(from)
-                .take(first)
-                .map(|(nft, issuer)| json!({"node": {"id": nft, "issuer": name(*issuer)}}))
-                .collect();
-            let end = from + page.len();
-            return json!({"data": {"nfts": {
-                "edges": page,
-                "pageInfo": {"hasNextPage": end < rows.len(), "endCursor": format!("{end:08x}")},
-            }}})
-            .to_string();
-        }
-        if query.contains("nftDetails(") {
-            let mut data = serde_json::Map::new();
-            for (at, _) in query.match_indices("nftDetails(nftId: ") {
-                let nft: u32 = query[at + 18..]
-                    .chars()
-                    .take_while(char::is_ascii_digit)
-                    .collect::<String>()
-                    .parse()
-                    .unwrap();
-                // (Under the name the query gives it, or its own.)
-                let before = query[..at].trim_end().rsplit(' ').next().unwrap();
-                let key = before.strip_suffix(':').unwrap_or("nftDetails");
-                data.insert(
-                    key.to_string(),
-                    match self.nfts.get(&nft) {
-                        Some((issuer, owner)) => json!({
-                            "issuer": {"account": name(*issuer)},
-                            "owner": {"account": name(*owner)},
-                        }),
-                        None => Value::Null,
-                    },
-                );
-            }
-            return json!({ "data": data }).to_string();
+            let details = match self.nfts.get(&nft) {
+                Some((issuer, owner)) => json!({
+                    "issuer": {"account": written(*issuer)},
+                    "owner": {"account": written(*owner)},
+                }),
+                None => Value::Null,
+            };
+            return json!({"data": {"nftDetails": details}}).to_string();
         }
         panic!("the plugin asked {query}");
     }
@@ -265,6 +475,20 @@ pub struct Host {
     /// What the plugin added to a transaction another plugin opened: the
     /// transaction's handle and the actions.
     pub added: Vec<(u64, Vec<Action>)>,
+    /// The questions the client asked the user for the plugin (`ask`); the
+    /// user takes the choice `choice` of each.
+    pub questions: Vec<Question>,
+    pub choice: u32,
+    /// THE HOST'S ANSWERS ABOUT NAMES (`account_names`, `account_of`), as
+    /// every host gives them: the node has a row for each of [`ACCOUNTS`].
+    pub names: Played,
+    /// Every `account_names` the plugin asked the host: the numbers, in order.
+    pub name_calls: Vec<Vec<u64>>,
+    /// Every `account_of` the plugin asked the host: the spelling.
+    pub typed: Vec<String>,
+    /// The host fails `account_names` and `account_of` with these words (a
+    /// host without the calls).
+    pub names_fail: Option<String>,
     /// Every other request to the host, by method.
     pub other: Vec<String>,
     /// How often the plugin asked the host for a pause.
@@ -301,6 +525,9 @@ impl Host {
             next: 10,
             ..Host::default()
         };
+        for name in ACCOUNTS {
+            host.names.register(name);
+        }
         broker::login(plugin, user, "nft", "c0ffee");
         host.serve();
         host
@@ -414,6 +641,37 @@ impl Host {
                         self.added.push((a.handle, a.actions));
                         Vec::new()
                     }
+                    "ask" => {
+                        let a: args::ask = psio::from_pssz(&envelope.body).unwrap();
+                        self.questions.push(a.question);
+                        psio::to_pssz(&self.choice)
+                    }
+                    "account_names" | "account_of" => {
+                        if envelope.method == "account_names" {
+                            let a: args::account_names = psio::from_pssz(&envelope.body).unwrap();
+                            self.name_calls.push(a.numbers);
+                        } else {
+                            let a: args::account_of = psio::from_pssz(&envelope.body).unwrap();
+                            self.typed.push(a.spelling);
+                        }
+                        let answer = match &self.names_fail {
+                            Some(why) => Err(psibase_client_plugin::failure(
+                                psibase_client_plugin::kind::HOST,
+                                why,
+                            )),
+                            None => self
+                                .names
+                                .host_call("nft", &envelope.method, &envelope.body)
+                                .unwrap(),
+                        };
+                        match answer {
+                            Ok(body) => body,
+                            Err(why) => {
+                                broker::reply(plugin, envelope.request, ERROR, psio::to_pssz(&why));
+                                continue;
+                            }
+                        }
+                    }
                     other => {
                         self.other.push(other.to_string());
                         Vec::new()
@@ -505,7 +763,7 @@ impl Host {
 
     /// THE CHAIN MOVES ON by one block in which the service does `acts`:
     /// the plugin is sent the events of it. What the service emitted.
-    pub fn chain(&mut self, acts: impl FnOnce(&mut Node) -> Vec<Event>) -> Vec<Event> {
+    pub fn chain(&mut self, acts: impl FnOnce(&mut Node) -> Vec<NftUi>) -> Vec<NftUi> {
         self.node.block += 1;
         let events = acts(&mut self.node);
         self.block(events.iter().map(sent).collect());
@@ -621,7 +879,7 @@ impl Host {
 
 /// The node has: alice's own 3 and 5 (5 on offer to bob), 8 that carol
 /// made and alice owns, 9 that bob made and offers to alice, 2 that is
-/// carol's alone; alice's stored choice is false.
+/// carol's alone; alice accepts carol's NFTs at once, and nobody else's.
 pub fn some_nfts(host: &mut Host) {
     let node = &mut host.node;
     node.mint(3, "alice");
@@ -633,45 +891,47 @@ pub fn some_nfts(host: &mut Host) {
     node.mint(9, "bob");
     node.credit(9, "alice");
     node.mint(2, "carol");
-    node.set_auto("alice", Some(false));
+    node.set_auto("alice", "carol", true);
 }
 
 /// All of what the nft app's own view may select.
 pub const MINE: &str = "{ mine { account owned { id issuer offeredTo } incoming { id issuer from to } outgoing { id issuer from to } autoAccept more } }";
 
 /// WHAT THE SERVICE SAYS `user` HAS, as the plugin's `mine` words it: the
-/// service's own picture of the account (`view`: its `accountView`, with
-/// the service's own fold of the events after it), and who made each NFT
-/// (`issuers`: the node's word; an NFT that is not in it has `""`).
-pub fn mine(user: &str, view: &View, issuers: &BTreeMap<u32, (u64, u64)>, more: bool) -> Value {
-    let issuer = |nft: &u32| issuers.get(nft).map(|(issuer, _)| name(*issuer));
-    let offer = |(nft, (creditor, debitor)): (&u32, &(u64, u64))| json!({"id": nft, "issuer": issuer(nft).unwrap_or_default(), "from": name(*creditor), "to": name(*debitor)});
+/// service's picture of the account (`view`: what its `accountView` said,
+/// with the fold of the events after it), every account BY ITS NAME, and
+/// whether the service cut a list (`more`).
+pub fn mine(user: &str, view: &View, more: bool) -> Value {
+    type Offer = (AccountNumber, AccountNumber, AccountNumber);
+    let offer = |(nft, (issuer, creditor, debitor)): (&u32, &Offer)| json!({"id": nft, "issuer": name(*issuer), "from": name(*creditor), "to": name(*debitor)});
     let owned: Vec<Value> = view
         .owned
         .iter()
-        .map(|nft| {
-            let to = view.offers.get(nft).filter(|offer| offer.0 == view.me);
-            json!({"id": nft, "issuer": issuer(nft).unwrap_or_default(), "offeredTo": to.map(|offer| name(offer.1)).unwrap_or_default()})
+        .map(|(nft, issuer)| {
+            let to = view.offers.get(nft).filter(|offer| offer.1 == view.me);
+            json!({"id": nft, "issuer": name(*issuer), "offeredTo": to.map(|offer| name(offer.2)).unwrap_or_default()})
         })
         .collect();
     let incoming: Vec<Value> = view
         .offers
         .iter()
-        .filter(|(_, offer)| offer.1 == view.me)
+        .filter(|(_, offer)| offer.2 == view.me)
         .map(offer)
         .collect();
     let outgoing: Vec<Value> = view
         .offers
         .iter()
-        .filter(|(_, offer)| offer.0 == view.me)
+        .filter(|(_, offer)| offer.1 == view.me)
         .map(offer)
         .collect();
+    // (Ascending by the issuers' numbers.)
+    let auto: Vec<String> = view.auto.iter().map(|issuer| name(*issuer)).collect();
     json!({
         "account": user,
         "owned": owned,
         "incoming": incoming,
         "outgoing": outgoing,
-        "autoAccept": view.auto_accept,
+        "autoAccept": auto,
         "more": more,
     })
 }

@@ -16,7 +16,7 @@ namespace UserService
      public:
       using Tables = psibase::ServiceTables<NftConfigTable,
                                             NftTable,
-                                            NftHolderTable,
+                                            AutoDebitTable,
                                             CreditTable,
                                             UserPendingTable,
                                             BurnedTable>;
@@ -36,12 +36,16 @@ namespace UserService
                     psio::pssz_view<psibase::Memo> memo);
       void uncredit(NID nftId, psio::pssz_view<psibase::Memo> memo);
       void debit(NID nftId, psio::pssz_view<psibase::Memo> memo);
-      void setAutoDebit(std::optional<bool> autodebit);
+      /// The sender says whether it accepts `issuer`'s NFTs at once when
+      /// one is sent to it with `transfer`. Off for every issuer until the
+      /// account says otherwise.
+      void setAutoDebit(psibase::AccountNumber issuer, bool autodebit);
 
       // Read-only:
       std::optional<NftRecord>    getNft(NID nftId);
-      /// Answered to the account itself and to nobody else.
-      NftHolderRecord             getNftHolder(psibase::AccountNumber account);
+      /// Whether `account` accepts `issuer`'s NFTs at once. Answered to
+      /// the account itself and to nobody else.
+      bool getAutoDebit(psibase::AccountNumber account, psibase::AccountNumber issuer);
       /// Answered to the NFT's owner, the account it is offered to and the
       /// NFT's issuer; anybody else is refused, whether or not an offer
       /// stands. (An NFT that does not exist: nothing, to anybody.)
@@ -78,10 +82,10 @@ namespace UserService
       method(transfer, nft_id, debitor, memo),
       method(uncredit, nftId, memo),
       method(debit, nftId, memo),
-      method(setAutoDebit, autodebit),
+      method(setAutoDebit, issuer, autodebit),
 
       method(getNft, nftId),
-      method(getNftHolder, account),
+      method(getAutoDebit, account, issuer),
       method(getCredRecord, nftId),
       method(exists, nftId),
       method(setNotify, mask),

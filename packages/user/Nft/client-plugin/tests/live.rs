@@ -1,9 +1,10 @@
 //! The plugin's live queries (`live(query)`): a prepared query answered
 //! from the account's picture, which is started from ONE subscription's
-//! answer (the service's `accountView`). The first answer is what the
-//! service said; every query after it is answered from what is held; and
-//! nobody but the nft app's own view is answered. No node and no broker: a
-//! host is played here, and it counts what it is asked.
+//! answer (the service's `accountView`, which says who made each NFT). The
+//! first answer is what the service said, whole; every query after it is
+//! answered from what is held; and nobody but the nft app's own view is
+//! answered. No node and no broker: a host is played here, and it counts
+//! what it is asked.
 
 mod common;
 
@@ -26,23 +27,25 @@ fn the_first_answer_is_what_the_services_account_view_said() {
         "{}",
         host.subscribed[0]
     );
-    // The first answer: what the service said, as of the block it said it
-    // at. Who made each NFT is not in `accountView`: empty until it is known.
+    assert!(
+        host.subscribed[0].contains(
+            "owned { nftId issuer } offers { nftId issuer creditor debitor } autoAccept more"
+        ),
+        "{}",
+        host.subscribed[0]
+    );
+    // THE ONE ANSWER: what the service said, as of the block it said it
+    // at, with who made each NFT (the start says it).
+    assert_eq!(items.len(), 1, "{items:?}");
     let first = &items[0];
     assert_eq!(
         (first.block, first.pending, first.followed),
         (40, false, true)
     );
-    assert_eq!(
-        query.read(&first.answer),
-        json!({"data": {"mine": mine("alice", &said, &Default::default(), false)}})
-    );
-    // Then with who made each: the same otherwise.
-    assert_eq!(items.len(), 2, "{items:?}");
-    let answer = query.read(&items[1].answer);
+    let answer = query.read(&first.answer);
     assert_eq!(
         answer,
-        json!({"data": {"mine": mine("alice", &said, &host.node.nfts, false)}})
+        json!({"data": {"mine": mine("alice", &said, false)}})
     );
     // (What that is, spelled out once.)
     assert_eq!(
@@ -56,23 +59,12 @@ fn the_first_answer_is_what_the_services_account_view_said() {
             ],
             "incoming": [{"id": 9, "issuer": "bob", "from": "bob", "to": "alice"}],
             "outgoing": [{"id": 5, "issuer": "alice", "from": "alice", "to": "bob"}],
-            "autoAccept": false,
+            "autoAccept": ["carol"],
             "more": false,
         })
     );
-    // THE ISSUERS: the NFTs the account owns from ONE page of its own list
-    // (no read for each), the one on offer to it by its id. Read once.
-    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
-    assert!(
-        host.reads[0].contains(r#"nfts(user: "alice", first: 100)"#),
-        "{}",
-        host.reads[0]
-    );
-    assert!(
-        host.reads[1].contains("nftDetails(nftId: 9)") && !host.reads[1].contains("nftId: 3"),
-        "{}",
-        host.reads[1]
-    );
+    // NOTHING ELSE WAS ASKED OF THE NODE: no read of who made an NFT.
+    assert!(host.reads.is_empty(), "{:?}", host.reads);
     // Nothing changed: nothing more is said, and nothing more is asked.
     for _ in 0..3 {
         host.chain(|_| vec![]);
@@ -80,8 +72,11 @@ fn the_first_answer_is_what_the_services_account_view_said() {
     assert!(host.items(page).is_empty());
     assert_eq!(
         (host.reads.len(), host.subscriptions.len(), host.pauses),
-        (2, 1, 0)
+        (0, 1, 0)
     );
+    // (Nor the host about a name: every account here reads back from its
+    // number, and nobody typed one.)
+    assert!(host.name_calls.is_empty() && host.typed.is_empty());
     // No view was sent an event to read by: the plugin has none.
     assert_eq!(host.events, Vec::<String>::new());
 }
@@ -156,54 +151,52 @@ fn queries_after_the_first_are_answered_from_what_is_held_and_the_node_is_not_as
 }
 
 #[test]
-fn an_account_with_nothing_is_answered_empty_lists_and_no_issuer_is_asked_for() {
+fn an_account_with_nothing_is_answered_empty_lists_and_nothing_is_read() {
     let mut host = Host::start();
     host.node.mint(2, "carol");
     let query = Prepared::new(MINE);
     let page = host.open("nft", VIEW, query.request());
     assert_eq!(
         query.read(&host.item(page).answer)["data"]["mine"],
-        json!({"account": "alice", "owned": [], "incoming": [], "outgoing": [], "autoAccept": null, "more": false})
+        json!({"account": "alice", "owned": [], "incoming": [], "outgoing": [], "autoAccept": [], "more": false})
     );
     assert!(host.reads.is_empty(), "{:?}", host.reads);
 }
 
 #[test]
-fn a_start_that_came_back_full_says_there_is_more() {
-    let mut host = Host::start();
-    // (The service gives at most 1000 of each list, and so does the one
-    // played here: the account has one more.)
-    for nft in 1..=1001 {
-        host.node.mint(nft, "alice");
+fn a_start_the_service_cut_says_there_is_more_and_one_it_did_not_cut_does_not() {
+    /// What an account with `count` NFTs of its own is answered: how many
+    /// are listed, `more`, and how often the node was read.
+    fn answered(count: u32) -> (usize, Value, usize) {
+        // (Another instance of the plugin: a thread of its own.)
+        std::thread::spawn(move || {
+            let mut host = Host::start();
+            for nft in 1..=count {
+                host.node.mint(nft, "alice");
+            }
+            let query = Prepared::new("{ mine { owned { id issuer } more } }");
+            let page = host.open("nft", VIEW, query.request());
+            let answer = query.read(&host.item(page).answer);
+            let owned = answer["data"]["mine"]["owned"].as_array().unwrap();
+            assert!(owned.iter().all(|row| row["issuer"] == "alice"), "{answer}");
+            (
+                owned.len(),
+                answer["data"]["mine"]["more"].clone(),
+                host.reads.len(),
+            )
+        })
+        .join()
+        .unwrap()
     }
-    let query = Prepared::new("{ mine { owned { id issuer } more } }");
-    let page = host.open("nft", VIEW, query.request());
-    let answer = query.read(&host.last(page).answer);
-    let owned = answer["data"]["mine"]["owned"].as_array().unwrap();
-    assert_eq!(owned.len(), 1000);
-    assert_eq!(answer["data"]["mine"]["more"], true);
-    // Who made each of the thousand: from the account's own list, a page
-    // at a time (ten pages of a hundred), not one read for each.
-    assert!(owned.iter().all(|row| row["issuer"] == "alice"), "{answer}");
-    assert_eq!(host.reads.len(), 10, "{:?}", host.reads.len());
-    assert!(host.reads.iter().all(|read| read.contains("nfts(user:")));
-    // One fewer: all of them are held, and the answer says so.
-    // (Another instance of the plugin: a thread of its own.)
-    let fewer = std::thread::spawn(|| {
-        let mut host = Host::start();
-        for nft in 1..=999 {
-            host.node.mint(nft, "alice");
-        }
-        let query = Prepared::new("{ mine { owned { id } more } }");
-        let page = host.open("nft", VIEW, query.request());
-        query.read(&host.last(page).answer)
-    });
-    let answer = fewer.join().unwrap();
-    assert_eq!(
-        answer["data"]["mine"]["owned"].as_array().unwrap().len(),
-        999
-    );
-    assert_eq!(answer["data"]["mine"]["more"], false);
+    // The service gives at most 1000 of each list, and so does the one
+    // played here. One more than that: a thousand are listed, and the
+    // service's word that it cut the list is the answer's.
+    assert_eq!(answered(1001), (1000, json!(true), 0));
+    // EXACTLY a thousand: all of them are listed, nothing was cut, and the
+    // answer says so. (The service says it; it is not guessed from a list
+    // that came back full.)
+    assert_eq!(answered(1000), (1000, json!(false), 0));
+    assert_eq!(answered(999), (999, json!(false), 0));
 }
 
 #[test]
@@ -271,13 +264,13 @@ fn when_no_query_is_open_any_more_the_subscription_is_let_go_of_and_the_next_sta
     // The chain moves on while nobody looks: alice mints 11.
     host.chain(|node| vec![node.mint(11, "alice")]);
     assert_eq!(host.subscriptions.len(), 1);
-    // Opened again: a new subscription, whose answer has it. Who made the
-    // NFTs seen before is held and not read again; who made 11 is asked.
+    // Opened again: a new subscription, whose answer has it, and nothing
+    // else is read.
     let page = host.open("nft", VIEW, query.request());
     assert_eq!(
         query.read(&host.last(page).answer)["data"]["mine"]["owned"],
         json!([{"id": 3}, {"id": 5}, {"id": 8}, {"id": 11}])
     );
     assert_eq!(host.subscriptions.len(), 2);
-    assert_eq!(host.reads.len(), reads + 1, "{:?}", host.reads);
+    assert_eq!(host.reads.len(), reads, "{:?}", host.reads);
 }

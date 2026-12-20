@@ -2,14 +2,19 @@
 //!
 //! FOR ITS OWN APP'S VIEW it is the store: it holds the signed-in
 //! account's picture of the service (`picture`: what the account owns,
-//! the offers to it and by it, its setting), started from one
-//! subscription's answer and kept current by the service's events, and
-//! answers live queries from it (`live`, the schema of `query`). What the
-//! user does there is an intent: one transaction of one action of the
-//! service, opened and submitted here, shown at once as not yet confirmed.
+//! the offers to it and by it, the issuers whose NFTs it accepts at once),
+//! started from one subscription's answer and kept current by the
+//! service's events (`nft_core::ui::NftUi`), and answers live queries from
+//! it (`live`, the schema of `query`). What the user does there is an
+//! intent: one transaction of one action of the service, opened and
+//! submitted here, shown at once as not yet confirmed.
 //!
 //! FOR ANOTHER APP'S PLUGIN it adds the nft service's two user actions to
 //! a transaction it is handed (`accept`, `offer`).
+//!
+//! AN ACCOUNT IS ITS NUMBER (`names`): held and compared as that, worded
+//! as a name only for a person to read, and a name a person typed is the
+//! account the host has under exactly that spelling.
 //!
 //! WHO MAY CALL EACH METHOD
 //!
@@ -27,6 +32,7 @@
 pub use nft_client_api as api;
 
 pub mod events;
+pub mod names;
 pub mod node;
 pub mod picture;
 pub mod query;
@@ -102,6 +108,15 @@ fn memo(text: String) -> Result<Memo> {
     Memo::new(text).map_err(|_| Error::new("the memo is too long"))
 }
 
+/// The issuer that is listed as `text` among those the user is shown as
+/// accepted at once (`mine.autoAccept`: what is held, with the user's own
+/// unconfirmed changes laid over it). None: no row is listed so, or
+/// nothing is held yet.
+fn listed_issuer(text: &str) -> Option<AccountNumber> {
+    let shown = picture::shown(names::me())?;
+    names::listed(text, shown.held.auto_accept.iter().copied())
+}
+
 #[derive(Deserialize)]
 struct Details {
     issuer: Named,
@@ -112,8 +127,9 @@ struct Named {
     account: String,
 }
 
-/// Who issued an NFT and who owns it now.
-async fn details(id: u32) -> Result<(String, String)> {
+/// Who issued an NFT and who owns it now: each as its number (the service
+/// says an account as the text of its number).
+async fn details(id: u32) -> Result<(AccountNumber, AccountNumber)> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Data {
@@ -133,7 +149,14 @@ async fn details(id: u32) -> Result<(String, String)> {
         .data
         .and_then(|d| d.nft_details)
         .ok_or_else(|| Error::new(format!("there is no NFT {id}")))?;
-    Ok((found.issuer.account, found.owner.account))
+    let account = |said: &str| {
+        names::number_of(said)
+            .ok_or_else(|| Error::new(format!("the nft service's answer: {said} is no account")))
+    };
+    Ok((
+        account(&found.issuer.account)?,
+        account(&found.owner.account)?,
+    ))
 }
 
 impl ApiHandler for Nft {
@@ -249,19 +272,39 @@ impl ApiHandler for Nft {
                 )))
             }
         };
-        let edges: Vec<Edge<Offer>> = pending
+        // THE SERVICE SAYS AN ACCOUNT AS THE TEXT OF ITS NUMBER: each is
+        // held as that number, an offer is the user's to accept where its
+        // debitor has the user's NUMBER, and both accounts are worded by
+        // name for the person who reads the list, asked of the host
+        // together. (A text that is no account's is nobody.)
+        let me = names::me();
+        let said = |text: &str| names::number_of(text).unwrap_or_default();
+        let rows: Vec<(String, u32, AccountNumber, AccountNumber)> = pending
             .edges
             .into_iter()
-            .map(|e| Edge {
-                cursor: e.cursor,
-                node: Offer {
-                    id: e.node.nft_id,
-                    incoming: e.node.credit.debitor == user,
-                    creditor: e.node.credit.creditor,
-                    debitor: e.node.credit.debitor,
-                },
+            .map(|e| {
+                (
+                    e.cursor,
+                    e.node.nft_id,
+                    said(&e.node.credit.creditor),
+                    said(&e.node.credit.debitor),
+                )
             })
             .collect();
+        let edges: Vec<Edge<Offer>> = names::worded_now(|| {
+            rows.iter()
+                .map(|(cursor, id, creditor, debitor)| Edge {
+                    cursor: cursor.clone(),
+                    node: Offer {
+                        id: *id,
+                        incoming: *debitor == me,
+                        creditor: names::written(*creditor),
+                        debitor: names::written(*debitor),
+                    },
+                })
+                .collect()
+        })
+        .await?;
         Ok(Connection {
             page_info: PageInfo {
                 has_next_page: pending.page_info.has_next_page,
@@ -293,8 +336,12 @@ impl ApiHandler for Nft {
         // Offering gives something away. The app that issued the NFT
         // asks unasked; from any other app the user is asked
         // here, by the client, besides what the transaction shows.
+        // (WHICH APP CALLS IS TOLD BY ITS NUMBER: the broker stamps the
+        // app's name, the service says the issuer as the text of its
+        // number. The question says the issuer by its name.)
         let (issuer, _) = details(id).await?;
-        if sender != issuer {
+        if names::number_of(&sender) != Some(issuer) {
+            let issuer = names::worded_now(|| names::written(issuer)).await?;
             let question = host::Question {
                 title: format!("Let {sender} offer your NFT {id} to {to}?"),
                 text: format!("NFT {id} was issued by {issuer}. The app {sender} asks to offer it to {to}.\nOnce {to} accepts it, it is theirs."),
@@ -333,24 +380,27 @@ impl ApiHandler for Nft {
     async fn give(&self, id: u32, to: String, memo_text: String) -> Result<String> {
         own_view_only()?;
         let user = signed_in()?;
-        let to_account = AccountNumber::from_exact(&to)
-            .ok()
-            .filter(|to| to.value != 0)
-            .ok_or_else(|| Error::new(format!("{to} is not an account")))?;
+        // (The name a person typed: the account the host has under it.
+        // What is no account is refused here, before anything is sent.)
+        let to_account = names::typed(&to).await?;
         // (The service is the judge; this says the plain mistake before a
-        // transaction is made.)
-        if to_account.value == pcp::rt::user_number().value {
+        // transaction is made. Told by the NUMBER.)
+        if to_account == names::me() {
             return Err(Error::new(format!(
                 "{user} is you: an NFT is offered to another account"
             )));
         }
+        // THE SERVICE'S `transfer`: the NFT is offered to `to`, and where
+        // `to` accepts this issuer's NFTs at once it is `to`'s in the same
+        // action. Which of the two is `to`'s to know and the service's to
+        // say: until its events come the NFT shows as on offer.
         act(
             Change::Give {
                 nft: id,
-                to: to_account.value,
+                to: to_account,
             },
-            "credit",
-            Service::pack().credit(id, to_account, memo(memo_text)?),
+            "transfer",
+            Service::pack().transfer(id, to_account, memo(memo_text)?),
         )
         .await
     }
@@ -383,13 +433,26 @@ impl ApiHandler for Nft {
         act(Change::Burn { nft: id }, "burn", Service::pack().burn(id)).await
     }
 
-    async fn set_auto_accept(&self, setting: Option<bool>) -> Result<String> {
+    async fn set_auto_accept(&self, issuer: String, on: bool) -> Result<String> {
         own_view_only()?;
         signed_in()?;
+        // TO STOP is of a row this plugin listed (`mine.autoAccept`), said
+        // by the text it was listed as: that row's issuer, and nobody is
+        // asked. (The service does not ask whether an issuer exists: a row
+        // may be of an issuer no account is registered under, or of one
+        // the host has no spelling for, listed as the text of its number.)
+        let listed = if on { None } else { listed_issuer(&issuer) };
+        // Otherwise, and to turn ON: the name a person typed, which is the
+        // account the host has under it. What is no account is refused
+        // here, before anything is sent.
+        let issuer = match listed {
+            Some(issuer) => issuer,
+            None => names::typed(&issuer).await?,
+        };
         act(
-            Change::AutoAccept(setting),
+            Change::AutoAccept { issuer, on },
             "setAutoDebit",
-            Service::pack().setAutoDebit(setting),
+            Service::pack().setAutoDebit(issuer, on),
         )
         .await
     }
@@ -399,23 +462,34 @@ impl ApiHandler for Nft {
 /// account's NFTs were read if the query selects them and they are not
 /// held yet. A query that was just opened while the service's events are
 /// not followed has them read again first.
+///
+/// THE ACCOUNTS OF THE ANSWER ARE NAMED TOGETHER (`names::worded_now`): the
+/// answer is made, and where it had to write an account whose number does
+/// not give its name back and whose spelling is not known yet, the host is
+/// asked for all of those in one call and the answer is made again.
+/// Nothing of the nft service is read for it, and what is held is not
+/// changed by it.
 async fn evaluate(query: &[u8], reader: &picture::Reader) -> Result<Live> {
     let user = host::user();
     let mut navigated = reader.just_opened();
     // (The second round has what the first noted; the bound is for a
     // picture that is let go of while it is read.)
     for _ in 0..4 {
-        let root = query::Root::new(user.clone());
-        let answer =
-            psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
-        if root.selected.get() && picture::to_read(navigated) {
+        let (answer, selected, pending) = names::worded_now(|| {
+            let root = query::Root::new(user.clone());
+            let answer =
+                psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+            (answer, root.selected.get(), root.pending.get())
+        })
+        .await?;
+        if selected && picture::to_read(navigated) {
             picture::ready(navigated).await?;
             navigated = false;
             continue;
         }
         return Ok(Live {
             block: picture::as_of(),
-            pending: root.pending.get(),
+            pending,
             followed: picture::followed(),
             answer,
         });
