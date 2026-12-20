@@ -56,6 +56,8 @@ add_page_unit_tests(Www-ui-tests           user/Www/ui)
 add_page_unit_tests(Explorer-ui-tests      user/Explorer/ui)
 add_page_unit_tests(Evaluations-ui-tests   user/Evaluations/ui)
 add_page_unit_tests(Workshop-ui-tests      user/Workshop/ui)
+# The old prompt's body (packages/user/Host/LoginPrompt/ui): node's own test of its entry, likewise.
+add_page_unit_tests(HostLoginPrompt-ui-tests user/Host/LoginPrompt/ui)
 
 # The sign-up page and Favor's page are outside the yarn project.
 add_page_node_tests(XSignup-ui-tests  local/XSignup/ui --test test/words.test.mjs)
