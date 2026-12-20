@@ -179,6 +179,494 @@ fn proof_rejection_and_objective_commitment_binding(chain: Chain) -> Result<(), 
     );
     Ok(())
 }
+/// The bridge's UI events of the blocks finished since last asked (the
+/// block being built is finished first): each with who it was sent to
+/// (`None`: everybody).
+fn ui_events(chain: &Chain) -> Vec<(Option<Vec<AccountNumber>>, BridgeUi)> {
+    chain.finish_block();
+    chain.start_block();
+    chain
+        .take_events()
+        .iter()
+        .filter(|e| e.service == SERVICE && e.kind == 0)
+        .map(|e| {
+            let event = psibase::unpack_event(&e.event).expect("a UI event");
+            (
+                event.readers,
+                BridgeUi::decode(event.r#type, &event.data).expect("a declared event"),
+            )
+        })
+        .collect()
+}
+
+fn text<const N: usize>(value: &Value) -> psio::pssz::BoundedString<N> {
+    psio::pssz::BoundedString::try_from_string(value.as_str().unwrap().to_string()).unwrap()
+}
+
+/// The scenario's ground: the relay at the fixture's checkpoint, the
+/// accounts (alice, treasury, publisher and the three providers, which are
+/// answered), the signing app naming the providers, and the bridge's three
+/// keys asked for and published.
+fn set_up(chain: &Chain, f: &Value) -> Result<Vec<AccountNumber>, Error> {
+    boot(chain, f)?;
+    let providers = vec![account!("sigone"), account!("sigtwo"), account!("sigtri")];
+    for user in [
+        account!("alice"),
+        account!("treasury"),
+        account!("publisher"),
+        providers[0],
+        providers[1],
+        providers[2],
+    ] {
+        chain.new_account(user)?;
+    }
+    signing::Wrapper::push_from(chain, signing::SERVICE)
+        .init("11".repeat(32), providers.clone())
+        .get()?;
+    let keys = Wrapper::push_from(chain, SERVICE)
+        .requestKeys(providers.clone())
+        .get()?;
+    assert_eq!(keys, vec![1, 2, 3]);
+    chain.start_block();
+    chain.start_block();
+    for (i, key) in keys.iter().enumerate() {
+        let root = signing_core::public_key(&format!("{:02x}", i + 1).repeat(32), *key).unwrap();
+        signing::Wrapper::push_from(chain, providers[i])
+            .publishKey(*key, root)
+            .get()?;
+    }
+    Ok(providers)
+}
+
+/// The bridge is bound to the fixture's vault (`init`): a batch of one,
+/// a withdrawal fee of 1000 units, the treasury `treasury`.
+fn bind(chain: &Chain, f: &Value) -> TransactionTrace {
+    let action = Wrapper::pack_from(SERVICE).init(
+        1337,
+        f["evm"]["deployment"].as_str().unwrap().into(),
+        f["evm"]["vault"].as_str().unwrap().into(),
+        f["evm"]["config"]["block"]["hash"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+        fact(f, "account"),
+        fact(f, "config"),
+        account!("treasury"),
+        1,
+        1000,
+    );
+    push(
+        chain,
+        vec![action],
+        &[
+            f["proofs"]["account"].clone(),
+            f["proofs"]["config"].clone(),
+        ],
+    )
+}
+
+/// Provider `i` publishes its signature of batch 0's digest, as its daemon
+/// does.
+fn sign(chain: &Chain, providers: &[AccountNumber], i: usize) -> Result<(), Error> {
+    let b = chain
+        .open::<_, BatchTable>()
+        .get_index_pk()
+        .get(&0)
+        .unwrap();
+    let sig = signing_core::sign(
+        &format!("{:02x}", i + 1).repeat(32),
+        (i + 1) as u32,
+        &[0, 0],
+        &b.digest,
+    )
+    .unwrap();
+    signing::Wrapper::push_from(chain, providers[i])
+        .publishSig(b.signing_requests[i], sig)
+        .get()?;
+    Ok(())
+}
+
+/// EVERY CHANGE A CLIENT SHOWS IS SAID ONCE, WHOLE, TO WHOM IT CONCERNS,
+/// IN THE ORDER IT HAPPENED: for each action of the bridge, the UI events
+/// it emits are exactly these, each to exactly this audience.
+///
+/// The faults this catches: an event left out, said twice, said to the
+/// wrong audience (a deposit or a withdrawal to everybody; a batch to its
+/// owners only), the order turned, a member mapped from the wrong column,
+/// the totals said by an action that changed none (`gather`), and anything
+/// said by an action that was refused.
+#[psibase::test_case(packages("EthBridge", "EthRelay", "Signing"))]
+fn every_change_is_said_once_to_whom_it_concerns(chain: Chain) -> Result<(), Error> {
+    let f = fixture();
+    let (alice, treasury, publisher) = (
+        account!("alice"),
+        account!("treasury"),
+        account!("publisher"),
+    );
+    let providers = set_up(&chain, &f)?;
+    // (Nothing of the bridge's was said yet: asking for its keys says
+    // nothing a client shows.)
+    assert_eq!(ui_events(&chain), vec![]);
+    let everybody: Option<Vec<AccountNumber>> = None;
+    let hers = Some(vec![alice]);
+    let address = &f["evm"]["payments"][0]["address"];
+    let totals = |reserve: u64, locked: u64, batch: Option<u64>| {
+        (
+            None,
+            BridgeUi::Totals {
+                reserve,
+                locked,
+                batch,
+            },
+        )
+    };
+
+    // init: the terms, then the totals; to everybody.
+    bind(&chain, &f).ok()?;
+    let custody = |i: u8| {
+        chain
+            .open::<_, CustodyTable>()
+            .get_index_pk()
+            .get(&i)
+            .unwrap()
+            .address
+    };
+    let signer = |i: u8| psio::pssz::BoundedString::try_from_string(custody(i)).unwrap();
+    let token = chain
+        .open::<_, ConfigTable>()
+        .get_index_pk()
+        .get(&())
+        .unwrap()
+        .token;
+    assert_eq!(
+        ui_events(&chain),
+        vec![
+            (
+                everybody.clone(),
+                BridgeUi::Terms {
+                    token,
+                    chain_id: 1337,
+                    vault: text(&f["evm"]["vault"]),
+                    paused: false,
+                    fee_bps: 10,
+                    publisher_bps: 5000,
+                    withdrawal_fee: 1000,
+                    batch_size: 1,
+                    treasury,
+                    provider_0: providers[0],
+                    signer_0: signer(0),
+                    provider_1: providers[1],
+                    signer_1: signer(1),
+                    provider_2: providers[2],
+                    signer_2: signer(2),
+                }
+            ),
+            totals(0, 0, None),
+        ]
+    );
+    // (The three signers are three different addresses, of 40 digits.)
+    assert!(custody(0).len() == 40 && custody(0) != custody(1) && custody(1) != custody(2));
+
+    // deposit: the deposit to its owner, then the totals to everybody.
+    at(&chain, 9014);
+    push(
+        &chain,
+        vec![ethrelay::Wrapper::pack_from(publisher).update(fact(&f, "deposit_update"))],
+        &[f["proofs"]["deposit_update"].clone()],
+    )
+    .ok()?;
+    assert_eq!(ui_events(&chain), vec![], "the relay's are the relay's");
+    let block = &f["evm"]["deposit"]["block"]["hash"];
+    let deposit =
+        Wrapper::pack_from(publisher).deposit(block.as_str().unwrap().into(), fact(&f, "deposit"));
+    push(
+        &chain,
+        vec![deposit.clone()],
+        &[f["proofs"]["deposit"].clone()],
+    )
+    .ok()?;
+    assert_eq!(
+        ui_events(&chain),
+        vec![
+            (
+                hers.clone(),
+                BridgeUi::Credited {
+                    owner: alice,
+                    id: 1,
+                    amount: 1_000_000,
+                    credited: 999_000,
+                    fee: 1000,
+                    bounty: 500,
+                    publisher,
+                    block: text(block),
+                }
+            ),
+            totals(1_000_000, 0, None),
+        ]
+    );
+    // The same deposit proven again is refused: nothing is said.
+    assert!(
+        push(&chain, vec![deposit], &[f["proofs"]["deposit"].clone()])
+            .error
+            .is_some()
+    );
+    assert_eq!(ui_events(&chain), vec![]);
+
+    // withdraw: the request to its owner, then the totals.
+    let created = |id: u64| {
+        chain
+            .open::<_, RequestTable>()
+            .get_index_pk()
+            .get(&id)
+            .unwrap()
+            .created
+    };
+    let request = |id: u64, amount: u64, status: u8, batch: Option<u64>| {
+        (
+            hers.clone(),
+            BridgeUi::Request {
+                owner: alice,
+                id,
+                address: text(address),
+                amount,
+                fee: 1000,
+                created: created(id),
+                status,
+                batch,
+            },
+        )
+    };
+    let first = Wrapper::push_from(&chain, alice)
+        .withdraw(address.as_str().unwrap().into(), 100_000)
+        .get()?;
+    assert_eq!(first, 1);
+    assert!(created(1) > 1_700_000_000);
+    assert_eq!(
+        ui_events(&chain),
+        vec![
+            request(1, 100_000, ui::status::QUEUED, None),
+            totals(1_000_000, 101_000, None),
+        ]
+    );
+    // A withdrawal of more than is held is refused: nothing is said.
+    assert!(Wrapper::push_from(&chain, alice)
+        .withdraw(address.as_str().unwrap().into(), 999_000)
+        .trace
+        .error
+        .is_some());
+    assert_eq!(ui_events(&chain), vec![]);
+
+    // cancel: the request as it is now, then the totals.
+    Wrapper::push_from(&chain, alice).cancel(1).get()?;
+    assert_eq!(
+        ui_events(&chain),
+        vec![
+            request(1, 100_000, ui::status::CANCELLED, None),
+            totals(1_000_000, 0, None),
+        ]
+    );
+
+    // makeBatch: each request put into it, the batch, then the totals.
+    let second = Wrapper::push_from(&chain, alice)
+        .withdraw(address.as_str().unwrap().into(), 800_000)
+        .get()?;
+    assert_eq!(second, 2);
+    assert_eq!(
+        ui_events(&chain),
+        vec![
+            request(2, 800_000, ui::status::QUEUED, None),
+            totals(1_000_000, 801_000, None),
+        ]
+    );
+    let batch = |status: u8, gathered: u8, ready: bool, block: &str| {
+        (
+            everybody.clone(),
+            BridgeUi::Batch {
+                nonce: 0,
+                status,
+                gathered,
+                ready,
+                count: 1,
+                total: 800_000,
+                block: psio::pssz::BoundedString::try_from_string(block.to_string()).unwrap(),
+            },
+        )
+    };
+    assert_eq!(Wrapper::push_from(&chain, publisher).makeBatch().get()?, 0);
+    assert_eq!(
+        ui_events(&chain),
+        vec![
+            request(2, 800_000, ui::status::IN_BATCH, Some(0)),
+            batch(ui::batch_status::OUTSTANDING, 0, false, ""),
+            totals(1_000_000, 801_000, Some(0)),
+        ]
+    );
+
+    // gather: the batch, and nothing else (no total changed). The first
+    // signature leaves it unready; the second makes its call.
+    chain.start_block();
+    sign(&chain, &providers, 1)?;
+    Wrapper::push_from(&chain, publisher).gather(0, 1).get()?;
+    assert_eq!(
+        ui_events(&chain),
+        vec![batch(ui::batch_status::OUTSTANDING, 0b010, false, "")]
+    );
+    sign(&chain, &providers, 0)?;
+    Wrapper::push_from(&chain, publisher).gather(0, 0).get()?;
+    assert_eq!(
+        ui_events(&chain),
+        vec![batch(ui::batch_status::OUTSTANDING, 0b011, true, "")]
+    );
+    // A signature that was not published is not gathered: nothing is said.
+    assert!(Wrapper::push_from(&chain, publisher)
+        .gather(0, 2)
+        .trace
+        .error
+        .is_some());
+    assert_eq!(ui_events(&chain), vec![]);
+
+    // complete: each request paid, the batch settled, then the totals.
+    at(&chain, 9024);
+    push(
+        &chain,
+        vec![ethrelay::Wrapper::pack_from(publisher).update(fact(&f, "completed_update"))],
+        &[f["proofs"]["completed_update"].clone()],
+    )
+    .ok()?;
+    assert_eq!(ui_events(&chain), vec![]);
+    let settled_in = &f["evm"]["completed"]["block"]["hash"];
+    let complete = Wrapper::pack_from(publisher).complete(
+        0,
+        settled_in.as_str().unwrap().into(),
+        fact(&f, "completed"),
+    );
+    push(
+        &chain,
+        vec![complete.clone()],
+        &[f["proofs"]["completed"].clone()],
+    )
+    .ok()?;
+    assert_eq!(
+        ui_events(&chain),
+        vec![
+            request(2, 800_000, ui::status::PAID, Some(0)),
+            batch(
+                ui::batch_status::SETTLED,
+                0b011,
+                true,
+                settled_in.as_str().unwrap()
+            ),
+            totals(200_000, 0, None),
+        ]
+    );
+    assert!(
+        push(&chain, vec![complete], &[f["proofs"]["completed"].clone()])
+            .error
+            .is_some()
+    );
+    assert_eq!(ui_events(&chain), vec![]);
+    Ok(())
+}
+
+/// AN EVENT'S DATA IS BOUNDED BY ITS TYPE: each text member has its most
+/// bytes, so the largest of each event is this, and all are far below the
+/// 2,048 bytes an event's data may be (`psibase/UiEvent.hpp`).
+///
+/// The fault this catches: a member added or widened without the bound
+/// being looked at again.
+#[test]
+fn the_largest_event_is_as_large_as_its_declaration_says() {
+    use crate::ui::{
+        ADDRESS, BLOCK, MAX_BATCH_DATA, MAX_CREDITED_DATA, MAX_REQUEST_DATA, MAX_TERMS_DATA,
+        MAX_TOTALS_DATA,
+    };
+    fn full<const N: usize>() -> psio::pssz::BoundedString<N> {
+        psio::pssz::BoundedString::try_from_string("f".repeat(N)).unwrap()
+    }
+    // (A text one byte longer than its bound is not a value of its type.)
+    assert!(
+        psio::pssz::BoundedString::<ADDRESS>::try_from_string("f".repeat(ADDRESS + 1)).is_err()
+    );
+    assert!(psio::pssz::BoundedString::<BLOCK>::try_from_string("f".repeat(BLOCK + 1)).is_err());
+    let account = AccountNumber::new(u64::MAX);
+    let terms = BridgeUi::Terms {
+        token: u32::MAX,
+        chain_id: u64::MAX,
+        vault: full(),
+        paused: true,
+        fee_bps: u16::MAX,
+        publisher_bps: u16::MAX,
+        withdrawal_fee: u64::MAX,
+        batch_size: u32::MAX,
+        treasury: account,
+        provider_0: account,
+        signer_0: full(),
+        provider_1: account,
+        signer_1: full(),
+        provider_2: account,
+        signer_2: full(),
+    };
+    let totals = BridgeUi::Totals {
+        reserve: u64::MAX,
+        locked: u64::MAX,
+        batch: Some(u64::MAX),
+    };
+    let credited = BridgeUi::Credited {
+        owner: account,
+        id: u64::MAX,
+        amount: u64::MAX,
+        credited: u64::MAX,
+        fee: u64::MAX,
+        bounty: u64::MAX,
+        publisher: account,
+        block: full(),
+    };
+    let request = BridgeUi::Request {
+        owner: account,
+        id: u64::MAX,
+        address: full(),
+        amount: u64::MAX,
+        fee: u64::MAX,
+        created: u64::MAX,
+        status: u8::MAX,
+        batch: Some(u64::MAX),
+    };
+    let batch = BridgeUi::Batch {
+        nonce: u64::MAX,
+        status: u8::MAX,
+        gathered: u8::MAX,
+        ready: true,
+        count: u32::MAX,
+        total: u64::MAX,
+        block: full(),
+    };
+    assert_eq!(
+        (
+            terms.into_data().len(),
+            totals.into_data().len(),
+            credited.into_data().len(),
+            request.into_data().len(),
+            batch.into_data().len()
+        ),
+        (
+            MAX_TERMS_DATA,
+            MAX_TOTALS_DATA,
+            MAX_CREDITED_DATA,
+            MAX_REQUEST_DATA,
+            MAX_BATCH_DATA
+        )
+    );
+    for bound in [
+        MAX_TERMS_DATA,
+        MAX_TOTALS_DATA,
+        MAX_CREDITED_DATA,
+        MAX_REQUEST_DATA,
+        MAX_BATCH_DATA,
+    ] {
+        assert!(bound <= 2048);
+    }
+}
+
 /// A GraphQL query of the bridge's query service on `host`'s host, with
 /// `token` (a session) or with none.
 fn ask(chain: &Chain, host: AccountNumber, token: Option<&str>, query: &str) -> Value {
@@ -453,60 +941,11 @@ fn backed_deposit_deterministic_signing_and_finalized_withdrawal(
     chain: Chain,
 ) -> Result<(), Error> {
     let f = fixture();
-    boot(&chain, &f)?;
     let owner = account!("alice");
     let treasury = account!("treasury");
     let publisher = account!("publisher");
-    let providers = vec![account!("sigone"), account!("sigtwo"), account!("sigtri")];
-    for user in [
-        owner,
-        treasury,
-        publisher,
-        providers[0],
-        providers[1],
-        providers[2],
-    ] {
-        chain.new_account(user)?;
-    }
-    signing::Wrapper::push_from(&chain, signing::SERVICE)
-        .init("11".repeat(32), providers.clone())
-        .get()?;
-    let keys = Wrapper::push_from(&chain, SERVICE)
-        .requestKeys(providers.clone())
-        .get()?;
-    assert_eq!(keys, vec![1, 2, 3]);
-    chain.start_block();
-    chain.start_block();
-    for (i, key) in keys.iter().enumerate() {
-        let root = signing_core::public_key(&format!("{:02x}", i + 1).repeat(32), *key).unwrap();
-        signing::Wrapper::push_from(&chain, providers[i])
-            .publishKey(*key, root)
-            .get()?;
-    }
-    let config_block = f["evm"]["config"]["block"]["hash"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let action = Wrapper::pack_from(SERVICE).init(
-        1337,
-        f["evm"]["deployment"].as_str().unwrap().into(),
-        f["evm"]["vault"].as_str().unwrap().into(),
-        config_block,
-        fact(&f, "account"),
-        fact(&f, "config"),
-        treasury,
-        1,
-        1000,
-    );
-    push(
-        &chain,
-        vec![action],
-        &[
-            f["proofs"]["account"].clone(),
-            f["proofs"]["config"].clone(),
-        ],
-    )
-    .ok()?;
+    let providers = set_up(&chain, &f)?;
+    bind(&chain, &f).ok()?;
     // The token `init` made is the bridge's, with the bridge's own account
     // name as its name, so that it is called `eth` and nothing longer; and
     // the bridge gave up taking funds back by its right as issuer.

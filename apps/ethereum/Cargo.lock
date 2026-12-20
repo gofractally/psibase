@@ -954,7 +954,6 @@ dependencies = [
 name = "ethbridge"
 version = "0.29.0"
 dependencies = [
- "async-graphql",
  "ethbridge-core",
  "ethbridge-pkg",
  "ethrelay",
