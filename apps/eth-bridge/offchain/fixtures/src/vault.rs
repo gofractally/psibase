@@ -201,9 +201,9 @@ pub fn run() -> Run {
     let created = &chain.mine(at(SLOTS[0]), vec![Tx::create(&deployer, code)]).receipts[0];
     assert!(created.success, "the vault was not created");
     let vault = created.created.unwrap();
-    assert_eq!(
-        chain.code(vault),
-        runtime_code(),
+    // (Not assert_eq: a failure would print both codes.)
+    assert!(
+        chain.code(vault) == runtime_code(),
         "what the creation code leaves is not the checked-in runtime"
     );
 
