@@ -575,7 +575,11 @@ struct Context_ {
 }
 
 fn context(options: &NodeOptions) -> Result<Context_> {
-    let home = Home::locate()?;
+    context_in(Home::locate()?, options)
+}
+
+/// [`context`], on the home `home`.
+fn context_in(home: Home, options: &NodeOptions) -> Result<Context_> {
     let mut session = Session::load(&home);
     // Another node than the one signed in to: nobody is signed in there.
     if options.api.is_some() && options.api != session.api {
@@ -594,11 +598,22 @@ fn context(options: &NodeOptions) -> Result<Context_> {
         .api
         .clone()
         .ok_or_else(|| anyhow!("which node? `clpsi -a https://<node>` once: this home has no network yet, and the first is remembered"))?;
+    let args = apps::NodeArgs {
+        api,
+        proxy: session.proxy.clone(),
+        ca: session.ca.clone(),
+        local: options.local,
+        token: session.token.clone(),
+    };
     // The first network this home is used with is remembered (with how it
     // is reached), so that `clpsi` alone works afterwards. A home that has
     // a network keeps it: another `-a` is for that run only, until somebody
-    // signs in there.
+    // signs in there. ONLY WHAT MAKES A NODE IS REMEMBERED: an address
+    // clpsi refuses (or an authority it cannot read) would be the home's
+    // network from then on, and every `clpsi` after it refused in the same
+    // words, whatever it was asked.
     if Session::load(&home).api.is_none() {
+        args.node()?;
         session.save(&home)?;
     }
     let mut dev = HashMap::new();
@@ -608,13 +623,6 @@ fn context(options: &NodeOptions) -> Result<Context_> {
             .ok_or_else(|| anyhow!("--dev takes SERVICE=DIR, not {entry}"))?;
         dev.insert(service.to_string(), PathBuf::from(dir));
     }
-    let args = apps::NodeArgs {
-        api,
-        proxy: session.proxy.clone(),
-        ca: session.ca.clone(),
-        local: options.local,
-        token: session.token.clone(),
-    };
     Ok(Context_ {
         home,
         session,
@@ -2187,6 +2195,51 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    /// On a new home, `clpsi login tkbznonku --key k1 --api
+    /// https://127.0.0.1:1` is refused (a node's address is a domain name),
+    /// and the home has no network afterwards.
+    #[test]
+    fn a_new_homes_first_address_is_remembered_only_if_it_makes_a_node() {
+        let (context, _home) = a_new_home("first-address");
+        let home = context.home;
+        let with = |api: &str| {
+            Cli::try_parse_from(["clpsi", "--api", api, "whoami"])
+                .unwrap_or_else(|e| panic!("{e}"))
+                .node
+        };
+        let refused = context_in(home.clone(), &with("https://127.0.0.1:1"))
+            .err()
+            .expect("an IP address is taken for a node's");
+        assert_eq!(
+            format!("{refused:#}"),
+            "the node's address must be a domain name (apps are its subdomains): https://127.0.0.1:1/"
+        );
+        assert_eq!(
+            Session::load(&home).api,
+            None,
+            "the refused address is the home's network"
+        );
+        assert_eq!(held_by(&home), [""; 0], "something was kept");
+        // An address that makes a node is the home's network from its
+        // first use on,
+        let first = context_in(home.clone(), &with("https://localhost:1"))
+            .unwrap_or_else(|e| panic!("{e:#}"));
+        assert_eq!(first.args.api, "https://localhost:1");
+        assert_eq!(
+            Session::load(&home).api.as_deref(),
+            Some("https://localhost:1")
+        );
+        // and stays it: another is for that run only (a refused one too).
+        let other = context_in(home.clone(), &with("https://other.localhost:1"))
+            .unwrap_or_else(|e| panic!("{e:#}"));
+        assert_eq!(other.args.api, "https://other.localhost:1");
+        let _ = context_in(home.clone(), &with("https://127.0.0.1:1"));
+        assert_eq!(
+            Session::load(&home).api.as_deref(),
+            Some("https://localhost:1")
+        );
     }
 
     /// `clpsi login <account>` (and the sign-in screen's last step, which
