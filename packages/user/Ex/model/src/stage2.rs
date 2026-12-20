@@ -1149,11 +1149,27 @@ impl Run {
             return Band::NONE;
         };
         let f = self.f();
-        // A pool leg never pays out what the pool has lent (I8).
+        // A pool leg never pays out what the pool has lent (I8), NOR WHAT THE POOL COULD NOT
+        // SELL TO COVER IT (19 Dec, the coordinator's ruling on the stream's finding, shape
+        // (a): "no action may leave `R[t] - floor[t] < SD[t]`"): a trade's pool leg that pays
+        // out token `t` ends where `R[t] - floor[t] = SD[t]`. It is the HARD bound, all of
+        // `SD[t]`, not the fraction `debt_limit_ppm`. Nothing lent of `t`: the floor's own
+        // rule, as before. (A cover's pool leg is not bounded by it: it lowers `R[t]` and
+        // `SD[t]` together.)
+        // PLANTED (LegReadsWholeReserve): `R[t] >= SD[t]`, the reading before.
+        let bp = self.m.markets[&mk].bp;
         let sd = if f.has(Fault::LegIgnoresLent) {
             [0, 0]
         } else {
-            [m2.debt[0].sd, m2.debt[1].sd]
+            [0usize, 1].map(|t| {
+                let lent = m2.debt[t].sd;
+                let floor = if t == 0 { min_x(bp) as u64 } else { MIN_Y };
+                if lent == 0 || f.has(Fault::LegReadsWholeReserve) {
+                    lent
+                } else {
+                    lent.saturating_add(floor)
+                }
+            })
         };
         if !self.is_open(bit::BAND) || m2.params.speed_ppm == 0 {
             return Band {

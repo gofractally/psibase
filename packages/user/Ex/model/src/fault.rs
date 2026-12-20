@@ -232,8 +232,8 @@ faults! {
     WeakestByBorrowed = "line", "the weakest chosen by collateral over the atoms borrowed, not over debt shares (interest before a later borrow is not counted)";
     CoverFromSpot = "wall", "a cover step taking from a SPOT row";
     LossReserveFirst = "loss", "the loss taken from the reserve before the pot";
-    LostUntold = "loss", "event 15 does not say what went to LOST (its last figure is 0)";
-    LostUnanswered = "loss", "the query answers `lost` as 0";
+    LostUntold = "", "event 15 does not say what went to LOST (its last figure is 0)";
+    LostUnanswered = "", "the query answers `lost` as 0";
     PayBackPenalty = "payback", "a penalty charged on payBack";
     InterestAfterStep = "interest", "interest charged at the rate after the step";
     InterestWholeGap = "interest", "interest charged for the whole gap, not for at most accrue_max";
@@ -322,6 +322,7 @@ faults! {
     CoverPaysAnyLevel = "", "the pool's own reach taken out alone: a cover takes a level the pool's price has not reached, at whatever price it names";
     LevelFigureUnasked = "", "a cover's fill at a level is made without asking whether the level's figures take it: where the accumulator would pass its type the step answers `overflow`";
     DryCoverUnsaid = "", "a cover step that was due and sold nothing at a pool that can sell none of the token is not said (`dry`): the step check passes it";
+    LegReadsWholeReserve = "band", "a trade's pool leg pays out a token down to what is lent of it, `R[t] >= SD[t]` (the reading before 19 Dec): it may leave the pool less above its floor than is lent, so that a cover of all of it cannot be made";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault

@@ -5405,6 +5405,108 @@ steps before it). What brings such a market back is the owed token brought by it
 (`toMargin`, `payBack`) or a level at the pool's price. Ruling C is to make the state
 unreachable by an exit.
 
+### 19 Dec: a trade leaves the pool able to sell what is lent (the coordinator's ruling on the stream's finding, shape (a))
+
+**The finding.** The stream written for ruling C (a provider's whole exit beside standing debt;
+not committed yet) failed the checker's floor-aware I16 at the pool as it stands: the play's
+short market, the fast queue, seed 1, step 79. After the slices had stopped where they must,
+a TAKER'S SPOT BUY of 13,416 base took the pool's base reserve to 1,019,713 beside 21,663
+lent, with a floor of 1,000,000: the pool could sell 19,713, less than is lent. The door of
+ruling F (`SD[t] > R[t] - floor[t]`) is opened by a trade, not only by a slice, and it stood
+open the same way before ruling C.
+
+**The ruling** (COORDINATOR 2026-12-19, verbatim): "RULING on your finding: shape (a). It is
+not a new rule, it is "one debt-limit reading everywhere" finished at the one place still
+missing: no action may leave `R[t] - floor[t] < SD[t]`. [...] 1. THE TRADE'S POOL LEG (a): a
+take's pool leg that sells token t ends where `R[t] - floor[t] = SD[t]` (9b's second bound,
+read above the floor). The take ends there, partly filled, with that bound's stop code (use
+the code 9b's bound has today; the 5 comes with the stop-code work). It is the HARD bound
+(all of SD), not the debt_limit_ppm fraction: the fraction stays what it is for borrow, slice
+and C3. 2. A COVER is never stopped by it: its pool leg lowers R[t] and SD[t] together, so
+test the bound after the repayment of the same step. Say in the notes how a rule-15 `payBack`
+sale stands to it (same reason, or its own)."
+
+**What is built** (`src/stage2.rs`, `Run::band2`, the one place 9b's bounds are made). The
+second bound of the band was `R[t] - paid >= SD[t]`; it is `R[t] - paid >= SD[t] + floor[t]`
+wherever something of `t` is lent (floor: MINX for base, MINY for quote). Nothing lent of
+`t`: the floor's own rule, as before (no stop code changes there). The leg that it cuts ends
+the take with `stopped = 3`, as the bound did.
+
+**Who asks it** (by reading; every caller of `band2`):
+- a take's pool legs, spot and margin (`src/model.rs`, the legs);
+- a conversion's pool legs (rule 4, `enterPool` with amounts out of proportion);
+- rule 15's `payBack` sale (`SaleOpts::bounded`).
+**Who does not:** a cover step's sale (K1, `cover`, the clock's K1: no band at all). Its pool
+leg lowers `R[t]` and `SD[t]` by the same amount (what it buys is the repayment), so
+`R[t] - floor[t] - SD[t]` does not move by it.
+
+**`payBack` stands to it ON ITS OWN, not for the cover's reason.** It is the owner's own
+trade and asks 9b as a take does, with `SD[t]` as it stands when the leg begins, that is
+BEFORE its own repayment. So a `payBack` sale at the pool is cut where
+`R[t] - floor[t] = SD[t]` although what it raises would lower `SD[t]` by as much. It stood
+the same way to the bound before (`R[t] >= SD[t]`), so nothing new is refused but the floor's
+width. NOT DECIDED BY THE WORDS, shapes: (i) as built; (ii) `payBack`'s pool leg is tested
+after its own repayment, as a cover's is in effect. My reading: (i), the smallest; (ii) would
+let an owner repay at a pool whose reserve is all lent, which today only a cover can.
+
+**Seen by test, with the plant** (LegReadsWholeReserve, family `band`: the reading before):
+- `tests/hand2.rs`, `a_pool_leg_never_pays_out_what_is_lent` (the debt SET): 1,000,000 base
+  not lent and a base floor of 10,000: a buy of 5,000,000 gets 990,000 (before: 1,000,000) and
+  says 3; quote the same with its floor of 2,048. Planted: the whole 1,000,000.
+- `a_trade_leaves_the_pool_able_to_sell_what_is_lent` (the play's short, 63,760 base lent;
+  the pool's reserves set BY HAND to 1,068,760 base at the same price): a taker asking for
+  50,000 base gets 5,000, the pool stands at 1,063,760 = 1,000,000 + 63,760, stopped 3.
+  Planted: the leg goes on past it.
+- the faults table on the four vectors below: LegReadsWholeReserve is caught by all four
+  (`band-reserve-lent` is of its family).
+- `tests/adv.rs`, `the_reserve_against_what_is_lent` (the band off BY HAND, 40,040,000 quote
+  lent), RE-PINNED: the sale that reached "the reserve is exactly what is lent" now ends at
+  40,042,048 (the floor's 2,048 above it), still stopped 3; after the cover the reserve is
+  42,048 (before 40,000) and the second sale of 1,000,000 is paid 95 (before 90), leaving
+  41,953 (before 39,910). Planted: the figures of before, pinned beside the new ones.
+
+**Vectors re-pinned (four; `ex-vec gen`; all four are the by-hand market with the band off,
+`lent_out`).** In each, carol's sale of base into a pool whose quote is nearly all lent now
+ends 2,058 quote atoms sooner (the floor of 2,048, and 10 of rounding to whole base atoms):
+- `band-reserve-lent`: 1,495,011,230 base for 59,972,467,365 quote (before: 1,495,011,358 for
+  59,972,469,423); the two takes that probe the edge follow it (their amounts are
+  1,495,011,231 and 1,495,011,230). The cover in its later step raises 14,393,591,225 (before
+  14,393,590,013: 1,212 more, out of the quote the sale left).
+- `hold-cannot-cover`: the same sale (stopped 3); bob's `payBack` then sells 838,160,742 base
+  (before 838,160,843) for the same repayment.
+- `loss-pot-then-reserve`: the same sale; dave's cover raises 14,393,591,225 (before
+  14,393,590,013).
+- `loss-reaches-lost` (no fee): the sale is 1,497,505,617 base for 60,012,517,331 (before
+  1,497,505,745 for 60,012,519,385); dave's cover raises 14,379,202,815 (before
+  14,379,201,605); the loss is 25,670,758,212 (before 25,670,759,422) and NOTHING OF IT GOES
+  TO LOST (before: 1,982): see the next paragraph.
+
+**A CONSEQUENCE: no vector reaches LOST any more.** K6 takes a loss from the pot, then from
+the reserve down to its floor, then writes the rest to LOST. A loss is never more than what
+is lent; after a trade the reserve holds its floor ABOVE what is lent; so the reserve takes
+all of it. `loss-reaches-lost` ends with the quote reserve 72 over its floor (2,120) and
+`lost` 0; its text says so (a dated sentence at its end; its name is kept, tests and builders
+know it by it). What says LOST is held where a state can still be SET to reach it:
+`tests/hand2.rs`, `a_loss_takes_the_pot_then_the_reserve_to_its_floor_then_lost` (the reserve
+set by hand to 1,000 over its floor) now also asserts event 15's last figure and the query's
+`lost`, and the two plants LostUntold and LostUnanswered are red THERE (their family is now
+empty: held by the crate's tests). `tests/live2.rs` no longer lists LostUntold against
+`loss-reaches-lost`: no vector pictures a `lost` over 0.
+NOT SHOWN EITHER WAY: whether play can still reach LOST by interest (C4 adds to `SD[t]`
+without adding to `R[t]`, so after a trade stopped at the bound a later clock step can put
+what is lent over the reserve above its floor again; the next piece, ruling C, makes C4b and
+the slice read the floor too).
+NOT DECIDED BY THE WORDS, for the coordinator: the DECLARED shapes that say LOST (the market
+row's `lost`, event 15's last figure, the query's `debt.lost`) are untouched. Shapes: (1) as
+built: they stay and read 0 in every vector; (2) LOST leaves the row, the event and the
+query (a change of declared shapes; under rule H the service books nothing anyway). My
+reading: (1) until he rules.
+
+**Not in this piece** (they come with ruling C, whose slice can still open the same door):
+the named checker line `R[t] - floor[t] >= SD[t]` after every action of every stream, the
+list of every action that can lower `R[t] - floor[t] - SD[t]` with the rule that keeps the
+line for each, and the stream's answer on price alone.
+
 ### For the service builder and the page builder: the list (declared shapes as run 5 leaves them)
 
 No list under this name stood before 19 Dec (the notes said "for the service builder" rule by
@@ -5674,6 +5776,17 @@ place. Each line names where the contract states it; the contract's dated line d
       whole exit beside standing debt reaches it.
     - LATER, with ruling C (not built): the exit slice is cut to the largest after which I16
       still holds, and the reserve is read above its floor; its lines will stand at C5.
+26. **A TRADE LEAVES THE POOL ABLE TO SELL WHAT IS LENT** (the coordinator's ruling of 19
+    Dec, shape (a); CONTRACT-NOTES "a trade leaves the pool able to sell what is lent";
+    actions-2.md, the dated lines of 19 Dec at I8 and at K6). FOR B2: 9b's second bound reads
+    the reserve ABOVE ITS FLOOR: a pool leg of a take, of an `enterPool` conversion and of
+    `payBack`'s sale that pays out token `t` ends where `R[t] - floor[t] = SD[t]` (before:
+    where `R[t] = SD[t]`), wherever something of `t` is lent; floor: MINX for base, MINY for
+    quote. The take ends there with `stopped = 3`, as today (a code of its own, 5, comes with
+    the stop-code work). It is all of `SD[t]`, not the `debt_limit_ppm` part. A cover step's
+    sale is not bounded by it. Vectors that pin it: `band-reserve-lent`, `hold-cannot-cover`,
+    `loss-pot-then-reserve`, `loss-reaches-lost` (which now ends with `lost` 0).
+
 24. **LEFT FOR THE NEXT BUILDER, SECOND: STOP CODE 5** (the coordinator, 19 Dec: "YES, a stop
     code of its own (5, the pool has none of this token unlent) so a page can tell it from the
     band; `stopped` 3 keeps the band alone ... with its vector re-pinned (`band-reserve-lent` and

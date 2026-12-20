@@ -2397,6 +2397,14 @@ fn lent_whole(rules: Rules) -> Lent {
 }
 
 const LENT_WHOLE: Lent = (
+    (3, (40_042_048, 40_040_000)),
+    (42_048, 0),
+    (1_000_000, 95, 0),
+    (41_953, 0),
+);
+/// The same under the reading before 19 Dec (`LegReadsWholeReserve`): the sale ends where the
+/// reserve is exactly what is lent.
+const LENT_WHOLE_BEFORE: Lent = (
     (3, (40_040_000, 40_040_000)),
     (40_000, 0),
     (1_000_000, 90, 0),
@@ -2417,9 +2425,19 @@ fn the_reserve_against_what_is_lent() {
     // 1,000,000 is paid 90. (The world runs the per-step checks: I8's statement, "not
     // further under than it was but by the clock step's interest and the covers' rounding",
     // accepts all of it.)
+    // 19 DEC, THE TRADE'S BOUND ABOVE THE FLOOR (the coordinator's ruling, shape (a)): the
+    // sale now ends where the quote reserve ABOVE ITS FLOOR is what is lent: 40,042,048
+    // beside 40,040,000 lent, the floor's 2,048 more than before, still `stopped = 3`. The
+    // rest follows from that one figure: the cover's legs pay the quote back, the reserve is
+    // 42,048 with nothing lent, and the second sale of 1,000,000 is paid 95 (before 90).
+    // PLANTED (`LegReadsWholeReserve`, the reading before): the figures of before, pinned.
     let seen = lent_whole(ADOPTED);
     println!("the reserve against what is lent: {seen:?}");
     assert_eq!(seen, LENT_WHOLE);
+    assert_eq!(
+        lent_whole(planted(Fault::LegReadsWholeReserve)),
+        LENT_WHOLE_BEFORE
+    );
     // The statement has teeth: a slice of the exit queue that may take the reserve under what
     // is lent (planted) is caught by it, and the rules as they are pass 30 days of slices.
     assert_eq!(drained_by_pokes(ADOPTED), None);

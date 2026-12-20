@@ -243,11 +243,13 @@ fn a_pool_leg_ends_at_the_band_to_the_atom() {
     );
 }
 
-/// 9b's second bound, `R[t] >= SD[t]`: nothing can be lent in this build,
-/// so the debt is SET here (a state no action reaches yet; 2c makes it).
-/// With 1,000,000 base of the pool's 1,000,000,000 not lent, a buy of
-/// 5,000,000 gets 1,000,000 and the result says 3; and so for quote. (The
-/// takes are in the block of the state set, so no interest is charged on it.)
+/// 9b's second bound, `R[t] - floor[t] >= SD[t]` (19 Dec, the coordinator's ruling on the
+/// stream's finding, shape (a); before: `R[t] >= SD[t]`): the debt is SET here.
+/// With 1,000,000 base of the pool's 1,000,000,000 not lent and a base floor of 10,000, a
+/// buy of 5,000,000 gets 990,000 and the result says 3: the pool keeps its floor ABOVE what
+/// is lent. And so for quote (floor 2,048). (The takes are in the block of the state set, so
+/// no interest is charged on it.)
+/// PLANTED (LegReadsWholeReserve, the reading before): the buy gets the whole 1,000,000.
 #[test]
 fn a_pool_leg_never_pays_out_what_is_lent() {
     let mut m = state("clock-average", 1);
@@ -267,9 +269,13 @@ fn a_pool_leg_never_pays_out_what_is_lent() {
     };
     assert_eq!(
         (r.base, next.markets[&1].x, out.more.take.map(|t| t.stopped)),
-        (1_000_000, 999_000_000, Some(3))
+        (990_000, 999_010_000, Some(3))
     );
-    // A sell pays out quote: 10,000,000 of it is not lent.
+    let mut before = m.clone();
+    before.faults = Faults::one(Fault::LegReadsWholeReserve);
+    let (next, _) = before.step(1000, "bob", &buy).unwrap();
+    assert_eq!(next.markets[&1].x, 999_000_000);
+    // A sell pays out quote: 10,000,000 of it is not lent, 2,048 of that its floor.
     let sell = Action::Take {
         market: 1,
         mode: 0,
@@ -280,7 +286,7 @@ fn a_pool_leg_never_pays_out_what_is_lent() {
     };
     let (next, out) = m.step(1000, "bob", &sell).unwrap();
     assert!(
-        next.markets[&1].y >= 99_990_000_000 && next.markets[&1].y < 99_990_000_000 + 200,
+        next.markets[&1].y >= 99_990_002_048 && next.markets[&1].y < 99_990_002_048 + 200,
         "{}",
         next.markets[&1].y
     );
@@ -1141,8 +1147,8 @@ fn collateral_leaves_down_to_the_line_not_the_creation_margin() {
 /// its floor, 700 is owed to lenders. One cover step books all he owes
 /// as a loss: the pot, then the reserve to its floor, then `LOST`;
 /// `OWED` is not touched. Answers (pot, reserve over its floor, LOST,
-/// OWED, what bob owed).
-fn a_loss_on_a_state_set_by_hand(faults: Faults) -> (u64, u64, u64, u64, u64) {
+/// OWED, what bob owed, event 15's last figure, the query's `lost`).
+fn a_loss_on_a_state_set_by_hand(faults: Faults) -> (u64, u64, u64, u64, u64, u64, u64) {
     use ex_model::math::MIN_Y;
     use ex_model::stage2::Action2;
     use ex_model::Address;
@@ -1180,19 +1186,52 @@ fn a_loss_on_a_state_set_by_hand(faults: Faults) -> (u64, u64, u64, u64, u64) {
     );
     let d = &next.s2.markets[&1].debt[1];
     assert_eq!(d.sd, 0, "nobody else owed quote");
+    // Event 15's last figure, and what the query answers as `lost` (the vectors' own text
+    // of the answer, `vector2::finals`).
+    let told = out
+        .more
+        .events
+        .iter()
+        .find_map(|e| match e {
+            ex_model::stage2::Event2::LossBooked { to_lost, .. } => Some(*to_lost),
+            _ => None,
+        })
+        .expect("event 15");
+    let mut queries = vec![];
+    ex_model::vector2::finals(&next, &mut queries);
+    let text = serde_json::to_string(&queries).expect("the answers");
+    let answered = text
+        .split("\"lost\":\"")
+        .skip(1)
+        .filter_map(|s| s.split('"').next()?.parse::<u64>().ok())
+        .max()
+        .expect("the query answers `lost`");
     (
         next.markets[&1].fy,
         next.markets[&1].y - MIN_Y,
         d.lost,
         d.owed,
         out.more.losses[0].2,
+        told,
+        answered,
     )
 }
 
 #[test]
 fn a_loss_takes_the_pot_then_the_reserve_to_its_floor_then_lost() {
-    let (pot, over_floor, lost, owed, loss) = a_loss_on_a_state_set_by_hand(Faults::NONE);
+    let (pot, over_floor, lost, owed, loss, told, answered) =
+        a_loss_on_a_state_set_by_hand(Faults::NONE);
     assert_eq!((pot, over_floor, owed), (0, 0, 700));
+    // 19 Dec: NO VECTOR REACHES `LOST` ANY MORE. A trade's pool leg leaves the reserve its
+    // floor above what is lent (shape (a)), so the reserve takes a whole loss, also in the
+    // by-hand vectors (`loss-reaches-lost` now ends with nothing lost). What says LOST,
+    // event 15's last figure and the query's `lost`, is held HERE on the state set by hand.
+    assert!(lost > 0);
+    assert_eq!((told, answered), (lost, lost));
+    let untold = a_loss_on_a_state_set_by_hand(Faults::one(Fault::LostUntold));
+    assert_eq!((untold.2, untold.5, untold.6), (lost, 0, lost));
+    let unanswered = a_loss_on_a_state_set_by_hand(Faults::one(Fault::LostUnanswered));
+    assert_eq!((unanswered.2, unanswered.5, unanswered.6), (lost, lost, 0));
     assert_eq!(
         lost,
         loss - 1_500,
@@ -5342,4 +5381,40 @@ fn a_level_whose_figures_would_not_fit_is_no_level_for_a_cover() {
         planted.would("dave", to_margin(QUOTE, 1_000)).map(|_| ()),
         overflow
     );
+}
+
+/// 19 DEC, THE COORDINATOR'S RULING ON THE STREAM'S FINDING, SHAPE (a): NO TRADE LEAVES THE
+/// POOL LESS ABOVE ITS FLOOR THAN IS LENT. A take's pool leg that pays out token `t` ends
+/// where `R[t] - floor[t] = SD[t]` (9b's second bound, read above the floor), and the take
+/// ends there with that bound's stop code (3).
+/// The play's short: 63,760 base lent, base floor 1,000,000. BY HAND the pool is made thin at
+/// the same price: its base reserve 1,068,760 (5,000 over the floor and what is lent), its
+/// quote reserve in proportion. A taker asks for 50,000 base: the pool leg sells 5,000 and
+/// ends; the pool stands at 1,063,760 = 1,000,000 + 63,760.
+/// PLANTED (LegReadsWholeReserve, `R[t] >= SD[t]`): the leg goes on past it.
+#[test]
+fn a_trade_leaves_the_pool_able_to_sell_what_is_lent() {
+    use far::*;
+    let mut w = W::new(6, 4, 5_000_000, 500_000_000, 1000, &PEOPLE);
+    w.ok("ann", to_margin(QUOTE, 3_000_000));
+    w.ok("ann", take(1, SELL, 100_000));
+    assert_eq!(w.m.s2.markets[&MK].debt[0].sd, 63_760);
+    // BY HAND.
+    let mk = w.m.markets.get_mut(&MK).expect("market");
+    mk.y = (mk.y as u128 * 1_068_760 / mk.x as u128) as u64;
+    mk.x = 1_068_760;
+    w.now += 1;
+    let mut planted = w.copy();
+    planted.m.faults = Faults::one(Fault::LegReadsWholeReserve);
+    let out = w.ok("tak", take(0, BUY, 50_000));
+    assert_eq!(out.more.take.map(|t| t.stopped), Some(3));
+    assert_eq!(w.pool().0, 1_063_760);
+    assert_eq!(w.m.s2.markets[&MK].debt[0].sd, 63_760);
+    let out = planted.ok("tak", take(0, BUY, 50_000));
+    println!(
+        "planted: pool {:?}, stopped {:?}",
+        planted.pool(),
+        out.more.take.map(|t| t.stopped)
+    );
+    assert!(planted.pool().0 < 1_063_760, "{:?}", planted.pool());
 }

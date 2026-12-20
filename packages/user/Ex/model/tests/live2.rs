@@ -86,12 +86,10 @@ fn the_picture_finds_a_fault_in_the_stage_2_events() {
         (Fault::ClockEventOnlyOnMove, "events-2-every-event", "clock"),
         // K1's turn is pictured from event 8 (run 5, the decision on K1's order).
         (Fault::TurnNotSaid, "turn-long-short", "clock"),
-        // `lost` is pictured from event 15 alone (event 7 does not carry it).
-        (
-            Fault::LostUntold,
-            "loss-reaches-lost",
-            "lost: 0, due: 0 }, read Some(",
-        ),
+        // (`lost` is pictured from event 15 alone; event 7 does not carry it. Since 19 Dec no
+        // vector reaches LOST: a trade's pool leg leaves the reserve its floor above what is
+        // lent, so the reserve takes a whole loss. The plant LostUntold is held by
+        // tests/hand2.rs on a state set by hand; no vector pictures a `lost` over 0.)
         // 2e: a level's lend figures are pictured from event 9, an order's from event 11.
         (
             Fault::LendEventsMissing,
