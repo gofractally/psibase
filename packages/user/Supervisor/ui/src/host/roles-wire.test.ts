@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
+import { accountNumber } from "../../../../../shared-ui/lib/account-codec.ts";
 import { headline, sitePath } from "../plugin/roles-host";
-import { actionsOf, answerOf, saidOf, whyNotCounted, whyNotSent, whyNotTheDocks, whyNotWrapped, workingOf } from "./roles-wire";
+import { actionsOf, answerOf, isAccount, saidOf, whyNotCounted, whyNotSent, whyNotTheDocks, whyNotWrapped, workingOf } from "./roles-wire";
 
 const propose = { sender: "alice", service: "auth-multi", method: "propose", data: "0a0b" };
 
@@ -98,5 +99,43 @@ describe("what an auth plugin's working-on said, as the dock is told it", () => 
     });
     it("anything else is no answer: never read as “none”", () => {
         for (const said of [null, undefined, {}, { state: "maybe" }, { state: 0 }, "none"]) expect(workingOf("auth-multi", said, headline, sitePath)).toBeUndefined();
+    });
+});
+
+// NAMES, BY THE TREE'S SHARED RULES (gofractally/psibase#2845). An account's name may begin with a digit (a bought
+// name); a service's is held to an app's. One name whose number reads back as the name, one whose number is a hash
+// of it (#2608), and one of the longest an account's may be.
+const READABLE = "4you";
+const HASHED = "2fast4u-9";
+const LONGEST = "4bcdefghijklmnopqrstuvwx";
+const LONGEST_APP = "abcdefghijklmnopqrstuvwx";
+const isHashed = (name: string) => accountNumber(name) >= 1n << 63n;
+if (isHashed(READABLE) || !isHashed(HASHED) || LONGEST.length !== 24 || LONGEST_APP.length !== 24) throw new Error("the names these tests use are not of the kinds they say");
+const NO_ACCOUNT = ["larimer-", "larimer--llc", "a".repeat(25), ""];
+const NO_SERVICE = ["auth-", "auth--multi", "4auth", "a".repeat(25), ""];
+
+describe("names in a send in a role, by the tree's shared rules (#2845)", () => {
+    it('a person or a shared account whose name begins with a digit could not send in a role ("not a send the host can read"; its stack was "not a role the host can read"; as a parent it was passed on as absent): it is an account', () => {
+        for (const account of [READABLE, HASHED, LONGEST]) expect(isAccount(account), account).toBe(true);
+    });
+    it("what is no account's name was taken for an account, a parent or a rung: a hyphen at its end, two together; more than 24 characters, none, or what is not text is none", () => {
+        for (const not of [...NO_ACCOUNT, 7, null]) expect(isAccount(not), String(not)).toBe(false);
+    });
+    it("an action whose sender's name begins with a digit was not a send the host could read: it is read as a letter-leading sender's is", () => {
+        for (const sender of [READABLE, HASHED, LONGEST]) expect(actionsOf([propose, { ...propose, sender }]), sender).toEqual([propose, { ...propose, sender }]);
+        for (const sender of NO_ACCOUNT) expect(actionsOf([propose, { ...propose, sender }]), sender).toBeUndefined();
+    });
+    it("the service of an action is held to an app's name: a hyphen at its end or two together was taken for one; a digit first, more than 24 characters or none is not one, as before", () => {
+        for (const service of [...NO_SERVICE, null]) expect(actionsOf([propose, { ...propose, service }]), String(service)).toBeUndefined();
+        expect(actionsOf([{ ...propose, service: LONGEST_APP }])).toEqual([{ ...propose, service: LONGEST_APP }]);
+    });
+    it("a plugin's answer: the service of an action its parent must send, and the verify service of a key, are held to an app's name the same way", () => {
+        const one = Uint8Array.from([1]);
+        for (const service of [...NO_SERVICE, null]) {
+            expect(answerOf({ tag: "parent-actions", val: [{ service, method: "propose", rawData: one }] }).kind, `an action of ${service}`).toBe("refused");
+            expect(answerOf({ tag: "keys", val: { keys: [{ verifyService: service, rawData: one }], needed: 1 } }).kind, `a key of ${service}`).toBe("refused");
+        }
+        expect(answerOf({ tag: "parent-actions", val: [{ service: LONGEST_APP, method: "propose", rawData: one }] })).toEqual({ kind: "parent-actions", actions: [{ sender: "", service: LONGEST_APP, method: "propose", data: "01" }] });
+        expect(answerOf({ tag: "keys", val: { keys: [{ verifyService: LONGEST_APP, rawData: one }], needed: 1 } })).toEqual({ kind: "keys", keys: [{ service: LONGEST_APP, data: "01" }], needed: 1 });
     });
 });
