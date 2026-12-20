@@ -11,5 +11,6 @@ mod driver;
 mod events;
 mod indexed;
 mod join;
+mod lines;
 mod proportion;
 mod queries;

@@ -10,7 +10,8 @@
 use super::bench::*;
 use super::direct::world;
 use super::queries::ask;
-use ex_pkg::ex_index::tables::{TapeRow, TapeTable};
+use ex_pkg::ex_index::person::LINES;
+use ex_pkg::ex_index::tables::{LineRow, LineTable, PersonRow, PersonTable, TapeRow, TapeTable};
 use ex_pkg::ex_index::tape::{self, TapePx, TapeTrade, ROW_BOUND, TAPE};
 use psibase::*;
 use serde_json::{json, Value};
@@ -19,7 +20,11 @@ const DAY: u32 = 86400;
 
 /// A row of `ex+2` as its index thread's database holds it, after the
 /// next block (the index is a block late): the key's bytes and the value.
-fn stored<K: psio::key::KeyPack>(b: &Bench, table: u16, key: &K) -> Option<(usize, Vec<u8>)> {
+pub(super) fn stored<K: psio::key::KeyPack>(
+    b: &Bench,
+    table: u16,
+    key: &K,
+) -> Option<(usize, Vec<u8>)> {
     b.chain.start_block();
     let mut raw = psio::to_key(&(crate::index::SERVICE, table, 0u8));
     raw.extend_from_slice(&psio::to_key(key));
@@ -28,9 +33,62 @@ fn stored<K: psio::key::KeyPack>(b: &Bench, table: u16, key: &K) -> Option<(usiz
         .map(|value| (raw.len(), value))
 }
 
+/// The number of `ex+2`'s table of the people's heads.
+pub(super) fn person_table() -> u16 {
+    <PersonTable as Table<PersonRow>>::TABLE_INDEX
+}
+
+/// The number of `ex+2`'s table of the people's own lines.
+pub(super) fn line_table() -> u16 {
+    <LineTable as Table<LineRow>>::TABLE_INDEX
+}
+
+/// Every row `ex+2` holds of `who`, after the next block: their head (if
+/// any), and their lines in the order of their slots. Each row's key and
+/// value sizes are those of the index thread's database.
+pub(super) struct Held {
+    pub head: Option<(usize, PersonRow)>,
+    pub head_bytes: usize,
+    pub lines: Vec<LineRow>,
+    /// A line row's key and value sizes (the same for every line).
+    pub line_bytes: Vec<(usize, usize)>,
+}
+impl Held {
+    /// The bytes of every row held, keys and values.
+    pub fn bytes(&self) -> usize {
+        self.head_bytes + self.line_bytes.iter().map(|(k, v)| k + v).sum::<usize>()
+    }
+}
+pub(super) fn held(b: &Bench, who: AccountNumber) -> Held {
+    b.chain.start_block();
+    let db = DbId::events(crate::index::THREAD).unwrap();
+    let head_key = psio::to_key(&(crate::index::SERVICE, person_table(), 0u8, who));
+    let lines_under = psio::to_key(&(crate::index::SERVICE, line_table(), 0u8, who));
+    let mut held = Held {
+        head: None,
+        head_bytes: 0,
+        lines: Vec::new(),
+        line_bytes: Vec::new(),
+    };
+    for (key, size) in b.chain.database_rows(db) {
+        if key == head_key {
+            let value = b.chain.kv_get_bytes(db, &key).unwrap();
+            assert_eq!(value.len(), size);
+            held.head_bytes = key.len() + size;
+            held.head = Some((key.len(), psio::from_pssz(&value).expect("a head row")));
+        } else if key.starts_with(&lines_under) {
+            let value = b.chain.kv_get_bytes(db, &key).unwrap();
+            held.line_bytes.push((key.len(), size));
+            held.lines
+                .push(psio::from_pssz(&value).expect("a line row"));
+        }
+    }
+    held
+}
+
 /// The row `trades` and `tradesAfter` must hold for a trade: event 3's own
 /// fields, but `poolBase` and `levels`.
-fn on_the_tape(t: &Done) -> Value {
+pub(super) fn on_the_tape(t: &Done) -> Value {
     let e = &t
         .ok()
         .events
@@ -42,11 +100,11 @@ fn on_the_tape(t: &Done) -> Value {
 }
 
 /// The next block at `time`; what was indexed before is then read.
-fn at(b: &Bench, time: u32) {
+pub(super) fn at(b: &Bench, time: u32) {
     b.chain.start_block_at(BlockTime::from_ticks(time));
 }
 
-fn public(b: &Bench, body: &str) -> Value {
+pub(super) fn public(b: &Bench, body: &str) -> Value {
     // The index is read one block late: a block after the last action.
     b.chain.start_block();
     ask(&b.chain, None, &format!("{{ public {{ {body} }} }}")).unwrap()["public"].clone()
@@ -273,6 +331,13 @@ fn the_tape_the_candles_and_the_points_are_what_was_traded(chain: Chain) -> Resu
 /// full from the 194th) the newest `TAPE` are on the tape, in one row of
 /// at most 8,192 bytes, and the newest 1,440 of each interval have a
 /// candle and a point.
+///
+/// THE TAKER'S OWN LINE is in the same records: bob takes every trade, so
+/// each record writes his head and one line row, and from his 149th on the
+/// line takes the place of his oldest. The last trade's record is the
+/// worst there is (all twelve lists full and each dropping its oldest, the
+/// tape's ring and the taker's lines wrapping), and it is indexed within
+/// the gas.
 #[psibase::test_case(packages("Tokens", "Ex"))]
 fn only_the_newest_trades_candles_and_points_are_kept(chain: Chain) -> Result<(), Error> {
     let (mut b, alice, bob, base, quote) = world(chain);
@@ -348,6 +413,30 @@ fn only_the_newest_trades_candles_and_points_are_kept(chain: Chain) -> Result<()
         json!({ "handed": TRADES + 1, "done": TRADES + 1 }),
         "records were lost"
     );
+    // The taker's lines: every one was written (the head counts them), and
+    // the rows held are the newest `LINES`, each in the slot of its number.
+    let his = held(&b, bob);
+    println!(
+        "MEASURE ex+2 person after {TRADES} lines: head {} bytes, {} line rows, {} bytes in all",
+        his.head_bytes,
+        his.lines.len(),
+        his.bytes()
+    );
+    assert_eq!(his.head.as_ref().map(|h| h.1.written), Some(TRADES as u64));
+    assert_eq!(his.lines.len(), LINES);
+    for row in &his.lines {
+        // The newest line whose number is in this slot.
+        let newest = (0..TRADES as u64)
+            .rev()
+            .find(|k| k % LINES as u64 == row.slot as u64)
+            .unwrap();
+        assert_eq!(
+            json!(row.line.seq),
+            traded[newest as usize]["seq"],
+            "slot {}",
+            row.slot
+        );
+    }
 
     // The tape is exactly the newest `TAPE` trades, each as its event said it.
     let kept = &traded[traded.len() - TAPE..];
@@ -486,6 +575,9 @@ fn only_the_newest_trades_candles_and_points_are_kept(chain: Chain) -> Result<()
         quote: 1,
         shares: 1,
         time: newest,
+        sender: bob,
+        line: crate::index::LINE_TOOK,
+        order: 1,
     };
     println!(
         "MEASURE ex record handed over: {} bytes",

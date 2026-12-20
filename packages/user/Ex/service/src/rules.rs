@@ -227,6 +227,9 @@ fn pool_record(p: &PoolRow, time: u32) -> crate::index::Record {
         quote: p.y.saturating_add(p.fy),
         shares: p.t,
         time,
+        sender: AccountNumber::new(0),
+        line: crate::index::LINE_NONE,
+        order: 0,
     }
 }
 
@@ -547,6 +550,14 @@ pub struct Act<'a, W: World> {
     tape: Option<Event>,
     /// The seq of the action's trade, once it is known to trade ([`Act::trade`]).
     seq: Option<u64>,
+    /// The SENDER's own line for the index service (`index::Record.line`):
+    /// a take or a placing that traded, or proceeds paid to them.
+    line: u8,
+    /// The order of that line: the one a placing left resting, or the one
+    /// a claim or a cancel paid. 0: none, and the orders of a `cancelAll`.
+    line_order: u64,
+    /// The proceeds this action paid the sender from PAID: (base, quote).
+    paid: (u64, u64),
     /// Without funds, PAID check or transfers: the query's "what would it do".
     pub dry: bool,
 }
@@ -570,6 +581,9 @@ impl<'a, W: World> Act<'a, W> {
             orders: Vec::new(),
             tape: None,
             seq: None,
+            line: crate::index::LINE_NONE,
+            line_order: 0,
+            paid: (0, 0),
             dry: false,
         })
     }
@@ -732,14 +746,27 @@ impl<'a, W: World> Act<'a, W> {
         }
     }
 
+    /// Proceeds of an order of the sender's were paid to them from PAID:
+    /// their line (`index::LINE_PAID`), summed over the action by token. (An
+    /// order is cancelled or claimed by its owner alone: `own_order`,
+    /// `orders_of(sender)`.)
+    fn paid_out(&mut self, side: u8, proceeds: u64) -> R<()> {
+        let (base, quote) = self.as_pair(side, 0, proceeds);
+        self.paid = (add(self.paid.0, base)?, add(self.paid.1, quote)?);
+        self.line = crate::index::LINE_PAID;
+        Ok(())
+    }
+
     /// The action is done: the pool's row and `poolChanged` if it
     /// changed, the levels' events, and E4.
     pub fn done(mut self) -> R<()> {
         let mut pool_changed = false;
         // A record goes to the index service when the action traded or
-        // changed the pool's figures: counted in the row before it is written.
+        // changed the pool's figures, or paid the sender proceeds (their
+        // line): counted in the row before it is written.
         if !self.dry
             && (self.tape.is_some()
+                || self.line == crate::index::LINE_PAID
                 || (self.p.x, self.p.y, self.p.t, self.p.fx, self.p.fy)
                     != (
                         self.before.x,
@@ -800,8 +827,10 @@ impl<'a, W: World> Act<'a, W> {
                 seq,
             });
             // One record for the index service: the trade, and the pool as
-            // the action left it.
+            // the action left it; with the sender's line where they took
+            // (a pool entry that traded leaves none).
             if !self.dry {
+                let took = self.line == crate::index::LINE_TOOK;
                 let r = crate::index::Record {
                     kind: crate::index::TRADED,
                     px,
@@ -810,12 +839,33 @@ impl<'a, W: World> Act<'a, W> {
                     traded_quote: quote,
                     fee,
                     seq,
+                    sender: if took {
+                        self.sender
+                    } else {
+                        AccountNumber::new(0)
+                    },
+                    line: if took {
+                        crate::index::LINE_TOOK
+                    } else {
+                        crate::index::LINE_NONE
+                    },
+                    order: if took { self.line_order } else { 0 },
                     ..pool_record(&self.p, time)
                 };
                 self.w.index(r);
             }
-        } else if pool_changed && !self.dry {
-            let r = pool_record(&self.p, self.w.now());
+        } else if (pool_changed || self.line == crate::index::LINE_PAID) && !self.dry {
+            let mut r = pool_record(&self.p, self.w.now());
+            if self.line == crate::index::LINE_PAID {
+                // Proceeds were paid to the sender: their line. Where the
+                // action changed nothing the index keeps of the market, the
+                // record is for the line alone.
+                if !pool_changed {
+                    r.kind = crate::index::PAID;
+                }
+                (r.traded_base, r.traded_quote) = self.paid;
+                (r.sender, r.line, r.order) = (self.sender, self.line, self.line_order);
+            }
             self.w.index(r);
         }
         if self.paid_touched && !self.dry {
@@ -1140,6 +1190,8 @@ impl<'a, W: World> Act<'a, W> {
                 time: self.now,
                 seq: 0,
             });
+            // The sender traded as the taker: their line rides the trade's record.
+            self.line = crate::index::LINE_TOOK;
         }
     }
 
@@ -1371,6 +1423,7 @@ impl<'a, W: World> Act<'a, W> {
             out.returned = 0;
             out.rests_at = Some(g);
             out.order = self.rest(plan, o.kind)?;
+            self.line_order = out.order;
         }
         self.traded(o.side, &l);
         Ok(out)
@@ -1402,6 +1455,7 @@ impl<'a, W: World> Act<'a, W> {
             g.due -= claimable;
             *self.unclaimed(o.side) -= claimable;
             self.paid_touched = true;
+            self.paid_out(o.side, claimable)?;
         }
         self.w.del_order(&o);
         o.taken = add(o.taken, claimable)?;
@@ -1415,6 +1469,7 @@ impl<'a, W: World> Act<'a, W> {
         let Some(mut o) = self.w.order(id) else {
             return Err("no order");
         };
+        self.line_order = id;
         if !claim {
             return self.remove(o);
         }
@@ -1439,6 +1494,7 @@ impl<'a, W: World> Act<'a, W> {
             g.due -= claimable;
             *self.unclaimed(o.side) -= claimable;
             self.paid_touched = true;
+            self.paid_out(o.side, claimable)?;
         }
         o.taken = add(o.taken, claimable)?;
         if g.open {
