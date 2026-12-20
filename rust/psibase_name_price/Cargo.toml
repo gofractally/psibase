@@ -1,0 +1,19 @@
+[package]
+name = "psibase_name_price"
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+description = "What a psibase account name costs: integer arithmetic only, the same in a service and in a page"
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+psibase_names.workspace = true
+psibase-rust-workspace-hack.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

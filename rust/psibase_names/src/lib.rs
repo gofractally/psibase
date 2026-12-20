@@ -10,6 +10,7 @@ mod account_number;
 mod name_encoder;
 
 pub use account_number::*;
+pub use name_encoder::model_weight;
 
 #[cfg(test)]
 mod tests;
