@@ -1,11 +1,18 @@
 {
     "account": "btcrelay",
     "code": {
-        "server/service.wasm": ""
+        "server/service.wasm": "",
+        "server/query.wasm": "+1"
     },
     "dependencies": {
         "transact": {
             "reason": "the chain's clock: a header from the future is refused, and a stale tip stops the apps that read the relay"
+        },
+        "http": {
+            "reason": "passes HTTP requests to the query service, which the relay's client plugin reads once"
+        },
+        "supervisor": {
+            "reason": "runs the relay's client plugin, which keeps the relay's state for the apps that show it"
         },
         "setcode": {
             "reason": "sets the account's code when the folder is deployed"
