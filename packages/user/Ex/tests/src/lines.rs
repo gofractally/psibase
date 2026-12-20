@@ -21,8 +21,9 @@ const DAY: u32 = 86400;
 const LINE: &str =
     "n kind time market baseToken quoteToken side base quote fee px { m x } order seq";
 
-/// `me.history` as `who` is answered it, a block after the last action
-/// (the index is a block late). `page`: the arguments, or none.
+/// `me.history` as `who` is answered it once the block of the last action
+/// is finished (a query is answered as of the last finished block).
+/// `page`: the arguments, or none.
 fn history_of(b: &Bench, who: AccountNumber, page: &str, fields: &str) -> Value {
     b.chain.start_block();
     let query = format!("{{ me(user: \"{who}\") {{ history{page} {{ {fields} }} }} }}");

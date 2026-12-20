@@ -3,6 +3,7 @@
 //! picture's parts, and the UI events' records (`actions.md` section 5).
 //! Nothing else in the plugin knows the service's shapes.
 
+use crate::history::{Line, Stand};
 use crate::picture::{
     Base, Candle, Ev, Gen, MarketP, Mine, MyOrder, Open, Point, Rank, Side, Trade,
 };
@@ -356,6 +357,18 @@ pub fn transfers_query(user: u64, before: Option<u64>) -> String {
     format!("query {{ me(user: \"{user}\") {{ transfers({before}limit: 100) {{ rows {{ seq time tokenId from {{ trustee beneficiary kind tag }} to {{ trustee beneficiary kind tag }} amount memo data }} upTo more }} }} }}")
 }
 
+/// The person's own lines (`me.history`), newest first: at most `last`,
+/// under `before` (a line's number). `market`: with them, how the index
+/// stands in that market ([`crate::history::Stand`]).
+pub fn lines_query(user: u64, last: usize, before: Option<u64>, market: Option<u32>) -> String {
+    let user = crate::names::text(user);
+    let before = before.map(|n| format!(", before: {n}")).unwrap_or_default();
+    let stand = market
+        .map(|m| format!(" public {{ indexBlock indexed(market: {m}) {{ handed done }} }}"))
+        .unwrap_or_default();
+    format!("query {{ me(user: \"{user}\") {{ history(last: {last}{before}) {{ n kind time market baseToken quoteToken side base quote fee order }} }}{stand} }}")
+}
+
 // ------------------------------------------------------- the answers
 
 /// A u64 as the SDK writes it: a number or a decimal string.
@@ -370,6 +383,13 @@ fn u64_any<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
         Any::N(n) => Ok(n),
         Any::S(s) => s.parse().map_err(serde::de::Error::custom),
     }
+}
+
+/// The same where the answer may say null.
+fn u64_maybe<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    #[derive(Deserialize)]
+    struct Said(#[serde(deserialize_with = "u64_any")] u64);
+    Ok(Option::<Said>::deserialize(d)?.map(|said| said.0))
 }
 
 fn u128_text<'de, D: Deserializer<'de>>(d: D) -> Result<u128, D::Error> {
@@ -684,11 +704,43 @@ pub struct TransferPage {
     pub more: bool,
 }
 
+/// One line of `me.history`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JLine {
+    #[serde(deserialize_with = "u64_any")]
+    n: u64,
+    kind: String,
+    time: u32,
+    market: u32,
+    base_token: u32,
+    quote_token: u32,
+    side: String,
+    #[serde(deserialize_with = "u64_any")]
+    base: u64,
+    #[serde(deserialize_with = "u64_any")]
+    quote: u64,
+    #[serde(deserialize_with = "u64_any")]
+    fee: u64,
+    #[serde(default, deserialize_with = "u64_maybe")]
+    order: Option<u64>,
+}
+
+/// A market's records: handed over by `ex`, taken by the index.
+#[derive(Deserialize)]
+struct JIndexed {
+    #[serde(deserialize_with = "u64_any")]
+    handed: u64,
+    #[serde(deserialize_with = "u64_any")]
+    done: u64,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct JPublic {
     config: Option<JConfig>,
     index_block: Option<u32>,
+    indexed: Option<JIndexed>,
     market: Option<JMarket>,
     markets: Option<Connection<JMarket>>,
     bids: Option<Connection<JLevel>>,
@@ -704,6 +756,7 @@ struct JPublic {
 struct JMe {
     orders: Option<Connection<JOrder>>,
     transfers: Option<TransferPage>,
+    history: Option<Vec<JLine>>,
 }
 
 #[derive(Deserialize)]
@@ -952,4 +1005,47 @@ pub fn order_left(body: &[u8]) -> Result<bool, String> {
 
 pub fn transfers(body: &[u8]) -> Result<TransferPage, String> {
     me(body)?.transfers.ok_or_else(|| missing("transfers"))
+}
+
+/// The answer of [`lines_query`]: the lines, newest first; and how the
+/// index stands, where a market was asked of.
+pub fn lines(body: &[u8]) -> Result<(Vec<Line>, Option<Stand>), String> {
+    let data = data(body)?;
+    let rows = data
+        .me
+        .ok_or_else(|| "the exchange's answer has no personal part".to_string())?
+        .history
+        .ok_or_else(|| missing("history"))?;
+    let stand = data.public.and_then(|p| {
+        let indexed = p.indexed?;
+        Some(Stand {
+            index_block: p.index_block?,
+            handed: indexed.handed,
+            done: indexed.done,
+        })
+    });
+    let lines = rows
+        .into_iter()
+        .map(|l| {
+            let took = match l.kind.as_str() {
+                "TOOK" => true,
+                "PAID" => false,
+                other => return Err(format!("the exchange's answer: a line of kind {other}")),
+            };
+            Ok(Line {
+                n: l.n,
+                took,
+                time: l.time,
+                market: l.market,
+                base_token: l.base_token,
+                quote_token: l.quote_token,
+                side: l.side,
+                base: l.base,
+                quote: l.quote,
+                fee: l.fee,
+                order: l.order,
+            })
+        })
+        .collect::<Result<Vec<Line>, String>>()?;
+    Ok((lines, stand))
 }

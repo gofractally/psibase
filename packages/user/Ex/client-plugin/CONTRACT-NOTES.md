@@ -23,7 +23,7 @@ real tokens of step 3 and the wallet's live queries (H2, 2026-12-18).
 | 9 | `PoolEntry.whole` | Derived (the amounts given were taken whole: nothing returned). |
 | 10 | Shared bucket | Not built (the task says so). Expirations and stops are in the device bucket only; `Order.expires` is null for an order whose record another device made. |
 | 11 | `withdraw` | The wallet's transfer alone (the wallet's `request_payment` out of the spot row into the person's own balance, asked each time), in a transaction of one action: it needs nothing of `ex`, also when `ex` is frozen. A deposit is `ex.open` and the wallet's transfer, in one transaction. |
-| 12 | `Entry` (lists 16, 17) | One line a TRADE (the transfers that name it by `t`), with `avg` and `legs`; any other transfer a line alone. What was read where the lists are short is in 4. |
+| 12 | `Entry`; `historyState` | A line is the exchange's own line of the person (`me.history`: a trade as the taker, a payout) or, of their transfers, a deposit or a withdrawal: nothing is put together from the legs of an action (lists 16, 17 are replaced: 4). NEW: `historyState { behind failed }`. |
 | 13 | `Receipt`: `NEEDS_USER`, `ask` | plugin.schema has the plugin ANSWER `NEEDS_USER` with the wallet's page in `ask`. The real hosts do not work so (8, point 3): the plugin's own call must END in the wallet's `needs-user` failure for a host to take the person to the wallet. So the plugin passes that failure up as the wallet said it (`lib.rs::wallet_said`), and `NEEDS_USER` and `ask` are GONE from the plugin's receipt (`state` is APPLIED or REFUSED). The page's hooks keep a `NEEDS_USER` of their own, made from the library's `needsUser` (the wallet's sentence, and the hop its ONE button hands to `plugin.proceed`); the terminal view says the wallet's sentence. No address is built and no id is read on the page. |
 
 ## 2. How each part is kept live
@@ -119,9 +119,9 @@ view opening a query (next point).
     that is not theirs) fails every part of that opening: the service
     answers one query. Before, only the person's part failed.
   - When it ends, every part is not followed; `again` opens ONE.
-  - The history's walk after the person's events is started beside the
-    subscription's task (not awaited in it), so the other parts' events do
-    not wait for its pages.
+  - The history's reads after the person's events are started beside the
+    subscription's task (not awaited in it), and only while a view shows
+    the history (4), so the other parts' events do not wait for them.
 
 ## 3. Expiration and stops (client side)
 
@@ -230,98 +230,160 @@ confirmed by the owner 2026-12-18). What changed here on that day:
 
 ## 4. History
 
-ONE LINE AN ACTION (plugin.schema change (16), parts (i) and (ii)). The
-person's own history is an `Entry` a MATCH: the transfers ONE action of
-theirs made, with the deal's `base`, `quote`, `fee`, the average `avg` and
-the count `legs`.
+REBUILT 2026-12-19 (`src/history.rs`, `src/memo.rs`). A line is no longer
+put together from the legs of an action (the transfers that named a trade
+by `t`): the wallet's list of a pair cannot give a maker their fills under
+any answer to the open question of `Terms::LINKS`, and over a real chain
+it reads empty today. A LINE IS READ FROM ONE OF TWO PLACES AND FROM NO
+OTHER:
 
-- THE DEVICE KEEPS TRANSFERS, keyed by Tokens' `seq`, as before; a line is
-  made of them when a view asks (`history::select`). The kept row is
-  `{ seq, entry, step }`: `step` (where rule 9 puts the transfer in its
-  action) is new, and `entry` has the two new fields. No second shape is
-  read; the app was never installed, so no device holds the old one.
-- A transfer is final (kept, never read again) when it was seen again
-  unchanged or is older than 1 h by the device's clock
-  (`history::FINAL_AGE_S`); A LINE IS FINAL WHEN ALL ITS TRANSFERS ARE. The
-  walk back resumes from `resume` after an interruption and loops on `more`,
-  never on a page's length.
-- The decoding of memo text and transfer data is ONE module (`memo.rs`:
-  memo-format.md is a proposal); it also says each transfer's `step`.
-- GROUPING IS BY THE TRADE'S NUMBER (list (17)(i)). Every transfer of a
-  trade (a take; a placing that crossed; an entry's conversion) carries
-  `t`, the trade's `seq`, in its data (`memo::decode` reads it; the kept
-  row is `{ seq, entry, step, t }`). The person's transfers that name the
-  same `(mk, t)` are ONE line, exactly; `history::continues` and the rule
-  of adjacency are gone. A TRANSFER THAT NAMES NO TRADE IS A LINE ALONE,
-  with `avg` null: a deposit, a withdrawal, a placing that only rests, a
-  claim (a line a token), a cancel's returns (a line each), a pool entry
-  that converted nothing and a pool exit (a line a transfer), the dust of
-  a sweep. READINGS TAKEN: an entry that converted carries `t` on ALL its
-  transfers and is one ENTER line (said by the shares, no average: it is no
-  trade of the person's at a price); the trades of one action that makes
-  several (none does today) would be a line each.
-- A LINE (`history::matched`): `seq` and `time` are its FIRST transfer's
-  (the lowest), so a page asked `before` a line never cuts one. `what` is
-  FILL when something traded: a placing that traded is the TRADE's line,
-  `order` the order that rests and `price` where it rests. `token`,
-  `amount`, `incoming` are what the person GOT (a trade: the sum that came
-  in of the token received; a pool entry: the shares); else the first
-  transfer's.
-- `avg` IS `quote / base` OF THE DEAL, exactly (the two integers), and only
-  for a TRADE of the person's (a take, a placing that traded) with `base`
-  not 0. READING TAKEN: the list says "null when base is 0 or the entry is
-  no deal"; a claim's and a pool entry's or exit's `b`, `q` are two amounts
-  of one action and not the two sides of a trade at a price, so `avg` is
-  null for them, as for a cancel, a placing that did not trade, a deposit
-  and a withdrawal. No interface changes with the other reading.
-- `price` IS A DETAIL: given only from a transfer that names ONE level
-  (the rest placed, a claim, a cancel), never a level a take went through.
-  The views show the average through their one text function (the page's
-  `px.text`, the terminal's `Px::text`); the page says an order's own price
-  as the cell's title. The tape and the market keep `px`.
-- NEVER A PART OF A LINE: the oldest line held is withheld while older
-  transfers may be its own (the walk back is unfinished below it, or an
-  interrupted walk left a gap). A line of one transfer is never withheld.
-- ONLY `t` MAKES A TRADE'S LINE. A transfer whose data says `fill` and
-  names no trade is a line alone, without an average (`history::matched`).
-  The data of a transfer is read WHOEVER SENT IT: a person may send their
-  own row anything (nobody else can pay into it but `ex`), so a line made
-  up that way misleads only its own sender. Not changed: reading only the
-  transfers `ex` sent (`by`) would be the stricter rule.
-- THE HOLE IS CLOSED (it was: in a market with no fee, a take wholly from
-  the levels and then, in the same second, an equal take wholly from the
-  pool read as one action). It is the vector
-  `history-two-takes-one-second` and the test
-  `in_a_market_without_a_fee_an_equal_take_from_a_level_and_then_from_the_pool_are_two_lines`.
-- The live tail: newer history is due when an `orderChanged` of the person
-  is heard, and when the wallet says an exchange balance moved (`heldBy`,
-  whatever device moved it); it is walked while a view shows the history.
-  That walk runs BESIDE what began it (`lib.rs::walk_beside`), and when it
-  ends the views are answered again: a walk that could not read is the
-  history's failure, said once, and a history that held nothing does not
-  go on saying "nothing". (Found red on the chain: the join's page test
-  answered `history: []` where the token service had refused the read.)
-- OVER A REAL CHAIN THE HISTORY READS EMPTY TODAY (OPEN, with the owner;
+| Line (`Entry.what`) | Read from | The index behind it |
+|---|---|---|
+| FILL: a trade the person made as the TAKER (a take; a placing that traded: `order` is then the order it left resting) | `me.history` of `ex+1`, kind `TOOK` | `ex+2`'s rows of the person: the head by its key (the account), then the lines of the page by a range of their keys (account, slot). Never a scan; never more rows than are answered. The newest 148 of a person are kept |
+| PAYOUT: proceeds of the person's orders paid to them (a claim, or a cancel that paid proceeds: `order` names the one order; a `cancelAll` that paid: ONE line with the sums of both tokens, `order` null) | `me.history`, kind `PAID` | the same |
+| DEPOSIT, WITHDRAW: the person's own transfer into and out of their exchange balance | `me.transfers` of `ex+1`: the token service's range read of the pair (person, `ex`) | Tokens' list of the pair (only where the rows are linked: see "over a real chain" below) |
+
+- NOT A LINE, and nothing pretends otherwise: a placing that only rests;
+  a cancel that pays no proceeds; A MAKER'S SINGLE FILLS (nobody keeps
+  them: what an order still has resting and what it has ready to collect
+  are the order's own row, `orders { remaining claimable }`, and what it
+  was paid before are its PAYOUT lines, which name it); the pool's entries
+  and exits (not built yet).
+- OF THE TRANSFERS ONLY A DEPOSIT AND A WITHDRAWAL (`memo::decode`): a
+  transfer without data into the person's spot row from elsewhere, or out
+  of it to the person's own. Every other transfer of the pair (the legs
+  of a placing, a trade, a claim, a cancel, the pool) is walked past and
+  kept nowhere. The walk itself is as it was: newest first, `before =
+  upTo` while `more`, never judged by a page's length; an interrupted walk
+  goes on from `Saved::resume`; a record is final (kept on the device,
+  never read again) when a later read gave it again unchanged or it is
+  older than an hour by the device's clock (`FINAL_AGE_S`).
+- THE DEVICE'S TABLE CHANGED SHAPE: `HistoryRow { seq, entry }` (`step`
+  and `t` are gone), and it holds deposits and withdrawals only. No second
+  shape is read: the app was never installed, so no device holds the old
+  one. THE PERSON'S OWN LINES ARE HELD IN MEMORY ONLY (`history::Lines`):
+  the exchange keeps them, and a device that starts again reads them
+  again (one read of 100; a second for the rest of the 148).
+- THE LINE AS A VIEW IS GIVEN IT (`history::entry`). FILL: `side`;
+  `base`, `quote`, `fee` of the deal; `avg` = `quote / base`, the two
+  integers; `token`, `amount` what the person got (a buy: the base; a
+  sell: the quote). PAYOUT: `base`, `quote` what was paid of each token
+  (null where nothing); `token`, `amount` the base where some was paid,
+  else the quote. `price` is never said and `legs` is 1 for every line.
+  `final`: older than an hour, or (a deposit, a withdrawal) kept on the
+  device.
+- ONE LIST, NEWEST FIRST (`history::select`), whatever a line was read
+  from: by time; within a second the person's own lines (by their number)
+  above a deposit or a withdrawal (by its transfer's seq). `Entry.seq` is
+  that place (`history::order_key`: time, then which of the two, then the
+  number), and `before` takes it. While transfers older than those walked
+  are unread, none of the person's own lines older than the oldest
+  transfer walked is shown (an unread page may hold a deposit that belongs
+  above it): the view asks for the older page first. Below the gap of an
+  interrupted walk no transfer is shown until the gap is closed.
+
+WHERE A READ OF THE HISTORY BEGINS, AND NOWHERE ELSE (`src/lib.rs`):
+
+1. A VIEW ASKS: a query that selects `history` while something is due,
+   under way or was never read (`Want::History`); and a view that pages
+   past what was walked, one older page of the transfers
+   (`Want::HistoryOlder`).
+2. THE PERSON'S OWN APPLIED ACTION (`applied`): the transfers are due,
+   and their lines as of the action's block (`Lines::note`).
+3. AN EVENT OF AN ORDER OF THE PERSON'S (`take`, `OrderChanged`): the
+   same as of the event's block (`Lines::note`).
+4. THE WALLET'S WORD THAT A BALANCE OF THEIRS MOVED (`held_said`), on
+   whatever device it was moved: the same as of the block the wallet
+   speaks of.
+5. A LATER BLOCK IS HEARD OF WHILE THE LINES ARE BEHIND (`Lines::heard`;
+   next point).
+6. THE PERSON'S REFRESH (`refresh`).
+7. A FORK (the subscription ends with `reset`): only the final transfers
+   stand; of the lines nothing does (a line's number may be another
+   line's on the new fork), and both are read again.
+
+2 to 5 and 7 read only while a view shows the history
+(`walk_if_shown`: a query that selects `history` is open), beside what
+began them (the receipt of an action does not wait for it); else what is
+due is read when a view next opens it. A read that is out is not asked
+for a second time: what was noted meanwhile is read when it came. NO
+CLOCK BEGINS A READ AND NONE REPEATS ONE: the plugin asks for no wake-up
+for the history (the test of the index behind holds that none was asked
+for; that no timer exists anywhere else cannot be shown by a test).
+
+AS OF WHICH BLOCK (FOUND 2026-12-19, held by the join: `tests/src/join/
+fold.rs`, `her_own_trade_is_in_her_history_as_of_its_own_block...`). A
+query is answered as of the last block the node has finished, the
+exchange's rows and its index alike: as of the block of her trade the
+chain has her line, and every record handed over is taken (`indexed {
+handed done }` equal); asked while that block is being made, it says
+nothing of the trade at all. It is a TRANSACTION that reads the index a
+block late, not a query (the node's own notes say the same: the index of a
+block is part of that block's state, `rust/node/psinode-native/
+INDEX-THREADS.md`, "The block before, case by case"). So:
+
+- THE READ OF HER LINES ASKS TO BE AS OF HER ACTION'S OWN BLOCK
+  (`host::read_at`), no earlier (an earlier answer lacks the line) and no
+  later (a later block is not needed, and would be waited for). The first
+  build asked for the block after; the join showed that block is not
+  needed.
+- With the newest lines the plugin asks how the index stands in the
+  market of her last action (`public { indexBlock indexed(market) {
+  handed done } }`, two row reads).
+- BEHIND (`historyState.behind`): the node answered as of an earlier
+  block than was asked for (the client stopped asking: the stamp says so),
+  or the index has not said her action (`indexBlock` under the action's
+  block and `handed` not equal to `done`: on a node that is a record the
+  index LOST, since the index of a block is in that block's state). The
+  lines are shown as read, the views say they are not live, and they are
+  read again when a later block is heard of (as of the block that was
+  asked for and not given; or, the index behind, as of the block now
+  heard of) or when the person asks. A LOST RECORD'S LINE NEVER COMES:
+  `behind` then ends when the index takes a later record of any market
+  (`indexBlock` passes her action's block), with the line missing. Not
+  mended here: the service's check that shows a loss is per market
+  (`indexed`), not per line.
+- THE MOCK STILL SAYS THE OTHER THING for the tape and the candles
+  (`MockEx::index_late`: "the index is one block late"): a read stamped
+  with a block holds that block's rows and the index of the block before.
+  Nothing here changes it: the handover read it causes is one read that
+  brings nothing new on a node. For the history the plugin's tests hold a
+  read as of a block until the mock has finished that block
+  (`tests/common/mod.rs`, `late_reads`), which is what a node does.
+  live.md section 2 item 4 was corrected on 2026-12-19 (true of a
+  transaction, not of a query). OPEN: whether the once-more ask for the
+  tape (`picture.rs`, `handover_due`) and the mock's late index stay; not
+  settled in this change.
+
+`historyState { behind failed }` is answered from what the last read
+said: it asks for nothing and does not count as a view of the history.
+`failed`: the last read did not come, in the node's words; where lines
+are held they are shown still (a failed read of the transfers does not
+keep the person's own lines from being read and shown, and the other way
+round), and a history that holds nothing fails in those words instead of
+saying "none".
+
+- OVER A REAL CHAIN THE TRANSFERS READ EMPTY TODAY (OPEN, with the owner;
   2026-12-19). `ex+1` answers `me.transfers` with the token service's own
-  range read of the pair (`transfersIn(ex, token?, the person, before,
-  limit)`), which walks the pair's chain: only the transfers of rows
-  opened with `Terms::LINKS` are on one, and a pair with no chain reads
-  empty; nothing is refused any more ("ex has not turned on its
-  counterparty index" is gone with Tokens' step 3). `ex` opens its rows
-  without the bit, so the field `history` answers `[]` for a person who
-  has transfers with the exchange, and the views say "No history" (the
-  join holds this to the chain: `tests/src/join`, `fold`, `wire`, `walk`;
-  it is red the day the rows are linked). The walk over pages, and every
-  line, are tested on the mock's token log with the exchange's rows
-  linked (`MockTokens::links`), whose records the join holds to the real
-  token service's (the party's own read, without a counterparty).
+  range read of the pair, which walks the pair's chain: only the
+  transfers of rows opened with `Terms::LINKS` are on one, and `ex` opens
+  its rows without the bit. So over a real chain the history has the
+  person's trades and payouts and NO deposit and no withdrawal (the join
+  holds this to the chain: `tests/src/join`, `fold` and `walk`; it is red
+  the day the rows are linked). The walk over pages and the deposit and
+  withdrawal lines are tested on the mock's token log with the exchange's
+  rows linked (`MockTokens::links`), whose records the join holds to the
+  real token service's (the party's own read, without a counterparty).
 - A HISTORY READ THAT FAILS is the history's failure whatever failed it
-  (`lib.rs`, `history_page`: one arm): the connection lost (the tests'
-  `fail_after`); the query service's own refusal of a reader who is not
-  the person, in a 200 body (`Host::no_session`; held to the chain by the
-  join's `wire`); a run of the query the node could not finish, 500
-  (`MockTokens::ends`: no service of today ends this read, the tests'
+  (`lib.rs`, `history_page`, `lines_page`): the connection lost (the
+  tests' `fail_after`); the query service's own refusal of a reader who
+  is not the person, in a 200 body (`Host::no_session`; held to the chain
+  by the join's `wire`); a run of the query the node could not finish,
+  500 (`MockTokens::ends`: no service of today ends this read, the tests'
   own words). Nothing reads the words.
+- A VIEW THAT OPENS THE HISTORY WHILE A READ IS OUT waits for it: the
+  rows held are not said meanwhile as if they were the answer (of a
+  history that was never read they are none).
 
 ## 5. The balances: the wallet's live `heldBy` (switched, H2 2026-12-18)
 
@@ -476,7 +538,9 @@ order it would be met:
 5. THE HISTORY FAILS, in the token service's words (4, last point): Tokens
    answers no read of a pair. THE PAGE SHOWS THAT AS "No history". Tokens'
    to build (the links per pair, or a way to turn them on), then nothing
-   here changes but the mock's switch.
+   here changes but the mock's switch. (SINCE 2026-12-19, section 4: the
+   read is answered, empty, and the person's trades and payouts are the
+   exchange's own lines.)
 6. `ex` OPENS ROWS WITHOUT A COUNTERPARTY TERMS BIT: there is none on the
    branch (service/CONTRACT-NOTES.md). If one is added and must be set
    when a row is opened, rows opened before it cannot get it.

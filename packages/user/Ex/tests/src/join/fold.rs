@@ -735,14 +735,16 @@ fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(
         );
         parted(name, chain, mock, &mut differences);
     }
-    // THE PERSON'S HISTORY, OPEN (2026-12-19, with the owner): alice HAS transfers with the exchange (the
-    // token service's log holds them; the mock's is held to it record by record in `wire`), and over the
-    // chain her history is answered NONE. The token service answers one pair's transfers from the pair's
-    // chain, which holds only the transfers of rows opened with `Terms::LINKS`, and a pair with no chain
-    // reads EMPTY: nothing is refused (Tokens/query-service, `transfersIn`). `ex` opens its rows without the
-    // bit (service/src/rules.rs, `TERMS_SPOT`). The mock's token service does the same where no trustee
-    // links (`MockTokens::links`: none here). This holds what is answered until that is decided, and is
-    // red the day the rows are linked.
+    // THE PERSON'S HISTORY. HER TRADES AND PAYOUTS are the exchange's own lines of her (`me.history`), the same
+    // over the chain and over the mock (held with every other query, above and below).
+    // HER DEPOSITS ARE NOT IN IT, OPEN (2026-12-19, with the owner): alice HAS transfers with the exchange
+    // (the token service's log holds them; the mock's is held to it record by record in `wire`), and they are
+    // read from the token service's transfers of the pair, which it answers from the pair's chain; that holds
+    // only the transfers of rows opened with `Terms::LINKS`, and a pair with no chain reads EMPTY: nothing is
+    // refused (Tokens/query-service, `transfersIn`). `ex` opens its rows without the bit
+    // (service/src/rules.rs, `TERMS_SPOT`). The mock's token service does the same where no trustee links
+    // (`MockTokens::links`: none here). This holds what is answered until that is decided, and is red the
+    // day the rows are linked.
     let hers = rig
         .mock
         .tokens
@@ -752,22 +754,213 @@ fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(
         .count();
     assert!(
         hers > 3,
-        "alice's exchange balance was moved by her three deposits and nothing since: {hers}"
+        "alice's exchange balance was moved by her three deposits and more since: {hers}"
     );
     for (over, history) in [
         ("the chain", over_chain.last().unwrap()),
         ("the mock", over_mock.last().unwrap()),
     ] {
-        assert_eq!(
-            (
-                &history["data"]["history"],
-                history["errors"][0]["message"].as_str()
-            ),
-            (&Value::Array(Vec::new()), None),
-            "the history over {over}: {history}"
+        let whats: Vec<&str> = history["data"]["history"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the history over {over}: {history}"))
+            .iter()
+            .map(|line| line["what"].as_str().unwrap_or_default())
+            .collect();
+        assert!(
+            history["errors"].is_null() && whats.contains(&"FILL") && whats.contains(&"PAYOUT"),
+            "the history over {over} has her trades and her payouts: {history}"
+        );
+        assert!(
+            whats.iter().all(|what| ["FILL", "PAYOUT"].contains(what)),
+            "the history over {over} has no deposit of hers: {whats:?}"
         );
     }
     assert!(differences.is_empty(), "the plugin answers the page differently over the chain and over the mock: {differences:#?}");
+    Ok(())
+}
+
+/// THE PERSON'S OWN LINES OVER THE CHAIN, AS OF THE ACTION'S OWN BLOCK. A query is answered as of the last
+/// block the chain has finished, the exchange's rows and its index alike: asked while the block of her trade
+/// is still being made, the chain says nothing of the trade (no line, and no record handed over); asked once
+/// that block is finished, AS OF THAT BLOCK, it has the line, and every record handed over is taken. (It is a
+/// transaction that reads the index a block late, not a query.) The mock says the same of the finished block.
+/// THE PLUGIN'S READ of her lines after her own action therefore asks to be as of the action's block, no
+/// earlier and no later: the chain has finished it, no read waits, and the line the view is told, with no
+/// further block, is the trade as the chain's own line says it.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn her_own_trade_is_in_her_history_as_of_its_own_block_and_the_plugin_asks_as_of_that_block(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut w = World::with_markets(chain);
+    let rig = &mut w.rig;
+    let text = format!(
+        "query {{ me(user: \"{ALICE}\") {{ history {{ n kind time market baseToken quoteToken side base quote fee order }} }} public {{ indexBlock indexed(market: 1) {{ handed done }} }} }}"
+    );
+    let number = |v: &Value| -> u64 {
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+            .unwrap_or_else(|| panic!("a number: {v}"))
+    };
+    // (her lines, the market's records handed over, and taken)
+    let said = |what: &str, body: &str| -> (Vec<Value>, u64, u64) {
+        let real: Value = serde_json::from_str(body).unwrap();
+        let indexed = &real["data"]["public"]["indexed"];
+        (
+            real["data"]["me"]["history"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{what}: {real}"))
+                .clone(),
+            number(&indexed["handed"]),
+            number(&indexed["done"]),
+        )
+    };
+
+    // ---- the chain: her trade, asked of while its block is being made, then as of that block.
+    let (real, _) = rig.both("her lines before", Some(ALICE), &text);
+    let (none, handed, done) = said("before", &real);
+    assert_eq!((none, handed), (Vec::<Value>::new(), done));
+    let block = rig.mock.block;
+    let trade = rig.act_open(ALICE, &take(1, 0, 5_000, 1_000, 1)).unwrap();
+    let model::Answer::Take(took) = trade.result else {
+        panic!("{:?}", trade.result)
+    };
+    assert_eq!(
+        rig.head() + 1,
+        block,
+        "the block of her trade is not finished"
+    );
+    // (The chain alone: the mock has no state as of an earlier block to answer from.)
+    let open = rig.ask(Some(ALICE), &text);
+    assert_eq!(
+        said("while her trade's block is being made", &open),
+        (Vec::<Value>::new(), handed, done),
+        "answered as of the block before: nothing of her trade"
+    );
+    rig.roll();
+    assert_eq!(
+        rig.head(),
+        block,
+        "the block of her trade is the last one finished"
+    );
+    let (real, _) = rig.both("her lines as of her trade's block", Some(ALICE), &text);
+    let (lines, handed_now, done_now) = said("as of her trade's block", &real);
+    assert_eq!(
+        (lines.len(), handed_now, done_now),
+        (1, handed + 1, done + 1),
+        "as of her trade's own block: the line, and the record handed over is taken"
+    );
+    assert_eq!(
+        (
+            lines[0]["kind"].as_str(),
+            lines[0]["side"].as_str(),
+            number(&lines[0]["base"]),
+            number(&lines[0]["quote"]),
+            number(&lines[0]["fee"]),
+        ),
+        (Some("TOOK"), Some("BUY"), took.base, took.quote, took.fee),
+        "the line is the trade as the action answered it: {}",
+        lines[0]
+    );
+
+    // ---- the plugin: her own take, with the history shown.
+    rig.sign_in(ALICE);
+    let orders = rig.open("{ orders { id } }", "{}");
+    rig.latest(&orders);
+    let shown = rig.open(
+        "{ history(last: 20) { what market side order token amount base quote fee time } historyState { behind failed } }",
+        "{}",
+    );
+    let first = rig.latest(&shown);
+    assert_eq!(
+        first["data"]["history"].as_array().map(Vec::len),
+        Some(1),
+        "{first}"
+    );
+    rig.reads_taken();
+    let block = rig.mock.block;
+    let receipt = rig.intent(
+        "take",
+        psio::to_pssz(&(
+            1u32,
+            "SELL".to_string(),
+            3_000u64,
+            RatioInput {
+                quote: 1,
+                base: 1_000,
+            },
+            0u64,
+        )),
+    );
+    assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+    assert_eq!(
+        rig.head(),
+        block,
+        "her action's block is finished, and no later one is"
+    );
+    let reads = rig.reads_taken_as_of();
+    let own: Vec<u32> = reads
+        .iter()
+        .filter(|(text, _)| text.contains("history("))
+        .map(|(_, as_of)| *as_of)
+        .collect();
+    assert_eq!(
+        (own, rig.reads_waiting()),
+        (vec![block], 0),
+        "ONE read of her lines, as of her action's block, and it does not wait: {reads:?}"
+    );
+    let told = rig.latest(&shown)["data"].clone();
+    let (real, _) = rig.both(
+        "her lines after her take through the plugin",
+        Some(ALICE),
+        &text,
+    );
+    let (lines, _, _) = said("after her take through the plugin", &real);
+    assert_eq!(lines.len(), 2);
+    let newest = &lines[0];
+    assert_eq!(
+        (newest["kind"].as_str(), newest["side"].as_str()),
+        (Some("TOOK"), Some("SELL")),
+        "{newest}"
+    );
+    let line = &told["history"][0];
+    assert_eq!(
+        (
+            line["what"].as_str(),
+            line["side"].as_str(),
+            number(&line["market"]),
+            number(&line["token"]),
+            number(&line["amount"]),
+            number(&line["base"]),
+            number(&line["quote"]),
+            number(&line["fee"]),
+            number(&line["time"]),
+            line["order"].is_null(),
+        ),
+        (
+            Some("FILL"),
+            Some("SELL"),
+            1,
+            w.quote as u64,
+            number(&newest["quote"]),
+            number(&newest["base"]),
+            number(&newest["quote"]),
+            number(&newest["fee"]),
+            number(&newest["time"]),
+            true,
+        ),
+        "the view is told the trade as the chain's own line says it, with no further block: {told}"
+    );
+    assert_eq!(number(&newest["base"]), 3_000);
+    assert_eq!(
+        told["historyState"],
+        serde_json::json!({ "behind": false, "failed": null })
+    );
+    assert_eq!(told["history"].as_array().map(Vec::len), Some(2));
+    assert!(
+        w.rig.differences.is_empty(),
+        "the service and the mock differ: {:#?}",
+        w.rig.differences
+    );
     Ok(())
 }
 

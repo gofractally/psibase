@@ -388,8 +388,8 @@ mod service {
         seq: u64,
     }
     /// A market's records for the index service: handed over by `ex`, and
-    /// indexed by `ex+2` (read one block late). Equal a block after the
-    /// market's last action unless a record was lost.
+    /// indexed by `ex+2`. Both are read as of the block the query is
+    /// answered at: equal unless a record was lost.
     #[derive(SimpleObject)]
     struct Indexed {
         handed: u64,
@@ -1305,8 +1305,8 @@ mod service {
         /// page by a range of their keys (two where the page crosses the
         /// wrap): no row is read that is not answered. Each line's tokens
         /// are its market's: one row of `ex` read by its key for each
-        /// market the lines name. The index is read a block late: a line
-        /// is here a block after its action.
+        /// market the lines name. A query reads the index as of the block
+        /// it is answered at: a line is here as of its action's own block.
         async fn history(&self, last: Option<i32>, before: Option<u64>) -> Vec<HistoryLine> {
             let Some(head) = indexed::<_, ex_index::tables::PersonTable>()
                 .get_index_pk()

@@ -636,7 +636,7 @@ fn the_history_says_a_trade_in_one_line_at_the_average_she_paid_and_never_the_ma
             .unwrap(),
     );
     assert_eq!((base, levels), (400_000, 3));
-    // And has an order of her own placed: a line that is no trade.
+    // And has an order of her own placed, which rests.
     open.host
         .act("alice", limit(1, 0, 2_000, 150, 100))
         .unwrap();
@@ -698,14 +698,9 @@ fn the_history_says_a_trade_in_one_line_at_the_average_she_paid_and_never_the_ma
         "{}",
         open.text()
     );
-    // The order placed has no price of hers: nothing traded.
+    // Her order that only rests is no line of the history: nothing traded, and nothing was paid.
     open.keys("Esc 4");
-    assert_eq!(
-        cells(&open.line("Order placed")).last(),
-        Some(&"—"),
-        "{}",
-        open.text()
-    );
+    assert!(!open.text().contains("Order placed"), "{}", open.text());
     // What she sells is said so, at what she got for it.
     let (base, quote, _, _) = took(
         &open
@@ -1351,6 +1346,10 @@ fn the_words_are_the_pages() {
         },)),
     );
     open.host.act("bob", take(1, 0, 20_0000, 1_000, 1)).unwrap();
+    // (A trade of her own: the history has a line.)
+    open.host
+        .act("alice", take(1, 0, 1_0000, 1_000, 1))
+        .unwrap();
     open.block();
     for keys in [
         "Enter",
@@ -1381,6 +1380,10 @@ fn the_words_are_the_pages() {
         said += "\n";
         said += &open.keys(keys).text();
     }
+    // (Her lines are read as of the block of her last action: the history is shown when the node has
+    // finished that block.)
+    said += "\n";
+    said += &open.block().text();
     open.host.wait(61_000);
     open.sync();
     said += &open.press("2").text();

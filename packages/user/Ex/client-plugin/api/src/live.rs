@@ -248,13 +248,18 @@ shape! {
 }
 
 shape! {
-    /// One line of the person's history: the transfers between the person
-    /// and the exchange that ONE action made (a match), decoded. `what`:
-    /// DEPOSIT, WITHDRAW, PLACE, FILL, PAY, FEE, CLAIM, CANCEL, ENTER, EXIT
-    /// or OTHER. `seq`, `time`: of its first transfer. `avg`: the average
-    /// price of a trade, quote/base of the deal; null where the line is no
-    /// trade. `price`: one level's, a detail. `legs`: the transfers in the
-    /// line. `final` false: shown, not yet kept on the device.
+    /// One line of the person's history. `what`: FILL, a trade the person
+    /// made as the taker (`side`; `base`, `quote`: both sides of the deal;
+    /// `fee`; `avg`: its average price, quote/base; `token`, `amount`:
+    /// what the person got; `order`: the order the placing left resting,
+    /// if one). PAYOUT, proceeds of the person's orders paid to them
+    /// (`base`, `quote`: what was paid of each token, null where nothing;
+    /// `order`: the one order, null: several, summed). DEPOSIT, WITHDRAW:
+    /// the person's own transfer into and out of their exchange balance
+    /// (`token`, `amount`, `memo`). `seq`: the line's place in the list,
+    /// and what `before` takes. `price`: not said. `legs`: 1. `final`: the
+    /// line is older than an hour, or (a deposit, a withdrawal) is kept on
+    /// the device.
     pub struct Entry {
         pub seq: u64,
         pub time: u32,
@@ -278,14 +283,17 @@ shape! {
 }
 
 shape! {
-    /// The person's history with the exchange as far as it was read:
-    /// `entries` newest first; `more`: older entries exist (a query with
-    /// `before` the last one shown brings them); `whole`: nothing between
-    /// the entries shown is missing (false while a walk back is unfinished).
-    pub struct History {
-        pub entries: Vec<Entry>,
-        pub more: bool,
-        pub whole: bool,
+    /// How the history that is shown stands. `behind`: when the person's
+    /// trades and payouts were last read, a line may have been missing: the
+    /// node answered at an earlier block than their last action's, or the
+    /// exchange's index had not said that action. They are read again
+    /// when a later block is heard of, and when the person asks
+    /// (`refresh`); no clock asks. `failed`: the last read
+    /// of the history did not come, in the node's words; what is shown is
+    /// what was held before it. Null: it came.
+    pub struct HistoryState {
+        pub behind: bool,
+        pub failed: Option<String>,
     }
 }
 

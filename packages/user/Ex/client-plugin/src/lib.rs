@@ -70,15 +70,12 @@ pub struct Device {
 }
 table!(Device, persistent, String, |row| row.key.clone());
 
-/// A final record of the person's history, by the token service's seq.
+/// A final record of the person's history (a deposit or a withdrawal), by
+/// the token service's seq.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
 pub struct HistoryRow {
     pub seq: u64,
     pub entry: api::live::Entry,
-    /// Its place among its action's transfers (`memo::decode`).
-    pub step: u8,
-    /// The trade it is a part of (the `t` of its data); none: of no trade.
-    pub t: Option<u64>,
 }
 table!(HistoryRow, persistent, u64, |row| row.seq);
 
@@ -489,6 +486,8 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
     let w = world();
     let mut w = w.borrow_mut();
     let w = &mut *w;
+    // A block was heard of: lines of the history that were behind when they were read are due again.
+    w.lines.heard(update.block);
     if let Some(answer) = &update.answer {
         match part {
             Part::Base => w.picture.base = Some(wire::base(answer, update.block)?),
@@ -555,7 +554,7 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
                 for e in &events {
                     mine.apply(update.block, e);
                     match e {
-                        // The person's own transaction moved something: newer history may exist.
+                        // The person's own action moved something (on any device): newer history may exist.
                         // (What moves a balance and no order is heard from the wallet: `held_said`.)
                         Ev::OrderChanged {
                             account,
@@ -568,6 +567,8 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
                             ..
                         } if account == user => {
                             w.history.due = true;
+                            // (Its line, if it has one, is in an answer as of this block.)
+                            w.lines.note(update.block, Some(*market));
                             // An order that came to rest: the expiration written before its transaction is bound to it.
                             let rank = ex_model::Price { m: *m, x: *x }.rank();
                             if *open && !w.expiries.contains_key(order) {
@@ -623,6 +624,7 @@ fn ended(part: &Part, why: &str) {
             if why == kind::RESET {
                 // A fork: of the history only what is final stands.
                 w.history.reset();
+                w.lines.reset();
             }
         }
     }
@@ -754,11 +756,6 @@ async fn after(part: &Part) -> Result<()> {
             }
             // The picture changed: what is due is looked at (nothing is read).
             due(false).await?;
-            // Newer history, if a view shows it; else when one next does. (On its own: the walk reads page
-            // after page, and the one subscription's next events, of every part, are not kept waiting for it.)
-            if HISTORY_VIEWS.with(Cell::get) > 0 && w.borrow().history_ready {
-                walk_beside(*user);
-            }
         }
     }
     Ok(())
@@ -837,6 +834,10 @@ async fn follow(named: Vec<Part>, sub: Sub) -> Result<()> {
                         pcp::log(&format!("ex: {part:?}: {}", error.message()));
                     }
                 }
+                // Newer history (the person's own event; a later block than lines that were behind were read
+                // at), if a view shows it; else when one next does. (On its own: the walk reads page after
+                // page, and the one subscription's next events, of every part, are not kept waiting for it.)
+                walk_if_shown(names::me());
                 announce();
             }
             Some(Err(error)) => {
@@ -1203,6 +1204,8 @@ fn held_watch(again: bool) {
 /// failed, leaves what was held standing, not followed, and says why.
 fn held_said(asked: &[u32], user: u64, item: Result<Live>) {
     let w = world();
+    // The block the wallet's answer is as of.
+    let block = item.as_ref().map_or(0, |live| live.block);
     let moved = {
         let mut w = w.borrow_mut();
         let held = &mut w.held;
@@ -1238,13 +1241,15 @@ fn held_said(asked: &[u32], user: u64, item: Result<Live>) {
             },
         };
         if moved {
-            // Something moved the person's balance (on any device): newer history may exist.
+            // Something moved the person's balance (on any device): newer history may exist. (A trade's line
+            // is in an answer as of the block the wallet speaks of.)
             w.history.due = true;
+            w.lines.note(block, None);
         }
-        moved && w.history_ready
+        moved
     };
-    if moved && HISTORY_VIEWS.with(Cell::get) > 0 {
-        walk_beside(user);
+    if moved {
+        walk_if_shown(user);
     }
     announce();
 }
@@ -1452,16 +1457,7 @@ async fn history_ready() -> Result<()> {
     let w = world();
     let mut w = w.borrow_mut();
     if !w.history_ready {
-        w.history = history::Reader::restored(
-            rows.into_iter()
-                .map(|r| history::Leg {
-                    entry: r.entry,
-                    step: r.step,
-                    t: r.t,
-                })
-                .collect(),
-            saved,
-        );
+        w.history = history::Reader::restored(rows.into_iter().map(|r| r.entry).collect(), saved);
         w.history_ready = true;
     }
     Ok(())
@@ -1505,13 +1501,11 @@ async fn history_page(user: u64, ask: history::Ask) -> Result<()> {
         .borrow_mut()
         .history
         .page(rows, page.up_to, page.more, now_s());
-    for leg in changed.keep {
+    for entry in changed.keep {
         Table::<HistoryRow>::new()
             .put(&HistoryRow {
-                seq: leg.entry.seq,
-                entry: leg.entry,
-                step: leg.step,
-                t: leg.t,
+                seq: entry.seq,
+                entry,
             })
             .await?;
     }
@@ -1528,10 +1522,59 @@ async fn history_page(user: u64, ask: history::Ask) -> Result<()> {
     Ok(())
 }
 
-/// The walk back from the newest record to what is held (and first, an
-/// interrupted walk's gap). Each page is asked for when the one before it
-/// came: nothing waits on a clock.
+/// A read of the person's own lines is out. If the task ends before it
+/// came, it is due as it was (see [`PageOut`]).
+struct LinesOut(bool);
+
+impl Drop for LinesOut {
+    fn drop(&mut self) {
+        if self.0 {
+            let _ = WORLD.try_with(|w| w.try_borrow_mut().map(|mut w| w.lines.failed()));
+            let _ = CHANGED.try_with(Signal::notify_all);
+        }
+    }
+}
+
+/// ONE READ OF THE PERSON'S OWN LINES (`me.history`): asked as of the
+/// block the reader names (the block of the person's action, where one
+/// began it: an answer as of that block has its line), and with the newest
+/// lines how the index stands in that action's market.
+async fn lines_page(user: u64, ask: history::LineAsk) -> Result<()> {
+    let w = world();
+    let mut out = LinesOut(true);
+    let text = wire::lines_query(user, history::LINES_PAGE, ask.before, ask.market);
+    let answer = read(text, ask.at).await;
+    // (It came, or the host failed it: the lines below say which.)
+    out.0 = false;
+    let read = answer.and_then(|(body, block)| {
+        wire::lines(&body)
+            .map(|(lines, stand)| (lines, stand, block))
+            .map_err(Error::new)
+    });
+    let (lines, stand, block) = match read {
+        Ok(read) => read,
+        Err(error) => {
+            w.borrow_mut().lines.failed();
+            return Err(error);
+        }
+    };
+    w.borrow_mut().lines.page(lines, block, stand, now_s());
+    announce();
+    Ok(())
+}
+
+/// WHAT OF THE HISTORY IS DUE IS READ: the person's own lines from the
+/// newest down to what is held, and of their transfers the walk back from
+/// the newest record to what is held (and first, an interrupted walk's
+/// gap). Each read is asked for when the one before it came: nothing waits
+/// on a clock. One that fails does not keep the other from being read.
 async fn walk(user: u64) -> Result<()> {
+    let transfers = walk_transfers(user).await;
+    let lines = walk_lines(user).await;
+    transfers.and(lines)
+}
+
+async fn walk_transfers(user: u64) -> Result<()> {
     loop {
         let ask = world().borrow_mut().history.next();
         let Some(ask) = ask else { return Ok(()) };
@@ -1539,9 +1582,42 @@ async fn walk(user: u64) -> Result<()> {
     }
 }
 
-/// The walk for newer records, begun BESIDE the views (the person's own
-/// events; the wallet's word that a balance moved) and not waited for by
-/// what began it. What it could not read is the history's failure, exactly
+async fn walk_lines(user: u64) -> Result<()> {
+    loop {
+        let ask = world().borrow_mut().lines.next();
+        let Some(ask) = ask else { return Ok(()) };
+        lines_page(user, ask).await?;
+    }
+}
+
+/// THE HISTORY IS READ FROM HERE, beside the views, when something says it
+/// has more (the person's own event; the wallet's word that a balance
+/// moved; the person's own applied action; a later block than lines that
+/// were behind were read at), and only if a view shows the history: else
+/// what is due is read when a view next opens it (`Want::History`). These,
+/// the person's Refresh and a view's own asking are every place a read of
+/// the history begins: no clock begins one.
+fn walk_if_shown(user: u64) {
+    if HISTORY_VIEWS.with(Cell::get) == 0 {
+        return;
+    }
+    // (A read that is out is not walked beside: the walk it belongs to, or the view that waits for it, goes
+    // on with what is due.)
+    let due = {
+        let w = world();
+        let w = w.borrow();
+        w.history_ready
+            && (w.history.due || w.lines.due.is_some())
+            && w.history.asked.is_none()
+            && w.lines.asked.is_none()
+    };
+    if due {
+        walk_beside(user);
+    }
+}
+
+/// The walk for newer records, begun BESIDE the views ([`walk_if_shown`])
+/// and not waited for by what began it. What it could not read is the history's failure, exactly
 /// as for a query that waited for the walk itself: a history that is shown
 /// does not go on saying what it held (nothing, on a new device) when the
 /// node could not be asked. A walk that came through leaves no failure.
@@ -1730,7 +1806,11 @@ async fn hold(want: &Want, user: u64) -> Result<()> {
             let mut waited = false;
             loop {
                 let changed = CHANGED.with(Signal::wait);
-                if w.borrow().history.asked.is_none() {
+                let out = {
+                    let w = w.borrow();
+                    w.history.asked.is_some() || w.lines.asked.is_some()
+                };
+                if !out {
                     break;
                 }
                 waited = true;
@@ -2074,23 +2154,26 @@ async fn due(asked: bool) -> Result<bool> {
                 w.borrow_mut().expiries.insert(record.order, sent.clone());
                 Table::<Expiry>::new().put(&sent).await?;
                 let words = format!("cancel order {} at the time you set", record.order);
-                let again =
-                    match send_permitted(vec![("cancel", psio::to_pssz(&(record.order,)))], words)
-                        .await
-                    {
-                        // (Refused `no order`: another device sent it first. Harmless: the picture says the order is gone.)
-                        Permitted::Applied(_) | Permitted::Refused(_) => None,
-                        // The person was asked after all and said no: the permission is withdrawn, the row asks.
-                        Permitted::Declined(_) => Some(Expiry {
-                            auto: false,
-                            ..record.clone()
-                        }),
-                        // Nothing left this device: the permission is not used.
-                        Permitted::NotSent(_) => {
-                            w.borrow_mut().unsent.insert(record.order);
-                            Some(record.clone())
-                        }
-                    };
+                let again = match send_permitted(
+                    vec![("cancel", psio::to_pssz(&(record.order,)))],
+                    words,
+                    Some(record.market),
+                )
+                .await
+                {
+                    // (Refused `no order`: another device sent it first. Harmless: the picture says the order is gone.)
+                    Permitted::Applied(_) | Permitted::Refused(_) => None,
+                    // The person was asked after all and said no: the permission is withdrawn, the row asks.
+                    Permitted::Declined(_) => Some(Expiry {
+                        auto: false,
+                        ..record.clone()
+                    }),
+                    // Nothing left this device: the permission is not used.
+                    Permitted::NotSent(_) => {
+                        w.borrow_mut().unsent.insert(record.order);
+                        Some(record.clone())
+                    }
+                };
                 if let Some(record) = again {
                     // (Only if it is still this record: the person may have changed it meanwhile.)
                     if w.borrow().expiries.get(&record.order) == Some(&sent) {
@@ -2182,6 +2265,7 @@ async fn send_stop(id: String) -> Result<()> {
             stop.at_least,
         )],
         words,
+        Some(stop.market),
     )
     .await;
     let done = {
@@ -2224,7 +2308,7 @@ enum Permitted {
 /// this moment: under this plugin's own record of the permission
 /// (`submit_under`: the host signs on the plugin's word and tells the
 /// person under what; no host keeps a record of it).
-async fn send_permitted(actions: Vec<Act>, words: String) -> Permitted {
+async fn send_permitted(actions: Vec<Act>, words: String, market: Option<u32>) -> Permitted {
     let w = world();
     w.borrow_mut().pending += 1;
     announce();
@@ -2237,7 +2321,7 @@ async fn send_permitted(actions: Vec<Act>, words: String) -> Permitted {
     announce();
     match result {
         Ok(done) => {
-            applied().await;
+            applied(done.block.as_ref().map(|b| b.number), market).await;
             Permitted::Applied(done.id)
         }
         Err(error) => match error.kind() {
@@ -2283,30 +2367,49 @@ fn wallet_said(error: Error) -> Result<Receipt> {
     }
 }
 
-/// After the person's own applied action: what has no event is asked for
+/// The newest block anything held was heard at.
+fn heard_block(p: &Picture) -> u32 {
+    let open = p.open.values().map(|o| o.block).max().unwrap_or(0);
+    let base = p.base.as_ref().map_or(0, |b| b.block);
+    let mine = p.mine.as_ref().map_or(0, |m| m.block);
+    open.max(base).max(mine)
+}
+
+/// The market of an order of the person's, as it is held.
+fn order_market(order: u64) -> Option<u32> {
+    let w = world();
+    let w = w.borrow();
+    let mine = w.picture.mine.as_ref()?;
+    mine.orders.get(&order).map(|o| o.market)
+}
+
+/// After the person's own applied action, of `block` (as the host said it)
+/// and in `market` (where it has one): what has no event is asked for
 /// again (a part that is not followed). What is in the wallet is not asked
 /// for here: the wallet says it when its own tables have the block.
-async fn applied() {
+async fn applied(block: Option<u32>, market: Option<u32>) {
     again();
     let _ = read_again().await;
-    // The person's own transaction moved something: newer history exists.
-    // It is walked now if a view shows it, else when one next does.
-    let ready = {
+    // The person's own transaction moved something: newer history exists, and the line of a trade or a payout
+    // is in an answer as of the action's own block. It is read as of that block (beside: the person's
+    // receipt does not wait for it) if a view shows it, else when one next does.
+    {
         let w = world();
         let mut w = w.borrow_mut();
+        // (A host that names no block: the action is of a block after the last one heard of.)
+        let block = block.unwrap_or_else(|| heard_block(&w.picture).saturating_add(1));
         w.history.due = true;
+        w.lines.note(block, market);
         w.failed.remove(&Want::History);
-        w.history_ready
-    };
-    if ready && HISTORY_VIEWS.with(Cell::get) > 0 {
-        let _ = walk(names::me()).await;
     }
+    walk_if_shown(names::me());
     announce();
 }
 
-/// One transaction of the plugin's own actions. Nothing in the picture
-/// changes here: the service's events do that.
-async fn submit(actions: Vec<Act>) -> Receipt {
+/// One transaction of the plugin's own actions, in `market` (where they
+/// have one). Nothing in the picture changes here: the service's events do
+/// that.
+async fn submit(actions: Vec<Act>, market: Option<u32>) -> Receipt {
     let w = world();
     w.borrow_mut().pending += 1;
     announce();
@@ -2319,7 +2422,7 @@ async fn submit(actions: Vec<Act>) -> Receipt {
     announce();
     match result {
         Ok(done) => {
-            applied().await;
+            applied(done.block.as_ref().map(|b| b.number), market).await;
             Receipt::applied(done.id)
         }
         Err(error) => refusal(&error),
@@ -2470,7 +2573,7 @@ async fn through_wallet(steps: Vec<Step>) -> Result<Receipt> {
     announce();
     Ok(match result {
         Ok(done) => {
-            applied().await;
+            applied(done.block.as_ref().map(|b| b.number), None).await;
             Receipt::applied(done.id)
         }
         Err(error) => refusal(&error),
@@ -2641,7 +2744,7 @@ impl ApiHandler for Ex {
             }
         }
         if steps.is_empty() {
-            return Ok(submit(vec![make]).await);
+            return Ok(submit(vec![make], None).await);
         }
         steps.push(Step::Act(make));
         through_wallet(steps).await
@@ -2697,7 +2800,8 @@ impl ApiHandler for Ex {
             },
             kind: preview::kind_number(&order.kind),
         };
-        let receipt = submit(vec![("placeLimit", psio::to_pssz(&(input,)))]).await;
+        let market = Some(input.market);
+        let receipt = submit(vec![("placeLimit", psio::to_pssz(&(input,)))], market).await;
         if let Some(key) = unbound {
             if receipt.state != api::state::APPLIED {
                 // Nothing was placed: no record is left.
@@ -2722,26 +2826,31 @@ impl ApiHandler for Ex {
             Ok(side) => side,
             Err(refused) => return Ok(refused),
         };
-        Ok(submit(vec![take_action(
-            market,
-            side,
-            amount,
-            (worst_price.quote, worst_price.base),
-            at_least,
-        )])
+        Ok(submit(
+            vec![take_action(
+                market,
+                side,
+                amount,
+                (worst_price.quote, worst_price.base),
+                at_least,
+            )],
+            Some(market),
+        )
         .await)
     }
 
     async fn cancel(&self, order: u64) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
-        Ok(submit(vec![("cancel", psio::to_pssz(&(order,)))]).await)
+        let market = order_market(order);
+        Ok(submit(vec![("cancel", psio::to_pssz(&(order,)))], market).await)
     }
 
     async fn cancel_all(&self, market: u32) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
-        let mut receipt = submit(vec![("cancelAll", psio::to_pssz(&(market,)))]).await;
+        let mut receipt =
+            submit(vec![("cancelAll", psio::to_pssz(&(market,)))], Some(market)).await;
         if receipt.state == api::state::APPLIED {
             receipt.more = orders_left(market).await;
         }
@@ -2751,7 +2860,8 @@ impl ApiHandler for Ex {
     async fn claim(&self, order: u64) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
-        Ok(submit(vec![("claim", psio::to_pssz(&(order,)))]).await)
+        let market = order_market(order);
+        Ok(submit(vec![("claim", psio::to_pssz(&(order,)))], market).await)
     }
 
     async fn set_expiry(&self, order: u64, expires: Option<u32>, auto: bool) -> Result<Receipt> {
@@ -2899,10 +3009,10 @@ impl ApiHandler for Ex {
     ) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
-        Ok(submit(vec![(
-            "enterPool",
-            psio::to_pssz(&(market, base, quote, at_least)),
-        )])
+        Ok(submit(
+            vec![("enterPool", psio::to_pssz(&(market, base, quote, at_least)))],
+            Some(market),
+        )
         .await)
     }
 
@@ -2915,17 +3025,20 @@ impl ApiHandler for Ex {
     ) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
-        Ok(submit(vec![(
-            "exitPool",
-            psio::to_pssz(&(
-                market,
-                shares,
-                wire::Pair {
-                    base: at_least_base,
-                    quote: at_least_quote,
-                },
-            )),
-        )])
+        Ok(submit(
+            vec![(
+                "exitPool",
+                psio::to_pssz(&(
+                    market,
+                    shares,
+                    wire::Pair {
+                        base: at_least_base,
+                        quote: at_least_quote,
+                    },
+                )),
+            )],
+            Some(market),
+        )
         .await)
     }
 
@@ -2941,6 +3054,7 @@ impl ApiHandler for Ex {
         let w = world();
         let mut w = w.borrow_mut();
         w.history.forget();
+        w.lines = history::Lines::default();
         w.reached = query::Reached::default();
         drop(w);
         announce();
@@ -2949,6 +3063,13 @@ impl ApiHandler for Ex {
 
     async fn refresh(&self) -> Result<bool> {
         own_view_only()?;
+        {
+            // The person asks: the history is read again by the view that shows it.
+            let w = world();
+            let mut w = w.borrow_mut();
+            w.history.due = true;
+            w.lines.again();
+        }
         again();
         read_again().await?;
         announce();

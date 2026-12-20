@@ -456,6 +456,10 @@ pub struct MockEx {
     /// The index is read one block late. Off: it holds the open block too
     /// (what a read gives once the next block came).
     pub index_late: bool,
+    /// THE INDEX STANDS STILL: it takes no record (its writer does not
+    /// run), so what `ex` hands over waits. Off again: the next block
+    /// takes everything that waited.
+    pub index_stopped: bool,
     /// A service the query called refused it (the token service, asked
     /// for a pair's transfers): its words. On a node the whole request
     /// ends there, with no response of the query's: [`MockEx::answered`].
@@ -558,6 +562,7 @@ impl MockEx {
             done: BTreeMap::new(),
             index_block: 0,
             index_late: true,
+            index_stopped: false,
             aborted: None,
         }
     }
@@ -566,7 +571,9 @@ impl MockEx {
     /// last). The index now holds every block before it.
     pub fn next_block(&mut self, time: u32) -> u32 {
         assert!(time >= self.time, "time went back");
-        self.index_through(self.block);
+        if !self.index_stopped {
+            self.index_through(self.block);
+        }
         self.block += 1;
         self.time = time;
         self.model.at_block(self.block);

@@ -505,6 +505,13 @@ pub struct Host {
     pub reads: Vec<String>,
     /// The node does not answer reads (the connection is gone).
     pub fail_reads: bool,
+    /// A READ AS OF A BLOCK THE NODE HAS NOT FINISHED (`read_at`) is held until that block ends, as by a
+    /// client that asks the node for that block and is answered then: an answer as of a block holds what
+    /// the index took of that block. On: the client stopped asking and gives what the node has now, stamped
+    /// as it is (the last block finished: an earlier one than was asked for).
+    pub early_reads: bool,
+    /// The reads that wait for their block: (the request, the block, the query's text).
+    late_reads: Vec<(u64, u32, String)>,
     /// This many more reads are answered; then the connection is gone (`fail_reads`).
     pub fail_after: Option<usize>,
     /// The device takes no write (its store is full, or gone): a table's write fails.
@@ -854,6 +861,8 @@ impl Host {
             held: Vec::new(),
             hold_submit: false,
             held_submits: Vec::new(),
+            early_reads: false,
+            late_reads: Vec::new(),
             hold_reply: false,
             txs: BTreeMap::new(),
             next_tx: 1,
@@ -943,6 +952,52 @@ impl Host {
             number: self.chain.head(),
             id: format!("{:08x}", self.chain.head()),
         }
+    }
+
+    /// A read's answer: of the node as it is now, with the block it is as of. A read that asked for a
+    /// block the node has not finished, and is answered all the same (`early_reads`), is as of the last
+    /// block that is finished: what the index holds.
+    fn answer_read(&mut self, text: &str, at_least: u32) -> (&'static str, Vec<u8>) {
+        match self.fail_after {
+            Some(0) => {
+                self.fail_reads = true;
+                self.fail_after = None;
+            }
+            Some(left) => self.fail_after = Some(left - 1),
+            None => {}
+        }
+        if self.fail_reads {
+            return (
+                ERROR,
+                failure("lost", "the connection to the node was lost"),
+            );
+        }
+        let (status, body) = self
+            .chain
+            .answered(self.reader().map(str::to_string).as_deref(), text);
+        let mut block = self.stamp();
+        if at_least >= self.chain.block {
+            let finished = self.chain.block - 1;
+            block = Stamp {
+                number: finished,
+                id: format!("{finished:08x}"),
+            };
+        }
+        match status {
+            200 => (
+                OK,
+                psio::to_pssz(&Stamped {
+                    body: body.into_bytes(),
+                    block: Some(block),
+                }),
+            ),
+            _ => (ERROR, refused_query(status, body.as_bytes())),
+        }
+    }
+
+    /// How many reads wait for a block the node does not have yet.
+    pub fn reads_waiting(&self) -> usize {
+        self.late_reads.len()
     }
 
     fn answer_subscription(&mut self, id: u64, text: String) {
@@ -1296,52 +1351,30 @@ impl Host {
                         continue;
                     }
                     "read" | "read_at" => {
-                        let text = match envelope.method.as_str() {
-                            "read" => String::from_utf8(
-                                psio::from_pssz::<args::read>(&envelope.body)
-                                    .unwrap()
-                                    .request
-                                    .body,
-                            )
-                            .unwrap(),
+                        let (text, at_least) = match envelope.method.as_str() {
+                            "read" => (
+                                String::from_utf8(
+                                    psio::from_pssz::<args::read>(&envelope.body)
+                                        .unwrap()
+                                        .request
+                                        .body,
+                                )
+                                .unwrap(),
+                                0,
+                            ),
                             _ => {
                                 let a: args::read_at = psio::from_pssz(&envelope.body).unwrap();
-                                assert!(
-                                    a.at_least <= self.chain.block,
-                                    "a read at a block the node has not"
-                                );
-                                String::from_utf8(a.request.body).unwrap()
+                                (String::from_utf8(a.request.body).unwrap(), a.at_least)
                             }
                         };
                         self.reads.push(text.clone());
-                        match self.fail_after {
-                            Some(0) => {
-                                self.fail_reads = true;
-                                self.fail_after = None;
-                            }
-                            Some(left) => self.fail_after = Some(left - 1),
-                            None => {}
+                        // (ASKED AS OF A BLOCK THE NODE HAS NOT FINISHED: it waits for that block's end,
+                        // `block_after`.)
+                        if at_least >= self.chain.block && !self.early_reads {
+                            self.late_reads.push((id, at_least, text));
+                            continue;
                         }
-                        if self.fail_reads {
-                            (
-                                ERROR,
-                                failure("lost", "the connection to the node was lost"),
-                            )
-                        } else {
-                            let (status, body) = self
-                                .chain
-                                .answered(self.reader().map(str::to_string).as_deref(), &text);
-                            match status {
-                                200 => (
-                                    OK,
-                                    psio::to_pssz(&Stamped {
-                                        body: body.into_bytes(),
-                                        block: Some(self.stamp()),
-                                    }),
-                                ),
-                                _ => (ERROR, refused_query(status, body.as_bytes())),
-                            }
-                        }
+                        self.answer_read(&text, at_least)
                     }
                     "submit" | "submit_under" => {
                         let actions = if envelope.method == "submit" {
@@ -1472,6 +1505,16 @@ impl Host {
         }
         self.serve(None);
         self.chain.next_block(self.chain.time + seconds);
+        // The block a read waited for is finished: it is answered now.
+        let open = self.chain.block;
+        let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.late_reads)
+            .into_iter()
+            .partition(|(_, at_least, _)| *at_least < open);
+        self.late_reads = later;
+        for (id, at_least, text) in now {
+            let (method, body) = self.answer_read(&text, at_least);
+            broker::reply(plugin, id, method, body);
+        }
         self.pass(self.chain.time as u64 * 1000);
     }
 
@@ -1555,6 +1598,7 @@ impl Host {
         self.subs.clear();
         self.held_subs.clear();
         self.sleepers.clear();
+        self.late_reads.clear();
         self.wallet.lives.clear();
         self.wallet.own_lives.clear();
         self.chain.next_block(self.chain.time + seconds);

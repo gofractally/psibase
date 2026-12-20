@@ -85,7 +85,8 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
         "a query file the page has and this test does not answer (or the other way round)"
     );
 
-    // A market with a resting order of alice's partly bought, a trade, a deposit of hers.
+    // A market with a deposit of alice's, a resting order of hers partly bought, a trade of her own, a
+    // payout of the order's proceeds, and the order bought from again (it has proceeds to collect).
     let mut host = Host::with_market();
     host.intent(
         "deposit",
@@ -95,6 +96,20 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
     host.act("alice", limit(1, 1, 400_000, 205, 100)).unwrap();
     host.block();
     host.act("bob", take(1, 0, 300_000, 1_000, 1)).unwrap();
+    host.block();
+    host.act("alice", take(1, 1, 5_000, 1, 1_000)).unwrap();
+    let resting = *host
+        .chain
+        .model
+        .orders
+        .iter()
+        .find(|(_, o)| o.owner == "alice")
+        .unwrap()
+        .0;
+    let claimed = host.intent("claim", psio::to_pssz(&(resting,)));
+    assert_eq!(claimed.state, api::state::APPLIED, "{claimed:?}");
+    host.block();
+    host.act("bob", take(1, 0, 50_000, 1_000, 1)).unwrap();
     host.block_after(2 * 3600);
     host.block();
 

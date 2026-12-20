@@ -71,6 +71,12 @@ pub struct Rig {
     subs: BTreeMap<u64, String>,
     pub subscribed: Vec<String>,
     pub reads: Vec<String>,
+    /// The block each of those reads asked to be as of, at the least (0: it named none).
+    pub reads_as_of: Vec<u32>,
+    /// The plugin's reads that asked for a block the chain has not finished yet (`read_at`): held until it
+    /// has, as by a client that asks the node for that block and is answered then. (The request, the
+    /// block, the query's text.)
+    late_reads: Vec<(u64, u32, String)>,
     pub applied: Vec<Vec<Step>>,
     pub refused: Vec<String>,
     txs: BTreeMap<u64, Vec<Step>>,
@@ -198,6 +204,8 @@ impl Rig {
             subs: BTreeMap::new(),
             subscribed: Vec::new(),
             reads: Vec::new(),
+            reads_as_of: Vec::new(),
+            late_reads: Vec::new(),
             applied: Vec::new(),
             refused: Vec::new(),
             txs: BTreeMap::new(),
@@ -393,6 +401,17 @@ impl Rig {
 
     /// Somebody's action, in both; then the block ends.
     pub fn act(&mut self, who: &str, action: &model::Action) -> Result<model::Outcome, String> {
+        let done = self.act_open(who, action);
+        self.roll();
+        done
+    }
+
+    /// The same, and THE BLOCK STAYS OPEN: what is asked next is asked in the action's own block.
+    pub fn act_open(
+        &mut self,
+        who: &str,
+        action: &model::Action,
+    ) -> Result<model::Outcome, String> {
         let said = self.mock.act(who, action);
         let refused = self.push_action(acct(who), action);
         let done = Rig::agreed(
@@ -400,7 +419,6 @@ impl Rig {
             said.as_ref().map(|_| ()).map_err(String::clone),
             refused,
         );
-        self.roll();
         done.and(said)
     }
 
@@ -504,7 +522,37 @@ impl Rig {
             );
         }
         self.wallet_lives_again();
+        // The block a read of the plugin's waited for is finished: the chain is asked now.
+        let head = self.head();
+        let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.late_reads)
+            .into_iter()
+            .partition(|(_, at_least, _)| *at_least <= head);
+        self.late_reads = later;
+        for (id, _, text) in now {
+            let (method, body) = self.answer_read(&text);
+            broker::reply(plugin, id, method, body);
+        }
         time
+    }
+
+    /// A read of the plugin's, answered by the chain as it is now: as of the last finished block.
+    fn answer_read(&mut self, text: &str) -> (&'static str, Vec<u8>) {
+        let (status, body) = self.asked(self.reader().as_deref(), text);
+        match status {
+            200 => (
+                OK,
+                psio::to_pssz(&Stamped {
+                    body: body.into_bytes(),
+                    block: Some(self.stamp()),
+                }),
+            ),
+            _ => (ERROR, played::refused_query(status, body.as_bytes())),
+        }
+    }
+
+    /// How many of the plugin's reads wait for a block the chain has not finished yet.
+    pub fn reads_waiting(&self) -> usize {
+        self.late_reads.len()
     }
 
     fn timers(&mut self) {
@@ -840,6 +888,7 @@ impl Rig {
         broker::set_now(self.mock.time as u64 * 1000);
         self.subs.clear();
         self.sleepers.clear();
+        self.late_reads.clear();
         self.txs.clear();
         self.items.clear();
         self.replies.clear();
@@ -1041,37 +1090,30 @@ impl Rig {
                         continue;
                     }
                     "read" | "read_at" => {
-                        let text = match envelope.method.as_str() {
-                            "read" => String::from_utf8(
-                                psio::from_pssz::<args::read>(&envelope.body)
-                                    .unwrap()
-                                    .request
-                                    .body,
-                            )
-                            .unwrap(),
+                        let (text, at_least) = match envelope.method.as_str() {
+                            "read" => (
+                                String::from_utf8(
+                                    psio::from_pssz::<args::read>(&envelope.body)
+                                        .unwrap()
+                                        .request
+                                        .body,
+                                )
+                                .unwrap(),
+                                0,
+                            ),
                             _ => {
                                 let a: args::read_at = psio::from_pssz(&envelope.body).unwrap();
-                                assert!(
-                                    a.at_least <= self.head(),
-                                    "a read at block {}, which the node has not (its head is {})",
-                                    a.at_least,
-                                    self.head()
-                                );
-                                String::from_utf8(a.request.body).unwrap()
+                                (String::from_utf8(a.request.body).unwrap(), a.at_least)
                             }
                         };
                         self.reads.push(text.clone());
-                        let (status, body) = self.asked(self.reader().as_deref(), &text);
-                        match status {
-                            200 => (
-                                OK,
-                                psio::to_pssz(&Stamped {
-                                    body: body.into_bytes(),
-                                    block: Some(self.stamp()),
-                                }),
-                            ),
-                            _ => (ERROR, played::refused_query(status, body.as_bytes())),
+                        self.reads_as_of.push(at_least);
+                        // A READ AS OF A BLOCK THE CHAIN HAS NOT FINISHED waits for it (`ends`).
+                        if at_least > self.head() {
+                            self.late_reads.push((id, at_least, text));
+                            continue;
                         }
+                        self.answer_read(&text)
                     }
                     "submit" | "submit_under" => {
                         let actions = if envelope.method == "submit" {
@@ -1254,7 +1296,17 @@ impl Rig {
     }
 
     pub fn reads_taken(&mut self) -> Vec<String> {
+        self.reads_as_of.clear();
         std::mem::take(&mut self.reads)
+    }
+
+    /// The same, each with the block it asked to be as of (0: none).
+    pub fn reads_taken_as_of(&mut self) -> Vec<(String, u32)> {
+        let blocks = std::mem::take(&mut self.reads_as_of);
+        std::mem::take(&mut self.reads)
+            .into_iter()
+            .zip(blocks)
+            .collect()
     }
 
     pub fn subscribed_taken(&mut self) -> Vec<String> {

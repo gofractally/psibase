@@ -253,7 +253,13 @@ and what `ex` does with it:
   chain's databases to `db` and asks the node itself for an index thread's, which the node
   refuses an unprivileged service ("service may not open databases"); `ex+1` therefore calls
   `db.open` by name and imports the handle.
-- The index is read ONE BLOCK LATE (`indexBlock` says which block it holds).
+- A TRANSACTION reads the index ONE BLOCK LATE. A QUERY reads it as of the block it is
+  answered at, like the service's own rows: the index of a block is part of that block's state
+  (found 2026-12-19; held by the join, `tests/src/join/fold.rs`,
+  `her_own_trade_is_in_her_history_as_of_its_own_block...`; the node's notes say the same,
+  `rust/node/psinode-native/INDEX-THREADS.md`, "The block before, case by case"). These notes
+  said "read one block late" of both. `indexBlock` is the block of the last record the index
+  took: it is under the block of an answer whenever that block handed no record.
 - NO QUERY SCANS. The tape is ONE row a market, read by its key (the next section). Every
   other list is one seek and a run of rows in key order, and everything is bounded per market.
   Bytes are key plus packed value, measured (the lines `MEASURE` of `tests/src/indexed.rs`):
@@ -462,9 +468,10 @@ in 8kb circular buffer in a single row in the DB".
 - THE CHECK THAT SHOWS A LOSS (built): `ex` counts the records it hands over, per market
   (`PoolRow.handed`; not the seq counter, which is one number for the service and counts
   trades only), and `ex+2` counts the records it indexed (`MarketRow.records`). The query
-  `public { indexed(market: N) { handed done } }` gives both: two row reads. `done` is read one
-  block late, so right after an action of the market it is behind by that block's records;
-  a block later the two are equal unless a record was lost, and they then stay apart for good.
+  `public { indexed(market: N) { handed done } }` gives both: two row reads, as of the block
+  the query is answered at. The two are equal unless a record was lost, and they then stay
+  apart for good. (These notes said `done` is a block behind right after an action: it is not,
+  for a query; see "A TRANSACTION reads the index ONE BLOCK LATE" above.)
   COST: 8 bytes in the market's pool row, which every action that hands a record over already
   writes, and 8 bytes in `ex+2`'s market row, which every record already rewrites: no new row
   and no new write. Tests: the worst-record test asks it first (1,446 handed, 1,446 done), and

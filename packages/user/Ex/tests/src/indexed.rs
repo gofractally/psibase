@@ -18,8 +18,8 @@ use serde_json::{json, Value};
 
 const DAY: u32 = 86400;
 
-/// A row of `ex+2` as its index thread's database holds it, after the
-/// next block (the index is a block late): the key's bytes and the value.
+/// A row of `ex+2` as its index thread's database holds it, once the
+/// block of the last action is finished: the key's bytes and the value.
 pub(super) fn stored<K: psio::key::KeyPack>(
     b: &Bench,
     table: u16,
@@ -105,7 +105,7 @@ pub(super) fn at(b: &Bench, time: u32) {
 }
 
 pub(super) fn public(b: &Bench, body: &str) -> Value {
-    // The index is read one block late: a block after the last action.
+    // A query is answered as of the last finished block: the block of the last action is finished first.
     b.chain.start_block();
     ask(&b.chain, None, &format!("{{ public {{ {body} }} }}")).unwrap()["public"].clone()
 }
