@@ -24,8 +24,12 @@ SUBSCRIBED, EVENTS, RESET, RESULT, GAP = 0, 1, 2, 3, 4
 # The type of an event: its kind in the top 8 bits, one bit each, and which
 # of the service's events it is in the low 56
 UI, HISTORY = 1, 2
+# The kind is the two bits of the kinds there are. What is above them in
+# the top byte is not a kind: the notify mark (gofractally/psibase#2853),
+# which a UI event with named readers may carry.
+KINDS = 3
 def split(type_):
-    return type_ >> 56, type_ & ((1 << 56) - 1)
+    return (type_ >> 56) & KINDS, type_ & ((1 << 56) - 1)
 EMITTER = 'ui-emitter'
 # Another service, which emits nothing while a test listens
 SERVICE = 'tokens'

@@ -1531,6 +1531,11 @@ namespace psibase
    /// the mark makes the event eligible and decides nothing else. There
    /// is no marked form of a public event: the node drops the mark from
    /// one.
+   ///
+   /// Aborts, as the Rust SDK's emit_ui_event_notify does and in its
+   /// order: a `type` that is not one bit of the low 56 (a type that
+   /// already carries a mark is not given another), more than 64
+   /// accounts, more than 2048 bytes, a step above 15.
    void emitUiEventNotify(std::uint64_t                  type,
                           std::span<const AccountNumber> audience,
                           std::span<const char>          data,

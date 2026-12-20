@@ -172,6 +172,25 @@ fn ui_event_refusal(type_bit: u64, readers: usize, data: usize) -> Option<&'stat
     }
 }
 
+/// What `emit_ui_event_notify` refuses, as the words of its abort: what
+/// `emit_ui_event` refuses, then a how-soon step there is not. THE C++
+/// SDK'S `emitUiEventNotify` REFUSES THE SAME IN THE SAME ORDER
+/// (`libraries/psibase/common/src/api.cpp`).
+fn ui_event_notify_refusal(
+    type_bit: u64,
+    readers: usize,
+    data: usize,
+    soon: u8,
+) -> Option<&'static str> {
+    if let Some(why) = ui_event_refusal(type_bit, readers, data) {
+        Some(why)
+    } else if soon > 15 {
+        Some("a UI event's how-soon step is 0 to 15")
+    } else {
+        None
+    }
+}
+
 /// Emits a UI event of the calling service (C++ `emitUiEvent`): `type_bit`
 /// is the one bit (of the low 56) that says which of its events this is,
 /// `data` its packed arguments, `audience` the accounts whose connections
@@ -200,11 +219,8 @@ pub fn emit_ui_event(type_bit: u64, audience: &[AccountNumber], data: &[u8]) {
 /// mark makes the event eligible and decides nothing else. There is no
 /// marked form of a public event: the node drops the mark from one.
 pub fn emit_ui_event_notify(type_bit: u64, audience: &[AccountNumber], data: &[u8], soon: u8) {
-    if let Some(why) = ui_event_refusal(type_bit, audience.len(), data.len()) {
+    if let Some(why) = ui_event_notify_refusal(type_bit, audience.len(), data.len(), soon) {
         crate::abort_message(why);
-    }
-    if soon > 15 {
-        crate::abort_message("a UI event's how-soon step is 0 to 15");
     }
     let packed = pack_history_event(Some(audience), type_bit | crate::ui_event_mark(soon), data);
     unsafe { crate::native_raw::emitEvent(KIND_UI, packed.as_ptr(), packed.len() as u32) }
@@ -267,10 +283,46 @@ mod tests {
         );
     }
 
+    // What a marked emit refuses, in order: the type, the readers, the
+    // data, the step. (The C++ SDK's `emitUiEventNotify` is held to the
+    // same on a chain: test_emitted_events.cpp.)
+    #[test]
+    fn a_marked_emit_refuses_what_an_emit_does_and_then_a_step_there_is_not() {
+        assert_eq!(ui_event_notify_refusal(1, 64, 2048, 15), None);
+        assert_eq!(ui_event_notify_refusal(1 << 55, 0, 0, 0), None);
+        // A type with a bit of the top byte: a kind's, the notify bit, a
+        // how-soon bit (step 8 with soon 4 would be emitted as step 12)
+        for ty in [0, 3, 1 << 56, 1 << 57, 1 << 58, 1 << 59, 1 << 60, 1 << 63] {
+            assert!(ui_event_notify_refusal(ty, 65, 2049, 16)
+                .unwrap()
+                .contains("one bit of the low 56"));
+        }
+        assert!(ui_event_notify_refusal(1, 65, 2049, 16)
+            .unwrap()
+            .contains("at most 64 accounts"));
+        assert!(ui_event_notify_refusal(1, 64, 2049, 16)
+            .unwrap()
+            .contains("at most 2048 bytes"));
+        for soon in [16, 17, 31, 32, 255] {
+            assert!(ui_event_notify_refusal(1, 64, 2048, soon)
+                .unwrap()
+                .contains("0 to 15"));
+        }
+    }
+
+    // A step there is not is refused by the mark itself, not wrapped to
+    // "now" (as a constant, `ui_event_mark(16)` does not compile).
+    #[test]
+    #[should_panic(expected = "a UI event's how-soon step is 0 to 15")]
+    fn the_mark_of_a_step_there_is_not_is_refused() {
+        let _ = crate::ui_event_mark(std::hint::black_box(16));
+    }
+
     // The notify mark (gofractally/psibase#2853): what a marked emit
-    // packs. The same bytes are expected of the C++ SDK's
-    // `emitUiEventNotify` (UiEventsTests.cpp, "the notify mark is kept
-    // only on a UI event with named readers").
+    // packs. THE BYTES ARE THE ONES THE C++ TEST'S OWN ENCODER WRITES
+    // (UiEventsTests.cpp, "the notify mark is kept only on a UI event
+    // with named readers"); the two SDKs' emits are compared on a chain
+    // (this crate's test_contract; test_emitted_events.cpp).
     #[test]
     fn a_marked_event_has_the_mark_in_the_top_byte_of_its_type() {
         assert_eq!(crate::ui_event_mark(0), 1 << 58);
@@ -287,10 +339,33 @@ mod tests {
                 Some(step)
             );
         }
-        // The steps only grow, and the last has no time of its own.
+        // The steps, every one: THE SAME LIST IS IN THE C++ TEST
+        // (UiEventsTests.cpp, "the notify mark is kept only on a UI event
+        // with named readers"). A change here without the same change
+        // there is a disagreement of the two.
+        assert_eq!(
+            crate::UI_EVENT_SOON_SECONDS,
+            [
+                0,
+                5,
+                15,
+                30,
+                60,
+                120,
+                300,
+                600,
+                900,
+                1800,
+                3600,
+                7200,
+                21600,
+                43200,
+                86400,
+                0xffff_ffff
+            ]
+        );
+        // They only grow, and the last has no time of its own.
         assert!(crate::UI_EVENT_SOON_SECONDS.windows(2).all(|w| w[0] < w[1]));
-        assert_eq!(crate::UI_EVENT_SOON_SECONDS[4], 60);
-        assert_eq!(crate::UI_EVENT_SOON_SECONDS[15], u32::MAX);
 
         let alice = AccountNumber::new(0x09178f0000000000);
         assert_eq!(

@@ -119,11 +119,19 @@ impl Session {
             .is_some_and(|user| user.parse::<psibase::AccountName>().is_err())
     }
 
+    /// Writes the home's session, AND TELLS THE HOME'S BROKER PROCESSES
+    /// THAT IT WAS WRITTEN ([`crate::brokerd::session_written`]). Every
+    /// writer of the file goes through here (`clpsi login`, `logout`, a
+    /// terminal's own process after a sign-in or a sign-out), so none
+    /// forgets to: the terminals of a broker process show a change made
+    /// elsewhere at once, and nobody reads this file on a clock.
     pub fn save(&self, home: &Home) -> Result<()> {
         write_private(
             &home.path("session.json"),
             &serde_json::to_vec_pretty(self)?,
-        )
+        )?;
+        crate::brokerd::session_written(home);
+        Ok(())
     }
 }
 

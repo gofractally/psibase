@@ -93,6 +93,15 @@ void psibase::emitUiEventNotify(std::uint64_t                  type,
                                 std::span<const char>          data,
                                 unsigned                       soon)
 {
+   // What the Rust SDK's emit_ui_event_notify refuses, in its order and
+   // its words (rust/psibase/src/history_event.rs). The type first: one
+   // that already has a bit of the top byte would be ORed with the mark
+   // into another step.
+   check(type != 0 && (type & (type - 1)) == 0 && (type & eventKindBits) == 0,
+         "a UI event's type is one bit of the low 56: which of the service's events it is");
+   check(audience.size() <= maxUiEventAudience,
+         "a UI event names at most 64 accounts: emit it once for each 64 of its readers");
+   check(data.size() <= maxUiEventData, "event too large: a UI event carries at most 2048 bytes");
    check(soon <= 15, "a UI event's how-soon step is 0 to 15");
    emitEvent(EventKind::ui, type | eventMark(soon), audience, data);
 }
