@@ -3196,7 +3196,6 @@ fn a_row_the_node_could_not_check_is_left_and_checked_again() {
 fn data_the_node_could_not_check_as_its_block_arrives_is_not_bad_data() {
     use psinode_native::fork_db::block_data_fault;
     let old = ["a", "b", "c"];
-    let new = ["a", "b", "e"];
     for kind in ["engine", "timeout", "deferred"] {
         // a block that does not end a change
         let mut s = bft_chain_with_block_4_at_the_head();
