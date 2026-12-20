@@ -63,9 +63,10 @@
 //         two more shared accounts to be invited). The account has no fuel and never had disk of its own. ONE
 //         proposes; TWO presses "Approve and send" (the approval applied, the account's send refused), then "Not
 //         now". TWO opens Resources (Home's account menu, its row "Fuel") and reads "Disk in use" and the list of
-//         what each transaction did to their disk; goes back by the account menu, "Review", "Send now" (the
-//         account's send again, refused), "Pay from TWO": ONE transaction of TWO's, THE ONLY ONE OF TWO'S BETWEEN
-//         THE TWO READINGS. On Resources again, which nobody loaded: the list has ONE more line, that
+//         what each transaction did to their disk; goes back by the account menu (nothing waits for TWO's approval
+//         by now, so the notice is under the form: TWO scrolls to it), "Review", "Send now" (the account's send
+//         again, refused), "Pay from TWO": ONE transaction of TWO's, THE ONLY ONE OF TWO'S BETWEEN THE TWO
+//         READINGS. On Resources again, which nobody loaded: the list has ONE more line, that
 //         transaction's, and it says what it stored and removed and what of it was a use of TWO's disk (THE NET OF
 //         THE ONE ACTION: the proposal's own row leaves in it); "Disk in use" is higher by that. The three are
 //         invited; closed as executed BY TWO. THE ACCOUNT'S OWN DISK IS NOT READ: nobody signs in as the account,
@@ -806,11 +807,10 @@ try {
             const paid = await costs(two, paying, { pushes: 1 }, `Pay from ${TWO}`);
             check(same(after, { words: `Sent. Paid from @${TWO}.`, kind: "sent-paid" }), `after "Pay from ${TWO}" the page says ${JSON.stringify(after)}`);
             await sentOn(ready, id);
-            // WHAT THE ACCOUNT'S ACTION WROTE: the three are invited, as the chain says it to ONE. (Kept for the steps
-            // after, before it is held to anything.)
+            // (Who is invited by now, as the chain says it to ONE: read here and kept for the steps after, before
+            // anything of this step is held to anything. It is held to what was proposed at the step's end.)
             const record = await recordOf(page1, A);
             invitedToA = record.invited;
-            check(same(record.invited.map((invite) => invite.split(":").slice(0, 2).join(":")), sorted(INVITED.map((name) => `${name}:view`))) && same(record.members, before.members), `the record of ${A} after the send: ${JSON.stringify(record)}`);
             // THE SECOND READING, on the same page, which nobody loaded again. BETWEEN THE TWO READINGS TWO'S BROWSER
             // PUSHED TWO TRANSACTIONS AND NO OTHER: the account's own send, refused (nobody is billed for it), and
             // TWO's paid send. So what changed on TWO's disk between them is that one transaction's.
@@ -841,6 +841,9 @@ try {
             await drawn.scrollIntoViewIfNeeded();
             await inView(two.page, drawn, `the line of the paid send in ${TWO}'s list`);
             await shot(two, two.page, "5e2-disk-after");
+            // WHAT THE ACCOUNT'S ACTION WROTE, on the chain: the three are invited, each to view, and its people are
+            // who they were.
+            check(same(record.invited.map((invite) => invite.split(":").slice(0, 2).join(":")), sorted(INVITED.map((name) => `${name}:view`))) && same(record.members, before.members), `the record of ${A} after the send: ${JSON.stringify(record)}`);
             // THE CHAIN: closed as executed, BY TWO (as in 5d: a person is named where a person sent it and paid).
             const ended = await endOf(page1, id);
             check(same(ended, { outcome: "executed", by: TWO }), `the chain says of how proposal ${id} ended: ${JSON.stringify(ended)}`);
