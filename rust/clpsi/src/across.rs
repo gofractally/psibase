@@ -103,6 +103,7 @@ impl Side {
         let apps = Apps {
             engine: crate::wasm::engine()?,
             dev: setup.dev.clone(),
+            site: std::sync::Arc::new(args.clone()),
             node: args,
             home: setup.home.clone(),
             running: Default::default(),

@@ -125,7 +125,7 @@ enum EventSocketMessage {
 /// The node's own event, "a block became the head": a UI event of
 /// `transact` with this bit, the last of its block.
 const BLOCK_EVENT_BIT: u64 = 1 << 55;
-const KIND_UI: u8 = 1;
+pub const KIND_UI: u8 = 1;
 
 /// The chain's head, as the socket last said: what a transaction's tapos
 /// is made from, with no request.
@@ -199,16 +199,91 @@ const BLOCK_LISTENER: Listener = Listener {
     kinds: KIND_UI,
 };
 
-/// The socket's own listeners: the node's block event first.
+/// The socket's listeners: the reader of the node's block event first,
+/// then the host's own (`run`'s `own`); and, on the connection there is,
+/// whether the host's own are heard.
 struct Listening {
     listeners: Vec<Listener>,
+    /// This connection's first request, which asked for every listener's
+    /// filter, is not answered yet.
+    awaited: bool,
+    /// The services of the host's own listeners that are heard now.
+    heard: Vec<AccountNumber>,
 }
 
 impl Listening {
-    fn new() -> Listening {
+    fn new(own: &[Listener]) -> Listening {
         Listening {
-            listeners: vec![BLOCK_LISTENER],
+            listeners: [&[BLOCK_LISTENER], own].concat(),
+            awaited: false,
+            heard: Vec::new(),
         }
+    }
+
+    /// The host's own listeners.
+    fn own(&self) -> &[Listener] {
+        &self.listeners[1..]
+    }
+
+    /// The services the host's own listeners listen to, each once.
+    fn own_services(&self) -> Vec<AccountNumber> {
+        let mut services: Vec<AccountNumber> = Vec::new();
+        for listener in self.own() {
+            if !services.contains(&listener.service) {
+                services.push(listener.service);
+            }
+        }
+        services
+    }
+
+    /// A connection's first request was sent: every listener's filter is
+    /// in it, and the node's first answer on the connection answers it.
+    /// (Whatever was heard was heard on a connection that is gone.)
+    fn asked(&mut self) {
+        self.awaited = true;
+        self.heard.clear();
+    }
+
+    /// The node answered a request (`EventsSubscribed`). THE FIRST of a
+    /// connection answers its first request: the host's own listeners are
+    /// heard from that block on. (Every later change of what the socket
+    /// receives is answered by one too: nothing is missed across those,
+    /// and nothing is told.)
+    fn subscribed(&mut self, block: u32, told: &mut Vec<Event>) {
+        if !std::mem::take(&mut self.awaited) {
+            return;
+        }
+        for service in self.own_services() {
+            self.heard.push(service);
+            told.push(Event::Heard {
+                service,
+                from: Some(block),
+            });
+        }
+    }
+
+    /// Events were lost (the chain switched forks): a service that is
+    /// heard is heard from the block the node names on.
+    fn reset(&self, block: u32, told: &mut Vec<Event>) {
+        for service in &self.heard {
+            told.push(Event::Heard {
+                service: *service,
+                from: Some(block),
+            });
+        }
+    }
+
+    /// The host's own listeners of `service` are not heard now, if they
+    /// were: said once.
+    fn not_heard(&mut self, service: AccountNumber, told: &mut Vec<Event>) {
+        if !self.heard.contains(&service) {
+            return;
+        }
+        self.heard.retain(|heard| *heard != service);
+        told.push(Event::Heard {
+            service,
+            from: None,
+        });
     }
 
     /// THE ONE FILTER that is sent for `service`: the bits and the kinds
@@ -328,6 +403,30 @@ pub enum Event {
         bodies: Vec<Vec<u8>>,
     },
     Head(Head),
+    /// An event one of the host's own listeners listens for (`run`'s
+    /// `own`), of `block`, as its bytes. THE SAME EVENT MAY COME TWICE:
+    /// when the service's one filter changes hands within a block (a
+    /// plugin's subscription takes its place, or ends), the node gives the
+    /// filter that is new what was already sent of the block being
+    /// delivered. Whoever listens takes an event it has had without harm.
+    Listened {
+        block: u32,
+        body: Vec<u8>,
+    },
+    /// WHETHER THE HOST'S OWN LISTENERS OF `service` ARE HEARD. `from` a
+    /// block: their filter is in effect on this connection, and their
+    /// events of every block AFTER that one follow; what there was at or
+    /// before it, since they were last heard, was not heard. None: the
+    /// node stopped sending for the service on this connection. (WHEN THE
+    /// CONNECTION IS GONE none is said: the state that is told then,
+    /// which is not `Live`, says that nothing is heard.)
+    Heard {
+        service: AccountNumber,
+        from: Option<u32>,
+    },
+    /// The chain switched forks (the node's `EventsReset`): told once,
+    /// before the subscriptions are ended for it.
+    Reset,
     /// The subscription is over: what it delivered may no longer be complete.
     Ended {
         sub: u32,
@@ -373,13 +472,19 @@ async fn send_query(socket: &mut Socket, sub: u32, wanted: &mut Wanted) -> anyho
     Ok(())
 }
 
-/// Runs the socket until the command channel closes.
+/// Runs the socket until the command channel closes. `own`: the host's
+/// own listeners, beside the reader of the block event. (For a GUEST none
+/// is to be given: a node that asks who is asking tells a guest of blocks
+/// only, and closes the socket of one that asks for another service's
+/// events: packages/local/XEvents `mayRead`.)
 pub async fn run(
     node: Node,
+    own: Vec<Listener>,
     mut commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<Event>,
 ) {
     let mut wanted: HashMap<u32, Wanted> = HashMap::new();
+    let mut listening = Listening::new(&own);
     let mut failures = 0u32;
     let _ = events.send(Event::State(Connection::Connecting));
     loop {
@@ -393,6 +498,7 @@ pub async fn run(
                     &mut commands,
                     &events,
                     &mut wanted,
+                    &mut listening,
                     &mut failures,
                 )
                 .await;
@@ -468,6 +574,7 @@ async fn serve(
     commands: &mut mpsc::UnboundedReceiver<Command>,
     events: &mpsc::UnboundedSender<Event>,
     wanted: &mut HashMap<u32, Wanted>,
+    listening: &mut Listening,
     failures: &mut u32,
 ) -> Ended {
     let closed = |error: &dyn std::fmt::Display| {
@@ -478,7 +585,6 @@ async fn serve(
     };
     // Who is asking, then what the listeners listen for: one filter for
     // each service (the node's own "a block became the head" among them).
-    let listening = Listening::new();
     let hello = EventSocketRequest {
         token: node.token.clone(),
         subscribe: Some(listening.filters()),
@@ -487,6 +593,7 @@ async fn serve(
     if let Err(error) = socket.send(pack(&hello)).await {
         return closed(&error);
     }
+    listening.asked();
     for (sub, want) in wanted.iter_mut() {
         if let Err(error) = send_query(socket, *sub, want).await {
             return closed(&error);
@@ -516,7 +623,7 @@ async fn serve(
                 Some(Command::Unsubscribe { sub }) => {
                     if let Some(want) = wanted.remove(&sub) {
                         if let Ok(service) = AccountNumber::from_exact(&want.service) {
-                            let _ = socket.send(pack(&in_place_of(&listening, service))).await;
+                            let _ = socket.send(pack(&in_place_of(listening, service))).await;
                         }
                     }
                 }
@@ -548,7 +655,7 @@ async fn serve(
                     *failures = 0;
                     let _ = events.send(Event::State(Connection::Live));
                 }
-                let (told, sent) = received(message, wanted, &listening);
+                let (told, sent) = received(message, wanted, listening);
                 // (What is put back is sent BEFORE anybody is told: whoever
                 // is told may subscribe again, and that then takes its
                 // place in turn.)
@@ -570,12 +677,15 @@ async fn serve(
 fn received(
     message: EventSocketMessage,
     wanted: &mut HashMap<u32, Wanted>,
-    listening: &Listening,
+    listening: &mut Listening,
 ) -> (Vec<Event>, Vec<EventSocketRequest>) {
     let (mut told, mut sent) = (Vec::new(), Vec::new());
     // The services among `subscriptions` that the listeners listen to
     // too: their one filter is put back in the subscription's place.
-    let put_back = |subscriptions: &[&Wanted], sent: &mut Vec<EventSocketRequest>| {
+    // Which services those were.
+    let put_back = |listening: &Listening,
+                    subscriptions: &[&Wanted],
+                    sent: &mut Vec<EventSocketRequest>| {
         let mut services: Vec<AccountNumber> = Vec::new();
         for want in subscriptions.iter().filter(|want| want.sent) {
             if let Ok(service) = AccountNumber::from_exact(&want.service) {
@@ -588,15 +698,19 @@ fn received(
             .into_iter()
             .filter_map(|service| listening.merged(service))
             .collect();
+        let services: Vec<AccountNumber> = filters.iter().map(|filter| filter.service).collect();
         if !filters.is_empty() {
             sent.push(EventSocketRequest {
                 subscribe: Some(filters),
                 ..EventSocketRequest::default()
             });
         }
+        services
     };
     match message {
-        EventSocketMessage::Subscribed(_) => {}
+        EventSocketMessage::Subscribed(subscribed) => {
+            listening.subscribed(subscribed.block, &mut told)
+        }
         EventSocketMessage::Result(result) => {
             if wanted.contains_key(&result.sub) {
                 told.push(Event::Answer {
@@ -623,6 +737,12 @@ fn received(
                         told.push(Event::Head(head));
                     }
                 }
+                if listening.own().iter().any(|own| own.hears(&event)) {
+                    told.push(Event::Listened {
+                        block: block.block,
+                        body: body.clone(),
+                    });
+                }
             }
             if wanted.contains_key(&block.sub) {
                 told.push(Event::Events {
@@ -632,11 +752,13 @@ fn received(
                 });
             }
         }
-        EventSocketMessage::Reset(_) => {
+        EventSocketMessage::Reset(reset) => {
+            told.push(Event::Reset);
+            listening.reset(reset.block, &mut told);
             // The node goes on with the filters of the subscriptions that
             // end here: where one took the place of the listeners' filter,
             // that one is put back.
-            put_back(&wanted.values().collect::<Vec<_>>(), &mut sent);
+            put_back(listening, &wanted.values().collect::<Vec<_>>(), &mut sent);
             for (sub, _) in wanted.drain() {
                 told.push(Event::Ended {
                     sub,
@@ -645,9 +767,17 @@ fn received(
             }
         }
         EventSocketMessage::Gap(gap) => {
-            // (The node sends nothing for a subscription it answers so.)
+            // The node sends NOTHING for a subscription it answers so. If
+            // it took the place of the listeners' filter for its service,
+            // that one is put back; what it would have told meanwhile was
+            // not heard, and from which block on it is heard again is not
+            // said in a way that can be told from the answer to an earlier
+            // request: the host's own listeners of that service count as
+            // not heard for the rest of this connection.
             if let Some(want) = wanted.remove(&gap.sub) {
-                put_back(&[&want], &mut sent);
+                for service in put_back(listening, &[&want], &mut sent) {
+                    listening.not_heard(service, &mut told);
+                }
                 told.push(Event::Ended {
                     sub: gap.sub,
                     reason: failure(
@@ -735,7 +865,7 @@ mod tests {
         let (transact, forum) = (account("transact"), account("forum"));
         // As the socket starts: the block event, as it always was asked for.
         assert_eq!(
-            filters_of(&Listening::new().filters()),
+            filters_of(&Listening::new(&[]).filters()),
             [(transact, Some(1 << 55), Some(1))]
         );
         // More listeners, two of them of a service that has one already.
@@ -744,14 +874,11 @@ mod tests {
             bits,
             kinds,
         };
-        let listening = Listening {
-            listeners: vec![
-                BLOCK_LISTENER,
-                listener(forum, 0b0100, 2),
-                listener(transact, 0b0010, 2),
-                listener(forum, 0b0001, 1),
-            ],
-        };
+        let listening = Listening::new(&[
+            listener(forum, 0b0100, 2),
+            listener(transact, 0b0010, 2),
+            listener(forum, 0b0001, 1),
+        ]);
         assert_eq!(
             filters_of(&listening.filters()),
             [
@@ -764,7 +891,7 @@ mod tests {
 
     #[test]
     fn the_head_is_read_from_the_block_event_under_whatever_number_it_comes() {
-        let listening = Listening::new();
+        let mut listening = Listening::new(&[]);
         let mut wanted = HashMap::from([(17, subscription("transact"))]);
         let mut of_block = |sub: u32, event: Vec<u8>| {
             let message = EventSocketMessage::OfBlock(EventsOfBlock {
@@ -772,7 +899,7 @@ mod tests {
                 sub,
                 events: vec![event],
             });
-            let (told, sent) = received(message, &mut wanted, &listening);
+            let (told, sent) = received(message, &mut wanted, &mut listening);
             assert!(sent.is_empty());
             told.iter()
                 .map(|event| match event {
@@ -809,7 +936,7 @@ mod tests {
     #[test]
     fn when_a_plugins_subscription_is_over_the_listeners_filter_takes_its_place_again() {
         let (transact, forum) = (account("transact"), account("forum"));
-        let listening = Listening::new();
+        let mut listening = Listening::new(&[]);
         let block_filter = [(transact, Some(BLOCK_EVENT_BIT), Some(KIND_UI))];
         // What is sent in the place of a subscription: of its service only.
         let alone = |request: &EventSocketRequest| {
@@ -830,7 +957,7 @@ mod tests {
         let both = || HashMap::from([(17, subscription("transact")), (18, subscription("forum"))]);
         let mut wanted = both();
         let reset = EventSocketMessage::Reset(EventsReset { block: 290 });
-        let (told, sent) = received(reset.clone(), &mut wanted, &listening);
+        let (told, sent) = received(reset.clone(), &mut wanted, &mut listening);
         assert!(wanted.is_empty());
         assert_eq!(ended(&told), [17, 18]);
         assert_eq!(sent.len(), 1);
@@ -842,9 +969,9 @@ mod tests {
         // The node no longer keeps the blocks since a subscription's answer.
         let mut wanted = both();
         let gap = |sub| EventSocketMessage::Gap(EventsGap { sub, oldest: 5 });
-        let (told, sent) = received(gap(18), &mut wanted, &listening);
+        let (told, sent) = received(gap(18), &mut wanted, &mut listening);
         assert_eq!((ended(&told), sent.len()), (vec![18], 0));
-        let (told, sent) = received(gap(17), &mut wanted, &listening);
+        let (told, sent) = received(gap(17), &mut wanted, &mut listening);
         assert_eq!((ended(&told), sent.len()), (vec![17], 1));
         assert_eq!(
             filters_of(sent[0].subscribe.as_deref().unwrap()),
@@ -858,8 +985,152 @@ mod tests {
                 ..subscription("transact")
             },
         )]);
-        let (told, sent) = received(reset, &mut wanted, &listening);
+        let (told, sent) = received(reset, &mut wanted, &mut listening);
         assert_eq!((ended(&told), sent.len()), (vec![19], 0));
+    }
+
+    /// What whoever runs the socket was told, in words.
+    fn in_words(told: &[Event]) -> Vec<String> {
+        let name = |service: &AccountNumber| service.to_string();
+        told.iter()
+            .map(|event| match event {
+                Event::Listened { block, body } => {
+                    let event = UiEventBody::of(body).unwrap();
+                    format!("{block}: {} {:?}", name(&event.service), event.data)
+                }
+                Event::Heard {
+                    service,
+                    from: Some(block),
+                } => format!("{} heard from {block}", name(service)),
+                Event::Heard { service, .. } => format!("{} not heard", name(service)),
+                Event::Events { sub, bodies, .. } => format!("events {sub}: {}", bodies.len()),
+                Event::Ended { sub, .. } => format!("ended {sub}"),
+                Event::Reset => "reset".to_string(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_hosts_own_listeners_have_their_events_and_are_told_whether_they_are_heard() {
+        let (transact, ipfs, sites) = (account("transact"), account("ipfs"), account("sites"));
+        let listener = |service, bits| Listener {
+            service,
+            bits,
+            kinds: KIND_UI,
+        };
+        let mut listening = Listening::new(&[listener(ipfs, 0b10), listener(sites, 0b01)]);
+        // A connection's first request asks for the block event and for theirs.
+        assert_eq!(
+            filters_of(&listening.filters()),
+            [
+                (transact, Some(BLOCK_EVENT_BIT), Some(KIND_UI)),
+                (ipfs, Some(0b10), Some(KIND_UI)),
+                (sites, Some(0b01), Some(KIND_UI))
+            ]
+        );
+        let mut wanted: HashMap<u32, Wanted> = HashMap::new();
+        fn says(
+            message: EventSocketMessage,
+            wanted: &mut HashMap<u32, Wanted>,
+            listening: &mut Listening,
+        ) -> (Vec<String>, usize) {
+            let (told, sent) = received(message, wanted, listening);
+            (in_words(&told), sent.len())
+        }
+        let subscribed = |block| EventSocketMessage::Subscribed(EventsSubscribed { block });
+        let of_block =
+            |block, sub, events| EventSocketMessage::OfBlock(EventsOfBlock { block, sub, events });
+        let reset = |block| EventSocketMessage::Reset(EventsReset { block });
+        let gap = |sub| EventSocketMessage::Gap(EventsGap { sub, oldest: 3 });
+        let none: [&str; 0] = [];
+
+        // THE FIRST ANSWER of a connection answers its first request: from
+        // that block on they are heard. A later one (to a filter put
+        // back, to a query) tells nothing.
+        listening.asked();
+        assert_eq!(
+            says(subscribed(100), &mut wanted, &mut listening).0,
+            ["ipfs heard from 100", "sites heard from 100"]
+        );
+        assert_eq!(says(subscribed(105), &mut wanted, &mut listening).0, none);
+
+        // THEIR EVENTS are handed on as they are, with the block: no other
+        // event of their services, none of another kind, none of another service.
+        let events = vec![
+            body("ipfs", UI | 0b10, vec![1, 2, 3]),
+            body("ipfs", UI | 0b01, vec![9]),
+            body("sites", (2 << EVENT_KIND_SHIFT) | 0b01, vec![9]),
+            body("forum", UI | 0b10, vec![9]),
+            body("sites", UI | 0b01, vec![4]),
+        ];
+        assert_eq!(
+            says(
+                of_block(106, LISTENERS_SUB, events),
+                &mut wanted,
+                &mut listening
+            )
+            .0,
+            ["106: ipfs [1, 2, 3]", "106: sites [4]"]
+        );
+        // A plugin subscribed to `sites`: the service's events come under
+        // ITS number now. The host's own are handed on from there, and the
+        // plugin has all of its service's.
+        wanted.insert(17, subscription("sites"));
+        let events = vec![
+            body("sites", UI | 0b01, vec![5]),
+            body("sites", UI | 0b10, vec![6]),
+        ];
+        assert_eq!(
+            says(of_block(107, 17, events), &mut wanted, &mut listening).0,
+            ["107: sites [5]", "events 17: 2"]
+        );
+
+        // THE CHAIN SWITCHED FORKS: said once and first; they are heard
+        // from the block the node names; the filter of `sites` is put back
+        // in the place of the subscription that ends.
+        assert_eq!(
+            says(reset(90), &mut wanted, &mut listening),
+            (
+                vec![
+                    "reset".to_string(),
+                    "ipfs heard from 90".to_string(),
+                    "sites heard from 90".to_string(),
+                    "ended 17".to_string()
+                ],
+                1
+            )
+        );
+        // A GAP for a subscription to a service of theirs: its filter is
+        // put back, and that service is not heard for the rest of the
+        // connection. The other still is.
+        wanted.insert(18, subscription("ipfs"));
+        assert_eq!(
+            says(gap(18), &mut wanted, &mut listening),
+            (
+                vec!["ipfs not heard".to_string(), "ended 18".to_string()],
+                1
+            )
+        );
+        assert_eq!(
+            says(reset(80), &mut wanted, &mut listening).0,
+            ["reset", "sites heard from 80"]
+        );
+        // (A gap for a subscription to a service nobody here listens to.)
+        wanted.insert(19, subscription("forum"));
+        assert_eq!(
+            says(gap(19), &mut wanted, &mut listening),
+            (vec!["ended 19".to_string()], 0)
+        );
+
+        // THE NEXT CONNECTION: nothing of the one before counts, and its
+        // first answer says from which block they are heard.
+        listening.asked();
+        assert_eq!(says(reset(70), &mut wanted, &mut listening).0, ["reset"]);
+        assert_eq!(
+            says(subscribed(120), &mut wanted, &mut listening).0,
+            ["ipfs heard from 120", "sites heard from 120"]
+        );
     }
 
     #[test]
