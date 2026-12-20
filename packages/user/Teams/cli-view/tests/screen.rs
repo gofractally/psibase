@@ -34,6 +34,8 @@ struct Played {
     /// (team, conversation) and its lines.
     lines: Vec<((String, String), Vec<Line>)>,
     asked: Vec<String>,
+    /// How far the view said the person has seen a conversation (`mark_read`): "team conversation line".
+    seen: Vec<String>,
     /// The teams whose names were asked for (`names`): until then the plugin answers a team's people by their
     /// accounts, as the real one does.
     named: Vec<String>,
@@ -178,6 +180,12 @@ impl Played {
                         .unwrap_or_default(),
                 )
             }
+            "mark_read" => {
+                let a: args::mark_read = psio::from_pssz(&envelope.body).unwrap();
+                self.seen
+                    .push(format!("{} {} {}", a.team, a.conversation, a.line));
+                psio::to_pssz(&true)
+            }
             "send" => {
                 let a: args::send = psio::from_pssz(&envelope.body).unwrap();
                 self.asked.push(format!(
@@ -320,6 +328,27 @@ fn down_opens_the_next_conversation_with_its_pictures_reactions_and_threads_said
         "the arrow left the list:\n{}",
         played.screen
     );
+}
+
+#[test]
+fn the_view_says_how_far_the_person_has_seen_the_conversation_it_shows() {
+    let mut played = fractally().open();
+    // The newest line it drew of the conversation that is open; nothing of a conversation that is not.
+    assert_eq!(played.seen, ["t1 general m0"]);
+    played.key("Down");
+    assert_eq!(played.seen[1..], ["t1 dev m2"]);
+    played.key("Down");
+    assert_eq!(played.seen[2..], ["t1 @bob m3"]);
+    // A conversation with nothing in it: nothing was seen.
+    played.key("n");
+    played.keys("Garden club");
+    played.key("Enter");
+    assert!(
+        played.screen.starts_with("Garden club"),
+        "{}",
+        played.screen
+    );
+    assert_eq!(played.seen.len(), 3);
 }
 
 #[test]
