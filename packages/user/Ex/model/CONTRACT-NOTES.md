@@ -7224,13 +7224,164 @@ owner beyond the four accounts of 23:33 (`fees`, `surcharge`, `fill_dust`, the d
   (iii) one maker, a BID WHOLE whose quote is not a whole number of base atoms at its price:
   NOT as ours stands. T takes ceil(out / price) base and pays out all of `out`. Ours takes
   `max_base` = floor(out / price) base (math.rs:301; `legs`, model.rs:1466-1477), pays
-  floor(d * price), and the quote atom left in the level goes to the fee pot when the
-  generation is swept (E5). To the atom, the level leg of a sell changes for the whole fill:
-  a rule of stage 1's rule 9, no declared shape. A bid whose quote divides (at 600/4)
-  agrees today.
+  floor(d * price), and the quote atom left in the level goes back to the maker with his
+  claim (corrected 20 Dec, see the next section; it said "to the fee pot"). To the atom, the
+  level leg of a sell changes for the whole fill: a rule of stage 1's rule 9, no declared
+  shape. A bid whose quote divides (at 600/4) agrees today.
   (iv) several makers: no (3). T rounds down a maker a fill and books the rest to
   `fill_dust`; ours rounds a claim over the generation's `acc`. Vectors made by T keep one
   maker a price.
   (v) after a whole fill T has no order. Ours keeps the order's row until its claim or
   cancel pays it. A driver claims after each take (23:42), then neither has one.
 - DECLARED SHAPES: none.
+
+## 20 Dec, 00:15: THE TESTED PROTECTIONS AS VECTORS, AND THIS MODEL BESIDE THEM
+
+COORDINATOR (19 Dec): "(b) VECTORS made by T, form "tested 1" (extend the form only where it
+cannot carry a figure, and say why): streams that go to the speed limit and past it, a take
+with a surcharge, a take filled in part, a level with one maker filled whole, time passing
+between so the averages move. The reader's refusals for a surcharge and a poke come out where
+T's answer is now read; each new reading gets a self-check that a fault planted in the READING
+turns red. (c) In the judge these streams run through OURS too and every difference is PINNED
+as a finding with its figures (ours is not mended): that list is what the stage 2 rebuild has
+to close."
+
+WHERE: ten more files in `packages/user/Ex/vectors/tested/` (18 in all), written by the judge
+as the first eight are (`EX_JUDGE_WRITE=1`, `the_tested_vectors_are_the_files`); the first
+eight are unchanged to the byte. The streams are `further_streams` in `judge/judge.rs`.
+
+TWO OF THE TEN ARE PLAIN "tested 1" (no surcharge is reached, nothing of the form is added):
+- `tested-ask-filled-whole`: one maker's ask of 300,007 base at 150.25, a buy of 1,150,000
+  (849,993 through the pool, the ask whole for 45,076,052, fee 172,859), a buy of 200,000;
+- `tested-bid-filled-whole`: one maker's bid for 300,011 base at 149.75, a sell of 1,150,000
+  (849,988 through the pool, 300,012 to the order for its 44,926,648 quote, fee 1,153), a
+  sell of 200,000. This is F (iii), 11 below. It is NOT among the four differences the
+  stage 1 builder was given (1, 2, 4, 3): a stage 1 driver differs on this file at the sell
+  of 1,150,000 until the level leg of a sell is aligned too. Whether and where that is built
+  is the coordinator's; until then the file stays out of a stage 1 driver's list.
+
+EIGHT READ THE PROTECTIONS, AND THE FORM IS EXTENDED FOR THEM ALONE. Why: "tested 1" has no
+place for a surcharge, for a take the limit stops, for a refusal, or for the clock, and those
+are what T answers in these streams. What is added (the vector's `extended` names the keys;
+its `how` explains them; a driver that does not know them must not call the vector passed):
+- `fill.surcharge`: the part of `fill.fee` above the market's fee; `pool.surchargeBase`,
+  `pool.surchargeQuote`: the pot T keeps it in, beside the fee pots;
+- `fill.unfilled`: the base atoms the take names that were not filled at the limit;
+- `refused`: T refuses the step, in its own words; nothing moves;
+- `clock`, after every step: `slow` (as our `Clock.slow`), `variance`, `sample`, `sum` (A's
+  three figures of the deviation), `deviation`, and `sellLimit`, `buyLimit` (B's `stop` for a
+  sell and for a buy);
+- the market is created at second 86,400, not 1. T's clock is 0 at creation and it samples
+  at every whole 300 s of its clock; with a whole day between them the vector's times and
+  T's clock cross every whole 300 s, hour and day together, and T is not touched. (At 1 the
+  samples would fall a second apart from a service that samples by chain time.)
+- `config.open` is 63: the limit, the surcharge and `poke` are stage 2's. A stage 1 driver
+  runs none of the eight, as it does not run `tested-lend-orders-in-part` (23:42).
+
+HOW A TAKE PAST THE LIMIT IS READ (E's mapping). The take names base atoms; T is first
+offered far more than they cost. If it refuses with the limit's words, the step is written
+`refused`. If it takes less than offered and moves less than the take names, the take is
+read from that trade (what T used, never what it was offered). Otherwise the least is found
+as before.
+
+THE STREAMS that read the protections (first pool; times are seconds after the creation):
+- `tested-surcharge-buy`, `tested-surcharge-sell`: one take of 4,000,000 base: fee 1,262,171
+  quote of which surcharge 658,501; fee 8,341 base of which surcharge 4,333;
+- `tested-surcharge-ask-reached-early`: an ask of 300,000 at 151, a buy of 2,800,000:
+  2,628,644 through the pool (its price then 150.79), 171,356 from the order; fee 556,703 of
+  which surcharge 134,937;
+- `tested-surcharge-ask-whole`, `tested-surcharge-bid-whole`: the ask at 151 and a bid for
+  300,011 at 149 (its quote divides), each taken whole inside a take of 4,100,000;
+- `tested-limit-buy`: at 0 a buy of 30,000,000 fills 24,688,797 (fee 91,954,509 of which
+  surcharge 88,065,498), a second buy is refused, a sell of 1,000,000 is taken at the
+  market's fee; at 60 a buy fills 3,224,316 (surcharge 15,220,024); at 600 a poke (the
+  average has gone about 63% of the way to the pool's price, the deviation is 20 times its
+  floor), a buy fills 14,336,482 with no surcharge, a sell of 5,000,000; at 4,200 a buy
+  fills 23,747,941 (surcharge 455,911);
+- `tested-limit-sell`: at 0 a sell of 40,000,000 fills 25,313,763 (fee 613,040 of which
+  surcharge 587,119), a second is refused, a buy of 1,000,000 is taken; at 300 a sell fills
+  10,743,781; at 600 a poke; at 7,800 a sell fills 26,201,104;
+- `tested-limit-order-beyond`: an ask of 2,000,000 at 158 beyond the limit; a buy of
+  30,000,000 fills 26,688,797 (24,688,797 through the pool, the ask whole) and stops; an ask
+  of 1,000,000 at 160 placed then is taken by a buy of 500,000 with the pool standing still
+  (fee 80,081, the market's), and a buy of 2,000,000 gets its last 500,000 and stops.
+
+THE READER'S REFUSALS. Out, where the protections are read: a take with a surcharge or
+stopped, a poke. Still refused everywhere: an entry after a fee (7), leaving and collecting
+(8). Still refused in a plain vector: surcharge, stop, poke (its form cannot carry them).
+New: a take T refuses for another reason than its limit is not written (seen: a sell of
+4,000 base, "trade: below the least order").
+
+THE READER'S NEW CHECKS, each seen red from a fault planted in the READING
+(`a_slip_in_reading_the_protections_turns_one_of_its_checks_red`; the slip in brackets):
+- no order is listed that T holds no more [an order filled whole is kept in the list];
+- the surcharge pots are counted with balances, pool, fee pots and orders, and the fee pot
+  and the surcharge pot move by the fee less its surcharge and by the surcharge [the pot is
+  left out; the surcharge is not read apart; the pots are read without their scale];
+- the taker's balances move by what T took, not by what it was offered [offered read as
+  taken];
+- only the limit's refusal is written [any refusal is written];
+- the limits read are where the average read puts them, worked out again with our port of
+  T's logarithm and power (`clock.rs`) [the average read without its last 16 bits];
+- the deviation read is what the variance read gives [the variance read without 32 bits];
+- the last sample and the running sum read are what the reader's own count of the price and
+  the seconds it stood gives (`Sampling`) [the sample read from the price now; a poke
+  written and not handed to T].
+
+### THIS MODEL BESIDE THE VECTORS (c)
+
+`side_by_side` runs each of the ten streams through this model alone, as a driver would
+(every open order claimed after a take; default parameters), and sets each step beside the
+vector's: the step's answer, what every balance moved by, the pool, all that is kept of fees
+(our fee pots; T's fee pots and surcharge pots together), the average. Every step at which
+the two differ is in `PINNED` with both sides (27 lines;
+`the_further_streams_differ_from_the_tested_model_where_pinned`, red also when a take here
+loses its fee). After a stream's first such step the two pools stand apart, so its later
+lines are the same kinds again from other places. Nothing of ours is mended.
+
+WHAT THE REBUILD HAS TO CLOSE, a kind at a time (figures from equal pools):
+- 5, THE SURCHARGE (C). A buy of 4,000,000: the same 602,409,639 quote for it; fee 602,410
+  here, 1,262,171 there. A sell: fee 4,000 here, 8,341 there. Where an order whose quote
+  divides is taken whole inside such a take (4,100,000 against the ask at 151: 3,800,000
+  through the pool in both) the fee differs, 617,475 here and 1,163,031 there, and nothing
+  else beyond the atoms of 1, 2, 3.
+- 9, THE LIMIT'S PLACE (B). A buy of 30,000,000: 12,270,403 filled here, 24,688,797 there. A
+  sell of 40,000,000: 12,739,366 and 25,313,763. With OUR `speed_ppm` set to T's 50,000
+  (`finding_at_the_same_number_the_limit_still_stands_elsewhere_here`): 24,099,927 against
+  24,688,797, and 25,978,351 against 25,313,763: a straight 5% of the price here, e^0.05 on
+  the reserve there. Both refuse the next take that way; both fill orders beyond.
+- 10, AN ORDER REACHED BEFORE ITS PRICE (C, `v_lim_fee`). An ask at 151, a buy of 2,800,000:
+  here all through the pool (421,179,303 quote, fee 421,180); there 2,628,644 through the
+  pool and 171,356 from the order (421,210,554 quote, fee 556,703).
+- 11, A BID TAKEN WHOLE (F iii), a bid for 300,011 base at 149.75 inside a sell of
+  1,150,000. There the order gets 300,012 base for its 44,926,648 quote and 849,988 go
+  through the pool. Here the level takes 300,011 for 44,926,647 (the maker is paid 300,010
+  of them, the atom of 3), the last quote atom goes back to the maker with his claim,
+  849,989 go through the pool, and the taker ends with 172,316,716 quote, 148 atoms more
+  than there. This one is a stage 1 take: see the file's line above.
+- 12, THE LEAST TAKE. A take that hands under 10,000 atoms is refused there (`min_trade`);
+  here a sell of 4,000 base is taken (599,997 quote, fee 4)
+  (`finding_a_take_handing_under_ten_thousand_atoms_is_refused_there_alone`). Also a stage 1
+  take; no vector made by T can hold it (the reader does not write such a refusal).
+- 13, THE GRID FAR FROM THE AVERAGE (A). An ask at 631/4 (157.75, 5.2% over the average) is
+  refused there; one step on, at 632/4, it rests. Here the ask at 631/4 rests, and a buy
+  that goes past our limit takes it
+  (`finding_far_from_the_average_an_order_must_be_on_a_coarser_grid_there`).
+- 1, 2, 3 show on every line (the fee's base, the pool's rounding, the maker's atom); they
+  leave with the stage 1 alignment.
+AGREES TODAY: the slow average. After a buy of 1,000,000, 600 s and a poke it is
+2,035,245,464,977,118 in both, and after 45 s more and a sell 2,035,267,063,820,745
+(`the_slow_average_is_the_same_in_both`; our planted `ClockIgnoresGap` and
+`AverageAfterTrade` each part them).
+NOT COMPARED: no chase (it needs a cover); the deviation (ours keeps none).
+
+WHY THESE STREAMS ARE NOT PUT THROUGH THE JUDGE'S OWN COMPARISON (`judge`, the carried
+differences): it was made for differences of atoms. Its rule for T's fee counts a take's
+pool part as one piece, and T rounds each of two pool legs: on `tested-ask-filled-whole` it
+stops at T's fee, "it is 172859, the rule gives 172858". That is the judge's limit, not a
+difference of the models; the rule leaves the judge with the four carried differences.
+
+CORRECTION to the section of 23:57, F (iii), and to my message at its commit. It said the
+quote atom a bid taken whole leaves in the level "goes to the fee pot when the generation is
+swept (E5)". The run shows it goes back to the maker: a claim on a closed level gives the
+order what is left of it (`settle`, model.rs:1843-1881). The text there is corrected.
