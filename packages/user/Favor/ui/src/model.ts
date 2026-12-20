@@ -31,8 +31,8 @@ export type Profiles =
     /** Asked; no answer yet (the person may be deciding). */
     | { state: "asking" }
     | { state: "shown" }
-    /** Profiles said no, in `text`. `hop`: on a page of its own, what `proceed` takes to go and decide. `again`: it was asked again and still said no. */
-    | { state: "refused"; text: string; hop?: string; again: boolean };
+    /** Profiles said no, in `text`. `again`: it was asked again and still said no. */
+    | { state: "refused"; text: string; again: boolean };
 
 export type Listed<T> = { rows: T[]; more: boolean; end: string | null; busy: boolean; failure: string };
 
@@ -306,10 +306,9 @@ export class Model {
             if (mine !== this.session) return;
             this.asking = false;
             // Profiles' no, in its words. The batch stays wanted: "ask again" asks for it.
-            const needs = (error as { needs?: { hop?: string } } | null)?.needs;
             // (Whatever was remembered is over: the next opening asks nothing by itself.)
             if (this.snapshot.user) this.remembered.set(this.snapshot.user, false);
-            this.set({ profiles: { state: "refused", text: why(error), ...(needs?.hop ? { hop: needs.hop } : {}), again } });
+            this.set({ profiles: { state: "refused", text: why(error), again } });
         }
     }
 
@@ -318,8 +317,7 @@ export class Model {
         const refused = this.snapshot.profiles;
         if (refused.state !== "refused") return;
         this.pressed = true;
-        // On a page of its own the decision is made at Profiles' own page: the library goes there.
-        if (refused.hop && this.plugin.proceed) return this.plugin.proceed({ hop: refused.hop });
+        // (In Home, where this page runs, Profiles' own page comes up over this one when it has to ask: the call waits.)
         void this.askProfiles(true);
     }
 

@@ -29,8 +29,6 @@ let copied: string[] = [];
 const settle = async () => {
     for (let i = 0; i < 30; i++) await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
 };
-/** Where the library was sent (the hops the page handed to `proceed`: the wallet's pages), in the order it was. */
-let left: string[] = [];
 /** What a framed page asked the dock to show: (app, path), in order. */
 let opened: string[][] = [];
 /** The page's own address in these tests: the bridge's host of a network. */
@@ -91,8 +89,6 @@ const show = async (plugin: FakePlugin, address = "/", framed = false) => {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
-    // (Where the page hands a need back to the library, the hop is where the library would go.)
-    plugin.proceeded = left;
     await act(async () => root!.render(<App plugin={plugin} framed={framed} windows={win.windows} pause={() => Promise.resolve()} openApp={(app, path) => opened.push([app, path])} />));
     await settle();
 };
@@ -156,7 +152,6 @@ const full = (user = "bob") => {
 beforeEach(() => {
     document.body.innerHTML = "";
     copied = [];
-    left = [];
     opened = [];
     win = played();
     window.sessionStorage.clear();
@@ -584,8 +579,9 @@ describe("the Token Bridge's front page", () => {
         expect([asked.address, asked.chain, asked.back.startsWith("/?")]).toEqual([PROVIDER, THERE, true]);
         expect(new URLSearchParams(asked.back.slice(2)).get("to")).toBe(`bob@${PROVIDER}`);
         expect(words(one("no-relay"))).toBe("No relay exists to this network. Would you like to create one? Create");
-        await press(one("create-relay"));
-        expect(left).toHaveLength(1);
+        // (Create is a link to the relay app's own page for that network; the page hands nothing to the library.)
+        expect(one("create-relay")!.tagName).toBe("A");
+        expect(one("create-relay")!.getAttribute("href")).toContain(encodeURIComponent(PROVIDER));
         expect(plugin.made("send")).toEqual([]);
         // BACK, the relay made: the same presses go on as for any network.
         delete plugin.refuse.relay_to;
@@ -1266,13 +1262,9 @@ describe("the token to send", () => {
             await press(one("ask-balances"));
             // THE WALLET'S OWN SENTENCE, without the kind and the id; not a refusal.
             expect(notes(section("send"))).toEqual([["bridge asks to read, on this device: your balances; which tokens you have accepted or rejected: that is yours to decide, in tokens", false]]);
-            // Nothing happens by itself: the person presses.
-            expect(left).toEqual([]);
-            const buttons = all("decide-in-wallet", section("send"));
-            expect(buttons.map((button) => words(button))).toEqual(["Decide in your wallet"]);
-            await press(buttons[0]);
-            // THE SAME MECHANISM AS A SEND'S: the wallet's approval page, in this tab. No other tab.
-            expect(left).toEqual(["https://tokens.chain-a.example/approve.html?request=r41&user=alice"]);
+            // The page offers no way to the wallet's page (in Home the wallet's page comes up by itself), and opens no tab.
+            expect(all("decide-in-wallet", section("send"))).toEqual([]);
+            expect(one("needs-you")).toBeNull();
             expect(opened).toEqual([]);
             // Decided there (granted), and back: the button has the list.
             delete plugin.refuse.ask_balances;
@@ -1713,7 +1705,6 @@ describe("a narrow screen", () => {
 describe("a send the wallet has to ask the person about", () => {
     const NEEDS = "needs-user: tokens Zq3_k-81AbCdEfGh: bridge asks to move 10.00 cfe: that is yours to decide, in tokens";
     const WALLETS = "bridge asks to move 10.00 cfe: that is yours to decide, in tokens";
-    const APPROVAL = "https://tokens.chain-a.example/approve.html?request=Zq3_k-81AbCdEfGh&user=alice";
     const HOSTS = "declined: this needs your confirmation, which this client cannot ask for yet";
     const SEND = { method: "send", args: { token: "7", amount: "10", to_chain: THERE, receiver: "bob", days: 3, from: OWN } };
     const DRAFT = "bridge:send-draft:alice";
@@ -1743,31 +1734,22 @@ describe("a send the wallet has to ask the person about", () => {
         await fillSend();
         await sendThrough();
         expect(plugin.acts()).toEqual([...FIRST, SEND]);
-        expect(left).toEqual([]);
         expect(window.sessionStorage.getItem(DRAFT)).toBeNull();
     });
 
-    it("shows the wallet's own sentence, says what happens next, and keeps what was entered", async () => {
+    it("shows the wallet's own sentence, with no button to the wallet's page, and keeps what was entered", async () => {
         const plugin = await asked();
         expect(plugin.acts()).toEqual([...FIRST, SEND]);
         // The wallet's sentence, without the kind and the id; it is not a refusal.
         expect(notes(section("send"))).toEqual([[WALLETS, false]]);
-        expect(words(one("needs-you"))).toBe("You are taken to your wallet to decide, and brought back here. What you entered is kept. Decide in your wallet");
-        expect(one("needs-you")!.dataset).toMatchObject({ app: "tokens" });
-        // Nothing left by itself, the form is as typed, and it is kept for this account.
-        expect(left).toEqual([]);
+        expect(one("needs-you")).toBeNull();
+        expect(one("decide-in-wallet")).toBeNull();
+        // The form is as typed, and it is kept for this account.
         expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
         // (With when it was kept: one kept long ago is not sent by itself.)
         expect(JSON.parse(window.sessionStorage.getItem(DRAFT)!)).toEqual({ token: "cfe", id: 7, amount: "10", chain: THERE, provider: PROVIDER, receiver: "bob", days: "3", from: OWN, label: "cfe", again: false, at: expect.any(Number) });
         expect(one("send-receipt")).toBeNull();
     });
-
-    it("AS THE TOP WINDOW the button goes to the wallet's approval page: the request and the account, nothing else", async () => {
-        await asked();
-        await press(one("decide-in-wallet"));
-        expect(left).toEqual([APPROVAL]);
-    });
-
 
     it("BACK FROM THE WALLET the form is as it was left, the address is the page's own, and the send is asked again ONCE by itself", async () => {
         const first = await asked();
@@ -1804,22 +1786,19 @@ describe("a send the wallet has to ask the person about", () => {
         expect(plugin.made("send")).toHaveLength(1);
         expect(notes(section("send"))).toEqual([["You declined it in your wallet. Nothing was sent.", true]]);
         expect(one("decide-in-wallet")).toBeNull();
-        expect(left).toEqual([]);
         expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
         expect(window.sessionStorage.getItem(DRAFT)).toBeNull();
     });
 
-    it("back, and the wallet STILL asks: the same button, and no second try by itself", async () => {
+    it("back, and the wallet STILL asks: its sentence again, and no second try by itself", async () => {
         await asked();
         await again();
         const plugin = new FakePlugin("alice");
         plugin.refuse.send = NEEDS;
         await show(plugin, "/?back=send");
-        // Tried once by itself; the wallet asks again; the button is there again.
+        // Tried once by itself; the wallet asks again.
         expect(plugin.made("send")).toHaveLength(1);
         expect(notes(section("send"))).toEqual([[WALLETS, false]]);
-        await press(one("decide-in-wallet"));
-        expect(left).toEqual([APPROVAL]);
         await again();
         // BACK A SECOND TIME: the form is restored and NOTHING is sent by itself; the person presses.
         const second = new FakePlugin("alice");
@@ -1896,9 +1875,8 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
         await press(one("take-back"));
         await press(one("receive"));
         expect(plugin.acts().map((call) => call.method)).toEqual(["take", "take_back", "receive"]);
-        expect(left).toEqual([]);
     });
-    it("TAKE that the wallet has to ask about: the wallet's own sentence and one button to the wallet's approval page, nothing by itself", async () => {
+    it("TAKE that the wallet has to ask about: the wallet's own sentence, and no button to the wallet's page", async () => {
         const plugin = full("alice");
         plugin.refuse.take = NEEDS;
         await show(plugin);
@@ -1906,12 +1884,8 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
         expect(plugin.made("take")).toEqual([{ token: 12 }]);
         // Not a refusal: the wallet's sentence, without the kind and the id.
         expect(notes(section("received"))).toEqual([[WALLETS, false]]);
-        expect(one("needs-you", section("received"))!.dataset).toMatchObject({ app: "tokens" });
-        // (Nothing was typed for a take: nothing is said to be kept.)
-        expect(words(one("needs-you", section("received")))).toBe("You are taken to your wallet to decide, and brought back here. Decide in your wallet");
-        expect(left).toEqual([]);
-        await press(one("decide-in-wallet", section("received")));
-        expect(left).toEqual(["https://tokens.chain-a.example/approve.html?request=Acc3pt_0123456789&user=alice"]);
+        expect(one("needs-you", section("received"))).toBeNull();
+        expect(one("decide-in-wallet", section("received"))).toBeNull();
         // What is held stays listed.
         expect(words(one("deposit"))).toBe("2.00 cfe Take into balance");
     });
@@ -1976,14 +1950,14 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
             later.mockRestore();
         }
     });
-    it("back, and the wallet asks the second thing (to bring it home, after holding it): its sentence and the button again, and the take is kept again for that return", async () => {
+    it("back, and the wallet asks the second thing (to bring it home, after holding it): its sentence, and the take is kept again for that return", async () => {
         await pressedTake();
         const plugin = full("alice");
         plugin.refuse.take = "needs-user: tokens H0me_0123456789ab: bridge asks to move 2.00 #12: that is yours to decide, in tokens";
         await show(plugin, "/?back=take-12");
         expect(plugin.made("take")).toHaveLength(1);
         expect(notes(section("received"))).toEqual([["bridge asks to move 2.00 #12: that is yours to decide, in tokens", false]]);
-        expect(one("needs-you", section("received"))!.dataset).toMatchObject({ app: "tokens" });
+        expect(one("needs-you", section("received"))).toBeNull();
         expect(window.sessionStorage.getItem(TAKE)).toBeTruthy();
     });
     it("a take that went through, or was refused, keeps nothing", async () => {

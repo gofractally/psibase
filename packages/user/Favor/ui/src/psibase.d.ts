@@ -9,7 +9,6 @@ export interface ClientPlugin<M, E> {
     state(): ClientPluginState;
     onState(handler: (state: ClientPluginState) => void): () => void;
     onSession(handler: (state: ClientPluginState) => void): () => void;
-    proceed(need: { hop: string }): void;
 }
 /** This page's app's client plugin: one connection per page. */
 export function clientPlugin<M = Record<string, { args: object; result: unknown }>, E = Record<string, object>>(): ClientPlugin<M, E>;

@@ -127,11 +127,6 @@ export class FakePlugin implements BridgePlugin {
     /** A network's picture as the plugin answers it, by its id; none: refused. */
     logos: Record<string, { image: string; content_type: string }> = {};
     relayTo: Record<string, { chain: string; name: string; usable: boolean }> = {};
-    /** The hops the page handed back on the person's press (`proceed`), in order. */
-    proceeded: string[] = [];
-    proceed(need: { hop: string }) {
-        this.proceeded.push(need.hop);
-    }
     /**
      * WHAT THE PLUGIN READS A TYPED TOKEN AS (its one reading: `preview`,
      * `send`, `about`), where a test says: by the text, trimmed and in small
@@ -206,8 +201,8 @@ export class FakePlugin implements BridgePlugin {
         this.calls.push({ method, args: args as Record<string, unknown> });
         const refusal = this.refuse[method];
         if (refusal) {
-            // ANOTHER APP NEEDS THE PERSON: as the library reports it on a page of its own host (`needsUser`). The hop
-            // is the supervisor's and opaque to the page; here it reads as where it leads, so that a test can say so.
+            // ANOTHER APP NEEDS THE PERSON: as the library reports it (`needsUser`). The page reads the app and the
+            // sentence only.
             const needs = /^needs-user: ([a-z][a-z0-9-]*) ([A-Za-z0-9_-]+): /.exec(refusal);
             const error = new Error(refusal);
             if (needs) Object.assign(error, { name: "ClientPluginError", needs: { app: needs[1], hop: `https://${needs[1]}.chain-a.example/approve.html?request=${needs[2]}&user=${this.user}` } });

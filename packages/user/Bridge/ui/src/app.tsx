@@ -13,14 +13,13 @@ import { type NeedsUser, dock, needsUser } from "@psibase/common-lib";
 import { backToSend, backToTake, handedOver as handedOverForm, keepDraft, keepTake, linkDoes, takeDraft, takeKeptTake } from "@/lib/ask";
 import * as P from "@/lib/portal-words";
 import { TO_WORDS, leaveField, quietProps } from "@/lib/quiet";
-import { HISTORY as HISTORY_PATH, SEND as SEND_PATH, leaving, leftFor } from "@/lib/routes";
+import { HISTORY as HISTORY_PATH, SEND as SEND_PATH, leftFor } from "@/lib/routes";
 import { type Other, type Windows, browserWindows, dockWindows, otherWindow } from "@/lib/other";
 import { type BridgePlugin, type Network, OWN_BALANCE, fromPlugin, type PaidFrom, type Progress, STATE, type UsedProvider, type Waiting, sameTag } from "@/lib/plugin";
 import { type Ask, type Post, type Posted, newId, readMessage, receiverAt } from "@/lib/talk";
 import {
     CANNOT_ASK_YET,
     APPROVED_NOT_SIGNED,
-    DECIDE_IN_WALLET,
     DEFAULT_DAYS,
     CANCEL_TRANSFER,
     DETAILS,
@@ -108,7 +107,6 @@ import {
     waitingAnswer,
     whatOpens,
     windowClosed,
-    youComeBack,
 } from "@/lib/words";
 
 import { AccountMenu } from "@shared/components/account-menu";
@@ -134,7 +132,7 @@ const MAX_WAIT_SECONDS = 60;
 const DAYS_REFUSED = "a transfer is given 1 to 22 days to be received";
 
 /** A sentence after a press: green, or the refusal in red; and what to do where a host is not allowed. */
-const Note = ({ said, provider, decide, typed = false }: { said?: Said; provider?: string; decide?: (need: NeedsUser) => void; /** The person typed what is asked about (a send's form). */ typed?: boolean }) => {
+const Note = ({ said, provider }: { said?: Said; provider?: string }) => {
     if (!said || !said.text) return null;
     return (
         <div className="space-y-2 text-sm" data-testid="note" data-bad={said.bad ? "true" : "false"}>
@@ -142,15 +140,6 @@ const Note = ({ said, provider, decide, typed = false }: { said?: Said; provider
             <p role={said.bad ? "alert" : "status"} className={`[overflow-wrap:anywhere] ${said.bad ? "text-destructive" : said.need ? "" : "text-emerald-700 dark:text-emerald-400"}`}>
                 {said.text}
             </p>
-            {/* ANOTHER APP NEEDS THE PERSON (lib/ask.ts): its own sentence above, and the one way there. */}
-            {said.need && decide && (
-                <div className="bg-muted/50 space-y-2 rounded-md border p-3" data-testid="needs-you" data-app={said.need.app}>
-                    <p>{youComeBack(typed)}</p>
-                    <Button type="button" size="sm" data-testid="decide-in-wallet" onClick={() => decide(said.need as NeedsUser)}>
-                        {DECIDE_IN_WALLET}
-                    </Button>
-                </div>
-            )}
             {said.allow !== undefined && (
                 <div className="bg-muted/50 space-y-1 rounded-md border p-3" data-testid="allow-help">
                     <p>{CANNOT_ASK_YET}</p>
@@ -307,7 +296,7 @@ export const App = ({
         openApp("relay", path);
     };
     /** The typed address is of a network relay does not know (or cannot use yet): asked whether to create the relay. */
-    const [noRelay, setNoRelay] = useState<{ provider: string; ready: boolean; need?: NeedsUser } | null>(null);
+    const [noRelay, setNoRelay] = useState<{ provider: string; ready: boolean } | null>(null);
     /** This page's own address, without what it was opened with (never the front page's: a reload stays here). */
     const home = view === "history" ? HISTORY_PATH : SEND_PATH;
     // (Arrived on one of the two pages: whatever was kept for a way back is spent.)
@@ -318,21 +307,6 @@ export const App = ({
     const walletSettings = `${window.location.protocol}//tokens.${window.location.host.split(".").slice(1).join(".")}${WALLET_SETTINGS_PATH}`;
     /** The presses that ended with another app needing the person (read by who pressed, after the press). */
     const asked = useRef<Record<string, boolean>>({});
-
-    /**
-     * THE ONE WAY TO THE APP THAT NEEDS THE PERSON, on a page of its own
-     * host: the library is handed the need and goes (it brings the person
-     * back). In the dock no call ends this way: the dock shows that app's
-     * page on top and the call waits.
-     */
-    const decide = useCallback(
-        (need: NeedsUser) => {
-            // (Kept for the way back: where the wallet has no path of its own to return to, it links the front page.)
-            leaving(home);
-            plugin.proceed(need);
-        },
-        [plugin, home],
-    );
 
     /**
      * A press: one call of the plugin. What it answers is said in green
@@ -352,7 +326,9 @@ export const App = ({
                 done = true;
             } catch (error) {
                 const need = needsUser(error);
-                // ANOTHER APP NEEDS THE PERSON: not a refusal. Its own sentence, and the button (`Note`).
+                // ANOTHER APP NEEDS THE PERSON: not a refusal. Its own sentence (`Note`). The page offers no way to
+                // that app's page: in Home, where this page runs, that app's page comes up on top and the call waits,
+                // so no call ends this way there.
                 if (need) say(key, { text: need.sentence, bad: false, need });
                 // THE BROWSER HOST cannot sign a transaction two apps add to yet: said plainly.
                 else if (hostCannotConfirm(error)) say(key, { text: key === "send" ? APPROVED_NOT_SIGNED : NOT_SIGNED, bad: true });
@@ -708,7 +684,7 @@ export const App = ({
             // bridge's plugin), now that the address's own window said which network it is: nothing on this network
             // binds an address to a network. Where there is none the relay app has written the request down and
             // its own page makes one: the person is asked whether to, and comes back to this form as it was typed.
-            const none = (found: { ready: boolean; need?: NeedsUser }) => {
+            const none = (found: { ready: boolean }) => {
                 setGoing(null);
                 say("send", null);
                 setNoRelay({ provider: asking.provider, ...found });
@@ -719,7 +695,8 @@ export const App = ({
                 if (!relay.usable) return none({ ready: false });
             } catch (error) {
                 const need = needsUser(error);
-                if (need) return none({ ready: true, need });
+                // (The relay app asks for the person: Create is the link to its page.)
+                if (need) return none({ ready: true });
                 // (The relay app could not say: its own list of networks is read instead, and Create is a link to its page.)
                 const known = networks.find((network) => network.chain === answer.chain);
                 if (!known || !P.canSend(known)) return none({ ready: !known });
@@ -866,7 +843,7 @@ export const App = ({
                     <Section id="send" title={TITLES.send} help={SEND_HINTS.join(" ")}>
                         <form className="space-y-3" onSubmit={send}>
                             {filledByLink && <p role="status" className="bg-muted/50 rounded-md border p-3" data-testid="filled-by-link">{FILLED_BY_LINK}</p>}
-                            <Note said={said.balances} decide={decide} />
+                            <Note said={said.balances} />
                             {/* TO FIRST: who receives it, as name@network. */}
                                 <div className="space-y-1">
                                     <Label htmlFor="send-to">To</Label>
@@ -981,18 +958,11 @@ export const App = ({
                             <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm dark:border-amber-900 dark:bg-amber-950" role="status" data-testid="no-relay">
                                 <span>{noRelay.ready ? P.NO_RELAY : P.RELAY_NOT_READY}</span>
                                 {noRelay.ready && (
-                                    noRelay.need ? (
-                                        // THE RELAY APP ASKED FOR ITS OWN PAGE: the library goes there (in the dock it comes up on top) and brings the person back.
-                                        <Button type="button" size="sm" data-testid="create-relay" onClick={() => decide(noRelay.need!)}>
+                                    <Button asChild size="sm">
+                                        <a href={`${relaySite}${P.relayAdd(noRelay.provider)}`} onClick={toRelay(P.relayAdd(noRelay.provider))} data-testid="create-relay">
                                             {P.CREATE}
-                                        </Button>
-                                    ) : (
-                                        <Button asChild size="sm">
-                                            <a href={`${relaySite}${P.relayAdd(noRelay.provider)}`} onClick={toRelay(P.relayAdd(noRelay.provider))} data-testid="create-relay">
-                                                {P.CREATE}
-                                            </a>
-                                        </Button>
-                                    )
+                                        </a>
+                                    </Button>
                                 )}
                             </div>
                         )}
@@ -1031,7 +1001,7 @@ export const App = ({
                                 )}
                             </div>
                         )}
-                        <Note said={said.send} provider={going?.provider} decide={decide} typed />
+                        <Note said={said.send} provider={going?.provider} />
                         <Note said={said["send-post"]} />
                         <Note said={said["send-window"]} />
                         {receipt && (
@@ -1072,7 +1042,7 @@ export const App = ({
                                 })}
                             </ul>
                         )}
-                        <Note said={said.received} decide={decide} />
+                        <Note said={said.received} />
                     </Section>
                 )}
 
