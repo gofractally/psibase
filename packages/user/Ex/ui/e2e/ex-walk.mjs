@@ -240,6 +240,10 @@ const ex = (p, page, scope) => {
             }
             await until(`market ${id} shown`, async () => (await x.shown()) === id);
         },
+        /** The form's Advanced fold, opened where it is closed: an order's kind and its time, a market order's worst price and All or nothing are inside it. */
+        advanced: async () => {
+            if ((await x.scope.locator("#adv").getAttribute("aria-expanded")) !== "true") await x.press("#adv", "the form: Advanced");
+        },
         /** The order form: a side, limit or market, and its fields typed. */
         order: async ({ side, kind, price, amount, worst }) => {
             await x.section("order");
@@ -248,7 +252,10 @@ const ex = (p, page, scope) => {
             if ((await x.scope.locator(`.types button:nth-child(${nth})`).getAttribute("aria-pressed")) !== "true") await x.press(`.types button:nth-child(${nth})`, `the form: ${kind === "market" ? "Market" : "Limit"}`);
             if (price !== undefined) await x.type("#price", price, "the form: the price");
             await x.type("#amount", amount, "the form: the amount");
-            if (worst !== undefined) await x.type("#worst", worst, "the form: the worst price");
+            if (worst !== undefined) {
+                await x.advanced();
+                await x.type("#worst", worst, "the form: the worst price");
+            }
         },
         /** The Balances rows AS THEY ARE DRAWN NOW, looked at and nothing pressed: token id, Available, and every cell's words (the fourth: In wallet). */
         rows: () =>
@@ -947,6 +954,7 @@ try {
         one.markPrompts();
         const pushes = one.pushes.length;
         await exOne.order({ side: "BUY", kind: "limit", price: "1.25", amount: "4" });
+        await exOne.advanced();
         await exOne.choose("#expires", "custom", "the form: Expires");
         // THE DEVICE'S TIME, not UTC's: the digits a person there would type. The device's zone is what the PAGE has
         // (the walk asks the browser for `ZONE`; where the app's frame under the dock is not given it, the frame has
