@@ -6872,3 +6872,68 @@ pots.
 
 THE SAME KIND OF ACCOUNT in T, for whoever reads its balance sheet (check.rs:30): `fees`,
 `surcharge`, `fill_dust`, the dust in `rq.held`: booked, and paid by no action.
+
+## 19 Dec, 23:42: THE TESTED MODEL'S OWN ANSWERS AS VECTORS (`vectors/tested/*.tvec.json`)
+
+COORDINATOR (19 Dec): "the judge writes T's OWN answers as vectors: a no-borrow stream and,
+after every step, every balance, share count, pool figure and fill AS T HAS THEM (no
+difference added) ... These vectors are what the stage 1 builder will build against." And:
+"T-made vectors only for streams where 7 and 8 cannot arise ... No vector made by T holds an
+entry after fees or a collect."
+
+WHERE: eight files in `packages/user/Ex/vectors/tested/`, written by the judge
+(`EX_JUDGE_WRITE=1`, test `the_tested_vectors_are_the_files`; without the switch the same test
+fails if a file is not what the judge writes now). Never edited by hand.
+
+WHY A FORM OF ITS OWN ("tested 1"). A stage 1 vector is compared whole by `ex-vec check`:
+every transfer with its data, every event with every field, the final rows by address, the
+book with each generation's figures; a vector that leaves one out fails. Those are shapes of
+this service, and T has none of them (one holding a token, makers paid at once, no
+generations), so T cannot state them. The form is the smallest that carries what T does have:
+- the head and the steps of a stage 1 vector word for word (`tokens`, `accounts`, `funds`,
+  `config`, and per step `time`, `sender`, `action`, `args`), so a driver runs them as it runs
+  any vector;
+- per step, in place of `expect`, a `tested` object: `balances` (every account, both tokens),
+  `shares` (every account), `pool` (`base`, `quote`, `feeBase`, `feeQuote`, `shares`,
+  `product`: the kept product of 2), `orders` (every order still resting and the atoms it
+  still offers), and the step's own answer: `fill` of a take (base, quote, fee, and the parts
+  through the pool and through the orders), `entered` of an entry, `order` of a placement;
+- each file says how to read it (`how`) and which of 1 to 4 it bears on (`bears`).
+The files end in `.tvec.json`: `ex-vec`, the service's build and the stress tool read only
+names ending in `.vec.json`, so none of them picks these up (`ex-vec check` still counts 233).
+
+HOW A DRIVER COMPARES: after each step, what `tested` states. A maker's earnings count as his
+at once (T pays makers when the order is filled): a driver claims every open order after a
+take before it compares balances. The 1,000 shares T locks are counted as the creator's.
+Orders are numbered from 1 in the order they are placed.
+
+THE STREAMS (pool of 1,000,000,000 base and 150,000,000,000 quote, fee 0.1%):
+- `tested-first-buy`, `tested-first-sell`: one take of 1,000,000 base atoms (1, 2);
+- `tested-pool-legs`: 24 pool takes by two people with time between (1, 2);
+- `tested-orders-as-found`: the judge's order stream, where finding 3 and 4 were seen (the
+  sell that reaches the bid moves 466,670 base atoms through the pool);
+- `tested-orders-in-part`: the same shape with sizes that do not divide (1 to 4);
+- `tested-hand-over`: four takes that each go from the pool to an order, two each way (2, 3, 4);
+- `tested-lend-orders-in-part`: lend orders taken as resting orders are, nobody borrowing; it
+  needs stage 2's lend orders (`config.open`), so it is not for the stage 1 branch alone;
+- `tested-entry-first`: two entries before any fee is earned, then pool legs priced from the
+  product each entry sets again (2).
+Each of these streams also runs through the judge today (ours against T with the carried
+differences), and our planted `TakeFeeNotTaken` turns each red there.
+
+NOT WRITTEN, and refused by the reader if a stream asks: an entry after a fee was earned (7),
+leaving and collecting (8), a take T adds a surcharge to (5), a poke (no stage 1 action). In
+the judge the steps of 7 and 8 keep their stated difference as OUR rule, each with its
+`finding_...` test.
+
+THE READER'S OWN CHECKS (the mapping can be wrong where T is right). After every step: no
+atom of either token is lost or made between balances, pool, fee pots and orders; the shares
+add up. Of a take: the taker's balances move by what T's trade says, its parts add up, and
+one atom less handed would not move as much. Of an order: it rests at the price it names and
+offers the base atoms it names. Of a cancel: it gives back what the order offered. Of an
+entry: it costs the base atoms it names. PLANTED IN THE READING (`Slip`, never in T), each
+turning one check red in `a_slip_in_the_reading_turns_one_of_its_checks_red`: an order one
+tick off; a bid's quote rounded down; a take one atom over the least; the locked shares left
+out; the fee pots read without their scale; every balance read from the next account. A
+seventh slip takes the reader's refusals out and is seen by
+`the_reader_writes_nothing_the_tested_model_did_not_test`.

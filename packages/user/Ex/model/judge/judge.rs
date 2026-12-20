@@ -101,6 +101,7 @@ use ex_model::stage2::Action2;
 use ex_model::{Address, Ledger, Model, Outcome, Pair, Ratio, Token};
 use exchange_margin_model::model as tm;
 use exchange_margin_model::params::Params;
+use serde_json::{json, Value};
 
 const BASE: u32 = 1;
 const QUOTE: u32 = 2;
@@ -235,6 +236,54 @@ fn by_rule(what: &str, charged: u64, rule: u64) -> Result<(), String> {
     } else {
         Err(format!("{what}: it is {charged}, the rule gives {rule}"))
     }
+}
+
+/// TAKES: whether `reach` holds of the trade the tested model would make of `handed`.
+fn reaches(
+    t: &tm::Market,
+    who: usize,
+    sell: usize,
+    handed: u64,
+    reach: &dyn Fn(&Tested) -> bool,
+) -> bool {
+    let mut probe = t.clone();
+    let trade = tm::Action::Trade {
+        acct: who,
+        sell,
+        amount: handed,
+        min_out: 0,
+    };
+    probe
+        .apply(&trade)
+        .ok()
+        .and_then(|_| trade_of(&probe))
+        .is_some_and(|t| reach(&t))
+}
+
+/// TAKES: the least the tested model must be handed for `reach` to hold of its trade, found
+/// by halving between nothing and `most`.
+fn least_handed(
+    t: &tm::Market,
+    who: usize,
+    sell: usize,
+    most: u64,
+    reach: &dyn Fn(&Tested) -> bool,
+) -> Result<u64, String> {
+    if !reaches(t, who, sell, most, reach) {
+        return Err(format!(
+            "the tested model does not move as much, handed up to {most}"
+        ));
+    }
+    let (mut low, mut high) = (0, most);
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        if reaches(t, who, sell, mid, reach) {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    Ok(high)
 }
 
 struct Both {
@@ -425,35 +474,7 @@ impl Both {
         most: u64,
         reach: impl Fn(&Tested) -> bool,
     ) -> Result<u64, String> {
-        let tries = |handed: u64| {
-            let mut probe = self.t.clone();
-            let trade = tm::Action::Trade {
-                acct: who,
-                sell,
-                amount: handed,
-                min_out: 0,
-            };
-            probe
-                .apply(&trade)
-                .ok()
-                .and_then(|_| trade_of(&probe))
-                .is_some_and(|t| reach(&t))
-        };
-        if !tries(most) {
-            return Err(format!(
-                "the tested model does not move as much, handed up to {most}"
-            ));
-        }
-        let (mut low, mut high) = (0, most);
-        while high - low > 1 {
-            let mid = low + (high - low) / 2;
-            if tries(mid) {
-                high = mid;
-            } else {
-                low = mid;
-            }
-        }
-        Ok(high)
+        least_handed(&self.t, who, sell, most, &reach)
     }
 
     fn take(&mut self, who: usize, buy: bool, amount: u64) -> Result<(), String> {
@@ -1244,4 +1265,720 @@ fn finding_a_leaver_holds_one_base_atom_more_here_after_the_last_collect() {
         "step 7 (Collect(4)): other's base: ours moved by -4302206, tested by -4302207; the fills explain 0 between them, his open orders up to 0 less here",
         Fault::SliceIgnoresGapCap,
     );
+}
+
+// ------------------------------------------------------------------------------------------
+// THE TESTED MODEL'S OWN ANSWERS, WRITTEN AS VECTORS (`vectors/tested/*.tvec.json`)
+//
+// The stage 1 builder builds the spot arithmetic of the tested model against these. A vector
+// holds a stream with no borrow and, after every step, what the TESTED model holds: every
+// balance, every share count, the pool's figures, every resting order, and each fill. No
+// difference is added: these are not what this model answers today.
+//
+// WHY A FORM OF ITS OWN. A stage 1 vector (`vectors/README.md`) is compared whole: every
+// transfer the service sends with its data, every event with every field, the final rows by
+// address, the book with each generation's figures. Those are shapes of this service. The
+// tested model has none of them (one holding a token, makers paid at once, no generations),
+// so it cannot state them, and the stage 1 runner fails a vector that leaves any of them out.
+// The form here is the smallest that carries what the tested model does have: the head and the
+// steps of a stage 1 vector word for word (`tokens`, `accounts`, `funds`, `time`, `sender`,
+// `action`, `args`), so a driver runs them as it runs any vector, and in place of `expect` a
+// `tested` object. The files end in `.tvec.json`, which no reader of `.vec.json` picks up.
+//
+// WHAT IS NOT WRITTEN, because the tested model did not test it (CONTRACT-NOTES.md, 7 and 8):
+// an entry after a fee was earned, leaving, collecting. Nor a take the tested model adds a
+// surcharge to (5), nor a poke (no stage 1 action). The reader refuses each.
+//
+// THE READER'S OWN CHECKS. The mapping code can be wrong where the tested model is right, so
+// after every step the reader checks what it read: no atom of either token is lost or made
+// between balances, pool, fee pots and orders; the shares add up; a take's balances move by
+// what the tested trade says, its parts add up, and one atom less handed would not move as
+// much; an order rests at the price it names and offers the base atoms it names; a cancel
+// gives back what the order offered; an entry costs the atoms it names. `Slip` plants a fault
+// in the reading; each turns one of these red.
+// ------------------------------------------------------------------------------------------
+
+/// A fault planted in the judge's READING of the tested model: the mapping code, never the
+/// tested model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slip {
+    /// An order is placed one tick from the price it names.
+    TickOneOff,
+    /// A bid's quote is rounded down.
+    BidRoundsDown,
+    /// A take hands one atom more than the least.
+    TakeNotLeast,
+    /// The creator's locked shares are left out.
+    LockForgotten,
+    /// The fee pots are read without their scale of 2^32.
+    PotNotScaled,
+    /// Every balance is read from the next account.
+    BalancesShifted,
+    /// The reader writes what the tested model did not test.
+    NothingRefused,
+}
+
+/// What the tested model holds after a step, in the vector's terms.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Seen {
+    balances: Vec<[u64; 2]>,
+    shares: Vec<u64>,
+    /// Base, quote, the fee pots of base and quote, the shares in all, the kept product.
+    pool: [u128; 6],
+    /// Number, who, the price's `m`, side, lend, the atoms it still offers.
+    orders: Vec<(u64, usize, u64, u8, bool, u64)>,
+}
+
+/// A u64 or u128 of a vector: a decimal string.
+fn s(n: impl ToString) -> Value {
+    Value::String(n.to_string())
+}
+
+/// A step's `tested` object: what the step itself answered, then all the tested model holds.
+fn told(seen: &Seen, own: Option<(&str, Value)>) -> Value {
+    let mut o = serde_json::Map::new();
+    if let Some((key, value)) = own {
+        o.insert(key.into(), value);
+    }
+    let mut balances = vec![];
+    for (i, b) in seen.balances.iter().enumerate() {
+        for (k, token) in [BASE, QUOTE].into_iter().enumerate() {
+            balances.push(json!({ "account": PEOPLE[i], "token": token, "amount": s(b[k]) }));
+        }
+    }
+    o.insert("balances".into(), Value::Array(balances));
+    let shares = seen
+        .shares
+        .iter()
+        .enumerate()
+        .map(|(i, n)| json!({ "account": PEOPLE[i], "amount": s(n) }));
+    o.insert("shares".into(), Value::Array(shares.collect()));
+    let p = seen.pool;
+    o.insert(
+        "pool".into(),
+        json!({ "base": s(p[0]), "quote": s(p[1]), "feeBase": s(p[2]), "feeQuote": s(p[3]), "shares": s(p[4]), "product": s(p[5]) }),
+    );
+    let orders = seen.orders.iter().map(|o| {
+        json!({ "order": s(o.0), "account": PEOPLE[o.1], "side": o.3, "kind": if o.4 { 2 } else { 1 },
+            "limit": { "quote": s(o.2), "base": "4" }, "offers": s(o.5) })
+    });
+    o.insert("orders".into(), Value::Array(orders.collect()));
+    Value::Object(o)
+}
+
+/// The tested model alone, read in the vector's terms.
+struct Reader {
+    t: tm::Market,
+    now: u32,
+    /// Number, who, the price's `m`, side, lend, the tick it was placed at.
+    orders: Vec<(u64, usize, u64, u8, bool, i32)>,
+    placed: u64,
+    slip: Option<Slip>,
+}
+
+impl Reader {
+    fn new(slip: Option<Slip>) -> Reader {
+        // The tested model is made with its pool: it takes the pool from its creator's
+        // wallet, as creating the market does here.
+        let wallets = vec![[RICH, RICH]; PEOPLE.len()];
+        let t = tm::Market::genesis(Params::r4(), &PEOPLE, &wallets, 0, X0, Y0);
+        Reader {
+            t,
+            now: 1,
+            orders: vec![],
+            placed: 0,
+            slip,
+        }
+    }
+
+    fn slips(&self, slip: Slip) -> bool {
+        self.slip == Some(slip)
+    }
+
+    fn see(&self) -> Seen {
+        let n = PEOPLE.len();
+        let from = |i: usize| {
+            if self.slips(Slip::BalancesShifted) {
+                (i + 1) % n
+            } else {
+                i
+            }
+        };
+        // POOL SHARES: the 1,000 the tested model locks are the creator's here.
+        let lock = |i: usize| {
+            if i == 0 && !self.slips(Slip::LockForgotten) {
+                LOCK
+            } else {
+                0
+            }
+        };
+        // FEE POTS: atoms times 2^32 there.
+        let pot = |k: usize| {
+            if self.slips(Slip::PotNotScaled) {
+                self.t.fees[k]
+            } else {
+                self.t.fees[k] >> 32
+            }
+        };
+        let orders = self.orders.iter().map(|&(number, who, m, side, lend, at)| {
+            let hold = if side == BUY { tm::QUOTE } else { tm::BASE };
+            let level = self.t.book[hold].get(&at);
+            let offers = level.and_then(|l| l.makers.get(&who).map(|shares| l.size_of(*shares)));
+            (number, who, m, side, lend, offers.unwrap_or(0))
+        });
+        Seen {
+            balances: (0..n).map(|i| self.t.wallet[from(i)]).collect(),
+            shares: (0..n).map(|i| self.t.eq[i] + lock(i)).collect(),
+            pool: [
+                self.t.res[tm::BASE] as u128,
+                self.t.res[tm::QUOTE] as u128,
+                pot(tm::BASE),
+                pot(tm::QUOTE),
+                self.t.eq_total as u128,
+                self.t.k,
+            ],
+            orders: orders.collect(),
+        }
+    }
+
+    /// The checks that hold of what was read after every step.
+    fn sound(&self, seen: &Seen) -> Result<(), String> {
+        for k in 0..2 {
+            let held: u128 = seen.balances.iter().map(|b| b[k] as u128).sum();
+            // An ask offers base, a bid quote.
+            let offered: u128 = seen
+                .orders
+                .iter()
+                .filter(|o| (o.3 == BUY) as usize == k)
+                .map(|o| o.5 as u128)
+                .sum();
+            let all = held + seen.pool[k] + seen.pool[2 + k] + offered;
+            let given = PEOPLE.len() as u128 * RICH as u128;
+            if all != given {
+                return Err(format!(
+                    "the reading loses or makes {} atoms: balances, pool, fee pot and orders hold {all}, the accounts were given {given}",
+                    NAME[k]
+                ));
+            }
+        }
+        let shares: u128 = seen.shares.iter().map(|n| *n as u128).sum();
+        if shares != seen.pool[4] {
+            return Err(format!("the reading's shares do not add up: the accounts hold {shares}, the pool counts {}", seen.pool[4]));
+        }
+        Ok(())
+    }
+
+    /// One step of a stream: the vector's step, or nothing for time passing.
+    fn step(&mut self, op: Op) -> Result<Option<Value>, String> {
+        let before = self.see();
+        let was = self.t.clone();
+        let refuses = !self.slips(Slip::NothingRefused);
+        let (who, action, args, own) = match op {
+            // TIME.
+            Op::Wait(secs) => {
+                self.now += secs;
+                self.t
+                    .apply(&tm::Action::NewBlock { dt: secs as u64 })
+                    .map_err(|e| e.0.to_string())?;
+                return Ok(None);
+            }
+            // TAKES.
+            Op::Buy(who, base) | Op::Sell(who, base) => {
+                let buy = matches!(op, Op::Buy(..));
+                let (sell, most) = if buy {
+                    (tm::QUOTE, base.saturating_mul(400))
+                } else {
+                    (tm::BASE, base.saturating_mul(2))
+                };
+                let reach = |t: &Tested| {
+                    if buy {
+                        t.out >= base
+                    } else {
+                        t.relay_in + t.book_in >= base
+                    }
+                };
+                let handed = least_handed(&self.t, who, sell, most, &reach)?
+                    + self.slips(Slip::TakeNotLeast) as u64;
+                let trade = tm::Action::Trade {
+                    acct: who,
+                    sell,
+                    amount: handed,
+                    min_out: 0,
+                };
+                self.t
+                    .apply(&trade)
+                    .map_err(|e| format!("the tested model refuses the trade: {}", e.0))?;
+                let t = trade_of(&self.t).ok_or("the tested model made no trade")?;
+                if refuses && (t.surcharge > 0 || t.stopped > 0) {
+                    return Err(format!(
+                        "not written from the tested model: it adds a surcharge of {} or stops with {} unfilled (5)",
+                        t.surcharge, t.stopped
+                    ));
+                }
+                let net = t.relay_in + t.book_in;
+                if t.relay_out + t.book_out != t.out || net + t.fee + t.stopped != t.handed {
+                    return Err(format!(
+                        "the parts of the tested trade do not add up: {t:?}"
+                    ));
+                }
+                if reaches(&was, who, sell, t.handed - 1, &reach) {
+                    return Err(format!(
+                        "the take is not the least: handed {}, one atom less moves as much",
+                        t.handed
+                    ));
+                }
+                // In the vector's terms: base and quote moved, then the pool's and the orders' parts.
+                let (fb, fq, pb, pq, ob, oq) = if buy {
+                    (t.out, net, t.relay_out, t.relay_in, t.book_out, t.book_in)
+                } else {
+                    (net, t.out, t.relay_in, t.relay_out, t.book_in, t.book_out)
+                };
+                if fb != base {
+                    return Err(format!(
+                        "the tested trade moves {fb} base atoms, the take names {base}"
+                    ));
+                }
+                let after = self.see();
+                let (pays, gets) = if buy { (1, 0) } else { (0, 1) };
+                if before.balances[who][pays] != after.balances[who][pays] + (t.handed - t.stopped)
+                    || after.balances[who][gets] != before.balances[who][gets] + t.out
+                {
+                    return Err(
+                        "the taker's balances do not move by what the tested trade says".into(),
+                    );
+                }
+                let worst = if buy {
+                    json!({ "quote": s(u64::MAX), "base": "1" })
+                } else {
+                    json!({ "quote": "1", "base": s(u64::MAX) })
+                };
+                let args = json!({ "market": MK, "mode": 0, "side": if buy { BUY } else { SELL }, "amount": s(base), "worstPrice": worst, "atLeast": "0" });
+                let fill = json!({ "base": s(fb), "quote": s(fq), "fee": s(t.fee),
+                    "pool": { "base": s(pb), "quote": s(pq) }, "orders": { "base": s(ob), "quote": s(oq) } });
+                (who, "take", args, Some(("fill", fill)))
+            }
+            // ORDERS.
+            Op::Bid(who, m, base)
+            | Op::Ask(who, m, base)
+            | Op::LendBid(who, m, base)
+            | Op::LendAsk(who, m, base) => {
+                let side = if matches!(op, Op::Bid(..) | Op::LendBid(..)) {
+                    BUY
+                } else {
+                    SELL
+                };
+                let lend = matches!(op, Op::LendBid(..) | Op::LendAsk(..));
+                let exact = base as u128 * m as u128;
+                let quote = if self.slips(Slip::BidRoundsDown) {
+                    exact / 4
+                } else {
+                    exact.div_ceil(4)
+                };
+                let (hold, amount) = if side == BUY {
+                    (tm::QUOTE, quote as u64)
+                } else {
+                    (tm::BASE, base)
+                };
+                let at = tick(m) + self.slips(Slip::TickOneOff) as i32;
+                let post = if lend {
+                    tm::Action::PostLend {
+                        acct: who,
+                        hold,
+                        tick: at,
+                        amount,
+                    }
+                } else {
+                    tm::Action::Post {
+                        acct: who,
+                        hold,
+                        tick: at,
+                        amount,
+                    }
+                };
+                self.t
+                    .apply(&post)
+                    .map_err(|e| format!("the tested model refuses the order: {}", e.0))?;
+                self.placed += 1;
+                self.orders.push((self.placed, who, m, side, lend, at));
+                if self.t.price(at) != (m as u128) << 46 {
+                    return Err(format!("the order rests at another price in the tested model than the {m}/4 it names"));
+                }
+                let after = self.see();
+                let offers = after.orders.last().expect("the order").5;
+                let buys = if side == BUY {
+                    (offers as u128 * 4 / m as u128) as u64
+                } else {
+                    offers
+                };
+                if buys != base {
+                    return Err(format!("the order offers {offers} atoms, {buys} base atoms at its price, not the {base} it names"));
+                }
+                if before.balances[who][hold] != after.balances[who][hold] + offers {
+                    return Err("the maker's balance does not move by what the order offers".into());
+                }
+                let order = json!({ "market": MK, "mode": 0, "side": side, "amount": s(base),
+                    "limit": { "quote": s(m), "base": "4" }, "kind": if lend { 2 } else { 1 } });
+                (
+                    who,
+                    "placeLimit",
+                    json!({ "order": order }),
+                    Some(("order", s(self.placed))),
+                )
+            }
+            Op::Cancel(who, m, side) => {
+                let i = self
+                    .orders
+                    .iter()
+                    .position(|o| (o.1, o.2, o.3) == (who, m, side));
+                let i = i.ok_or("the stream cancels an order it did not place")?;
+                let (number, at) = (self.orders[i].0, self.orders[i].5);
+                let hold = if side == BUY { tm::QUOTE } else { tm::BASE };
+                let cancel = tm::Action::Cancel {
+                    acct: who,
+                    hold,
+                    tick: at,
+                };
+                self.t
+                    .apply(&cancel)
+                    .map_err(|e| format!("the tested model refuses the cancel: {}", e.0))?;
+                self.orders.remove(i);
+                let after = self.see();
+                if after.balances[who][hold] != before.balances[who][hold] + before.orders[i].5 {
+                    return Err("the cancel does not give back what the order offered".into());
+                }
+                (who, "cancel", json!({ "order": s(number) }), None)
+            }
+            // POOL SHARES: the entry names base atoms; the tested model is asked for the shares
+            // they are worth, and must charge those base atoms.
+            Op::Enter(who, base) => {
+                if refuses && self.t.fees != [0, 0] {
+                    return Err(
+                        "not written from the tested model: an entry after a fee was earned (7)"
+                            .into(),
+                    );
+                }
+                let shares =
+                    (base as u128 * self.t.eq_total as u128 / self.t.res[tm::BASE] as u128) as u64;
+                let enter = tm::Action::AddEquity { acct: who, shares };
+                self.t
+                    .apply(&enter)
+                    .map_err(|e| format!("the tested model refuses the entry: {}", e.0))?;
+                let paid = self.t.events.iter().find_map(|e| match e {
+                    tm::Event::EquityAdded { paid, .. } => Some(*paid),
+                    _ => None,
+                });
+                let paid = paid.ok_or("the tested model added no shares")?;
+                let after = self.see();
+                if refuses && paid[tm::BASE] != base {
+                    return Err(format!(
+                        "the entry does not mean the same in both: {shares} shares cost {} base atoms there, it names {base}",
+                        paid[tm::BASE]
+                    ));
+                }
+                if (0..2).any(|k| before.balances[who][k] != after.balances[who][k] + paid[k])
+                    || after.shares[who] != before.shares[who] + shares
+                {
+                    return Err("the entrant's balances or shares do not move by what the tested entry says".into());
+                }
+                let args = json!({ "market": MK, "token": BASE, "amount": s(base), "atMost": s(u64::MAX) });
+                let entered = json!({ "shares": s(shares), "base": s(paid[tm::BASE]), "quote": s(paid[tm::QUOTE]) });
+                (who, "enterInProportion", args, Some(("entered", entered)))
+            }
+            Op::Poke(_) | Op::Leave(..) | Op::Collect(_) => {
+                if refuses {
+                    return Err("not written from the tested model: a poke is no stage 1 action; leaving and collecting are 8".into());
+                }
+                return Ok(None);
+            }
+        };
+        let after = self.see();
+        self.sound(&after)?;
+        Ok(Some(
+            json!({ "time": self.now, "sender": PEOPLE[who], "action": action, "args": args, "tested": told(&after, own) }),
+        ))
+    }
+}
+
+const MADE: &str = "by model/judge/judge.rs from the tested model (exchange-margin-model at 43d171db86, Params::r4()); never edited by hand";
+const HOW: [&str; 6] = [
+    "This vector holds what the TESTED model answers, not what this model answers today. A driver runs `steps` as it runs a stage 1 vector's (the same `tokens`, `accounts`, `funds`, `time`, `sender`, `action`, `args`) and compares what `tested` states after each step. Nothing else is stated: no transfers, no events, no rows.",
+    "`balances`: every account's spot balance of both tokens. The tested model pays a maker when his order is filled: a driver claims every open order after a take before it compares.",
+    "`shares`: every account's pool shares; the 1,000 the tested model locks are counted as the creator's. `pool`: the reserves, the fee pots, the shares in all, and `product`, the product the pool is priced from.",
+    "`orders`: every order still resting, with the atoms it still offers of the token it offers. Orders are numbered from 1 in the order they are placed.",
+    "`fill` of a take: the base and quote moved (the fee is not in them), the fee, and the parts that went through the pool and through the orders. `entered`: the shares an entry gave and what it cost. `order`: the number of the order placed.",
+    "Every u64 and u128 is a decimal string, as in a stage 1 vector.",
+];
+
+/// The tested model's answers to a stream, as a vector. `Err`: what the reader refuses to
+/// write, or one of its own checks.
+fn tested_vector(
+    name: &str,
+    note: &str,
+    bears: &[&str],
+    stream: &[Op],
+    slip: Option<Slip>,
+) -> Result<Value, String> {
+    let mut r = Reader::new(slip);
+    let first = r.see();
+    r.sound(&first)
+        .map_err(|e| format!("the market's creation: {e}"))?;
+    let create = json!({ "base": BASE, "quote": QUOTE, "baseAmount": s(X0), "quoteAmount": s(Y0), "feePpm": FEE });
+    let mut steps = vec![
+        json!({ "time": 1, "sender": PEOPLE[0], "action": "createMarket", "args": create, "tested": told(&first, None) }),
+    ];
+    for (i, op) in stream.iter().enumerate() {
+        if let Some(step) = r.step(*op).map_err(|e| format!("step {i} ({op:?}): {e}"))? {
+            steps.push(step);
+        }
+    }
+    let lend = stream
+        .iter()
+        .any(|op| matches!(op, Op::LendBid(..) | Op::LendAsk(..)));
+    let config = if lend {
+        json!({ "max_levels": 32, "open": PARTS })
+    } else {
+        json!({ "max_levels": 32 })
+    };
+    let tokens: Vec<Value> = [BASE, QUOTE]
+        .iter()
+        .map(|id| json!({ "id": id, "precision": 4, "listable": true }))
+        .collect();
+    let mut funds = vec![];
+    for who in PEOPLE {
+        for token in [BASE, QUOTE] {
+            funds.push(json!({ "account": who, "token": token, "spot": s(RICH) }));
+        }
+    }
+    Ok(
+        json!({ "v": 1, "form": "tested 1", "name": name, "note": note, "made": MADE, "how": HOW, "bears": bears,
+        "config": config, "tokens": tokens, "accounts": PEOPLE, "funds": funds, "steps": steps }),
+    )
+}
+
+fn without_pokes(stream: Vec<Op>) -> Vec<Op> {
+    stream
+        .into_iter()
+        .filter(|op| !matches!(op, Op::Poke(_)))
+        .collect()
+}
+
+/// The streams written as vectors: name, note, the numbers of CONTRACT-NOTES.md ("the tested
+/// spot arithmetic") each bears on, the stream.
+fn vector_streams() -> Vec<(&'static str, &'static str, Vec<&'static str>, Vec<Op>)> {
+    vec![
+        (
+            "tested-first-buy",
+            "One buy of 1,000,000 base atoms from the first pool: the fee as a part of what is handed over, the pool leg from the kept product.",
+            vec!["1", "2"],
+            vec![Op::Buy(TAKER, 1_000_000)],
+        ),
+        (
+            "tested-first-sell",
+            "One sell of 1,000,000 base atoms into the first pool: the fee is of the base handed over.",
+            vec!["1", "2"],
+            vec![Op::Sell(TAKER, 1_000_000)],
+        ),
+        (
+            "tested-pool-legs",
+            "24 takes through the pool alone by two people, buys and sells in turn, with time between. After every leg the pool's quote is the kept product over its base, rounded up: an atom one leg rounds is given back by the next.",
+            vec!["1", "2"],
+            without_pokes(pool_stream()),
+        ),
+        (
+            "tested-orders-as-found",
+            "The judge's order stream: an ask at 150.25 and a bid at 149.75 by one maker, a buy that reaches the ask, a buy inside it, a sell through the pool, a sell that reaches the bid, both orders cancelled, a last buy. The maker is paid all the taker pays for the order's part. The sell that reaches the bid moves 466,670 base atoms through the pool.",
+            vec!["1", "2", "3", "4"],
+            without_pokes(order_stream(false)),
+        ),
+        (
+            "tested-orders-in-part",
+            "As tested-orders-as-found with sizes that do not divide: the bid's quote and every part fill round.",
+            vec!["1", "2", "3", "4"],
+            vec![
+                Op::Ask(MAKER, 601, 500_001),
+                Op::Bid(MAKER, 599, 500_001),
+                Op::Buy(TAKER, 1_000_000),
+                Op::Wait(30),
+                Op::Buy(OTHER, 200_003),
+                Op::Sell(TAKER, 1_200_000),
+                Op::Wait(900),
+                Op::Sell(TAKER, 900_000),
+                Op::Cancel(MAKER, 601, SELL),
+                Op::Cancel(MAKER, 599, BUY),
+                Op::Wait(900),
+                Op::Buy(OTHER, 400_000),
+            ],
+        ),
+        (
+            "tested-hand-over",
+            "Four takes that each go from the pool to an order: two buys that reach an ask at 150.25, two sells that reach a bid at 150. Each order is cancelled after its take.",
+            vec!["2", "3", "4"],
+            vec![
+                Op::Ask(MAKER, 601, 300_007),
+                Op::Buy(TAKER, 900_000),
+                Op::Cancel(MAKER, 601, SELL),
+                Op::Wait(600),
+                Op::Bid(MAKER, 600, 300_011),
+                Op::Sell(TAKER, 950_000),
+                Op::Cancel(MAKER, 600, BUY),
+                Op::Wait(600),
+                Op::Ask(MAKER, 601, 250_003),
+                Op::Buy(OTHER, 1_000_000),
+                Op::Cancel(MAKER, 601, SELL),
+                Op::Wait(600),
+                Op::Bid(MAKER, 600, 250_001),
+                Op::Sell(OTHER, 1_050_000),
+                Op::Cancel(MAKER, 600, BUY),
+            ],
+        ),
+        (
+            "tested-lend-orders-in-part",
+            "Lend orders taken as resting orders are: a lend ask at 150.25 and a lend bid at 149.75, taken in part and cancelled. Nobody borrows. It needs stage 2's lend orders (`config.open`).",
+            vec!["1", "2", "3", "4"],
+            vec![
+                Op::LendAsk(LENDER, 601, 1_100_003),
+                Op::LendBid(LENDER, 599, 1_100_001),
+                Op::Buy(TAKER, 1_000_000),
+                Op::Wait(30),
+                Op::Buy(OTHER, 200_003),
+                Op::Sell(TAKER, 1_200_000),
+                Op::Wait(900),
+                Op::Sell(TAKER, 900_000),
+                Op::Cancel(LENDER, 601, SELL),
+                Op::Cancel(LENDER, 599, BUY),
+            ],
+        ),
+        (
+            "tested-entry-first",
+            "Two entries in proportion before any fee is earned, then pool legs: the product the pool is priced from is set again by each entry.",
+            vec!["2"],
+            vec![
+                Op::Enter(OTHER, 5_000_000),
+                Op::Wait(10),
+                Op::Enter(MAKER, 123_457),
+                Op::Buy(TAKER, 300_000),
+                Op::Wait(60),
+                Op::Sell(TAKER, 450_000),
+                Op::Buy(OTHER, 99_999),
+            ],
+        ),
+    ]
+}
+
+#[test]
+fn the_tested_vectors_are_the_files() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../vectors/tested");
+    let write = std::env::var_os("EX_JUDGE_WRITE").is_some();
+    for (name, note, bears, stream) in vector_streams() {
+        let v = tested_vector(name, note, &bears, &stream, None)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let text = ex_model::vector::to_text(&v);
+        let file = dir.join(format!("{name}.tvec.json"));
+        if write {
+            std::fs::create_dir_all(&dir).expect("the folder");
+            std::fs::write(&file, &text).expect("the file");
+        }
+        let there = std::fs::read_to_string(&file).unwrap_or_default();
+        assert!(
+            there == text,
+            "{name}: the file is not what the judge writes now (EX_JUDGE_WRITE=1 writes it)"
+        );
+    }
+}
+
+#[test]
+fn the_vector_streams_are_streams_the_judge_compares() {
+    for (name, _, _, stream) in vector_streams() {
+        judge(&stream, Faults::NONE).unwrap_or_else(|e| panic!("{name}: the two differ at {e}"));
+        seen(
+            &stream,
+            Fault::TakeFeeNotTaken,
+            "our fee, on top of each part",
+        );
+    }
+}
+
+#[test]
+fn a_slip_in_the_reading_turns_one_of_its_checks_red() {
+    let streams = vector_streams();
+    let of = |name: &str| {
+        streams
+            .iter()
+            .find(|v| v.0 == name)
+            .expect("the stream")
+            .3
+            .clone()
+    };
+    for (slip, name, says) in [
+        (
+            Slip::TickOneOff,
+            "tested-orders-in-part",
+            "the order rests at another price",
+        ),
+        (
+            Slip::BidRoundsDown,
+            "tested-orders-in-part",
+            "base atoms at its price, not the 500001 it names",
+        ),
+        (
+            Slip::TakeNotLeast,
+            "tested-first-buy",
+            "the take is not the least",
+        ),
+        (
+            Slip::TakeNotLeast,
+            "tested-first-sell",
+            "the take is not the least",
+        ),
+        (
+            Slip::LockForgotten,
+            "tested-first-buy",
+            "the reading's shares do not add up",
+        ),
+        (
+            Slip::PotNotScaled,
+            "tested-pool-legs",
+            "the reading loses or makes quote atoms",
+        ),
+        (
+            Slip::BalancesShifted,
+            "tested-pool-legs",
+            "the taker's balances do not move",
+        ),
+    ] {
+        let stream = of(name);
+        tested_vector(name, "", &[], &stream, None).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let e = tested_vector(name, "", &[], &stream, Some(slip))
+            .expect_err(&format!("{slip:?} is not seen"));
+        assert!(e.contains(says), "{slip:?}: seen, but as: {e}");
+    }
+}
+
+#[test]
+fn the_reader_writes_nothing_the_tested_model_did_not_test() {
+    for (stream, says) in [
+        (
+            vec![Op::Buy(TAKER, 500_000), Op::Enter(OTHER, 5_000_000)],
+            "an entry after a fee was earned (7)",
+        ),
+        (leave_stream(), "leaving and collecting are 8"),
+        (
+            vec![Op::Buy(TAKER, 4_000_000)],
+            "it adds a surcharge of 658501",
+        ),
+        (
+            vec![Op::Buy(TAKER, 100_000), Op::Poke(OTHER)],
+            "a poke is no stage 1 action",
+        ),
+    ] {
+        let e = tested_vector("x", "", &[], &stream, None).expect_err("it is written");
+        assert!(e.contains(says), "refused, but as: {e}");
+        // With the planted slip that takes the refusals out, this refusal is not made (the
+        // stream is written, or another of the reader's checks stops it).
+        let slipped = tested_vector("x", "", &[], &stream, Some(Slip::NothingRefused));
+        assert!(
+            slipped.err().is_none_or(|e| !e.contains(says)),
+            "the slip does not move it"
+        );
+    }
 }

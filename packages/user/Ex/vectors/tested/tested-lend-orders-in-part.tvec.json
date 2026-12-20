@@ -1,0 +1,319 @@
+{
+  "v": 1,
+  "form": "tested 1",
+  "name": "tested-lend-orders-in-part",
+  "note": "Lend orders taken as resting orders are: a lend ask at 150.25 and a lend bid at 149.75, taken in part and cancelled. Nobody borrows. It needs stage 2's lend orders (`config.open`).",
+  "made": "by model/judge/judge.rs from the tested model (exchange-margin-model at 43d171db86, Params::r4()); never edited by hand",
+  "how": ["This vector holds what the TESTED model answers, not what this model answers today. A driver runs `steps` as it runs a stage 1 vector's (the same `tokens`, `accounts`, `funds`, `time`, `sender`, `action`, `args`) and compares what `tested` states after each step. Nothing else is stated: no transfers, no events, no rows.", "`balances`: every account's spot balance of both tokens. The tested model pays a maker when his order is filled: a driver claims every open order after a take before it compares.", "`shares`: every account's pool shares; the 1,000 the tested model locks are counted as the creator's. `pool`: the reserves, the fee pots, the shares in all, and `product`, the product the pool is priced from.", "`orders`: every order still resting, with the atoms it still offers of the token it offers. Orders are numbered from 1 in the order they are placed.", "`fill` of a take: the base and quote moved (the fee is not in them), the fee, and the parts that went through the pool and through the orders. `entered`: the shares an entry gave and what it cost. `order`: the number of the order placed.", "Every u64 and u128 is a decimal string, as in a stage 1 vector."],
+  "bears": ["1", "2", "3", "4"],
+  "config": { "max_levels": 32, "open": 63 },
+  "tokens": [
+    { "id": 1, "precision": 4, "listable": true },
+    { "id": 2, "precision": 4, "listable": true }
+  ],
+  "accounts": ["lp", "maker", "taker", "lender", "other"],
+  "funds": [
+    { "account": "lp", "token": 1, "spot": "274877906944" },
+    { "account": "lp", "token": 2, "spot": "274877906944" },
+    { "account": "maker", "token": 1, "spot": "274877906944" },
+    { "account": "maker", "token": 2, "spot": "274877906944" },
+    { "account": "taker", "token": 1, "spot": "274877906944" },
+    { "account": "taker", "token": 2, "spot": "274877906944" },
+    { "account": "lender", "token": 1, "spot": "274877906944" },
+    { "account": "lender", "token": 2, "spot": "274877906944" },
+    { "account": "other", "token": 1, "spot": "274877906944" },
+    { "account": "other", "token": 2, "spot": "274877906944" }
+  ],
+  "steps": [
+    {
+      "time": 1,
+      "sender": "lp",
+      "action": "createMarket",
+      "args": { "base": 1, "quote": 2, "baseAmount": "1000000000", "quoteAmount": "150000000000", "feePpm": 1000 },
+      "tested": {
+        "balances": [
+          { "account": "lp", "token": 1, "amount": "273877906944" },
+          { "account": "lp", "token": 2, "amount": "124877906944" },
+          { "account": "maker", "token": 1, "amount": "274877906944" },
+          { "account": "maker", "token": 2, "amount": "274877906944" },
+          { "account": "taker", "token": 1, "amount": "274877906944" },
+          { "account": "taker", "token": 2, "amount": "274877906944" },
+          { "account": "lender", "token": 1, "amount": "274877906944" },
+          { "account": "lender", "token": 2, "amount": "274877906944" },
+          { "account": "other", "token": 1, "amount": "274877906944" },
+          { "account": "other", "token": 2, "amount": "274877906944" }
+        ],
+        "shares": [
+          { "account": "lp", "amount": "1000000000" },
+          { "account": "maker", "amount": "0" },
+          { "account": "taker", "amount": "0" },
+          { "account": "lender", "amount": "0" },
+          { "account": "other", "amount": "0" }
+        ],
+        "pool": { "base": "1000000000", "quote": "150000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000", "product": "150000000000000000000" },
+        "orders": []
+      }
+    },
+    {
+      "time": 1,
+      "sender": "lender",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "1100003", "limit": { "quote": "601", "base": "4" }, "kind": 2 }
+      },
+      "tested": {
+        "order": "1",
+        "balances": [
+          { "account": "lp", "token": 1, "amount": "273877906944" },
+          { "account": "lp", "token": 2, "amount": "124877906944" },
+          { "account": "maker", "token": 1, "amount": "274877906944" },
+          { "account": "maker", "token": 2, "amount": "274877906944" },
+          { "account": "taker", "token": 1, "amount": "274877906944" },
+          { "account": "taker", "token": 2, "amount": "274877906944" },
+          { "account": "lender", "token": 1, "amount": "274876806941" },
+          { "account": "lender", "token": 2, "amount": "274877906944" },
+          { "account": "other", "token": 1, "amount": "274877906944" },
+          { "account": "other", "token": 2, "amount": "274877906944" }
+        ],
+        "shares": [
+          { "account": "lp", "amount": "1000000000" },
+          { "account": "maker", "amount": "0" },
+          { "account": "taker", "amount": "0" },
+          { "account": "lender", "amount": "0" },
+          { "account": "other", "amount": "0" }
+        ],
+        "pool": { "base": "1000000000", "quote": "150000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000", "product": "150000000000000000000" },
+        "orders": [
+          { "order": "1", "account": "lender", "side": 1, "kind": 2, "limit": { "quote": "601", "base": "4" }, "offers": "1100003" }
+        ]
+      }
+    },
+    {
+      "time": 1,
+      "sender": "lender",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "1100001", "limit": { "quote": "599", "base": "4" }, "kind": 2 }
+      },
+      "tested": {
+        "order": "2",
+        "balances": [
+          { "account": "lp", "token": 1, "amount": "273877906944" },
+          { "account": "lp", "token": 2, "amount": "124877906944" },
+          { "account": "maker", "token": 1, "amount": "274877906944" },
+          { "account": "maker", "token": 2, "amount": "274877906944" },
+          { "account": "taker", "token": 1, "amount": "274877906944" },
+          { "account": "taker", "token": 2, "amount": "274877906944" },
+          { "account": "lender", "token": 1, "amount": "274876806941" },
+          { "account": "lender", "token": 2, "amount": "274713181794" },
+          { "account": "other", "token": 1, "amount": "274877906944" },
+          { "account": "other", "token": 2, "amount": "274877906944" }
+        ],
+        "shares": [
+          { "account": "lp", "amount": "1000000000" },
+          { "account": "maker", "amount": "0" },
+          { "account": "taker", "amount": "0" },
+          { "account": "lender", "amount": "0" },
+          { "account": "other", "amount": "0" }
+        ],
+        "pool": { "base": "1000000000", "quote": "150000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000", "product": "150000000000000000000" },
+        "orders": [
+          { "order": "1", "account": "lender", "side": 1, "kind": 2, "limit": { "quote": "601", "base": "4" }, "offers": "1100003" },
+          { "order": "2", "account": "lender", "side": 0, "kind": 2, "limit": { "quote": "599", "base": "4" }, "offers": "164725150" }
+        ]
+      }
+    },
+    {
+      "time": 1,
+      "sender": "taker",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "1000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "tested": {
+        "fill": { "base": "1000000", "quote": "150145921", "fee": "150298", "pool": { "base": "832293", "quote": "124947944" }, "orders": { "base": "167707", "quote": "25197977" } },
+        "balances": [
+          { "account": "lp", "token": 1, "amount": "273877906944" },
+          { "account": "lp", "token": 2, "amount": "124877906944" },
+          { "account": "maker", "token": 1, "amount": "274877906944" },
+          { "account": "maker", "token": 2, "amount": "274877906944" },
+          { "account": "taker", "token": 1, "amount": "274878906944" },
+          { "account": "taker", "token": 2, "amount": "274727610725" },
+          { "account": "lender", "token": 1, "amount": "274876806941" },
+          { "account": "lender", "token": 2, "amount": "274738379771" },
+          { "account": "other", "token": 1, "amount": "274877906944" },
+          { "account": "other", "token": 2, "amount": "274877906944" }
+        ],
+        "shares": [
+          { "account": "lp", "amount": "1000000000" },
+          { "account": "maker", "amount": "0" },
+          { "account": "taker", "amount": "0" },
+          { "account": "lender", "amount": "0" },
+          { "account": "other", "amount": "0" }
+        ],
+        "pool": { "base": "999167707", "quote": "150124947944", "feeBase": "0", "feeQuote": "150298", "shares": "1000000000", "product": "150000000000000000000" },
+        "orders": [
+          { "order": "1", "account": "lender", "side": 1, "kind": 2, "limit": { "quote": "601", "base": "4" }, "offers": "932296" },
+          { "order": "2", "account": "lender", "side": 0, "kind": 2, "limit": { "quote": "599", "base": "4" }, "offers": "164725150" }
+        ]
+      }
+    },
+    {
+      "time": 31,
+      "sender": "other",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "200003", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "tested": {
+        "fill": { "base": "200003", "quote": "30050451", "fee": "30081", "pool": { "base": "0", "quote": "0" }, "orders": { "base": "200003", "quote": "30050451" } },
+        "balances": [
+          { "account": "lp", "token": 1, "amount": "273877906944" },
+          { "account": "lp", "token": 2, "amount": "124877906944" },
+          { "account": "maker", "token": 1, "amount": "274877906944" },
+          { "account": "maker", "token": 2, "amount": "274877906944" },
+          { "account": "taker", "token": 1, "amount": "274878906944" },
+          { "account": "taker", "token": 2, "amount": "274727610725" },
+          { "account": "lender", "token": 1, "amount": "274876806941" },
+          { "account": "lender", "token": 2, "amount": "274768430222" },
+          { "account": "other", "token": 1, "amount": "274878106947" },
+          { "account": "other", "token": 2, "amount": "274847826412" }
+        ],
+        "shares": [
+          { "account": "lp", "amount": "1000000000" },
+          { "account": "maker", "amount": "0" },
+          { "account": "taker", "amount": "0" },
+          { "account": "lender", "amount": "0" },
+          { "account": "other", "amount": "0" }
+        ],
+        "pool": { "base": "999167707", "quote": "150124947944", "feeBase": "0", "feeQuote": "180379", "shares": "1000000000", "product": "150000000000000000000" },
+        "orders": [
+          { "order": "1", "account": "lender", "side": 1, "kind": 2, "limit": { "quote": "601", "base": "4" }, "offers": "732293" },
+          { "order": "2", "account": "lender", "side": 0, "kind": 2, "limit": { "quote": "599", "base": "4" }, "offers": "164725150" }
+        ]
+      }
+    },
+    {
+      "time": 31,
+      "sender": "taker",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "1200000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "tested": {
+        "fill": { "base": "1200000", "quote": "180083720", "fee": "1202", "pool": { "base": "1200000", "quote": "180083720" }, "orders": { "base": "0", "quote": "0" } },
+        "balances": [
+          { "account": "lp", "token": 1, "amount": "273877906944" },
+          { "account": "lp", "token": 2, "amount": "124877906944" },
+          { "account": "maker", "token": 1, "amount": "274877906944" },
+          { "account": "maker", "token": 2, "amount": "274877906944" },
+          { "account": "taker", "token": 1, "amount": "274877705742" },
+          { "account": "taker", "token": 2, "amount": "274907694445" },
+          { "account": "lender", "token": 1, "amount": "274876806941" },
+          { "account": "lender", "token": 2, "amount": "274768430222" },
+          { "account": "other", "token": 1, "amount": "274878106947" },
+          { "account": "other", "token": 2, "amount": "274847826412" }
+        ],
+        "shares": [
+          { "account": "lp", "amount": "1000000000" },
+          { "account": "maker", "amount": "0" },
+          { "account": "taker", "amount": "0" },
+          { "account": "lender", "amount": "0" },
+          { "account": "other", "amount": "0" }
+        ],
+        "pool": { "base": "1000367707", "quote": "149944864224", "feeBase": "1202", "feeQuote": "180379", "shares": "1000000000", "product": "150000000000000000000" },
+        "orders": [
+          { "order": "1", "account": "lender", "side": 1, "kind": 2, "limit": { "quote": "601", "base": "4" }, "offers": "732293" },
+          { "order": "2", "account": "lender", "side": 0, "kind": 2, "limit": { "quote": "599", "base": "4" }, "offers": "164725150" }
+        ]
+      }
+    },
+    {
+      "time": 931,
+      "sender": "taker",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "900000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "tested": {
+        "fill": { "base": "900000", "quote": "134807600", "fee": "902", "pool": { "base": "466670", "quote": "69916433" }, "orders": { "base": "433330", "quote": "64891167" } },
+        "balances": [
+          { "account": "lp", "token": 1, "amount": "273877906944" },
+          { "account": "lp", "token": 2, "amount": "124877906944" },
+          { "account": "maker", "token": 1, "amount": "274877906944" },
+          { "account": "maker", "token": 2, "amount": "274877906944" },
+          { "account": "taker", "token": 1, "amount": "274876804840" },
+          { "account": "taker", "token": 2, "amount": "275042502045" },
+          { "account": "lender", "token": 1, "amount": "274877240271" },
+          { "account": "lender", "token": 2, "amount": "274768430222" },
+          { "account": "other", "token": 1, "amount": "274878106947" },
+          { "account": "other", "token": 2, "amount": "274847826412" }
+        ],
+        "shares": [
+          { "account": "lp", "amount": "1000000000" },
+          { "account": "maker", "amount": "0" },
+          { "account": "taker", "amount": "0" },
+          { "account": "lender", "amount": "0" },
+          { "account": "other", "amount": "0" }
+        ],
+        "pool": { "base": "1000834377", "quote": "149874947791", "feeBase": "2104", "feeQuote": "180379", "shares": "1000000000", "product": "150000000000000000000" },
+        "orders": [
+          { "order": "1", "account": "lender", "side": 1, "kind": 2, "limit": { "quote": "601", "base": "4" }, "offers": "732293" },
+          { "order": "2", "account": "lender", "side": 0, "kind": 2, "limit": { "quote": "599", "base": "4" }, "offers": "99833983" }
+        ]
+      }
+    },
+    {
+      "time": 931,
+      "sender": "lender",
+      "action": "cancel",
+      "args": { "order": "1" },
+      "tested": {
+        "balances": [
+          { "account": "lp", "token": 1, "amount": "273877906944" },
+          { "account": "lp", "token": 2, "amount": "124877906944" },
+          { "account": "maker", "token": 1, "amount": "274877906944" },
+          { "account": "maker", "token": 2, "amount": "274877906944" },
+          { "account": "taker", "token": 1, "amount": "274876804840" },
+          { "account": "taker", "token": 2, "amount": "275042502045" },
+          { "account": "lender", "token": 1, "amount": "274877972564" },
+          { "account": "lender", "token": 2, "amount": "274768430222" },
+          { "account": "other", "token": 1, "amount": "274878106947" },
+          { "account": "other", "token": 2, "amount": "274847826412" }
+        ],
+        "shares": [
+          { "account": "lp", "amount": "1000000000" },
+          { "account": "maker", "amount": "0" },
+          { "account": "taker", "amount": "0" },
+          { "account": "lender", "amount": "0" },
+          { "account": "other", "amount": "0" }
+        ],
+        "pool": { "base": "1000834377", "quote": "149874947791", "feeBase": "2104", "feeQuote": "180379", "shares": "1000000000", "product": "150000000000000000000" },
+        "orders": [
+          { "order": "2", "account": "lender", "side": 0, "kind": 2, "limit": { "quote": "599", "base": "4" }, "offers": "99833983" }
+        ]
+      }
+    },
+    {
+      "time": 931,
+      "sender": "lender",
+      "action": "cancel",
+      "args": { "order": "2" },
+      "tested": {
+        "balances": [
+          { "account": "lp", "token": 1, "amount": "273877906944" },
+          { "account": "lp", "token": 2, "amount": "124877906944" },
+          { "account": "maker", "token": 1, "amount": "274877906944" },
+          { "account": "maker", "token": 2, "amount": "274877906944" },
+          { "account": "taker", "token": 1, "amount": "274876804840" },
+          { "account": "taker", "token": 2, "amount": "275042502045" },
+          { "account": "lender", "token": 1, "amount": "274877972564" },
+          { "account": "lender", "token": 2, "amount": "274868264205" },
+          { "account": "other", "token": 1, "amount": "274878106947" },
+          { "account": "other", "token": 2, "amount": "274847826412" }
+        ],
+        "shares": [
+          { "account": "lp", "amount": "1000000000" },
+          { "account": "maker", "amount": "0" },
+          { "account": "taker", "amount": "0" },
+          { "account": "lender", "amount": "0" },
+          { "account": "other", "amount": "0" }
+        ],
+        "pool": { "base": "1000834377", "quote": "149874947791", "feeBase": "2104", "feeQuote": "180379", "shares": "1000000000", "product": "150000000000000000000" },
+        "orders": []
+      }
+    }
+  ]
+}
