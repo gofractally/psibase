@@ -15,19 +15,35 @@
 //        SEARCH (letters of its name; default: the first three of the
 //                name on its card),
 //        BARE (a listed app with no listing files; optional),
-//        PHASE: "first" (default): a first person signs up, sees the
-//               card and the page, adds, removes; a second person adds
-//               and both are counted; then what the frame may ask.
+//        PHASE: "first" (default): a first person (whose name does not
+//               fit an account number) signs up, sees the card and the
+//               page, adds, removes; a second person (whose name fits)
+//               adds and both are counted; then what the frame may ask.
 //               "gone": after BARE's site was removed: it is not there.
 //
-// Beside it: packages/user/Home/ui/e2e/lib.mjs, and playwright-core.
+// Beside it: packages/user/Home/ui/e2e/lib.mjs, the names coder
+// (packages/shared-ui/lib/account-codec.ts and the two files it imports,
+// account-model.ts and account-form.ts), and playwright-core.
+import { accountName, accountNumber } from "./account-codec.ts";
 import { HOME, T, carryOn, check, done, frameOf, originOf, person, rand, root, shots, signUpAtWww, step } from "./lib.mjs";
 
 const APP = process.env.APP ?? "contacts";
 const BARE = process.env.BARE ?? "";
 const PHASE = process.env.PHASE ?? "first";
-const alice = `sa${rand()}`;
-const bob = `sb${rand()}`;
+// THE TWO PEOPLE ARE CHOSEN, NOT LEFT TO THE DRAW (gofractally/psibase#2718): the first has a name that does NOT fit
+// an account number (a hashed account: the chain's events and the store's answers say it by its number, whose text
+// is `#...` and not the name), the second a name that does. What the store says to a person after "Add app" comes
+// by the service's event, which names the account by number: with both names left to the draw (`sa` and six letters:
+// 114 of 20000 such names did not fit) the walk met the first kind in fewer than one run of a hundred. Whether a name
+// fits is asked of the tree's own coder of names. (A free name has a digit in it.)
+const drawn = (prefix, fits) => {
+    for (;;) {
+        const name = `${prefix}${rand()}1`;
+        if ((accountName(accountNumber(name)) === name) === fits) return name;
+    }
+};
+const alice = drawn("sa", false);
+const bob = drawn("sb", true);
 
 const shot = (p, name) => p.page.screenshot({ path: `${shots}/${name}.png`, fullPage: true });
 const until = async (what, fn, ms = T) => {
