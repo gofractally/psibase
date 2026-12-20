@@ -2439,14 +2439,18 @@ impl Driver {
             ),
         };
         let now = self.now();
-        // (With a question open the next deadline is not known here: a
-        // wait moves with the question, an expiry does not. Every caller's
-        // `limit` is a second at most, and the clock is looked at then.)
-        let until_deadline = self
-            .broker
-            .next_deadline()
-            .filter(|_| !self.questions_open())
-            .map(|deadline| Duration::from_millis(deadline.saturating_sub(now) + 1));
+        // THE NEXT DEADLINE IS WAITED FOR, whatever limit the caller gave,
+        // and also while a question is open. A wait has no end then: it
+        // moves with the question (`tick`), so only what is HELD counts,
+        // which ends on real time. (When the question is answered the
+        // loop turns for that answer, and the next step counts the waits
+        // again.)
+        let next = match self.questions_open() {
+            true => self.broker.next_held_deadline(),
+            false => self.broker.next_deadline(),
+        };
+        let until_deadline =
+            next.map(|deadline| Duration::from_millis(deadline.saturating_sub(now) + 1));
         let wait = until_deadline.map_or(limit, |d| d.min(limit));
         let got = tokio::time::timeout(wait, self.rx.recv()).await;
         let handled = match got {
@@ -7734,6 +7738,57 @@ pub(crate) mod tests {
             driver.settle();
         }
         assert!(failures(&one).is_empty() && driver.question(1).is_some());
+    }
+
+    /// WITH A QUESTION OPEN, A STEP WAITS FOR THE NEXT DEADLINE THAT CAN
+    /// COME, whatever limit its caller gave. What a terminal was offered
+    /// ends on real time, and the step ends then. A WAIT has no end while
+    /// the question is open: no step ends for it.
+    ///
+    /// FAULTS CAUGHT: no deadline counted while a question is open (as it
+    /// was: the caller's limit, a second at most, stood in for it); a
+    /// wait's deadline counted with a question open (a wake for nothing,
+    /// again and again); what is held not counted.
+    #[tokio::test]
+    async fn with_a_question_open_a_step_ends_when_what_was_offered_ends_and_not_for_a_wait() {
+        use psibase_broker::broker::{PRESENTATION_TIMEOUT_MS, REQUEST_TIMEOUT_MS};
+        // A WAIT ALONE, and its terminal's question open. Were the wait timed, its time would be over
+        // in 200 ms. The step lasts as long as its caller said, and nothing is over.
+        let (mut driver, plugin, one, _two, _home) = two_terminals("f2-wait");
+        let waits = the_view_asks(&mut driver, &plugin, &one, 1);
+        the_plugin_asks(&mut driver, &plugin, Some(waits), 91);
+        assert!(driver.question(1).is_some());
+        driver.ahead_ms += REQUEST_TIMEOUT_MS - 200;
+        let (began, limit) = (Instant::now(), Duration::from_millis(700));
+        assert!(!driver.step(limit).await);
+        assert!(
+            began.elapsed() >= limit,
+            "the step ended for a wait that has no end, after {:?}",
+            began.elapsed()
+        );
+        assert!(failures(&one).is_empty() && driver.question(1).is_some());
+
+        // WHAT TERMINAL 1 WAS OFFERED ENDS IN 300 ms, while terminal 2 sits at a question (and its
+        // view's request waits). The step's caller gave it 6 s: it ends when the offer does, and
+        // the offer is over then. Terminal 2's wait is not.
+        let (mut driver, plugin, one, two, _home) = two_terminals("f2-offer");
+        driver.terminal(1).can_present = true;
+        let offered = the_view_asks(&mut driver, &plugin, &one, 1);
+        the_plugin_needs_a_decision(&mut driver, &plugin, offered, "r1", 81);
+        assert_eq!(driver.term(1).presentations.len(), 1);
+        let waits = the_view_asks(&mut driver, &plugin, &two, 2);
+        the_plugin_asks(&mut driver, &plugin, Some(waits), 82);
+        assert!(driver.question(2).is_some() && failures(&one).is_empty());
+        driver.ahead_ms += PRESENTATION_TIMEOUT_MS - 300;
+        let began = Instant::now();
+        assert!(!driver.step(Duration::from_secs(6)).await);
+        assert!(
+            began.elapsed() < Duration::from_secs(4),
+            "the step did not end when the offer did: it took {:?}",
+            began.elapsed()
+        );
+        assert_eq!(failures(&one), ["timed out"]);
+        assert!(driver.question(2).is_some() && failures(&two).is_empty());
     }
 
     #[test]

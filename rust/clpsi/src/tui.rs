@@ -765,9 +765,9 @@ impl App {
         if self.session_notice(driver) {
             return true;
         }
-        // (A second at most: `Driver::step` counts on that while a
-        // question is open. See there.)
-        let handled = driver.step(limit.min(Duration::from_secs(1))).await;
+        // (As long as the caller says: the driver's step ends by itself
+        // when a time somebody set is reached, with a question open too.)
+        let handled = driver.step(limit).await;
         self.after(driver).await || handled
     }
 
@@ -2057,6 +2057,27 @@ mod tests {
         app.signin = None;
         app.after(&mut driver).await;
         assert_eq!(pending(&driver), None);
+    }
+
+    /// A TERMINAL'S STEP WITH NOTHING TO DO LASTS AS LONG AS ITS CALLER
+    /// SAID: it is cut short by no second of its own. (That second stood
+    /// in for a deadline `Driver::step` did not compute with a question
+    /// open; it computes it now.)
+    ///
+    /// FAULT CAUGHT: the step's limit cut to a second.
+    #[tokio::test]
+    async fn a_terminals_step_with_nothing_to_do_lasts_as_long_as_its_caller_said() {
+        let (mut driver, _plugin, _home) = a_driver("tui-step-limit", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let mut app = App::new(&mut driver, 1, false, Vec::new(), "psibase.test", (100, 30));
+        app.after(&mut driver).await;
+        let (began, limit) = (Instant::now(), Duration::from_millis(1500));
+        assert!(!app.step(&mut driver, limit).await);
+        assert!(
+            began.elapsed() >= limit,
+            "the step ended by itself after {:?}",
+            began.elapsed()
+        );
     }
 
     /// A TERMINAL WHOSE SESSION RUNS IN ITS OWN PROCESS (`--private`,
