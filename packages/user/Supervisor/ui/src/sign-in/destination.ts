@@ -10,7 +10,10 @@ import { SUPERVISOR_APP } from "../host/origin";
 // The app and path come from the URL, so they are checked here and nothing
 // else is trusted: the app must be a plain service name on this network and
 // the path must stay on that app.
-export const ACCOUNT_NAME = appNamePattern;
+// (AN APP'S NAME: a letter first. An ACCOUNT's name is `accountNamePattern`,
+// beside `appNamePattern` in account-form.ts, and may begin with a digit;
+// nothing that names a person or an account is held to this one.)
+export const APP_NAME = appNamePattern;
 
 export interface Destination {
     app: string;
@@ -24,7 +27,7 @@ export const readDestination = (query: URLSearchParams): Destination => {
     const path = query.get("path") ?? "/";
     const pathOk =
         path.startsWith("/") && !path.startsWith("//") && !path.includes("\\");
-    if (app && ACCOUNT_NAME.test(app) && app !== "supervisor") {
+    if (app && APP_NAME.test(app) && app !== "supervisor") {
         return { app, path: pathOk ? path : "/", explicit: true };
     }
     return { app: "www", path: "/", explicit: false };

@@ -449,3 +449,20 @@ describe("when a new build takes over", () => {
         expect(takesOverNow({ ...young, busy: true })).toBe(false);
     });
 });
+
+// AN APP'S NAME IS WHAT THE TREE'S SHARED RULE SAYS (gofractally/psibase#2845; packages/shared-ui/lib/account-form.ts
+// `appNamePattern`): 1 to 24 characters, a letter first, single hyphens only between letters and digits.
+describe("where the installed app starts: the app of the address, by the tree's shared rule (#2845)", () => {
+    const launch = { standalone: true, first: true, path: "/", search: "", hash: "" };
+    const longest = "abcdefghijklmnopqrstuvwx";
+    it("what is no app's name was kept, and started at, as an app's address: a digit first, a hyphen at its end, two together, more than 24 characters", () => {
+        for (const not of ["4you", "tokens-", "to--kens", `${longest}y`]) {
+            expect(lastOf(`/@${not}/send`, not), not).toBeNull();
+            expect(resumeAt({ ...launch, last: `/@${not}/send` }), not).toBeUndefined();
+        }
+        // (An address that names no app is not started at, as before. An app of the longest name is one.)
+        expect(resumeAt({ ...launch, last: "/@/send" })).toBeUndefined();
+        expect(lastOf(`/@${longest}/send`, longest)).toBe(`/@${longest}/send`);
+        expect(resumeAt({ ...launch, last: `/@${longest}/send` })).toBe(`/@${longest}/send`);
+    });
+});

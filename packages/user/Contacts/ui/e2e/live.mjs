@@ -41,6 +41,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { atRest, menuDrawnForGood } from "../../../../system/MultiAuth/ui/e2e/press.mjs";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
 
@@ -178,15 +179,9 @@ const press = async (view, selector, what, at) => {
             check(Date.now() < end, `${what}: "${label}": the window does not show the frame it is in`);
             await new Promise((go) => setTimeout(go, 50));
         }
-    // (A menu slides in: the thing is looked at where it comes to rest, as a person waits for it.)
-    let box = await loc.boundingBox();
-    for (const end = Date.now() + 3000; Date.now() < end; ) {
-        await p.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
-        const next = await loc.boundingBox();
-        const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
-        box = next;
-        if (still) break;
-    }
+    // (A menu slides in: the thing is looked at where it comes to rest, as a person waits for it. By the walks'
+    // library's `atRest` (MultiAuth ui/e2e/press.mjs): two looks that agree before the menu has begun to move are not rest.)
+    let box = await atRest(p, loc);
     if (!inWindow(box, vp)) {
         // (What is further down is scrolled to, as a person does. What is NOT to need scrolling is said by the step
         // that presses it: `at === "first-screen"`.)
@@ -348,6 +343,9 @@ const openApp = async (d, app, from) => {
     if (from === "me") {
         if (!(await p.locator("#panel-me.open").isVisible().catch(() => false))) await press(p, "#me", "the bar's account button", "end");
         await p.locator("#panel-me.open").waitFor({ state: "visible", timeout: T });
+        // (A row of the account's menu is looked for once the menu is drawn for good, by the library's wait: Home
+        // draws its rows anew whenever what they say changes.)
+        await menuDrawnForGood(p, "#panel-me.open", "the account's menu");
         how = `the account's menu, "${await press(p, `#panel-me [data-open="${app}"]`, "the account's menu")}"`;
     } else {
         // (The menu's "Home" is in it twice, as a row and as a cell of a phone's grid, and one of the two is shown:
