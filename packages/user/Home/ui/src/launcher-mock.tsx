@@ -68,6 +68,9 @@
 //   #signed-missed-asked   one was, and an app's page reads the record: Home's question stands over the notice
 //   #host-ask, #role-approve, #role-layer, #role-refused (each also with -long): what the dock itself asks a person
 //                          to approve, as pictures (approvals-mock.ts)
+//   #question, #question-bar, #question-reasons (the second also with -long): an app's page asks for another app's
+//                          answer, Home's window with that app's page, and how each way the question ends is said to
+//                          the page that asked (question-mock.ts)
 import { approvalsState } from "./approvals-mock";
 import { namedApp } from "./arrive";
 import { mountBackground } from "./background";
@@ -83,6 +86,7 @@ import { type LauncherApp, mountLauncher } from "./launcher-mount";
 import { NET_CLOSE, netPanel } from "./net-panel";
 import { type Books, openApps } from "./open-apps";
 import { pressHold } from "./press-hold";
+import { questionMock } from "./question-mock";
 import { settingsView } from "./settings";
 import { shownFor } from "./settings-core";
 import { sheetTurns } from "./sheet-turns";
@@ -294,6 +298,8 @@ const show = (app: string) => {
     }
     draw();
 };
+/** An app's page asks for another app's answer: Home's window, its bar, and the page that asks (question-mock.ts). */
+const asks = questionMock({ el, mark, nameOf, front, frame: (app) => books.frames.get(app), show: (app) => show(app), free: SHEET_ROOTS, draw: () => draw() });
 /** The apps that are open when the sample is first shown (and again after "Reset"): loaded behind Home. */
 const openAtStart = () => {
     for (const app of [...books.frames.keys()]) open.drop(app);
@@ -530,6 +536,7 @@ const draw = () => {
         slots: [...books.slots.keys()],
     });
     drawPanel();
+    asks.draw();
     $("mock-net").setAttribute("aria-pressed", String(net));
     $("mock-settings").setAttribute("aria-pressed", String(view === "settings"));
     $<HTMLButtonElement>("mock-ask").disabled = !nextAsker();
@@ -593,6 +600,7 @@ document.addEventListener("click", (event) => {
     if (target.closest("#net")) return panelUp ? closePanel() : openPanel();
     const inPanel = target.closest("#panel-net");
     if (!inPanel && panelUp) closePanel();
+    if (!inPanel && asks.click(target)) return;
     const closes = inPanel ? target.closest<HTMLElement>(`[${NET_CLOSE}]`) : null;
     if (closes) {
         // (The keyboard stays in the list: on the close that took this one's place, or on what stands first.)
@@ -690,6 +698,7 @@ document.addEventListener("click", (event) => {
 });
 document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && panelUp) return closePanel();
+    if (asks.key(event)) return event.preventDefault();
     if (event.key === "Escape" && view !== "home" && !asking) {
         event.preventDefault();
         home();
@@ -705,6 +714,8 @@ window.addEventListener("resize", () => {
 const toState = () => {
     // (The dock's own approvals, as pictures: approvals-mock.ts says the states.)
     approvalsState(location.hash, el, mark);
+    // (An app's question of another app, and how it ends: question-mock.ts says the states.)
+    asks.state(location.hash);
     const [, word, rest] = /^#(ask|settings|acts|signed-ask|signed-elsewhere|signed-missed)(.*)$/.exec(location.hash) ?? [];
     if (!word) return;
     // (The same state however the page was left: the questions that were up are over, and the sample's three apps have asked.)

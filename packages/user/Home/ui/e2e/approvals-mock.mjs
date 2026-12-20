@@ -11,10 +11,15 @@
 // Playwright's WebKit: NOT Safari. PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core. The checks
 // are held against planted faults by approvals-faults.mjs (a check goes on after one that failed; WALK_STOP=1: a part
 // ends at its first red).
+//
+// AND ANOTHER APP'S QUESTION IN HOME'S WINDOW (src/question-mock.ts), whose steps are question-ends-steps.mjs: those
+// parts ARE pressed, as a person presses them, and say how the question ended as the page that asked is handed it.
 import { createRequire } from "node:module";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
+import { questionParts } from "./question-ends-steps.mjs";
 
 const [engine, file = "mock-dist/index.html", shotsArg = "none"] = process.argv.slice(2);
 if (engine !== "chromium" && engine !== "webkit") {
@@ -152,6 +157,11 @@ try {
         await part(browser, `390 dark, ${name}`, { ...phone, state }, steps);
         await part(browser, `1280, ${name}, long words`, { ...desk, state: `${state}-long` }, steps);
         await part(browser, `390 dark, ${name}, long words`, { ...phone, state: `${state}-long` }, steps);
+    }
+    // (Another app's question in Home's window, and how it ends: question-ends-steps.mjs.)
+    for (const [name, state, steps] of questionParts()) {
+        await part(browser, `1280, ${name}`, { ...desk, state }, steps);
+        await part(browser, `390 dark, ${name}`, { ...phone, state }, steps);
     }
 } catch (error) {
     bad++;

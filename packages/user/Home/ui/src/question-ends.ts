@@ -85,6 +85,12 @@ export type QuestionEnds<Q extends Question> = {
     listRead(): void;
     /** The account changed: what the bar said of the last one's apps is over. */
     forget(): void;
+    /**
+     * ESCAPE, where the dock's own page has the keys. The bar's offer first (`offerShown`: the bar is showing it):
+     * it goes as at "Not now", and the question stays. With no offer: the window is closed, nothing decided.
+     * False: neither was there, and the key is somebody else's.
+     */
+    escape(offerShown: boolean): boolean;
     /** What the bar says of the app in front's requests; undefined: nothing. */
     bar(): AskBar | undefined;
 };
@@ -105,6 +111,15 @@ export const questionEnds = <Q extends Question>(deps: QuestionDeps<Q>): Questio
         askedAt.set(was.askerApp, deps.now());
         deps.takeDown(how);
         if (how) deps.undecided(was, how);
+        deps.draw();
+    };
+    const bar = (): AskBar | undefined => {
+        const front = deps.front();
+        if (offer) return offer.askerApp === front ? { kind: "offer", askerApp: offer.askerApp } : undefined;
+        return refused && refused.askerApp === front ? { kind: "refused", ...refused } : undefined;
+    };
+    const notNow = () => {
+        offer = undefined;
         deps.draw();
     };
 
@@ -149,10 +164,7 @@ export const questionEnds = <Q extends Question>(deps: QuestionDeps<Q>): Questio
             if (deps.up()?.askerApp === app) return ends("blocked");
             deps.draw();
         },
-        notNow() {
-            offer = undefined;
-            deps.draw();
-        },
+        notNow,
         allow(app) {
             deps.putAsks(asksAllowing(deps.asks(), app));
             deps.draw();
@@ -176,10 +188,12 @@ export const questionEnds = <Q extends Question>(deps: QuestionDeps<Q>): Questio
             refused = undefined;
             offer = undefined;
         },
-        bar: () => {
-            const front = deps.front();
-            if (offer) return offer.askerApp === front ? { kind: "offer", askerApp: offer.askerApp } : undefined;
-            return refused && refused.askerApp === front ? { kind: "refused", ...refused } : undefined;
+        escape(offerShown) {
+            if (offerShown && bar()?.kind === "offer") return notNow(), true;
+            if (!deps.up()) return false;
+            ends("closed");
+            return true;
         },
+        bar,
     };
 };

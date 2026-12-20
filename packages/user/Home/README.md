@@ -171,7 +171,12 @@ Each with the alternative that was not taken.
    `ASK_AGAIN_MS`) after A's previous one was put up or ended, the dock's
    own bar says "Block @A from making requests? You can re-enable it in
    Settings." with Block and "Not now". A is the app WHOSE PAGE ASKS, never
-   the app whose page would answer. Blocked, A's requests are answered at
+   the app whose page would answer. THE BAR NEVER LIES OVER THE WINDOW:
+   while the window is up it is a row of the window's own frame, under the
+   title bar and over the owning app's page, which gives way
+   (`question-window.ts`); the title and the close stay in sight and
+   pressable. Neither of its presses is the filled one, drawing it moves no
+   focus, and Escape with the offer up is "Not now": the question stays. Blocked, A's requests are answered at
    once as undecided and nothing is shown; what A has up comes down. The
    block is one of the account's settings (`asks`, read through the one
    filter at every request, so "Allow again" in Settings holds from the next

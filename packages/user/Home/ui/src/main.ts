@@ -85,6 +85,7 @@ import { websiteRow } from "./website";
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
 import { openApps } from "./open-apps";
 import { questionEnds } from "./question-ends";
+import { coverStage, offerBar, placeBar } from "./question-window";
 import { seeded, withoutStars } from "./starred";
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import "./dock.css";
@@ -1185,6 +1186,8 @@ const draw = () => {
     $("ask").hidden = !asking || asking.askerApp !== active;
     drawBar();
     $("bar").hidden = wanted ? wanted.app !== active : hostWanted ? hostWanted.app !== active : !questions.bar();
+    // (While the window is shown the bar is a row of its frame, under its title: it never lies over the window.)
+    placeBar($("bar"), $("ask"), $("stage"), !$("ask").hidden && !$("bar").hidden);
     drawBackground();
 
     // An app whose page did not come up in its frame: said by the dock, over its place.
@@ -3394,8 +3397,9 @@ document.addEventListener("keydown", (event) => {
     }
     // (Escape, with the window of another app's question up: closed, nothing decided. Heard where the dock's own
     // page has the keys: the title bar, which has them when the window comes up. A key pressed inside the owning
-    // app's page is that page's.)
-    if (event.key === "Escape" && asking) endAsking(true);
+    // app's page is that page's. WITH THE BAR'S OFFER TO BLOCK UP, the key is the offer's first: "Not now", and the
+    // question stays. question-ends.ts `escape`; the bar is the offer's only while the dock asks nothing else in it.)
+    if (event.key === "Escape") questions.escape(!wanted && !hostWanted);
 });
 
 // ---------------------------------------------------------------------
@@ -4482,7 +4486,7 @@ let keysWere: HTMLElement | null = null;
 const underAsking = (on: boolean) => {
     underAsk = on;
     // (A frame the dock covers stays inert when the window goes: `slotIs`.)
-    for (const child of $("stage").children) if (child.id !== "ask" && !SHEET_ROOTS.includes(child.id)) child.toggleAttribute("inert", on || underBackground || (child instanceof HTMLIFrameElement && !!child.dataset.waiting));
+    coverStage($("stage"), on, SHEET_ROOTS, (child) => underBackground || (child instanceof HTMLIFrameElement && !!child.dataset.waiting));
     if (on) {
         // (The dock's question about background transactions may be up: it waits from here on (`drawBackground`), and this window is not under it.)
         $("ask").removeAttribute("inert");
@@ -4714,14 +4718,9 @@ const fillBar = () => {
         // outside. Neither answer takes a press for a moment after the question appears (`answerHost`).
         bar.replaceChildren(...hostQuestion(el, { app: hostWanted.app, name: appOf(hostWanted.app)?.name ?? "", domain: hostWanted.domain, claimants: hostWanted.claimants, ...(underRoot(hostWanted.domain, here) ? {} : { outside: brand.name ?? networkName ?? "this network" }) }, hostHeld()));
     } else if (said?.kind === "offer") {
-        // (A phone has no room for the sentence: the short one, and "Not now" is a close control of 44.)
-        const narrow = document.body.dataset.width === "narrow";
-        const words = blockWords({ app: said.askerApp, name: appOf(said.askerApp)?.name ?? "" }, narrow);
-        bar.replaceChildren(
-            el("span", { class: "grow", id: "block-offer" }, el("b", {}, words.said), " ", words.then),
-            el("button", { class: "press", type: "button", "data-do": "block-yes" }, words.block),
-            narrow ? el("button", { class: "bar-x", type: "button", "data-do": "block-no", "aria-label": words.no, title: words.no }, "×") : el("button", { class: "press quiet", type: "button", "data-do": "block-no" }, words.no),
-        );
+        // (A phone has no room for the sentence: the short one. Its two presses are words there too: a second × under
+        // the window's own would be pressed for it. question-window.ts `offerBar`.)
+        bar.replaceChildren(...offerBar(el, { app: said.askerApp, name: appOf(said.askerApp)?.name ?? "" }, document.body.dataset.width === "narrow"));
     } else if (said?.kind === "refused") {
         const refused = said;
         const words = refusedWords({ app: refused.app, name: storeKnown.get(refused.app)?.name ?? "", asker: { app: refused.askerApp, name: appOf(refused.askerApp)?.name ?? "" } });

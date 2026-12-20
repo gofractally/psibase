@@ -205,6 +205,22 @@ describe("the bar's offer to block an app that asked again at once, and its pres
         expect(h.written).toEqual([]);
     });
 
+    it("ESCAPE is the offer's first: it goes as at Not now and the question stays; the next one closes the question; with neither up the key is somebody else's", () => {
+        const h = offered();
+        expect(h.q.escape(true)).toBe(true);
+        expect(h.q.bar()).toBeUndefined();
+        expect(h.state.up?.request).toBe("b");
+        expect(h.said).toEqual(["a closed"]);
+        expect(h.q.escape(true)).toBe(true);
+        expect(h.said).toEqual(["a closed", "b closed"]);
+        expect(h.q.escape(true)).toBe(false);
+        // (The bar is asking something else of the dock's: the offer is not what the key is for.)
+        const g = offered();
+        expect(g.q.escape(false)).toBe(true);
+        expect(g.said).toEqual(["a closed", "b closed"]);
+        expect(g.q.bar()).toEqual({ kind: "offer", askerApp: "ex" });
+    });
+
     it("ALLOW AGAIN takes the account's word back for that app alone, and its next request goes up", () => {
         const h = made();
         h.state.asks = { ex: false, chat: false };
