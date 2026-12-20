@@ -44,7 +44,8 @@ fn signed(seed: &[u8], message: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let mut sk = vec![0u8; sign_key_size(9)];
     let mut vk = vec![0u8; vrfy_key_size(9)];
     let mut sig = vec![0u8; signature_size(9)];
-    Box::new(KeyPairGenerator512::default()).keygen(9, &mut rng, &mut sk, &mut vk);
+    let mut generator = Box::new(KeyPairGenerator512::default());
+    generator.keygen(9, &mut rng, &mut sk, &mut vk);
     let mut signing = Box::new(SigningKey512::decode(&sk).unwrap());
     signing
         .sign(&mut rng, &DOMAIN_NONE, &HASH_ID_RAW, message, &mut sig)

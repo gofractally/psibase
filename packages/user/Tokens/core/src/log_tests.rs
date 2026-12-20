@@ -264,7 +264,7 @@ fn a_waiting_transfers_tag_is_its_number_and_its_entry_is_there() {
 fn every_party_has_the_entry_once_in_each_of_its_lists() {
     let (mut l, t) = world(0, 0);
     const HELD: u8 = 40;
-    let mut expect = |l: &mut MemLedger, sender: Account, action: Action, parties: &[Account]| {
+    let expect = |l: &mut MemLedger, sender: Account, action: Action, parties: &[Account]| {
         let seq = seq_of(l.push(sender, &action));
         let (accounts, with_token, of_token) = listed(l, seq);
         let mut parties = parties.to_vec();

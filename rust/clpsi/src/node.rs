@@ -673,22 +673,6 @@ impl Node {
         Ok(request)
     }
 
-    /// A file of an app's site: the file itself, whatever it was sent as.
-    pub async fn fetch(&self, service: &str, path: &str) -> Result<Vec<u8>> {
-        let reply = self
-            .authorized(
-                self.client
-                    .get(self.url(service, path)?)
-                    .header("Accept-Encoding", SITE_ENCODINGS),
-            )
-            .send()
-            .await?;
-        if !reply.status().is_success() {
-            bail!("{service}{path}: {}", reply.status());
-        }
-        site_file(service, path, reply).await
-    }
-
     /// An app's file with the tag its site gives it, unless it is still
     /// what `etag` names (the node's 304): then no file, and nothing was
     /// sent but headers. `at_least`: the block the answer is to be of, or

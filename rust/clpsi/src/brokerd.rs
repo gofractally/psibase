@@ -509,7 +509,6 @@ enum In {
 /// process.
 struct Seat {
     app: App,
-    connection: u64,
     out: mpsc::UnboundedSender<Vec<u8>>,
     /// The task that writes to the terminal what `out` is sent. It ends
     /// when `out` is let go of and all of it is written (or cannot be).
@@ -830,7 +829,6 @@ async fn serve_on(
                             number,
                             Seat {
                                 app,
-                                connection: number,
                                 out,
                                 written,
                                 shown: None,

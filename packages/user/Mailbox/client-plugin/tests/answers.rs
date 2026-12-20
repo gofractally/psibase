@@ -25,7 +25,14 @@ fn only_names_go_into_a_query() {
         .unwrap()
         .contains("links(accounts: [\"bob\", \"carol\"])"));
     assert!(links_query(&[]).unwrap().contains("links(accounts: [])"));
-    for bad in ["Bob", "a\"b", "a b", "a.b", "a\\", "waytoolongaccountname"] {
+    for bad in [
+        "Bob",
+        "a\"b",
+        "a b",
+        "a.b",
+        "a\\",
+        "waytoolongaccountname-xyz",
+    ] {
         assert!(
             slots_query(bad).is_err()
                 && sent_query(bad).is_err()

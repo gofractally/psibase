@@ -20,9 +20,29 @@ struct Mailbox;
 /// The app whose page coordinates an account's mail.
 pub const COORDINATOR: &str = "home";
 
-/// Only `a-z`, `0-9`, `-`: what an account's name is made of.
-pub fn is_account(name: &str) -> bool {
-    psibase_names::is_account_name(name)
+/// The number of the account `text` says: a name, or the text of an
+/// account's number (`#` and 13 characters), either with `+N`. None: text
+/// that is no account's, and nothing.
+///
+/// AN ACCOUNT IS A NUMBER, AND IS COMPARED AS ONE. The service's answers
+/// write an account (who a slot is from, whose a link is, the host it is
+/// at, who a slot was sent to) as the text of its number, which for an
+/// account whose name does not fit the number (a hashed account) is `#…`
+/// and never the name; the host says who is signed in by the NAME. Two
+/// texts of one account: so an account's text from the chain is never
+/// compared with the text a caller or the host named it by, and never
+/// held to the rule for a NAME (`psibase_client_plugin::names`,
+/// gofractally/psibase#2718).
+pub fn account_number(text: &str) -> Option<u64> {
+    Some(psibase_names::account_number_from_str(text)).filter(|number| *number != 0)
+}
+
+/// Whether `text` says an account ([`account_number`]): what goes into a
+/// query's text and an action, and what an answer names an account by.
+/// (The names coder reads nothing with a quote, a space or a capital as
+/// an account.)
+pub fn is_account(text: &str) -> bool {
+    account_number(text).is_some()
 }
 
 /// WHO MAY CALL: the page of `COORDINATOR` or of this app itself (a
@@ -57,11 +77,7 @@ fn named(name: &str) -> Result<&str> {
 
 /// An account's number, as an action takes it.
 fn number_of(name: &str) -> Result<u64> {
-    Some(name)
-        .filter(|name| is_account(name))
-        .map(psibase_names::account_number_from_str)
-        .filter(|n| *n != 0)
-        .ok_or_else(|| Error::new(format!("{name:?} is not an account name")))
+    account_number(name).ok_or_else(|| Error::new(format!("{name:?} is not an account name")))
 }
 
 // ---- the actions' packed arguments ----
@@ -180,6 +196,8 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// An account of an answer, as the chain wrote it: the text of its number
+/// (`#…` for an account whose name does not fit it).
 fn account_in(row: &Value, name: &str) -> Result<String> {
     row[name]
         .as_str()
@@ -223,14 +241,17 @@ pub fn read_slots(answer: &str) -> Result<(Vec<Slot>, Option<String>)> {
     ))
 }
 
-/// The expiry of an answer to [`sent_query`] for `to`.
+/// The expiry of an answer to [`sent_query`] for `to`. Whether the row
+/// is the one asked about is said by the two accounts' NUMBERS
+/// ([`account_number`]).
 pub fn read_sent(to: &str, answer: &str) -> Result<Option<u32>> {
     let data = data(answer)?;
     let row = &data["sentSlot"];
     if row.is_null() {
         return Ok(None);
     }
-    if row["to"].as_str() != Some(to) {
+    let of = row["to"].as_str().and_then(account_number);
+    if of.is_none() || of != account_number(to) {
         return Err(bad("not the account that was asked about"));
     }
     number_in(row, "expires").map(Some)
@@ -255,33 +276,43 @@ fn link_of(row: &Value) -> Result<Link> {
     })
 }
 
-/// The link of an answer to [`link_query`] for `account`.
+/// The link of an answer to [`link_query`] for `account`. Whether it is
+/// the link asked about is said by the two accounts' NUMBERS; the link is
+/// answered under the text it was asked for by.
 pub fn read_link(account: &str, answer: &str) -> Result<Option<Link>> {
     let data = data(answer)?;
     let row = &data["link"];
     if row.is_null() {
         return Ok(None);
     }
-    let link = link_of(row)?;
-    if link.account != account {
+    let mut link = link_of(row)?;
+    if account_number(&link.account) != account_number(account) {
         return Err(bad("not the account that was asked about"));
     }
+    link.account = account.to_string();
     Ok(Some(link))
 }
 
-/// The links of an answer to [`links_query`] for `asked`: each is of an account that was asked about.
+/// The links of an answer to [`links_query`] for `asked`: each is of an account that was asked about
+/// (by the accounts' NUMBERS), and is answered under the text its account was asked for by: what the
+/// asker matches its answers by.
 pub fn read_links(asked: &[String], answer: &str) -> Result<Vec<Link>> {
     let data = data(answer)?;
-    let links = data["links"]
+    data["links"]
         .as_array()
         .ok_or_else(|| bad("links is not a list"))?
         .iter()
-        .map(link_of)
-        .collect::<Result<Vec<_>>>()?;
-    if links.iter().any(|link| !asked.contains(&link.account)) {
-        return Err(bad("a link of an account that was not asked about"));
-    }
-    Ok(links)
+        .map(|row| {
+            let mut link = link_of(row)?;
+            let of = account_number(&link.account);
+            link.account = asked
+                .iter()
+                .find(|text| account_number(text) == of)
+                .ok_or_else(|| bad("a link of an account that was not asked about"))?
+                .clone();
+            Ok(link)
+        })
+        .collect()
 }
 
 /// THE PAGES OF `mySlots`, PUT TOGETHER, AND WHERE THE ASKING STOPS: at the last page, at `MAX_SLOTS`
@@ -362,7 +393,9 @@ impl ApiHandler for Mailbox {
 
     async fn notify(&self, to: String, expires: u32) -> Result<String> {
         let user = coordinator()?;
-        if to == user {
+        // (By the two accounts' numbers: `to` may be the text of the
+        // sender's own number, which is not the name it signed in with.)
+        if account_number(&to).is_some_and(|to| Some(to) == account_number(&user)) {
             return Err(Error::new("a slot is at another account"));
         }
         act("notify", notify_action(&to, expires)?).await

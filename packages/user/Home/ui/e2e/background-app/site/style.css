@@ -1,0 +1,95 @@
+/* Stamp Card. Both palettes: the person's choice of appearance answers `prefers-color-scheme` (the network's
+   /common/preferences.js), so the page is written for the device, the ordinary way. No header of its own: in Home
+   the dock's bar is the only bar. */
+:root {
+    --bg: #ffffff;
+    --fg: #0a0a0a;
+    --muted: #6b6b6b;
+    --border: #e5e5e5;
+    --soft: #f5f5f5;
+    --primary: #171717;
+    --pfg: #fafafa;
+    color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #0a0a0a;
+        --fg: #fafafa;
+        --muted: #a1a1a1;
+        --border: rgba(255, 255, 255, 0.12);
+        --soft: #262626;
+        --primary: #e5e5e5;
+        --pfg: #171717;
+    }
+}
+* {
+    box-sizing: border-box;
+}
+html,
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 15px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-text-size-adjust: 100%;
+}
+#app {
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 20px 16px calc(28px + env(safe-area-inset-bottom));
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 16px;
+}
+h1 {
+    font-size: 20px;
+    line-height: 1.25;
+    margin: 0;
+    font-weight: 650;
+}
+h2 {
+    font-size: 15px;
+    margin: 0;
+    font-weight: 650;
+}
+p {
+    margin: 0;
+}
+.sub {
+    color: var(--muted);
+}
+/* Somebody else's words (the network's software, a transaction's id): set apart, as text. */
+.said {
+    background: var(--soft);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+button.primary {
+    font: inherit;
+    font-weight: 600;
+    border: 0;
+    border-radius: 10px;
+    padding: 10px 16px;
+    min-height: 44px;
+    background: var(--primary);
+    color: var(--pfg);
+    cursor: pointer;
+}
+button.primary:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+button.primary:focus-visible {
+    outline: 2px solid var(--fg);
+    outline-offset: 2px;
+}

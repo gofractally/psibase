@@ -2312,7 +2312,11 @@ __metadata:
   resolution: "@psibase/home-ui@workspace:packages/user/Home/ui"
   dependencies:
     "@types/node": "npm:^22.15.0"
+    "@types/react": "npm:^19.1.0"
+    "@types/react-dom": "npm:^19.1.0"
     eslint: "npm:^9.15.0"
+    react: "npm:^19.1.0"
+    react-dom: "npm:^19.1.0"
     typescript: "npm:^5.7.3"
     vite: "npm:^5.4.1"
     vitest: "npm:2.1.9"

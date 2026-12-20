@@ -12,13 +12,27 @@ use serde_json::Value;
 
 struct UnionVote;
 
-/// What an account name may be: checked before it is put into a query.
-pub fn is_account(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 24
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+/// The number of the account `text` says: a name, or the text of an
+/// account's number (`#` and 13 characters), either with `+N`. None: text
+/// that is no account's, and nothing.
+///
+/// AN ACCOUNT IS A NUMBER, AND IS COMPARED AS ONE. The query service
+/// writes an account (a union, a member, who voted) as the text of its
+/// number, which for an account whose name does not fit the number (a
+/// hashed account) is `#…` and never the name; the host says who is
+/// signed in by the NAME. Two texts of one account: so an account's text
+/// from the chain is never compared with the text a caller or the host
+/// named it by, and never held to the rule for a NAME
+/// (`psibase_client_plugin::names`, gofractally/psibase#2718).
+pub fn account_number(text: &str) -> Option<u64> {
+    Some(psibase_names::account_number_from_str(text)).filter(|number| *number != 0)
+}
+
+/// Whether `text` says an account ([`account_number`]): checked before it
+/// is put into a query. (The names coder reads nothing with a quote, a
+/// space or a capital as an account.)
+pub fn is_account(text: &str) -> bool {
+    account_number(text).is_some()
 }
 
 // ------------------------------------------------- query text and parsing
@@ -91,10 +105,12 @@ fn list<'a>(row: &'a Value, name: &str) -> Result<&'a Vec<Value>> {
         .ok_or_else(|| bad(&format!("{name} is not a list")))
 }
 
-fn motion_of(row: &Value, user: &str) -> Result<Motion> {
+/// A motion as the account `reader` (None: nobody) reads it: whose a
+/// vote is, is said by the member's NUMBER.
+fn motion_of(row: &Value, reader: Option<u64>) -> Result<Motion> {
     let mut voted = String::new();
     for vote in list(row, "votes")? {
-        if !user.is_empty() && vote["member"].as_str() == Some(user) {
+        if reader.is_some() && vote["member"].as_str().and_then(account_number) == reader {
             voted = match vote["yes"].as_bool() {
                 Some(true) => "yes",
                 Some(false) => "no",
@@ -131,6 +147,10 @@ fn motion_of(row: &Value, user: &str) -> Result<Motion> {
 }
 
 /// The answer to `union_query(account)`, as `user` (empty: nobody) reads it.
+/// Whether the row is the union asked about, which member is the reader
+/// and which vote is the reader's are said by the accounts' NUMBERS
+/// ([`account_number`]); the union is answered under the text it was
+/// asked for by, its members as the chain wrote them.
 pub fn read_union(account: &str, user: &str, answer: &str) -> Result<Union> {
     let data = data(answer)?;
     let row = &data["union"];
@@ -140,9 +160,11 @@ pub fn read_union(account: &str, user: &str, answer: &str) -> Result<Union> {
             ..Union::default()
         });
     }
-    if row["account"].as_str() != Some(account) {
+    let of = row["account"].as_str().and_then(account_number);
+    if of.is_none() || of != account_number(account) {
         return Err(bad("not the union that was asked about"));
     }
+    let reader = account_number(user);
     let members = list(row, "members")?
         .iter()
         .map(|m| {
@@ -154,14 +176,14 @@ pub fn read_union(account: &str, user: &str, answer: &str) -> Result<Union> {
         .collect::<Result<Vec<_>>>()?;
     let motions = list(&data, "motionsOf")?
         .iter()
-        .map(|m| motion_of(m, user))
+        .map(|m| motion_of(m, reader))
         .collect::<Result<Vec<_>>>()?;
     Ok(Union {
         account: account.to_string(),
         found: true,
         yours: members
             .iter()
-            .find(|m| m.account == user)
+            .find(|m| reader.is_some() && account_number(&m.account) == reader)
             .map_or(0, |m| m.votes),
         members,
         total: number(row, "totalVotes")?,
@@ -171,7 +193,8 @@ pub fn read_union(account: &str, user: &str, answer: &str) -> Result<Union> {
     })
 }
 
-/// The answer to `unions_query`: the unions' names.
+/// The answer to `unions_query`: the unions, each as the chain wrote it
+/// (the text of its number: `#…` for a union whose name does not fit it).
 pub fn read_unions(answer: &str) -> Result<Vec<String>> {
     list(&data(answer)?, "unionsOf")?
         .iter()
