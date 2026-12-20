@@ -2,7 +2,9 @@
 //! directory's answer.
 
 use key_roots_client_api::keys::{self, KIND_ENC, KIND_SIG};
-use key_roots_client_api::{chain_id, number_of, state, Entry, NoKeys};
+use key_roots_client_api::{
+    account_of, account_text, chain_id, key_kind, key_state, number_of, state, Entry, KeyOf, NoKeys,
+};
 use key_roots_client_plugin::{query_text, read_answer};
 
 const CHAIN: [u8; 32] = [7; 32];
@@ -239,4 +241,61 @@ fn an_answer_is_read_exactly_or_not_at_all() {
     for answer in bad {
         assert!(read_answer(&asked, &answer).is_err(), "{answer}");
     }
+}
+
+/// A hashed account by its name and by the text of its number, and the
+/// number (the name's is the value `an_account_s_number_is_the_vault_s_number`
+/// has from the vault).
+const HASHED: (&str, &str, u64) = (
+    "abcdefghijklmnopqrstuvwx",
+    "#ozfpdizuzqoya",
+    0xec95e34669983b00,
+);
+
+#[test]
+fn an_account_is_one_number_under_its_name_and_under_the_text_of_its_number() {
+    let (name, text, value) = HASHED;
+    assert_eq!(account_of(name), Some(value));
+    assert_eq!(account_of(text), Some(value));
+    assert_eq!(account_text(value), text);
+    // A readable account has one text: its name.
+    assert_eq!(account_of("bob"), number_of("bob"));
+    assert_eq!(account_text(number_of("bob").unwrap()), "bob");
+    // What is no account's text, and a numbered account.
+    for no in [
+        "",
+        "Alice",
+        "chat+1",
+        "#ozfpdizuzqoya+1",
+        "-a",
+        "#",
+        "#OZFPDIZUZQOYA",
+        "#ozfpdizuzqoy",
+        "abcdefghijklmnopqrstuvwxy",
+    ] {
+        assert_eq!(account_of(no), None, "{no:?}");
+    }
+    // AN ENTRY'S KEYS are the account's under either text: bound to its number.
+    let by_name = entry(1, name);
+    let by_text = Entry {
+        account: text.into(),
+        ..by_name.clone()
+    };
+    let keys = by_name.keys("notes", &CHAIN).unwrap();
+    assert_eq!(keys.scope.account, value);
+    assert_eq!(by_text.keys("notes", &CHAIN), Ok(keys));
+    // WHAT IS SEALED TO A CHILD of the account's extended key in an app is the same box under either text, and
+    // another account's is another box.
+    let key = |account: &str| KeyOf {
+        account: account.into(),
+        app: "notes".into(),
+        state: key_state::KEY,
+        kind: key_kind::EXTENDED,
+        key: by_name.enc_root.clone(),
+        ..KeyOf::default()
+    };
+    let seal = |account: &str| key(account).seal_child(7, &CHAIN, b"room/1", b"hello", &[9; 32]);
+    let sealed = seal(name).expect("a box");
+    assert_eq!(seal(text).as_ref(), Ok(&sealed));
+    assert_ne!(seal("bob"), Ok(sealed));
 }
