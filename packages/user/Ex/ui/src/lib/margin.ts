@@ -1,6 +1,6 @@
 // MARGIN, THE FIGURES. One pure module: what a margin account is worth against what it owes (the margin level), what
-// of it is free, where forced closing would start (an estimate), what an order would do to it, the most an order can
-// be, and why one would be refused. The page draws these and the dummy refuses by them; the exchange has the last word.
+// of it is free, what its loan costs a day, where a forced cover would start (an estimate) and how interest moves
+// that price, what an order would do to it, the most an order can be, and why one would be refused. The page draws these and the dummy refuses by them; the exchange has the last word.
 //
 // THE RULES (the exchange's; the owner, 2026-12-20):
 //  - COLLATERAL is what the margin account OF THAT MARKET holds, of its two tokens, at the price now. Nothing else.
@@ -9,13 +9,16 @@
 //  - Borrowing is implicit. A trade pays with what the account holds and BORROWS what it lacks; what it brings in
 //    REPAYS what is owed of that token first, and the rest is collateral.
 //  - A MARKET order (fill what fits now, return the rest) is allowed while the level after it is at least `needed`.
-//    READING (b): one that borrows nothing is allowed whatever the level (else nobody under 1.25x could reduce).
-//  - A WAITING limit order takes its token out of the account. READING (a): the account's own first, a loan TAKEN
-//    WHEN IT IS POSTED for the rest. After it the account ALONE, not the order, must back all debt at `needed`. So
-//    collateral in the token the order pays with gains nothing from a loan (the most is the account's own free
-//    part), and only collateral in the OTHER token lets a loan wait: about 1 / 1.25 of its worth.
-//  - Forced closing starts later, at `closes` (the market's own figure). The liq. price is where collateral is
-//    `closes` x debt: an estimate, said with "≈".
+//    One that borrows nothing (it only sells down and repays) is allowed whatever the level: under 1.25x that is
+//    the one way out of the account (the owner, 2026-12-20).
+//  - A WAITING limit order takes its token out of the account: the account's own first, a loan TAKEN WHEN IT IS
+//    POSTED for the rest (other exchanges borrow when the order fills; this one cannot: its limit orders are pooled
+//    on the grid). After it the account ALONE, not the order, must back all debt at `needed`. So collateral in the
+//    token the order pays with gains nothing from a loan (the most is the account's own free part), and only
+//    collateral in the OTHER token lets a loan wait: about 1 / 1.25 of its worth.
+//  - A FORCED COVER (some of the collateral sold to repay some of the loan) starts later, where collateral is
+//    `closes` x debt: the market's own figure (1.055 in the tested design). The liq. price is the price at which
+//    that is so: an estimate, said with "≈". Interest adds to the debt, so that price creeps toward the market.
 //
 // AMOUNTS HERE are whole units as numbers (the page turns atoms into them where it reads them): these are figures to
 // draw and limits to stay under, not money moved.
@@ -24,7 +27,7 @@ import { units } from "./num";
 
 /** One market's margin account: what it holds of each token and what it owes of each. */
 export type Acct = { base: number; quote: number; debtBase: number; debtQuote: number };
-/** `needed`: collateral over debt after anything leaves (1.25). `closes`: where forced closing starts. */
+/** `needed`: collateral over debt after anything leaves (1.25). `closes`: where a forced cover starts. */
 export type Rules = { needed: number; closes: number };
 export const NO_ACCT: Acct = { base: 0, quote: 0, debtBase: 0, debtQuote: 0 };
 const EPS = 1e-9;
@@ -59,7 +62,7 @@ export function liqPrice(a: Acct, r: Rules): number | null {
     const p = num / den;
     return p > 0 && isFinite(p) ? p : null;
 }
-/** How an account stands: nothing owed; well; under `needed` (nothing can be taken out); near where forced closing starts. */
+/** How an account stands: nothing owed; well; under `needed` (nothing can be taken out); near where a forced cover starts. */
 export type Standing = "none" | "ok" | "under" | "near";
 export const standing = (lv: number, r: Rules): Standing => (!isFinite(lv) ? "none" : lv < r.closes + (r.needed - r.closes) / 3 ? "near" : lv < r.needed - EPS ? "under" : "ok");
 
@@ -180,8 +183,19 @@ export function positionOf(a: Acct, waitingBase: number, P: number): { side: "LO
 }
 /** Profit or loss in the quote token, from the entry price (the plugin's own record of the person's margin trades). */
 export const profit = (side: "LONG" | "SHORT", size: number, entry: number, mark: number): number => (side === "LONG" ? mark - entry : entry - mark) * size;
-/** A rate per year (ppm) as the same per day. */
-export const perDay = (ppm: number): number => ppm / 365;
+/** WHAT A LOAN COSTS NOW, a day, in the token borrowed: `debt` at a rate a year (ppm). */
+export const costPerDay = (debt: number, ppm: number): number => (debt * ppm) / 1e6 / 365;
+/**
+ * HOW INTEREST MOVES THE LIQ. PRICE, a day, at today's rates (ppm a year, of each token): the liq. price of the
+ * account as a day's interest on what it owes would leave it, less the liq. price now. A long's creeps up toward the
+ * price (over 0), a short's down (under 0). Null: there is no liq. price.
+ */
+export function liqDrift(a: Acct, r: Rules, rate: { base: number; quote: number }): number | null {
+    const now = liqPrice(a, r);
+    if (now === null) return null;
+    const then = liqPrice({ ...a, debtBase: a.debtBase + costPerDay(a.debtBase, rate.base), debtQuote: a.debtQuote + costPerDay(a.debtQuote, rate.quote) }, r);
+    return then === null ? null : then - now;
+}
 
 /**
  * A STOP'S FAMILIAR NAME, from its trigger against the price and its side: a SELL under the price or a BUY over it

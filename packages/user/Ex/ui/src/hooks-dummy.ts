@@ -28,16 +28,22 @@ export const UNREAD_WORDS = "the node refused the query (500)";
 /**
  * THE MARGIN SCREENS of 2026-12-20 (components/margin.tsx), and the state of the person's margin account in BTC/USD:
  * "none": 1,000 USD and nothing owed. "empty": nothing in it. "long": 0.1 BTC bought with 4,000 USD borrowed (1.60x).
- * "edge": the same owing 5,250 (1.22x: under 1.25x, nothing can be taken out). "risk": owing 5,700 (1.12x: near where
- * forced closing starts). "short": 0.1 BTC borrowed and sold, 9,600 USD held (1.50x). "waiting": 0.05 BTC held and a
- * buy order of 2,500 borrowed USD waiting. "stops": the long, with a stop loss and a take profit set.
+ * "edge": the same owing 5,250 (1.22x: under 1.25x, nothing can be taken out). "risk": owing 5,900 (1.08x: near where
+ * a forced cover starts). "short": 0.1 BTC borrowed and sold, 9,600 USD held (1.50x). "waiting": 0.05 BTC held and a
+ * buy order of 2,500 borrowed USD waiting. "stops": the long, with a stop loss and a take profit set. "covered": a
+ * long of which SOME was sold by a forced cover to repay some of its loan (one line of the history), as it now is.
  */
-export type MarginShow = "none" | "empty" | "long" | "edge" | "risk" | "short" | "waiting" | "stops";
-export const MARGIN_SHOWS: MarginShow[] = ["none", "empty", "long", "edge", "risk", "short", "waiting", "stops"];
+export type MarginShow = "none" | "empty" | "long" | "edge" | "risk" | "short" | "waiting" | "stops" | "covered";
+export const MARGIN_SHOWS: MarginShow[] = ["none", "empty", "long", "edge", "risk", "short", "waiting", "stops", "covered"];
 export type DummyOptions = {
     show?: Show;
     /** Turns `stage2` on with it. */
     margin?: MarginShow;
+    /**
+     * "long": the two tokens of the margin market go by long handles (12 and 18 characters), so that no width, column
+     * or line of the page is seen to depend on a handle of three letters.
+     */
+    tokens?: "long";
     /** "none": a network on which no market has been made yet (the person has tokens in the wallet, nothing at the exchange). */
     markets?: "none";
     stage2?: boolean;
@@ -86,7 +92,7 @@ const N = (v: bigint): number => Number(v);
 const min = (a: bigint, b: bigint): bigint => (a < b ? a : b);
 
 type Lv = Level & { lendable: Quantity };
-type Ord = Omit<Order, "auto"> & { /** This order's own permission for its one later cancel: given when it was placed or its time set, withdrawn by the person. */ autoOn: boolean; due: boolean } & { mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: OrderExtra["after_notice"] };
+type Ord = Omit<Order, "auto"> & { /** This order's own permission for its one later cancel: given when it was placed or its time set, withdrawn by the person. */ autoOn: boolean; due: boolean } & { mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: OrderExtra["after_notice"]; /** An order of the Margin account: what of `remaining` is a loan, taken when it was posted. */ loan: Quantity };
 type Ent = Omit<Entry, "final">;
 type Spec = { base: TokenId; quote: TokenId; price: number; vol: number; size: number };
 /** A market as the service keeps it: reserves X, Y; the fee pot FX, FY beside them; shares T; the product K its pool keeps (X * Y when it was made and after each entry and exit). */
@@ -113,8 +119,13 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const show = options.show ?? "";
     const marginShow = options.margin ?? null;
     const stage2 = !!options.stage2 || marginShow !== null;
-    /** Forced closing starts at 1.10x on the margin screens of 2026-12-20; the design before them had one figure for both. */
-    const RULES: Rules = { needed: NEEDED, closes: marginShow ? 1.1 : NEEDED };
+    /**
+     * A FORCED COVER starts where collateral is worth 1.055 x the debt (5.5% over break-even: the tested design's
+     * figure, the market's own parameter) on the margin screens of 2026-12-20; the design before them had one figure for both.
+     */
+    const RULES: Rules = { needed: NEEDED, closes: marginShow ? 1.055 : NEEDED };
+    /** What a forced cover charges, of what it sells (ppm). */
+    const COVER_CHARGE = 1000;
     const delay = options.delay ?? 0;
     const minTake = options.minTake ?? 10_000n;
     const T0 = Date.now();
@@ -143,6 +154,10 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         { id: 8, name: null, precision: 8, listable: true },
     ];
     const tok = (id: TokenId) => tokens.find((t) => t.id === id)!;
+    if (options.tokens === "long") {
+        tok(3).name = "bitcoinonpsi";
+        tok(2).name = "usdollarstablecoin";
+    }
     const unit = (id: TokenId) => 10 ** tok(id).precision;
     const SPEC: Record<number, Spec> = {
         1: { base: 3, quote: 2, price: 64000, vol: 0.0016, size: 0.6 },
@@ -264,7 +279,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         return {
             id, market: mk, side, kind: lend && stage2 ? "LEND" : "STANDARD", price: p, remaining: sell ? B(left * unit(s.base)) : B(left * px * unit(s.quote)),
             claimable: sell ? B(base * filled * px * unit(s.quote)) : B(base * filled * unit(s.base)), expires, open: true, autoOn: true, due: false,
-            mode: "SPOT", earning: false, interest: lend && stage2 ? B(left * (sell ? unit(s.base) : px * unit(s.quote)) * 0.0021) : 0n, notice_ends: null, after_notice: null,
+            mode: "SPOT", earning: false, interest: lend && stage2 ? B(left * (sell ? unit(s.base) : px * unit(s.quote)) * 0.0021) : 0n, notice_ends: null, after_notice: null, loan: 0n,
         }; // prettier-ignore
     }
     function addToLevel(mk: MarketId, side: Side, price: Price, amount: bigint, lendable: boolean) {
@@ -311,6 +326,18 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         const base = of(m.base), quote = of(m.quote); // prettier-ignore
         log("PAYOUT", { market: m.id, order, token: base > 0n ? m.base : m.quote, amount: base > 0n ? base : quote, incoming: true, base: base > 0n ? base : null, quote: quote > 0n ? quote : null });
     }
+    /**
+     * `covered`: A FORCED COVER THAT HAS HAPPENED. A long of 0.1 BTC came to where its collateral was worth 1.055 x what
+     * it owed (the price fell to the low of the hour before this one: the chart shows it), and SOME of it was sold to
+     * repay some of the loan: 0.021 BTC at that price, less the cover's charge. `owed`: what is still owed after it.
+     */
+    const cover = (() => {
+        if (marginShow !== "covered") return null;
+        const k = M_(MARGIN_MARKET), hour = series(k, 3600)[1], held = 0.1, sold = 0.021; // prettier-ignore
+        const price = Math.round((N(hour.low.quote) / N(hour.low.base) / scale(k)) * 100) / 100;
+        const got = sold * price, charge = (got * COVER_CHARGE) / 1e6; // prettier-ignore
+        return { time: hour.start + 3360, price, sold, got, charge, repaid: got - charge, left: held - sold, owed: (held * price) / RULES.closes - (got - charge) };
+    })();
     if (user && !bare) {
         // older rows first (keys rise with time): a long tail of fills, then the mock's rows
         const save = seed;
@@ -327,6 +354,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         log("FILL", { market: 2, side: "SELL", token: 2, amount: 15_990_000n, incoming: true, base: 50_000_000n, quote: 15_990_000n, fee: 50_051n }, NOW - 9100);
         log("PAYOUT", { market: 1, order: 9098n, token: 3, amount: 4_000_000n, incoming: true, base: 4_000_000n }, NOW - 5400);
         log("FILL", { market: 1, side: "BUY", token: 3, amount: 10_000_000n, incoming: true, base: 10_000_000n, quote: 63_984_400n, fee: 64_049n }, NOW - 2600);
+        // (the forced cover's one line: what was sold, for what, at what price; what of the loan it repaid; its charge)
+        if (cover) {
+            const base = B(cover.sold * unit(3)), quote = B(cover.got * unit(2)); // prettier-ignore
+            log("FORCED_COVER", { market: MARGIN_MARKET, side: "SELL", token: 2, amount: B(cover.repaid * unit(2)), incoming: false, base, quote, fee: B(cover.charge * unit(2)), avg: { quote, base } }, cover.time);
+        }
     }
     seeding = false;
     /** A record is final when its time is not after that of the last final block: here, two seconds back. */
@@ -369,12 +401,17 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             // 0.05 BTC of the person's own is the collateral; the 2,500 USD of the order are a loan, taken when it was posted
             margin.set(3, btc(0.05));
             borrowed.set(2, usd(2500));
-            const o: Ord = { ...makeOrder(9120n, MARGIN_MARKET, "BUY", 31, 0.04, 0, false, null), remaining: usd(2500), mode: "MARGIN" };
+            const o: Ord = { ...makeOrder(9120n, MARGIN_MARKET, "BUY", 31, 0.04, 0, false, null), remaining: usd(2500), mode: "MARGIN", loan: usd(2500) };
             orders.push(o);
             addToLevel(o.market, o.side, o.price, o.remaining, false);
+        } else if (cover) {
+            // what the forced cover left: less held, less owed; the record's entry price is the position's still
+            margin.set(3, btc(cover.left));
+            borrowed.set(2, usd(cover.owed));
+            Object.assign(record, { size: cover.left, entry: 66400 });
         } else {
             margin.set(3, btc(0.1));
-            borrowed.set(2, usd(marginShow === "edge" ? 5250 : marginShow === "risk" ? 5700 : 4000));
+            borrowed.set(2, usd(marginShow === "edge" ? 5250 : marginShow === "risk" ? 5900 : 4000));
             Object.assign(record, { size: 0.1, entry: marginShow === "edge" ? 66900 : marginShow === "risk" ? 68500 : 62500 });
             if (marginShow === "stops") {
                 const stop = (id: string, kind: "STOP" | "TAKE_PROFIT", at: number, worst: number, made: Time): Stop => ({ id, market: MARGIN_MARKET, side: "SELL", trigger: ratioOf(at, SPEC[1]), amount: 9_980_000n, worst_price: ratioOf(worst, SPEC[1]), at_least: 0n, state: "ARMED", made, device: "this", here: true, watching: true, tx: null, refused: null, mode: "MARGIN", kind });
@@ -462,11 +499,12 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         record.size = was + d;
         if (Math.abs(record.size) < 1e-9) Object.assign(record, { size: 0, entry: 0 });
     }
-    /** The Margin account pays: what it does not hold is borrowed. */
-    const marginPays = (token: TokenId, amount: bigint) => {
+    /** The Margin account pays: what it does not hold is borrowed. What was borrowed. */
+    const marginPays = (token: TokenId, amount: bigint): Quantity => {
         const held = get(margin, token), short = amount > held ? amount - held : 0n; // prettier-ignore
         add(margin, token, -(amount - short));
         if (short > 0n) add(borrowed, token, short);
+        return short;
     };
     /** The Margin account receives: what is borrowed of it is paid back first. */
     const marginGets = (token: TokenId, amount: bigint) => {
@@ -474,7 +512,12 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         add(borrowed, token, -back);
         add(margin, token, amount - back);
     };
-    const pays = (mode: Mode, token: TokenId, amount: bigint) => (mode === "MARGIN" ? marginPays(token, amount) : add(spot, token, -amount));
+    /** (What of it was borrowed: nothing, but on the Margin account.) */
+    const pays = (mode: Mode, token: TokenId, amount: bigint): Quantity => {
+        if (mode === "MARGIN") return marginPays(token, amount);
+        add(spot, token, -amount);
+        return 0n;
+    };
     const gets = (mode: Mode, token: TokenId, amount: bigint) => (mode === "MARGIN" ? marginGets(token, amount) : add(spot, token, amount));
     /** Of a token in the Margin account, what may leave: what is over 1.25 x what is owed. */
     function movableOf(token: TokenId): Quantity {
@@ -670,6 +713,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             const filled = (o.remaining * (was.remaining - (is?.remaining ?? 0n))) / was.remaining;
             if (filled <= 0n) continue;
             o.remaining -= filled;
+            // (what the order's own funds paid for is filled first: the loan is of what still waits)
+            o.loan = min(o.loan, o.remaining);
             // (a bid taken whole is paid the base its whole quote buys, rounded up)
             const got = o.side === "SELL" ? quoteFloor(filled, o.price) : (is ? baseFloor : baseCeil)(filled, o.price);
             if (o.remaining <= 0n) o.open = false;
@@ -712,8 +757,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         let rest: Ord | null = null;
         if (q.rests > 0n && g) {
             const offered = buy ? quoteCeil(q.rests, g) : q.rests;
-            pays(order.mode, buy ? m.quote : m.base, offered);
-            const o: Ord = { id: nextOrder++, market: m.id, side: order.side, kind: order.kind, price: g, remaining: offered, claimable: 0n, expires: order.expires, open: true, autoOn: order.auto, due: false, mode: order.mode, earning: false, interest: 0n, notice_ends: null, after_notice: null };
+            // (an order of the Margin account: what the account does not hold of it is a loan, TAKEN NOW)
+            const loan = pays(order.mode, buy ? m.quote : m.base, offered);
+            const o: Ord = { id: nextOrder++, market: m.id, side: order.side, kind: order.kind, price: g, remaining: offered, claimable: 0n, expires: order.expires, open: true, autoOn: order.auto, due: false, mode: order.mode, earning: false, interest: 0n, notice_ends: null, after_notice: null, loan };
             orders.push(o);
             addToLevel(m.id, order.side, g, offered, order.kind === "LEND");
             edges(m);
@@ -1065,9 +1111,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             const m = markets.get(id);
             // (the margin screens of 2026-12-20: a market without a margin side has none, and the page offers none there)
             if (marginShow && id !== MARGIN_MARKET) return null;
-            return stage2 && m ? { id, creation_margin: NEEDED * 1000, maintenance_margin: RULES.closes * 1000, borrowed: m.borrowed, utilisation: m.utilisation, utilisation_target: UTILISATION_TARGET, rate: m.rate, rate_rule: RATE_RULE, edge: m.edge, notice: NOTICE } : null;
+            return stage2 && m ? { id, creation_margin: NEEDED * 1000, maintenance_margin: Math.round(RULES.closes * 1000), borrowed: m.borrowed, utilisation: m.utilisation, utilisation_target: UTILISATION_TARGET, rate: m.rate, rate_rule: RATE_RULE, edge: m.edge, notice: NOTICE } : null;
         }), // prettier-ignore
-        order_extras: open<OrderExtra[]>(["ORDERS", "BOOK", "SESSION"], () => (user && stage2 ? orders.map((o) => ({ id: o.id, mode: o.mode, earning: o.earning, interest: o.interest, notice_ends: o.notice_ends, after_notice: o.after_notice })) : [])),
+        order_extras: open<OrderExtra[]>(["ORDERS", "BOOK", "SESSION"], () => (user && stage2 ? orders.map((o) => ({ id: o.id, mode: o.mode, earning: o.earning, interest: o.interest, notice_ends: o.notice_ends, after_notice: o.after_notice, ...(marginShow && o.loan > 0n ? { borrowed: o.loan } : null) })) : [])),
         margin_balances: (market) => open<MarginBalance[]>(["BALANCES", "POSITIONS", "POOL", "ORDERS", "SESSION"], () => (user && stage2 && market === MARGIN_MARKET ? [...margin.keys()].map((id) => ({ token: tok(id), amount: get(margin, id), movable: movableOf(id) })) : [])),
         open_positions: open<Position[]>(["POSITIONS", "BALANCES", "POOL", "ORDERS", "SESSION"], positionRows),
         exit: (market) => open<Exit | null>(["EXITS", "SESSION"], () => (user ? (exits.find((e) => e.market === market) ?? null) : null)),

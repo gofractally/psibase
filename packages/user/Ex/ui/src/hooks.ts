@@ -58,7 +58,7 @@ export type Target = "SPOT" | "MARGIN";
  * placed). PAYOUT: proceeds of their orders were paid to them (`order` null: of the orders one "Cancel all" cancelled,
  * summed). DEPOSIT, WITHDRAW: between their wallet and the exchange. ENTER, EXIT: a pool.
  */
-export type What = "DEPOSIT" | "WITHDRAW" | "FILL" | "PAYOUT" | "ENTER" | "EXIT";
+export type What = "DEPOSIT" | "WITHDRAW" | "FILL" | "PAYOUT" | "ENTER" | "EXIT" | "FORCED_COVER";
 export type ReceiptState = "APPLIED" | "REFUSED";
 /** NONE: no expiration. ARMED: permission held, the plugin will send the cancel. ASK: no permission, the view asks at the time. DUE: the time has passed and the cancel is not yet in a block. */
 export type AutoState = "NONE" | "ARMED" | "ASK" | "DUE";
@@ -175,6 +175,9 @@ export type Balance = { token: TokenInfo; wallet: Quantity | null; spot: Quantit
  * `base`, `quote` paid into the pool for the shares (out of the exchange balance: not `incoming`), or out of it for
  * them. `token`, `amount`, `incoming`: what the line moved to or from the exchange balance, of one token. `seq` orders
  * the lines, newest highest.
+ * A FORCED_COVER (margin; the exchange's doing, not the person's): `base` of the margin account's collateral sold
+ * (`side` SELL) or bought back (BUY) for `quote`, at `avg`; `amount` of `token` (the token owed) repaid with it;
+ * `fee`: its charge, in the quote token.
  */
 export type Entry = {
     seq: Seq;
@@ -403,7 +406,7 @@ export type MarginMarket = {
     id: MarketId;
     /**
      * Collateral over what is borrowed, x 1000 (1250 = 1.25). `creation_margin`: what must hold after anything leaves
-     * the margin account. `maintenance_margin`: where forced closing starts (the liq. price is drawn from it).
+     * the margin account. `maintenance_margin`: where a forced cover starts (the liq. price is drawn from it).
      */
     creation_margin: number;
     maintenance_margin: number;
@@ -416,8 +419,11 @@ export type MarginMarket = {
     edge: { bid: Price | null; ask: Price | null };
     notice: number;
 };
-/** What stage 2 adds to an open order. */
-export type OrderExtra = { id: OrderId; mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: { price: Price; amount: Quantity } | null };
+/**
+ * What stage 2 adds to an open order. `borrowed` (an order of the Margin account): what of the order's `remaining` is
+ * a LOAN, taken when the order was posted and running interest while it waits; absent: none of it.
+ */
+export type OrderExtra = { id: OrderId; mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: { price: Price; amount: Quantity } | null; borrowed?: Quantity };
 /** One token in the Margin account, and what of it may leave now (to the exchange balance or the wallet) without breaking the margin limit. */
 export type MarginBalance = { token: TokenInfo; amount: Quantity; movable: Quantity };
 /**

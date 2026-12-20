@@ -1,6 +1,6 @@
 // THE PERSON'S OWN PANEL: open orders (and stops), positions, balances,
 // lending, history, and their part of the pool.
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Balance, Entry, HistoryState, MarginBalance, MarginMarket, Market, Mode, Order, OrderExtra, OrderId, Position, Seq, Stop } from "../hooks";
 import type { HistoryPage, HistoryPages } from "../lib/history";
@@ -11,7 +11,7 @@ import { useLive } from "../lib/use";
 import { type Pending, expiryWords, pairName, prices, stopWords, tokenLabel, usePage } from "../view";
 import { PoolChart } from "./charts";
 import { RatioBar } from "./form";
-import { MarginPositions, type MarginSheet, marginOf } from "./margin";
+import { MarginPositions, type MarginSheet, OrderLoanRow, cancelRepays, coverCells, marginOf } from "./margin";
 
 export type AccountTab = "orders" | "positions" | "balances" | "lending" | "history" | "pool";
 const MAX_ORDERS = 256;
@@ -80,7 +80,7 @@ export function Account(props: {
 }
 
 // ------------------------------------------------------------ open orders
-function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; stops: Stop[]; pending: Pending[]; marked: OrderId | null; setMarked: (id: OrderId | null) => void }) {
+function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; stops: Stop[]; positions: Position[]; pending: Pending[]; marked: OrderId | null; setMarked: (id: OrderId | null) => void }) {
     const page = usePage(), { hooks, features } = page; // prettier-ignore
     const [leaving, setLeaving] = useState<Set<OrderId>>(new Set());
     // One "Cancel all" cancels 32 orders at the most. Where its receipt says that more of the person's are still open in
@@ -100,9 +100,9 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
         });
         setMore(left ? { market, upTo } : null);
     };
-    const cancel = async (o: Order) => {
+    const cancel = async (o: Order, repays: string | null) => {
         setLeaving((s) => new Set(s).add(o.id));
-        await page.act(hooks.cancel(o.id), "Order cancelled");
+        await page.act(hooks.cancel(o.id), repays ? `Order cancelled: ${repays} repaid` : "Order cancelled");
         setLeaving((s) => { const next = new Set(s); next.delete(o.id); return next; }); // prettier-ignore
     };
     const sideTag = (sell: boolean, stop = false, named?: string) => <span className={"tag " + (sell ? "s" : "b")}>{named ?? (stop ? (sell ? "Stop sell" : "Stop buy") : sell ? "Sell" : "Buy")}</span>;
@@ -177,11 +177,16 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                         const ends = expiryWords(o.auto, o.expires === null ? "" : shortStamp(o.expires).replace(/ /g, "\u00a0"));
                         const when = <>{due ? <span className="tag wait">{ends.says}</span> : ends.says}{ends.whileOpen && <span className="l2">{ends.whileOpen}</span>}</>; // prettier-ignore
                         const mark = () => props.setMarked(props.marked === o.id ? null : o.id);
+                        const kindTag = x?.mode === "MARGIN" ? "Margin" : o.kind === "LEND" ? "Lend" : o.kind === "POST_ONLY" ? "Post only" : null;
+                        // (an order of the Margin account: what its cancel pays back of the loan; under it, the loan it carries)
+                        const repays = features.margin ? cancelRepays(o, x, m, props.positions, page.markets) : null;
                         return (
-                            <tr key={String(o.id)} data-mark={String(o.id)} tabIndex={0} aria-pressed={props.marked === o.id} onClick={mark} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) mark(); }}>
+                            <Fragment key={String(o.id)}>
+                            <tr data-mark={String(o.id)} tabIndex={0} aria-pressed={props.marked === o.id} onClick={mark} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) mark(); }}>
                                 <td>
                                     {pairName(m, page.markets)}
-                                    {x?.mode === "MARGIN" ? <> <span className="tag">Margin</span></> : o.kind === "LEND" ? <> <span className="tag">Lend</span></> : o.kind === "POST_ONLY" ? <> <span className="tag">Post only</span></> : null}
+                                    {/* (with the margin screens the row's tag stands under the market's name: the row has more to say and no more room) */}
+                                    {kindTag && (features.margin ? <span className="l2"><span className="tag">{kindTag}</span></span> : <> <span className="tag">{kindTag}</span></>)}
                                     <span className="show-n l2">{sideTag(sell)}</span>
                                     {/* narrow: the order's time is under the market's name, and is pressed there to change it */}
                                     <button className={"mini when-n show-n" + (o.expires === null ? " dim" : "")} data-expires-n={String(o.id)} onClick={(e) => { e.stopPropagation(); page.open({ kind: "expiry", order: o.id }); }}>
@@ -203,9 +208,11 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                                 </td>
                                 <td className="act">
                                     {o.claimable > 0n && <button className="mini show-n" data-collect-n={String(o.id)} onClick={(e) => { e.stopPropagation(); void page.act(hooks.claim(o.id), "Collected"); }}>Collect</button>}
-                                    <button className="mini" data-cancel={String(o.id)} disabled={gone} onClick={(e) => { e.stopPropagation(); void cancel(o); }}>Cancel</button>
+                                    <button className="mini" data-cancel={String(o.id)} disabled={gone} onClick={(e) => { e.stopPropagation(); void cancel(o, repays); }}>Cancel</button>
                                 </td>
                             </tr>
+                            {features.margin && <OrderLoanRow order={o} extra={x} market={m} repays={repays} span={7} />}
+                            </Fragment>
                         ); // prettier-ignore
                     })}
                 </tbody>
@@ -268,7 +275,7 @@ function Balances(props: { market: Market; balances: Balance[]; marginBalances: 
             )}
             <table>
                 <thead>
-                    <tr><th>Token</th><th>{features.stage2 ? "Spot" : "Available"}</th>{features.stage2 && <th id="th-margin">Margin{features.margin && <small>{pairName(props.market, page.markets)}</small>}</th>}<th className="hide-n">In orders</th><th className="hide-n">In wallet</th><th /></tr>
+                    <tr><th>Token</th><th>{features.stage2 ? "Spot" : "Available"}</th>{features.stage2 && <th id="th-margin">Margin{features.margin && <small>{tokenLabel(props.market.base, page.markets)}/<wbr />{tokenLabel(props.market.quote, page.markets)}</small>}</th>}<th className="hide-n">In orders</th><th className="hide-n">In wallet</th><th /></tr>
                 </thead>
                 <tbody>
                     {props.balances.map((b) => {
@@ -347,7 +354,7 @@ function Lending(props: { orders: Order[]; extras: OrderExtra[]; marked: OrderId
 }
 
 // ---------------------------------------------------------------- history
-const WHAT: Record<string, string> = { DEPOSIT: "Deposit", WITHDRAW: "Withdraw", ENTER: "Enter pool", EXIT: "Exit pool" };
+const WHAT: Record<string, string> = { DEPOSIT: "Deposit", WITHDRAW: "Withdraw", ENTER: "Enter pool", EXIT: "Exit pool", FORCED_COVER: "Forced cover" };
 
 /**
  * FIRST the person's orders that rest: of each, what still rests and what is ready to collect, and nothing else (the
@@ -456,7 +463,7 @@ function History(props: { tail: Entry[]; /** The newest rows were answered. */ k
                             const m = M(e.market);
                             const t = page.markets.flatMap((x) => [x.base, x.quote]).find((x) => x.id === e.token);
                             const own = t ? `${amount(e.amount, t.precision)} ${tokenLabel(t, page.markets)}` : String(e.amount);
-                            let amt = own, price = "—", fee = "—", what = WHAT[e.what] ?? e.what, cls = ""; // prettier-ignore
+                            let amt: ReactNode = own, price = "—", fee: ReactNode = "—", what = WHAT[e.what] ?? e.what, cls = "", under: ReactNode = null; // prettier-ignore
                             if (m) {
                                 const px = prices(m), b = tokenLabel(m.base, page.markets), q = tokenLabel(m.quote, page.markets); // prettier-ignore
                                 const both = [e.base ? `${px.base(e.base)} ${b}` : "", e.quote ? `${px.quote(e.quote)} ${q}` : ""].filter(Boolean).join(" + ");
@@ -471,13 +478,18 @@ function History(props: { tail: Entry[]; /** The newest rows were answered. */ k
                                     [what, cls] = e.order !== null ? ["Order paid out", ""] : ["Cancelled orders paid out", "long"];
                                     amt = both || own;
                                 } else if (e.what === "ENTER" || e.what === "EXIT") amt = both || own;
+                                else if (e.what === "FORCED_COVER") {
+                                    // (margin: the exchange sold some of the collateral to repay some of the loan)
+                                    cls = "warn";
+                                    [amt, fee, under] = coverCells(e, m, page.markets);
+                                }
                                 // THE PERSON'S PRICE is the average of the trade, by the one text function: never the tape's.
                                 if (e.avg) price = px.text(px.ratio(e.avg));
                             }
                             return (
                                 <tr key={String(e.seq)} data-seq={String(e.seq)} data-final={String(e.final)} data-what={e.what}>
                                     <td className="dim">{shortStamp(e.time)}</td>
-                                    <td className="wrap" style={{ textAlign: "left" }}><span className={"tag " + cls}>{what}</span>{e.what === "PAYOUT" && e.order !== null && <> <span className="dim" data-order>#{String(e.order)}</span></>}</td>
+                                    <td className="wrap" style={{ textAlign: "left" }}><span className={"tag " + cls}>{what}</span>{e.what === "PAYOUT" && e.order !== null && <> <span className="dim" data-order>#{String(e.order)}</span></>}{under}</td>
                                     <td className="hide-n wrap">{m ? pairName(m, page.markets) : "—"}</td>
                                     <td className="wrap">{amt}</td>
                                     <td className="hide-n" data-price>{price}</td>

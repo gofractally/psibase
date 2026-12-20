@@ -10,12 +10,16 @@
 //   ?markets=none                                 a network with no market yet
 //   ?stage2=on                                    margin, lending and stops (dummy data)
 //   ?show=position | risk                         (with stage2) something borrowed; near its limit
-//   ?margin=none | empty | long | edge | risk | short | waiting | stops
+//   ?margin=none | empty | long | edge | risk | short | waiting | stops | covered
 //                                                 the margin form, the Positions tab and their sheets (turns stage2 on;
 //                                                 the form opens on Margin), and the state of the person's margin
 //                                                 account in BTC/USD (hooks-dummy.ts `MarginShow`). With it:
 //                                                 ?side=buy|sell ?type=limit|market|stop ?price= ?amount=<n>|max fill
-//                                                 the form; ?v=1|2 the two ways a limit that cannot wait is answered
+//                                                 the form; ?v=1: the other way a limit that cannot wait was drawn
+//                                                 (the button offers the take profit; where nothing is said Max
+//                                                 ends at the free part and a line names Take profit)
+//   ?tokens=long                                  the margin market's two tokens go by long handles (12 and 18
+//                                                 characters): for the layout check
 //   ?scheme=dark | light                          the person's setting; absent: Auto (the device's)
 //   ?tick=off | <milliseconds>                    the market stands still; or trades at that pace (once a second where
 //                                                 nothing is said; never faster than five times a second)
@@ -32,6 +36,7 @@ export const hooks = makeDummy({
     show,
     stage2: query.get("stage2") === "on",
     margin,
+    tokens: query.get("tokens") === "long" ? "long" : undefined,
     markets: query.get("markets") === "none" ? "none" : undefined,
     scheme: scheme === "dark" || scheme === "light" ? (scheme as Scheme) : "auto",
     delay: 250,
