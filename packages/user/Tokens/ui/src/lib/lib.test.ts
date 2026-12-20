@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { describeActivity } from "./activity";
+import { describeActivity, sameAccount } from "./activity";
 import {
     byteLength,
     commaHint,
@@ -15,7 +15,7 @@ import {
     sumAmounts,
     toUnits,
 } from "./decimal";
-import { activityChanged, mergeHead, readUntilAt } from "./history-merge";
+import { mergeHead } from "./history-merge";
 import {
     FROM_WALLET,
     buildRequestLink,
@@ -253,6 +253,50 @@ describe("describeActivity", () => {
         ).toBe("Burned by bob");
     });
 
+    // gofractally/psibase#2608. An account whose name is hashed has two
+    // texts: its spelling, and the `#` text of its number. The fault this
+    // catches: an entry's accounts held to the user by their LETTERS, so
+    // that a user signed in under a hashed name reads what they sent as
+    // "Received from #...": seen so before `sameAccount`.
+    it("tells what is a hashed user's own by the account's number", () => {
+        // The same account (the chain's coder hashes this name).
+        const [spelling, number] = ["tkbznonku", "#lahl5g6q6hxia"];
+        // Another hashed account, which nothing has a spelling for.
+        const other = "#jadqsqvdfy6aa";
+        expect(sameAccount(spelling, number)).toBe(true);
+        expect(sameAccount(number, spelling)).toBe(true);
+        expect(sameAccount(spelling, other)).toBe(false);
+        expect(sameAccount(number, other)).toBe(false);
+        expect(sameAccount("alice", "bob")).toBe(false);
+        expect(sameAccount("", "")).toBe(true);
+        expect(sameAccount("", number)).toBe(false);
+
+        const mine = (...args: Parameters<typeof entry>) =>
+            describeActivity(entry(...args), spelling).title;
+        // An entry that holds the user as the text of its number.
+        expect(mine("transferred", number, "bob", "outgoing")).toBe(
+            "Sent to bob",
+        );
+        expect(mine("transferred", "bob", number, "incoming")).toBe(
+            "Received from bob",
+        );
+        expect(mine("credited", number, [number, "bob"], "outgoing")).toBe(
+            "Sent to bob, for them to accept",
+        );
+        expect(mine("held", number, [other, number])).toBe(
+            `Deposited with ${other}`,
+        );
+        expect(mine("burned", number, issuers, "outgoing")).toBe("Burned");
+        // And as the plugin's live answers hold it: as the spelling.
+        expect(mine("transferred", spelling, other, "outgoing")).toBe(
+            `Sent to ${other}`,
+        );
+        // Somebody else's stays somebody else's.
+        expect(mine("transferred", other, "bob")).toBe(
+            `Received from ${other}`,
+        );
+    });
+
     it("words a transfer that waits from each side", () => {
         // alice sent bob one that waits: alice holds it for bob.
         const hers: Place = ["alice", "bob"];
@@ -320,16 +364,16 @@ describe("describeActivity", () => {
     it("says fuel is fuel: bought, given, and paid from", () => {
         const hers: Place = ["vserver", "alice"];
         expect(say("fueled", "alice", hers, "outgoing")).toEqual({
-            title: "Bought fuel",
+            title: "Fuel refill",
             effect: "out",
         });
         expect(say("fueled", "genesis", hers)).toEqual({
-            title: "genesis gave you fuel",
+            title: "Fuel refill from genesis",
             effect: "none",
         });
         // Not from a balance: who paid is not known.
         expect(title("fueled", ["exchange", "alice"], hers)).toBe(
-            "Fuel was added for you",
+            "Fuel refill",
         );
         const bobs: Place = ["vserver", "bob"];
         expect(title("fueled", "alice", bobs, "outgoing")).toBe(
@@ -537,38 +581,6 @@ describe("mergeHead", () => {
     });
 });
 
-describe("activityChanged", () => {
-    const wallet = (since: number, moves: number, more: object = {}) => ({
-        since,
-        moves,
-        ...more,
-    });
-
-    it("sees a movement the view took, whatever it did to what is shown", () => {
-        expect(activityChanged(wallet(40, 3), wallet(40, 4))).toBe(true);
-        // Funds moved between two holdings of one trustee: every figure
-        // the wallet shows is as it was, and history has a new entry.
-        const shown = { balances: [{ tokenId: 1, amount: "5" }] };
-        expect(activityChanged(wallet(40, 3, shown), wallet(40, 4, shown))).toBe(
-            true,
-        );
-    });
-
-    it("ignores what is not a movement: a setting, a token's details", () => {
-        expect(
-            activityChanged(
-                wallet(40, 3, { balances: [{ tokenId: 1, state: "ask" }] }),
-                wallet(40, 3, { balances: [{ tokenId: 1, state: "accept" }] }),
-            ),
-        ).toBe(false);
-    });
-
-    it("takes a view that was read anew as moved: anything may have happened in between", () => {
-        expect(activityChanged(wallet(40, 3), wallet(55, 0))).toBe(true);
-        expect(activityChanged(wallet(40, 0), wallet(55, 0))).toBe(true);
-    });
-});
-
 describe("the wallet a plugin answers with", () => {
     const token = (id: number, name: string) => ({
         id,
@@ -583,6 +595,7 @@ describe("the wallet a plugin answers with", () => {
         approvesHolders: false,
         openToAll: false,
         issuerSeesAll: false,
+        keepsHistory: false,
         uncancellable: false,
         proxies: 0,
         mayProxy: 0,
@@ -604,8 +617,6 @@ describe("the wallet a plugin answers with", () => {
     const answer = (balances: unknown[]) => ({
         user: "alice",
         block: 7,
-        since: 5,
-        moves: 0,
         tokens: [token(1, "cfe"), token(2, "")],
         balances,
         pending: [],
@@ -837,10 +848,12 @@ describe("the wallet a plugin answers with", () => {
             // (The longest name: 18 characters.)
             "alice.abcdefghijklmnopqr",
             // An issuer that is a sub-account, and THE LONGEST LABEL: an
-            // account of 10 characters, "+255", the dot, a name of 18.
+            // account's longest spelling (24 characters), "+255", the
+            // dot, a name of 18.
             "psi+1.gold",
             "psi+1.#7",
-            "abcdefghij+255.abcdefghijklmnopqr",
+            "abcdefghijk.gold",
+            "abcdefghijklmnopqrstuvwx+255.abcdefghijklmnopqr",
         ]) {
             expect(TOKEN_NAME_PATTERN.test(ok), ok).toBe(true);
         }
@@ -859,9 +872,9 @@ describe("the wallet a plugin answers with", () => {
             "a.b.c",
             // (19 characters.)
             "alice.abcdefghijklmnopqrs",
-            // (An account's name has at most 10 characters; a sub-account is 1 to 255.)
-            "abcdefghijk.gold",
-            "abcdefghijk.#7",
+            // (An account's spelling has at most 24 characters; a sub-account is 1 to 255.)
+            "abcdefghijklmnopqrstuvwxy.gold",
+            "abcdefghijklmnopqrstuvwxy.#7",
             "psi+0.gold",
             "psi+256.gold",
             "psi+1000.gold",
@@ -880,9 +893,9 @@ describe("the wallet a plugin answers with", () => {
         for (const other of [new Error("Query failed: 500"), new Error("There is no token 0"), new Error("That is not a token. Write what it is called, like psi or alice.gold, or its number."), null, undefined, "x"]) {
             expect(notIssuersToken(other)).toBeNull();
         }
-        // THE LONGEST LABEL is 33 characters: each part from its own rule.
-        expect(MAX_TOKEN_LABEL_LENGTH).toBe(33);
-        expect("abcdefghij+255.abcdefghijklmnopqr").toHaveLength(MAX_TOKEN_LABEL_LENGTH);
+        // THE LONGEST LABEL is 47 characters (24, "+255", the dot, 18): each part from its own rule.
+        expect(MAX_TOKEN_LABEL_LENGTH).toBe(47);
+        expect("abcdefghijklmnopqrstuvwx+255.abcdefghijklmnopqr").toHaveLength(MAX_TOKEN_LABEL_LENGTH);
     });
 
     it("an address names a token by what it is called in the query only: a path names it by its number", () => {
@@ -918,6 +931,7 @@ describe("a new account's welcome payment: it waits until the token is accepted"
         approvesHolders: false,
         openToAll: true,
         issuerSeesAll: false,
+        keepsHistory: false,
         uncancellable: true,
         proxies: 0,
         mayProxy: 0,
@@ -1172,65 +1186,6 @@ describe("an app's request to take payments without asking", () => {
     });
 });
 
-describe("a history list catching up with what the wallet showed", () => {
-    const WAITS = [400, 400, 600];
-    /** Reads that answer as of the given blocks, one after another. */
-    const run = async (
-        answers: (number | undefined)[],
-        block: number,
-        stillCurrent: () => boolean = () => true,
-    ) => {
-        const waited: number[] = [];
-        let i = 0;
-        const reads = await readUntilAt(
-            async () => answers[i++],
-            block,
-            stillCurrent,
-            WAITS,
-            async (ms) => void waited.push(ms),
-        );
-        return { reads, waited };
-    };
-
-    it("reads again while the answer is of a block before the one the wallet has come to, and no longer", async () => {
-        // The event came while block 12 was being built: the first answer
-        // is as of 11, the next as of 12.
-        expect(await run([11, 12], 12)).toEqual({ reads: 2, waited: [400] });
-        // Already there (the read came after the block was done): one read.
-        expect(await run([12], 12)).toEqual({ reads: 1, waited: [] });
-        expect(await run([15], 12)).toEqual({ reads: 1, waited: [] });
-        // A node that is slow to finish the block: it goes on asking.
-        expect(await run([11, 11, 11, 12], 12)).toEqual({
-            reads: 4,
-            waited: [400, 400, 600],
-        });
-    });
-
-    it("gives up after the last wait, and has nothing to wait for when no list is shown", async () => {
-        expect(await run([11, 11, 11, 11, 11], 12)).toEqual({
-            reads: 4,
-            waited: [400, 400, 600],
-        });
-        expect(await run([undefined], 12)).toEqual({ reads: 1, waited: [] });
-    });
-
-    it("stops when a later change has taken over", async () => {
-        let current = true;
-        const waited: number[] = [];
-        const reads = await readUntilAt(
-            async () => 11,
-            12,
-            () => current,
-            WAITS,
-            async (ms) => {
-                waited.push(ms);
-                current = false;
-            },
-        );
-        expect({ reads, waited }).toEqual({ reads: 1, waited: [400] });
-    });
-});
-
 describe("a deposit with a custodian, or a withdrawal from one", () => {
     const ROOT = "psibase.localhost:8080";
     const read = (query: string) =>
@@ -1356,8 +1311,6 @@ describe("the fuel the billing service holds", () => {
     const base: Wallet = {
         user: "alice",
         block: 7,
-        since: 5,
-        moves: 0,
         tokens: [],
         balances: [],
         pending: [],

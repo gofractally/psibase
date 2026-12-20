@@ -15,7 +15,9 @@
 //! - `proposalsOf`, `readyOf`, `proposal`, `history`: a member of the account (any
 //!   level: a viewer sees what the account sees) and the account.
 //! - `awaiting`, `proposedBy`, `waitingCount`, `readyCount`,
-//!   `sendOutcome`: the person about itself.
+//!   `sendOutcome`, `sharedOf`, `invitesTo`: the person about itself.
+//!   (`invitesTo` says the members of an account to a person who is
+//!   invited to it and is no member yet: who they would join.)
 //!
 //! - `working(account, hash)`: anybody who is signed
 //!   in. The asker already knows the exact action; it is told a state
@@ -85,6 +87,9 @@ mod service {
         /// Empty when hidden from the asker (`membersHidden`).
         members: Vec<MemberView>,
         membersHidden: bool,
+        /// Who is invited and has not accepted: no members. Empty when
+        /// hidden from the asker.
+        invited: Vec<SharedInvite>,
         /// The service that defines the members, when it is not the
         /// record: then they cannot be edited here.
         definedBy: Option<AccountNumber>,
@@ -101,6 +106,73 @@ mod service {
         changed: TimePointSec,
         /// The asker's own level.
         yourLevel: String,
+    }
+
+    /// A member that is an account: 1 view, 2 propose, 3 approve.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct SharedMember {
+        account: AccountNumber,
+        level: u32,
+    }
+
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct SharedMethod {
+        service: AccountNumber,
+        method: String,
+    }
+
+    /// An open proposal as it is recorded (`sharedOf`).
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct SharedProposal {
+        id: u64,
+        proposer: AccountNumber,
+        reason: String,
+        /// Block time, seconds: from then it can no longer be approved.
+        expires: u32,
+        control: bool,
+        /// Who approved, as recorded, in order.
+        approved: Vec<AccountNumber>,
+        rejected: Vec<AccountNumber>,
+        methods: Vec<SharedMethod>,
+    }
+
+    /// An invite of an account that is not accepted yet
+    /// (`sharedOf`, `record`): the person is no member.
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct SharedInvite {
+        person: AccountNumber,
+        /// 1 view, 2 propose, 3 approve.
+        level: u32,
+        by: AccountNumber,
+    }
+
+    /// Invites to the person (`invitesTo`).
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct InviteView {
+        account: AccountNumber,
+        by: AccountNumber,
+        /// 1 view, 2 propose, 3 approve.
+        level: u32,
+        /// The members that have accepted, each once.
+        members: Vec<SharedMember>,
+        /// The approvals a send needs now.
+        needed: u32,
+        /// The approvals it was asked to need once enough have accepted.
+        wanted: u32,
+    }
+
+    /// An account the person is a member of (`sharedOf`).
+    #[derive(Debug, Clone, psio::GraphqlObject)]
+    struct SharedView {
+        account: AccountNumber,
+        members: Vec<SharedMember>,
+        keys: u32,
+        needed: u32,
+        control: u32,
+        public: bool,
+        proposals: Vec<SharedProposal>,
+        /// Invites made and not accepted yet.
+        invites: Vec<SharedInvite>,
     }
 
     #[derive(Debug, Clone, psio::GraphqlObject)]
@@ -497,6 +569,18 @@ mod service {
                     Vec::new()
                 },
                 membersHidden: !member,
+                invited: if member {
+                    read::invites_of(account)
+                        .into_iter()
+                        .map(|invite| SharedInvite {
+                            person: invite.person,
+                            level: invite.level as u32,
+                            by: invite.by,
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                },
                 definedBy: record.definer,
                 approvalsNeeded: set.needed as u32,
                 approvers: set.members.iter().filter(|m| m.level == APPROVE).count() as u32,
@@ -585,6 +669,109 @@ mod service {
                     .map(|proposal| proposal_view(&proposal, now))
                     .collect(),
             )
+        }
+
+        /// EVERYTHING THE CLIENT PLUGIN HOLDS FOR `person`, in one answer:
+        /// the accounts under this service that the person is a member
+        /// of, each with its members that are accounts (once each, with
+        /// the level), how many members are keys, the approvals a send
+        /// and a change of control need, and its open proposals as they
+        /// are recorded (who approved, who rejected, what they send).
+        /// It is what the service's UI events keep current afterwards
+        /// (`auth_multi_core`): nothing here is worked out from the time
+        /// of asking.
+        fn sharedOf(&self, person: AccountNumber) -> Answer<Vec<SharedView>> {
+            self.only(person)?;
+            Ok(read::accounts_of(person)
+                .into_iter()
+                .filter_map(|account| {
+                    let record = read::controlling(account)?;
+                    let set = read::set_of(&record);
+                    if set.level_of(person) == NONE {
+                        return None;
+                    }
+                    let mut listed = set.accounts();
+                    listed.truncate(auth_multi_core::MAX_MEMBERS);
+                    Some(SharedView {
+                        account,
+                        members: listed
+                            .into_iter()
+                            .map(|(account, level)| SharedMember {
+                                account,
+                                level: level as u32,
+                            })
+                            .collect(),
+                        keys: set
+                            .members
+                            .iter()
+                            .filter(|m| m.key.is_some())
+                            .count()
+                            .min(255) as u32,
+                        needed: set.needed as u32,
+                        control: set.control as u32,
+                        public: record.public,
+                        invites: read::invites_of(account)
+                            .into_iter()
+                            .map(|invite| SharedInvite {
+                                person: invite.person,
+                                level: invite.level as u32,
+                                by: invite.by,
+                            })
+                            .collect(),
+                        proposals: read::proposals_of(account)
+                            .iter()
+                            .map(|proposal| SharedProposal {
+                                id: proposal.id,
+                                proposer: proposal.proposer,
+                                reason: proposal.reason.clone(),
+                                expires: proposal.expires,
+                                control: proposal.control,
+                                approved: proposal.approvals.iter().map(|a| a.member).collect(),
+                                rejected: proposal.rejections.iter().map(|r| r.member).collect(),
+                                methods: proposal
+                                    .actions
+                                    .iter()
+                                    .map(|action| SharedMethod {
+                                        service: action.service,
+                                        method: action.method.to_string(),
+                                    })
+                                    .collect(),
+                            })
+                            .collect(),
+                    })
+                })
+                .collect())
+        }
+
+        /// The invites to `person` and not accepted yet, by
+        /// accounts under this service: who invited, at which level, the
+        /// members that have accepted and the approvals a send needs.
+        /// The first `auth_multi::MAX_INVITES_TO`.
+        fn invitesTo(&self, person: AccountNumber) -> Answer<Vec<InviteView>> {
+            self.only(person)?;
+            Ok(read::invites_to(person)
+                .into_iter()
+                .filter_map(|invite| {
+                    let record = read::controlling(invite.account)?;
+                    let set = read::set_of(&record);
+                    let mut listed = set.accounts();
+                    listed.truncate(auth_multi_core::MAX_INVITE_MEMBERS);
+                    Some(InviteView {
+                        account: invite.account,
+                        by: invite.by,
+                        level: invite.level as u32,
+                        members: listed
+                            .into_iter()
+                            .map(|(account, level)| SharedMember {
+                                account,
+                                level: level as u32,
+                            })
+                            .collect(),
+                        needed: set.needed as u32,
+                        wanted: read::wanted(&record).0 as u32,
+                    })
+                })
+                .collect())
         }
 
         /// How the proposals of `account` ended, newest first: the last

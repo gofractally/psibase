@@ -67,10 +67,11 @@ pub fn address(text: &str) -> Result<String> {
     Ok(hex.to_lowercase())
 }
 
-/// An account's name, as far as a query's text needs: nothing that could
+/// An account's name (24 characters, and a sub-account's `+255`), as far as
+/// a query's text needs: nothing that could
 /// end the string it is written into.
 pub fn account(text: &str) -> Result<&str> {
-    let ok = !text.is_empty() && text.len() <= 18 && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'+');
+    let ok = !text.is_empty() && text.len() <= 28 && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'+');
     ok.then_some(text).ok_or_else(|| Error::new(format!("{text:?} is not an account")))
 }
 

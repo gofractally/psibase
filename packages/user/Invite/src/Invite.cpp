@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <array>
 #include <limits>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthSig.hpp>
@@ -33,6 +35,10 @@ using std::chrono::weeks;
 namespace
 {
    constexpr seconds ONE_WEEK = duration_cast<Seconds>(weeks(1));
+
+   // Use the same authorization boundary for the sender check and both
+   // kinds of invite credentials.
+   constexpr std::array redemptionMethods{"createAccount"_m, "newAccount"_m, "newNamed"_m};
 
    // What this service calls of `favor` (packages/user/Favor, written in Rust).
    // The action is declared and never defined: Actor<> reads its signature
@@ -71,14 +77,13 @@ Invite::Invite(psio::shared_pssz<Action> action)
       check(initRecord.has_value(), UserService::Errors::uninitialized);
    }
 
-   if (getSender() != Credentials::CREDENTIAL_SENDER)
+   if (getSender() != Credentials::CREDENTIAL_SENDER &&
+       std::ranges::contains(redemptionMethods, m))
    {
-      if (m == "createAccount"_m || m == "newAccount"_m)
-      {
-         string error = "Only " + Credentials::CREDENTIAL_SENDER.str() + " can call " +
-                        (m == "createAccount"_m ? "createAccount" : "newAccount");
-         abortMessage(error);
-      }
+      auto method = m == "createAccount"_m ? "createAccount"
+                    : m == "newAccount"_m ? "newAccount"
+                                          : "newNamed";
+      abortMessage("Only " + Credentials::CREDENTIAL_SENDER.str() + " can call " + method);
    }
 }
 
@@ -102,13 +107,15 @@ namespace
 {
    Quantity get_create_action_reserve()
    {
-      // The basic `createAccount` action (manually measured):
-      // * 293 bytes of network bandwidth -> Round up to 300
-      // * 6.7MS of CPU time              -> Round up to 7ms
-      // * 318 bytes of disk              -> Round up to 320
-      const uint64_t CREATE_ACTION_NET_BYTES  = 300;
+      // The basic action previously measured 293 network bytes and 318
+      // billed storage bytes. Allow for a string argument up to 24 bytes,
+      // the new 16-byte account field, and a second key with no value.
+      // The primary key is 11 prefix bytes plus 8 ID bytes. The name
+      // index has the same prefix and up to eight 16-bit words.
+      constexpr auto extraDisk = storageCost(19, 44) - storageCost(19, 28) + storageCost(27, 0);
+      const uint64_t CREATE_ACTION_NET_BYTES  = 320;
       const uint64_t CREATE_ACTION_CPU_NS     = 7000000;
-      const uint64_t CREATE_ACTION_DISK_BYTES = 320;
+      const uint64_t CREATE_ACTION_DISK_BYTES = 320 + extraDisk;
 
       auto virtualServer = to<VirtualServer>();
       auto net_cost      = virtualServer.get_net_cost(CREATE_ACTION_NET_BYTES);
@@ -210,7 +217,8 @@ uint32_t Invite::createInvite(uint32_t             inviteId,
 
    auto cid = to<Credentials>().issue(fingerprint_checksum,  //
                                       ONE_WEEK.count(),      //
-                                      std::vector<MethodNumber>{"createAccount"_m, "newAccount"_m});
+                                      std::vector<MethodNumber>(redemptionMethods.begin(),
+                                                                redemptionMethods.end()));
 
    if (isBilling)
    {
@@ -295,8 +303,9 @@ Quantity Invite::getGiftCost()
 {
    if (!to<VirtualServer>().is_billing_enabled())
       return 0;
-   // The transaction that uses a gift invite (`newAccount`), measured in the
-   // tester (Favor/service/src/invite_tests.rs, which prints every row): 1873
+   // The gift transaction before adding the full account name and its
+   // index (64 extra billed bytes at most) measured in the tester
+   // (Favor/service/src/invite_tests.rs, which prints every row): 1873
    // billed bytes of disk (the account, its two keys, the fuel, the gift that
    // waits, and favor's line with its indexes and two receipts: small rows of
    // 35 to 446 billed bytes each), about 650 bytes of network, a few
@@ -385,7 +394,8 @@ namespace
 
       auto cid = to<Credentials>().issue(fingerprint_checksum,  //
                                          ONE_WEEK.count(),      //
-                                         std::vector<MethodNumber>{"createAccount"_m, "newAccount"_m});
+                                         std::vector<MethodNumber>(redemptionMethods.begin(),
+                                                                redemptionMethods.end()));
       auto expires = to<Credentials>().get_expiry_date(cid);
       check(expires.has_value(), inviteCorrupted.data());
 
@@ -438,6 +448,19 @@ void Invite::createAccount(AccountNumber newAccount, Spki newAccountKey)
 
 void Invite::newAccount(AccountNumber newAccount, AuthSig::KeySpec owner, AuthSig::KeySpec active)
 {
+   redeem(newAccount, std::nullopt, std::move(owner), std::move(active));
+}
+
+void Invite::newNamed(std::string name, AuthSig::KeySpec owner, AuthSig::KeySpec active)
+{
+   auto id = AccountNumber{name};
+   check(isAccountName(name) && id.isHashed(), "expected a hashed account name");
+   redeem(id, std::move(name), std::move(owner), std::move(active));
+}
+
+void Invite::redeem(AccountNumber newAccount, optional<string> spelling,
+                    AuthSig::KeySpec owner, AuthSig::KeySpec active)
+{
    auto cid_opt = to<Credentials>().get_active();
    check(cid_opt.has_value(), noActiveCredential.data());
    uint32_t cid = cid_opt.value();
@@ -456,7 +479,10 @@ void Invite::newAccount(AccountNumber newAccount, AuthSig::KeySpec owner, AuthSi
    // Its recovery partner is the account that made the invite: this service's
    // own record of it, and nothing whoever holds the invite's key sends could
    // name another (gofractally/psibase#2532).
-   to<AuthSig::AuthSig>().newAccount(newAccount, owner, active, invite->inviter);
+   if (spelling)
+      to<AuthSig::AuthSig>().newNamed(*spelling, owner, active, invite->inviter);
+   else
+      to<AuthSig::AuthSig>().newAccount(newAccount, owner, active, invite->inviter);
    // The new account's inviter, for the inviter's commission on the fees the
    // account pays (`vserver`): told once, here, for a gift invite and a plain
    // one alike, and whether or not billing is on. The inviter is the account

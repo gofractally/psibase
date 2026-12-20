@@ -13,7 +13,16 @@ describe("a packed transaction", () => {
     it("names accounts and methods by the chain's numbers", () => {
         for (const [name, number] of Object.entries(fixture.accounts)) expect(accountNumber(name)).toBe(BigInt(number));
         for (const [name, number] of Object.entries(fixture.methods)) expect(methodNumber(name)).toBe(BigInt(number));
-        for (const name of ["", "Alice", "a/b", "x".repeat(11), "-a", "a-", "a--b"]) expect(accountNumber(name)).toBeUndefined();
+        for (const name of ["", "Alice", "a/b", "x".repeat(25), "-a", "a-", "a--b"]) expect(accountNumber(name)).toBeUndefined();
+    });
+    it("preserves tagged account and method IDs together in a packed signed transaction", () => {
+        const action = { sender: "abcdefghijklmnopqrstuvwx", service: "tokens", method: "x".repeat(256), data: Uint8Array.of(7) };
+        const packed = packTransaction([action]);
+        const signed = packSignedTransaction(packed, [Uint8Array.of(0xcc, 0xdd)]);
+        const [read] = actionsOf(transactionOfSigned(signed));
+        expect(read.sender).toBe(0xec95e34669983b00n);
+        expect(read.method).toBe(0x826c8b9bc5af4750n);
+        expect(packTransaction([read])).toEqual(packed);
     });
     it("is read from the bytes the Rust types packed: every action, in order", () => {
         const actions = actionsOf(fromHex(fixture.tx));

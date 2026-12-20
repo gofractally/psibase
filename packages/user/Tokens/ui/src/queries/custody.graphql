@@ -1,0 +1,4 @@
+query($token: Int!, $custodian: String!, $kind: Int!) {
+  user
+  custody(token: $token, custodian: $custodian, kind: $kind) { takesDeposits withdrawable wholeOnly opened held frozen }
+}

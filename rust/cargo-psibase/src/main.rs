@@ -499,6 +499,123 @@ struct TestCommand {
     /// Matches any test containing this string
     #[clap(value_name = "TEST_NAME")]
     test_filter: Option<String>,
+
+    /// Build the tests and everything they need, and run none of them.
+    /// What was built is written beside the package index, one file for
+    /// each package, for `--run-only`.
+    #[clap(long, conflicts_with = "run_only")]
+    no_run: bool,
+
+    /// Run the tests an earlier `test --no-run` built. Builds nothing,
+    /// starts no cargo and writes nothing in the target directory, so
+    /// any number of these may run at once. Needs `--target-dir` and
+    /// `-p`. It cannot know whether the sources changed since the
+    /// build: whoever calls it runs `--no-run` first.
+    #[clap(long)]
+    run_only: bool,
+}
+
+/// What `test --no-run` leaves for `test --run-only`, for one package:
+/// `<target-dir>/wasm32-wasip1/release/packages/<package>-tests.json`.
+#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+struct BuiltTests {
+    /// The package index the tests are given (CARGO_PSIBASE_PACKAGE_PATH).
+    index: PathBuf,
+    /// The test modules, ready for psitest.
+    tests: Vec<PathBuf>,
+}
+
+fn packages_dir(target_dir: &Path) -> PathBuf {
+    target_dir.join("wasm32-wasip1/release/packages")
+}
+
+fn built_tests_file(out_dir: &Path, package: &str) -> PathBuf {
+    out_dir.join(format!("{package}-tests.json"))
+}
+
+fn write_built_tests(out_dir: &Path, package: &str, built: &BuiltTests) -> Result<(), Error> {
+    let file = built_tests_file(out_dir, package);
+    fs::write(&file, serde_json::to_vec_pretty(built)?)
+        .with_context(|| format!("Failed to write {}", file.display()))
+}
+
+/// The tests `--no-run` built for `package`. A list that is missing, or
+/// names a file that is not there, is an error: a run that found nothing
+/// to run must not pass.
+fn read_built_tests(out_dir: &Path, package: &str) -> Result<BuiltTests, Error> {
+    let file = built_tests_file(out_dir, package);
+    let text = fs::read(&file).with_context(|| {
+        format!(
+            "{} is not there: `test --run-only` runs what `test --no-run -p {package}` built",
+            file.display()
+        )
+    })?;
+    let built: BuiltTests = serde_json::from_slice(&text)
+        .with_context(|| format!("{} is not a list of built tests", file.display()))?;
+    for module in built.tests.iter().chain([&built.index]) {
+        if !module.is_file() {
+            return Err(anyhow!(
+                "{} names {}, which is not there: build again with `test --no-run`",
+                file.display(),
+                module.display()
+            ));
+        }
+    }
+    Ok(built)
+}
+
+/// One test module under psitest.
+async fn run_test_module(
+    args: &Args,
+    opts: &TestCommand,
+    module: &Path,
+    index: &OsStr,
+) -> Result<(), Error> {
+    pretty_path("Running", module);
+    let mut command = tokio::process::Command::new(&args.psitest);
+    command.env("CARGO_PSIBASE_PACKAGE_PATH", index);
+    command.arg(module);
+    command.arg("--nocapture");
+    if let Some(ref filter) = opts.test_filter {
+        command.arg(filter);
+    }
+    let msg = format!("Failed running: {:?}", command);
+    if !command.status().await.context(msg.clone())?.success() {
+        return Err(anyhow! {msg});
+    }
+    Ok(())
+}
+
+/// `test --run-only`.
+async fn run_built_tests(
+    jobs: &AsyncJobServer,
+    args: &Args,
+    opts: &TestCommand,
+) -> Result<(), Error> {
+    let target_dir = args
+        .target_dir
+        .as_ref()
+        .ok_or_else(|| anyhow!("test --run-only needs --target-dir"))?;
+    if args.package.is_empty() {
+        return Err(anyhow!("test --run-only needs -p <package>"));
+    }
+    let out_dir = packages_dir(target_dir);
+    let mut built = Vec::new();
+    for package in &args.package {
+        built.push(read_built_tests(&out_dir, package)?);
+    }
+    let mut running = JobRunner::new(|| jobs.acquire());
+    for package in &built {
+        for module in &package.tests {
+            running
+                .push(async move {
+                    run_test_module(args, opts, module, package.index.as_os_str()).await
+                })
+                .await?
+        }
+    }
+    running.wait().await?;
+    Ok(())
 }
 
 #[derive(Subcommand, Debug)]
@@ -649,6 +766,25 @@ fn refuse_csp_paths_naming_nothing(dir: &Path) -> Result<(), Error> {
         return Err(anyhow!(
             "{} gives a policy to {key}, which is no file of the site in {}. A page that was renamed would be served under the site's general policy instead of its own.",
             paths.display(),
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
+/// A `_routes` the node would not use (it is used whole or not at all:
+/// packages/user/Ipfs/SITES.md): the site is not packed. This is the step
+/// every CMake `SITE` package passes through, as for `_csp-paths` above.
+/// The verdict is the node's own reader's (`psibase::routes_not_used`).
+fn refuse_routes_not_used(dir: &Path) -> Result<(), Error> {
+    let routes = dir.join("_routes");
+    if !routes.is_file() {
+        return Ok(());
+    }
+    if let Some(why) = psibase::routes_not_used(&std::fs::read(&routes)?) {
+        return Err(anyhow!(
+            "{} would give the site in {} no routes at all (the node uses the file whole or not at all): {why}.",
+            routes.display(),
             dir.display()
         ));
     }
@@ -1741,7 +1877,7 @@ async fn test(
         || metadata.metadata.target_directory.as_std_path(),
         |p| p.as_path(),
     );
-    let out_dir = target_dir.join("wasm32-wasip1/release/packages");
+    let out_dir = packages_dir(target_dir);
     let mut test_info = Vec::new();
     pretty("Packages", "building dependencies...");
     let mut all_dependencies = PackageSet::new(metadata);
@@ -1793,9 +1929,13 @@ async fn test(
     let files = wait_for_child(command.spawn()?, &packages).await?;
 
     let mut running = JobRunner::new(|| jobs.acquire());
+    let mut built: Vec<Vec<PathBuf>> = vec![Vec::new(); packages.len()];
 
     for test in files.tests {
         let index_files = &index_files;
+        if opts.no_run {
+            built[test.package_index].push(test.value.with_extension("polyfilled.wasm"));
+        }
 
         running
             .push(async move {
@@ -1806,27 +1946,27 @@ async fn test(
                     let dst = p.clone();
                     spawn_blocking(move || process(&src, None, TESTER_EXPORTS, &dst)).await??;
                 }
-                pretty_path("Running", &p);
-                let mut command = tokio::process::Command::new(&args.psitest);
-                command.env(
-                    "CARGO_PSIBASE_PACKAGE_PATH",
-                    &index_files[test.package_index],
-                );
-                command.arg(p);
-                command.arg("--nocapture");
-                if let Some(ref filter) = opts.test_filter {
-                    command.arg(filter);
+                if opts.no_run {
+                    return Ok(());
                 }
-                let msg = format!("Failed running: {:?}", command);
-                if !command.status().await.context(msg.clone())?.success() {
-                    return Err(anyhow! {msg});
-                }
-                Ok(())
+                run_test_module(args, opts, &p, &index_files[test.package_index]).await
             })
             .await?
     }
 
     running.wait().await?;
+    if opts.no_run {
+        for (i, package) in packages.iter().enumerate() {
+            write_built_tests(
+                &out_dir,
+                &package.name,
+                &BuiltTests {
+                    index: PathBuf::from(&index_files[i]),
+                    tests: std::mem::take(&mut built[i]),
+                },
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -1915,6 +2055,7 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
 
     if let Command::CompressSite { dir } = &args.command {
         refuse_csp_paths_naming_nothing(dir)?;
+        refuse_routes_not_used(dir)?;
         let (before, after, files) = compress_site(dir, dir)
             .with_context(|| format!("compressing the site in {}", dir.display()))?;
         pretty(
@@ -1928,6 +2069,15 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
     }
 
     let jobs = AsyncJobServer::new(jclient, args.jobs)?;
+
+    // (before anything asks cargo a question: this mode starts no cargo)
+    if let Command::Test(opts) = &args.command {
+        if opts.run_only {
+            run_built_tests(&jobs, &args, opts).await?;
+            pretty("Done", "All tests passed");
+            return Ok(());
+        }
+    }
 
     let metadata = get_metadata(&args)?;
     // (a module need not be built on the SDK at all)
@@ -1993,7 +2143,11 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
         }
         Command::Test(opts) => {
             test(&jobs, &args, opts, &MetadataIndex::new(&metadata)).await?;
-            pretty("Done", "All tests passed");
+            if opts.no_run {
+                pretty("Done", "Tests built, none run");
+            } else {
+                pretty("Done", "All tests passed");
+            }
         }
         Command::CompressSite { .. } => unreachable!("answered above"),
         Command::Module { target, cargo_args } => {
@@ -2235,6 +2389,83 @@ checksum = "abcdef01"
         assert!(none.contains("0 modules for the service"), "{none}");
         let two = [PathBuf::from("/t/a.wasm"), PathBuf::from("/t/b.wasm")];
         assert!(the_one_module(&two, "its schema generator").is_err());
+    }
+
+    #[test]
+    fn run_only_reads_what_no_run_wrote_and_refuses_what_is_not_there() {
+        let top = tempfile::tempdir().unwrap();
+        let out = packages_dir(top.path());
+        fs::create_dir_all(&out).unwrap();
+        // Nothing built: the refusal names the file and the call that makes it.
+        let none = format!("{:#}", read_built_tests(&out, "tokens").unwrap_err());
+        assert!(none.contains("tokens-tests.json"), "{none}");
+        assert!(none.contains("--no-run -p tokens"), "{none}");
+        // Built: the list comes back as written, each package in its own file.
+        let index = out.join("tokens-index.json");
+        let module = top.path().join("tokens-0123.polyfilled.wasm");
+        fs::write(&index, "[]").unwrap();
+        fs::write(&module, "").unwrap();
+        let built = BuiltTests {
+            index: index.clone(),
+            tests: vec![module.clone()],
+        };
+        write_built_tests(&out, "tokens", &built).unwrap();
+        assert_eq!(read_built_tests(&out, "tokens").unwrap(), built);
+        assert!(read_built_tests(&out, "nft").is_err());
+        // A module the list names and the directory no longer has (a clean,
+        // or another build's hash): an error, not a run of nothing.
+        fs::remove_file(&module).unwrap();
+        let gone = format!("{:#}", read_built_tests(&out, "tokens").unwrap_err());
+        assert!(gone.contains("tokens-0123.polyfilled.wasm"), "{gone}");
+        // The same for the package index the tests are given.
+        fs::write(&module, "").unwrap();
+        fs::remove_file(&index).unwrap();
+        assert!(read_built_tests(&out, "tokens").is_err());
+    }
+
+    // `compress-site` (the step every CMake `SITE` package passes) refuses a
+    // site whose `_routes` the node would not use, and says the file, the
+    // line and why; a good file, and a site without one, are packed.
+    #[test]
+    fn compress_site_refuses_a_routes_file_the_node_would_not_use() {
+        let top = tempfile::tempdir().unwrap();
+        let dir = top.path();
+        fs::write(dir.join("index.html"), "<p>the page</p>").unwrap();
+        refuse_routes_not_used(dir).unwrap();
+        let routes = dir.join("_routes");
+        for good in ["/@\n", "/@\r\n\n/docs/v1.2/\n", ""] {
+            fs::write(&routes, good).unwrap();
+            refuse_routes_not_used(dir).unwrap();
+        }
+        for (bad, why) in [
+            (
+                "/@\nassets\n".to_string(),
+                "line 2 is no prefix: it does not begin with /",
+            ),
+            (
+                format!("/@\n{}", "/f\n".repeat(32)),
+                "line 33 is one prefix more than the 32 it may list",
+            ),
+            (
+                "/@\n".repeat(1366),
+                "it is 4098 bytes, and at most 4096 are read",
+            ),
+        ] {
+            fs::write(&routes, &bad).unwrap();
+            assert_eq!(
+                refuse_routes_not_used(dir).unwrap_err().to_string(),
+                format!(
+                    "{} would give the site in {} no routes at all (the node uses the file whole or not at all): {why}.",
+                    routes.display(),
+                    dir.display()
+                )
+            );
+        }
+        // (And the file is one of those never carried compressed: the node reads it as it is stored.)
+        fs::write(&routes, "/@\n/docs/\n".repeat(16)).unwrap();
+        refuse_routes_not_used(dir).unwrap();
+        compress_site(dir, dir).unwrap();
+        assert!(routes.is_file() && !dir.join("_routes.br").exists());
     }
 
     #[test]

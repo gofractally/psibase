@@ -4,6 +4,7 @@
 // plugin answers again whenever it changes. Every action is a call of the
 // client plugin that answers nothing to draw: what became of it is the
 // watches' next answer, never a command's own return.
+import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { MoreHorizontal } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -72,19 +73,25 @@ export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) =
         setOpen(null);
     }, []);
 
-    /** A command of a form: closes it when done, else gives the plugin's sentence. */
+    /**
+     * A command of a form: closes THAT form when done, else gives the plugin's sentence. (What the command changed
+     * shows by the list's watch, which can be answered before the command's own answer comes: a dialog the person
+     * opened meanwhile is not the one to close.)
+     */
     const command = useCallback(
         async (answer: Promise<Outcome>): Promise<string | null> => {
+            const mine = open;
             try {
                 const outcome = await answer;
                 if (outcome.problem) return outcome.text;
-                close();
+                leaveField();
+                setOpen((now) => (now === mine ? null : now));
                 return null;
             } catch (error) {
                 return why(error);
             }
         },
-        [close],
+        [open],
     );
 
     /** A row was pressed: the form is filled from the row as the list's watch said it. */
@@ -104,7 +111,7 @@ export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) =
         if (!account || !user) return;
         named.current = null;
         window.history.replaceState(null, "", window.location.pathname);
-        if (!/^[a-z][a-z0-9-]{0,17}$/.test(account)) return;
+        if (!accountNamePattern.test(account)) return;
         let over = false;
         const stop = plugin.watchContact(account, (item) => {
             if (over) return;

@@ -1,0 +1,96 @@
+type Query {
+  """
+  The keys that are no longer the ones this device used, as this
+  device knows them: the accounts whose published key (their own, or
+  their key in an app) changed since an app here last sealed to
+  them, and the accounts' own answers that differ from the key in
+  use. What the one-shot `changed_keys` answers. It is answered
+  again when a plugin on this device finds a key changed, and when
+  one is adopted or dismissed. Only the directory's own view may
+  open a query of it. It fails with `not-signed-in` if nobody is
+  signed in, and with the reason, in words, if the directory could
+  not be read for a key that changed.
+  """
+  changedKeys: ChangedKeys
+  """
+  Every published key row of the signed-in account, as the key
+  roots directory holds them: its own row, its key roots, and its
+  key for each app. It is answered again when the directory says
+  one of them was published, replaced or removed. Only the
+  directory's own view may open a query of it. It fails with
+  `not-signed-in` if nobody is signed in, and with the reason, in
+  words, if the directory could not be read.
+  """
+  publishedKeys: PublishedKeys
+}
+
+"The keys that changed, as this device knows them."
+type ChangedKeys {
+  "The keys that changed, at most 128."
+  keys: [ChangedKey!]!
+  """
+  There are more than these: the rest come once some of these have
+  been adopted.
+  """
+  more: Boolean!
+  """
+  The apps (at most 16) that have made this device remember as many
+  keys as one app may: a changed key among the accounts they asked
+  about since would not be shown.
+  """
+  full: [String!]!
+}
+
+"""
+A key that is no longer the one this device used: whose, in which app,
+and both fingerprints.
+"""
+type ChangedKey {
+  "The account whose key it is."
+  account: String!
+  "The app the key is for; empty: the account's own published key."
+  app: String!
+  "The fingerprint of the key this device used."
+  was: String!
+  """
+  The fingerprint of the key there is now: what Adopt and Dismiss
+  are sent.
+  """
+  now: String!
+  """
+  It is the account's own answer that differs from the key in use,
+  not what the chain holds: the one kind that can also be dismissed.
+  """
+  answer: Boolean!
+}
+
+"""
+Every published key row of the signed-in account, as the directory
+holds them.
+"""
+type PublishedKeys {
+  """
+  The account's own row if it has one (kind 3), its key roots if it
+  has set any (kind 4), then one row for each app it has a key for
+  (kind 1 or 2), in the order of the apps' numbers, at most 256 of
+  them.
+  """
+  rows: [PublishedKey!]!
+  "The account has more app keys than the 256 that are listed."
+  more: Boolean!
+}
+
+"A published key row of the signed-in account."
+type PublishedKey {
+  """
+  The app the key is for; empty: the row is the account's own (its
+  first-contact key, or its key roots).
+  """
+  app: String!
+  """
+  1: the account's key for the app, a plain key. 2: the same, an
+  extended key. 3: the account's own row, its first-contact key.
+  4: the account's key roots.
+  """
+  kind: Int!
+}

@@ -792,29 +792,6 @@ ExternalProject_Add(VServerClientPlugin
     INSTALL_COMMAND     ""
 )
 
-# The exchange's `/client/client-plugin.wasm` and its terminal view,
-# `/cli/cli.wasm`. Each crate is a workspace of its own (the plugin with its
-# interface crate) and depends on none of the chain's crates, so both are
-# plain wasm32-unknown-unknown modules, built into one target directory and
-# put where the Exchange package takes its site's files from,
-# `Exchange/client-plugin/dist`.
-set(EXCHANGE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange)
-set(EXCHANGE_MODULES_TARGET ${CMAKE_CURRENT_BINARY_DIR}/exchange-client-plugin)
-set(EXCHANGE_CLIENT_PLUGIN_FILE ${EXCHANGE_DIR}/client-plugin/dist/client/client-plugin.wasm)
-set(EXCHANGE_CLI_VIEW_FILE ${EXCHANGE_DIR}/client-plugin/dist/cli/cli.wasm)
-ExternalProject_Add(ExchangeClientPlugin
-    SOURCE_DIR          ${EXCHANGE_DIR}/client-plugin
-    CONFIGURE_COMMAND   ""
-    BUILD_COMMAND       cargo build -r --target wasm32-unknown-unknown --manifest-path ${EXCHANGE_DIR}/client-plugin/Cargo.toml --target-dir ${EXCHANGE_MODULES_TARGET}
-    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${EXCHANGE_DIR}/cli-view/Cargo.toml --target-dir ${EXCHANGE_MODULES_TARGET}
-    COMMAND             ${CMAKE_COMMAND} -E make_directory ${EXCHANGE_DIR}/client-plugin/dist
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${EXCHANGE_MODULES_TARGET}/wasm32-unknown-unknown/release/exchange_client_plugin.wasm ${EXCHANGE_CLIENT_PLUGIN_FILE}
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${EXCHANGE_MODULES_TARGET}/wasm32-unknown-unknown/release/exchange_cli_view.wasm ${EXCHANGE_CLI_VIEW_FILE}
-    BUILD_BYPRODUCTS    ${EXCHANGE_CLIENT_PLUGIN_FILE} ${EXCHANGE_CLI_VIEW_FILE}
-    BUILD_ALWAYS        1
-    INSTALL_COMMAND     ""
-)
-
 add_rs_component(packages/user/CommonApi/common/packages/component-parser:ComponentParser component_parser.wasm wasm32-unknown-unknown)
 add_dependencies(CommonApiCommonLib_js ComponentParser)
 
@@ -884,6 +861,8 @@ add_dependencies(AuthDelegateClientPlugin UnionVoteUi)
 include(libraries/psibase/sdk/pack_service.cmake)
 
 set(SERVICE_DIR ${CMAKE_CURRENT_BINARY_DIR}/share/psibase/packages)
+# A package that left the tree leaves its .psi in an older build folder: removed here, by name.
+include(cmake/RetiredPackages.cmake)
 
 set(PSIBASE_VERSION 0.29)
 
@@ -1314,21 +1293,6 @@ cargo_psibase_package(
     TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
-# Built and listed in the package index, so `psibase install Exchange` finds
-# it; it is in none of the default packages a chain boots with.
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Exchange.psi
-    PATH packages/user/Exchange
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Exchange_js_DEP} ExchangeClientPlugin
-)
-# cargo_psibase_package takes ONE value after DEPENDS (the page's target);
-# the rest is dropped. The package takes `/client/client-plugin.wasm` and
-# `/cli/cli.wasm` from Exchange/client-plugin/dist, so without this line it
-# was packed with whatever was there from an earlier build.
-add_dependencies(Exchange_ext ExchangeClientPlugin)
-
-
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Genesis.psi
     PATH packages/user/Genesis
@@ -1397,6 +1361,10 @@ cargo_psibase_package(
 add_dependencies(Roles_ext RolesUiClientPlugins)
 add_dependencies(MultiAuth_ext RolesUiClientPlugins RolesUiAuthMultiPlugin)
 add_dependencies(MultiAuth RolesUiAuthMultiPlugin)
+# And the "New shared account" page (packages/system/MultiAuth/ui/new, built with the other pages), taken
+# from ui/new/dist.
+add_dependencies(MultiAuth_ext AuthMultiNew_js)
+add_dependencies(MultiAuth AuthMultiNew_js)
 
 # Union Vote (packages/user/UnionVote): built and in the package index, so that a chain can install it and
 # the App Store can list it (its postinstall and postboot: `appstore.listIfReady`). Its site's modules are
@@ -1652,8 +1620,13 @@ psibase_package(
     SERVICE auth-delg
         SITE ${Plugins_OUTPUT_FILE_auth_delegate} /plugin.wasm
         SITE ${AUTH_DELG_CLIENT_PLUGIN_FILE} /client/client-plugin.wasm
+        # The account's own page (auth-delg.<network>/) and "New account" (auth-delg.<network>/new.html), both of
+        # packages/system/AuthDelegate/ui (views of the client plugin),
+        # kept in Files with the rest of the site. The page's policy is a file of the folder.
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthDelegate/ui/dist/* /
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthDelegate/site-settings/_csp /_csp
         EXPORT auth-delegate
-    DEPENDS ${Plugins_DEP} AuthDelegateClientPlugin
+    DEPENDS ${Plugins_DEP} ${AuthDelegate_js_DEP} AuthDelegateClientPlugin
     PACKAGE_DEPENDS "AuthDelegateService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
@@ -1781,6 +1754,37 @@ psibase_package(
             ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/listing/appstore/listing.md ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/listing/appstore/img/icon.svg
 )
 
+# What this browser sent as the person, and what the network answered, served at
+# activity.<root> and drawn in Home's frame (packages/user/Activity/README.md).
+# Static files only, with no bundler: no service and no plugin. The log is the
+# supervisor's, kept in the browser, and handed to an app the person gave leave
+# (packages/user/Supervisor/ui/src/host/signed-reader.ts).
+# NOT IN A DEFAULT SET YET: the leave is given in Home's settings, and Home has
+# no row for it until its own change lands. Installed by name until then.
+set(ACTIVITY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Activity)
+psibase_package(
+    OUTPUT ${SERVICE_DIR}/Activity.psi
+    NAME Activity
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "What this browser sent as you, and what the network answered"
+    SERVICE activity
+        # The site is kept in Files (packages/user/Ipfs/SITES.md); its policy is a file of the folder.
+        SITE GLOB ${ACTIVITY_DIR}/site/*  /
+        SITE ${ACTIVITY_DIR}/site-settings/_csp /_csp
+        # The store's listing rides in the site, and the package lists itself (packages/user/AppStore/STORE.md,
+        # "A package that lists itself"): `appstore.listIfReady` in BOTH scripts, the words of listing/profile.json.
+        SITE ${ACTIVITY_DIR}/listing/profile.json /profile.json
+        SITE ${ACTIVITY_DIR}/listing/appstore /appstore
+        POSTINSTALL ${ACTIVITY_DIR}/postinstall.json
+        POSTBOOT ${ACTIVITY_DIR}/postboot.json
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)" "AppStore(^${PSIBASE_VERSION}.0)"
+    # (A folder taken whole is copied when the package is made; each of its files is named here so a change makes it again.
+    # packages/user/Activity/tests/site.test.cjs holds this list to the folder.)
+    DEPENDS ${ACTIVITY_DIR}/site/index.html ${ACTIVITY_DIR}/site/style.css ${ACTIVITY_DIR}/site/icon.svg
+            ${ACTIVITY_DIR}/site/js/ways.js ${ACTIVITY_DIR}/site/js/app.js ${ACTIVITY_DIR}/site/js/data.js
+            ${ACTIVITY_DIR}/listing/appstore/listing.md ${ACTIVITY_DIR}/listing/appstore/img/icon.svg
+)
+
 # The dock, served at home.<root> (gofractally/psibase#2444, an experiment):
 # one top-level page that carries the account and the apps and runs each
 # app's page in a frame. Static files only. Development networks only
@@ -1801,6 +1805,7 @@ psibase_package(
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/site-settings/_csp /_csp
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/site-settings/_csp-paths /_csp-paths
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/site-settings/_spa /_spa
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/site-settings/_routes /_routes
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/postinstall.json
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
     DEPENDS ${Home_js_DEP} ClientPlugins
@@ -2472,8 +2477,6 @@ psibase_package(
     NAME DevDefault
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Network initializes with development-only apps, insecure authentication, and no governance."
-    # Of the apps the landing page shows someone signed in
-    # (gofractally/psibase#2438), Exchange is here and in no production set.
     # AppStore: Home's welcome and its dock ask the store's client plugin, so
     # a development chain has the store from its boot. Everything the AppStore
     # package depends on (Accounts AuthDelegate AuthSig Events EventsService
@@ -2483,7 +2486,7 @@ psibase_package(
     # Chat, Teams, Mail, Forum: as in ProdDefault (this set contains that one).
     # VerifyP384 and VerifyP384Listing: as in ProdDefault.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
-                    Docs DiffAdjust Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth UnionVote
                     Chat Teams Mail Forum VerifyP384 VerifyP384Listing
 )
@@ -2606,8 +2609,8 @@ endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
-    Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault Config
+    Docs DiffAdjust DynLd Events EventsService Evaluations Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
+    Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Activity Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2643,7 +2646,6 @@ install(
           ${SERVICE_DIR}/Events.psi
           ${SERVICE_DIR}/EventsService.psi
           ${SERVICE_DIR}/Evaluations.psi
-          ${SERVICE_DIR}/Exchange.psi
           ${SERVICE_DIR}/Explorer.psi
           ${SERVICE_DIR}/Tokens.psi
           ${SERVICE_DIR}/Ipfs.psi
@@ -2656,6 +2658,7 @@ install(
           ${SERVICE_DIR}/HttpServer.psi
           ${SERVICE_DIR}/Www.psi
           ${SERVICE_DIR}/Cli.psi
+          ${SERVICE_DIR}/Activity.psi
           ${SERVICE_DIR}/Home.psi
           ${SERVICE_DIR}/Vault.psi
           ${SERVICE_DIR}/Identity.psi

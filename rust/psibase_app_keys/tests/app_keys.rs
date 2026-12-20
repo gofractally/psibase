@@ -146,8 +146,8 @@ fn the_vectors_shared_with_the_vault() {
 
 const CHAIN: [u8; 32] = [8; 32];
 const P: [u8; 32] = [3; 32];
-const ALICE: u64 = 351191174077921280;
-const CHAT: u64 = 413636567734563840;
+const ALICE: u64 = 655149500968468480;
+const CHAT: u64 = 5597376202496016384;
 
 fn master() -> Master {
     Master::derive(&P, &CHAIN, ALICE, 0).unwrap()

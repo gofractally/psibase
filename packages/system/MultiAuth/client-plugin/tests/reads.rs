@@ -3,7 +3,7 @@
 //! `PROPOSAL_FIELDS`, `CLOSED_FIELDS`) and to the arguments the service's
 //! actions take.
 
-use auth_multi_client_plugin::api::{Act, Member, WrapAsk};
+use auth_multi_client_plugin::api::{Act, Invite, InvitedPerson, Member, WrapAsk};
 use auth_multi_client_plugin::*;
 use psibase::{AccountNumber, Action, MethodNumber};
 use serde_json::json;
@@ -33,6 +33,7 @@ fn a_record_is_read_as_the_service_wrote_it() {
             { "account": "", "keyService": "verify-sig", "key": "0aff10", "level": "view", "label": "auditor" },
         ],
         "membersHidden": true, "definedBy": "auth-multi",
+        "invited": [{ "person": "erin", "level": 3, "by": "alice" }, { "person": "frank", "level": 1, "by": "bob" }],
         "approvalsNeeded": 2, "approvers": 3, "public": false, "controlNeeded": 3,
         "lifetime": 604800, "changes": 4, "changed": "2026-12-14T02:15:00Z", "yourLevel": "approve",
     }))
@@ -42,6 +43,22 @@ fn a_record_is_read_as_the_service_wrote_it() {
         ("larimerllc", "active")
     );
     assert_eq!(record.members.len(), 2);
+    // Who is invited is said apart: no members.
+    assert_eq!(
+        record.invited,
+        [
+            InvitedPerson {
+                account: "erin".into(),
+                level: "approve".into(),
+                by: "alice".into()
+            },
+            InvitedPerson {
+                account: "frank".into(),
+                level: "view".into(),
+                by: "bob".into()
+            },
+        ]
+    );
     assert_eq!(
         (
             record.members[0].account.as_str(),
@@ -272,6 +289,49 @@ fn names_are_checked_before_they_go_into_a_query_or_an_action() {
 }
 
 #[test]
+fn people_to_invite_are_packed_as_invite_members_takes_them() {
+    let invite = |person: &str, level: &str| Invite {
+        person: person.to_string(),
+        level: level.to_string(),
+    };
+    let args = invite_members_args(
+        "larimerllc",
+        &[invite("erin", "approve"), invite("frank", "view")],
+    )
+    .unwrap();
+    // (account, [(person, level, label)]) as the service's `inviteMembers(account, invites)` reads it.
+    let (role, invites) =
+        psio::from_pssz::<(AccountNumber, Vec<(AccountNumber, u8, String)>)>(&args).unwrap();
+    assert_eq!(role, name("larimerllc"));
+    assert_eq!(
+        invites,
+        [
+            (name("erin"), 3, String::new()),
+            (name("frank"), 1, String::new())
+        ]
+    );
+    // What it says where an approver reads it.
+    assert_eq!(
+        headline(&act("larimerllc", "auth-multi", "inviteMembers", &args)),
+        "Invite 2 people to larimerllc"
+    );
+    let one = invite_members_args("larimerllc", &[invite("erin", "approve")]).unwrap();
+    assert_eq!(
+        headline(&act("larimerllc", "auth-multi", "inviteMembers", &one)),
+        "Invite erin to larimerllc"
+    );
+    // Nobody; somebody twice; the account itself; no level.
+    assert!(invite_members_args("larimerllc", &[]).is_err());
+    assert!(invite_members_args(
+        "larimerllc",
+        &[invite("erin", "approve"), invite("erin", "view")]
+    )
+    .is_err());
+    assert!(invite_members_args("larimerllc", &[invite("larimerllc", "approve")]).is_err());
+    assert!(invite_members_args("larimerllc", &[invite("erin", "owner")]).is_err());
+}
+
+#[test]
 fn a_change_of_the_people_is_packed_as_set_record_takes_it() {
     let members = [
         Member {
@@ -424,13 +484,18 @@ fn a_viewer_and_a_stranger_are_refused_before_anybody_is_asked() {
 
 #[test]
 fn an_action_is_asked_about_by_the_hash_of_service_method_and_arguments() {
-    // The same pinned value as the page-side plugin's test: sha256 over
-    // "tokens" and "credit" as their numbers (least significant byte first)
-    // and the arguments 01 02 03, worked out apart from this code.
+    // A pinned value, the same as the page-side plugin's test has (../plugin/tests/logic.rs, PINNED_HASH),
+    // worked out apart from this code (Python's hashlib): sha256 over these 19 bytes,
+    //   00 00 00 00 f4 6a a6 1f   "tokens" as its number 0x1fa66af400000000, least significant byte first
+    //                             (doc/consensus/vectors/account-names.json, the row of `tokens`)
+    //   00 00 00 00 00 00 48 3b   "credit" as its number 0x3b48000000000000, least significant byte first
+    //                             (psio's Python coder: external/psio/python/src/psio/_names.py,
+    //                             `method_to_number`)
+    //   01 02 03                  the arguments
     let pay = act("larimerllc", "tokens", "credit", &[1, 2, 3]);
     assert_eq!(
         action_hash(&pay).unwrap(),
-        "cfa3a30f9f8932102eb27975998518787ae4f3e5c767e7e26eeb80fe09e995e7"
+        "d9d2398cd6835e6efdfb0d4c0fc3715e11626c514bc1b2107ebbb8d1edea7ef2"
     );
     assert_eq!(
         action_hash(&act("alice", "tokens", "credit", &[1, 2, 3])).unwrap(),
@@ -555,5 +620,127 @@ fn a_record_that_leaves_the_account_public_says_what_public_opens_to_every_appro
     assert_eq!(
         headline(&act("bob", "auth-multi", &long, &id)),
         "Send approved proposal 7"
+    );
+}
+
+/// THE NAME OF A NEW SHARED ACCOUNT, as the services enforce it
+/// (gofractally/psibase#2718 item 8). `auth-multi::newAccount(name, ..)`
+/// takes the account's NUMBER and makes it by `accounts::newAccount(name,
+/// auth-multi, RequireNew)` (packages/system/MultiAuth/service/src/lib.rs),
+/// where the name is the text of that number
+/// (packages/system/Accounts/service-rs/src/lib.rs, `newAccount` and
+/// `create_account`): a name of up to 24 characters whose number gives it
+/// back, of 8 characters or more, not `x-...`. A name whose number does NOT
+/// give it back (a hashed one) is "invalid account name" there, whatever
+/// its length: it is refused here before anything is sent.
+#[test]
+fn a_new_shared_accounts_name_is_held_to_what_the_services_take() {
+    let made = |name: &str| new_account_args("alice", name, 1, 1, &[]);
+    type NewAccount = (AccountNumber, u8, u8, Vec<PackedInvited>);
+    // The length is the one of a name: 24, not 10.
+    assert_eq!(name_rule().max, 24);
+    // A name of more than 10 characters that its number gives back is made, by that number.
+    for good in [
+        "ourteam12",
+        "teamaccount",
+        "shared-team",
+        "ourteam2026",
+        "1ourteam",
+    ] {
+        let (number, ..) = psio::from_pssz::<NewAccount>(&made(good).unwrap()).unwrap();
+        assert_eq!(number, name(good), "{good}");
+    }
+    // A name its number does not give back is not sent: of 9 characters, of 24, and one a person would choose.
+    for hashed in ["tkbznonku", "our-team-of-2026-treasur", "acme-treasury"] {
+        assert_eq!(
+            made(hashed).unwrap_err().text(),
+            format!(
+                "A shared account cannot be named {hashed} yet. Try a shorter or simpler name."
+            ),
+        );
+    }
+    // What the services refuse of any name is refused as before: under 8 characters, x-, 25 characters.
+    for bad in ["ourteam", "x-ourteam1", "a234567890123456789012345"] {
+        assert_eq!(
+            made(bad).unwrap_err().text(),
+            format!("{bad:?} cannot be a new account's name"),
+        );
+    }
+}
+
+/// A METHOD IS A NUMBER (gofractally/psibase#2718 item 8). What a proposal
+/// holds of an action, and what the service answers of it, is the method's
+/// number; the text of the number of a method with a long name is `#` and
+/// 13 characters, which is no name and tells a person nothing. No call of the
+/// host gives a plugin another service's own spelling of its method (the
+/// node's tools read it from the service's installed schema), so the line
+/// of such an action says its service alone: the number is said where the
+/// action is shown whole.
+fn proposing(service: &str, method: &str) -> String {
+    let one = [act("larimerllc", service, method, &[])];
+    headline(&act(
+        "alice",
+        "auth-multi",
+        "propose",
+        &propose_args("larimerllc", &one, "", None).unwrap(),
+    ))
+}
+
+#[test]
+fn an_action_whose_methods_number_gives_no_name_is_said_by_its_service_alone() {
+    assert_eq!(
+        proposing("tokens", "transfer_from_account_to_account_with_memo_v2"),
+        "Propose to larimerllc: tokens"
+    );
+}
+
+#[test]
+fn this_services_own_method_is_said_by_its_own_spelling() {
+    assert_eq!(
+        proposing("auth-multi", "sendPreApproved"),
+        "Propose to larimerllc: auth-multi · sendPreApproved"
+    );
+}
+
+/// ACCOUNTS ARE COMPARED BY NUMBER (gofractally/psibase#2718 item 8). An
+/// account with a hashed name has two texts: its name, which the host and
+/// a person say, and the text of its number (`#` and 13 characters), which
+/// the service says. What is checked before an action is sent is checked
+/// of the ACCOUNT, whichever text names it.
+#[test]
+fn an_account_named_by_the_text_of_its_number_is_the_same_account() {
+    // tkbznonku, and the team whose own name is long.
+    let (person, team) = ("tkbznonku", "our-team-of-2026-treasur");
+    let said = |account: &str| name(account).to_string();
+    let invite = |who: &str| Invite {
+        person: who.to_string(),
+        level: "approve".to_string(),
+    };
+    // Whoever makes an account is not invited to it, by either text.
+    assert_eq!(
+        new_account_args(person, "ourteam12", 1, 1, &[invite(&said(person))])
+            .unwrap_err()
+            .text(),
+        format!("{} is named twice", said(person))
+    );
+    // Nobody is invited twice, by either text.
+    assert_eq!(
+        invite_members_args("larimerllc", &[invite(person), invite(&said(person))])
+            .unwrap_err()
+            .text(),
+        format!("{} is named twice", said(person))
+    );
+    // An account is not invited to itself, by either text.
+    assert_eq!(
+        invite_members_args(team, &[invite(&said(team))])
+            .unwrap_err()
+            .text(),
+        format!("{} is named twice", said(team))
+    );
+    // A proposal's actions are the account's own, whichever text each is said by.
+    let own = [act(team, "tokens", "credit", &[1])];
+    assert_eq!(
+        propose_args(&said(team), &own, "", None).map(|_| ()),
+        Ok(())
     );
 }

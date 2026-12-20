@@ -58,9 +58,14 @@ that one tree. DevDefault, billing on.
   allocation, one candle for the surge fee. Nothing was made up to fill
   them. 90 d draws bars of a day; 7 d bars of 2 hours, 30 d of 8 hours, 1 y
   of 4 days: each shows the one bar there is.
-- **Figures that move by themselves**: the block number beside "read again"
-  and the tiles follow the chain every 5 blocks while the page is open and
-  shown; your positions and fuel follow each transaction of yours.
+- **Figures that move by themselves**: your positions, your fuel and the
+  history follow each transaction of yours, made on this page or anywhere
+  else, and a refill by anybody: the page's views are live queries of the
+  client plugin, answered again from the service's billing events. The
+  tiles and the block number beside "read again" are as of the block they
+  were read at: the service's event of each block's figures is not emitted
+  yet (gofractally/psibase#2451), and the page asks nothing by itself; a
+  press of "read again" reads them.
 - **The surge fee is up**, for real: one test account reserved 500 MB at
   once, against a target growth of 2.8 GB a day averaged over a minute. It
   was about 100% of the curve's price at the last run and falls by itself

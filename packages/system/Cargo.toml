@@ -24,6 +24,7 @@ members = [
     "WsAuth",
     "WsAuth/service",
     "MultiAuth",
+    "MultiAuth/core",
     "MultiAuth/service",
     "MultiAuth/query-service",
     "MultiAuth/test-definer",

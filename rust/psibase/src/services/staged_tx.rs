@@ -67,6 +67,27 @@ pub mod service {
         pub seq: u64,
         /// Whether the response is an acceptance or rejection
         pub accepted: bool,
+        /// The accounts that stood behind the responder when the response was
+        /// made, each with its authSequence then
+        pub backers: Vec<Backer>,
+    }
+
+    /// An account that stood behind a responder when it responded, with its
+    /// authSequence then.
+    #[derive(
+        Debug,
+        Clone,
+        SimpleObject,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Backer {
+        pub account: AccountNumber,
+        pub seq: u64,
     }
 
     /// Initialize the service

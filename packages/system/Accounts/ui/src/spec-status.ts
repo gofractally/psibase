@@ -99,7 +99,7 @@ export const SPEC: SpecRow[] = [
         class: "a",
         where: "",
         needs: "",
-        hooks: ["profile"],
+        hooks: ["watchProfile"],
         evidence: [`${LIVE} (profile: the name asked for)`],
     },
     {
@@ -109,7 +109,7 @@ export const SPEC: SpecRow[] = [
         class: "a",
         where: "",
         needs: "",
-        hooks: ["profile"],
+        hooks: ["watchProfile"],
         evidence: [`${LIVE} (profile: access is 'self' where the name is the session's)`],
     },
     {
@@ -119,7 +119,7 @@ export const SPEC: SpecRow[] = [
         class: "c",
         where: SLOTS,
         needs: "The two slots and a query of them. Until then only what the roles registry knows can be said: accounts plugin -> roles `roles_of` (class b).",
-        hooks: ["profile"],
+        hooks: ["watchProfile"],
         evidence: [ONE_SLOT, `${ROLES_API}:42 (roles_of: the accounts a person may act as)`],
     },
     {
@@ -129,7 +129,7 @@ export const SPEC: SpecRow[] = [
         class: "b",
         where: "accounts (asking profiles)",
         needs: "accounts plugin: a read that asks the profiles plugin `profile(account)`.",
-        hooks: ["profile"],
+        hooks: ["watchProfile"],
         evidence: [`${PROFILES_API}:112 (profile)`, `${PROFILES_API}:55-64 (Profile: display_name, bio, avatar)`, ONLY_OWN],
     },
     {
@@ -149,7 +149,7 @@ export const SPEC: SpecRow[] = [
         class: "c",
         where: "created date and creator of an account",
         needs: "accounts service: keep the time an account was created and its creator, and answer them in a query.",
-        hooks: ["profile"],
+        hooks: ["watchProfile"],
         evidence: [ONE_SLOT],
     },
     {
@@ -159,7 +159,7 @@ export const SPEC: SpecRow[] = [
         class: "c",
         where: "inviter of an account, readable by others",
         needs: "invite service: a query of the inviter by account. Today `consumed(inviteId, inviter, account)` is told to the inviter's own session only.",
-        hooks: ["profile"],
+        hooks: ["watchProfile"],
         evidence: ["packages/user/Invite/include/services/user/Invite.hpp:221-225 (consumed: to the inviter's session and nobody else)", "packages/user/Invite/client-plugin/api/src/lib.rs:154 (made_me: only about the signed-in account, for an id it knows)"],
     },
     {
@@ -169,7 +169,7 @@ export const SPEC: SpecRow[] = [
         class: "b",
         where: "accounts (asking setcode)",
         needs: "accounts plugin: a read of setcode's query `code(account)` (accounts is setcode's front). The same call as services.status.",
-        hooks: ["profile"],
+        hooks: ["watchProfile"],
         evidence: ["packages/system/SetCode/src/RSetCode.cpp:71 (code(account))", `${LIVE} (services: not known today)`],
     },
     {
@@ -179,7 +179,7 @@ export const SPEC: SpecRow[] = [
         class: "c",
         where: `${SLOTS}, looked up from the holder's side`,
         needs: "The two slots, and a query by owner and by manager. The nearest today: auth-delg `owned(account)` (accounts whose one auth service is auth-delg with this owner), auth-dyn `get_managed(manager)`, roles `roles_of`.",
-        hooks: ["profile"],
+        hooks: ["watchProfile"],
         evidence: [ONE_SLOT, `${DELG_QUERY}:15-21 (owned)`, "packages/system/AuthDyn/query-service/src/lib.rs:14-45 (get_management, get_managed)", `${ROLES_API}:42 (roles_of)`],
     },
     // -------------------------------------------------------------- Security
@@ -190,8 +190,8 @@ export const SPEC: SpecRow[] = [
         class: "c",
         where: SLOTS,
         needs: `${SLOTS_NEEDS} What can be shown before that (class b): ONE card for the account's one auth service, from the accounts plugin reading its own service's \`getAccount(account).authService\`.`,
-        hooks: ["slots"],
-        evidence: [ONE_SLOT, `${ACCOUNTS_HPP}:150-151 (setAuthServ: the account sets its own one auth service)`, RACCOUNTS, `${ACCOUNTS_API}:121-160 (the plugin's calls: none reads the accounts service)`],
+        hooks: ["watchSlots"],
+        evidence: [ONE_SLOT, `${ACCOUNTS_HPP}:150-151 (setAuthServ: the account sets its own one auth service)`, RACCOUNTS, `${ACCOUNTS_API}:98-138 (the plugin's calls: none reads the accounts service)`],
     },
     {
         id: "manager.card",
@@ -200,7 +200,7 @@ export const SPEC: SpecRow[] = [
         class: "c",
         where: SLOTS,
         needs: "As owner.card. For an account that signs with keys the two sides exist today INSIDE auth-sig: its record has an owner key and an active key, and the Manager card's frame shows the active key (keys.list). auth-dyn keeps a `manager` per account.",
-        hooks: ["slots"],
+        hooks: ["watchSlots"],
         evidence: [ONE_SLOT, "packages/system/AuthSig/include/services/system/AuthSig.hpp:176-182 (owner, active)", "packages/system/AuthDyn/service/src/lib.rs:21-25 (Management.manager)"],
     },
     {
@@ -210,7 +210,7 @@ export const SPEC: SpecRow[] = [
         class: "c",
         where: SLOTS,
         needs: "A slot that names an account. Today an account is another's only through auth-delg (the account's one auth service is auth-delg, whose `owner(account)` names the owner): with the slots, auth-delg is the 1:1 case and is not needed for it. The card's picture and name: accounts plugin asking profiles `profile(account)` (class b).",
-        hooks: ["slots"],
+        hooks: ["watchSlots"],
         evidence: [ONE_SLOT, `${DELG_QUERY}:24-25 (owner(account))`, `${PROFILES_API}:112 (profile)`],
     },
     {
@@ -220,7 +220,7 @@ export const SPEC: SpecRow[] = [
         class: "b",
         where: "accounts (asking appstore)",
         needs: "accounts plugin: a read that asks the App Store's `app(account)` for the auth service's listing: `card.name`, `card.icon`, `developer_name` (`card.line` is shown only in the list a person chooses from). The name is the service's own to set in its listing: the mock uses \"Keys\" for auth-sig. Only auth-multi lists itself today (\"Shared accounts\"): auth-sig, auth-delg, auth-any, auth-dyn and union-vote need a listing (`appstore.listIfReady` in their postinstall, with `profile.json` and an icon in the site), or the card says \"Not listed in the App Store\" and shows the account's name. Which slot the card is in is class c (owner.card).",
-        hooks: ["slots"],
+        hooks: ["watchSlots"],
         evidence: [`${STORE_QUERY}:400 (app(account) -> AppPage)`, `${STORE_QUERY}:65-87 (Card: name, line, icon, control)`, "packages/system/MultiAuth/service/Cargo.toml:30-37 (auth-multi lists itself: name, line, category)", "CMakeLists.txt:1547, 1629, 1642 (the other auth services: a package DESCRIPTION only, no icon, no publisher)", ONLY_OWN],
     },
     {
@@ -230,7 +230,7 @@ export const SPEC: SpecRow[] = [
         class: "c",
         where: "a summary line that an auth service answers for an account",
         needs: "One query every auth service answers, `summary(account) -> String` (a person's words, made by the service: Accounts shows it as it is and reads nothing else). None has it: `roles::RoleInfo` says only public / waiting / ready. The parts exist per service (auth-sig `account(name)`: keys and partner; auth-multi `record(account)`: members and approvalsNeeded, hidden from non-members unless public; auth-delg `owner(account)`), but Accounts must not know each service's records.",
-        hooks: ["slots"],
+        hooks: ["watchSlots"],
         evidence: ["packages/system/Roles/service/src/lib.rs:76-88 (RoleInfo: public, waiting, ready)", "packages/system/AuthSig/src/RAuthSig.cpp:100-115 (account(name))", `${MULTI_QUERY}:80-104 (record)`, `${DELG_QUERY}:24-25 (owner)`],
     },
     {
@@ -240,7 +240,7 @@ export const SPEC: SpecRow[] = [
         class: "h",
         where: "a page inside an app's frame is not answered by Home",
         needs: "The frame itself is in the page (sandboxed, sized by one number). Showing a real panel in it needs the panel.* rows under this one; what the panel of each service shows is the keys.* and shared.* rows (the mock's sample panels: src/panels-mock.ts). No auth service has a page meant for it today: auth-sig's page is about the signed-in user only (its People and Waiting tabs show sample data), auth-multi's takes the account in its hash, the others have no page.",
-        hooks: ["slots"],
+        hooks: ["watchSlots"],
         evidence: [`${PAGE} (drawPanel: sandbox, allow, the height)`, "packages/system/AuthSig/ui/site/page-config.js:2 (shared: false), packages/system/AuthSig/ui/site/hooks.js:136 (sample data)", "packages/system/MultiAuth/ui/site/page-config.js:1-3 (#/<account>/people)"],
     },
     {
@@ -251,7 +251,7 @@ export const SPEC: SpecRow[] = [
         class: "b",
         where: "auth-sig and auth-multi (a page each), and accounts",
         needs: "The address is made by the accounts plugin and by nothing else: `https://<auth service's account>.<root>/panel.html?account=<account>&slot=owner|manager`, the service's account being the one read from the account row, the path fixed. An auth service says it has a panel by HAVING that file: Accounts frames the path and shows the panel only once it has said its height within a time limit, else \"has nothing to show here\" (as Home does for the fixed `/approve.html`, with its no-page note on timeout). The App Store listing has no field for it and needs none. To build: `/panel.html` in auth-sig's site (keys, passkeys, recovery: for the account in its address) and in auth-multi's (people, approvals, what waits). Not the plugin's `page(account)`: that path is the service's to choose and only Home may ask it.",
-        hooks: ["slots"],
+        hooks: ["watchSlots"],
         evidence: [`${HOME_MAIN}:3487, 3914-3917 (/approve.html: a path fixed by Home), 3949-3955 (no page: a note on timeout)`, "packages/system/MultiAuth/plugin/wit/deps/supervisor-roles.wit:108-109 (page(account) -> path: the service's own choice, for the host only)", "packages/system/AuthSig/plugin/src/lib.rs:486-488 (auth-sig's page(): always /#/security)"],
     },
     {
@@ -298,7 +298,7 @@ export const SPEC: SpecRow[] = [
         class: "b",
         where: "accounts (asking auth-delg)",
         needs: "The sandbox is in the page: `sandbox=\"allow-scripts allow-same-origin\"` (no top navigation, no pop-ups, no forms, no downloads) and `allow` refusing publickey-credentials-get/create, camera, microphone. To build: accounts plugin answers `backed` for an auth service = its account's auth service is auth-delg and auth-delg `owner(service)` is the producers' account (the rule the supervisor's `verifiers.ts` already applies as \"owned now\"). No dock rule of that name is on this head: Home and the supervisor have no producers check, so this is the first one a page relies on.",
-        hooks: ["slots", "authServices"],
+        hooks: ["watchSlots", "watchAuthServices"],
         evidence: [`${PAGE} (PANEL_SANDBOX, PANEL_ALLOW)`, `${DELG_QUERY}:24-25 (owner(account))`, "packages/user/Supervisor/ui/src/host/verifiers.ts:27-35, 112 (owned now: auth-delg, and its owner row)", `${HOME_MAIN}:364-367 (Home's frames for apps: allow-scripts allow-same-origin allow-forms allow-downloads)`],
     },
     {
@@ -496,7 +496,7 @@ export const SPEC: SpecRow[] = [
         class: "h",
         where: "a page cannot ask where another app's page for an account is",
         needs: "Every role-aware auth plugin answers `page(account) -> path`, to the host only. To build: the host offers it to accounts' plugin (or the accounts plugin is allowed the call), and the link is `https://<service>.<root><path>`. Of the pages: auth-multi's takes the account (`#/<account>/people`), union-vote's too (`/?union=<account>`); auth-sig's is about the signed-in user only; auth-delg, auth-any, auth-none, auth-dyn have no page.",
-        hooks: ["slots"],
+        hooks: ["watchSlots"],
         evidence: ["packages/system/MultiAuth/plugin/wit/deps/supervisor-roles.wit:108-109 (page(account))", "packages/system/MultiAuth/plugin/src/lib.rs:190-193", "packages/system/AuthSig/plugin/src/lib.rs:486-488", "packages/system/AuthDelegate/plugin/src/lib.rs:211-214 (page(): /)", "packages/user/UnionVote/plugin/src/lib.rs:346-348"],
     },
     {
@@ -506,7 +506,7 @@ export const SPEC: SpecRow[] = [
         class: "b",
         where: "accounts (asking auth-delg)",
         needs: "As panel.backed (who controls the service's account) and slot.page (the link).",
-        hooks: ["slots"],
+        hooks: ["watchSlots"],
         evidence: [`${DELG_QUERY}:24-25 (owner(account))`],
     },
     {
@@ -516,7 +516,7 @@ export const SPEC: SpecRow[] = [
         class: "b",
         where: "accounts",
         needs: "As panel.address (a service with no `/panel.html` says nothing within the time limit) and slot.page.",
-        hooks: ["slots"],
+        hooks: ["watchSlots"],
         evidence: ["CMakeLists.txt:1625-1664 (auth-delg, auth-any, auth-none: no site)"],
     },
     {
@@ -536,7 +536,7 @@ export const SPEC: SpecRow[] = [
         class: "c",
         where: "a list of the auth services a network offers",
         needs: "Nothing lists them: the roles registry records which services answer `roleInfo`, the App Store has no kind for an auth service. Either a category in the App Store's listing (`category = \"auth\"`, set by `listIfReady`) or a table in accounts that an auth service adds itself to; then `backed` as panel.backed, and the description as slot.service.",
-        hooks: ["authServices"],
+        hooks: ["watchAuthServices"],
         evidence: ["packages/system/Roles/service/src/lib.rs:112-126 (InformsTable: who answers roleInfo, not a directory)", `${STORE_QUERY}:323 (apps(category, search))`, "packages/system/Accounts/plugin/accounts/wit/world.wit:25 (admin.get-auth-services: reads the connected accounts' rows, no catalogue)"],
     },
     {
@@ -546,7 +546,7 @@ export const SPEC: SpecRow[] = [
         class: "c",
         where: "a list of the auth services a network offers",
         needs: "As slot.change.offered; the rule of the step is the one for key types that are not the network's own (#2554: by default only what the producers stand behind).",
-        hooks: ["authServices"],
+        hooks: ["watchAuthServices"],
         evidence: ["rust/psibase/src/verifier.rs:38-47 (#2554: the verifiers allowed by default)"],
     },
     {
@@ -556,7 +556,7 @@ export const SPEC: SpecRow[] = [
         class: "b",
         where: "accounts (asking profiles)",
         needs: "accounts plugin: `getAccount(name)` of its own service (is there such an account), and profiles `profile(name)` for the card. Giving the slot to it is class c (slot.change).",
-        hooks: ["person"],
+        hooks: ["watchPerson"],
         evidence: [RACCOUNTS, `${PROFILES_API}:112 (profile)`],
     },
     {
@@ -587,7 +587,7 @@ export const SPEC: SpecRow[] = [
         class: "c",
         where: SLOTS,
         needs: "As slot.change.confirm: the owner's auth service says what waits for an account in words (auth-multi `proposalsOf(account)` has them); approving is in its panel.",
-        hooks: ["slots"],
+        hooks: ["watchSlots"],
         evidence: [`${MULTI_QUERY}:473-515 (record, proposalsOf, mayAct)`],
     },
     // -------------------------------------------------------------- Services
@@ -598,7 +598,7 @@ export const SPEC: SpecRow[] = [
         class: "b",
         where: "accounts (asking setcode)",
         needs: "accounts plugin: a read of setcode's query `code(account)` (accounts is setcode's front). \"Since\" is class c: setcode keeps no time. Until then the live page says nothing of it.",
-        hooks: ["services"],
+        hooks: ["watchServices"],
         evidence: ["packages/system/SetCode/src/RSetCode.cpp:71-79 (code(account): the code row or none)", "rust/psibase_broker/src/broker.rs:3185 (FRONT: setcode -> accounts)", `${LIVE} (services: not known)`],
     },
     {
@@ -608,7 +608,7 @@ export const SPEC: SpecRow[] = [
         class: "c",
         where: "which installed package an account belongs to, and a listing that names its package",
         needs: "Name, line, icon and publisher exist: accounts plugin asking the App Store's `app(account)` (class b). The VERSION and the package do not join up: the store's `Card.version` is the id of the listed folder, not the package's version, and a listing names one account, not a package; the packages service keeps name, version, accounts and services per installed package but has no query from an account to its package (only `installed()`, all of them). To build: packages: an index and query `packageOf(account)`; appstore: the listing carries the package's name (or `app(account)` answers it by asking packages).",
-        hooks: ["services"],
+        hooks: ["watchServices"],
         evidence: [`${STORE_QUERY}:400 (app(account))`, `${STORE_QUERY}:65-87 (Card: version is the folder's id)`, "packages/user/AppStore/service/src/lib.rs:142-160 (Listing: app, name, line, category, folder…: no package)", PACKAGES_HPP, "packages/user/Packages/src/RPackages.cpp:24-115 (installed, package(owner, name, version), packages: none by account)"],
     },
     {
@@ -618,7 +618,7 @@ export const SPEC: SpecRow[] = [
         class: "c",
         where: "which installed package an account belongs to, and a listing that names its package",
         needs: "As services.listing: `packageOf(account)` answers `accounts` and `services`; the few words beside each are the listing's to give (a line per account in the package's listing), else the row is the name alone.",
-        hooks: ["services"],
+        hooks: ["watchServices"],
         evidence: [PACKAGES_HPP],
     },
     {
@@ -628,7 +628,7 @@ export const SPEC: SpecRow[] = [
         class: "b",
         where: "appstore (its page)",
         needs: "The link works as an address today (`https://appstore.<root>/app/<account>`: the app's page); accounts' page needs only services.listing to know there is one. What the App Store lacks is the managing itself: its page for a publisher shows the listing (`myApps`, `myCards`), not the package's versions or an upgrade. See services.replace.",
-        hooks: ["services"],
+        hooks: ["watchServices"],
         evidence: ["packages/user/AppStore/ui/src/app.tsx:1 (the front page and /app/<account>)", `${STORE_QUERY}:146-165 (apps, app, myApps, myCards…)`],
     },
     {
@@ -640,7 +640,7 @@ export const SPEC: SpecRow[] = [
         where: "a file chooser for an app's page; and the App Store has no upgrade",
         needs: "Not on the Accounts page in the design. Today it works in accounts' terminal view (choose a file, see it checked, confirm: the plugin's `choose_program` and `replace_program`), and the live page says in one sentence that it is done there. For the App Store to take it over: (1) the host shows its file chooser for a page in a browser (Home's frame, on the plugin's behalf: the page never holds the file); (2) the App Store's publisher page installs a version of a package (packages `postinstall` and setcode through accounts' plugin, which stays the guard: the \"Apps you always trust\" rows); (3) then accounts' terminal view drops its own replacing and points to the App Store.",
         hooks: [],
-        evidence: [`${ACCOUNTS_API}:140 (choose_program)`, `${ACCOUNTS_API}:146 (replace_program)`, "packages/user/Supervisor/ui/src/host/host.ts:1338-1342 (pick_files, save_file: for the terminal page)", "packages/system/Accounts/cli-view/src/lib.rs:100 (the terminal view: choose_program)"],
+        evidence: [`${ACCOUNTS_API}:117 (choose_program)`, `${ACCOUNTS_API}:123 (replace_program)`, "packages/user/Supervisor/ui/src/host/host.ts:1338-1342 (pick_files, save_file: for the terminal page)", "packages/system/Accounts/cli-view/src/lib.rs:134 (the terminal view: choose_program)"],
     },
     {
         id: "services.none",
@@ -649,7 +649,7 @@ export const SPEC: SpecRow[] = [
         class: "b",
         where: "accounts (asking setcode), and appstore (its page)",
         needs: "As services.status (to know it runs none). The App Store has no address that starts a listing for an account: its page to publish from (`myApps`) is reached from its front page.",
-        hooks: ["services", "links"],
+        hooks: ["watchServices", "links"],
         evidence: ["packages/system/SetCode/src/RSetCode.cpp:71-79", `${STORE_QUERY}:146-165 (myApps)`],
     },
     {
@@ -659,7 +659,7 @@ export const SPEC: SpecRow[] = [
         class: "b",
         where: "accounts (asking setcode and appstore)",
         needs: "accounts plugin: setcode `code(account)` answers a row and the App Store's `app(account)` answers none.",
-        hooks: ["services", "links"],
+        hooks: ["watchServices", "links"],
         evidence: ["packages/system/SetCode/src/RSetCode.cpp:71-79", `${STORE_QUERY}:400 (app(account): none where it is not listed)`],
     },
     {
@@ -669,8 +669,8 @@ export const SPEC: SpecRow[] = [
         class: "a",
         where: "",
         needs: "",
-        hooks: ["requests", "pendingRequest", "answerRequest", "onPresent", "onChange"],
-        evidence: [`${ACCOUNTS_API}:149 (requests)`, `${ACCOUNTS_API}:152 (pending_request)`, `${ACCOUNTS_API}:155 (answer_request)`, `${ACCOUNTS_API}:168-170 (events)`, "packages/system/Accounts/client-plugin/src/lib.rs:65-72 (the question's words are the plugin's: \"replace the program of\")"],
+        hooks: ["watchRequests", "answerRequest", "onPresent"],
+        evidence: [`${ACCOUNTS_API}:130 (live: the query "requests", answered from what the plugin holds and pushed again when a decision is written)`, `${ACCOUNTS_API}:134 (answer_request)`, "packages/system/Accounts/ui/src/queries/requests.graphql", `${ACCOUNTS_API}:69-71 (the question's words are the plugin's: "replace the program of")`],
     },
     {
         id: "services.trusted",
@@ -679,8 +679,8 @@ export const SPEC: SpecRow[] = [
         class: "a",
         where: "",
         needs: "",
-        hooks: ["trusted", "distrust"],
-        evidence: [`${ACCOUNTS_API}:157 (trusted)`, `${ACCOUNTS_API}:159 (distrust)`, "packages/system/Accounts/client-plugin/src/lib.rs:29-53 (the rows are the accounts plugin's own: Asked, Trusted)"],
+        hooks: ["watchTrusted", "distrust"],
+        evidence: [`${ACCOUNTS_API}:130 (live: the query "trusted")`, `${ACCOUNTS_API}:136 (distrust)`, "packages/system/Accounts/ui/src/queries/trusted.graphql", "packages/system/Accounts/client-plugin/src/lib.rs:40-64 (the rows are the accounts plugin's own: Asked, Trusted)"],
     },
 ];
 

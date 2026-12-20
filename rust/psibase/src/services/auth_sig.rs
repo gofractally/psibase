@@ -439,6 +439,13 @@ mod service {
         unimplemented!()
     }
 
+    /// Create a hashed primary account using its canonical spelling. The
+    /// keys and partner follow the same rules as in `newAccount`.
+    #[action]
+    fn newNamed(name: String, owner: KeySpec, active: KeySpec, partner: Option<AccountNumber>) {
+        unimplemented!()
+    }
+
     /// Store the sender's keys, for an account that does not use this auth
     /// service: `setKeys`, then `accounts::setAuthServ`.
     #[action]

@@ -893,8 +893,13 @@ pub(crate) mod mach {
     }
 
     /// The bytes of `begin..end` whose pages are in memory, by `mincore`
-    /// (module comment, step 1, compiled code). 0 if any of it is not
-    /// mapped (the module was dropped in between).
+    /// (module comment, step 1, compiled code). A part of the range that
+    /// is not mapped any more (the module was dropped in between) has no
+    /// page in memory and adds nothing; the rest of the range is counted
+    /// all the same. `mincore` does not refuse a hole on this system:
+    /// over 8 MB whose second quarter was written and whose second half
+    /// was then unmapped it returns 0 and names 128 of the 512 pages.
+    /// 0 if `mincore` does refuse the range.
     fn in_core(begin: u64, end: u64, page: u64) -> u64 {
         const MINCORE_INCORE: u8 = 1;
         let begin = begin / page * page;
@@ -1718,8 +1723,10 @@ mod macos_tests {
     /// Compiled code is counted by page, whatever regions it is in.
     #[test]
     fn code_ranges_are_counted_by_page() {
+        const PROT_NONE: i32 = 0;
         const PROT_WRITE: i32 = 2;
         const MAP_PRIVATE: i32 = 2;
+        const MAP_FIXED: i32 = 0x10;
         const MAP_ANON: i32 = 0x1000;
         let len = 8 * MB as usize;
         let p = unsafe {
@@ -1746,11 +1753,22 @@ mod macos_tests {
         assert_eq!(stats.wasm_code, len as u64 / 4, "{stats:?}");
         assert_eq!(stats.wasm_memory, 0);
         assert_eq!(stats.sum(), { info.resident_size });
-        unsafe { munmap(p, len) };
-        // A range that is not mapped any more counts nothing.
+        // A range whose pages were given back counts nothing. They are
+        // given back by mapping the range again with no access, not by
+        // unmapping it: an unmapped range is free for any other thread of
+        // the process to map into, the tests that run beside this one
+        // do, and what they had in memory there was counted here now and
+        // then. What this no longer shows is a range with NO mapping at
+        // the moment of the count. `mincore` answers the two alike on this
+        // system, no page in memory (see `in_core`); a system whose
+        // `mincore` refuses a hole, as Linux's does, would need that case
+        // shown again.
+        let again = unsafe { mmap(p, len, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) };
+        assert_eq!(again, p);
         let (stats, _, _) =
             mach::measure_memory(&[range], std::path::Path::new("/nonexistent/db")).unwrap();
         assert_eq!(stats.wasm_code, 0);
+        unsafe { munmap(p, len) };
     }
 
     #[test]

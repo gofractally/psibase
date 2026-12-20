@@ -117,8 +117,12 @@ fn mine() -> Result<String> {
     signed_in()
 }
 
+fn spelling(name: &str) -> &str {
+    name.trim().trim_start_matches('@')
+}
+
 fn account(name: &str) -> Result<AccountNumber> {
-    AccountNumber::from_exact(name.trim().trim_start_matches('@'))
+    AccountNumber::from_exact(spelling(name))
         .map_err(|_| Error::new(format!("{name} is not an account's name.")))
 }
 
@@ -323,8 +327,8 @@ impl ApiHandler for Plugin {
         request_secret: String,
     ) -> Result<Quote> {
         let user = mine()?;
-        let payee = account(&payee)?.to_string();
-        if payee == user {
+        let payee = spelling(&payee);
+        if account(payee)? == account(&user)? {
             return Err(Error::new("Choose somebody other than yourself."));
         }
         let (symbol, amount, reference) = (
@@ -338,7 +342,7 @@ impl ApiHandler for Plugin {
             ));
         }
         match ask(answers::quote(
-            &payee,
+            payee,
             &symbol,
             &amount,
             &reference,
@@ -356,7 +360,7 @@ impl ApiHandler for Plugin {
                     .and_then(|(data, _)| answers::the_settings(&data))
                 {
                     Ok(settings) if !settings.routing_ready => Err(Error::new(words::NOT_READY)),
-                    _ => Err(Error::new(words::no_way(&payee))),
+                    _ => Err(Error::new(words::no_way(payee))),
                 }
             }
             Err(refused) => Err(refused),
@@ -399,8 +403,9 @@ impl ApiHandler for Plugin {
         forwarding: bool,
     ) -> Result<Done> {
         let user = mine()?;
-        let peer = account(&peer)?;
-        if peer.to_string() == user {
+        let peer_name = spelling(&peer);
+        let peer = account(peer_name)?;
+        if peer == account(&user)? {
             return Err(Error::new("Choose somebody other than yourself."));
         }
         let (symbol, amount) = (self::symbol(&symbol)?, self::amount(&amount)?);
@@ -418,7 +423,7 @@ impl ApiHandler for Plugin {
         ))
         .await?;
         Ok(done(
-            words::extended(&peer.to_string(), &amount, &symbol),
+            words::extended(peer_name, &amount, &symbol),
             applied,
             "",
         ))
@@ -432,7 +437,8 @@ impl ApiHandler for Plugin {
         reference: String,
     ) -> Result<Done> {
         mine()?;
-        let peer = account(&peer)?;
+        let peer_name = spelling(&peer);
+        let peer = account(peer_name)?;
         let (symbol, amount, reference) = (
             self::symbol(&symbol)?,
             positive(&amount)?,
@@ -442,7 +448,7 @@ impl ApiHandler for Plugin {
             push(Service::pack().settle(peer, symbol.clone(), amount.clone(), reference.clone()))
                 .await?;
         Ok(done(
-            words::returned(&peer.to_string(), &amount, &symbol),
+            words::returned(peer_name, &amount, &symbol),
             applied,
             &reference,
         ))
@@ -537,6 +543,9 @@ mod tests {
         assert_eq!(account("alice").unwrap().to_string(), "alice");
         assert_eq!(account(" @alice ").unwrap().to_string(), "alice");
         assert!(account("Not An Account").is_err());
+        let name = " @abcdefghijklmnopqrstuvwx ";
+        assert!(account(name).unwrap().is_hashed());
+        assert_eq!(spelling(name), "abcdefghijklmnopqrstuvwx");
         assert_eq!(symbol("PSI").unwrap(), "PSI");
         assert!(symbol("psi").is_err() && symbol("P").is_err());
         assert_eq!(amount("1.50").unwrap(), "1.5");

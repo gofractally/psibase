@@ -229,26 +229,26 @@ TEST_CASE("claim without service: a message's signature and a signature in a Blo
       if (c.accepted)
       {
          CHECK_NOTHROW(
-             chain.verifyAtHead(std::span<const char>{data}, AccountNumber{"b"}, claim, c.proof));
+             chain.verifyAtHead(std::span<const char>{data}, scriptProducer("b"), claim, c.proof));
          CHECK_NOTHROW(
-             chain.verify(block1.id(), std::span<char>{data}, AccountNumber{"b"}, claim, c.proof));
+             chain.verify(block1.id(), std::span<char>{data}, scriptProducer("b"), claim, c.proof));
       }
       else
       {
          CHECK_THROWS_WITH(
-             chain.verifyAtHead(std::span<const char>{data}, AccountNumber{"b"}, claim, c.proof),
+             chain.verifyAtHead(std::span<const char>{data}, scriptProducer("b"), claim, c.proof),
              ContainsSubstring(std::string(noServiceProof)));
          CHECK_THROWS_WITH(
-             chain.verify(block1.id(), std::span<char>{data}, AccountNumber{"b"}, claim, c.proof),
+             chain.verify(block1.id(), std::span<char>{data}, scriptProducer("b"), claim, c.proof),
              ContainsSubstring(std::string(noServiceProof)));
       }
    }
 
    // A block that carries the commits of b, c and d for block1, the one
    // of c signed with the case's proof
-   std::vector<ProducerConfirm> confirms{{AccountNumber{"b"}, {}},
-                                         {AccountNumber{"c"}, c.proof},
-                                         {AccountNumber{"d"}, {}}};
+   std::vector<ProducerConfirm> confirms{{scriptProducer("b"), {}},
+                                         {scriptProducer("c"), c.proof},
+                                         {scriptProducer("d"), {}}};
    auto block2 = makeBlock(block1, "b", 5, BlockConfirm{num, confirms, std::nullopt});
    if (c.accepted)
    {
