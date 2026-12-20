@@ -22,9 +22,10 @@ EventsService = "0.29.0"
 HttpServer = "0.29.0"
 Ipfs = "0.29.0"
 Profiles = "0.29.0"
-# The store's scripts list `tokens` and `vserver` as those accounts (service/Cargo.toml). Tokens and
-# VirtualServer were needed already, through Transact; they are named here because the scripts name their
-# accounts.
+# The store's scripts list `tokens`, `vserver` and `nft` as those accounts (service/Cargo.toml). Tokens and
+# VirtualServer were needed already, through Transact, and Nft through VirtualServer; they are named here
+# because the scripts name their accounts.
+Nft = "0.29.0"
 Tokens = "0.29.0"
 Transact = "0.29.0"
 VirtualServer = "0.29.0"
