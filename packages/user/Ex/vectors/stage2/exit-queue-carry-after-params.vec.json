@@ -3,7 +3,7 @@
   "name": "exit-queue-carry-after-params",
   "rules": ["18s", "21", "I12", "C5"],
   "note": "Found by the stream of model/tests/fuzz2.rs (seed 11, flavour 3, step 646) and reduced. The carried fraction is a numerator over `exit_day * PPM`. After one second the queue has retired 57 shares and carries 0.87 of one, counted in a day of 86,400 s: 75,200,000,000. The operator then sets `exit_day` to 1. Kept, that carry would be worth 75,200 shares under the new day, and the next second's slice would retire them on top of the 4,999,997 the rate allows (I12). So `setParams` drops the carry when `exit_day` changes: the slice is 4,999,997.",
-  "config": { "max_levels": 32, "open": 32 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 32 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -288,10 +288,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "94999946", "quote": "9499994600", "feeBase": "0", "feeQuote": "0", "shares": "94999946" } }
+            "market": { "pool": { "base": "94999946", "quote": "9499994600", "feeBase": "0", "feeQuote": "0", "shares": "94999946", "product": "902498974000291600" } }
           }
         }
       },

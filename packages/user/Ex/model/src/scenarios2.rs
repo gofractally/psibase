@@ -808,7 +808,9 @@ fn clock_and_band() -> Vec<(String, Value)> {
 
     // The logarithm, the power and the average through what a driver can see.
     let mut v = s2("clock-gaps", &["C2", "9b"], "`log2_q32`, `pow_q64`, `ema` and `exp2_int` as a service shows them: three markets of very different prices and sizes (100 at precision 4; 140 with a base of precision 0; 0.0000225 with a base of precision 8), each pushed to its band, then the clock stepped over gaps of 1, 2, 3, 7, 59, 60, 61, 599, 600, 601, 3,600, 86,400, 1,000,000 seconds and a year, with a push back to the band in between. Every event 8 pins the average; the final answers pin the reference reserves. (The functions on the paper model's own inputs: vectors/clock-functions.txt, held by the model's tests/clock.rs.)", BAND)
-        .people()
+        // (Takes under the default least take are part of this script: it plays at 1.)
+            .min_take(1)
+            .people()
         .token(3, 0)
         .token(4, 8)
         .fund("alice", 3, 1_000_000_000)
@@ -840,6 +842,8 @@ fn clock_and_band() -> Vec<(String, Value)> {
 
     out.push(
         s2("band-edge", &["9b", "I14", "9"], "9b, one atom either side. Markets 1 and 2 are the same pool (fees 1,000 and 1,001 ppm). The largest buy that leaves the pool's price within 2.5% above the reference price (the default band since run 4) is 12,270,403 base. In market 1 a take of exactly that fills whole (`stopped` 0); in market 2 a take of one atom more fills 12,270,403 and returns the atom (`stopped` 3: the band left pool trade undone). A second buy in the same block finds the pool at its band: `nothing done`. Markets 3 and 4 the same for a sell, 2.5% below: 12,739,366 base. A sell from the upper band, toward the average, trades.", BAND)
+            // (Takes under the default least take are part of this script: it plays at 1.)
+            .min_take(1)
             .people()
             .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000))
             .same()
@@ -2754,7 +2758,8 @@ fn covers() -> Vec<(String, Value)> {
             1000,
         )
         .then(|v| {
-            let n = v.most("carol", 1, 3_000_000_000, |n| take(1, SELL, n, ANY_SELL, n));
+            // (From the least take up: a smaller sell is `order too small`, point 6 (b).)
+            let n = v.most("carol", 10_000, 3_000_000_000, |n| take(1, SELL, n, ANY_SELL, n));
             vec![
                 ("carol", take(1, SELL, n + 1, ANY_SELL, n + 1)),
                 ("carol", take(1, SELL, n, ANY_SELL, n)),

@@ -3,7 +3,7 @@
   "name": "rest-under-minimum",
   "rules": ["6", "N5"],
   "note": "Rule 6: a remainder under the minimum (13 atoms at 100.125) is not rested and nothing is paid for it: a buy of 624,414 + 12 up to 100.125 returns 12; an order of 12 is `order too small` at once; of 13 it rests.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -54,15 +54,15 @@
       },
       "expect": {
         "refused": null,
-        "result": { "order": "0", "base": "624414", "quote": "62480414", "fee": "62481", "restsAt": null, "rested": "0", "returned": "12" },
+        "result": { "order": "0", "base": "624414", "quote": "62480414", "fee": "62543", "restsAt": null, "rested": "0", "returned": "12" },
         "transfers": [
-          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "62542895", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "624414", "q": "62480414", "f": "62481", "t": "8589934592" } },
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "62542957", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "624414", "q": "62480414", "f": "62543", "t": "8589934592" } },
           { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "624414", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "624414", "q": "62480414", "t": "8589934592" } }
         ],
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "999375586", "100062480414", "1000000000", "0", "62481", 1001]
+            "fields": [1, "999375586", "100062480414", "1000000000", "0", "62543", 1001]
           },
           {
             "name": "traded",
@@ -71,7 +71,7 @@
               0,
               "624414",
               "62480414",
-              "62481",
+              "62543",
               "624414",
               0,
               { "m": 3359637499, "x": -25 },
@@ -107,7 +107,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 801, -3, 0, "1302", "1302", "0", true]
+            "fields": [1, 0, 801, -3, 0, "1302", "1302", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -123,21 +123,21 @@
       { "address": "ex.alice.16.0", "token": 2, "amount": "9900000000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 1, "amount": "10000000624414", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 2, "amount": "9999937455803", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 2, "amount": "9999937455741", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.ex.18.1", "token": 1, "amount": "999375586", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "100062542895", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "100062542957", "terms": 33 },
       { "address": "ex.ex.19.4298965793", "token": 2, "amount": "1302", "terms": 1 }
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "999375586", "quote": "100062480414", "feeBase": "0", "feeQuote": "62481", "shares": "1000000000" } }
+            "market": { "pool": { "base": "999375586", "quote": "100062480414", "feeBase": "0", "feeQuote": "62543", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },

@@ -441,12 +441,11 @@ mod tests {
     fn gas_is_a_count_of_operators() {
         use crate::engine::Value::I32;
         let mut instance = gas_instance(true);
-        let mut used =
-            |instance: &mut crate::engine::runtime::Instance<()>, export: &str, n: i32| {
-                instance.set_fuel(1 << 40);
-                instance.call_dynamic(export, &[I32(n)]).unwrap();
-                (1u64 << 40) - instance.fuel().unwrap()
-            };
+        let used = |instance: &mut crate::engine::runtime::Instance<()>, export: &str, n: i32| {
+            instance.set_fuel(1 << 40);
+            instance.call_dynamic(export, &[I32(n)]).unwrap();
+            (1u64 << 40) - instance.fuel().unwrap()
+        };
         let small = used(&mut instance, "work", 1000);
         let large = used(&mut instance, "work", 2000);
         assert_eq!(used(&mut instance, "work", 1000), small);
@@ -719,7 +718,7 @@ mod tests {
                 .engine()
                 .compile_metered(&wasm, &costs, None)
                 .unwrap();
-            let mut run = |gas: u64| -> Option<u64> {
+            let run = |gas: u64| -> Option<u64> {
                 // (a new instance each time: a call that failed leaves
                 // its memory as it was)
                 let mut instance = runtime
@@ -819,7 +818,7 @@ mod tests {
                 .engine()
                 .compile_metered(&wasm, &costs, None)
                 .unwrap();
-            let mut run = |depth: i32| -> Result<u64, String> {
+            let run = |depth: i32| -> Result<u64, String> {
                 let mut instance = runtime
                     .instantiate(
                         &module,

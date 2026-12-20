@@ -10,8 +10,14 @@
 //!   `render`, `working-on`, `page` and `level` are the service's own word
 //!   about its actions and accounts.
 //! - `api`: what the service's own pages do as the current user (approve,
-//!   reject, withdraw, propose a new record) and the unsigned send of an
-//!   approved proposal.
+//!   reject, withdraw, propose a new record), each the person's own
+//!   transaction, and THE SEND OF AN APPROVED PROPOSAL, which has two
+//!   roads: the ACCOUNT'S OWN unsigned send, billed to the account, which
+//!   is tried first (`send-pre-approved`: the host's `push-pre-approved`);
+//!   and, where that was refused because the account has no fuel (this
+//!   plugin's error of the kind `out-of-fuel`), the PERSON'S OWN signed
+//!   send, which they pay for (`pay-and-send`: a page calls it only after
+//!   the person pressed its offer).
 #[allow(warnings)]
 mod bindings;
 mod errors;
@@ -350,8 +356,28 @@ impl Api for AuthMulti {
 
     fn send_pre_approved(account: String, id: u64) -> Result<(), Error> {
         own_page_only("send-pre-approved")?;
-        name(&account)?;
-        RolesHost::push_pre_approved(&account, "sendPreApproved", &psio::to_pssz(&(id,)))
+        let billed = name(&account)?;
+        let (method, data) = send_of(id);
+        // The account's own send: no claim, no signature, billed to the account. Where the node
+        // refuses it because the account cannot pay, the refusal is given this plugin's mark
+        // (`refused_for_fuel` is the one place that reads the node's words); any other refusal is
+        // passed on as it came.
+        RolesHost::push_pre_approved(&account, method, &data).map_err(|refused| {
+            if refused_for_fuel(billed, refused.code, &refused.message) {
+                ErrorType::OutOfFuel(account.clone()).into()
+            } else {
+                refused
+            }
+        })
+    }
+
+    fn pay_and_send(id: u64) -> Result<(), Error> {
+        own_page_only("pay-and-send")?;
+        // The current user's own transaction: signed and paid for like any other of theirs. THIS ONE
+        // ACTION AND NOTHING WITH IT: the service refuses a member's send that is not the only
+        // action of its transaction.
+        let (method, data) = send_of(id);
+        Transact::add_action_to_transaction(method, &data)
     }
 }
 

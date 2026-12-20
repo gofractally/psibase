@@ -146,8 +146,7 @@ fn a_person_whose_name_is_hashed_trades_through_the_plugin_over_the_chain(
     let (me, ex) = (played::number(LONG), played::number("ex"));
     let own: Vec<(String, u64, bool)> = log
         .iter()
-        .map(|row| memo::decode(row, me, ex).entry)
-        .filter(|entry| entry.what == what::DEPOSIT || entry.what == what::WITHDRAW)
+        .filter_map(|row| memo::decode(row, me, ex).line)
         .map(|entry| (entry.what, entry.amount, entry.incoming))
         .collect();
     assert_eq!(

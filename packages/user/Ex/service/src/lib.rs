@@ -252,6 +252,9 @@ pub mod ui {
     )]
     pub struct ConfigChanged {
         pub maxLevels: u32,
+        /// The least take as it stands (`math::least_take`): the event says
+        /// the whole configuration, whichever figure was set.
+        pub minTake: u64,
     }
 
     #[derive(
@@ -274,6 +277,9 @@ pub mod ui {
         pub shareToken: u32,
         pub basePrecision: u8,
         pub sidePoolOf: u32,
+        /// The quote token's precision as the market keeps it (`MarketRow.qp`):
+        /// a buy's least take is held to one whole quote token.
+        pub quotePrecision: u8,
     }
 
     #[derive(
@@ -321,6 +327,12 @@ pub mod ui {
         pub shares: u128,
         pub acc: u128,
         pub open: bool,
+        /// What the generation is still due, and how many orders it has,
+        /// as the action left them. An order ALONE in it (`n` = 1) can
+        /// collect all of `due`; one that shares it, the figure by its
+        /// shares. (Swept: 0 and 0.)
+        pub due: u64,
+        pub n: u32,
     }
 
     #[derive(
@@ -400,6 +412,9 @@ pub mod tables {
         pub next_market: u32,
         pub next_order: u64,
         pub max_levels: u32,
+        /// The least a take may hand over, in atoms of the token it pays
+        /// with (`math::least_take`; point 6, (b)). Rule 11b sets it.
+        pub min_take: u64,
     }
     impl ConfigRow {
         #[primary_key]
@@ -425,13 +440,16 @@ pub mod tables {
         pub id: u32,
         pub base: u32,
         pub quote: u32,
-        /// The base token's precision, read once at creation (N5, N6).
+        /// The base token's precision, read once at creation (N5).
         pub bp: u8,
         pub fee_ppm: u32,
         pub share_token: u32,
         /// The two tokens, the lower number first: the pair's key.
         pub lo: u32,
         pub hi: u32,
+        /// The quote token's precision, read once at creation as `bp` is: a
+        /// buy's least take is held to one whole quote token.
+        pub qp: u8,
     }
     impl MarketRow {
         /// One market per pair and fee, either orientation (B6).
@@ -474,6 +492,10 @@ pub mod tables {
         pub fx: u64,
         pub fy: u64,
         pub t: u64,
+        /// THE KEPT PRODUCT (point 6, 2): `x * y` when the pool was made
+        /// and after each entry and exit. A trade does not change it; every
+        /// pool leg is priced from it (`math::buy_cost`, `sell_proceeds`).
+        pub k: u128,
         pub unclaimed_base: u64,
         pub unclaimed_quote: u64,
         /// The number the market's next generation takes (list 13): one
@@ -877,6 +899,12 @@ pub mod service {
     #[action]
     fn setMaxLevels(n: u32) {
         done(rules::set_max_levels(&mut OnChain::new(), n))
+    }
+
+    /// Rule 11b: the least take, in atoms. Only `ex` itself.
+    #[action]
+    fn setMinTake(n: u64) {
+        done(rules::set_min_take(&mut OnChain::new(), n))
     }
 
     /// Rule 12: stage 2. The three shapes exist; all answer `margin not open`.

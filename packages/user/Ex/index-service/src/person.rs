@@ -3,8 +3,9 @@
 //!
 //! WHAT A LINE IS. What the account itself did that the chain keeps in no
 //! row of `ex`: it traded as the TAKER (a take, or a placing that traded),
-//! or proceeds of its orders were PAID to it (a claim, a cancel, a
-//! `cancelAll`). The line is written from the record the account's own
+//! proceeds of its orders were PAID to it (a claim, a cancel, a
+//! `cancelAll`), or it ENTERED or LEFT a pool (a market's creation is its
+//! pool's first entry). The line is written from the record the account's own
 //! action hands over (`ex::index::Record`: `sender`, `line`, `order`) and
 //! from nothing else. Nothing is written for anybody but the sender: a
 //! fill's makers are in no record, so no line says what a maker's order
@@ -53,7 +54,8 @@ use crate::tape::TapePx;
 /// The lines kept of one account.
 pub const LINES: usize = 148;
 
-/// One line. `kind`: `ex::index::LINE_TOOK` or `LINE_PAID`.
+/// One line. `kind`: `ex::index::LINE_TOOK`, `LINE_PAID`, `LINE_ENTERED`
+/// or `LINE_EXITED`.
 ///
 /// TOOK: the account traded as the taker. `seq`, `side`, `base`, `quote`,
 /// `fee` and `px` are the trade's own (event 3's, as on the tape); `order`
@@ -62,6 +64,10 @@ pub const LINES: usize = 148;
 /// PAID: proceeds of the account's orders were paid to it. `base` and
 /// `quote` are what was paid of each token; `order` is the one order, 0:
 /// the orders of a `cancelAll`, summed. `seq`, `side`, `fee` and `px` are 0.
+///
+/// ENTERED, EXITED: the account entered or left the market's pool. `base`
+/// and `quote` are what was paid into the pool for the shares, or paid out
+/// of it for them. `seq`, `side`, `fee`, `px` and `order` are 0.
 #[derive(
     Debug,
     Clone,

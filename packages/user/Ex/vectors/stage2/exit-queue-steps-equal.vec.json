@@ -3,7 +3,7 @@
   "name": "exit-queue-steps-equal",
   "rules": ["18s", "C5", "I12"],
   "note": "600 steps of 1 s against one of 600 s. Markets 1 and 2 are the same pool of 100,000,000 shares with 50,000,000 waiting. Market 1 is poked every second for 600 seconds, market 2 once at the end. Market 2 retires 34,722. Market 1 retires 34,716: no fraction is lost to the steps (each second's remainder is carried), and the 6 shares of difference are the rule itself, which takes each slice from the shares the pool has THEN (`T` falls with every slice).",
-  "config": { "max_levels": 32, "open": 32 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 32 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -110,7 +110,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [2, 1, 2, 1001, 4, 4, 0]
+            "fields": [2, 1, 2, 1001, 4, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -15261,10 +15261,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "99965284", "quote": "9996528400", "feeBase": "0", "feeQuote": "0", "shares": "99965284" } }
+            "market": { "pool": { "base": "99965284", "quote": "9996528400", "feeBase": "0", "feeQuote": "0", "shares": "99965284", "product": "999305800520065600" } }
           }
         }
       },
@@ -15283,10 +15283,10 @@
         }
       },
       {
-        "query": "public { market(id: 2) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 2) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "99965278", "quote": "9996527800", "feeBase": "0", "feeQuote": "0", "shares": "99965278" } }
+            "market": { "pool": { "base": "99965278", "quote": "9996527800", "feeBase": "0", "feeQuote": "0", "shares": "99965278", "product": "999305680561728400" } }
           }
         }
       },

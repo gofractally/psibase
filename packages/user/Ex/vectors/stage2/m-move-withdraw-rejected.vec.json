@@ -3,7 +3,7 @@
   "name": "m-move-withdraw-rejected",
   "rules": ["12"],
   "note": "`withdrawMargin` to a balance that does not take the token: bob has set `reject` for token 1, so Tokens refuses `ex`'s payment into his own balance and the action fails with Tokens' text; nothing moved. With the setting off the same action pays. (A service driver compares THAT it was refused, not Tokens' text.)",
-  "config": { "max_levels": 32, "open": 1 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 1 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -184,10 +184,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000" } }
+            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },

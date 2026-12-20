@@ -17,14 +17,16 @@ use std::collections::{BTreeMap, VecDeque};
 pub const SERVICE: &str = "ex";
 /// The trades of a market the index keeps: its ring, one row of at most
 /// 8,192 bytes (`ex_index::tape::TAPE`; actions.md list (16)).
-pub const TAPE_KEPT: usize = 194;
+pub const TAPE_KEPT: usize = 240;
 /// Candles and pool points kept per interval.
 pub const SERIES_KEPT: usize = 1440;
 /// The lines of one account the index keeps (`ex_index::person::LINES`).
 pub const LINES_KEPT: usize = 148;
-/// `ex::index::LINE_TOOK`, `LINE_PAID`.
+/// `ex::index::LINE_TOOK`, `LINE_PAID`, `LINE_ENTERED`, `LINE_EXITED`.
 pub const LINE_TOOK: u8 = 1;
 pub const LINE_PAID: u8 = 2;
+pub const LINE_ENTERED: u8 = 3;
+pub const LINE_EXITED: u8 = 4;
 pub const INTERVALS: [(&str, u32); 6] = [
     ("M1", 60),
     ("M5", 300),
@@ -45,6 +47,7 @@ struct MarketCreated {
     share_token: u32,
     base_precision: u8,
     side_pool_of: u32,
+    quote_precision: u8,
 }
 #[derive(PsszPack)]
 struct PoolChanged {
@@ -68,6 +71,8 @@ struct LevelChanged {
     s: u128,
     acc: u128,
     open: bool,
+    due: u64,
+    n: u32,
 }
 #[derive(PsszPack)]
 struct Traded {
@@ -105,6 +110,7 @@ struct OrderChanged {
 #[derive(PsszPack)]
 struct ConfigChanged {
     max_levels: u32,
+    min_take: u64,
 }
 
 fn account(name: &str) -> AccountNumber {
@@ -122,6 +128,7 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
             share_token,
             base_precision,
             side_pool_of,
+            quote_precision,
         } => (
             0,
             None,
@@ -133,6 +140,7 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
                 share_token: *share_token,
                 base_precision: *base_precision,
                 side_pool_of: *side_pool_of,
+                quote_precision: *quote_precision,
             }),
         ),
         Event::PoolChanged {
@@ -166,6 +174,8 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
             s,
             acc,
             open,
+            due,
+            n,
         } => (
             2,
             None,
@@ -179,6 +189,8 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
                 s: *s,
                 acc: *acc,
                 open: *open,
+                due: *due,
+                n: *n,
             }),
         ),
         Event::Traded {
@@ -238,11 +250,15 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
             }),
         ),
         // (Number 5 was `balanceChanged`: it is gone and is not used again.)
-        Event::ConfigChanged { max_levels } => (
+        Event::ConfigChanged {
+            max_levels,
+            min_take,
+        } => (
             6,
             None,
             psio::to_pssz(&ConfigChanged {
                 max_levels: *max_levels,
+                min_take: *min_take,
             }),
         ),
     }
@@ -285,6 +301,8 @@ pub fn body(e: &Event, reader: Option<&str>) -> Option<Vec<u8>> {
     Some(body.to_vec())
 }
 
+/// A record of the ring: event 3 without its fee (and without `poolBase`
+/// and `levels`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TradeRow {
     pub seq: u64,
@@ -292,7 +310,6 @@ pub struct TradeRow {
     pub side: u8,
     pub base: u64,
     pub quote: u64,
-    pub fee: u64,
     pub px: Px,
     pub time: u32,
 }
@@ -325,18 +342,16 @@ pub struct MarketIndex {
     pub tape: VecDeque<TradeRow>,
     pub candles: BTreeMap<u32, BTreeMap<u32, CandleRow>>,
     pub points: BTreeMap<u32, BTreeMap<u32, PointRow>>,
-    /// Trades that left the ring.
-    pub dropped: u64,
     /// The price the newest trade reached (list 13).
     pub last: Option<Px>,
 }
 
 impl MarketIndex {
-    fn trade(&mut self, t: TradeRow) {
+    /// A trade, and the fee it took (the fee is in the open points' sums and in no record of the ring).
+    fn trade(&mut self, t: TradeRow, fee: u64) {
         self.tape.push_back(t);
         while self.tape.len() > TAPE_KEPT {
             self.tape.pop_front();
-            self.dropped += 1;
         }
         self.last = Some(t.px);
         let p = t.px;
@@ -369,8 +384,8 @@ impl MarketIndex {
                 .and_then(|s| s.get_mut(&start))
             {
                 match t.side {
-                    BID => point.fee_quote += t.fee,
-                    _ => point.fee_base += t.fee,
+                    BID => point.fee_quote += fee,
+                    _ => point.fee_base += fee,
                 }
             }
         }
@@ -392,11 +407,24 @@ impl MarketIndex {
     }
 }
 
+/// A line's kind as `ex+1` answers it (`LineKind`).
+fn kind_word(kind: u8) -> &'static str {
+    match kind {
+        LINE_TOOK => "TOOK",
+        LINE_ENTERED => "ENTERED",
+        LINE_EXITED => "EXITED",
+        _ => "PAID",
+    }
+}
+
 /// A line of a person's own history as `ex+2` keeps it
 /// (`ex_index::person::Line`): they traded as the taker (`LINE_TOOK`: the
 /// trade's own figures; `order`: the order the placing left resting, 0:
 /// none), or proceeds of their orders were paid to them (`LINE_PAID`:
-/// `base`, `quote` paid; `order`: the one order, 0: a `cancelAll`'s sums).
+/// `base`, `quote` paid; `order`: the one order, 0: a `cancelAll`'s sums),
+/// or they entered or left a pool (`LINE_ENTERED`, `LINE_EXITED`: `base`,
+/// `quote` paid into it for the shares, or out of it for them; nothing
+/// else).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LineRow {
     pub kind: u8,
@@ -438,7 +466,8 @@ pub struct Block {
 
 /// The mock service. Blocks are opened by the test (`next_block`), actions
 /// run in the block that is open, and the index holds every block before
-/// the open one (`index_late`), as the real index does.
+/// the open one: every block that is finished, as a query on a node finds
+/// it.
 #[derive(Debug, Clone)]
 pub struct MockEx {
     pub model: Model,
@@ -451,11 +480,12 @@ pub struct MockEx {
     pub people: BTreeMap<String, PersonIndex>,
     /// The records of each market the index has taken (`indexed.done`).
     pub done: BTreeMap<u32, u64>,
-    /// What `indexBlock` answers: the block of the last record indexed.
-    pub index_block: u32,
-    /// The index is read one block late. Off: it holds the open block too
-    /// (what a read gives once the next block came).
-    pub index_late: bool,
+    /// The last block the index has looked at for records.
+    index_block: u32,
+    /// THE INDEX STANDS STILL: it takes no record (its writer does not
+    /// run), so what `ex` hands over waits. Off again: the next block
+    /// takes everything that waited.
+    pub index_stopped: bool,
     /// A service the query called refused it (the token service, asked
     /// for a pair's transfers): its words. On a node the whole request
     /// ends there, with no response of the query's: [`MockEx::answered`].
@@ -557,7 +587,7 @@ impl MockEx {
             people: BTreeMap::new(),
             done: BTreeMap::new(),
             index_block: 0,
-            index_late: true,
+            index_stopped: false,
             aborted: None,
         }
     }
@@ -566,7 +596,9 @@ impl MockEx {
     /// last). The index now holds every block before it.
     pub fn next_block(&mut self, time: u32) -> u32 {
         assert!(time >= self.time, "time went back");
-        self.index_through(self.block);
+        if !self.index_stopped {
+            self.index_through(self.block);
+        }
         self.block += 1;
         self.time = time;
         self.model.at_block(self.block);
@@ -599,16 +631,18 @@ impl MockEx {
                         seq,
                         ..
                     } => {
-                        self.index.entry(market).or_default().trade(TradeRow {
-                            seq,
-                            market,
-                            side,
-                            base,
-                            quote,
+                        self.index.entry(market).or_default().trade(
+                            TradeRow {
+                                seq,
+                                market,
+                                side,
+                                base,
+                                quote,
+                                px,
+                                time,
+                            },
                             fee,
-                            px,
-                            time,
-                        });
+                        );
                     }
                     Event::PoolChanged {
                         market,
@@ -640,18 +674,7 @@ impl MockEx {
                 }
             }
         }
-        // `indexBlock` is the block of the last RECORD the index holds (a
-        // trade, a pool change, or proceeds paid to their owner), as the
-        // real `ex+2` says it: it runs only when `ex` hands it a record, so
-        // it knows of no block without one. (Blocks after it that were
-        // looked at here held none.)
-        let recorded = self
-            .blocks
-            .iter()
-            .filter(|b| b.number > from && b.number <= block && !b.handed.is_empty())
-            .map(|b| b.number)
-            .max();
-        self.index_block = recorded.unwrap_or(from);
+        self.index_block = block.max(from);
     }
 
     /// The block a read is as of: the open block once something happened
@@ -703,8 +726,11 @@ impl MockEx {
     /// THE SENDER'S LINE: a take, or a placing, that traded (the order it
     /// left resting with it); or the proceeds a claim, a cancel or a
     /// `cancelAll` paid from the level's proceeds row, summed by token
-    /// (never what a cancel gives back unfilled). A pool entry that traded
-    /// leaves none, and no fill leaves a line of its makers.
+    /// (never what a cancel gives back unfilled); or what an entry paid
+    /// into the pool for its shares (a market's creation is its pool's
+    /// first entry) and what an exit was paid out of it: nothing of the
+    /// trade an entry's conversion made. No fill leaves a line of its
+    /// makers.
     fn handed(&self, sender: &str, action: &Action, out: &Outcome) -> Option<Handed> {
         let traded = out.events.iter().find_map(|e| match *e {
             Event::Traded {
@@ -783,6 +809,38 @@ impl MockEx {
                     }
                 })
             }
+            Action::CreateMarket {
+                base_amount,
+                quote_amount,
+                ..
+            } => {
+                pool.map(|market| self.pool_line(LINE_ENTERED, market, *base_amount, *quote_amount))
+            }
+            Action::EnterPool { market, .. } | Action::EnterInProportion { market, .. } => {
+                match &out.result {
+                    ex_model::Answer::Enter(e) => {
+                        Some(self.pool_line(LINE_ENTERED, *market, e.paid_in.base, e.paid_in.quote))
+                    }
+                    _ => None,
+                }
+            }
+            Action::ExitPool { market, .. } => {
+                // What the pool paid the leaver, of each token.
+                let m = &self.model.markets[market];
+                let of = |token: u32| -> u64 {
+                    out.transfers
+                        .iter()
+                        .filter(|t| {
+                            t.token == token
+                                && t.data.w == "exit"
+                                && t.to.kind == ex_model::ledger::kind::SPOT
+                                && t.to.beneficiary == sender
+                        })
+                        .map(|t| t.amount)
+                        .sum()
+                };
+                Some(self.pool_line(LINE_EXITED, *market, of(m.base), of(m.quote)))
+            }
             _ => None,
         };
         let market = traded
@@ -793,6 +851,22 @@ impl MockEx {
             market,
             line: line.map(|l| (sender.to_string(), l)),
         })
+    }
+
+    /// The line of a pool entered or left: what was pooled, and nothing else.
+    fn pool_line(&self, kind: u8, market: u32, base: u64, quote: u64) -> LineRow {
+        LineRow {
+            kind,
+            seq: 0,
+            time: self.time,
+            market,
+            side: 0,
+            px: Px { m: 0, x: 0 },
+            base,
+            quote,
+            fee: 0,
+            order: 0,
+        }
     }
 
     /// The person's own `tokens.transfer` with a memo (a deposit, a withdrawal).
@@ -822,45 +896,18 @@ impl MockEx {
 
     /// The events of `block` as `reader` is sent them, in order.
     pub fn events(&self, block: u32, reader: Option<&str>) -> Vec<Vec<u8>> {
-        self.events_after(block, 0, reader)
-    }
-
-    /// The same without the block's first `skip` events (what an answer
-    /// read in the middle of the block already held).
-    pub fn events_after(&self, block: u32, skip: usize, reader: Option<&str>) -> Vec<Vec<u8>> {
         self.blocks
             .iter()
             .filter(|b| b.number == block)
-            .flat_map(|b| b.events.iter().skip(skip).filter_map(|e| body(e, reader)))
+            .flat_map(|b| b.events.iter().filter_map(|e| body(e, reader)))
             .collect()
-    }
-
-    /// How many events the open block has so far.
-    pub fn events_so_far(&self) -> usize {
-        self.blocks.last().map_or(0, |b| b.events.len())
-    }
-
-    fn index_now(&self) -> (BTreeMap<u32, MarketIndex>, u32) {
-        let whole = self.indexed_now();
-        (whole.index, whole.index_block)
-    }
-
-    /// The index as a read finds it now: a block late, or with the open
-    /// block too (`index_late`).
-    fn indexed_now(&self) -> MockEx {
-        let mut whole = self.clone();
-        if !self.index_late {
-            whole.index_through(self.block);
-        }
-        whole
     }
 
     /// `me.history`: the person's own lines as the index holds them now,
     /// newest first, each with its number and its market's tokens: those
     /// with a number under `before`, at most `last`.
     fn history(&self, user: &str, last: usize, before: u64) -> Value {
-        let people = self.indexed_now().people;
-        let Some(person) = people.get(user) else {
+        let Some(person) = self.people.get(user) else {
             return json!([]);
         };
         let lines: Vec<Value> = person
@@ -873,7 +920,7 @@ impl MockEx {
             .map(|(l, n)| {
                 let m = &self.model.markets[&l.market];
                 json!({
-                    "n": n, "kind": if l.kind == LINE_TOOK { "TOOK" } else { "PAID" }, "time": l.time, "market": l.market,
+                    "n": n, "kind": kind_word(l.kind), "time": l.time, "market": l.market,
                     "baseToken": m.base, "quoteToken": m.quote, "side": side_word(l.side), "base": l.base, "quote": l.quote,
                     "fee": l.fee, "px": px(l.px), "order": (l.order != 0).then_some(l.order), "seq": l.seq,
                 })
@@ -903,11 +950,13 @@ impl MockEx {
             "base": m.base,
             "quote": m.quote,
             "basePrecision": m.bp,
+            "quotePrecision": m.qp,
             "feePpm": m.fee_ppm,
             "shareToken": m.share_token,
             "sidePoolOf": side_pool_of,
             "pool": {
                 "base": m.x, "quote": m.y, "feeBase": m.fx, "feeQuote": m.fy, "shares": m.t,
+                "product": m.k.to_string(),
                 "perShareBase": ratio((m.x + m.fx, m.t)), "perShareQuote": ratio((m.y + m.fy, m.t)),
             },
             "last": kept.and_then(|k| k.last).map(px),
@@ -976,15 +1025,14 @@ impl MockEx {
 
     fn public(&self, field: &Field) -> Result<Value, String> {
         typed(field)?;
-        let (index, index_block) = self.index_now();
+        let index = &self.index;
         let market_of = |f: &Field| f.need("market").map(|m| m as u32);
         Ok(match field.name.as_str() {
             "config" => {
-                json!({ "gridBits": 10, "maxLevels": self.model.max_levels, "marginOpen": false })
+                json!({ "gridBits": 10, "maxLevels": self.model.max_levels, "minTake": self.model.min_take, "marginOpen": false })
             }
-            "indexBlock" => json!(index_block),
             // A market's records: handed by `ex` (the chain's own count, the open block's too), and taken
-            // by the index (a block late).
+            // by the index (the finished blocks').
             "indexed" => {
                 let market = market_of(field)?;
                 let handed = self
@@ -993,12 +1041,12 @@ impl MockEx {
                     .flat_map(|b| &b.handed)
                     .filter(|h| h.market == market)
                     .count();
-                json!({ "handed": handed, "done": self.indexed_now().done.get(&market).copied().unwrap_or(0) })
+                json!({ "handed": handed, "done": self.done.get(&market).copied().unwrap_or(0) })
             }
             "market" => self
-                .market(field.need("id")? as u32, &index)
+                .market(field.need("id")? as u32, index)
                 .unwrap_or(Value::Null),
-            "markets" => self.markets(field, &index)?,
+            "markets" => self.markets(field, index)?,
             "book" => self.book(field)?,
             "trades" => {
                 let size = page_size(field, "last", 100);
@@ -1013,19 +1061,6 @@ impl MockEx {
                         .collect::<Vec<_>>()
                 });
                 json!(rows.unwrap_or_default())
-            }
-            "tradesAfter" => {
-                let after = field.need("after")?;
-                let kept = index.get(&market_of(field)?);
-                let newer: Vec<&TradeRow> = kept
-                    .map(|k| k.tape.iter().filter(|t| t.seq > after).collect())
-                    .unwrap_or_default();
-                // Known: the seq is a record of the ring, or nothing newer than it left the ring.
-                let oldest = kept
-                    .and_then(|k| k.tape.front())
-                    .map_or(u64::MAX, |t| t.seq);
-                let known = after >= oldest || kept.is_none_or(|k| k.dropped == 0);
-                json!({ "known": known, "rows": newer.iter().take(500).map(|t| trade(t)).collect::<Vec<_>>(), "more": newer.len() > 500 })
             }
             "candles" => {
                 let (interval, size) = (interval_arg(field)?, page_size(field, "last", 500));
@@ -1057,7 +1092,10 @@ impl MockEx {
 
     fn order(&self, id: u64) -> Value {
         let o = &self.model.orders[&id];
-        let (remaining, claimable) = self.model.order_figures(id).expect("an order");
+        let (remaining, _) = self.model.order_figures(id).expect("an order");
+        // (To collect: what a claim PAYS, as the query service says it. An order alone in its generation is
+        // paid all the generation is due, which the figure by its shares may be an atom under.)
+        let claimable = self.model.order_pays(id);
         let gen = &self.model.levels[&(o.market, o.side, o.price.rank())].gens[&o.g];
         let kind = ["STANDARD", "POST_ONLY", "LEND"][o.kind as usize];
         json!({
@@ -1205,7 +1243,7 @@ impl MockEx {
 }
 
 fn trade(t: &TradeRow) -> Value {
-    json!({ "seq": t.seq, "market": t.market, "side": side_word(t.side), "base": t.base, "quote": t.quote, "fee": t.fee, "px": px(t.px), "time": t.time })
+    json!({ "seq": t.seq, "market": t.market, "side": side_word(t.side), "base": t.base, "quote": t.quote, "px": px(t.px), "time": t.time })
 }
 
 /// A printed price: two JSON numbers.

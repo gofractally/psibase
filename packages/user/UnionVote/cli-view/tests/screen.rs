@@ -18,6 +18,7 @@ fn motion() -> Motion {
         closes: "2026-12-17T09:48:00Z".into(),
         seconds_left: 2 * 86_400 + 23 * 3_600,
         voted: String::new(),
+        you_moved: false,
     }
 }
 
@@ -36,6 +37,8 @@ fn union() -> Union {
         .map(|(account, votes)| Member {
             account: account.into(),
             votes,
+            you: account == "dave",
+            number: account.into(),
         })
         .collect(),
         total: 60,
@@ -43,6 +46,7 @@ fn union() -> Union {
         period: 3 * 86_400,
         yours: 20,
         motions: vec![motion()],
+        number: "tradeunion".into(),
     }
 }
 

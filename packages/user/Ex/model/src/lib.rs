@@ -3,7 +3,8 @@
 //! No chain type, no I/O: integers in, integers out. `Model::step` is one
 //! action as a pure function; `check` holds the invariants I1 to I6 and S1;
 //! `fault` the planted faults; `vector` (feature `vectors`) reads, runs and
-//! writes the shared test vectors.
+//! writes the shared test vectors; `tested` (the same feature) runs the
+//! tested model's own answers through this model.
 
 pub mod check;
 pub mod fault;
@@ -24,6 +25,8 @@ pub mod stage2;
 pub mod scenarios;
 #[cfg(feature = "vectors")]
 pub mod scenarios2;
+#[cfg(feature = "vectors")]
+pub mod tested;
 #[cfg(feature = "vectors")]
 pub mod vector;
 #[cfg(feature = "vectors")]

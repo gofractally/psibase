@@ -3,7 +3,7 @@
   "name": "m-open-terms",
   "rules": ["22", "S2"],
   "note": "Rule 22: `margin not open` while the part is closed; `no market`; `not this market's token`; then the row opens EMPTY on terms 0x25 (37: only `ex` withdraws, anyone may deposit, kept at zero), once: a second `openMargin` is accepted and changes nothing. On those terms carol's deposit into bob's row and bob's own are accepted by Tokens, bob's own withdrawal from it is not (`MayNotWithdraw`), and a deposit into a row nobody opened is not (`NotOpen`). No event, no transfer, and nothing is counted yet: `me.margin` shows the rows, no position exists.",
-  "config": { "max_levels": 32, "open": 0 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 0 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true },
@@ -39,7 +39,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 4, 4, 0]
+            "fields": [1, 1, 2, 1000, 4, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -200,10 +200,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000" } }
+            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },

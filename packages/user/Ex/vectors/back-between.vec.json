@@ -3,7 +3,7 @@
   "name": "back-between",
   "rules": ["6", "N3"],
   "note": "N3: a typed price between two grid prices rests BACK: a buy at 100.1 rests at 100.0, a sell at 100.1 at 100.125 (the nearest would be 100.125 for both); a price on the grid rests there.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -61,7 +61,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 800, -3, 0, "100000", "100000", "0", true]
+            "fields": [1, 0, 800, -3, 0, "100000", "100000", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -86,7 +86,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 801, -3, 1, "1000", "1000", "0", true]
+            "fields": [1, 1, 801, -3, 1, "1000", "1000", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -111,7 +111,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 802, -3, 2, "1000", "1000", "0", true]
+            "fields": [1, 1, 802, -3, 2, "1000", "1000", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -136,7 +136,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 798, -3, 3, "99750", "99750", "0", true]
+            "fields": [1, 0, 798, -3, 3, "99750", "99750", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -161,7 +161,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 799, -3, 4, "99875", "99875", "0", true]
+            "fields": [1, 0, 799, -3, 4, "99875", "99875", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -186,7 +186,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 802, -3, 2, "2000", "2000", "0", true]
+            "fields": [1, 1, 802, -3, 2, "2000", "2000", "0", true, "0", 2]
           },
           {
             "name": "orderChanged",
@@ -217,10 +217,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000" } }
+            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },

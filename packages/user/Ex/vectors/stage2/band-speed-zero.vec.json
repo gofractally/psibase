@@ -3,7 +3,7 @@
   "name": "band-speed-zero",
   "rules": ["9b", "P"],
   "note": "`speed_ppm` 0 is the band switched off for that market: with BAND open a take moves the pool 10% in one leg (`stopped` 0). (`config.params` sets the defaults a new market copies; the maintenance margin's tie to the speed limit holds for any speed below.) Run 5: rule 21's tie takes the band off only where nothing can be borrowed, so this vector's config also has `debtLimitPpm` 0.",
-  "config": { "max_levels": 32, "open": 2, "params": { "speedPpm": 0, "debtLimitPpm": 0 } },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 2, "params": { "speedPpm": 0, "debtLimitPpm": 0 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -101,9 +101,9 @@
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "46000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "46000000", "quote": "4821802936", "fee": "4821803", "levels": 0, "borrowed": "0", "repaid": "0", "covers": 0, "stopped": 0 },
+        "result": { "base": "46000000", "quote": "4821802936", "fee": "4826630", "levels": 0, "borrowed": "0", "repaid": "0", "covers": 0, "stopped": 0 },
         "transfers": [
-          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "4826624739", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "46000000", "q": "4821802936", "f": "4821803", "t": "8589934592" } },
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "4826629566", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "46000000", "q": "4821802936", "f": "4826630", "t": "8589934592" } },
           { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "46000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "46000000", "q": "4821802936", "t": "8589934592" } }
         ],
         "events": [
@@ -113,7 +113,7 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "954000000", "104821802936", "1000000000", "0", "4821803", 1001]
+            "fields": [1, "954000000", "104821802936", "1000000000", "0", "4826630", 1001]
           },
           {
             "name": "traded",
@@ -122,7 +122,7 @@
               0,
               "46000000",
               "4821802936",
-              "4821803",
+              "4826630",
               "46000000",
               0,
               { "m": 3686830250, "x": -25 },
@@ -140,20 +140,20 @@
       { "address": "ex.alice.16.0", "token": 2, "amount": "9900000000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 1, "amount": "10000046000000", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 2, "amount": "9995173375261", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 2, "amount": "9995173370434", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.ex.18.1", "token": 1, "amount": "954000000", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "104826624739", "terms": 33 }
+      { "address": "ex.ex.18.1", "token": 2, "amount": "104826629566", "terms": 33 }
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "954000000", "quote": "104821802936", "feeBase": "0", "feeQuote": "4821803", "shares": "1000000000" } }
+            "market": { "pool": { "base": "954000000", "quote": "104821802936", "feeBase": "0", "feeQuote": "4826630", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },

@@ -11,17 +11,17 @@
 // are built against the data here; with it off every stage-2 intent answers
 // `margin not open` and every stage-2 query answers nothing.
 import type {
-    Balance, Candle, Entry, ExHooks, Exit, Features, Level, Live, MarginBalance, MarginMarket, MarginQuote, Market, MarketId, Mode, Order, OrderExtra,
+    Balance, Candle, Entry, ExHooks, Exit, Features, HistoryState, Level, Live, MarginBalance, MarginMarket, MarginQuote, Market, MarketId, Mode, Order, OrderExtra,
     OrderInput, Pair, ParsedPrice, Permission, Pool, PoolEntry, PoolPoint, Position, Ppm, Price, Quantity, Quote, RatePoint, Ratio, Receipt, Scheme,
     Session, Settings, Side, Stamp, Stop, Time, TokenId, TokenInfo, Trade, What,
     Unread,
 } from "./hooks"; // prettier-ignore
 import { fixed, priceDecimals } from "./lib/num";
-import { enter, fee as feeOf, poolEntry } from "./lib/pool";
-import { baseFloor, compare, gridRatio, minimumBase, parsePrice, quoteCeil, quoteFloor, rank, reach, restsAt, samePrice, step, stopReached, tooSmall } from "./lib/price";
+import { buyRoom, enter, fee as feeOf, poolEntry, sellRoom } from "./lib/pool";
+import { baseCeil, baseFloor, compare, gridRatio, leastTake, minimumBase, parsePrice, quoteCeil, quoteFloor, rank, reach, restsAt, samePrice, step, stopReached, tooSmall } from "./lib/price";
 import { type TakenOf, take } from "./lib/take";
 
-export type Show = "" | "empty" | "signedout" | "busy" | "position" | "risk" | "expiring" | "unread" | "nowallet";
+export type Show = "" | "empty" | "signedout" | "busy" | "position" | "risk" | "expiring" | "unread" | "nowallet" | "waiting";
 /** What the node says where the history cannot be read (`show=unread`): shown behind Details, read by nothing. */
 export const UNREAD_WORDS = "the node refused the query (500)";
 export type DummyOptions = {
@@ -36,6 +36,13 @@ export type DummyOptions = {
     tick?: number;
     /** The clock stands still at the start (tests). */
     frozen?: boolean;
+    /** The least a market order hands over, in atoms of the token paid with (held to one whole token). The service's default: 10,000. */
+    minTake?: bigint;
+    /**
+     * The person's own trades and payouts are not said until the picture is read again (Refresh). "behind": the
+     * exchange has not said them yet. "failed": the read of them did not come.
+     */
+    index?: "behind" | "failed";
 };
 export type Dummy = ExHooks & {
     /** How often a page of history older than the newest was asked for (tests and the walk). */
@@ -70,20 +77,21 @@ type Lv = Level & { lendable: Quantity };
 type Ord = Omit<Order, "auto"> & { /** This order's own permission for its one later cancel: given when it was placed or its time set, withdrawn by the person. */ autoOn: boolean; due: boolean } & { mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: OrderExtra["after_notice"] };
 type Ent = Omit<Entry, "final">;
 type Spec = { base: TokenId; quote: TokenId; price: number; vol: number; size: number };
-/** A market as the service keeps it: reserves X, Y; the fee pot FX, FY beside them; shares T. */
+/** A market as the service keeps it: reserves X, Y; the fee pot FX, FY beside them; shares T; the product K its pool keeps (X * Y when it was made and after each entry and exit). */
 type M = {
-    id: MarketId; base: TokenId; quote: TokenId; fee: Ppm; share: TokenId; X: bigint; Y: bigint; FX: bigint; FY: bigint; T: bigint;
+    id: MarketId; base: TokenId; quote: TokenId; fee: Ppm; share: TokenId; X: bigint; Y: bigint; FX: bigint; FY: bigint; T: bigint; K: bigint;
     spec: Spec; bids: Lv[]; asks: Lv[]; trades: Trade[]; candles: Map<number, Candle[]>; points: Map<number, PoolPoint[]>;
     /** Fees taken since the pool's open points were last made. */ taken: Pair; borrowed: Pair; utilisation: { base: Ppm; quote: Ppm }; rate: { base: Ppm; quote: Ppm }; edge: MarginMarket["edge"];
 }; // prettier-ignore
 
 /** The trades of a market the node keeps: its ring (`ex_index::tape::TAPE`; actions.md list (16)). */
-export const TAPE_KEPT = 194;
+export const TAPE_KEPT = 240;
 
 export function makeDummy(options: DummyOptions = {}): Dummy {
     const show = options.show ?? "";
     const stage2 = !!options.stage2;
     const delay = options.delay ?? 0;
+    const minTake = options.minTake ?? 10_000n;
     const T0 = Date.now();
     let skew = 0;
     const now = (): Time => skew + (options.frozen ? NOW : NOW + Math.floor((Date.now() - T0) / 1000));
@@ -173,7 +181,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     // -------------------------------------------------------- the state
     const markets = new Map<MarketId, M>();
     const newMarket = (id: MarketId, s: Spec, fee: Ppm, X: bigint, Y: bigint, share: TokenId): M => ({
-        id, base: s.base, quote: s.quote, fee, share, X, Y, FX: 0n, FY: 0n, T: X, spec: s, bids: [], asks: [], trades: [], candles: new Map(), points: new Map(),
+        id, base: s.base, quote: s.quote, fee, share, X, Y, FX: 0n, FY: 0n, T: X, K: X * Y, spec: s, bids: [], asks: [], trades: [], candles: new Map(), points: new Map(),
         taken: { base: 0n, quote: 0n }, borrowed: { base: 0n, quote: 0n }, utilisation: { base: 0, quote: 0 }, rate: { base: 0, quote: 0 }, edge: { bid: null, ask: null },
     }); // prettier-ignore
     for (const id of [1, 2, 3, 4]) {
@@ -209,7 +217,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const asked = { history: [] as string[] };
     let reads = show !== "nowallet";
     /** Nothing at the exchange, no order, no history. */
-    const bare = show === "empty" || none;
+    const bare = show === "empty" || show === "waiting" || none;
 
     const get = (map: Map<TokenId, bigint>, id: TokenId) => map.get(id) ?? 0n;
     const add = (map: Map<TokenId, bigint>, id: TokenId, v: bigint) => {
@@ -247,10 +255,31 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const worth = (m: M, shares: bigint): Pair => (m.T > 0n ? { base: ((m.X + m.FX) * shares) / m.T, quote: ((m.Y + m.FY) * shares) / m.T } : { base: 0n, quote: 0n });
 
     // ------------------------------------------------- history (entries)
-    /** ONE LINE AN ACTION (list 16). A trade's line carries the deal's average price; an order's own price is a detail of it. */
+    /**
+     * ONE LINE AN ACTION OF THE PERSON'S: a trade they made as the taker (FILL, at the deal's average price), proceeds
+     * of their orders paid to them (PAYOUT), a deposit or a withdrawal, a pool entry or exit. Nothing for an order that
+     * only rests, for a cancel that pays no proceeds, or for a fill of their resting order (the order's own row says
+     * what rests and what is ready to collect).
+     */
+    /** `index`: the lines of the person's actions that are not said yet, newest first (deposits and withdrawals are the wallet's: never among them). */
+    let unsaid: Ent[] = [];
+    let seeding = true;
     function log(what: What, row: Partial<Ent> & { token: TokenId; amount: Quantity; incoming: boolean }, at?: Time) {
         const avg = what === "FILL" && row.base && row.quote ? { quote: row.quote, base: row.base } : null;
-        entries.unshift({ seq: nextSeq++, time: at ?? now(), what, market: null, side: null, price: null, order: null, base: null, quote: null, fee: null, avg, legs: 1, memo: what.toLowerCase(), ...row });
+        const e: Ent = { seq: nextSeq++, time: at ?? now(), what, market: null, side: null, order: null, base: null, quote: null, fee: null, avg, memo: "", ...row };
+        if (options.index && !seeding && what !== "DEPOSIT" && what !== "WITHDRAW") return void unsaid.unshift(e);
+        entries.unshift(e);
+    }
+    /** A pool entered or left: one line. What was paid into it for the shares (out of the exchange balance) or out of it for them, of each token. */
+    const pooled = (what: "ENTER" | "EXIT", market: MarketId, of: { base: TokenId; quote: TokenId }, base: Quantity, quote: Quantity, at?: Time) =>
+        log(what, { market, token: base > 0n ? of.base : of.quote, amount: base > 0n ? base : quote, incoming: what === "EXIT", base: base > 0n ? base : null, quote: quote > 0n ? quote : null }, at); // prettier-ignore
+    /** Proceeds of the person's orders paid to them by ONE action: one line, summed by token; of one order, or of several (`order` null). */
+    function paidOut(paid: { o: Ord; amount: Quantity }[], order: bigint | null) {
+        const got = paid.filter((p) => p.amount > 0n);
+        if (!got.length) return;
+        const m = M_(got[0].o.market), of = (token: TokenId) => got.reduce((sum, p) => sum + (receives(p.o) === token ? p.amount : 0n), 0n); // prettier-ignore
+        const base = of(m.base), quote = of(m.quote); // prettier-ignore
+        log("PAYOUT", { market: m.id, order, token: base > 0n ? m.base : m.quote, amount: base > 0n ? base : quote, incoming: true, base: base > 0n ? base : null, quote: quote > 0n ? quote : null });
     }
     if (user && !bare) {
         // older rows first (keys rise with time): a long tail of fills, then the mock's rows
@@ -259,17 +288,17 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         for (let i = 70; i > 0; i--) {
             const mk = 1 + (i % 3), s = SPEC[mk], side: Side = rnd() < 0.5 ? "BUY" : "SELL", base = s.size * (0.02 + rnd() * 0.2), px = s.price * (1 + (rnd() - 0.5) * 0.05); // prettier-ignore
             const b = B(base * unit(s.base)), q = B(base * px * unit(s.quote)); // prettier-ignore
-            log("FILL", { market: mk, side, token: s.base, amount: b, incoming: side === "BUY", base: b, quote: q, fee: (side === "SELL" ? b : q) / 1000n }, NOW - 90000 - i * 5400);
+            log("FILL", { market: mk, side, token: side === "BUY" ? s.base : s.quote, amount: side === "BUY" ? b : q, incoming: true, base: b, quote: q, fee: feeOf(side === "SELL" ? b : q, 1000) }, NOW - 90000 - i * 5400);
         }
         seed = save;
         log("DEPOSIT", { token: 3, amount: 100_000_000n, incoming: true }, NOW - 86460);
         log("DEPOSIT", { token: 2, amount: 300_000_000n, incoming: true }, NOW - 86400);
-        log("ENTER", { market: 1, token: 5, amount: 1_200_000n, incoming: true, base: 1_200_000n, quote: 768_000_000n }, NOW - 40000);
-        log("FILL", { market: 2, side: "SELL", token: 4, amount: 50_000_000n, incoming: false, base: 50_000_000n, quote: 15_990_000n, fee: 50_000n }, NOW - 9100);
-        log("PLACE", { market: 1, side: "BUY", order: 9102n, token: 2, amount: 76_500_000n, incoming: false, quote: 76_500_000n }, NOW - 5400);
-        log("FILL", { market: 1, side: "BUY", token: 3, amount: 10_000_000n, incoming: true, base: 10_000_000n, quote: 63_984_400n, fee: 63_985n }, NOW - 2600);
-        log("PLACE", { market: 1, side: "SELL", order: 9107n, token: 3, amount: 8_000_000n, incoming: false, base: 8_000_000n }, NOW - 420);
+        pooled("ENTER", 1, SPEC[1], 1_200_000n, 768_000_000n, NOW - 40000);
+        log("FILL", { market: 2, side: "SELL", token: 2, amount: 15_990_000n, incoming: true, base: 50_000_000n, quote: 15_990_000n, fee: 50_051n }, NOW - 9100);
+        log("PAYOUT", { market: 1, order: 9098n, token: 3, amount: 4_000_000n, incoming: true, base: 4_000_000n }, NOW - 5400);
+        log("FILL", { market: 1, side: "BUY", token: 3, amount: 10_000_000n, incoming: true, base: 10_000_000n, quote: 63_984_400n, fee: 64_049n }, NOW - 2600);
     }
+    seeding = false;
     /** A record is final when its time is not after that of the last final block: here, two seconds back. */
     const finalTime = () => now() - 2;
 
@@ -290,8 +319,6 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (stage2) stops = [{ id: "s311", market: 1, side: "SELL", trigger: ratioOf(61000, SPEC[1]), amount: 10_000_000n, worst_price: ratioOf(60500, SPEC[1]), at_least: 0n, state: "ARMED", made: NOW - 7200, device: "this", here: true, watching: true, tx: null, refused: null }];
         // the person's own orders are part of the book's levels
         for (const o of orders) addToLevel(o.market, o.side, o.price, o.remaining, o.kind === "LEND");
-        // (the line of an order placed carries the price it rests at, as its detail)
-        for (const e of entries) if (e.what === "PLACE" && e.price === null) e.price = orders.find((o) => o.id === e.order)?.price ?? null;
     }
     if (bare) { spot.clear(); margin.clear(); } // prettier-ignore
     if (stage2 && show === "position") { margin.clear(); margin.set(3, 50_000_000n); margin.set(2, 4_000_000n); borrowed.set(2, 208_330_000n); } // prettier-ignore
@@ -520,12 +547,14 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     type Plan = { q: Quote; t: TakenOf<Lv> | null; g: Price | null; mq: MarginQuote };
     function plan(order: OrderInput, atLeast: Quantity | null): Plan {
         const m = markets.get(order.market);
-        const q: Quote = { base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: order.amount, minimum: 0n, reach: null, refused: null };
+        const q: Quote = { base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: order.amount, minimum: 0n, least_take: 0n, reach: null, refused: null };
         const mq: MarginQuote = { earning: null, borrowed: null, ratio_after: null, line: null, refused: null };
         if (!m) return { q: { ...q, refused: "no market" }, t: null, g: null, mq };
         const bp = tok(m.base).precision, buy = order.side === "BUY", book = buy ? m.asks : m.bids, mg = order.mode === "MARGIN"; // prettier-ignore
-        const pool = { base: m.X, quote: m.Y };
+        const pool = { base: m.X, quote: m.Y, k: m.K };
         q.reach = reach(book, MAX_LEVELS);
+        // (the least a market order hands over, the fee with it, in the token it pays with)
+        q.least_take = leastTake(minTake, tok(buy ? m.quote : m.base).precision);
         let t: TakenOf<Lv> | null = null;
         const refuse = (text: string) => void (q.refused ??= text);
         if (mg && !stage2) refuse("margin not open");
@@ -542,13 +571,15 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             Object.assign(q, { base: t.base, quote: t.quote, fee: t.fee, levels: t.levels, returned: t.left });
             if (order.amount > 0n && t.base < atLeast) refuse("filled too little");
             else if (order.amount > 0n && t.base === 0n) refuse("nothing done");
+            else if (order.amount > 0n && (buy ? t.quote : t.base) + t.fee < q.least_take) refuse("order too small");
         } else {
             if (order.expires !== null && order.expires <= now()) refuse("expired");
             if (order.amount > 0n && tooSmall(order.amount, g, bp)) refuse("order too small");
-            const at = gridRatio(g), P = { quote: pool.quote, base: pool.base }; // prettier-ignore
+            const at = gridRatio(g);
             if (order.kind === "POST_ONLY") {
                 const top = book[0] ? gridRatio(book[0].price) : null;
-                const crosses = buy ? (!!top && compare(top, at) <= 0) || compare(P, at) < 0 : (!!top && compare(top, at) >= 0) || compare(P, at) > 0;
+                // (it crosses the pool where a pool leg of one atom would be made before it)
+                const crosses = buy ? (!!top && compare(top, at) <= 0) || (m.X > 1n && buyRoom(m.X, m.K, at) > 0n) : (!!top && compare(top, at) >= 0) || sellRoom(m.X, m.Y, m.K, at) > 0n;
                 if (crosses) refuse("would cross");
                 else Object.assign(q, { rests_at: g, rests: order.amount, returned: 0n });
             } else {
@@ -591,7 +622,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             const filled = (o.remaining * (was.remaining - (is?.remaining ?? 0n))) / was.remaining;
             if (filled <= 0n) continue;
             o.remaining -= filled;
-            o.claimable += o.side === "SELL" ? quoteFloor(filled, o.price) : baseFloor(filled, o.price);
+            // (a bid taken whole is paid the base its whole quote buys, rounded up)
+            o.claimable += o.side === "SELL" ? quoteFloor(filled, o.price) : (is ? baseFloor : baseCeil)(filled, o.price);
             if (o.remaining <= 0n) o.open = false;
         }
         m.X = t.pool.base;
@@ -630,29 +662,30 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             addToLevel(m.id, order.side, g, offered, order.kind === "LEND");
             edges(m);
             rest = o;
-            if (!traded) log("PLACE", { market: m.id, side: order.side, price: g, order: o.id, token: buy ? m.quote : m.base, amount: offered, incoming: false, base: buy ? null : offered, quote: buy ? offered : null });
         }
-        // The trade and the rest placed are ONE action: one line, at the deal's average; where the rest rests is its detail.
-        if (traded) log("FILL", { market: m.id, side: order.side, token: buy ? m.base : m.quote, amount: buy ? q.base : q.quote, incoming: true, base: q.base, quote: q.quote, fee: q.fee, order: rest?.id ?? null, price: rest ? g : null, legs: q.levels + 2 + (rest ? 1 : 0) });
+        // The trade and the rest placed are ONE action: one line, at the deal's average, with the order it left resting.
+        // An order that only rests leaves no line.
+        if (traded) log("FILL", { market: m.id, side: order.side, token: buy ? m.base : m.quote, amount: buy ? q.base : q.quote, incoming: true, base: q.base, quote: q.quote, fee: q.fee, order: rest?.id ?? null });
     }
-    function collect(o: Ord) {
-        if (o.claimable <= 0n) return;
-        gets(o.mode, receives(o), o.claimable);
-        log("CLAIM", { market: o.market, side: o.side, price: o.price, order: o.id, token: receives(o), amount: o.claimable, incoming: true });
+    /** The order's proceeds are the person's: what was paid (nothing: none were waiting). */
+    function collect(o: Ord): Quantity {
+        const paid = o.claimable;
+        if (paid > 0n) gets(o.mode, receives(o), paid);
         o.claimable = 0n;
+        return paid;
     }
-    /** The order is cancelled: its proceeds and what was left of it are the person's again. */
-    function removeOrder(o: Ord) {
+    /** The order is cancelled: its proceeds and what was left of it are the person's again. What it paid of proceeds. */
+    function removeOrder(o: Ord): Quantity {
         const token = offers(o), back = o.remaining; // prettier-ignore
         orders = orders.filter((x) => x !== o);
-        collect(o);
+        const paid = collect(o);
         if (back > 0n) {
             addToLevel(o.market, o.side, o.price, -back, o.kind === "LEND");
             if (o.mode === "MARGIN") add(margin, token, back);
             else add(spot, token, back);
-            log("CANCEL", { market: o.market, side: o.side, price: o.price, order: o.id, token, amount: back, incoming: true, base: o.side === "SELL" ? back : null, quote: o.side === "SELL" ? null : back });
         }
         edges(M_(o.market));
+        return paid;
     }
     /**
      * EXPIRATION IS THE CLIENT'S (plugin.schema, change 3): at the time the person chose the plugin sends the cancel, if it
@@ -665,7 +698,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (o.expires === null || o.expires > now()) continue;
             if (!o.autoOn) { if (!o.due) { o.due = true; any = true; } continue; } // prettier-ignore
             if (o.kind === "LEND" && o.earning) { if (!o.notice_ends) { o.notice_ends = now() + NOTICE; any = true; } continue; } // prettier-ignore
-            removeOrder(o);
+            paidOut([{ o, amount: removeOrder(o) }], o.id);
             any = sent = true;
         }
         if (sent) block++;
@@ -691,7 +724,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         const m = M_(ids[Math.floor(rnd() * ids.length)]), P = poolPrice(m); // prettier-ignore
         const side: Side = rnd() < (P > m.spec.price ? 0.35 : 0.65) ? "BUY" : "SELL";
         const want = B(m.spec.size * (0.02 + rnd() * 0.3) * unit(m.base));
-        const t = take({ base: m.X, quote: m.Y }, side === "BUY" ? m.asks : m.bids, side, want, ratioOf(P * (side === "BUY" ? 1.0015 : 0.9985), m), MAX_LEVELS, m.fee);
+        const t = take({ base: m.X, quote: m.Y, k: m.K }, side === "BUY" ? m.asks : m.bids, side, want, ratioOf(P * (side === "BUY" ? 1.0015 : 0.9985), m), MAX_LEVELS, m.fee);
         if (t.base <= 0n) return;
         applyTake(m, side, t);
         block++;
@@ -775,14 +808,21 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         history(market, what, order, last, before) {
             if (before !== null) asked.history.push(`${market}:${before}:${last}`);
             if (show === "unread") return open<Entry[] | Unread>(["SESSION"], () => ({ unread: UNREAD_WORDS }));
+            // (`show=waiting`: the first answer is still out. Nothing is said, and nothing ever comes.)
+            if (show === "waiting") return () => () => undefined;
             return open<Entry[]>(["HISTORY", "SESSION"], () =>
                 user ? entries.filter((e) => (market === null || e.market === market) && (!what || what.includes(e.what)) && (order === null || e.order === order) && (before === null || e.seq < before)).slice(0, Math.min(last, 100)).map((e) => ({ ...e, final: e.time <= finalTime() })) : [],
             ); // prettier-ignore
         },
+        // (A line of the person's own action is not said yet. It is, and this is over, when the picture is read again.)
+        history_state: open<HistoryState>(["HISTORY", "SESSION"], () => {
+            const unsaidNow = !!user && unsaid.length > 0;
+            return { behind: unsaidNow && options.index === "behind", failed: user && (show === "unread" || (unsaidNow && options.index === "failed")) ? UNREAD_WORDS : null };
+        }),
         has_permission: () => open<Permission>(["SESSION"], () => ({ read: !!user, deposit: false })),
         quote: (order, atLeast) => open<Quote>(["POOL", "BOOK", "BALANCES", "ORDERS"], () => plan(order, atLeast).q),
         pool_entry: (market, base, quote) => open<PoolEntry>(["POOL", "BALANCES"], () => {
-            const m = markets.get(market), e = poolEntry(m ? poolOf_(m) : { base: 0n, quote: 0n, fee_base: 0n, fee_quote: 0n, shares: 0n }, base, quote, m?.fee ?? 0); // prettier-ignore
+            const m = markets.get(market), e = poolEntry(m ? poolOf_(m) : { base: 0n, quote: 0n, fee_base: 0n, fee_quote: 0n, shares: 0n }, base, quote, m?.fee ?? 0, m?.K ?? 0n); // prettier-ignore
             const refused = !m ? "no market" : base <= 0n && quote <= 0n ? "zero amount" : user && (get(spot, m.base) < base || get(spot, m.quote) < quote) ? "insufficient funds" : e.shares <= 0n ? "too few shares" : null;
             return { ...e, refused };
         }), // prettier-ignore
@@ -811,7 +851,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (!tokens.some((t) => t.id === base) || !tokens.some((t) => t.id === quote)) return "no token";
             if (fee > 100_000) return "bad fee";
             if (listedMarkets().some((m) => m.fee === fee && ((m.base === base && m.quote === quote) || (m.base === quote && m.quote === base)))) return "market exists";
-            if (baseAmount < B(Math.max(2048, unit(base))) || quoteAmount < 2048n) return "pool too small";
+            if (baseAmount < 1n || quoteAmount < 1n) return "pool too small";
             // What the exchange balance lacks is paid in from the wallet first (the person's own transfers; no wallet to ask here).
             const lacks = (id: TokenId, amount: bigint) => (amount > get(spot, id) ? amount - get(spot, id) : 0n);
             const paid: [TokenId, bigint][] = [[base, lacks(base, baseAmount)], [quote, lacks(quote, quoteAmount)]];
@@ -830,14 +870,15 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             add(spot, base, -baseAmount);
             add(spot, quote, -quoteAmount);
             add(spot, share, baseAmount);
-            log("ENTER", { market: id, token: share, amount: baseAmount, incoming: true, base: baseAmount, quote: quoteAmount });
+            // (a market's creation is its pool's first entry: what was paid into the pool, of each token)
+            pooled("ENTER", id, { base, quote }, baseAmount, quoteAmount);
         }, ...ALL), // prettier-ignore
         place_limit: (order) => send(delay ? 900 : 0, () => place(order, null), ...ALL),
         take: (market, side, amount, worst, atLeast) => send(delay, () => place({ market, mode: "SPOT", side, amount, limit: worst, kind: "STANDARD", expires: null, auto: false }, atLeast), ...ALL),
         cancel: (id) => send(delay ? 600 : 0, () => {
             const o = orders.find((o) => o.id === id);
             if (!o) return "no order";
-            removeOrder(o);
+            paidOut([{ o, amount: removeOrder(o) }], o.id);
         }, "MARKETS", "BOOK", "BALANCES", "ORDERS", "POSITIONS"), // prettier-ignore
         cancel_all: (market) => send(delay ? 600 : 0, () => {
             if (!markets.has(market)) return "no market";
@@ -845,14 +886,15 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             // open. `orders` is in the order of the ids.)
             const mineHere = orders.filter((o) => o.market === market);
             if (!mineHere.length) return "nothing done";
-            for (const o of mineHere.slice(0, CANCEL_ALL_MAX)) removeOrder(o);
+            // (ONE line for what the cancelled orders paid of proceeds, summed; none where they paid nothing.)
+            paidOut(mineHere.slice(0, CANCEL_ALL_MAX).map((o) => ({ o, amount: removeOrder(o) })), null);
             return { more: mineHere.length > CANCEL_ALL_MAX };
         }, "MARKETS", "BOOK", "BALANCES", "ORDERS", "POSITIONS"), // prettier-ignore
         claim: (id) => send(delay, () => {
             const o = orders.find((o) => o.id === id);
             if (!o) return "no order";
             if (o.claimable <= 0n) return "nothing done";
-            collect(o);
+            paidOut([{ o, amount: collect(o) }], o.id);
             if (o.remaining <= 0n) orders = orders.filter((x) => x !== o);
         }, "BALANCES", "ORDERS", "POSITIONS"), // prettier-ignore
         set_expiry: (id, time, auto) => send(0, () => {
@@ -879,15 +921,16 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (base <= 0n && quote <= 0n) return "zero amount";
             if (get(spot, m.base) < base || get(spot, m.quote) < quote) return "insufficient funds";
             // (the conversion's fee, and the entrant's part of the fees already kept, go BESIDE the reserves: the fee pot)
-            const { entry: e, after } = enter(poolOf_(m), base, quote, m.fee);
+            const { entry: e, after } = enter(poolOf_(m), base, quote, m.fee, m.K);
             if (e.shares <= 0n || e.shares < atLeast) return "too few shares";
             add(spot, m.base, -(base - e.returned.base));
             add(spot, m.quote, -(quote - e.returned.quote));
             add(spot, m.share, e.shares);
-            Object.assign(m, { X: after.base, Y: after.quote, FX: after.fee_base, FY: after.fee_quote, T: after.shares });
+            Object.assign(m, { X: after.base, Y: after.quote, FX: after.fee_base, FY: after.fee_quote, T: after.shares, K: after.base * after.quote });
             if (e.sold.base > 0n) m.taken.base += e.fee;
             else m.taken.quote += e.fee;
-            log("ENTER", { market, token: m.share, amount: e.shares, incoming: true, base: base - e.returned.base, quote: quote - e.returned.quote, fee: e.fee });
+            // (the line of an entry: what went into the pool for the shares, of each token; nothing of its conversion)
+            pooled("ENTER", market, m, e.paid_in.base, e.paid_in.quote);
         }, "MARKETS", "POOL", "BALANCES"), // prettier-ignore
         exit_pool: (market, shares, atLeastBase, atLeastQuote) => send(delay, () => {
             const m = markets.get(market);
@@ -906,13 +949,14 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                 const fx = (m.FX * shares) / m.T, fy = (m.FY * shares) / m.T; // prettier-ignore
                 m.X -= w.base - fx;
                 m.Y -= w.quote - fy;
+                m.K = m.X * m.Y;
                 m.FX -= fx;
                 m.FY -= fy;
                 m.T -= shares;
                 add(spot, m.base, w.base);
                 add(spot, m.quote, w.quote);
             }
-            log("EXIT", { market, token: m.share, amount: shares, incoming: false, base: w.base, quote: w.quote });
+            pooled("EXIT", market, m, w.base, w.quote);
         }, "MARKETS", "POOL", "BALANCES", "EXITS"), // prettier-ignore
         forget_history: () => Promise.resolve(true),
         to_margin: (market, token, amount) => marginOf(market) ? marginNotOpen() : send(delay, () => {
@@ -948,7 +992,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         },
         refresh() {
             // (whether the picture is live is the node's to say; a press reads it again, once)
-            changed("STAMP", ...ALL, ...again());
+            // (The lines not said until now take their own places among those said meanwhile: newest first, by seq.)
+            entries.unshift(...unsaid);
+            entries.sort((a, b) => (a.seq < b.seq ? 1 : a.seq > b.seq ? -1 : 0));
+            unsaid = [];
+            changed("STAMP", "HISTORY", ...ALL, ...again());
         },
 
         // ------------------------------------------------------------- stage 2
@@ -1003,12 +1051,12 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             }
             const bq = get(borrowed, m.quote), bb = get(borrowed, m.base); // prettier-ignore
             if (bq > 0n) {
-                const want = min((get(margin, m.base) * 1_000_000n) / BigInt(1_000_000 + m.fee), B((N(bq) / unit(m.quote) / poolPrice(m)) * 1.004 * unit(m.base)));
-                const t = take({ base: m.X, quote: m.Y }, m.bids, "SELL", want, null, MAX_LEVELS, m.fee);
+                const want = min((get(margin, m.base) * BigInt(1_000_000 - m.fee)) / 1_000_000n, B((N(bq) / unit(m.quote) / poolPrice(m)) * 1.004 * unit(m.base)));
+                const t = take({ base: m.X, quote: m.Y, k: m.K }, m.bids, "SELL", want, null, MAX_LEVELS, m.fee);
                 if (t.base > 0n) { marginPays(m.base, t.base + t.fee); marginGets(m.quote, t.quote); applyTake(m, "SELL", t); } // prettier-ignore
             }
             if (bb > 0n) {
-                const t = take({ base: m.X, quote: m.Y }, m.asks, "BUY", bb, null, MAX_LEVELS, m.fee);
+                const t = take({ base: m.X, quote: m.Y, k: m.K }, m.asks, "BUY", bb, null, MAX_LEVELS, m.fee);
                 if (t.base > 0n) { marginPays(m.quote, t.quote + t.fee); marginGets(m.base, t.base); applyTake(m, "BUY", t); } // prettier-ignore
             }
             for (const token of [m.quote, m.base]) if (get(borrowed, token) < 100n) borrowed.delete(token);

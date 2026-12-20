@@ -3,7 +3,7 @@
   "name": "exit-queue-pin",
   "rules": ["18", "18s", "C5", "I5'", "I12", "I1'"],
   "note": "Rule 18 and the pin of 18s. Alice asks to leave with 50,000,000 of the pool's 100,000,000 shares: they go SPOT -> QUEUE, generation 1 opens, nothing is paid. Ten minutes later a `poke` runs the slice: 50,000 ppm a day of 100,000,000 shares over 600 s is 34,722 shares (num = 3 * 10^15) and 19,200,000,000 is carried. One second later the carry shows: 58 shares, where whole shares a second with nothing carried would be 57. The slice sends no transfer; both reserves and both pots fall by the same part, so the price stays.",
-  "config": { "max_levels": 32, "open": 32 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 32 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -213,10 +213,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "99965220", "quote": "9996522000", "feeBase": "0", "feeQuote": "0", "shares": "99965220" } }
+            "market": { "pool": { "base": "99965220", "quote": "9996522000", "feeBase": "0", "feeQuote": "0", "shares": "99965220", "product": "999304520964840000" } }
           }
         }
       },

@@ -46,7 +46,7 @@ use ex_model::check::{check_invariants, check_state};
 use ex_model::clock::slow_at;
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::{flags, terms};
-use ex_model::math::{back, can_buy, cmp_price_ratio, min_x, ASK, BID, BUY, MIN_Y, PRICES};
+use ex_model::math::{back, can_buy, cmp_price_ratio, ASK, BID, BUY, PRICES};
 use ex_model::model::{
     Action, Answer, EnterResult, Event, Gen, Level, Market, Order, OrderInput, Outcome,
 };
@@ -105,14 +105,14 @@ fn planted(rng: &mut Rng) -> Model {
     for mk in 1..=2u32 {
         let (base, quote, share) = (mk * 10 + 1, mk * 10 + 2, mk * 10 + 3);
         let bp = rng.below(9) as u8;
+        let qp = rng.below(9) as u8;
         ledger.tokens.insert(base, token(bp, "issuer"));
-        ledger
-            .tokens
-            .insert(quote, token(rng.below(9) as u8, "issuer"));
+        ledger.tokens.insert(quote, token(qp, "issuer"));
         ledger.tokens.insert(share, token(bp, "ex"));
         ledger.accepted.extend([base, quote, share]);
-        let x = rng.sized(62).max(min_x(bp) as u64);
-        let y = rng.sized(62).max(MIN_Y);
+        // N6: a reserve of any size from one atom up.
+        let x = rng.sized(62);
+        let y = rng.sized(62);
         let mut pot = |of: u64| match rng.below(4) {
             0 => 0,
             1 => 1,
@@ -128,6 +128,7 @@ fn planted(rng: &mut Rng) -> Model {
             base,
             quote,
             bp,
+            qp,
             fee_ppm: FEES[rng.below(5) as usize],
             share_token: share,
             x,
@@ -135,6 +136,7 @@ fn planted(rng: &mut Rng) -> Model {
             fx,
             fy,
             t,
+            k: x as u128 * y as u128,
             unclaimed: [0, 0],
             last: None,
             next_g: 0,
@@ -261,10 +263,8 @@ fn built(rng: &mut Rng) -> Model {
     let mut m = Model::new(ledger);
     m.at_block(1);
     for (base, quote) in [(1u32, 2u32), (3, 4)] {
-        let x0 = rng
-            .sized(44)
-            .max(min_x(m.ledger.tokens[&base].precision) as u64);
-        let y0 = rng.sized(44).max(MIN_Y);
+        let x0 = rng.sized(44);
+        let y0 = rng.sized(44);
         m.apply(
             TIME,
             "alice",

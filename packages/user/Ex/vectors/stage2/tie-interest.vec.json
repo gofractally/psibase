@@ -3,7 +3,7 @@
   "name": "tie-interest",
   "rules": ["21", "P", "C4"],
   "note": "Rule 21's tie, third line: what one clock step can charge at the rate's ceiling is at most a tenth of the cushion: `rateCeilingPpm * accrueMax * 10 <= (maintenanceMarginPpm - 1,000,000) * 31,536,000`. With the defaults (ceiling 5,000,000, cushion 55,000) the right side is 1,734,480,000,000: `accrueMax` 34,689 is taken (1,734,450,000,000) and 34,690 is `bad params` (1,734,500,000,000); both beside a band of 2% (`speedPpm` 20,000), because at the default band the second line stands on its edge and leaves 5,000 of the cushion, less than the 5,500 this step charges: no least position would be enough (run 5, the 21:00 decision's point 5; vector `least-floor`). Thirty days in one step (2,592,000) at that ceiling is refused; it is taken with a margin of 5,110,000 (cushion 4,110,000: 129,612,960,000,000 against 129,600,000,000,000). The edge to the atom: a margin of 5,109,590 is taken (129,600,030,240,000) and 5,109,589 is `bad params` (129,599,998,704,000).",
-  "config": { "max_levels": 32, "open": 0 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 0 },
   "tokens": [],
   "accounts": [],
   "funds": [],

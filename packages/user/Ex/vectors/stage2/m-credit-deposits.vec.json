@@ -3,7 +3,7 @@
   "name": "m-credit-deposits",
   "rules": ["23", "M1", "I9", "22"],
   "note": "M1 and rule 23. Bob opens his margin row; he deposits 300 from his own balance and carol, a stranger, 200: Tokens rows change and `ex` has counted nothing (I9: the row holds at least what is counted). `credit` reads the two rows and counts 500, once: a second `credit` counts nothing more and still sends event 10. Carol deposits 50 more; bob's `toSpot` of 550 counts it first (M1) and then moves all of it. Dave's `credit` is for himself: he has no row, and his event says so. `credit` sends no transfer.",
-  "config": { "max_levels": 32, "open": 0 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 0 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -38,7 +38,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -270,10 +270,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000" } }
+            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },

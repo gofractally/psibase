@@ -3,7 +3,7 @@
   "name": "back-out-of-range",
   "rules": ["6", "N3"],
   "note": "N3: a buy limit under the smallest price (512 * 2^-64 = 2^-55) has no price at or under it: `bad price`. At exactly 2^-55 it has one (the order is then only too small). A sell at the top of what a Ratio can say, 2^64 - 1, rests at the next price up, (512, 55) = 2^64.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -79,7 +79,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 512, 55, 0, "1000", "1000", "0", true]
+            "fields": [1, 1, 512, 55, 0, "1000", "1000", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -106,10 +106,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000" } }
+            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },

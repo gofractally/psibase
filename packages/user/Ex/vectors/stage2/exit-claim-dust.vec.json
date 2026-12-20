@@ -3,7 +3,7 @@
   "name": "exit-claim-dust",
   "rules": ["18b", "18c", "18s", "I12", "I1'"],
   "note": "The dust of a closed generation. Three leavers with 7, 11 and 13 shares are retired whole by one slice; each stake's part is rounded down, so the generation was put aside more than its rows can claim. Each claim removes its row (a closed generation has nothing waiting); the last one sweeps what rounding left into the fee pot (as E5) and the generation is gone. Part of a request cancelled while it waits returns: dave cancels in the open generation after a slice took some of his shares.",
-  "config": { "max_levels": 32, "open": 32 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 32 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -176,9 +176,9 @@
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "1000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "1000000", "quote": "100980393", "fee": "100981", "levels": 0, "borrowed": "0", "repaid": "0", "covers": 0, "stopped": 0 },
+        "result": { "base": "1000000", "quote": "100980393", "fee": "101082", "levels": 0, "borrowed": "0", "repaid": "0", "covers": 0, "stopped": 0 },
         "transfers": [
-          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "101081374", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1000000", "q": "100980393", "f": "100981", "t": "21474836480" } },
+          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "101081475", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1000000", "q": "100980393", "f": "101082", "t": "21474836480" } },
           { "token": 1, "from": "ex.ex.18.1", "to": "ex.alice.16.0", "amount": "1000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "1000000", "q": "100980393", "t": "21474836480" } }
         ],
         "events": [
@@ -188,7 +188,7 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "102000000", "10400980393", "103000000", "0", "100981", 1004]
+            "fields": [1, "102000000", "10400980393", "103000000", "0", "101082", 1004]
           },
           {
             "name": "traded",
@@ -197,7 +197,7 @@
               0,
               "1000000",
               "100980393",
-              "100981",
+              "101082",
               "1000000",
               0,
               { "m": 3421558718, "x": -25 },
@@ -305,7 +305,7 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "101999970", "10400977263", "102999969", "0", "100981", 1010]
+            "fields": [1, "101999970", "10400977263", "102999969", "0", "101082", 1010]
           },
           {
             "name": "exitChanged",
@@ -359,7 +359,7 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "101999970", "10400977263", "102999969", "2", "100983", 1010]
+            "fields": [1, "101999970", "10400977263", "102999969", "2", "101084", 1010]
           },
           {
             "name": "exitChanged",
@@ -420,7 +420,7 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "101996429", "10400616158", "102996393", "3", "100981", 1071]
+            "fields": [1, "101996429", "10400616158", "102996393", "3", "101082", 1071]
           },
           {
             "name": "exitChanged",
@@ -433,7 +433,7 @@
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9999901000000", "terms": 35 },
-      { "address": "ex.alice.16.0", "token": 2, "amount": "9989898918626", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 2, "amount": "9989898918525", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 3, "amount": "100000000", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 1, "amount": "9999999000006", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 2, "amount": "9999900000706", "terms": 35 },
@@ -445,15 +445,15 @@
       { "address": "ex.dave.16.0", "token": 2, "amount": "9999900362419", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 3, "amount": "996411", "terms": 35 },
       { "address": "ex.ex.18.1", "token": 1, "amount": "101996432", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "10400717139", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "10400717240", "terms": 33 },
       { "address": "ex.ex.21.1", "token": 3, "amount": "0", "terms": 33 }
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "101996429", "quote": "10400616158", "feeBase": "3", "feeQuote": "100981", "shares": "102996393" } }
+            "market": { "pool": { "base": "101996429", "quote": "10400616158", "feeBase": "3", "feeQuote": "101082", "shares": "102996393", "product": "1060825707515699782" } }
           }
         }
       },

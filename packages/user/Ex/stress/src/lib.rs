@@ -107,17 +107,36 @@ pub fn create(base: u32, quote: u32, x: u64, y: u64, fee_ppm: u32) -> Action {
         fee_ppm,
     }
 }
-/// A grid price as an exact limit.
+/// A grid price as an exact limit, where a ratio of two u64 can say it. The
+/// grid's lowest prices, `m * 2^-64`, are none where `m` is odd: there the
+/// limit is the least ratio over the price, which a buy rounds back to it
+/// (N3) and a sell to the next price up. A price past `2^64` is the largest
+/// ratio there is.
 pub fn ratio_of(p: Price) -> Ratio {
-    if p.x >= 0 {
+    if p.x > 54 {
+        Ratio {
+            quote: u64::MAX,
+            base: 1,
+        }
+    } else if p.x >= 0 {
         Ratio {
             quote: (p.m as u64) << p.x,
             base: 1,
         }
-    } else {
+    } else if p.x > -64 {
         Ratio {
             quote: p.m as u64,
             base: 1 << -p.x,
+        }
+    } else if p.m % 2 == 0 {
+        Ratio {
+            quote: p.m as u64 / 2,
+            base: 1 << 63,
+        }
+    } else {
+        Ratio {
+            quote: p.m as u64,
+            base: u64::MAX,
         }
     }
 }
@@ -206,7 +225,8 @@ impl World {
         }
         let setup = json!({
             "v": 1, "name": "", "rules": [], "note": "",
-            "config": { "max_levels": max_levels },
+            // (The least take at one atom: the bounds are held where the configuration lets the smallest takes through.)
+            "config": { "max_levels": max_levels, "min_take": "1" },
             "tokens": tokens.iter().map(|(id, p)| json!({ "id": id, "precision": p, "listable": true })).collect::<Vec<_>>(),
             "accounts": accounts,
             "funds": funds.iter().map(|(a, t, v)| json!({ "account": a, "token": t, "spot": v.to_string() })).collect::<Vec<_>>(),
@@ -475,12 +495,24 @@ pub struct Finding {
     pub world: World,
 }
 
-/// The small honest actions `ProbeOverflow` tries after every step.
+/// One whole unit of a token of precision `bp`, and 2,048 atoms where that
+/// is more: the size the worlds and the probes are counted in. (Until N6
+/// became one atom this was the least pool; the rules know no such size now.)
+pub fn unit(bp: u8) -> u64 {
+    10u64.pow(bp as u32).max(2048)
+}
+
+/// The small honest actions `ProbeOverflow` tries after every step: a sell
+/// of one unit, and a buy of one unit or of half the pool's base where that
+/// is less. (A pool may be a few atoms, N6, and a buy of ALL it sells costs
+/// its whole product, which need not fit a u64: that buy is not small.)
 pub fn probes(m: &Model) -> Vec<(&'static str, Action)> {
     let mut out = vec![];
     for (id, mk) in &m.markets {
-        let unit = ex_model::math::min_x(mk.bp).min(u64::MAX as u128) as u64;
-        out.push(("probe", take(*id, BUY, unit, ANY_BUY, 0)));
+        let unit = unit(mk.bp);
+        if mk.x >= 2 {
+            out.push(("probe", take(*id, BUY, unit.min(mk.x / 2), ANY_BUY, 0)));
+        }
         out.push(("probe", take(*id, SELL, unit, ANY_SELL, 0)));
     }
     out

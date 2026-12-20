@@ -3,6 +3,7 @@
 //! picture's parts, and the UI events' records (`actions.md` section 5).
 //! Nothing else in the plugin knows the service's shapes.
 
+use crate::history::{Line, Stand};
 use crate::picture::{
     Base, Candle, Ev, Gen, MarketP, Mine, MyOrder, Open, Point, Rank, Side, Trade,
 };
@@ -57,6 +58,7 @@ pub struct MarketCreated {
     pub share_token: u32,
     pub base_precision: u8,
     pub side_pool_of: u32,
+    pub quote_precision: u8,
 }
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct PoolChanged {
@@ -80,6 +82,9 @@ pub struct LevelChanged {
     pub shares: u128,
     pub acc: u128,
     pub open: bool,
+    /// What the generation is still due and how many orders it has.
+    pub due: u64,
+    pub n: u32,
 }
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct Traded {
@@ -117,6 +122,7 @@ pub struct OrderChanged {
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct ConfigChanged {
     pub max_levels: u32,
+    pub min_take: u64,
 }
 
 /// An event's body as a subscriber is sent it: what it says, if it is one
@@ -163,6 +169,8 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
                 s: e.shares,
                 acc: e.acc,
                 open: e.open,
+                due: e.due,
+                n: e.n,
             }
         }
         index::TRADED => {
@@ -196,9 +204,13 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
                 open: e.open,
             }
         }
-        index::CONFIG_CHANGED => Ev::ConfigChanged {
-            max_levels: psio::from_pssz::<ConfigChanged>(data).ok()?.max_levels,
-        },
+        index::CONFIG_CHANGED => {
+            let e = psio::from_pssz::<ConfigChanged>(data).ok()?;
+            Ev::ConfigChanged {
+                max_levels: e.max_levels,
+                min_take: e.min_take,
+            }
+        }
         _ => return None,
     })
 }
@@ -210,16 +222,16 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
 // literal (`after: 12884901888`); in quotes it is refused ("expected type
 // Int"). A connection's cursor is a string (`after: "7"`).
 
-const MARKET: &str = "id base quote basePrecision feePpm shareToken sidePoolOf pool { base quote feeBase feeQuote shares } last { m x } prevClose { m x } day { start open { m x } high { m x } low { m x } close { m x } base quote } bestBid { m x } bestAsk { m x }";
+const MARKET: &str = "id base quote basePrecision feePpm shareToken sidePoolOf pool { base quote feeBase feeQuote shares product } last { m x } prevClose { m x } day { start open { m x } high { m x } low { m x } close { m x } base quote } bestBid { m x } bestAsk { m x }";
 const LEVEL: &str =
     "edges { node { price { m x } generation remaining shares acc } } pageInfo { hasNextPage }";
-const TRADE: &str = "seq side base quote fee px { m x } time";
+const TRADE: &str = "seq side base quote px { m x } time";
 const ORDER: &str =
     "id market side kind price { m x } generation shares acc0 remaining claimable open";
 
 /// The list's subscription: the configuration and the first page of markets.
 pub fn base_query() -> String {
-    format!("query {{ public {{ config {{ maxLevels }} indexBlock markets(first: 100) {{ edges {{ node {{ {MARKET} }} }} pageInfo {{ hasNextPage }} }} }} }}")
+    format!("query {{ public {{ config {{ maxLevels }} markets(first: 100) {{ edges {{ node {{ {MARKET} }} }} pageInfo {{ hasNextPage }} }} }} }}")
 }
 
 /// THE ONE SUBSCRIPTION'S TEXT (list (17)(ii)): every part in use under a
@@ -270,18 +282,15 @@ impl Parts {
     }
 }
 
-/// A further page of the list (a navigation), and the list's handover read.
-pub fn markets_query(after: Option<u32>) -> String {
-    let after = after
-        .map(|id| format!(", after: \"{id}\""))
-        .unwrap_or_default();
-    format!("query {{ public {{ indexBlock markets(first: 100{after}) {{ edges {{ node {{ {MARKET} }} }} pageInfo {{ hasNextPage }} }} }} }}")
+/// A further page of the list (a navigation): the markets after `after`.
+pub fn markets_query(after: u32) -> String {
+    format!("query {{ public {{ markets(first: 100, after: \"{after}\") {{ edges {{ node {{ {MARKET} }} }} pageInfo {{ hasNextPage }} }} }} }}")
 }
 
 /// One open market's subscription: its row, the best levels of both sides, the tape.
 pub fn open_query(market: u32, levels: usize) -> String {
     format!(
-        "query {{ public {{ config {{ maxLevels }} indexBlock market(id: {market}) {{ {MARKET} }} bids: book(market: {market}, side: BUY, first: {levels}) {{ {LEVEL} }} asks: book(market: {market}, side: SELL, first: {levels}) {{ {LEVEL} }} trades(market: {market}, last: 100) {{ {TRADE} }} }} }}"
+        "query {{ public {{ config {{ maxLevels minTake }} market(id: {market}) {{ {MARKET} quotePrecision }} bids: book(market: {market}, side: BUY, first: {levels}) {{ {LEVEL} }} asks: book(market: {market}, side: SELL, first: {levels}) {{ {LEVEL} }} trades(market: {market}, last: 100) {{ {TRADE} }} }} }}"
     )
 }
 
@@ -289,11 +298,6 @@ pub fn open_query(market: u32, levels: usize) -> String {
 pub fn book_query(market: u32, side: u8, after: Rank, levels: usize) -> String {
     let side = if side == 0 { "BUY" } else { "SELL" };
     format!("query {{ public {{ book(market: {market}, side: {side}, first: {levels}, after: \"{after}\") {{ {LEVEL} }} }} }}")
-}
-
-/// The handover read (live.md 2, item 4).
-pub fn trades_after_query(market: u32, after: u64) -> String {
-    format!("query {{ public {{ tradesAfter(market: {market}, after: {after}) {{ known rows {{ {TRADE} }} more }} }} }}")
 }
 
 /// An older page of the tape: closed trades, never changing.
@@ -316,14 +320,14 @@ pub fn interval_name(seconds: u32) -> Option<&'static str> {
 pub fn candles_query(market: u32, interval: u32, before: Option<u32>) -> String {
     let before = before.map(|t| format!(", before: {t}")).unwrap_or_default();
     format!(
-        "query {{ public {{ indexBlock candles(market: {market}, interval: {}, last: 500{before}) {{ start open {{ m x }} high {{ m x }} low {{ m x }} close {{ m x }} base quote }} }} }}",
+        "query {{ public {{ candles(market: {market}, interval: {}, last: 500{before}) {{ start open {{ m x }} high {{ m x }} low {{ m x }} close {{ m x }} base quote }} }} }}",
         interval_name(interval).unwrap_or("M1")
     )
 }
 
 pub fn points_query(market: u32, interval: u32, before: Option<u32>) -> String {
     let before = before.map(|t| format!(", before: {t}")).unwrap_or_default();
-    format!("query {{ public {{ indexBlock poolPoints(market: {market}, interval: {}, last: 500{before}) {{ start base quote shares feeBase feeQuote }} }} }}", interval_name(interval).unwrap_or("M1"))
+    format!("query {{ public {{ poolPoints(market: {market}, interval: {}, last: 500{before}) {{ start base quote shares feeBase feeQuote }} }} }}", interval_name(interval).unwrap_or("M1"))
 }
 
 /// The person's subscription: their orders. (Their balances are the
@@ -356,6 +360,18 @@ pub fn transfers_query(user: u64, before: Option<u64>) -> String {
     format!("query {{ me(user: \"{user}\") {{ transfers({before}limit: 100) {{ rows {{ seq time tokenId from {{ trustee beneficiary kind tag }} to {{ trustee beneficiary kind tag }} amount memo data }} upTo more }} }} }}")
 }
 
+/// The person's own lines (`me.history`), newest first: at most `last`,
+/// under `before` (a line's number). `market`: with them, how the index
+/// stands in that market ([`crate::history::Stand`]).
+pub fn lines_query(user: u64, last: usize, before: Option<u64>, market: Option<u32>) -> String {
+    let user = crate::names::text(user);
+    let before = before.map(|n| format!(", before: {n}")).unwrap_or_default();
+    let stand = market
+        .map(|m| format!(" public {{ indexed(market: {m}) {{ handed done }} }}"))
+        .unwrap_or_default();
+    format!("query {{ me(user: \"{user}\") {{ history(last: {last}{before}) {{ n kind time market baseToken quoteToken side base quote fee order }} }}{stand} }}")
+}
+
 // ------------------------------------------------------- the answers
 
 /// A u64 as the SDK writes it: a number or a decimal string.
@@ -370,6 +386,18 @@ fn u64_any<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
         Any::N(n) => Ok(n),
         Any::S(s) => s.parse().map_err(serde::de::Error::custom),
     }
+}
+
+/// The same for a figure only some queries ask for (not asked: `None`, by the field's default).
+fn u64_asked<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    u64_any(d).map(Some)
+}
+
+/// The same where the answer may say null.
+fn u64_maybe<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    #[derive(Deserialize)]
+    struct Said(#[serde(deserialize_with = "u64_any")] u64);
+    Ok(Option::<Said>::deserialize(d)?.map(|said| said.0))
 }
 
 fn u128_text<'de, D: Deserializer<'de>>(d: D) -> Result<u128, D::Error> {
@@ -431,6 +459,8 @@ struct JPool {
     fee_quote: u64,
     #[serde(deserialize_with = "u64_any")]
     shares: u64,
+    #[serde(deserialize_with = "u128_text")]
+    product: u128,
 }
 
 /// A printed price: two JSON numbers.
@@ -478,6 +508,9 @@ struct JMarket {
     base: u32,
     quote: u32,
     base_precision: u8,
+    /// Asked with an open market only, as the configuration's least take is.
+    #[serde(default)]
+    quote_precision: Option<u8>,
     fee_ppm: u32,
     share_token: u32,
     side_pool_of: Option<u32>,
@@ -503,8 +536,8 @@ impl JMarket {
             t: self.pool.shares,
             fx: self.pool.fee_base,
             fy: self.pool.fee_quote,
+            k: self.pool.product,
             last: self.last.map(JPx::pair),
-            last_seq: 0,
             prev_close: self.prev_close.map(JPx::pair),
             day: self.day.as_ref().map(JCandle::candle),
             best_bid: self.best_bid.map(JPrice::price),
@@ -553,8 +586,6 @@ struct JTrade {
     base: u64,
     #[serde(deserialize_with = "u64_any")]
     quote: u64,
-    #[serde(deserialize_with = "u64_any")]
-    fee: u64,
     px: JPx,
     time: u32,
 }
@@ -565,7 +596,6 @@ impl JTrade {
             side: self.side,
             base: self.base,
             quote: self.quote,
-            fee: self.fee,
             px: self.px.pair(),
             time: self.time,
         }
@@ -616,12 +646,9 @@ impl JOrder {
 #[serde(rename_all = "camelCase")]
 struct JConfig {
     max_levels: u32,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct JTail {
-    rows: Vec<JTrade>,
+    /// Asked with an open market (what a take is previewed by); the list's query does not ask it.
+    #[serde(default, deserialize_with = "u64_asked")]
+    min_take: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -684,18 +711,48 @@ pub struct TransferPage {
     pub more: bool,
 }
 
+/// One line of `me.history`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JLine {
+    #[serde(deserialize_with = "u64_any")]
+    n: u64,
+    kind: String,
+    time: u32,
+    market: u32,
+    base_token: u32,
+    quote_token: u32,
+    side: String,
+    #[serde(deserialize_with = "u64_any")]
+    base: u64,
+    #[serde(deserialize_with = "u64_any")]
+    quote: u64,
+    #[serde(deserialize_with = "u64_any")]
+    fee: u64,
+    #[serde(default, deserialize_with = "u64_maybe")]
+    order: Option<u64>,
+}
+
+/// A market's records: handed over by `ex`, taken by the index.
+#[derive(Deserialize)]
+struct JIndexed {
+    #[serde(deserialize_with = "u64_any")]
+    handed: u64,
+    #[serde(deserialize_with = "u64_any")]
+    done: u64,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct JPublic {
     config: Option<JConfig>,
-    index_block: Option<u32>,
+    indexed: Option<JIndexed>,
     market: Option<JMarket>,
     markets: Option<Connection<JMarket>>,
     bids: Option<Connection<JLevel>>,
     asks: Option<Connection<JLevel>>,
     book: Option<Connection<JLevel>>,
     trades: Option<Vec<JTrade>>,
-    trades_after: Option<JTail>,
     candles: Option<Vec<JCandle>>,
     pool_points: Option<Vec<JPoint>>,
 }
@@ -704,6 +761,7 @@ struct JPublic {
 struct JMe {
     orders: Option<Connection<JOrder>>,
     transfers: Option<TransferPage>,
+    history: Option<Vec<JLine>>,
 }
 
 #[derive(Deserialize)]
@@ -750,10 +808,8 @@ fn missing(what: &str) -> String {
 pub fn base(body: &[u8], block: u32) -> Result<Base, String> {
     let p = public(body)?;
     let markets = p.markets.ok_or_else(|| missing("markets"))?;
-    let index_block = p.index_block.ok_or_else(|| missing("indexBlock"))?;
     Ok(Base {
         block,
-        loaded: block,
         chain_time: markets
             .edges
             .iter()
@@ -762,10 +818,6 @@ pub fn base(body: &[u8], block: u32) -> Result<Base, String> {
             .unwrap_or(0),
         followed: true,
         max_levels: p.config.ok_or_else(|| missing("config"))?.max_levels,
-        index_block,
-        behind: index_block < block,
-        handover_asked: false,
-        waiting: Vec::new(),
         more: markets.page_info.has_next_page,
         markets: markets
             .edges
@@ -775,14 +827,13 @@ pub fn base(body: &[u8], block: u32) -> Result<Base, String> {
     })
 }
 
-/// The answer of [`markets_query`]: the rows, whether more exist, and the index's block.
-pub fn markets(body: &[u8]) -> Result<(Vec<MarketP>, bool, u32), String> {
+/// The answer of [`markets_query`]: the rows, and whether more exist.
+pub fn markets(body: &[u8]) -> Result<(Vec<MarketP>, bool), String> {
     let p = public(body)?;
     let markets = p.markets.ok_or_else(|| missing("markets"))?;
     Ok((
         markets.edges.iter().map(|e| e.node.market()).collect(),
         markets.page_info.has_next_page,
-        p.index_block.ok_or_else(|| missing("indexBlock"))?,
     ))
 }
 
@@ -809,7 +860,6 @@ pub fn open(body: &[u8], block: u32) -> Result<Option<Open>, String> {
     let Some(market) = p.market else {
         return Ok(None);
     };
-    let index_block = p.index_block.ok_or_else(|| missing("indexBlock"))?;
     let side = |page: Option<Connection<JLevel>>| -> Result<Side, String> {
         let page = page.ok_or_else(|| missing("book"))?;
         Ok(Side {
@@ -823,42 +873,27 @@ pub fn open(body: &[u8], block: u32) -> Result<Option<Open>, String> {
         .iter()
         .map(|t| (t.seq, t.trade()))
         .collect();
+    let config = p.config.ok_or_else(|| missing("config"))?;
     Ok(Some(Open {
         block,
-        loaded: block,
         chain_time: tape.values().map(|t| t.time).max().unwrap_or(0),
         pool_time: 0,
         followed: true,
         market: market.market(),
-        max_levels: p.config.ok_or_else(|| missing("config"))?.max_levels,
+        max_levels: config.max_levels,
+        min_take: config.min_take.ok_or_else(|| missing("config.minTake"))?,
+        qp: market
+            .quote_precision
+            .ok_or_else(|| missing("market.quotePrecision"))?,
         sides: [side(p.bids)?, side(p.asks)?],
-        folded: tape
-            .keys()
-            .next_back()
-            .copied()
-            .unwrap_or(0)
-            .max(((index_block as u64) << 32) | 0xffff_ffff),
         tape,
-        index_block,
-        caught_up: index_block >= block,
-        candles: BTreeMap::new(),
-        points: BTreeMap::new(),
+        ..Open::default()
     }))
 }
 
 pub fn book_page(body: &[u8]) -> Result<(Vec<(Rank, Gen)>, bool), String> {
     let page = public(body)?.book.ok_or_else(|| missing("book"))?;
     Ok((levels(&page), page.page_info.has_next_page))
-}
-
-pub fn trades_after(body: &[u8]) -> Result<Vec<Trade>, String> {
-    Ok(public(body)?
-        .trades_after
-        .ok_or_else(|| missing("tradesAfter"))?
-        .rows
-        .iter()
-        .map(JTrade::trade)
-        .collect())
 }
 
 pub fn trades(body: &[u8]) -> Result<Vec<Trade>, String> {
@@ -870,34 +905,29 @@ pub fn trades(body: &[u8]) -> Result<Vec<Trade>, String> {
         .collect())
 }
 
-pub fn candles(body: &[u8]) -> Result<(u32, Vec<Candle>), String> {
-    let p = public(body)?;
-    Ok((
-        p.index_block.ok_or_else(|| missing("indexBlock"))?,
-        p.candles
-            .ok_or_else(|| missing("candles"))?
-            .iter()
-            .map(JCandle::candle)
-            .collect(),
-    ))
+pub fn candles(body: &[u8]) -> Result<Vec<Candle>, String> {
+    Ok(public(body)?
+        .candles
+        .ok_or_else(|| missing("candles"))?
+        .iter()
+        .map(JCandle::candle)
+        .collect())
 }
 
-pub fn points(body: &[u8]) -> Result<(u32, Vec<Point>), String> {
-    let p = public(body)?;
-    let rows = p.pool_points.ok_or_else(|| missing("poolPoints"))?;
-    Ok((
-        p.index_block.ok_or_else(|| missing("indexBlock"))?,
-        rows.iter()
-            .map(|r| Point {
-                start: r.start,
-                base: r.base,
-                quote: r.quote,
-                shares: r.shares,
-                fee_base: r.fee_base,
-                fee_quote: r.fee_quote,
-            })
-            .collect(),
-    ))
+pub fn points(body: &[u8]) -> Result<Vec<Point>, String> {
+    Ok(public(body)?
+        .pool_points
+        .ok_or_else(|| missing("poolPoints"))?
+        .iter()
+        .map(|r| Point {
+            start: r.start,
+            base: r.base,
+            quote: r.quote,
+            shares: r.shares,
+            fee_base: r.fee_base,
+            fee_quote: r.fee_quote,
+        })
+        .collect())
 }
 
 /// The answer of [`mine_query`], read at `block`: the part, and the cursor
@@ -952,4 +982,48 @@ pub fn order_left(body: &[u8]) -> Result<bool, String> {
 
 pub fn transfers(body: &[u8]) -> Result<TransferPage, String> {
     me(body)?.transfers.ok_or_else(|| missing("transfers"))
+}
+
+/// The answer of [`lines_query`]: the lines, newest first; and how the
+/// index stands, where a market was asked of.
+pub fn lines(body: &[u8]) -> Result<(Vec<Line>, Option<Stand>), String> {
+    let data = data(body)?;
+    let rows = data
+        .me
+        .ok_or_else(|| "the exchange's answer has no personal part".to_string())?
+        .history
+        .ok_or_else(|| missing("history"))?;
+    let stand = data.public.and_then(|p| {
+        let indexed = p.indexed?;
+        Some(Stand {
+            handed: indexed.handed,
+            done: indexed.done,
+        })
+    });
+    let lines = rows
+        .into_iter()
+        .map(|l| {
+            let kind = match l.kind.as_str() {
+                "TOOK" => crate::history::Kind::Took,
+                "PAID" => crate::history::Kind::Paid,
+                "ENTERED" => crate::history::Kind::Entered,
+                "EXITED" => crate::history::Kind::Exited,
+                other => return Err(format!("the exchange's answer: a line of kind {other}")),
+            };
+            Ok(Line {
+                n: l.n,
+                kind,
+                time: l.time,
+                market: l.market,
+                base_token: l.base_token,
+                quote_token: l.quote_token,
+                side: l.side,
+                base: l.base,
+                quote: l.quote,
+                fee: l.fee,
+                order: l.order,
+            })
+        })
+        .collect::<Result<Vec<Line>, String>>()?;
+    Ok((lines, stand))
 }

@@ -3,7 +3,7 @@
   "name": "place-minimum",
   "rules": ["6", "N5"],
   "note": "N5 where a price is under one quote atom a base atom: at 0.125 (512, -12), precision 0, the minimum is one atom by MINB but 8 atoms by quote_floor(b, P) >= 1; at 0.25, 4 atoms.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 0, "listable": true },
     { "id": 2, "precision": 0, "listable": true }
@@ -32,7 +32,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 0, 0]
+            "fields": [1, 1, 2, 1000, 3, 0, 0, 0]
           },
           {
             "name": "poolChanged",
@@ -66,7 +66,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 512, -12, 0, "1", "1", "0", true]
+            "fields": [1, 0, 512, -12, 0, "1", "1", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -100,7 +100,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 512, -11, 1, "4", "4", "0", true]
+            "fields": [1, 1, 512, -11, 1, "4", "4", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -124,10 +124,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000000", "quote": "125000", "feeBase": "0", "feeQuote": "0", "shares": "1000000" } }
+            "market": { "pool": { "base": "1000000", "quote": "125000", "feeBase": "0", "feeQuote": "0", "shares": "1000000", "product": "125000000000" } }
           }
         }
       },

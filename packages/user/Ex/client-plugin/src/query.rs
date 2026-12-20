@@ -5,7 +5,7 @@
 //! or one read) and runs the query again. That is the navigation.
 
 use crate::auto::{self, Expiry, StopRec};
-use crate::history::Reader;
+use crate::history::{self, Lines, Reader};
 use crate::picture::{Candle as PCandle, MarketP, Open, Picture, Point, Px as PPx, INTERVALS};
 use crate::preview;
 use ex_client_api::live::{self, *};
@@ -42,7 +42,8 @@ pub enum Want {
     Points(u32, u32, Option<u32>),
     /// (market, before): a page of older trades.
     Trades(u32, u64),
-    /// The person's history: what is newer than the device holds.
+    /// The person's history: their own lines at the exchange, and of
+    /// their transfers what is newer than the device holds.
     History,
     /// One page of history older than everything held (the `before` it follows).
     HistoryOlder(u64),
@@ -134,6 +135,8 @@ impl Purse {
 #[derive(Debug, Clone, Default)]
 pub struct World {
     pub picture: Picture,
+    /// How many times an answer made an open market (`lib.rs::opened`).
+    pub opened: u64,
     pub tokens: BTreeMap<u32, TokenMeta>,
     pub purse: Purse,
     /// THE WALLET'S OWN LIST of the person's tokens (the lines of its
@@ -150,7 +153,10 @@ pub struct World {
     pub stops: Vec<StopRec>,
     /// This device's name for itself.
     pub device: String,
+    /// The person's deposits and withdrawals, from their transfers.
     pub history: Reader,
+    /// The person's trades and payouts, from the exchange's own lines.
+    pub lines: Lines,
     pub reached: Reached,
     /// What could not be held, and why: the field that wants it fails with these words.
     pub failed: BTreeMap<Want, String>,
@@ -787,11 +793,16 @@ impl Root {
         }
     }
 
-    /// The person's history with the exchange, ONE LINE AN ACTION (a
-    /// match: the transfers one action made, with the deal's average
-    /// price), newest first, at most 100 a page; `before`: an entry's seq,
-    /// for older ones. `what`: any of DEPOSIT, WITHDRAW, PLACE, FILL,
-    /// CLAIM, CANCEL, ENTER, EXIT, OTHER.
+    /// The person's history with the exchange, newest first, at most 100 a
+    /// page; `before`: an entry's seq, for older ones. `what`: any of FILL
+    /// (a trade the person made as the taker), PAYOUT (proceeds of their
+    /// orders paid to them), ENTER, EXIT (a pool entered, left), DEPOSIT,
+    /// WITHDRAW. The trades, payouts and pool lines are
+    /// the exchange's own lines of the person, as many as it keeps; what
+    /// filled a resting order, one fill at a time, is kept by nobody (the
+    /// order's row says what rests and what is ready: `orders`). The
+    /// deposits and withdrawals are the person's transfers with the
+    /// exchange. Whether a line may be missing: `historyState`.
     fn history(
         &self,
         market: Option<u32>,
@@ -804,39 +815,56 @@ impl Root {
         let last = last.unwrap_or(100).min(100) as usize;
         self.touched.borrow_mut().history = true;
         let w = self.world.borrow();
-        // What is newer than the device holds is asked for when a view opens the history, and then on the person's own events.
-        // A WALK THAT IS UNDER WAY IS WAITED FOR like one that is due: the rows held are not said meanwhile as if
+        let select = |w: &World| {
+            history::select(
+                &w.history,
+                &w.lines,
+                market,
+                what.as_deref(),
+                order,
+                last,
+                before,
+            )
+        };
+        // What is newer than is held is asked for when a view opens the history, and then on the person's own events.
+        // A READ THAT IS UNDER WAY IS WAITED FOR like one that is due: the rows held are not said meanwhile as if
         // they were the answer. Of a history that was never read they are none, and "none" would be said of what
         // is not known (met on a node, 2026-12-18: "No history" for a moment after every movement of a balance).
         if !w.history_ready
             || w.history.due
             || w.history.saved.resume != 0
             || w.history.asked.is_some()
+            || w.lines.reading()
         {
-            let ready = w.history_ready && !w.history.rows.is_empty();
+            let ready = w.history_ready && !(w.history.rows.is_empty() && w.lines.rows.is_empty());
             drop(w);
-            // (Records the device holds are shown though the node could not be asked for newer ones.)
+            // (What is held is shown though the node could not be asked for newer.)
             match self.want(Want::History) {
                 Err(why) if !ready => return Err(why),
                 _ => {}
             }
-            return Ok(self.world.borrow().history.select(
-                market,
-                what.as_deref(),
-                order,
-                last,
-                before,
-            ));
+            return Ok(select(&self.world.borrow()));
         }
-        let rows = w
-            .history
-            .select(market, what.as_deref(), order, last, before);
+        let rows = select(&w);
         if w.history.wants_older(rows.len(), last) {
             let bottom = w.history.saved.bottom;
             drop(w);
             self.want(Want::HistoryOlder(bottom))?;
         }
         Ok(rows)
+    }
+
+    /// How the history stands: `behind`, a line of the person's last
+    /// action may be missing from it; `failed`, its last read did not come
+    /// (see `HistoryState`). Answered from what the last read of the
+    /// history said: it asks for nothing.
+    fn history_state(&self) -> Result<HistoryState, String> {
+        self.signed_in()?;
+        let w = self.world.borrow();
+        Ok(HistoryState {
+            behind: w.lines.behind.is_some(),
+            failed: w.failed.get(&Want::History).cloned(),
+        })
     }
 
     /// `read`: the wallet lets this app read the person's balances, as

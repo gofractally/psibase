@@ -3,7 +3,7 @@
   "name": "lend-leave-bound",
   "rules": ["7b", "L2", "7L", "7", "M3", "W"],
   "note": "RULE 7b, WHAT `cancelAll` READS (19 Dec, the coordinator's decision on the three from the service, 1): it examines the first 64 of the sender's orders of the market in the order of their ids (twice the 32 it may cancel; the index is owner, market, order id, and one row more is read to answer `more`), cancels of them what may leave, at most 32, and answers `{ cancelled, more }`: `more` is true when an order of the sender's in the market lies beyond the last one it judged. Dave lends 64 bids at 99 (orders 2 to 65, 1,100,000 base each; a lend order is no smaller than a thousandth of the pool's reserve) and rests an ordinary bid at 80 after them (order 66); erin rests 64 ordinary bids at 75 (orders 67 to 130) and lends an ask at 112.5 after them (order 131). Carol owes 9% of the pool's quote and bob's position is at its line: it counts the level at 99, and without any ONE of dave's 64 it is outside, so each is `notice needed` (L2). Dave's `cancelAll` examines the 64, none may leave, and order 66, which may, is beyond them: it is NOT cancelled and the answer is cancelled 0, more true (planted, reads on past the 64: it takes order 66 and answers 1, false; the step's check names the order and its number, 65). His `cancel` of order 66 by its id cancels it; his next `cancelAll` has nothing beyond the 64 and is `nothing done`. Bob repays with a deposit and an hour passes. THE PLAIN CASE: erin's `cancelAll` examines her first 64, the ordinary bids; her lend order is beyond them, so the action makes NO clock step (no `clockChanged`; planted: it makes one) and cancels 32: cancelled 32, more true. Again: 33 orders are hers, the lend order among them: this action makes the clock step (the hour's interest is charged here) and K1, cancels the other 32 bids, and the lend order is left at the limit: 32, more true. Again: the lend order, free (nothing is owed of base), leaves: 1, more false.",
-  "config": { "max_levels": 32, "open": 63 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 63 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -38,7 +38,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -116,7 +116,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 801, -3, 0, "100000000", "100000000", "0", true]
+            "fields": [1, 1, 801, -3, 0, "100000000", "100000000", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -145,7 +145,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "108900000", "108900000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "108900000", "108900000", "0", true, "0", 1]
           },
           {
             "name": "lendChanged",
@@ -186,7 +186,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "217800000", "217800000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "217800000", "217800000", "0", true, "0", 2]
           },
           {
             "name": "lendChanged",
@@ -227,7 +227,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "326700000", "326700000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "326700000", "326700000", "0", true, "0", 3]
           },
           {
             "name": "lendChanged",
@@ -268,7 +268,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "435600000", "435600000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "435600000", "435600000", "0", true, "0", 4]
           },
           {
             "name": "lendChanged",
@@ -309,7 +309,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "544500000", "544500000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "544500000", "544500000", "0", true, "0", 5]
           },
           {
             "name": "lendChanged",
@@ -350,7 +350,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "653400000", "653400000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "653400000", "653400000", "0", true, "0", 6]
           },
           {
             "name": "lendChanged",
@@ -391,7 +391,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "762300000", "762300000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "762300000", "762300000", "0", true, "0", 7]
           },
           {
             "name": "lendChanged",
@@ -432,7 +432,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "871200000", "871200000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "871200000", "871200000", "0", true, "0", 8]
           },
           {
             "name": "lendChanged",
@@ -473,7 +473,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "980100000", "980100000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "980100000", "980100000", "0", true, "0", 9]
           },
           {
             "name": "lendChanged",
@@ -514,7 +514,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "1089000000", "1089000000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "1089000000", "1089000000", "0", true, "0", 10]
           },
           {
             "name": "lendChanged",
@@ -555,7 +555,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "1197900000", "1197900000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "1197900000", "1197900000", "0", true, "0", 11]
           },
           {
             "name": "lendChanged",
@@ -596,7 +596,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "1306800000", "1306800000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "1306800000", "1306800000", "0", true, "0", 12]
           },
           {
             "name": "lendChanged",
@@ -637,7 +637,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "1415700000", "1415700000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "1415700000", "1415700000", "0", true, "0", 13]
           },
           {
             "name": "lendChanged",
@@ -678,7 +678,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "1524600000", "1524600000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "1524600000", "1524600000", "0", true, "0", 14]
           },
           {
             "name": "lendChanged",
@@ -719,7 +719,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "1633500000", "1633500000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "1633500000", "1633500000", "0", true, "0", 15]
           },
           {
             "name": "lendChanged",
@@ -760,7 +760,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "1742400000", "1742400000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "1742400000", "1742400000", "0", true, "0", 16]
           },
           {
             "name": "lendChanged",
@@ -801,7 +801,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "1851300000", "1851300000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "1851300000", "1851300000", "0", true, "0", 17]
           },
           {
             "name": "lendChanged",
@@ -842,7 +842,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "1960200000", "1960200000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "1960200000", "1960200000", "0", true, "0", 18]
           },
           {
             "name": "lendChanged",
@@ -883,7 +883,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "2069100000", "2069100000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "2069100000", "2069100000", "0", true, "0", 19]
           },
           {
             "name": "lendChanged",
@@ -924,7 +924,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "2178000000", "2178000000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "2178000000", "2178000000", "0", true, "0", 20]
           },
           {
             "name": "lendChanged",
@@ -965,7 +965,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "2286900000", "2286900000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "2286900000", "2286900000", "0", true, "0", 21]
           },
           {
             "name": "lendChanged",
@@ -1006,7 +1006,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "2395800000", "2395800000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "2395800000", "2395800000", "0", true, "0", 22]
           },
           {
             "name": "lendChanged",
@@ -1047,7 +1047,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "2504700000", "2504700000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "2504700000", "2504700000", "0", true, "0", 23]
           },
           {
             "name": "lendChanged",
@@ -1088,7 +1088,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "2613600000", "2613600000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "2613600000", "2613600000", "0", true, "0", 24]
           },
           {
             "name": "lendChanged",
@@ -1129,7 +1129,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "2722500000", "2722500000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "2722500000", "2722500000", "0", true, "0", 25]
           },
           {
             "name": "lendChanged",
@@ -1170,7 +1170,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "2831400000", "2831400000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "2831400000", "2831400000", "0", true, "0", 26]
           },
           {
             "name": "lendChanged",
@@ -1211,7 +1211,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "2940300000", "2940300000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "2940300000", "2940300000", "0", true, "0", 27]
           },
           {
             "name": "lendChanged",
@@ -1252,7 +1252,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "3049200000", "3049200000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "3049200000", "3049200000", "0", true, "0", 28]
           },
           {
             "name": "lendChanged",
@@ -1293,7 +1293,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "3158100000", "3158100000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "3158100000", "3158100000", "0", true, "0", 29]
           },
           {
             "name": "lendChanged",
@@ -1334,7 +1334,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "3267000000", "3267000000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "3267000000", "3267000000", "0", true, "0", 30]
           },
           {
             "name": "lendChanged",
@@ -1375,7 +1375,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "3375900000", "3375900000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "3375900000", "3375900000", "0", true, "0", 31]
           },
           {
             "name": "lendChanged",
@@ -1416,7 +1416,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "3484800000", "3484800000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "3484800000", "3484800000", "0", true, "0", 32]
           },
           {
             "name": "lendChanged",
@@ -1457,7 +1457,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "3593700000", "3593700000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "3593700000", "3593700000", "0", true, "0", 33]
           },
           {
             "name": "lendChanged",
@@ -1498,7 +1498,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "3702600000", "3702600000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "3702600000", "3702600000", "0", true, "0", 34]
           },
           {
             "name": "lendChanged",
@@ -1539,7 +1539,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "3811500000", "3811500000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "3811500000", "3811500000", "0", true, "0", 35]
           },
           {
             "name": "lendChanged",
@@ -1580,7 +1580,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "3920400000", "3920400000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "3920400000", "3920400000", "0", true, "0", 36]
           },
           {
             "name": "lendChanged",
@@ -1621,7 +1621,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "4029300000", "4029300000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "4029300000", "4029300000", "0", true, "0", 37]
           },
           {
             "name": "lendChanged",
@@ -1662,7 +1662,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "4138200000", "4138200000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "4138200000", "4138200000", "0", true, "0", 38]
           },
           {
             "name": "lendChanged",
@@ -1703,7 +1703,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "4247100000", "4247100000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "4247100000", "4247100000", "0", true, "0", 39]
           },
           {
             "name": "lendChanged",
@@ -1744,7 +1744,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "4356000000", "4356000000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "4356000000", "4356000000", "0", true, "0", 40]
           },
           {
             "name": "lendChanged",
@@ -1785,7 +1785,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "4464900000", "4464900000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "4464900000", "4464900000", "0", true, "0", 41]
           },
           {
             "name": "lendChanged",
@@ -1826,7 +1826,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "4573800000", "4573800000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "4573800000", "4573800000", "0", true, "0", 42]
           },
           {
             "name": "lendChanged",
@@ -1867,7 +1867,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "4682700000", "4682700000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "4682700000", "4682700000", "0", true, "0", 43]
           },
           {
             "name": "lendChanged",
@@ -1908,7 +1908,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "4791600000", "4791600000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "4791600000", "4791600000", "0", true, "0", 44]
           },
           {
             "name": "lendChanged",
@@ -1949,7 +1949,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "4900500000", "4900500000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "4900500000", "4900500000", "0", true, "0", 45]
           },
           {
             "name": "lendChanged",
@@ -1990,7 +1990,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "5009400000", "5009400000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "5009400000", "5009400000", "0", true, "0", 46]
           },
           {
             "name": "lendChanged",
@@ -2031,7 +2031,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "5118300000", "5118300000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "5118300000", "5118300000", "0", true, "0", 47]
           },
           {
             "name": "lendChanged",
@@ -2072,7 +2072,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "5227200000", "5227200000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "5227200000", "5227200000", "0", true, "0", 48]
           },
           {
             "name": "lendChanged",
@@ -2113,7 +2113,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "5336100000", "5336100000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "5336100000", "5336100000", "0", true, "0", 49]
           },
           {
             "name": "lendChanged",
@@ -2154,7 +2154,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "5445000000", "5445000000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "5445000000", "5445000000", "0", true, "0", 50]
           },
           {
             "name": "lendChanged",
@@ -2195,7 +2195,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "5553900000", "5553900000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "5553900000", "5553900000", "0", true, "0", 51]
           },
           {
             "name": "lendChanged",
@@ -2236,7 +2236,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "5662800000", "5662800000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "5662800000", "5662800000", "0", true, "0", 52]
           },
           {
             "name": "lendChanged",
@@ -2277,7 +2277,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "5771700000", "5771700000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "5771700000", "5771700000", "0", true, "0", 53]
           },
           {
             "name": "lendChanged",
@@ -2318,7 +2318,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "5880600000", "5880600000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "5880600000", "5880600000", "0", true, "0", 54]
           },
           {
             "name": "lendChanged",
@@ -2359,7 +2359,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "5989500000", "5989500000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "5989500000", "5989500000", "0", true, "0", 55]
           },
           {
             "name": "lendChanged",
@@ -2400,7 +2400,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "6098400000", "6098400000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "6098400000", "6098400000", "0", true, "0", 56]
           },
           {
             "name": "lendChanged",
@@ -2441,7 +2441,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "6207300000", "6207300000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "6207300000", "6207300000", "0", true, "0", 57]
           },
           {
             "name": "lendChanged",
@@ -2482,7 +2482,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "6316200000", "6316200000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "6316200000", "6316200000", "0", true, "0", 58]
           },
           {
             "name": "lendChanged",
@@ -2523,7 +2523,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "6425100000", "6425100000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "6425100000", "6425100000", "0", true, "0", 59]
           },
           {
             "name": "lendChanged",
@@ -2564,7 +2564,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "6534000000", "6534000000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "6534000000", "6534000000", "0", true, "0", 60]
           },
           {
             "name": "lendChanged",
@@ -2605,7 +2605,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "6642900000", "6642900000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "6642900000", "6642900000", "0", true, "0", 61]
           },
           {
             "name": "lendChanged",
@@ -2646,7 +2646,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "6751800000", "6751800000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "6751800000", "6751800000", "0", true, "0", 62]
           },
           {
             "name": "lendChanged",
@@ -2687,7 +2687,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "6860700000", "6860700000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "6860700000", "6860700000", "0", true, "0", 63]
           },
           {
             "name": "lendChanged",
@@ -2728,7 +2728,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "6969600000", "6969600000", "0", true]
+            "fields": [1, 0, 792, -3, 1, "6969600000", "6969600000", "0", true, "0", 64]
           },
           {
             "name": "lendChanged",
@@ -2769,7 +2769,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 640, -3, 2, "80000000", "80000000", "0", true]
+            "fields": [1, 0, 640, -3, 2, "80000000", "80000000", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -2798,7 +2798,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "75000000", "75000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "75000000", "75000000", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -2827,7 +2827,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "150000000", "150000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "150000000", "150000000", "0", true, "0", 2]
           },
           {
             "name": "orderChanged",
@@ -2856,7 +2856,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "225000000", "225000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "225000000", "225000000", "0", true, "0", 3]
           },
           {
             "name": "orderChanged",
@@ -2885,7 +2885,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "300000000", "300000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "300000000", "300000000", "0", true, "0", 4]
           },
           {
             "name": "orderChanged",
@@ -2914,7 +2914,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "375000000", "375000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "375000000", "375000000", "0", true, "0", 5]
           },
           {
             "name": "orderChanged",
@@ -2943,7 +2943,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "450000000", "450000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "450000000", "450000000", "0", true, "0", 6]
           },
           {
             "name": "orderChanged",
@@ -2972,7 +2972,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "525000000", "525000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "525000000", "525000000", "0", true, "0", 7]
           },
           {
             "name": "orderChanged",
@@ -3001,7 +3001,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "600000000", "600000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "600000000", "600000000", "0", true, "0", 8]
           },
           {
             "name": "orderChanged",
@@ -3030,7 +3030,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "675000000", "675000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "675000000", "675000000", "0", true, "0", 9]
           },
           {
             "name": "orderChanged",
@@ -3059,7 +3059,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "750000000", "750000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "750000000", "750000000", "0", true, "0", 10]
           },
           {
             "name": "orderChanged",
@@ -3088,7 +3088,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "825000000", "825000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "825000000", "825000000", "0", true, "0", 11]
           },
           {
             "name": "orderChanged",
@@ -3117,7 +3117,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "900000000", "900000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "900000000", "900000000", "0", true, "0", 12]
           },
           {
             "name": "orderChanged",
@@ -3146,7 +3146,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "975000000", "975000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "975000000", "975000000", "0", true, "0", 13]
           },
           {
             "name": "orderChanged",
@@ -3175,7 +3175,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "1050000000", "1050000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "1050000000", "1050000000", "0", true, "0", 14]
           },
           {
             "name": "orderChanged",
@@ -3204,7 +3204,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "1125000000", "1125000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "1125000000", "1125000000", "0", true, "0", 15]
           },
           {
             "name": "orderChanged",
@@ -3233,7 +3233,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "1200000000", "1200000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "1200000000", "1200000000", "0", true, "0", 16]
           },
           {
             "name": "orderChanged",
@@ -3262,7 +3262,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "1275000000", "1275000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "1275000000", "1275000000", "0", true, "0", 17]
           },
           {
             "name": "orderChanged",
@@ -3291,7 +3291,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "1350000000", "1350000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "1350000000", "1350000000", "0", true, "0", 18]
           },
           {
             "name": "orderChanged",
@@ -3320,7 +3320,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "1425000000", "1425000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "1425000000", "1425000000", "0", true, "0", 19]
           },
           {
             "name": "orderChanged",
@@ -3349,7 +3349,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "1500000000", "1500000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "1500000000", "1500000000", "0", true, "0", 20]
           },
           {
             "name": "orderChanged",
@@ -3378,7 +3378,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "1575000000", "1575000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "1575000000", "1575000000", "0", true, "0", 21]
           },
           {
             "name": "orderChanged",
@@ -3407,7 +3407,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "1650000000", "1650000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "1650000000", "1650000000", "0", true, "0", 22]
           },
           {
             "name": "orderChanged",
@@ -3436,7 +3436,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "1725000000", "1725000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "1725000000", "1725000000", "0", true, "0", 23]
           },
           {
             "name": "orderChanged",
@@ -3465,7 +3465,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "1800000000", "1800000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "1800000000", "1800000000", "0", true, "0", 24]
           },
           {
             "name": "orderChanged",
@@ -3494,7 +3494,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "1875000000", "1875000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "1875000000", "1875000000", "0", true, "0", 25]
           },
           {
             "name": "orderChanged",
@@ -3523,7 +3523,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "1950000000", "1950000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "1950000000", "1950000000", "0", true, "0", 26]
           },
           {
             "name": "orderChanged",
@@ -3552,7 +3552,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "2025000000", "2025000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "2025000000", "2025000000", "0", true, "0", 27]
           },
           {
             "name": "orderChanged",
@@ -3581,7 +3581,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "2100000000", "2100000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "2100000000", "2100000000", "0", true, "0", 28]
           },
           {
             "name": "orderChanged",
@@ -3610,7 +3610,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "2175000000", "2175000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "2175000000", "2175000000", "0", true, "0", 29]
           },
           {
             "name": "orderChanged",
@@ -3639,7 +3639,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "2250000000", "2250000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "2250000000", "2250000000", "0", true, "0", 30]
           },
           {
             "name": "orderChanged",
@@ -3668,7 +3668,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "2325000000", "2325000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "2325000000", "2325000000", "0", true, "0", 31]
           },
           {
             "name": "orderChanged",
@@ -3697,7 +3697,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "2400000000", "2400000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "2400000000", "2400000000", "0", true, "0", 32]
           },
           {
             "name": "orderChanged",
@@ -3726,7 +3726,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "2475000000", "2475000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "2475000000", "2475000000", "0", true, "0", 33]
           },
           {
             "name": "orderChanged",
@@ -3755,7 +3755,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "2550000000", "2550000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "2550000000", "2550000000", "0", true, "0", 34]
           },
           {
             "name": "orderChanged",
@@ -3784,7 +3784,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "2625000000", "2625000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "2625000000", "2625000000", "0", true, "0", 35]
           },
           {
             "name": "orderChanged",
@@ -3813,7 +3813,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "2700000000", "2700000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "2700000000", "2700000000", "0", true, "0", 36]
           },
           {
             "name": "orderChanged",
@@ -3842,7 +3842,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "2775000000", "2775000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "2775000000", "2775000000", "0", true, "0", 37]
           },
           {
             "name": "orderChanged",
@@ -3871,7 +3871,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "2850000000", "2850000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "2850000000", "2850000000", "0", true, "0", 38]
           },
           {
             "name": "orderChanged",
@@ -3900,7 +3900,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "2925000000", "2925000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "2925000000", "2925000000", "0", true, "0", 39]
           },
           {
             "name": "orderChanged",
@@ -3929,7 +3929,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "3000000000", "3000000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "3000000000", "3000000000", "0", true, "0", 40]
           },
           {
             "name": "orderChanged",
@@ -3958,7 +3958,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "3075000000", "3075000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "3075000000", "3075000000", "0", true, "0", 41]
           },
           {
             "name": "orderChanged",
@@ -3987,7 +3987,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "3150000000", "3150000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "3150000000", "3150000000", "0", true, "0", 42]
           },
           {
             "name": "orderChanged",
@@ -4016,7 +4016,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "3225000000", "3225000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "3225000000", "3225000000", "0", true, "0", 43]
           },
           {
             "name": "orderChanged",
@@ -4045,7 +4045,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "3300000000", "3300000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "3300000000", "3300000000", "0", true, "0", 44]
           },
           {
             "name": "orderChanged",
@@ -4074,7 +4074,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "3375000000", "3375000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "3375000000", "3375000000", "0", true, "0", 45]
           },
           {
             "name": "orderChanged",
@@ -4103,7 +4103,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "3450000000", "3450000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "3450000000", "3450000000", "0", true, "0", 46]
           },
           {
             "name": "orderChanged",
@@ -4132,7 +4132,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "3525000000", "3525000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "3525000000", "3525000000", "0", true, "0", 47]
           },
           {
             "name": "orderChanged",
@@ -4161,7 +4161,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "3600000000", "3600000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "3600000000", "3600000000", "0", true, "0", 48]
           },
           {
             "name": "orderChanged",
@@ -4190,7 +4190,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "3675000000", "3675000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "3675000000", "3675000000", "0", true, "0", 49]
           },
           {
             "name": "orderChanged",
@@ -4219,7 +4219,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "3750000000", "3750000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "3750000000", "3750000000", "0", true, "0", 50]
           },
           {
             "name": "orderChanged",
@@ -4248,7 +4248,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "3825000000", "3825000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "3825000000", "3825000000", "0", true, "0", 51]
           },
           {
             "name": "orderChanged",
@@ -4277,7 +4277,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "3900000000", "3900000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "3900000000", "3900000000", "0", true, "0", 52]
           },
           {
             "name": "orderChanged",
@@ -4306,7 +4306,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "3975000000", "3975000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "3975000000", "3975000000", "0", true, "0", 53]
           },
           {
             "name": "orderChanged",
@@ -4335,7 +4335,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "4050000000", "4050000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "4050000000", "4050000000", "0", true, "0", 54]
           },
           {
             "name": "orderChanged",
@@ -4364,7 +4364,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "4125000000", "4125000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "4125000000", "4125000000", "0", true, "0", 55]
           },
           {
             "name": "orderChanged",
@@ -4393,7 +4393,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "4200000000", "4200000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "4200000000", "4200000000", "0", true, "0", 56]
           },
           {
             "name": "orderChanged",
@@ -4422,7 +4422,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "4275000000", "4275000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "4275000000", "4275000000", "0", true, "0", 57]
           },
           {
             "name": "orderChanged",
@@ -4451,7 +4451,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "4350000000", "4350000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "4350000000", "4350000000", "0", true, "0", 58]
           },
           {
             "name": "orderChanged",
@@ -4480,7 +4480,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "4425000000", "4425000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "4425000000", "4425000000", "0", true, "0", 59]
           },
           {
             "name": "orderChanged",
@@ -4509,7 +4509,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "4500000000", "4500000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "4500000000", "4500000000", "0", true, "0", 60]
           },
           {
             "name": "orderChanged",
@@ -4538,7 +4538,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "4575000000", "4575000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "4575000000", "4575000000", "0", true, "0", 61]
           },
           {
             "name": "orderChanged",
@@ -4567,7 +4567,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "4650000000", "4650000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "4650000000", "4650000000", "0", true, "0", 62]
           },
           {
             "name": "orderChanged",
@@ -4596,7 +4596,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "4725000000", "4725000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "4725000000", "4725000000", "0", true, "0", 63]
           },
           {
             "name": "orderChanged",
@@ -4625,7 +4625,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "4800000000", "4800000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "4800000000", "4800000000", "0", true, "0", 64]
           },
           {
             "name": "orderChanged",
@@ -4654,7 +4654,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 900, -3, 4, "2000000", "2000000", "0", true]
+            "fields": [1, 1, 900, -3, 4, "2000000", "2000000", "0", true, "0", 1]
           },
           {
             "name": "lendChanged",
@@ -4729,12 +4729,12 @@
       "args": { "market": 1, "mode": 1, "side": 0, "amount": "90000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "90000000", "quote": "9011210963", "fee": "9011212", "levels": 1, "borrowed": "9020222175", "repaid": "0", "covers": 0, "stopped": 0 },
+        "result": { "base": "90000000", "quote": "9011210963", "fee": "9020232", "levels": 1, "borrowed": "9020231195", "repaid": "0", "covers": 0, "stopped": 0 },
         "transfers": [
-          { "token": 2, "from": "ex.ex.18.1", "to": "ex.carol.17.1", "amount": "9020222175", "memo": "Margin borrow", "data": { "v": 1, "w": "borrow", "mk": 1 } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.carol.17.1", "amount": "9020231195", "memo": "Margin borrow", "data": { "v": 1, "w": "borrow", "mk": 1 } },
           { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.carol.17.1", "amount": "89375586", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 801, "x": -3, "o": "0", "b": "90000000", "q": "9011210963", "t": "584115552256" } },
           { "token": 2, "from": "ex.carol.17.1", "to": "ex.ex.22.1", "amount": "8948730549", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "90000000", "q": "9011210963", "t": "584115552256" } },
-          { "token": 2, "from": "ex.carol.17.1", "to": "ex.ex.18.1", "amount": "71491626", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "90000000", "q": "9011210963", "f": "9011212", "t": "584115552256" } },
+          { "token": 2, "from": "ex.carol.17.1", "to": "ex.ex.18.1", "amount": "71500646", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "90000000", "q": "9011210963", "f": "9020232", "t": "584115552256" } },
           { "token": 1, "from": "ex.ex.18.1", "to": "ex.carol.17.1", "amount": "624414", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "90000000", "q": "9011210963", "t": "584115552256" } }
         ],
         "events": [
@@ -4744,15 +4744,15 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "999375586", "100062480414", "1000000000", "0", "9011212", 1135]
+            "fields": [1, "999375586", "100062480414", "1000000000", "0", "9020232", 1135]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "9020222175", "38741559244278988800", 50000, 1000, 0, "0", "0", "0", 0, 0, "590000000", "38741559244278988800", 1135, "0"]
+            "fields": [1, 2, "9020231195", "38741597984883998720", 50000, 1000, 0, "0", "0", "0", 0, 0, "590000000", "38741597984883998720", 1135, "0"]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 801, -3, 0, "10624414", "100000000", "1650749422219893722991", true]
+            "fields": [1, 1, 801, -3, 0, "10624414", "100000000", "1650749422219893722991", true, "8948730549", 1]
           },
           {
             "name": "traded",
@@ -4761,7 +4761,7 @@
               0,
               "90000000",
               "9011210963",
-              "9011212",
+              "9020232",
               "624414",
               1,
               { "m": 3359637504, "x": -25 },
@@ -4771,7 +4771,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["carol", 1, "590000000", "0", "0", "38741559244278988800", 0, "0", "0"]
+            "fields": ["carol", 1, "590000000", "0", "0", "38741597984883998720", 0, "0", "0"]
           }
         ]
       }
@@ -4818,11 +4818,11 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "999375586", "100062480414", "1000000000", "0", "9011254", 1138]
+            "fields": [1, "999375586", "100062480414", "1000000000", "0", "9020274", 1138]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "9020222217", "38741559244278988800", 50000, 1000, 0, "0", "6969600000", "0", 792, -3, "590000000", "38741559244278988800", 1138, "0"]
+            "fields": [1, 2, "9020231237", "38741597984883998720", 50000, 1000, 0, "0", "6969600000", "0", 792, -3, "590000000", "38741597984883998720", 1138, "0"]
           },
           {
             "name": "positionChanged",
@@ -4838,12 +4838,12 @@
       "args": { "market": 1, "mode": 1, "side": 0, "amount": "5000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "5000000", "quote": "500625000", "fee": "500625", "levels": 1, "borrowed": "501125625", "repaid": "0", "covers": 0, "stopped": 0 },
+        "result": { "base": "5000000", "quote": "500625000", "fee": "501127", "levels": 1, "borrowed": "501126127", "repaid": "0", "covers": 0, "stopped": 0 },
         "transfers": [
-          { "token": 2, "from": "ex.ex.18.1", "to": "ex.bob.17.1", "amount": "501125625", "memo": "Margin borrow", "data": { "v": 1, "w": "borrow", "mk": 1 } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.bob.17.1", "amount": "501126127", "memo": "Margin borrow", "data": { "v": 1, "w": "borrow", "mk": 1 } },
           { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.bob.17.1", "amount": "5000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 801, "x": -3, "o": "0", "b": "5000000", "q": "500625000", "t": "601295421440" } },
           { "token": 2, "from": "ex.bob.17.1", "to": "ex.ex.22.1", "amount": "500625000", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "5000000", "q": "500625000", "t": "601295421440" } },
-          { "token": 2, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "500625", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "5000000", "q": "500625000", "f": "500625", "t": "601295421440" } }
+          { "token": 2, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "501127", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "5000000", "q": "500625000", "f": "501127", "t": "601295421440" } }
         ],
         "events": [
           {
@@ -4852,15 +4852,15 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "999375586", "100062480414", "1000000000", "0", "9511886", 1139]
+            "fields": [1, "999375586", "100062480414", "1000000000", "0", "9521408", 1139]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "9521347857", "40893877401240760198", 50000, 1000, 0, "21173948661", "6969600000", "8", 792, -3, "15000000", "2152318156961771398", 1139, "0"]
+            "fields": [1, 2, "9521357379", "40893918297919352686", 50000, 1000, 0, "21173948661", "6969600000", "8", 792, -3, "15000000", "2152320313035353966", 1139, "0"]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 801, -3, 0, "5624414", "100000000", "1743098434738902165768", true]
+            "fields": [1, 1, 801, -3, 0, "5624414", "100000000", "1743098434738902165768", true, "9449355549", 1]
           },
           {
             "name": "traded",
@@ -4869,7 +4869,7 @@
               0,
               "5000000",
               "500625000",
-              "500625",
+              "501127",
               "0",
               1,
               { "m": 3359637504, "x": -25 },
@@ -4879,7 +4879,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "15000000", "0", "0", "2152318156961771398", 0, "0", "0"]
+            "fields": ["bob", 1, "15000000", "0", "0", "2152320313035353966", 0, "0", "0"]
           }
         ]
       }
@@ -4888,12 +4888,12 @@
       "time": 1140,
       "sender": "bob",
       "action": "toSpot",
-      "args": { "market": 1, "token": 1, "amount": "9422123" },
+      "args": { "market": 1, "token": 1, "amount": "9422117" },
       "expect": {
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 1, "from": "ex.bob.17.1", "to": "ex.bob.16.0", "amount": "9422123", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+          { "token": 1, "from": "ex.bob.17.1", "to": "ex.bob.16.0", "amount": "9422117", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
         ],
         "events": [
           {
@@ -4902,15 +4902,15 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "999375586", "100062480414", "1000000000", "0", "9511893", 1140]
+            "fields": [1, "999375586", "100062480414", "1000000000", "0", "9521415", 1140]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "9521347872", "40893877401240760198", 50000, 1000, 0, "42347897322", "6969600000", "16", 792, -3, "5577877", "2152318156961771398", 1140, "0"]
+            "fields": [1, 2, "9521357394", "40893918297919352686", 50000, 1000, 0, "42347897322", "6969600000", "16", 792, -3, "5577883", "2152320313035353966", 1140, "0"]
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "5577877", "0", "0", "2152318156961771398", 0, "0", "0"]
+            "fields": ["bob", 1, "5577883", "0", "0", "2152320313035353966", 0, "0", "0"]
           }
         ]
       }
@@ -4941,7 +4941,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 640, -3, 2, "0", "0", "0", false]
+            "fields": [1, 0, 640, -3, 2, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "orderChanged",
@@ -4961,20 +4961,20 @@
         "result": null,
         "transfers": [
           { "token": 2, "from": "ex.bob.16.0", "to": "ex.bob.17.1", "amount": "600000000", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } },
-          { "token": 2, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "501125626", "memo": "Margin repayment", "data": { "v": 1, "w": "repay", "mk": 1 } }
+          { "token": 2, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "501126128", "memo": "Margin repayment", "data": { "v": 1, "w": "repay", "mk": 1 } }
         ],
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "999375586", "100062480414", "1000000000", "0", "9511894", 1140]
+            "fields": [1, "999375586", "100062480414", "1000000000", "0", "9521416", 1140]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "9020222247", "38741559244278988800", 50000, 1000, 0, "42347897322", "6969600000", "16", 792, -3, "590000000", "38741559244278988800", 1140, "0"]
+            "fields": [1, 2, "9020231267", "38741597984883998720", 50000, 1000, 0, "42347897322", "6969600000", "16", 792, -3, "590000000", "38741597984883998720", 1140, "0"]
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "5577877", "98874374", "0", "0", 0, "0", "0"]
+            "fields": ["bob", 1, "5577883", "98873872", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -5024,7 +5024,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "2400000000", "2400000000", "0", true]
+            "fields": [1, 0, 600, -3, 3, "2400000000", "2400000000", "0", true, "0", 32]
           },
           {
             "name": "orderChanged",
@@ -5206,7 +5206,7 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "999375586", "100062480414", "1000000000", "0", "9533545", 4740]
+            "fields": [1, "999375586", "100062480414", "1000000000", "0", "9543067", 4740]
           },
           {
             "name": "debtChanged",
@@ -5214,11 +5214,11 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "9020273732", "38741559244278988800", 49087, 4600, 0, "79005295942410", "6969600000", "29850", 792, -3, "590000000", "38741559244278988800", 4740, "0"]
+            "fields": [1, 2, "9020282752", "38741597984883998720", 49087, 4600, 0, "79005295942410", "6969600000", "29850", 792, -3, "590000000", "38741597984883998720", 4740, "0"]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 600, -3, 3, "0", "0", "0", false]
+            "fields": [1, 0, 600, -3, 3, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "orderChanged",
@@ -5365,7 +5365,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 900, -3, 4, "0", "0", "0", false]
+            "fields": [1, 1, 900, -3, 4, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "lendChanged",
@@ -5392,10 +5392,10 @@
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998900000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 2, "amount": "9900000000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 1, "amount": "9999999422123", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 1, "amount": "9999999422117", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 2, "amount": "9999400000000", "terms": 35 },
-      { "address": "ex.bob.17.1", "token": 1, "amount": "5577877", "terms": 37 },
-      { "address": "ex.bob.17.1", "token": 2, "amount": "98874374", "terms": 37 },
+      { "address": "ex.bob.17.1", "token": 1, "amount": "5577883", "terms": 37 },
+      { "address": "ex.bob.17.1", "token": 2, "amount": "98873872", "terms": 37 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "9999500000000", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.carol.17.1", "token": 1, "amount": "590000000", "terms": 37 },
@@ -5405,17 +5405,17 @@
       { "address": "ex.erin.16.0", "token": 1, "amount": "1000000000000", "terms": 35 },
       { "address": "ex.erin.16.0", "token": 2, "amount": "1000000000000", "terms": 35 },
       { "address": "ex.ex.18.1", "token": 1, "amount": "999375586", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "91051770077", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "91051770579", "terms": 33 },
       { "address": "ex.ex.19.4298965784", "token": 2, "amount": "6969600000", "terms": 1 },
       { "address": "ex.ex.19.4315743009", "token": 1, "amount": "5624414", "terms": 1 },
       { "address": "ex.ex.22.1", "token": 2, "amount": "9449355549", "terms": 33 }
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "999375586", "quote": "100062480414", "feeBase": "0", "feeQuote": "9533545", "shares": "1000000000" } }
+            "market": { "pool": { "base": "999375586", "quote": "100062480414", "feeBase": "0", "feeQuote": "9543067", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },
@@ -5470,7 +5470,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "100000000", "acc0": "0", "remaining": "5624414", "claimable": "9449355548", "open": true }
+                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "100000000", "acc0": "0", "remaining": "5624414", "claimable": "9449355549", "open": true }
                 }
               ]
             }
@@ -5703,7 +5703,7 @@
             "market": {
               "debt": [
                 { "token": 1, "debt": "0", "shares": "0", "ratePpm": 47500, "stepped": 4600, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null, "due": "0" },
-                { "token": 2, "debt": "9020273732", "shares": "38741559244278988800", "ratePpm": 49087, "stepped": 4600, "noticeUntil": 0, "acc": "79005295942410", "lendIn": "6969600000", "owed": "29850", "lost": "0", "earning": { "m": 792, "x": -3 }, "weakest": { "collateral": "590000000", "shares": "38741559244278988800" }, "due": "0" }
+                { "token": 2, "debt": "9020282752", "shares": "38741597984883998720", "ratePpm": 49087, "stepped": 4600, "noticeUntil": 0, "acc": "79005295942410", "lendIn": "6969600000", "owed": "29850", "lost": "0", "earning": { "m": 792, "x": -3 }, "weakest": { "collateral": "590000000", "shares": "38741597984883998720" }, "due": "0" }
               ]
             }
           }
@@ -5819,7 +5819,7 @@
         "answer": {
           "me": {
             "position": {
-              "held": { "base": "5577877", "quote": "98874374" },
+              "held": { "base": "5577883", "quote": "98873872" },
               "debtShares": ["0", "0"],
               "lendOrders": 0,
               "due": { "base": "0", "quote": "0" }
@@ -5833,7 +5833,7 @@
           "me": {
             "position": {
               "held": { "base": "590000000", "quote": "0" },
-              "debtShares": ["0", "38741559244278988800"],
+              "debtShares": ["0", "38741597984883998720"],
               "lendOrders": 0,
               "due": { "base": "0", "quote": "0" }
             }
@@ -5857,7 +5857,7 @@
         "query": "me(user: \"bob\") { margin(market: 1) }",
         "answer": {
           "me": {
-            "margin": ["5577877", "98874374"]
+            "margin": ["5577883", "98873872"]
           }
         }
       },

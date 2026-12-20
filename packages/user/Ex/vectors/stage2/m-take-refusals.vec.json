@@ -3,7 +3,7 @@
   "name": "m-take-refusals",
   "rules": ["9m", "6m"],
   "note": "Rule 9m's refusals in the order written, with MARGIN open: `no market`; `bad side`; `zero amount`; `bad price`; then `filled too little` and `nothing done` as rule 9 (before any borrow is looked at); `borrowing not open` last. Rule 6m: an order in margin mode is `margin cannot rest`, whatever else is wrong with it.",
-  "config": { "max_levels": 32, "open": 1 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 1 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -211,10 +211,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000" } }
+            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },

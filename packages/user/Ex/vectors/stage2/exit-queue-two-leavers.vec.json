@@ -3,7 +3,7 @@
   "name": "exit-queue-two-leavers",
   "rules": ["18", "18s", "18b", "I12"],
   "note": "Two leavers, pro rata. Alice asks to leave with 30,000,000 shares; after one slice of 600 s bob, who entered the pool before, asks to leave with 10,000,000 and gets stake units at the queue's rate then (floor(shares * QS / QR), so his units stand for the same shares each as alice's). Two more slices are shared by stake. Both claim: each is paid floor(stake * (qacc - acc0) / 2^160) and burns the retired shares that are theirs; alice's second claim in the block is `nothing to claim`.",
-  "config": { "max_levels": 32, "open": 32 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 32 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -280,10 +280,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "119875044", "quote": "11987504400", "feeBase": "0", "feeQuote": "0", "shares": "119875044" } }
+            "market": { "pool": { "base": "119875044", "quote": "11987504400", "feeBase": "0", "feeQuote": "0", "shares": "119875044", "product": "1437002617400193600" } }
           }
         }
       },

@@ -68,6 +68,7 @@ export function App() {
     // The newest rows of the history are held open here, whichever tab shows. One that could not be read is not an empty one.
     const tail = useLive(`history:${who}`, user ? () => hooks.history(null, null, null, HISTORY_PAGE, null) : null);
     const unread = tail && isUnread(tail) ? tail.unread : null;
+    const kept = useLive(`kept:${who}`, user ? () => hooks.history_state : null) ?? { behind: false, failed: null };
 
     // Dark, light or the device's: the person's setting.
     useEffect(() => {
@@ -200,9 +201,9 @@ export function App() {
                 <Account
                     market={market} orders={orders} extras={extras} stops={stops} balances={balances} marginBalances={marginBalances} positions={positions}
                     pending={pending} mode={mode} margin={margin} tab={atab} setTab={setAtab} marked={marked} setMarked={mark}
-                    punit={punit} setPunit={setPunit} pages={pages} tail={tail && !isUnread(tail) ? tail : null} unread={unread !== null}
+                    punit={punit} setPunit={setPunit} pages={pages} tail={tail && !isUnread(tail) ? tail : null} unread={unread !== null} kept={kept}
                 />
-                <Details market={market} book={book} stamp={stamp} margin={margin} orders={orders} extras={extras} unread={unread} />
+                <Details market={market} book={book} stamp={stamp} margin={margin} orders={orders} extras={extras} unread={unread ?? kept.failed} />
             </main>
             <Sheets sheet={sheet} close={() => setSheet(null)} market={market} balances={balances} listed={listed} marginBalances={marginBalances} orders={orders} extras={extras} />
             {toasted}

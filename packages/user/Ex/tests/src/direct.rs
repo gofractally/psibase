@@ -1,7 +1,7 @@
 //! Direct tests: what a vector cannot express.
 
 use super::bench::*;
-use crate::rules::{level_row, paid_row, pool_row};
+use crate::rules::{level_row, paid_row, pool_row, spot};
 use crate::OrderInput;
 use psibase::services::tokens::Address;
 use psibase::*;
@@ -29,7 +29,7 @@ fn the_pinned_pool_leg_moves_the_tokens_it_says(chain: Chain) -> Result<(), Erro
     let t = b.take(bob, market, 0, 0, 1_000_000, ratio(801, 8), 0);
     assert_eq!(
         (t.u64("base"), t.u64("quote"), t.u64("fee"), t.u64("levels")),
-        (624_414, 62_480_414, 62_481, 0)
+        (624_414, 62_480_414, 62_543, 0)
     );
     assert_eq!(
         t.sent.len(),
@@ -38,11 +38,17 @@ fn the_pinned_pool_leg_moves_the_tokens_it_says(chain: Chain) -> Result<(), Erro
         t.sent
     );
     assert_eq!(b.spot(bob, base), had_base + 624_414);
-    assert_eq!(b.spot(bob, quote), had_quote - 62_542_895);
+    assert_eq!(b.spot(bob, quote), had_quote - 62_542_957);
     let p = b.pool(market);
     assert_eq!(
-        (p.x, p.y, p.fx, p.fy),
-        (999_375_586, 100_062_480_414, 0, 62_481)
+        (p.x, p.y, p.fx, p.fy, p.k),
+        (
+            999_375_586,
+            100_062_480_414,
+            0,
+            62_543,
+            100_000_000_000_000_000_000
+        )
     );
     b.sound();
     Ok(())
@@ -148,6 +154,184 @@ fn cancel_all_answers_how_many_and_whether_more_remain(chain: Chain) -> Result<(
     assert!(b.order(his[32]).is_some());
     assert_eq!(answer(b.cancel_all(bob, market)), (1, Some(false)));
     assert!(b.order(his[32]).is_none() && b.order(hers).is_some());
+    b.sound();
+    Ok(())
+}
+
+/// Point 6, (b), THE LEAST TAKE, on a chain: the configuration's figure
+/// held to one whole token of the token paid with, which for a buy is the
+/// quote token at the precision the market's row keeps; the queries say
+/// both. By hand (0.1%: the fee of `a` is ceil(a / 999); a fresh pool of
+/// 10^9 : 10^9 sells `d` for d + 1): the base has 8 decimals, so the
+/// figure of 10,000 binds a sell; the quote has 2, so one whole token, 100
+/// atoms, binds a buy.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_least_take_is_the_configurations_held_to_one_whole_token(chain: Chain) -> Result<(), Error> {
+    let mut b = Bench::new(chain);
+    let (alice, bob) = (b.account("alice"), b.account("bob"));
+    let (base, quote) = (b.token(8, true), b.token(2, true));
+    for who in [alice, bob] {
+        b.fund(who, base, 2_000_000_000);
+        b.fund(who, quote, 2_000_000_000);
+    }
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 1_000_000_000, 1000)
+        .id() as u32;
+    assert_eq!((b.market(market).bp, b.market(market).qp), (8, 2));
+    let says = |b: &Bench| {
+        super::queries::ask(
+            &b.chain,
+            None,
+            "{ public { config { minTake } market(id: 1) { basePrecision quotePrecision } } }",
+        )
+        .unwrap()
+    };
+    let said = |least: u64| {
+        serde_json::json!({ "public": {
+            "config": { "minTake": least },
+            "market": { "basePrecision": 8, "quotePrecision": 2 }
+        } })
+    };
+    assert_eq!(says(&b), said(10_000));
+    // The read of an order says the least itself (`leastTake`), of the token
+    // its side pays with: a sell in base (8 places: the figure), a buy in
+    // quote (2 places: one whole token).
+    let least = |b: &Bench, side: &str| {
+        let order = format!(
+            "{{ market: {market}, side: {side}, amount: 1, limit: {{ quote: 1, base: 1 }} }}"
+        );
+        super::queries::ask(
+            &b.chain,
+            None,
+            &format!("{{ public {{ quote(order: {order}, atLeast: 0) {{ leastTake }} }} }}"),
+        )
+        .unwrap()["public"]["quote"]["leastTake"]
+            .clone()
+    };
+    assert_eq!(
+        (least(&b, "SELL"), least(&b, "BUY")),
+        (serde_json::json!(10_000), serde_json::json!(100))
+    );
+    let (any_buy, any_sell) = (ratio(u64::MAX, 1), ratio(1, u64::MAX));
+    let too_small = Some("order too small");
+    // A buy of 97 costs 98 and a fee of 1: 99 quote atoms, under one whole
+    // token. A buy of 98 costs 99 and 1: one whole token.
+    assert_eq!(
+        b.take(bob, market, 0, 0, 97, any_buy, 0).refused.as_deref(),
+        too_small
+    );
+    let t = b.take(bob, market, 0, 0, 98, any_buy, 0);
+    assert_eq!((t.u64("base"), t.u64("quote"), t.u64("fee")), (98, 99, 1));
+    // A sell of 9,989 and its fee of 10 are 9,999 base atoms, under the
+    // figure; of 9,990, 10,000 (the pool, now 999,999,902 : 1,000,000,099,
+    // pays 9,990 for them). The read says of each what the action then does.
+    let quoted = |b: &Bench, amount: u64| {
+        let order = format!(
+            "{{ market: {market}, side: SELL, amount: {amount}, limit: {{ quote: 1, base: 1000000 }} }}"
+        );
+        super::queries::ask(
+            &b.chain,
+            None,
+            &format!("{{ public {{ quote(order: {order}, atLeast: 0) {{ refused }} }} }}"),
+        )
+        .unwrap()["public"]["quote"]["refused"]
+            .clone()
+    };
+    assert_eq!(
+        (quoted(&b, 9_989), quoted(&b, 9_990)),
+        (
+            serde_json::json!("order too small"),
+            serde_json::Value::Null
+        )
+    );
+    assert_eq!(
+        b.take(bob, market, 0, 1, 9_989, any_sell, 0)
+            .refused
+            .as_deref(),
+        too_small
+    );
+    let t = b.take(bob, market, 0, 1, 9_990, any_sell, 0);
+    assert_eq!(
+        (t.u64("base"), t.u64("quote"), t.u64("fee")),
+        (9_990, 9_990, 10)
+    );
+    // Rule 11b: only `ex`; the figure set is the figure used (50: under one
+    // whole token of either token). The pool is 1,000,009,892 : 999,990,109
+    // and sells `d` for d: 48 and its fee are 49, 49 and its fee are 50.
+    assert_eq!(b.set_min_take(bob, 1).refused.as_deref(), Some("not owner"));
+    b.set_min_take(EX, 50).ok();
+    assert_eq!(says(&b), said(50));
+    assert_eq!(
+        (least(&b, "SELL"), least(&b, "BUY")),
+        (serde_json::json!(50), serde_json::json!(50))
+    );
+    assert_eq!(
+        b.take(bob, market, 0, 0, 48, any_buy, 0).refused.as_deref(),
+        too_small
+    );
+    let t = b.take(bob, market, 0, 0, 49, any_buy, 0);
+    assert_eq!((t.u64("base"), t.u64("quote"), t.u64("fee")), (49, 49, 1));
+    b.sound();
+    Ok(())
+}
+
+/// SHOWN = PAID (point 6; the walk's own case). An ask ALONE in its
+/// generation is filled in part: the buyer paid for the fill rounded up to
+/// an atom, and the figure by the order's shares rounds that atom away
+/// again. The read's `claimable` (a person's "To collect") is what the
+/// claim then pays, to the atom: all the generation is due. So it is
+/// again after the claim, for a second fill and the cancel.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn an_order_alone_in_its_generation_is_shown_what_its_claim_pays(
+    chain: Chain,
+) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    // An odd number of atoms at 100.125: a fill of a part of it is paid no whole share of 2^64.
+    let ask = b.post(bob, market, 1, 300_001, ratio(801, 8)).u64("order");
+    let shown = |b: &Bench| {
+        let query = format!("{{ me(user: \"{bob}\") {{ order(id: {ask}) {{ claimable }} }} }}");
+        super::queries::ask(&b.chain, Some(bob), &query).unwrap()["me"]["order"]["claimable"]
+            .as_u64()
+            .expect("an order")
+    };
+    // (how many orders its generation has, what the generation is due, the figure by the order's shares)
+    let rows = |b: &Bench| {
+        let o = b.order(ask).expect("the order");
+        let g = b
+            .gens()
+            .into_iter()
+            .find(|g| (g.market, g.side, g.rank, g.g) == (o.market, o.side, o.rank, o.g))
+            .expect("the order's generation");
+        (
+            g.n,
+            g.due,
+            crate::math::earned(o.s, g.acc, o.acc0).expect("it fits"),
+        )
+    };
+    // alice buys through the pool and into the ask: 200,001 of it, paid 20,025,101 (rounded up).
+    b.take(alice, market, 0, 0, 824_415, ratio(801, 8), 0).ok();
+    let (n, due, by_shares) = rows(&b);
+    assert_eq!(
+        (n, due, by_shares),
+        (1, 20_025_101, 20_025_100),
+        "the case: alone, and the figure by shares an atom under what the generation is due"
+    );
+    assert_eq!(shown(&b), due, "shown is not what the claim pays");
+    let had = b.spot(bob, quote);
+    b.claim(bob, ask).ok();
+    assert_eq!(b.spot(bob, quote) - had, due, "paid is not what was shown");
+    assert_eq!((shown(&b), rows(&b).1), (0, 0), "paid, and nothing since");
+    // A second fill, of 50,001 for 5,006,351: the cancel pays what is shown, to the atom.
+    b.take(alice, market, 0, 0, 50_001, ratio(801, 8), 0).ok();
+    let (n, due, by_shares) = rows(&b);
+    assert_eq!((n, due, by_shares), (1, 5_006_351, 5_006_350));
+    assert_eq!(shown(&b), due, "shown is not what the cancel pays");
+    let had = b.spot(bob, quote);
+    b.cancel(bob, ask).ok();
+    assert_eq!(b.spot(bob, quote) - had, due, "paid is not what was shown");
     b.sound();
     Ok(())
 }
@@ -466,6 +650,8 @@ fn markets_are_found_by_pair_and_by_share_token(chain: Chain) -> Result<(), Erro
 #[psibase::test_case(packages("Tokens", "Ex"))]
 fn what_nobody_has_a_share_of_in_a_closed_level_goes_to_the_pot(chain: Chain) -> Result<(), Error> {
     let (mut b, alice, bob, base, quote) = world(chain);
+    // (Small amounts: the least take is set to one atom, as the small-amount vectors set it.)
+    b.set_min_take(EX, 1).ok();
     let market = b
         .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
         .id() as u32;
@@ -535,13 +721,17 @@ fn what_nobody_has_a_share_of_in_a_closed_level_goes_to_the_pot(chain: Chain) ->
     Ok(())
 }
 
-/// E5 for an OPEN generation (list 12): when its last order leaves, the
-/// rounding atom it still owes goes to the pot, its row is removed, one
-/// event says it is gone (R 0, S 0, closed), and the next order at the
-/// price starts a new generation.
+/// E5 for an OPEN generation (list 12): when its last order leaves, its
+/// row is removed, one event says it is gone (R 0, S 0, closed), and the
+/// next order at the price starts a new generation. POINT 6, 3: that last
+/// order, alone in the generation, is paid ALL the generation is still
+/// due, the atom the rounding of the others left with it: nothing goes
+/// from PAID to the pool's pot.
 #[psibase::test_case(packages("Tokens", "Ex"))]
 fn an_emptied_open_generation_is_swept_and_removed(chain: Chain) -> Result<(), Error> {
     let (mut b, alice, bob, base, quote) = world(chain);
+    // (Small amounts: the least take is set to one atom, as the small-amount vectors set it.)
+    b.set_min_take(EX, 1).ok();
     let market = b
         .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
         .id() as u32;
@@ -554,24 +744,30 @@ fn an_emptied_open_generation_is_swept_and_removed(chain: Chain) -> Result<(), E
     let second = b.post(alice, market, 0, 2000, ratio(799, 8)).u64("order");
     b.take(alice, market, 0, 1, 1001, ratio(799, 8), 1001).ok();
     b.sound();
-    b.cancel(bob, first).ok();
+    // The level was paid 1,001 base. Bob has a third of the shares:
+    // floor(333.67) = 333, and he shares the generation, so that is it.
+    let c = b.cancel(bob, first);
+    let paid = |c: &Done| -> Vec<(Address, u64)> {
+        c.sent
+            .iter()
+            .filter(|s| s.from == paid_row(EX, market))
+            .map(|s| (s.to.clone(), s.amount))
+            .collect()
+    };
+    assert_eq!(paid(c.ok()), vec![(spot(EX, bob), 333)]);
     assert_eq!(b.gens().len(), 1);
+    assert_eq!((b.gens()[0].due, b.gens()[0].n), (668, 1));
     let pot = b.pool(market).fx;
+    // Alice's order is alone now: by its shares it earned floor(667.33) =
+    // 667; it is paid all 668, and the pot gets nothing.
     let c = b.cancel(alice, second);
-    let dust: Vec<&Sent> = c
-        .ok()
-        .sent
-        .iter()
-        .filter(|s| s.from == paid_row(EX, market))
-        .filter(|s| s.to == pool_row(EX, market))
-        .collect();
     assert_eq!(
-        dust.len(),
-        1,
-        "what the generation still owed goes to the pool: {:#?}",
+        paid(c.ok()),
+        vec![(spot(EX, alice), 668)],
+        "the order alone in its generation is paid all it is due: {:#?}",
         c.sent
     );
-    assert_eq!(b.pool(market).fx, pot + dust[0].amount);
+    assert_eq!(b.pool(market).fx, pot);
     assert_eq!(b.at(base, paid_row(EX, market)), 0);
     assert!(
         b.gens().is_empty(),
@@ -641,7 +837,7 @@ fn a_trade_says_the_price_its_final_fill_reached(chain: Chain) -> Result<(), Err
     assert_eq!(t.u64("levels"), 1);
     assert_eq!(said(&t), serde_json::json!({ "m": 801u64 << 22, "x": -25 }));
     // A sell after it ends in the pool again.
-    let t = b.take(alice, market, 0, 1, 1000, ratio(1, 8), 0);
+    let t = b.take(alice, market, 0, 1, 100_000, ratio(1, 8), 0);
     let p = b.pool(market);
     let reached = crate::math::px_of_pool(p.x, p.y);
     assert_eq!(
@@ -689,9 +885,10 @@ fn an_ask_that_earned_more_than_a_u64_since_it_joined_is_paid(chain: Chain) -> R
         .u64("order")
     };
     let first = ask(&mut b, 3);
-    // 997,952 from the pool for 487,281,250, and ONE atom at the level for P.
-    let t = b.take(bob, market, 0, 0, 997_953, ratio(P, 1), 0);
-    assert_eq!(t.u64("quote"), P + 487_281_250);
+    // 999,999 from the pool, all but its last atom (N6), for 1,000,000 * 999,999, and ONE atom at the
+    // level for P.
+    let t = b.take(bob, market, 0, 0, 1_000_000, ratio(P, 1), 0);
+    assert_eq!(t.u64("quote"), P + 999_999_000_000);
     let had = b.spot(mallory, quote);
     b.claim(mallory, first).ok();
     assert_eq!(b.spot(mallory, quote) - had, P);
@@ -763,11 +960,14 @@ fn a_bid_that_earned_more_than_a_u64_since_it_joined_is_paid(chain: Chain) -> Re
         )
         .u64("order");
     assert_eq!(had - b.spot(mallory, quote), 512);
-    // 487,519,785 through the pool (997,952 quote: down to its floor of 2,048) and D1 into the level for 256.
-    let t = b.take(bob, market, 0, 1, 487_519_785 + D1, bottom(), 0);
+    // 10^12 - 1,000,000 through the pool (999,999 quote: on its kept product, 10^12, the pool then holds
+    // 10^12 base atoms to its last quote atom, and no base more is handed to it) and D1 into the level
+    // for 256.
+    let through = 1_000_000_000_000 - 1_000_000;
+    let t = b.take(bob, market, 0, 1, through + D1, bottom(), 0);
     assert_eq!(
         (t.u64("base"), t.u64("quote")),
-        (487_519_785 + D1, 997_952 + 256)
+        (through + D1, 999_999 + 256)
     );
     let had = b.spot(mallory, base);
     b.claim(mallory, order).ok();

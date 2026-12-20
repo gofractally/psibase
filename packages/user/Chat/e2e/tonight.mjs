@@ -346,6 +346,8 @@ for (const p of [A, B]) {
         // HOME'S OWN LIST OF THE STORE has a row for each app; "See all" opens the store itself. Whichever shows Chat.
         const row = page.locator(`#store:not([hidden]) [data-store-app="${APP}"] a.store-about`).first();
         const all = page.locator("#store:not([hidden]) #store-all").first();
+        // (That list is behind the App Store's icon on Home's home screen.)
+        const icon = page.locator('#track .slot[data-key="appstore"] .launch').first();
         // A NEW ACCOUNT'S FIRST SCREEN IS A WELCOME PAGE (Profile's: a name and a picture, or "Not now"). The person
         // answers it as it offers, "Not now", and each one after it the same way, until Home shows its own screen.
         const welcomes = [];
@@ -353,6 +355,10 @@ for (const p of [A, B]) {
             "Home's App Store list",
             async () => {
                 if ((await row.isVisible().catch(() => false)) || (await all.isVisible().catch(() => false))) return true;
+                if (await icon.isVisible().catch(() => false)) {
+                    await press(page, icon, "Home, the App Store's icon").catch(() => "?");
+                    return false;
+                }
                 const welcome = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().includes(`.${root}/welcome.html`));
                 if (welcome && (await welcome.locator("#skip").isVisible().catch(() => false))) {
                     welcomes.push(await press(page, welcome.locator("#skip"), "the welcome page").catch(() => "?"));

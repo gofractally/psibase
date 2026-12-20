@@ -165,37 +165,103 @@ fn back_rounds_against_the_one_who_typed_it() {
 /// The fee is rounded up, and is at least one atom on anything.
 #[test]
 fn the_fee_rounds_up() {
-    assert_eq!(fee(62_480_414, 1000), 62_481);
-    assert_eq!(fee(1_000_000, 1000), 1000);
-    assert_eq!(fee(1_000_001, 1000), 1001);
+    // The part of what is handed over, inside it: ceil(a * f / (10^6 - f)).
+    let fee = |a, ppm| fee(a, ppm, Faults::NONE);
+    assert_eq!(fee(62_480_414, 1000), 62_543);
+    assert_eq!(fee(1_000_000, 1000), 1002);
+    assert_eq!(fee(999_000, 1000), 1000);
+    assert_eq!(fee(999_001, 1000), 1001);
     assert_eq!(fee(1, 1000), 1);
     assert_eq!(fee(1, 0), 0);
     assert_eq!(fee(0, 100_000), 0);
-    assert_eq!(fee(u64::MAX, 100_000), 1_844_674_407_370_955_162);
+    assert_eq!(fee(9, 100_000), 1);
+    assert_eq!(fee(10, 100_000), 2);
+    assert_eq!(fee(u64::MAX, 100_000), 2_049_638_230_412_172_402);
+    // The tested model's own two first takes (vectors/tested): a buy that
+    // costs 150,150,151 and a sell of 1,000,000, at 0.1%.
+    assert_eq!(fee(150_150_151, 1000), 150_301);
+    // What is handed over, fee included, pays the fee's part of ITSELF.
+    for (a, ppm) in [
+        (1u64, 1u32),
+        (999, 3000),
+        (123_456_789, 2500),
+        (1 << 62, 100_000),
+    ] {
+        let fe = fee(a, ppm) as u128;
+        let handed = a as u128 + fe;
+        assert!(fe * 1_000_000 >= handed * ppm as u128, "{a} {ppm}");
+        assert!(
+            (fe - 1) * 1_000_000 < (handed - 1) * ppm as u128,
+            "{a} {ppm}"
+        );
+    }
 }
 
-/// The pool's two legs (TS 3): a buyer pays ceil(Y dx / (X - dx)), a seller
-/// receives floor(Y dx / (X + dx)).
+/// The pool's two legs, priced from the product it keeps (point 6, 2): a
+/// buyer pays ceil(k / (X - dx)) - Y, a seller receives
+/// Y - min(ceil(k / (X + dx)), Y).
 #[test]
 fn the_pool_rounds_for_itself() {
-    assert_eq!(
-        buy_cost(1_000_000_000, 100_000_000_000, 624_414, NONE),
-        62_480_414
-    );
-    assert_eq!(
-        sell_proceeds(1_000_000_000, 100_000_000_000, 624_414, NONE),
-        62_402_435
-    );
-    assert_eq!(buy_cost(3, 10, 1, NONE), 5);
-    assert_eq!(sell_proceeds(3, 10, 1, NONE), 2);
-    assert_eq!(buy_cost(1000, 1000, 999, NONE), 999_000);
+    // The tested model's own first takes (vectors/tested): 1,000,000 base
+    // bought from and sold to a pool of 1,000,000,000 : 150,000,000,000.
+    let (x, y) = (1_000_000_000u64, 150_000_000_000u64);
+    let k = x as u128 * y as u128;
+    assert_eq!(buy_cost(x, y, k, 1_000_000, NONE), 150_150_151);
+    assert_eq!(sell_proceeds(x, y, k, 1_000_000, NONE), 149_850_149);
+    // By hand: 3 : 10, k = 30. One bought: ceil(30 / 2) - 10 = 5; one
+    // sold: 10 - ceil(30 / 4) = 2.
+    assert_eq!(buy_cost(3, 10, 30, 1, NONE), 5);
+    assert_eq!(buy_cost(3, 10, 30, 2, NONE), 20);
+    assert_eq!(sell_proceeds(3, 10, 30, 1, NONE), 2);
+    assert_eq!(buy_cost(1000, 1000, 1_000_000, 999, NONE), 999_000);
+    // THE ATOM A LEG ROUNDS IS GIVEN BACK BY THE NEXT. 3 : 10 after one
+    // was sold stands at 4 : 8 (8 = ceil(30 / 4): the pool kept half an
+    // atom's worth). Priced from the reserves as they stand the next atom
+    // sold would be paid floor(8 / 5) = 1 and one bought would cost
+    // ceil(8 / 3) = 3; from the kept product they are 8 - ceil(30 / 5) = 2
+    // and ceil(30 / 3) - 8 = 2.
+    assert_eq!(sell_proceeds(4, 8, 30, 1, NONE), 2);
+    assert_eq!(buy_cost(4, 8, 30, 1, NONE), 2);
+    // After any number of legs the quote is ceil(k / the base): a walk
+    // there and back ends where one leg would.
+    let (mut wx, mut wy) = (x, y);
+    for (buy, dx) in [
+        (true, 777_777u64),
+        (false, 123_456),
+        (true, 5),
+        (false, 999_999),
+        (true, 345_673),
+    ] {
+        if buy {
+            wy += buy_cost(wx, wy, k, dx, NONE) as u64;
+            wx -= dx;
+        } else {
+            wy -= sell_proceeds(wx, wy, k, dx, NONE);
+            wx += dx;
+        }
+        assert_eq!(wy as u128, k.div_ceil(wx as u128));
+        assert!(wx as u128 * wy as u128 >= k);
+    }
+    assert_eq!((wx, wy), (x, y), "back where it started, to the atom");
+    // A leg never costs less than nothing, and a sell is never paid more
+    // than the pool holds over its last atom.
+    // 1,000 : 1 after one atom was sold for nothing stands at 1,001 : 1,
+    // and the pool holds more than k asks. By the formula the next atom
+    // bought would cost ceil(1000 / 1000) - 1 = 0: a buy costs at least
+    // one atom, whatever it buys.
+    assert_eq!(sell_proceeds(1000, 1, 1000, 1, NONE), 0);
+    assert_eq!(buy_cost(1001, 1, 1000, 1, NONE), 1);
+    assert_eq!(buy_cost(1001, 1, 1000, 0, NONE), 0);
+    assert_eq!(buy_cost(1001, 1, 1000, 501, NONE), 1);
+    assert_eq!(buy_cost(1001, 1, 1000, 502, NONE), 2);
     // Larger than any u64 quote: the cost is still exact.
+    let top = u64::MAX as u128 * u64::MAX as u128;
     assert_eq!(
-        buy_cost(u64::MAX, u64::MAX, u64::MAX - 1, NONE),
-        u64::MAX as u128 * (u64::MAX as u128 - 1)
+        buy_cost(u64::MAX, u64::MAX, top, u64::MAX - 1, NONE),
+        top - u64::MAX as u128
     );
     assert_eq!(
-        sell_proceeds(u64::MAX, u64::MAX, u64::MAX, NONE),
+        sell_proceeds(u64::MAX, u64::MAX, top, u64::MAX, NONE),
         u64::MAX / 2
     );
     assert_eq!((mul_div_ceil(7, 3, 2), mul_div_floor(7, 3, 2)), (11, 10));
@@ -242,9 +308,6 @@ fn the_minimum_order() {
     let p = Price { m: 801, x: -3 };
     assert!(too_small(12, p, 4, NONE) && !too_small(13, p, 4, NONE));
     assert_eq!(min_base(p, 4), 13);
-    assert_eq!(MIN_Y, 2048);
-    assert_eq!(min_x(4), 10_000);
-    assert_eq!(min_x(0), 2048);
     assert_eq!(largest(1000, |v| v * v <= 5000), 70);
     assert_eq!(largest(1000, |_| false), 0);
     assert_eq!(largest(1000, |_| true), 1000);
@@ -346,25 +409,168 @@ fn the_printed_price_by_hand() {
             x: -94
         }
     );
-    // The pool at its base floor (N6: 2048 atoms at precision 0) against
-    // all the quote there is: just under 2^53.
-    assert_eq!(min_x(0), 2048);
-    assert_eq!(
-        px(u64::MAX, 2048),
-        Px {
-            m: 4_294_967_295,
-            x: 21
-        }
-    );
-    // ... and at precision 8 against the quote floor of 2048 atoms.
-    let floor8 = min_x(8) as u64;
-    let got = px(MIN_ATOMS, floor8);
+    // Those are pools there may be (N6: one atom is the least of a reserve).
+    // Anywhere between, the price printed is the largest not above the ratio.
+    let got = px(2048, 100_000_000);
     assert!(
-        px_not_above(got.m as u128, got.x, MIN_ATOMS, floor8)
-            && !px_not_above(got.m as u128 + 1, got.x, MIN_ATOMS, floor8)
+        px_not_above(got.m as u128, got.x, 2048, 100_000_000)
+            && !px_not_above(got.m as u128 + 1, got.x, 2048, 100_000_000)
     );
     assert_eq!(Px::floor(0, 5), None);
     assert_eq!(Px::floor(5, 0), None);
+}
+
+/// N6: one atom of each token is the least a pool holds, and no rule keeps
+/// more. The last atom of the base is not for sale; a sell is paid under
+/// all the quote there is, whatever is sold; nothing else bounds a leg.
+#[test]
+fn the_least_pool() {
+    let any_buy = [Bound::Ratio(Ratio {
+        quote: u64::MAX,
+        base: 1,
+    })];
+    let any_sell = [Bound::Ratio(Ratio {
+        quote: 1,
+        base: u64::MAX,
+    })];
+    // A buy of all there is takes all but one atom, down from any size.
+    for (x, y) in [
+        (2u64, 1u64),
+        (5, 7),
+        (2048, 2048),
+        (10_000, 3),
+        (1 << 40, 5),
+    ] {
+        let k = x as u128 * y as u128;
+        assert_eq!(
+            buy_pool_leg(x, y, k, u64::MAX, &any_buy, NONE, |_, _| true),
+            x - 1,
+            "a buy of all of {x} : {y}"
+        );
+        // That leg leaves the whole product in the quote: k : 1.
+        assert_eq!(y as u128 + buy_cost(x, y, k, x - 1, NONE), k, "{x} : {y}");
+    }
+    // The last atom has no price: nothing is bought from a pool of one.
+    assert_eq!(
+        buy_pool_leg(1, 1 << 40, 1 << 40, u64::MAX, &any_buy, NONE, |_, _| true),
+        0
+    );
+    let top = Price { m: M_MAX, x: X_MAX };
+    assert!(!bid_crosses_pool(1, 1, top, NONE));
+    // Two atoms at 2 : 1, k = 2: the limit of a bid at 2 is
+    // isqrt(floor(2 / 2)) + 1 = 2, the reserve is not above it: it rests.
+    // A bid at 4 has the limit isqrt(0) + 1 = 1: one atom is bought first.
+    assert!(!bid_crosses_pool(2, 2, Price { m: 512, x: -8 }, NONE));
+    assert!(bid_crosses_pool(2, 2, Price { m: 512, x: -7 }, NONE));
+    // A sell's pool leg ends where the pool is down to its last quote atom
+    // (the tested model's limit of 1 where no order rests): the base reserve
+    // goes up to k and no further, for all the quote but one atom. One base
+    // atom less leaves a second quote atom; one more would buy nothing more.
+    for (x, y) in [(1u64, 2u64), (5, 7), (3, 2048), (2048, 1 << 40)] {
+        let k = x as u128 * y as u128;
+        let dx = sell_pool_leg(x, y, k, u64::MAX, &any_sell, NONE, |_, _| true);
+        assert_eq!(dx as u128, k - x as u128, "all {x} : {y} pays for");
+        assert_eq!(sell_proceeds(x, y, k, dx, NONE), y - 1, "{x} : {y}");
+        assert_eq!(sell_proceeds(x, y, k, dx - 1, NONE), y - 2, "{x} : {y}");
+        assert_eq!(sell_proceeds(x, y, k, dx + 1, NONE), y - 1, "{x} : {y}");
+    }
+    // A pool at its last quote atom buys nothing: there is no leg.
+    assert_eq!(
+        sell_pool_leg(1, 1, 1, u64::MAX, &any_sell, NONE, |_, _| true),
+        0
+    );
+    assert_eq!(sell_last_room(4096, 1, 4096, NONE), 0);
+    // 500 : 3 that keeps 1,000 holds more than its product asks: the room
+    // is still up to the reserve k, and 3 - ceil(1000 / 1000) = 2 is paid.
+    assert_eq!(sell_last_room(500, 3, 1000, NONE), 500);
+    assert_eq!(sell_proceeds(500, 3, 1000, 500, NONE), 2);
+    // A product past any amount there is: the amount is the bound.
+    assert_eq!(
+        sell_last_room(1, u64::MAX, u64::MAX as u128, NONE),
+        u64::MAX - 1
+    );
+    assert_eq!(
+        sell_last_room(7, u64::MAX, 7 * u64::MAX as u128, NONE),
+        u64::MAX
+    );
+}
+
+/// The hand-over (point 6, 4): where a pool leg ends before an order, on
+/// the kept product. The figures are the tested model's own (its `v_lim`;
+/// vectors/tested): the first pool, an ask at 150.25 and a bid at 149.75.
+#[test]
+fn the_hand_over() {
+    assert_eq!(
+        [
+            0u128,
+            1,
+            2,
+            3,
+            4,
+            15,
+            16,
+            17,
+            (1 << 64) - 1,
+            1 << 64,
+            u128::MAX
+        ]
+        .map(isqrt),
+        [0, 1, 1, 1, 2, 3, 4, 4, u32::MAX as u64, 1 << 32, u64::MAX]
+    );
+    for v in [
+        99u128,
+        100,
+        101,
+        (1 << 100) - 1,
+        1 << 100,
+        3 << 101,
+        149_999_999_999_999_999_999,
+    ] {
+        let r = isqrt(v) as u128;
+        assert!(r * r <= v && (r + 1) * (r + 1) > v, "isqrt({v})");
+    }
+    let (x, y) = (1_000_000_000u64, 150_000_000_000u64);
+    let k = x as u128 * y as u128;
+    let ask = Price { m: 601, x: -2 };
+    let bid = Price { m: 599, x: -2 };
+    // An ask at 150.25: the base reserve's limit is isqrt(floor(k / 150.25)) + 1.
+    assert_eq!(base_limit(k, ask), Some(999_167_707));
+    assert_eq!(buy_room(x, k, ask, NONE), 832_293);
+    // A bid at 149.75: the quote reserve's limit is isqrt(floor(k * 149.75)) + 1,
+    // and the leg hands in base up to the reserve ceil(k / limit).
+    assert_eq!(quote_limit(k, bid), Some(149_874_947_874));
+    assert_eq!(sell_room(x, y, k, bid, NONE), 834_377);
+    let none: [Bound; 0] = [];
+    let before_ask = [Bound::Price(ask)];
+    let before_bid = [Bound::Price(bid)];
+    assert_eq!(
+        buy_pool_leg(x, y, k, u64::MAX, &before_ask, NONE, |_, _| true),
+        832_293
+    );
+    assert_eq!(buy_cost(x, y, k, 832_293, NONE), 124_947_944);
+    assert_eq!(
+        sell_pool_leg(x, y, k, u64::MAX, &before_bid, NONE, |_, _| true),
+        834_377
+    );
+    assert_eq!(sell_proceeds(x, y, k, 834_377, NONE), 125_052_209);
+    // At the hand-over the level comes first: no further leg, either way,
+    // and an order at that price no longer crosses the pool.
+    let bx = x - 832_293;
+    assert_eq!(buy_room(bx, k, ask, NONE), 0);
+    assert!(!bid_crosses_pool(bx, k, ask, NONE));
+    assert!(bid_crosses_pool(bx + 1, k, ask, NONE));
+    let (sx, sy) = (x + 834_377, y - 125_052_209);
+    assert_eq!(sell_room(sx, sy, k, bid, NONE), 0);
+    assert!(!ask_crosses_pool(sx, sy, k, bid, NONE));
+    assert!(ask_crosses_pool(x, y, k, bid, NONE));
+    // A leg the order's own size ends is not the hand-over's business.
+    assert_eq!(buy_pool_leg(x, y, k, 5, &before_ask, NONE, |_, _| true), 5);
+    assert_eq!(sell_pool_leg(x, y, k, 7, &none, NONE, |_, _| true), 7);
+    // A price so far off that its limit is over every reserve: no leg.
+    let far = Price { m: M_MIN, x: X_MIN };
+    assert_eq!(buy_room(u64::MAX, u128::MAX, far, NONE), 0);
+    let top = Price { m: M_MAX, x: X_MAX };
+    assert_eq!(sell_room(1, u64::MAX, u128::MAX, top, NONE), 0);
 }
 
 /// A grid price is exact in the printed form, and a pool that stands

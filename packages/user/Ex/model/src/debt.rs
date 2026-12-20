@@ -41,13 +41,10 @@ pub fn sellable(r: u64, floor: u64) -> u64 {
     r.saturating_sub(floor)
 }
 
-/// The floor of the pool's reserve of token `t` (0: base, `MINX`; 1: quote, `MINY`).
-pub fn floor_of(bp: u8, t: usize) -> u64 {
-    if t == 0 {
-        min_x(bp) as u64
-    } else {
-        MIN_Y
-    }
+/// The floor of the pool's reserve of token `t`: one atom of each token (N6, 20 Dec: stage
+/// 1's `MIN_RESERVE`; before, `MINX` of the base and `MINY` of the quote).
+pub fn floor_of(_bp: u8, _t: usize) -> u64 {
+    MIN_RESERVE
 }
 
 /// C3: one step of the rate. `sd`, `r`: the debt and the pool's reserve of
@@ -1391,12 +1388,11 @@ impl Run {
         }
         // What the floors allow of it, and (B1, and the slice itself) the debt limit.
         let fits = |run: &Run, n: u64, limit: bool| -> bool {
-            let m = &run.m.markets[&mk];
             let [x, y] = run.m.reserves_less(mk, n);
             // (19 Dec, ruling C: with `limit` the trial asks what the slice asks: the floors,
             // the debt limit on what the pool can sell, I16 for the weakest of each token.)
-            x as u128 >= min_x(m.bp)
-                && y >= MIN_Y
+            x >= MIN_RESERVE
+                && y >= MIN_RESERVE
                 && (!limit || run.m.slice_fits(mk, &run.m.slice_cut(mk), x, y))
         };
         let within = self.m.s2.leaver == LeaverTrial::WithinLimit;
@@ -1713,14 +1709,15 @@ impl Run {
     /// Figures only: the caller sends the transfers.
     fn sale(&mut self, mk: u32, t: usize, target: u64, held_c: u64, o: &SaleOpts) -> R<Sale> {
         let f = self.f();
-        let (ppm, bp) = (self.m.markets[&mk].fee_ppm, self.m.markets[&mk].bp);
+        let ppm = self.m.markets[&mk].fee_ppm;
         let sell = t == 1;
         let (side, book) = if sell { (SELL, BID) } else { (BUY, ASK) };
         let mut s = Sale::default();
         let mut left = held_c;
         let mut used = 0u32;
         // The most that can be paid with its fee on top.
-        let afford = |left: u64| largest(left, |a| a as u128 + fee(a, ppm) as u128 <= left as u128);
+        let afford =
+            |left: u64| largest(left, |a| a as u128 + fee(a, ppm, f) as u128 <= left as u128);
         if o.bounded {
             self.k2_start(mk, !sell);
         }
@@ -1748,7 +1745,12 @@ impl Run {
                     continue;
                 }
             }
-            let (x, y) = (self.m.markets[&mk].x, self.m.markets[&mk].y);
+            // (Point 6, 2 and 4: a cover's pool legs are priced from the kept product and
+            // hand over to a level as a take's do.)
+            let (x, y, k) = {
+                let m = &self.m.markets[&mk];
+                (m.x, m.y, m.k)
+            };
             let band = if o.bounded {
                 self.band2(mk, x, y)
             } else if let Some(slow) = o.worst {
@@ -1802,23 +1804,23 @@ impl Run {
                 }
                 break;
             }
-            let pool_beats_level = level.is_none_or(|(k, _)| {
-                let p = Price::from_rank(k.2);
+            let pool_beats_level = level.is_none_or(|(key, _)| {
+                let p = Price::from_rank(key.2);
                 if sell {
-                    quote_ceil_wide(x, p) < w(y)
+                    sell_room(x, y, k, p, f) > 0
                 } else {
-                    quote_floor_wide(x, p) > w(y)
+                    buy_room(x, k, p, f) > 0
                 }
             });
             if pool_beats_level {
                 let mut bounds: Vec<Bound> = o.limit.iter().map(|l| Bound::Ratio(*l)).collect();
-                if let Some((k, _)) = level {
-                    bounds.push(Bound::Price(Price::from_rank(k.2)));
+                if let Some((key, _)) = level {
+                    bounds.push(Bound::Price(Price::from_rank(key.2)));
                 }
                 if sell {
                     // The least `dx` that raises what is needed.
                     let room = u64::MAX - x;
-                    let reach = largest(room, |dx| sell_proceeds(x, y, dx, f) < need)
+                    let reach = largest(room, |dx| sell_proceeds(x, y, k, dx, f) < need)
                         .saturating_add(1)
                         .min(room);
                     // Rule 15 (run 5): the pool's price after the leg is not under the
@@ -1827,13 +1829,13 @@ impl Run {
                         o.own
                             .is_none_or(|e| e.pool(true, w(x).add(w(dx)), w(y - dy)))
                     };
-                    let free = sell_pool_leg(x, y, reach, &bounds, f, |dx, dy| {
+                    let free = sell_pool_leg(x, y, k, reach, &bounds, f, |dx, dy| {
                         band.sell(x, y, dx, dy) && even(dx, dy)
                     });
                     let dx = free.min(afford(left));
-                    let dy = sell_proceeds(x, y, dx, f);
+                    let dy = sell_proceeds(x, y, k, dx, f);
                     if dx > 0 && dy > 0 {
-                        let fe = fee(dx, ppm);
+                        let fe = fee(dx, ppm, f);
                         // Rule 15, the exact test: a leg that would leave the position
                         // weaker is not made, and the sale ends.
                         if o.own.is_some_and(|e| {
@@ -1865,18 +1867,18 @@ impl Run {
                         });
                         continue;
                     }
-                    if sell_proceeds(x, y, free, f) > 0 {
+                    if sell_proceeds(x, y, k, free, f) > 0 {
                         // The pool would trade; the collateral cannot pay for it.
                         s.out_of_collateral = true;
                         break;
                     }
                     if o.bounded
                         && band.bounds()
-                        && free < sell_pool_leg(x, y, reach, &bounds, f, even)
+                        && free < sell_pool_leg(x, y, k, reach, &bounds, f, even)
                     {
                         s.stopped = 3;
                     } else if o.own.is_some()
-                        && free < sell_pool_leg(x, y, reach, &bounds, f, |_, _| true)
+                        && free < sell_pool_leg(x, y, k, reach, &bounds, f, |_, _| true)
                     {
                         // The break-even cut the pool leg (at or before the band's edge).
                         even_ends(&mut s);
@@ -1887,16 +1889,17 @@ impl Run {
                         o.own
                             .is_none_or(|e| e.pool(false, w(x - dx), w(y).add(w(dy))))
                     };
-                    let free = buy_pool_leg(x, y, need, bp, &bounds, f, |dx, dy| {
+                    let free = buy_pool_leg(x, y, k, need, &bounds, f, |dx, dy| {
                         band.buy(x, y, dx, dy) && even(dx, dy)
                     });
                     let dx = largest(free, |dx| {
-                        let dy = buy_cost(x, y, dx, f);
-                        dy <= u64::MAX as u128 && dy + fee(dy as u64, ppm) as u128 <= left as u128
+                        let dy = buy_cost(x, y, k, dx, f);
+                        dy <= u64::MAX as u128
+                            && dy + fee(dy as u64, ppm, f) as u128 <= left as u128
                     });
                     if dx > 0 {
-                        let dy = narrow(buy_cost(x, y, dx, f))?;
-                        let fe = fee(dy, ppm);
+                        let dy = narrow(buy_cost(x, y, k, dx, f))?;
+                        let fe = fee(dy, ppm, f);
                         if o.own.is_some_and(|e| {
                             !e.holds(held_c - left + dy + fe, s.raised.saturating_add(dx))
                         }) {
@@ -1932,11 +1935,11 @@ impl Run {
                     }
                     if o.bounded
                         && band.bounds()
-                        && free < buy_pool_leg(x, y, need, bp, &bounds, f, even)
+                        && free < buy_pool_leg(x, y, k, need, &bounds, f, even)
                     {
                         s.stopped = 3;
                     } else if o.own.is_some()
-                        && free < buy_pool_leg(x, y, need, bp, &bounds, f, |_, _| true)
+                        && free < buy_pool_leg(x, y, k, need, &bounds, f, |_, _| true)
                     {
                         even_ends(&mut s);
                     }
@@ -1947,12 +1950,13 @@ impl Run {
             let pool_sells_none = |need: u64| {
                 if sell {
                     let room = u64::MAX - x;
-                    let reach = largest(room, |dx| sell_proceeds(x, y, dx, f) < need)
+                    let reach = largest(room, |dx| sell_proceeds(x, y, k, dx, f) < need)
                         .saturating_add(1)
                         .min(room);
-                    sell_proceeds(x, y, sell_pool_leg(x, y, reach, &[], f, |_, _| true), f) == 0
+                    let most = sell_pool_leg(x, y, k, reach, &[], f, |_, _| true);
+                    sell_proceeds(x, y, k, most, f) == 0
                 } else {
-                    buy_pool_leg(x, y, need, bp, &[], f, |_, _| true) == 0
+                    buy_pool_leg(x, y, k, need, &[], f, |_, _| true) == 0
                 }
             };
             // The level leg; a round that makes no leg ends the sale.
@@ -1977,13 +1981,13 @@ impl Run {
             if o.cover && !f.has(Fault::CoverPaysAnyLevel) && !f.has(Fault::LevelEndsCover) {
                 let reached = if sell {
                     let room = u64::MAX - x;
-                    let reach = largest(room, |dx| sell_proceeds(x, y, dx, f) < need)
+                    let reach = largest(room, |dx| sell_proceeds(x, y, k, dx, f) < need)
                         .saturating_add(1)
                         .min(room);
-                    let by_price = largest(reach, |dx| sell_within(x, y, dx, Bound::Price(p), f));
-                    sell_proceeds(x, y, by_price, f) == 0
+                    let by_price = reach.min(sell_room(x, y, k, p, f));
+                    sell_proceeds(x, y, k, by_price, f) == 0
                 } else {
-                    !buy_within(x, y, 1, Bound::Price(p), f)
+                    buy_room(x, k, p, f) == 0
                 };
                 if !reached {
                     s.dry = pool_sells_none(need);
@@ -2004,7 +2008,7 @@ impl Run {
                     free,
                     largest(free, |d| {
                         quote_ceil(d, p)
-                            .is_some_and(|q| q as u128 + fee(q, ppm) as u128 <= left as u128)
+                            .is_some_and(|q| q as u128 + fee(q, ppm, f) as u128 <= left as u128)
                     }),
                 )
             };
@@ -2033,7 +2037,7 @@ impl Run {
                     gen.acc.checked_add(acc_step(gives, gen.s)).is_some()
                         && gen.due.checked_add(gives).is_some()
                         && unclaimed.checked_add(gives).is_some()
-                        && pot.checked_add(fee(gives, ppm)).is_some()
+                        && pot.checked_add(fee(gives, ppm, f)).is_some()
                 })
             };
             if nothing || unfit {
@@ -2056,7 +2060,7 @@ impl Run {
             } else {
                 (quote_ceil(d, p).ok_or("overflow")?, d)
             };
-            let fe = fee(gives, ppm);
+            let fe = fee(gives, ppm, f);
             // Rule 15, the exact test (before K2 counts the leg).
             if o.own.is_some_and(|e| {
                 !e.holds(
@@ -2567,7 +2571,7 @@ impl Run {
         *ds = 0;
         let mut left = drop;
         let m = self.m.markets.get_mut(&mk).expect("market");
-        let floor = if t == 0 { min_x(m.bp) as u64 } else { MIN_Y };
+        let floor = MIN_RESERVE;
         let (pot, reserve) = if t == 0 {
             (&mut m.fx, &mut m.x)
         } else {
@@ -2584,6 +2588,11 @@ impl Run {
         let from_reserve = left.min(reserve.saturating_sub(floor));
         *reserve -= from_reserve;
         left -= from_reserve;
+        if from_reserve > 0 {
+            // A loss the reserve bore is no trade: the kept product is set again from the
+            // reserves as they stand (point 6, 2).
+            m.k = m.x as u128 * m.y as u128;
+        }
         let d = &mut self.m.s2.markets.get_mut(&mk).expect("market").debt[t];
         d.lost = add(d.lost, left)?;
         self.x2.losses.push((mk, t, drop, left));

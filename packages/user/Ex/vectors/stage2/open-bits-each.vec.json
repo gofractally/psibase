@@ -3,7 +3,7 @@
   "name": "open-bits-each",
   "rules": ["20"],
   "note": "Rule 20 on a build that has MARGIN (1), BAND (2), BORROW (4), COVER (8), LEND (16) and QUEUE (32): only `ex`; each bit the build lacks is `not built` (the parts of 2g: 64, 128, 256, 512; and 1024, which is no part); LEND without BORROW is `missing part` (16 alone, 17: the build has lend orders, so these are not `not built`); each bit it has opens (event 17 says `open`, `built` and `borrowSince`); LEND opens with BORROW and may be cleared (the last two steps); MARGIN, BAND and QUEUE are never cleared once set (`missing part`); BORROW opens only with BAND, COVER and QUEUE; COVER is never cleared once set; BORROW may be cleared and opened again (`borrowSince` is the time of the last opening); the same bits again are accepted.",
-  "config": { "max_levels": 32, "open": 0 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 0 },
   "tokens": [],
   "accounts": ["bob"],
   "funds": [],

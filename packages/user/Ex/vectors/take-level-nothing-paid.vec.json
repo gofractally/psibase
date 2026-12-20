@@ -3,7 +3,7 @@
   "name": "take-level-nothing-paid",
   "rules": ["9", "TS H2", "TS G1"],
   "note": "TS H2: a sell's level leg that would pay nothing is not made and the take ends. A bid at 0.125: a sell of 7 would receive floor(0.875) = 0: `nothing done`; a sell of 8 receives 1 and pays the fee 1 on top.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 0, "listable": true },
     { "id": 2, "precision": 0, "listable": true }
@@ -32,7 +32,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 0, 0]
+            "fields": [1, 1, 2, 1000, 3, 0, 0, 0]
           },
           {
             "name": "poolChanged",
@@ -57,7 +57,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 512, -12, 0, "100", "100", "0", true]
+            "fields": [1, 0, 512, -12, 0, "100", "100", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -93,7 +93,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 512, -12, 0, "99", "100", "1475739525896764129", true]
+            "fields": [1, 0, 512, -12, 0, "99", "100", "1475739525896764129", true, "8", 1]
           },
           {
             "name": "traded",
@@ -128,10 +128,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000000", "quote": "125000", "feeBase": "1", "feeQuote": "0", "shares": "1000000" } }
+            "market": { "pool": { "base": "1000000", "quote": "125000", "feeBase": "1", "feeQuote": "0", "shares": "1000000", "product": "125000000000" } }
           }
         }
       },
@@ -172,7 +172,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 512, "x": -12 }, "generation": 0, "shares": "100", "acc0": "0", "remaining": "99", "claimable": "7", "open": true }
+                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 512, "x": -12 }, "generation": 0, "shares": "100", "acc0": "0", "remaining": "99", "claimable": "8", "open": true }
                 }
               ]
             }

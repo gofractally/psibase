@@ -43,7 +43,7 @@ pub fn words(refused: &str) -> String {
         "filled too little" => "Not filled whole at that price",
         "nothing done" => "Nothing to trade at this price",
         "too many orders" => "Order limit reached",
-        "pool too small" => "Amounts too small for a pool",
+        "pool too small" => "A pool cannot be left empty",
         other => {
             let mut c = other.chars();
             return c
@@ -60,25 +60,33 @@ pub fn what_word(what: &str) -> &str {
     match what {
         "DEPOSIT" => "Deposit",
         "WITHDRAW" => "Withdraw",
-        "PLACE" => "Order placed",
-        "FILL" => "Trade",
-        "PAY" => "Paid",
-        "FEE" => "Fee",
-        "CLAIM" => "Collected",
-        "CANCEL" => "Order cancelled",
         "ENTER" => "Enter pool",
         "EXIT" => "Exit pool",
-        "OTHER" => "Other",
         other => other,
     }
 }
 
-/// A line of the history: a trade is said by its side, as the page says it.
-fn traded_word(e: &HistoryRow) -> &str {
-    match (e.what.as_str(), e.avg, e.side.as_deref()) {
-        ("FILL", Some(_), Some("SELL")) => "Sold",
-        ("FILL", Some(_), Some(_)) => "Bought",
-        _ => what_word(&e.what),
+/// A trade the person made, by its side; proceeds paid to them, of one
+/// order (which the line then names) or of the orders one "Cancel all"
+/// cancelled: the page's words (components/account.tsx).
+pub const BOUGHT: &str = "Bought";
+pub const SOLD: &str = "Sold";
+pub const PAID_OUT: &str = "Order paid out";
+pub const PAID_OUT_ALL: &str = "Cancelled orders paid out";
+/// One "cancel all" cancels 32 orders at the most: what is said when it is applied, with none of the person's
+/// left open in that market and with some; and the note that stands while one of those is open.
+pub const CANCELLED_ALL: &str = "Orders cancelled";
+pub const CANCELLED_MORE: &str = "Orders cancelled, more are still open";
+pub const MORE_OPEN: &str = "More orders are still open. Press C again.";
+
+/// A line of the history, as the page says it.
+fn line_word(e: &HistoryRow) -> String {
+    match (e.what.as_str(), e.side.as_deref(), e.order) {
+        ("FILL", Some("SELL"), _) => SOLD.into(),
+        ("FILL", _, _) => BOUGHT.into(),
+        ("PAYOUT", _, Some(order)) => format!("{PAID_OUT} #{order}"),
+        ("PAYOUT", _, None) => PAID_OUT_ALL.into(),
+        _ => what_word(&e.what).into(),
     }
 }
 
@@ -294,9 +302,15 @@ pub struct HistoryRow {
     pub what: String,
     pub market: Option<u32>,
     pub side: Option<String>,
+    /// A payout: the order paid (none: several, summed). A trade: the order it left resting.
+    pub order: Option<u64>,
     pub token: u32,
     pub amount: u64,
     pub incoming: bool,
+    /// A payout: what was paid of each token of the market (none: nothing of it). A pool entered or left:
+    /// what was pooled of each.
+    pub base: Option<u64>,
+    pub quote: Option<u64>,
     /// What the person paid or got a unit, over all of the action: (quote, base). A trade's only.
     pub avg: Option<(u64, u64)>,
 }
@@ -316,7 +330,10 @@ pub struct Quoted {
     pub rests_at: Option<P>,
     pub rests: u64,
     pub returned: u64,
+    /// The smallest limit order at its price, base atoms.
     pub minimum: u64,
+    /// The least a market order on this side hands over, atoms of the token it pays with.
+    pub least_take: u64,
     pub refused: Option<String>,
 }
 
@@ -431,6 +448,8 @@ pub enum Ask {
         at_least: u64,
     },
     Cancel(u64),
+    /// Every order of the person's in one market (32 at the most a call).
+    CancelAll(u32),
     /// The time of a resting order, and whether the app may cancel it then with no key pressed.
     SetExpiry {
         order: u64,
@@ -467,6 +486,7 @@ impl Ask {
         match self {
             Ask::PlaceLimit(_) | Ask::Take { .. } => "Order placed",
             Ask::Cancel(_) => "Order cancelled",
+            Ask::CancelAll(_) => CANCELLED_ALL,
             Ask::SetExpiry { auto: true, .. } => "Cancels at that time",
             Ask::SetExpiry { .. } => "Asks at that time",
             Ask::Claim(_) => "Collected",
@@ -513,6 +533,19 @@ pub struct Model {
     pub mine_known: bool,
     pub history: Vec<HistoryRow>,
     pub history_known: bool,
+    /// The history shown is not what the exchange holds now: a line of the person's last action may be
+    /// missing, or its last read did not come (the plugin's `historyState`). Marked as a picture that is
+    /// not live is, with the same key.
+    pub history_stale: bool,
+    /// "Cancel all" was pressed on the Orders screen and waits for Enter: the market. Any other key keeps the
+    /// orders.
+    pub asking_all: Option<u32>,
+    /// A "cancel all" was applied and its receipt said that more of the person's orders are still open in that
+    /// market: the market, and the newest order they had there at the press. The note stands while one of
+    /// those is open.
+    pub more: Option<(u32, u64)>,
+    /// The "cancel all" on its way: its market, and the newest order of the person's there at the press.
+    all_sent: Option<(u32, u64)>,
     pub order: OrderForm,
     pub pool: PoolForm,
     pub fund: FundForm,
@@ -529,6 +562,9 @@ pub struct Model {
     pub done: &'static str,
     /// The device's clock, seconds, as the terminal said it with the last key: an order's time is counted from it.
     pub now: u32,
+    /// The terminal's width in cells (0: not said). A list wider than it lets its lesser columns give way
+    /// ([`table`]).
+    pub cols: u16,
 }
 
 /// An answer's data. A FIELD THAT FAILED is null in it and its words are in `$failed`: what the other
@@ -553,6 +589,32 @@ macro_rules! data {
             Err(why) => Err(why.to_string()),
         })
     };
+}
+
+/// What still rests of an order and what of it is ready to collect, as the Orders screen and the history
+/// say them: THE PAGE'S FIGURES. What rests is said in the base whichever side (a bid's row holds quote: what
+/// that buys at the order's price, rounded down, the page's `baseFloor`); what is to collect is what the order
+/// gets, the quote of a sell and the base of a buy.
+fn order_figures(model: &Model, m: &MarketRow, o: &OrderRow) -> (String, String) {
+    let px = Px::of(m);
+    let figure = |atoms: u64, places: u32, token: &Token| {
+        format!(
+            "{} {}",
+            amount(atoms, places, places),
+            model.token_label(token)
+        )
+    };
+    if o.side == "SELL" {
+        (
+            figure(o.remaining, px.bp, &m.base),
+            figure(o.claimable, px.qp, &m.quote),
+        )
+    } else {
+        (
+            figure(base_floor(o.remaining, o.price), px.bp, &m.base),
+            figure(o.claimable, px.bp, &m.base),
+        )
+    }
 }
 
 fn side_word(side: &str) -> &'static str {
@@ -610,6 +672,25 @@ impl Model {
             name: None,
             precision: 0,
         })
+    }
+
+    /// More of the person's orders are still open in `market` after a "cancel all" there.
+    fn more_in(&self, market: u32) -> bool {
+        self.more.is_some_and(|(of, up_to)| {
+            of == market
+                && self
+                    .orders
+                    .iter()
+                    .any(|o| o.market == market && o.id <= up_to)
+        })
+    }
+
+    /// The market "cancel all" is offered for: the chosen order's, where the person has more than one order
+    /// or the note of an earlier "cancel all" stands.
+    fn all_of(&self) -> Option<u32> {
+        let market = self.orders.get(self.chosen)?.market;
+        let here = self.orders.iter().filter(|o| o.market == market).count();
+        (here > 1 || self.more_in(market)).then_some(market)
     }
 
     fn row(&self, id: u32) -> Option<&MarketRow> {
@@ -866,14 +947,24 @@ impl Model {
                             what: e.what,
                             market: e.market,
                             side: e.side,
+                            order: e.order,
                             token: e.token,
                             amount: e.amount,
                             incoming: e.incoming,
+                            base: e.base,
+                            quote: e.quote,
                             avg: e.avg.map(|a| (a.quote, a.base)),
                         })
                         .collect();
                     self.history_known = true;
                 }
+                // (A history of which nothing could be read is not available, which says more: above.)
+                self.history_stale = !self
+                    .unread
+                    .iter()
+                    .any(|(screen, _)| *screen == Screen::History)
+                    && d.history_state
+                        .is_some_and(|s| s.behind || s.failed.is_some());
             }),
             Slot::Price => data!(price, item, failed).map(|d| {
                 self.order.parsed = d.parse_price.flatten().map(|p| Parsed {
@@ -894,6 +985,7 @@ impl Model {
                     rests: q.rests,
                     returned: q.returned,
                     minimum: q.minimum,
+                    least_take: q.least_take,
                     refused: q.refused,
                 });
             }),
@@ -935,6 +1027,7 @@ impl Model {
                 screen: self.screen,
                 open: self.open,
                 market: self.market.take(),
+                cols: self.cols,
                 ..Model::default()
             };
             if matches!(self.screen, Screen::Order | Screen::Pool | Screen::Fund) {
@@ -984,18 +1077,28 @@ impl Model {
         if self.sending {
             return Vec::new();
         }
+        // "CANCEL ALL" IS ASKED FIRST: Enter sends it; any other key keeps the orders and does nothing else.
+        if let Some(market) = self.asking_all.take() {
+            if key != "Enter" {
+                return Vec::new();
+            }
+            let newest = self.orders.iter().filter(|o| o.market == market);
+            self.all_sent = Some((market, newest.map(|o| o.id).max().unwrap_or(0)));
+            return self.ask(Ask::CancelAll(market));
+        }
         let listed = matches!(
             self.screen,
             Screen::Markets | Screen::Orders | Screen::Balances | Screen::History
         );
         match (self.screen, key) {
             (_, "r") if !self.not_live.is_empty() => return vec![Ask::Refresh],
-            // (The history that could not be read is asked for again by the same key.)
+            // (The history that could not be read, or is not live, is asked for again by the same key.)
             (Screen::History, "r")
-                if self
-                    .unread
-                    .iter()
-                    .any(|(screen, _)| *screen == Screen::History) =>
+                if self.history_stale
+                    || self
+                        .unread
+                        .iter()
+                        .any(|(screen, _)| *screen == Screen::History) =>
             {
                 return vec![Ask::Refresh]
             }
@@ -1037,6 +1140,13 @@ impl Model {
                     "l" if o.claimable > 0 => self.ask(Ask::Claim(o.id)),
                     _ => Vec::new(),
                 };
+            }
+            (Screen::Orders, "C") => {
+                if let Some(market) = self.all_of() {
+                    self.asking_all = Some(market);
+                    self.message.clear();
+                    self.failed = false;
+                }
             }
             (Screen::Balances, "d" | "w") => {
                 if let Some(b) = self.balances.get(self.chosen) {
@@ -1193,12 +1303,7 @@ impl Model {
                 }
                 .to_string(),
             ),
-            (
-                _,
-                Some(Quoted {
-                    refused: Some(why), ..
-                }),
-            ) => Some(words(why)),
+            (_, Some(q)) => refused_words(self, m, q),
             _ => None,
         };
         if let Some(why) = refused {
@@ -1281,9 +1386,18 @@ impl Model {
     /// word said: the lists follow the plugin's answers.
     pub fn heard(&mut self, heard: Heard) {
         self.sending = false;
+        let all = self.all_sent.take();
         match heard {
             Ok(r) if r.state == state::APPLIED => {
-                self.say(Ok(self.done.to_string()));
+                // (One "cancel all" cancels 32 orders at the most: its receipt says whether more are open.)
+                let left = all.filter(|_| r.more == Some(true));
+                if all.is_some() {
+                    self.more = left;
+                }
+                self.say(Ok(match left {
+                    Some(_) => CANCELLED_MORE.to_string(),
+                    None => self.done.to_string(),
+                }));
                 match self.screen {
                     Screen::Order => {
                         self.order = OrderForm {
@@ -1305,9 +1419,12 @@ impl Model {
     }
 
     pub fn hint(&self) -> &'static str {
+        if self.asking_all.is_some() {
+            return "Enter cancel all · Esc keep them";
+        }
         match self.screen {
             Screen::Markets => "↑↓ choose · Enter open · 1-4 tabs · q leave",
-            Screen::Orders => "↑↓ choose · c cancel · l collect · a at its time · 1-4 tabs · q leave",
+            Screen::Orders => "↑↓ choose · c cancel · C cancel all · l collect · a at its time · 1-4 tabs · q leave",
             Screen::Balances => "↑↓ choose · d deposit · w withdraw · 1-4 tabs · q leave",
             Screen::History => "1-4 tabs · q leave",
             Screen::Market => "b buy · s sell · p pool · Esc markets",
@@ -1382,6 +1499,73 @@ fn at_price(base: u64, p: P, up: bool) -> u64 {
     u64::try_from(quote).unwrap_or(u64::MAX)
 }
 
+/// `quote` atoms at a grid price, in base atoms, rounded down (the page's `baseFloor`).
+fn base_floor(quote: u64, p: P) -> u64 {
+    let (quote, m) = (quote as u128, p.0 as u128);
+    let base = match p.1 {
+        _ if m == 0 => 0,
+        x if x >= 64 => 0,
+        x if x >= 0 => quote / (m << x),
+        x if x <= -64 => u128::MAX,
+        x => (quote << -x) / m,
+    };
+    u64::try_from(base).unwrap_or(u64::MAX)
+}
+
+/// A column of a list: its head, whether it is read from the right (a figure), and its turn to give way in a
+/// terminal too narrow for the list (0: never; of the others the highest first).
+struct Column(&'static str, bool, u8);
+
+/// A LIST IN A TERMINAL `cols` WIDE (0: not said, nothing gives way). Every column is as wide as its widest
+/// cell: no cell is cut and none pushes its row out of line. Where the rows are still wider than the terminal,
+/// WHOLE columns give way, the least needed first (the page's own order where it is narrow), and only as many
+/// as it takes: an amount is never cut in the middle. The first line is the head, then one line a row behind
+/// its mark; and which columns are shown.
+fn table(cols: u16, columns: &[Column], rows: &[(&str, Vec<String>)]) -> (Vec<String>, Vec<bool>) {
+    let widths: Vec<usize> = columns
+        .iter()
+        .enumerate()
+        .map(|(at, column)| {
+            let cells = rows.iter().map(|(_, cells)| cells[at].chars().count());
+            cells.chain([column.0.chars().count()]).max().unwrap_or(0)
+        })
+        .collect();
+    let mut shown = vec![true; columns.len()];
+    let width = |shown: &[bool]| {
+        let kept = widths.iter().zip(shown).filter(|(_, shown)| **shown);
+        kept.map(|(wide, _)| wide + 2).sum::<usize>()
+    };
+    while cols != 0 && width(&shown) > cols as usize {
+        let lesser = (0..columns.len()).filter(|at| shown[*at] && columns[*at].2 > 0);
+        match lesser.max_by_key(|at| columns[*at].2) {
+            Some(gives_way) => shown[gives_way] = false,
+            None => break,
+        }
+    }
+    let line = |mark: &str, cells: &mut dyn Iterator<Item = &str>| {
+        let mut text = mark.to_string();
+        for (at, cell) in cells.enumerate().filter(|(at, _)| shown[*at]) {
+            let wide = widths[at];
+            text += &match columns[at].1 {
+                true => format!(
+                    "{}{cell:>wide$}",
+                    if text.len() == mark.len() { " " } else { "  " }
+                ),
+                false => format!(
+                    "{}{cell:<wide$}",
+                    if text.len() == mark.len() { " " } else { "  " }
+                ),
+            };
+        }
+        text.trim_end().to_string()
+    };
+    let head = line(" ", &mut columns.iter().map(|column| column.0));
+    let rows = rows
+        .iter()
+        .map(|(mark, cells)| line(mark, &mut cells.iter().map(String::as_str)));
+    ([head].into_iter().chain(rows).collect(), shown)
+}
+
 fn field(label: &str, text: &str, unit: &str, front: bool) -> String {
     format!(
         "{} {label:<12} {}{} {unit}",
@@ -1412,17 +1596,16 @@ pub fn lines(model: &Model) -> Vec<String> {
         })
         .collect();
     out.push(format!("Exchange   {}", tabs.join(" ")));
-    if !model.not_live.is_empty() {
+    // (The history that may lack the newest is not live either: the same words, the same key.)
+    let stale = model.screen == Screen::History && model.history_stale && model.user != 0;
+    if !model.not_live.is_empty() || stale {
         out.push(format!("{NOT_LIVE}   r   Refresh"));
     }
     out.push(String::new());
     let mark = |at: usize| if at == model.chosen { "›" } else { " " };
     match model.screen {
         Screen::Markets => {
-            out.push(format!(
-                "  {:<22} {:>14} {:>9} {:>18}",
-                "Market", "Price", "Today", "Volume"
-            ));
+            let mut rows = Vec::new();
             for (at, m) in model.markets.iter().enumerate() {
                 let px = Px::of(m);
                 let price = m
@@ -1441,15 +1624,15 @@ pub fn lines(model: &Model) -> Vec<String> {
                     .day
                     .map(|d| format!("{} {}", amount(d.0, px.bp, 2), model.token_label(&m.base)))
                     .unwrap_or_else(|| "—".into());
-                out.push(format!(
-                    "{} {:<22} {:>14} {:>9} {:>18}",
-                    mark(at),
-                    model.pair(m),
-                    price,
-                    today,
-                    volume
-                ));
+                rows.push((mark(at), vec![model.pair(m), price, today, volume]));
             }
+            let columns = [
+                Column("Market", false, 0),
+                Column("Price", true, 0),
+                Column("Today", true, 1),
+                Column("Volume", true, 2),
+            ];
+            out.extend(table(model.cols, &columns, &rows).0);
         }
         Screen::Orders => {
             if model.user == 0 {
@@ -1457,63 +1640,57 @@ pub fn lines(model: &Model) -> Vec<String> {
             } else if model.orders.is_empty() && model.mine_known {
                 out.push("  No open orders".into());
             }
-            if !model.orders.is_empty() {
-                out.push(format!(
-                    "  {:<18} {:<5} {:>12} {:>16} {:>16}  {}",
-                    "Market", "Side", "Price", "Amount left", "To collect", "Expires"
-                ));
-            }
+            // (An order's time: the last column, and the first to give way. Its words are then said under the
+            // order's row, where the second line of an order the app cancels by itself stands in any case.)
+            let (mut rows, mut times) = (Vec::new(), Vec::new());
             for (at, o) in model.orders.iter().enumerate() {
                 let Some(m) = model.row(o.market) else {
                     continue;
                 };
                 let px = Px::of(m);
-                let sell = o.side == "SELL";
-                // (A bid's remaining is quote, an ask's base; what is to collect is the other.)
-                let (left, collect) = match sell {
-                    true => (
-                        format!(
-                            "{} {}",
-                            amount(o.remaining, px.bp, px.bp),
-                            model.token_label(&m.base)
-                        ),
-                        format!(
-                            "{} {}",
-                            amount(o.claimable, px.qp, px.qp),
-                            model.token_label(&m.quote)
-                        ),
-                    ),
-                    false => (
-                        format!(
-                            "{} {}",
-                            amount(o.remaining, px.qp, px.qp),
-                            model.token_label(&m.quote)
-                        ),
-                        format!(
-                            "{} {}",
-                            amount(o.claimable, px.bp, px.bp),
-                            model.token_label(&m.base)
-                        ),
-                    ),
-                };
+                let (left, collect) = order_figures(model, m, o);
                 let (ends, limit) = o
                     .expires
                     .map_or(("—".to_string(), None), |at| expiry_words(&o.auto, at));
-                out.push(format!(
-                    "{} {:<18} {:<5} {:>12} {:>16} {:>16}  {}",
-                    mark(at),
+                let cells = vec![
                     model.pair(m),
-                    side_word(&o.side),
+                    side_word(&o.side).to_string(),
                     px.grid(o.price),
                     left,
                     collect,
-                    ends
-                ));
-                if let Some(limit) = limit {
-                    out.push(format!("    {limit}"));
+                    ends.clone(),
+                ];
+                rows.push((mark(at), cells));
+                times.push((o.expires.map(|_| ends), limit));
+            }
+            let columns = [
+                Column("Market", false, 0),
+                Column("Side", false, 1),
+                Column("Price", true, 0),
+                Column("Amount left", true, 0),
+                Column("To collect", true, 0),
+                Column("Expires", false, 2),
+            ];
+            if !rows.is_empty() {
+                let (listed, shown) = table(model.cols, &columns, &rows);
+                let mut listed = listed.into_iter();
+                out.extend(listed.next());
+                for (row, (ends, limit)) in listed.zip(times) {
+                    out.push(row);
+                    let under = [ends.filter(|_| !shown[5]), limit.map(str::to_string)];
+                    let under: Vec<String> = under.into_iter().flatten().collect();
+                    if !under.is_empty() {
+                        out.push(format!("    {}", under.join(" ")));
+                    }
                 }
             }
-            if let Some(o) = model.orders.get(model.chosen) {
+            // (The question in the place of the keys: while it is asked, Enter is its own and nothing else acts.)
+            if let Some(m) = model.asking_all.and_then(|market| model.row(market)) {
+                out.push(String::new());
+                out.push(format!("  Cancel all your orders in {}?", model.pair(m)));
+                out.push("  Enter   Cancel all".into());
+                out.push("  Esc   Keep them".into());
+            } else if let Some(o) = model.orders.get(model.chosen) {
                 out.push(String::new());
                 out.push(if o.auto == "DUE" {
                     "  Enter   Cancel".into()
@@ -1528,32 +1705,42 @@ pub fn lines(model: &Model) -> Vec<String> {
                 if o.claimable > 0 {
                     out.push("  l   Collect".into());
                 }
+                if let Some(m) = model.all_of().and_then(|market| model.row(market)) {
+                    if model.more_in(m.id) {
+                        out.push(format!("  {MORE_OPEN}"));
+                    }
+                    out.push(format!("  C   Cancel all {}", model.pair(m)));
+                }
             }
         }
         Screen::Balances => {
             if model.user == 0 {
                 out.push("  Sign in".into());
             } else {
-                out.push(format!(
-                    "  {:<20} {:>16} {:>16} {:>16} {:>16}",
-                    "Token", "Available", "In orders", "To collect", "In wallet"
-                ));
+                let mut rows = Vec::new();
                 for (at, b) in model.balances.iter().enumerate() {
                     let p = b.token.precision;
                     let wallet = b
                         .wallet
                         .map(|w| amount(w, p, p))
                         .unwrap_or_else(|| "—".into());
-                    out.push(format!(
-                        "{} {:<20} {:>16} {:>16} {:>16} {:>16}",
-                        mark(at),
+                    let cells = vec![
                         model.token_label(&b.token),
                         amount(b.spot, p, p),
                         amount(b.in_orders, p, p),
                         amount(b.claimable, p, p),
-                        wallet
-                    ));
+                        wallet,
+                    ];
+                    rows.push((mark(at), cells));
                 }
+                let columns = [
+                    Column("Token", false, 0),
+                    Column("Available", true, 0),
+                    Column("In orders", true, 1),
+                    Column("To collect", true, 0),
+                    Column("In wallet", true, 2),
+                ];
+                out.extend(table(model.cols, &columns, &rows).0);
                 if !model.balances.is_empty() {
                     out.push(String::new());
                     out.push("  d   Deposit".into());
@@ -1591,41 +1778,104 @@ pub fn lines(model: &Model) -> Vec<String> {
             ));
         }
         Screen::History => {
+            // FIRST the person's orders that rest: of each, what still rests and what is ready to collect,
+            // and nothing else (what an order paid before is in its "Order paid out" lines below, which
+            // name it by its number). Below, the lines kept, newest first.
+            let resting: Vec<(&MarketRow, &OrderRow)> = model
+                .orders
+                .iter()
+                .filter_map(|o| model.row(o.market).map(|m| (m, o)))
+                .collect();
             if model.user == 0 {
                 out.push("  Sign in".into());
-            } else if model.history.is_empty() && model.history_known {
+            } else if model.history.is_empty()
+                && resting.is_empty()
+                && model.history_known
+                && !model.history_stale
+            {
+                // (Said of an answer that had no lines and was current, and of nothing else.)
                 out.push("  No history yet".into());
             }
-            if !model.history.is_empty() {
-                out.push(format!(
-                    "  {:<12} {:<16} {:<18} {:>20} {:>14}",
-                    "Time", "What", "Market", "Amount", "Price"
-                ));
+            if !resting.is_empty() {
+                let mut rows = Vec::new();
+                for (m, o) in &resting {
+                    let (left, collect) = order_figures(model, m, o);
+                    let cells = vec![
+                        format!("{} #{}", model.pair(m), o.id),
+                        side_word(&o.side).to_string(),
+                        Px::of(m).grid(o.price),
+                        left,
+                        if o.claimable > 0 {
+                            collect
+                        } else {
+                            "—".into()
+                        },
+                    ];
+                    rows.push((" ", cells));
+                }
+                let columns = [
+                    Column("Open order", false, 0),
+                    Column("Side", false, 2),
+                    Column("Price", true, 1),
+                    Column("Amount left", true, 0),
+                    Column("To collect", true, 0),
+                ];
+                out.extend(table(model.cols, &columns, &rows).0);
+                if !model.history.is_empty() {
+                    out.push(String::new());
+                }
             }
+            let mut rows = Vec::new();
             for e in &model.history {
                 let token = model.token(e.token);
                 let market = e.market.and_then(|id| model.row(id));
                 let pair = market.map(|m| model.pair(m)).unwrap_or_default();
-                let signed = format!(
-                    "{}{} {}",
-                    if e.incoming { "+" } else { "−" },
-                    amount(e.amount, token.precision, token.precision),
-                    model.token_label(&token)
-                );
+                let one = |sign: &str, atoms: u64, token: &Token| {
+                    format!(
+                        "{sign}{} {}",
+                        amount(atoms, token.precision, token.precision),
+                        model.token_label(token)
+                    )
+                };
+                // (A payout, a pool entered or left: what was paid of each token of the market, the second on
+                // a line of its own under the first; an entry paid it out of the exchange balance. Any other
+                // line: what it moved.)
+                let sign = if e.incoming { "+" } else { "−" };
+                let mut signed = match (e.what.as_str(), market) {
+                    ("PAYOUT" | "ENTER" | "EXIT", Some(m)) => {
+                        [(e.base, &m.base), (e.quote, &m.quote)]
+                            .into_iter()
+                            .filter_map(|(paid, token)| paid.map(|atoms| one(sign, atoms, token)))
+                            .collect::<Vec<_>>()
+                    }
+                    _ => vec![one(sign, e.amount, &token)],
+                }
+                .into_iter();
                 // THE PERSON'S PRICE is the average of all the action traded, by the one text function: never
                 // the market's last price, never one level's. A line that is no trade has none.
                 let price = market
                     .zip(e.avg)
                     .map(|(m, avg)| Px::of(m).text(avg))
                     .unwrap_or_else(|| "—".into());
-                out.push(format!(
-                    "  {:<12} {:<16} {:<18} {:>20} {:>14}",
-                    short_stamp(e.time),
-                    traded_word(e),
-                    pair,
-                    signed,
-                    price
+                let first = signed.next().unwrap_or_default();
+                rows.push((
+                    " ",
+                    vec![short_stamp(e.time), line_word(e), pair, first, price],
                 ));
+                for more in signed {
+                    let empty = String::new;
+                    rows.push((" ", vec![empty(), empty(), empty(), more, empty()]));
+                }
+            }
+            let columns = [
+                Column("Time", false, 1),
+                Column("What", false, 0),
+                Column("Market", false, 2),
+                Column("Amount", true, 0),
+                Column("Price", true, 3),
+            ];
+            if !rows.is_empty() {
+                out.extend(table(model.cols, &columns, &rows).0);
             }
         }
         Screen::Market | Screen::Order | Screen::Pool => match model.shown() {
@@ -1655,7 +1905,7 @@ pub fn lines(model: &Model) -> Vec<String> {
             // "Not live" above, the key is said there.)
             out.push(format!(
                 "  {NOT_AVAILABLE}{}",
-                if model.not_live.is_empty() {
+                if model.not_live.is_empty() && !model.history_stale {
                     "   r   Refresh"
                 } else {
                     ""
@@ -1697,7 +1947,8 @@ fn market_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     out.push(top);
     out.push(String::new());
     out.push(format!("  Order book {:>14} {:>18}", "Price", "Amount"));
-    // Sellers above (the best nearest the middle), buyers below; an ask's remaining is base, a bid's quote.
+    // Sellers above (the best nearest the middle), buyers below. THE PAGE'S UNIT, the base, on both sides: an
+    // ask's remaining is base; a bid's is quote, said as what it buys at its price (the page's `levelBase`).
     let asks: Vec<&(String, P, u64)> = m
         .book
         .iter()
@@ -1723,7 +1974,7 @@ fn market_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
         out.push(format!(
             "             {:>14} {:>18}",
             px.grid(l.1),
-            format!("{} {quote}", amount(l.2, px.qp, px.qp))
+            format!("{} {base}", amount(base_floor(l.2, l.1), px.bp, px.bp))
         ));
     }
     if m.book.is_empty() {
@@ -1747,6 +1998,33 @@ fn market_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     out.push("  b   Buy".into());
     out.push("  s   Sell".into());
     out.push("  p   Pool".into());
+}
+
+/// Why the order in the form is refused, in a person's words (the page's, components/form.tsx); none: it is
+/// not. An amount that is too small is said with WHAT IS ENOUGH: a limit order's minimum at its price (one
+/// grid position, in base); a market order's least, which is of what it hands over with its fee, in the
+/// token it pays with (a sell: base; a buy: quote).
+fn refused_words(model: &Model, m: &OpenMarket, q: &Quoted) -> Option<String> {
+    let why = q.refused.as_deref()?;
+    let (f, px) = (&model.order, Px::of(&m.row));
+    Some(match (why, f.market, f.sell) {
+        ("order too small", true, true) => format!(
+            "Minimum {} {}",
+            amount(q.least_take, px.bp, px.bp),
+            model.token_label(&m.row.base)
+        ),
+        ("order too small", true, false) => format!(
+            "Minimum {} {}",
+            amount(q.least_take, px.qp, px.qp),
+            model.token_label(&m.row.quote)
+        ),
+        ("order too small", false, _) if q.minimum > 0 => format!(
+            "Minimum {} {} at this price",
+            amount(q.minimum, px.bp, px.bp),
+            model.token_label(&m.row.base)
+        ),
+        _ => words(why),
+    })
 }
 
 fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
@@ -1834,8 +2112,8 @@ fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
                 amount(q.returned, px.bp, px.bp)
             ));
         }
-        if let Some(why) = &q.refused {
-            out.push(format!("  {}", words(why)));
+        if let Some(why) = refused_words(model, m, q) {
+            out.push(format!("  {why}"));
         }
     }
     out.push(String::new());

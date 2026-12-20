@@ -3,7 +3,7 @@
   "name": "least-floor",
   "rules": ["21", "P"],
   "note": "Rule 21 and THE FLOOR of the least position (run 5, the coordinator's 21:00 decision, point 5): `minPosition >= ceil((4 * coverLevelsMax + 5) * 1,000,000 / slack)`, `slack = (maintenanceMarginPpm - 1,000,000) - ceil(speedPpm * 1,000,000 / (1,000,000 - debtLimitPpm)) - ceil(rateCeilingPpm * accrueMax / 31,536,000)`, asked where borrowing is possible. The defaults: slack 55,000 - 50,000 - 571 = 4,429, 37 atoms a cover step, floor 8,355: 8,355 is taken and 8,354 is `bad params`. With 32 levels a step (133 atoms) the floor is 30,030: taken, and 30,029 refused. Where nothing can be borrowed (`debtLimitPpm` 0) a least position of 0 is taken. Where the tie's other lines leave no slack no least is enough: the defaults with `accrueMax` 34,689 (a step of 5,500 beside a band that uses 50,000 of the 55,000) are refused with the largest `minPosition` there is. (Planted: a least under its floor is taken.)",
-  "config": { "max_levels": 32, "open": 0 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 0 },
   "tokens": [],
   "accounts": [],
   "funds": [],

@@ -3,7 +3,7 @@
   "name": "tie-band-off",
   "rules": ["21", "P"],
   "note": "Rule 21's tie, first line: where borrowing is possible (`debtLimitPpm` over 0) the band is on (`speedPpm` at least 1). The defaults with `speedPpm` 0 are `bad params`; with `speedPpm` 1 they are taken; with `speedPpm` 0 AND `debtLimitPpm` 0 they are taken (nothing can be borrowed, so no position can default); `debtLimitPpm` 1 beside the band off is refused again.",
-  "config": { "max_levels": 32, "open": 0 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 0 },
   "tokens": [],
   "accounts": [],
   "funds": [],

@@ -39,7 +39,7 @@ export type MarketId = number;
 export type OrderId = bigint;
 /** An amount in the token's smallest unit. */
 export type Quantity = bigint;
-/** The key of a history entry: the token service's sequence number. */
+/** The key of a history entry: it orders the entries, newest highest. */
 export type Seq = bigint;
 /** The key of a public trade. */
 export type TradeSeq = bigint;
@@ -53,7 +53,12 @@ export type OrderKind = "STANDARD" | "POST_ONLY" | "LEND"; // LEND: stage 2
 export type Mode = "SPOT" | "MARGIN"; // MARGIN: stage 2
 /** A deposit's destination; MARGIN: stage 2. */
 export type Target = "SPOT" | "MARGIN";
-export type What = "DEPOSIT" | "WITHDRAW" | "PLACE" | "FILL" | "PAY" | "FEE" | "CLAIM" | "CANCEL" | "ENTER" | "EXIT" | "OTHER";
+/**
+ * What a line of the person's history is. FILL: they traded as the taker (a take, or an order that traded as it was
+ * placed). PAYOUT: proceeds of their orders were paid to them (`order` null: of the orders one "Cancel all" cancelled,
+ * summed). DEPOSIT, WITHDRAW: between their wallet and the exchange. ENTER, EXIT: a pool.
+ */
+export type What = "DEPOSIT" | "WITHDRAW" | "FILL" | "PAYOUT" | "ENTER" | "EXIT";
 export type ReceiptState = "APPLIED" | "REFUSED";
 /** NONE: no expiration. ARMED: permission held, the plugin will send the cancel. ASK: no permission, the view asks at the time. DUE: the time has passed and the cancel is not yet in a block. */
 export type AutoState = "NONE" | "ARMED" | "ASK" | "DUE";
@@ -156,9 +161,12 @@ export type Stop = {
 export type Balance = { token: TokenInfo; wallet: Quantity | null; spot: Quantity; in_orders: Quantity; claimable: Quantity };
 
 /**
- * One line of the person's history: what ONE action moved between the person and the exchange (a match), decoded.
- * `avg`: THE PERSON'S PRICE of a trade, the average of the match (quote/base of the deal); null where the line is no
- * trade. `price`: one level's (where an order rests), a detail and never the line's price. `legs`: the transfers in the line.
+ * One line of the person's history: what ONE action of theirs did (`What`). A FILL: `side`, `base`, `quote`, `fee` of
+ * the trade, `order` the order it left resting (null: none); `avg`: THE PERSON'S PRICE, the average of the trade
+ * (quote/base). A PAYOUT: `base`, `quote` paid, `order` the order paid (null: several, summed). An ENTER, an EXIT:
+ * `base`, `quote` paid into the pool for the shares (out of the exchange balance: not `incoming`), or out of it for
+ * them. `token`, `amount`, `incoming`: what the line moved to or from the exchange balance, of one token. `seq` orders
+ * the lines, newest highest.
  */
 export type Entry = {
     seq: Seq;
@@ -166,7 +174,6 @@ export type Entry = {
     what: What;
     market: MarketId | null;
     side: Side | null;
-    price: Price | null;
     order: OrderId | null;
     token: TokenId;
     amount: Quantity;
@@ -175,7 +182,6 @@ export type Entry = {
     quote: Quantity | null;
     fee: Quantity | null;
     avg: Ratio | null;
-    legs: number;
     memo: string;
     /** False while it is not final: shown, not yet kept. */
     final: boolean;
@@ -195,8 +201,14 @@ export type Quote = {
     rests: Quantity;
     /** Base atoms not traded and not resting. */
     returned: Quantity;
-    /** The smallest order at rests_at (or at the limit rounded back), base atoms. */
+    /** The smallest LIMIT order at rests_at (or at the limit rounded back), base atoms. A market order is not held by it. */
     minimum: Quantity;
+    /**
+     * The least a MARKET order on this side must hand over, its fee with it, in atoms of the token it pays with (BUY:
+     * the quote token; SELL: the base token): the exchange's figure, held to one whole token. One that would hand over
+     * less is refused `order too small`. A limit order is not held by it.
+     */
+    least_take: Quantity;
     /** How far one order can reach now on the side taken; null: fewer levels hold orders than one order may cross. */
     reach: Price | null;
     /** The refusal the action would give now, or null. */
@@ -241,6 +253,14 @@ export type ParsedPrice = { limit: Ratio; rests_at: Price; shown: string };
  */
 export type Unread = { unread: string };
 
+/**
+ * How the history shown stands. `behind`: when the person's trades and payouts were last read a line of their last
+ * action may have been missing: the view is not live until they are read again. `failed`: the last read did not
+ * come, in the words of whoever failed it (shown behind Details and nowhere else); what is shown is what was held
+ * before it. Null: it came.
+ */
+export type HistoryState = { behind: boolean; failed: string | null };
+
 export type Stop_ = () => void;
 /** A live query: `handler` is answered now and again at every change. Returns the stop. */
 export type Live<T> = (handler: (value: T) => void) => Stop_;
@@ -277,9 +297,11 @@ export interface PluginQueries {
     wallet_tokens: Live<Balance[] | null>;
     /**
      * Newest first, at most 100 a page. Rows that are `final` never change (lib/history.ts keeps such pages).
-     * `Unread`: it could not be read (the token service keeps the transfers, and may refuse the read).
+     * `Unread`: it could not be read.
      */
     history(market: MarketId | null, what: What[] | null, order: OrderId | null, last: number, before: Seq | null): Live<Entry[] | Unread>;
+    /** How the history shown stands (not behind where it could not be read: `history` says that). */
+    history_state: Live<HistoryState>;
     has_permission(token: TokenId | null): Live<Permission>;
     // ---- previews ----
     /** `at_least` null: a limit order. Not null: a market order (0: fill what fits; the amount: all or nothing). */

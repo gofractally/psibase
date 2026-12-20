@@ -29,12 +29,12 @@ fn the_pinned_pool_leg() {
             num(&r["fee"]),
             num(&r["levels"])
         ],
-        [624_414, 62_480_414, 62_481, 0]
+        [624_414, 62_480_414, 62_543, 0]
     );
     assert_eq!(
         transfers(&v, 1),
         vec![
-            t("ex.bob.16.0", "ex.ex.18.1", 2, "62542895"),
+            t("ex.bob.16.0", "ex.ex.18.1", 2, "62542957"),
             t("ex.ex.18.1", "ex.bob.16.0", 1, "624414")
         ]
     );
@@ -42,52 +42,52 @@ fn the_pinned_pool_leg() {
     assert_eq!(refused(&v, 2), "filled too little");
     assert_eq!(
         pool(&v),
-        [999_375_586, 100_062_480_414, 0, 62_481, 1_000_000_000]
+        [999_375_586, 100_062_480_414, 0, 62_543, 1_000_000_000]
     );
-    assert_eq!(row(&v, "ex.ex.18.1", 2), "100062542895");
+    assert_eq!(row(&v, "ex.ex.18.1", 2), "100062542957");
 }
 
 /// Design 1.10 recomputed WITH the fee pot: pool 1,000,000,000 /
 /// 2,000,000,000, 1,000 ppm, 100,000,000 base entered alone.
 /// d = 48,784,455 sold, fee 48,785 to the pot BEFORE the shares are
-/// counted, 93,030,469 quote bought, 48,784,454 shares.
+/// counted, 93,030,425 quote bought, 48,784,430 shares.
 #[test]
 fn the_single_token_entry_worked_example() {
     let v = run("enter-worked-example");
     let r = result(&v, 1);
-    assert_eq!(num(&r["shares"]), 48_784_454);
+    assert_eq!(num(&r["shares"]), 48_784_430);
     assert_eq!(
         [
             num(&r["sold"]["base"]),
             num(&r["bought"]["quote"]),
             num(&r["fee"])
         ],
-        [48_784_455, 93_030_469, 48_785]
+        [48_784_431, 93_030_425, 48_834]
     );
     assert_eq!(
         [num(&r["paidIn"]["base"]), num(&r["paidIn"]["quote"])],
-        [51_166_758, 93_030_468]
+        [51_166_734, 93_030_424]
     );
     assert_eq!(
         [num(&r["returned"]["base"]), num(&r["returned"]["quote"])],
-        [2, 1]
+        [1, 1]
     );
     // 100,000,000 = 48,784,455 sold + 48,785 fee + 51,166,758 paid in + 2 returned.
     assert_eq!(48_784_455u64 + 48_785 + 51_166_758 + 2, 100_000_000);
     assert_eq!(
         pool(&v),
-        [1_099_948_833, 1_999_999_999, 51_165, 0, 1_048_784_454]
+        [1_099_948_782, 1_999_999_999, 51_217, 0, 1_048_784_430]
     );
-    assert_eq!(row(&v, "ex.ex.18.1", 1), "1099999998");
+    assert_eq!(row(&v, "ex.ex.18.1", 1), "1099999999");
     assert_eq!(row(&v, "ex.ex.18.1", 2), "1999999999");
-    assert_eq!(row(&v, "ex.bob.16.0", 3), "48784454");
+    assert_eq!(row(&v, "ex.bob.16.0", 3), "48784430");
     // One debit of his spot row (the net), the quote atom back, the shares.
     assert_eq!(
         transfers(&v, 1),
         vec![
-            t("ex.bob.16.0", "ex.ex.18.1", 1, "99999998"),
+            t("ex.bob.16.0", "ex.ex.18.1", 1, "99999999"),
             t("ex.ex.18.1", "ex.bob.16.0", 2, "1"),
-            t("ex.ex.0.0", "ex.bob.16.0", 3, "48784454")
+            t("ex.ex.0.0", "ex.bob.16.0", 3, "48784430")
         ]
     );
 }
@@ -107,7 +107,7 @@ fn a_take_crossing_three_levels() {
             num(&r["fee"]),
             num(&r["levels"])
         ],
-        [1_869_742 + 6_005, 187_324_450 + levels, 187_930, 3]
+        [1_869_742 + 6_005, 187_324_449 + levels, 188_118, 3]
     );
     assert_eq!(
         transfers(&v, 4),
@@ -116,24 +116,21 @@ fn a_take_crossing_three_levels() {
             t("ex.ex.19.4315743010", "ex.carol.16.0", 1, "2003"),
             t("ex.ex.19.4315743011", "ex.carol.16.0", 1, "3001"),
             t("ex.carol.16.0", "ex.ex.22.1", 2, "602253"),
-            t("ex.carol.16.0", "ex.ex.18.1", 2, "187512380"), // 187,324,450 + all fees 187,930
+            t("ex.carol.16.0", "ex.ex.18.1", 2, "187512567"), // 187,324,449 + all fees 188,118
             t("ex.ex.18.1", "ex.carol.16.0", 1, "1869742"),
         ]
     );
-    // Each order is paid floor of its share; the atom of rounding of each
-    // closed generation goes to the pot (E5).
-    for (step, paid) in [(5, "100225"), (6, "200800"), (7, "301225")] {
+    // Each order is alone in its generation and is paid ALL the taker
+    // paid for it (point 6, 3): nothing is left to go to the pot (E5).
+    for (step, paid) in [(5, "100226"), (6, "200801"), (7, "301226")] {
         assert_eq!(
             transfers(&v, step),
-            vec![
-                t("ex.ex.22.1", "ex.bob.16.0", 2, paid),
-                t("ex.ex.22.1", "ex.ex.18.1", 2, "1")
-            ]
+            vec![t("ex.ex.22.1", "ex.bob.16.0", 2, paid)]
         );
     }
     assert_eq!(
         pool(&v),
-        [998_130_258, 100_187_324_450, 0, 187_933, 1_000_000_000]
+        [998_130_258, 100_187_324_449, 0, 188_118, 1_000_000_000]
     );
     assert_eq!(row(&v, "ex.ex.22.1", 2), "0");
 }
@@ -146,7 +143,7 @@ fn a_remainder_rests_back() {
     let r = result(&v, 1);
     assert_eq!(
         [num(&r["base"]), num(&r["quote"]), num(&r["fee"])],
-        [1_745_419, 174_847_082, 174_848]
+        [1_745_419, 174_847_082, 175_023]
     );
     assert_eq!(
         (r["restsAt"]["m"].as_u64(), r["restsAt"]["x"].as_i64()),
@@ -173,17 +170,87 @@ fn a_remainder_rests_back() {
             num(&r["fee"]),
             num(&r["rested"])
         ],
-        [3_754_607, 375_522_200, 3_756, 245_393]
+        [3_754_608, 375_522_202, 3_760, 245_392]
     );
-    // The seller receives the bid's quote rounded DOWN; the atom stays in the level's row.
+    // The bid is taken WHOLE (point 6, (a)): the seller receives all the
+    // quote it locked and hands over the base that buys it, 25,521,746 /
+    // 100.25 = 254,581.007 rounded UP. Nothing stays in the level's row.
     assert_eq!(
         transfers(&v, 2)[0],
-        t("ex.ex.19.4298965794", "ex.carol.16.0", 2, "25521745")
+        t("ex.ex.19.4298965794", "ex.carol.16.0", 2, "25521746")
+    );
+    assert_eq!(
+        transfers(&v, 2)[1],
+        t("ex.carol.16.0", "ex.ex.22.1", 1, "254582")
     );
     assert_eq!(
         transfers(&v, 2)[4],
-        t("ex.carol.16.0", "ex.ex.19.4315743006", 1, "245393")
+        t("ex.carol.16.0", "ex.ex.19.4315743006", 1, "245392")
     );
+}
+
+/// POINT 6, (a), by hand: a sell's leg at a bid. The seller who has the
+/// base that buys ALL the bid's quote (its quote over the price, rounded
+/// UP) hands that over and gets all of it; with one atom less he gets his
+/// base's price rounded DOWN.
+#[test]
+fn a_bid_is_taken_whole_or_in_part() {
+    use ex_model::math::{all_base, bid_leg, can_buy, Price};
+    // The tested model's own case: a bid for 300,011 at 149.75 locked
+    // 44,926,648 quote (44,926,647.25 rounded up), which 300,012 base buy
+    // (300,011.005 rounded up).
+    let p = Price { m: 599, x: -2 };
+    let r = 44_926_648;
+    assert_eq!(all_base(r, p), Some(300_012));
+    assert_eq!(bid_leg(r, p, 1_150_000), (300_012, r));
+    assert_eq!(bid_leg(r, p, 300_012), (300_012, r));
+    // One atom under: 300,011 * 149.75 = 44,926,647.25, rounded down.
+    assert_eq!(bid_leg(r, p, 300_011), (300_011, 44_926_647));
+    assert_eq!(bid_leg(r, p, 1), (1, 149));
+    // A quote that divides: 15,000 at 150 is 100 base either way.
+    let even = Price { m: 600, x: -2 };
+    assert_eq!(all_base(15_000, even), Some(100));
+    assert_eq!(bid_leg(15_000, even, 100), (100, 15_000));
+    assert_eq!(bid_leg(15_000, even, 99), (99, 14_850));
+    // A price of whole quote atoms (600 * 2^3 = 4,800): 4,801 quote take 2 base.
+    let high = Price { m: 600, x: 3 };
+    assert_eq!(all_base(4_801, high), Some(2));
+    assert_eq!(bid_leg(4_801, high, 2), (2, 4_801));
+    assert_eq!(bid_leg(4_801, high, 1), (1, 4_800));
+    // The size of it is under one base atom whatever the bid's size. The
+    // smallest: a bid for ONE base atom at 99.75 locks 100 quote atoms
+    // (99.75 rounded up); a seller with two atoms hands over both for them,
+    // a seller with one gets 99. (On a token with no decimals the atom is a
+    // whole token: said in the notes.)
+    let small = Price { m: 798, x: -3 };
+    assert_eq!(ex_model::math::quote_ceil(1, small), Some(100));
+    assert_eq!(bid_leg(100, small, 2), (2, 100));
+    assert_eq!(bid_leg(100, small, 1), (1, 99));
+    // Not only where the bid's amount times its price is no whole number
+    // of quote atoms: a bid for 4 at 99.75 locks exactly 399; one atom
+    // sold into it is paid 99 and leaves 300, which 3.0075.. base buy: the
+    // seller who takes the rest whole hands over 4 (with three he is paid
+    // 299 and one quote atom is left).
+    assert_eq!(ex_model::math::quote_ceil(4, small), Some(399));
+    assert_eq!(bid_leg(399, small, 1), (1, 99));
+    assert_eq!(bid_leg(300, small, 4), (4, 300));
+    assert_eq!(bid_leg(300, small, 3), (3, 299));
+    // At a price of whole quote atoms a base atom, what a bid holds is
+    // always the price of a whole number of base atoms, after any fill:
+    // nothing more is handed over (4,800 an atom: a bid for 3, one sold).
+    assert_eq!(bid_leg(3 * 4_800, high, 1), (1, 4_800));
+    assert_eq!(bid_leg(2 * 4_800, high, 5), (2, 9_600));
+    // One quote atom at 149.75 would go for one base atom: such a level is
+    // never offered (it cannot buy an atom: TS G1 closes it).
+    assert_eq!(bid_leg(1, p, 1), (1, 1));
+    assert!(!can_buy(1, p) && !can_buy(149, p) && can_buy(150, p));
+    // The grid's bottom, 2^-55 quote a base atom: 511 quote atoms are
+    // 511 * 2^55 base, 512 are 2^64, which nobody can hand over: such a
+    // bid is only ever taken in part.
+    let low = Price { m: 512, x: -64 };
+    assert_eq!(all_base(511, low), Some(511 << 55));
+    assert_eq!(all_base(512, low), None);
+    assert_eq!(bid_leg(u64::MAX, low, u64::MAX), (u64::MAX, 511));
 }
 
 /// 13 atoms is the least order at 100.125 with precision 4 (N5); a
@@ -215,7 +282,7 @@ fn the_level_limit_returns_what_is_unfilled() {
     let r = result(&v, 3);
     assert_eq!(
         [num(&r["base"]), num(&r["quote"]), num(&r["fee"])],
-        [1_249_661, 125_122_336, 125_125]
+        [1_249_661, 125_122_336, 125_250]
     );
     assert_eq!(
         [num(&r["rested"]), num(&r["returned"]), num(&r["order"])],
@@ -226,6 +293,93 @@ fn the_level_limit_returns_what_is_unfilled() {
     assert_eq!(num(&result(&v, 7)["levels"]), 3);
     assert_eq!(num(&result(&v, 8)["levels"]), 2);
     assert_eq!(refused(&v, 9), "nothing done");
+}
+
+/// Point 6, (b), THE LEAST TAKE. By hand: at 0.1% the fee of `a` is
+/// ceil(a / 999), and what a take hands over is the amount it trades of
+/// the token it pays with and that fee. A pool of X : Y with X * Y = K
+/// sells `d` base for ceil(K / (X - d)) - Y and pays Y - ceil(K / (X + d))
+/// for `d` base.
+#[test]
+fn the_least_take() {
+    use ex_model::math::{least_take, MIN_TAKE_DEFAULT};
+    let none = Faults::NONE;
+    assert_eq!(MIN_TAKE_DEFAULT, 10_000);
+    // max(1, figure) atoms, and never more than one whole token.
+    assert_eq!(least_take(10_000, 6, none), 10_000);
+    assert_eq!(least_take(10_000, 4, none), 10_000);
+    assert_eq!(least_take(10_000, 2, none), 100);
+    assert_eq!(least_take(10_000, 0, none), 1);
+    assert_eq!(least_take(0, 6, none), 1);
+    assert_eq!(least_take(1, 6, none), 1);
+    assert_eq!(least_take(250, 6, none), 250);
+    assert_eq!(least_take(20_000_000, 6, none), 1_000_000);
+    assert_eq!(least_take(u64::MAX, 18, none), 1_000_000_000_000_000_000);
+    // (A whole token of 20 decimals is past a u64: the figure stands.)
+    assert_eq!(least_take(u64::MAX, 20, none), u64::MAX);
+
+    let take = |v: &Value, step: usize| {
+        let r = result(v, step);
+        [num(&r["base"]), num(&r["quote"]), num(&r["fee"])]
+    };
+    // 1,000,000,000 : 1,000,000,000. A buy of 9,988 costs 9,989 and a fee
+    // of 10: 9,999. A buy of 9,989 costs 9,990 and 10: 10,000.
+    let v = run("take-least-default");
+    assert_eq!(refused(&v, 1), "order too small");
+    assert_eq!(take(&v, 2), [9_989, 9_990, 10]);
+    // A sell of 9,989 and its fee of 10 are 9,999; of 9,990, 10,000 (the
+    // pool, now 999,990,011 : 1,000,009,990, pays 9,990 for them).
+    assert_eq!(refused(&v, 3), "order too small");
+    assert_eq!(take(&v, 4), [9_990, 9_990, 10]);
+    // By the FILL: a worst price of 0.99999 lets about 5,000 atoms
+    // through; `filled too little` comes first; 0.99997 lets 14,999
+    // through (fee ceil(14,999 / 999) = 16).
+    assert_eq!(refused(&v, 5), "order too small");
+    assert_eq!(refused(&v, 6), "filled too little");
+    assert_eq!(take(&v, 7), [14_999, 14_999, 16]);
+    // A limit order of 5,000 filled at once (fee 6) is not held to it.
+    let r = result(&v, 8);
+    assert_eq!(
+        [num(&r["base"]), num(&r["fee"]), num(&r["rested"])],
+        [5_000, 6, 0]
+    );
+
+    // What is HANDED OVER: at a price of 100 a sell of 9,989 (9,999 with
+    // its fee) is refused though it would be paid some 998,000; a buy of
+    // 100 costs ceil(10^11 * 100 / 999,999,900) = 10,001 and 11 and is
+    // taken though it gets 100 atoms; a buy of 99 costs 9,901 and 10.
+    let v = run("take-least-side");
+    assert_eq!(refused(&v, 1), "order too small");
+    assert_eq!(take(&v, 2), [100, 10_001, 11]);
+    assert_eq!(refused(&v, 3), "order too small");
+
+    // ONE WHOLE TOKEN: base of 2 decimals, quote of none, the figure at
+    // 10,000. A sell of 98 and its fee of 1 are 99; of 99, 100, one token
+    // (paid 1,000,000 - ceil(10^12 / 1,000,099) = 98). A buy of one atom
+    // pays one atom and one of fee, in a token whose least is one atom.
+    let v = run("take-least-coarse");
+    assert_eq!(refused(&v, 1), "order too small");
+    assert_eq!(take(&v, 2), [99, 98, 1]);
+    assert_eq!(take(&v, 3), [1, 1, 1]);
+
+    // THE FIGURE SET: only by `ex`; 250; 0 and 1 (no least); more than a
+    // whole token (held to 1,000,000: 998,999 and its fee of 1,000 are
+    // 999,999; 999,000 and 1,000 are one token).
+    let v = run("take-least-set");
+    let said = |step: usize| expect(&v, step)["events"].clone();
+    let config = |levels: u32, least: &str| serde_json::json!([{ "name": "configChanged", "fields": [levels, least] }]);
+    assert_eq!(refused(&v, 1), "not owner");
+    assert_eq!(said(2), config(32, "250"));
+    assert_eq!(refused(&v, 3), "order too small");
+    assert_eq!(take(&v, 4), [249, 248, 1]);
+    assert_eq!(said(5), config(32, "0"));
+    assert_eq!(take(&v, 6), [1, 1, 1]);
+    assert_eq!(said(7), config(32, "1"));
+    assert_eq!(take(&v, 8), [1, 1, 1]);
+    assert_eq!(said(9), config(8, "1"));
+    assert_eq!(said(10), config(8, "20000000"));
+    assert_eq!(refused(&v, 11), "order too small");
+    assert_eq!(take(&v, 12), [999_000, 998_003, 1_000]);
 }
 
 /// TS section 3: 300,000 at 100.125, 200,000 taken: the level is paid
@@ -294,13 +448,89 @@ fn a_claim_cannot_exceed_its_generations_due() {
     );
     // The other orders are not held up by it.
     assert!(m.step(2000, "bob", &Action::Claim { order: 3 }).is_ok());
-    // PLANTED: without the test the claim is paid from the other level's
-    // proceeds, and the invariants say so.
+    // An order ALONE in its generation is paid its `due` and no more
+    // (point 6, 3), so without the test it still draws on nobody: the
+    // test is what says the state is wrong.
     m.faults = Faults::one(Fault::DueCheckRemoved);
     let act = Action::Claim { order: 1 };
     let (next, out) = m
         .step(2000, "bob", &act)
         .expect("the fault lets it through");
+    check_invariants(&m, "bob", &act, &next, &out).unwrap();
+    assert_eq!(
+        out.transfers
+            .iter()
+            .map(|t| (t.from.to_string(), t.amount))
+            .collect::<Vec<_>>(),
+        vec![("ex.ex.22.1".to_string(), 100_000)]
+    );
+
+    // An order that SHARES its generation is paid by its shares: there
+    // the test is what keeps it from another level's proceeds. Dave's
+    // ask of 1,001 joins bob's at 100.125 before the take: the two are
+    // filled for ceil(2,002 * 801 / 8) = 200,451, 100,225 each by shares.
+    let m = state("take-level-three", 4);
+    let post = Action::PlaceLimit(OrderInput {
+        market: 1,
+        mode: 0,
+        side: 1,
+        amount: 1001,
+        limit: Ratio {
+            quote: 801,
+            base: 8,
+        },
+        kind: 1,
+    });
+    let (m, _) = m.step(2000, "dave", &post).unwrap();
+    let take = Action::Take {
+        market: 1,
+        mode: 0,
+        side: 0,
+        amount: 2_000_000,
+        worst_price: Ratio {
+            quote: 803,
+            base: 8,
+        },
+        at_least: 0,
+    };
+    let (mut m, _) = m.step(2000, "carol", &take).unwrap();
+    {
+        let gen = &m.levels[&(1, 1, rank(801))].gens[&0];
+        assert_eq!((gen.due, gen.n), (200_451, 2));
+    }
+    m.levels
+        .get_mut(&(1, 1, rank(801)))
+        .unwrap()
+        .gens
+        .get_mut(&0)
+        .unwrap()
+        .due = 100_000;
+    m.levels
+        .get_mut(&(1, 1, rank(802)))
+        .unwrap()
+        .gens
+        .get_mut(&1)
+        .unwrap()
+        .due += 100_451;
+    assert_eq!(
+        m.step(2000, "bob", &Action::Claim { order: 1 })
+            .unwrap_err(),
+        "fault: due"
+    );
+    // PLANTED: without the test the claim is paid from the other level's
+    // proceeds (100,225 out of a generation that is due 100,000), and the
+    // invariants say so.
+    m.faults = Faults::one(Fault::DueCheckRemoved);
+    let (next, out) = m
+        .step(2000, "bob", &act)
+        .expect("the fault lets it through");
+    assert_eq!(
+        out.transfers
+            .iter()
+            .map(|t| (t.from.to_string(), t.amount))
+            .collect::<Vec<_>>(),
+        vec![("ex.ex.22.1".to_string(), 100_225)]
+    );
     let trouble = check_invariants(&m, "bob", &act, &next, &out).unwrap_err();
     assert!(trouble.starts_with("I3"), "{trouble}");
 }
@@ -375,8 +605,8 @@ fn the_invariants_report_a_bent_state() {
             .rows
             .get_mut(&(Address::pool(1), 1))
             .unwrap()
-            .amount -= mk.x - 5;
-        mk.x = 5;
+            .amount -= mk.x;
+        mk.x = 0;
     })
     .starts_with("I6"));
     assert!(bent(&|m| m
@@ -539,7 +769,7 @@ fn a_market_on_a_share_token() {
             num(&r["fee"]),
             num(&r["levels"])
         ],
-        [2_227_040, 453_456_663, 1_360_370, 1]
+        [2_227_040, 453_456_663, 1_364_464, 1]
     );
     assert_eq!(205_000_000 + 248_456_663u64, 453_456_663);
     // Bob leaves market 1 with shares he bought on market 2.
@@ -623,12 +853,12 @@ fn a_refused_action_changes_nothing() {
 }
 
 /// Rule 4b on the pinned pool. After the pinned leg the pool's rows hold
-/// 999,375,586 base and 100,062,480,414 + 62,481 (the pot) = 100,062,542,895
+/// 999,375,586 base and 100,062,480,414 + 62,543 (the pot) = 100,062,542,957
 /// quote.
-/// 1,000,000 base: 1,000,000 * 100,062,542,895 / 999,375,586 = 100,125,062.39,
+/// 1,000,000 base: 1,000,000 * 100,062,542,957 / 999,375,586 = 100,125,062.45,
 /// so 100,125,063 (rounded down it is ...062; on the reserves alone, without
 /// the pot, it is 100,125,000 exactly, the pinned price).
-/// 100,000,000 quote: 100,000,000 * 999,375,586 / 100,062,542,895 =
+/// 100,000,000 quote: 100,000,000 * 999,375,586 / 100,062,542,957 =
 /// 998,750.94, so 998,751 (without the pot: 998,752).
 #[test]
 fn the_read_in_proportion_on_the_pinned_pool() {
@@ -638,7 +868,7 @@ fn the_read_in_proportion_on_the_pinned_pool() {
             m.ledger.balance(&Address::pool(1), 1),
             m.ledger.balance(&Address::pool(1), 2)
         ],
-        [999_375_586, 100_062_542_895]
+        [999_375_586, 100_062_542_957]
     );
     assert_eq!(m.in_proportion(1, 1, 1_000_000), Ok(100_125_063));
     assert_eq!(m.in_proportion(1, 2, 100_000_000), Ok(998_751));
@@ -662,18 +892,18 @@ fn the_read_in_proportion_on_the_pinned_pool() {
             "inProportion({market}, {token}, {amount})"
         );
     }
-    // The end of the u64: 184,237,029,512,635,896 base is the most whose
-    // answer fits (floor((2^64 - 1) * 999,375,586 / 100,062,542,895)); one
+    // The end of the u64: 184,237,029,398,480,334 base is the most whose
+    // answer fits (floor((2^64 - 1) * 999,375,586 / 100,062,542,957)); one
     // atom more is `overflow`. 2^64 - 1 quote is answered, rounded up.
     assert_eq!(
-        m.in_proportion(1, 1, 184_237_029_512_635_896),
-        Ok(18_446_744_073_709_551_564)
+        m.in_proportion(1, 1, 184_237_029_398_480_334),
+        Ok(18_446_744_073_709_551_568)
     );
     assert_eq!(
-        m.in_proportion(1, 1, 184_237_029_512_635_897),
+        m.in_proportion(1, 1, 184_237_029_398_480_335),
         Err("overflow".to_string())
     );
-    assert_eq!(m.in_proportion(1, 2, u64::MAX), Ok(184_237_029_512_635_897));
+    assert_eq!(m.in_proportion(1, 2, u64::MAX), Ok(184_237_029_398_480_335));
     // As an action it is a read: the state is the same, nothing is sent or said.
     let (next, out) = m
         .step(
@@ -695,7 +925,7 @@ fn the_read_in_proportion_on_the_pinned_pool() {
 /// 44,444.4 base atoms: 44,445. One base atom is 0.0000225 quote atoms: 1.
 /// With pots of 150,000 base and 7 quote after a buy of 100,000,000 (2,308
 /// quote paid, fee 7) and a sale of 50,000,000 (1,168 quote received, fee
-/// 150,000 base): rows 3,950,150,000 and 91,147; one quote atom is
+/// 150,000 base): rows 3,950,150,452 and 91,147; one quote atom is
 /// 43,338.2: 43,339.
 #[test]
 fn the_read_in_proportion_far_apart() {
@@ -707,14 +937,14 @@ fn the_read_in_proportion_far_apart() {
             m.ledger.balance(&Address::pool(1), 1),
             m.ledger.balance(&Address::pool(1), 2)
         ],
-        [3_950_150_000, 91_147]
+        [3_950_150_452, 91_147]
     );
-    assert_eq!([m.markets[&1].fx, m.markets[&1].fy], [150_000, 7]);
+    assert_eq!([m.markets[&1].fx, m.markets[&1].fy], [150_452, 7]);
     assert_eq!([result(&v, 5), result(&v, 6)], ["1", "43339"]);
     // One atom of each is in proportion and buys no whole share: each row
     // is paid in two parts, each rounded up, and the pots hold something.
     assert_eq!(refused(&v, 7), "too few shares");
-    // 7 quote atoms: 7 * 3,950,150,000 / 91,147 = 303,367.6: 303,368.
+    // 7 quote atoms: 7 * 3,950,150,452 / 91,147 = 303,367.6: 303,368.
     assert_eq!(result(&v, 8), "303368");
     let r = result(&v, 9);
     assert_eq!(
@@ -746,18 +976,18 @@ fn the_read_in_proportion_far_apart() {
 
 /// WHICH SIDE rule 4 finds in excess, seen on the real entry
 /// (`proportion-at-a-level`, before its last four steps): the pool's rows
-/// hold 1,002,628,090 base and 100,137,505,726 quote, and the best bid, 51
+/// hold 1,002,628,091 base and 100,137,505,875 quote, and the best bid, 51
 /// quote at 99.875, cannot buy an atom. Rule 4 closes such a bid exactly
 /// when it finds BASE in excess, so the bid tells.
 ///
 /// From the base side, 1,000,000: the answer is 99,875,026
-/// (1,000,000 * 100,137,505,726 = 100,137,505,726,000,000 lies between
-/// 99,875,025 and 99,875,026 times 1,002,628,090, that is
+/// (1,000,000 * 100,137,505,875 = 100,137,505,726,000,000 lies between
+/// 99,875,025 and 99,875,026 times 1,002,628,091, that is
 /// 100,137,505,554,452,250 and 100,137,506,557,080,340). With it base is
 /// not in excess: the bid stays. With one atom less it is: the bid goes.
 /// From the quote side, 100,000,000: the answer is 1,001,252
 /// (100,262,809,000,000,000 between 1,001,251 and 1,001,252 times
-/// 100,137,505,726). With it QUOTE is not in excess and base is over by
+/// 100,137,505,875). With it QUOTE is not in excess and base is over by
 /// under an atom: the bid goes. With one atom less quote is in excess: the
 /// bid stays. None of the four makes a leg.
 #[test]
@@ -768,7 +998,7 @@ fn which_side_rule_4_finds_in_excess() {
             m.ledger.balance(&Address::pool(1), 1),
             m.ledger.balance(&Address::pool(1), 2)
         ],
-        [1_002_628_090, 100_137_505_726]
+        [1_002_628_091, 100_137_505_875]
     );
     assert_eq!(
         m.ledger.balance(
@@ -869,14 +1099,14 @@ fn said(v: &Value, step: usize) -> Vec<&str> {
 
 /// Rule 4c on `proportion-enter-both-tokens`. After the buy and the sale
 /// the pool is 1,000,625,586 / 99,937,480,512 with pots of 1,250 and
-/// 62,481: its rows hold 1,000,626,836 and 99,937,542,993, on 1,000,000,000
+/// 62,543: its rows hold 1,000,626,838 and 99,937,543,055, on 1,000,000,000
 /// shares.
-/// 1,000,000 base asks for 1,000,000 * 99,937,542,993 / 1,000,626,836 =
+/// 1,000,000 base asks for 1,000,000 * 99,937,543,055 / 1,000,626,838 =
 /// 99,874,937.79: 99,874,938 quote. 999,372 shares cost 999,998 + 2 base
 /// and 99,874,720 + 63 quote (each of the four parts rounded up); one share
 /// more costs 1,000,001 base. So 1,000,000 base and 99,874,783 quote are
 /// paid in: 155 quote atoms of the figure never leave carol's row.
-/// Then 250,000,000 quote, on rows of 1,001,626,836 and 100,037,417,776:
+/// Then 250,000,000 quote, on rows of 1,001,626,838 and 100,037,417,838:
 /// 2,503,130.47, so 2,503,131 base; 2,501,562 shares cost 2,503,127 + 4
 /// base and 249,999,804 + 157 quote: 39 quote atoms of the GIVEN amount
 /// stay in dave's row.
@@ -894,7 +1124,7 @@ fn the_entry_in_proportion_from_either_token() {
             m.ledger.balance(&Address::pool(1), 1),
             m.ledger.balance(&Address::pool(1), 2)
         ],
-        [1_000_626_836, 99_937_542_993]
+        [1_000_626_838, 99_937_543_055]
     );
     assert_eq!(entered(&v, 3), [999_372, 1_000_000, 99_874_783]);
     // The two payments into the pool and the shares; the pool's figures said, and no trade.
@@ -929,7 +1159,7 @@ fn the_entry_in_proportion_from_either_token() {
             m.ledger.balance(&Address::pool(1), 1),
             m.ledger.balance(&Address::pool(1), 2)
         ],
-        [1_001_626_836, 100_037_417_776]
+        [1_001_626_838, 100_037_417_838]
     );
     assert_eq!(entered(&v, 4), [2_501_562, 2_503_131, 249_999_961]);
     assert_eq!(
@@ -1011,10 +1241,10 @@ fn the_bound_and_the_refusals_of_the_entry_in_proportion() {
 /// are those of rule 4b's hand tests above (100,125,151 and 998,751 beside
 /// the ask; 99,875,026 and 1,001,252 beside the bid that cannot buy; one
 /// quote atom 43,339 base atoms, 7 of them 303,368).
-/// Far apart, on rows of 3,950,150,000 and 91,147 with pots of 150,000 and
+/// Far apart, on rows of 3,950,150,452 and 91,147 with pots of 150,000 and
 /// 7 on 4,000,000,000 shares: 263,331 shares cost 260,040 + 10 base and
 /// 6 + 1 quote; one more costs 8 quote. So 43,318 base atoms of the figure
-/// stay. Then 123,456,789,012 base on rows of 3,950,410,050 and 91,154:
+/// stay. Then 123,456,789,012 base on rows of 3,950,410,502 and 91,154:
 /// 2,848,711.9, so 2,848,712 quote; 125,014,746,539 shares cost
 /// 123,452,062,228 + 4,688,057 base and 2,848,461 + 251 quote, and one more
 /// costs 2,848,713 quote: 38,727 base atoms of the GIVEN amount stay.
@@ -1035,7 +1265,19 @@ fn the_entry_in_proportion_at_a_level_and_far_apart() {
     assert_eq!(said(&v, 12), ["poolChanged", "levelChanged"]);
     assert_eq!(
         v["steps"][12]["expect"]["events"][1]["fields"],
-        serde_json::json!([1, 0, 799, -3, 1, "51", "1299", "177509084619991836", false])
+        serde_json::json!([
+            1,
+            0,
+            799,
+            -3,
+            1,
+            "51",
+            "1299",
+            "177509084619991836",
+            false,
+            "13",
+            1
+        ])
     );
     // The four entries are those `proportion-at-a-level` makes by
     // `enterPool` with the read's answers: the two pools end the same.
@@ -1044,8 +1286,8 @@ fn the_entry_in_proportion_at_a_level_and_far_apart() {
         [
             1_004_628_084,
             100_337_229_836,
-            1_258,
-            150_754,
+            1_259,
+            150_903,
             1_003_999_994
         ]
     );
@@ -1073,15 +1315,15 @@ fn the_entry_in_proportion_at_a_level_and_far_apart() {
             after.ledger.balance(&Address::pool(1), 1),
             after.ledger.balance(&Address::pool(1), 2)
         ],
-        [3_950_410_050, 91_154]
+        [3_950_410_502, 91_154]
     );
     assert_eq!(
         entered(&v, 6),
-        [125_014_746_539, 123_456_750_285, 2_848_712]
+        [125_014_746_539, 123_456_764_411, 2_848_712]
     );
     assert_eq!(
         entered(&v, 7),
-        [8_776_931_314_126, 8_667_548_809_360, 200_000_000]
+        [8_776_931_314_126, 8_667_549_801_106, 200_000_000]
     );
     assert_eq!(refused(&v, 8), "insufficient funds");
     assert_eq!(refused(&v, 9), "overflow");
@@ -1124,7 +1366,7 @@ fn the_step_check_holds_an_entry_in_proportion_to_rule_4() {
         // More than carol holds.
         (
             ask(1, 1, 20_000_000_000_000, u64::MAX),
-            "4c: accepted where enterPool(20000000000000, 1997498752570148) is refused `insufficient funds`",
+            "4c: accepted where enterPool(20000000000000, 1997498751833847) is refused `insufficient funds`",
         ),
         // Twice the amount: another entry.
         (
@@ -1177,7 +1419,12 @@ fn the_step_check_holds_an_entry_in_proportion_to_rule_4() {
             "4c: the transfers or the events are not those of enterPool(1000000, 99874938)",
         ),
         (
-            bent(&|o| o.events.push(Event::ConfigChanged { max_levels: 32 })),
+            bent(&|o| {
+                o.events.push(Event::ConfigChanged {
+                    max_levels: 32,
+                    min_take: 10_000,
+                })
+            }),
             "4c: the transfers or the events are not those of enterPool(1000000, 99874938)",
         ),
         (
@@ -1299,16 +1546,14 @@ fn an_order_is_paid_what_it_earned_since_it_was_last_paid() {
         vec![t("ex.ex.22.1", "ex.dave.16.0", 2, "1402")]
     );
     // bob, 13 of 27 shares of the 1,703 paid in since he was paid: 819.96. (Of all 2,705 it is 1,302.40:
-    // the figure since he joined, less the 482, would be 820.) And the dust, 2,705 - 482 - 1,402 - 819 = 2,
-    // goes to the pot with the last order.
+    // the figure since he joined, less the 482, would be 820.) He is ALONE in the generation now, so he is
+    // paid all that is left of its `due` (point 6, 3): 2,705 - 482 - 1,402 = 821, his 819 and the two atoms
+    // the rounding left. Nothing goes to the pot.
     assert_eq!(
         transfers(&v, 9),
-        vec![
-            t("ex.ex.22.1", "ex.bob.16.0", 2, "819"),
-            t("ex.ex.22.1", "ex.ex.18.1", 2, "2")
-        ]
+        vec![t("ex.ex.22.1", "ex.bob.16.0", 2, "821")]
     );
-    assert_eq!(482 + 1402 + 819 + 2, 1002 + 1703);
+    assert_eq!(482 + 1402 + 821, 1002 + 1703);
     assert_eq!(row(&v, "ex.ex.22.1", 2), "0");
 
     // PLANTED: the order stays where it stood. Its next figure holds the fills it was paid for.
@@ -1343,12 +1588,17 @@ fn an_ask_that_earned_more_than_a_u64_since_it_joined_is_paid() {
     let v = run("claim-past-u64-ask");
     // 1: mallory's ask of 3 atoms rests: R 3, S 3.
     assert_eq!(transfers(&v, 1), vec![t("ex.mallory.16.0", level, 1, "3")]);
-    // 2: bob buys 997,953: 997,952 from the pool, down to its floor of 2,048, for 487,281,250, and ONE
-    // atom at the level for P. The fee: 100 ppm of the quote, rounded up for each leg.
+    // 2: bob buys 1,000,000: 999,999 from the pool, all but its last atom (N6), for 1,000,000 * 999,999,
+    // and ONE atom at the level for P. The fee: 100 ppm of what is handed over for each leg, inside it:
+    // ceil(q * 100 / 999,900), rounded up for each leg.
     let r = result(&v, 2);
     assert_eq!(
         [num(&r["base"]), num(&r["quote"]), num(&r["fee"])],
-        [997_953, P + 487_281_250, 1_842_872_967_520_007 + 48_729]
+        [
+            1_000_000,
+            P + 999_999_000_000,
+            1_843_057_273_247_332 + 100_009_901
+        ]
     );
     // 3: all three shares are hers: P.
     assert_eq!(
@@ -1371,7 +1621,7 @@ fn an_ask_that_earned_more_than_a_u64_since_it_joined_is_paid() {
     let r = result(&v, 8);
     assert_eq!(
         [num(&r["base"]), num(&r["quote"]), num(&r["fee"])],
-        [1, P, 1_842_872_967_520_007]
+        [1, P, 1_843_057_273_247_332]
     );
     // Since it joined, order 1 has earned P and 3 of 4 shares of P: no u64 holds it.
     assert!(P + 3 * (P / 4) > u64::MAX as u128);
@@ -1442,12 +1692,13 @@ fn a_bid_that_earned_more_than_a_u64_since_it_joined_is_paid() {
         transfers(&v, 1),
         vec![t("ex.mallory.16.0", level, 2, "512")]
     );
-    // 2: bob sells 487,519,785 through the pool (997,952 quote: down to its floor of 2,048) and D1 into
-    // the level for floor(D1 / 2^55) = 256 quote atoms.
+    // 2: bob sells 10^12 - 1,000,000 through the pool (999,999 quote: on its kept product, 10^12, the
+    // pool then holds 10^12 base atoms to its last quote atom, and no base more is handed to it) and D1
+    // into the level for floor(D1 / 2^55) = 256 quote atoms.
     let r = result(&v, 2);
     assert_eq!(
         [num(&r["base"]), num(&r["quote"])],
-        [487_519_785 + D1, 997_952 + 256]
+        [1_000_000_000_000 - 1_000_000 + D1, 999_999 + 256]
     );
     assert_eq!(D1 >> 55, 256);
     let legs = transfers(&v, 2);

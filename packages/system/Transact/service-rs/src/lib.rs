@@ -737,19 +737,50 @@ pub mod service {
     fn blockStart(blockNum: BlockNum, blockTime: BlockTime) {}
 
     /// A transaction was applied: to the accounts its top-level actions
-    /// were sent as, and nobody else
+    /// were sent as, and nobody else. An event names at most 64 accounts:
+    /// a transaction with more distinct senders is announced with one
+    /// event for each 64 of them, in action order, each with the same id,
+    /// so every sender is in exactly one (gofractally/psibase#2720).
     #[event(history)]
     fn applied(who: Audience, id: Checksum256) {}
 
-    /// Tells the accounts a transaction was applied as that it was
+    /// Tells the accounts a transaction was applied as that it was.
+    ///
+    /// EVERY DISTINCT SENDER IS TOLD, ONCE (gofractally/psibase#2720): the
+    /// distinct senders, in action order by first occurrence, 64 to an
+    /// event (`MAX_UI_EVENT_AUDIENCE`), as many events as that takes. The
+    /// C++ service does the same, line for line (Transact.cpp:
+    /// announceApplied); the number of events is counted against the
+    /// block's limit, so it is a rule of consensus.
+    ///
+    /// The senders are told apart by sorting, not by looking each one up
+    /// in the list of those seen: a transaction may have as many senders
+    /// as its size allows, and this stays n log n.
     pub fn announce_applied() {
         let (senders, id) = take_applied();
         if senders.is_empty() {
             return;
         }
-        Wrapper::emit()
-            .history()
-            .applied(Audience::of(&senders), id);
+        // (sender, place of the action): sorted, the first action of each
+        // sender is the first of its entries
+        let mut order: Vec<(u64, u32)> = Vec::with_capacity(senders.len());
+        for (i, sender) in senders.iter().enumerate() {
+            order.push((sender.value, i as u32));
+        }
+        drop(senders);
+        order.sort_unstable();
+        order.dedup_by_key(|entry| entry.0);
+        // Back in action order
+        order.sort_unstable_by_key(|entry| entry.1);
+        for chunk in order.chunks(crate::state::MAX_UI_EVENT_AUDIENCE) {
+            let readers: Vec<AccountNumber> = chunk
+                .iter()
+                .map(|entry| AccountNumber::new(entry.0))
+                .collect();
+            Wrapper::emit()
+                .history()
+                .applied(Audience::of(&readers), id);
+        }
     }
 }
 

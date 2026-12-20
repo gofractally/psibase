@@ -3,7 +3,11 @@
 //! `GET /snapshot?provider=<account>` is what a provider's daemon polls: the
 //! service's configuration, that provider's keys still to be published and
 //! requests still to be signed (at most 256 of each), and the block the
-//! answer is of. It reads `signhash`'s tables as its numbered sub-account
+//! answer is of. Rows are found by the provider's number, and each row of
+//! that provider's says its provider IN THE SPELLING THE QUESTION USED: an
+//! account's number has more than one spelling (a name that does not fit
+//! the short form is also written `#...`), and the daemon tells an answer
+//! to its own question by the name it asked with. It reads `signhash`'s tables as its numbered sub-account
 //! (the sub-accounts of one primary share read access), so it needs no flag.
 #[psibase::service(name = "signhash+1")]
 #[allow(non_snake_case)]
@@ -22,18 +26,19 @@ pub mod service {
             psibase::services::http_server::SERVICE,
             "Native HTTP server required"
         );
-        if request.method == "GET"
-            && request
-                .target
-                .to_string_lossy()
-                .starts_with("/snapshot?provider=")
-        {
-            let provider: AccountNumber = request
-                .target
-                .to_string_lossy()
-                .strip_prefix("/snapshot?provider=")?
-                .parse()
-                .ok()?;
+        let target = request.target.to_string_lossy();
+        if request.method == "GET" && target.starts_with("/snapshot?provider=") {
+            let asked = target.strip_prefix("/snapshot?provider=")?;
+            let provider: AccountNumber = asked.parse().ok()?;
+            // A row of the asked provider's, with its provider written as
+            // the question wrote it. A row of anybody else's keeps the
+            // number's own text.
+            let written = |mut row: serde_json::Value, of: AccountNumber| {
+                if of == provider {
+                    row["provider"] = asked.into();
+                }
+                row
+            };
             let block = psibase::services::transact::Wrapper::call().currentBlock();
             let requests: Vec<_> = HashRequestTable::read()
                 .get_index_by_pending()
@@ -55,7 +60,15 @@ pub mod service {
                     keys.insert(key.id, key);
                 }
             }
-            let body=serde_json::json!({"config":SigningConfigTable::read().get_index_pk().get(&()),"keys":keys.values().collect::<Vec<_>>(),"requests":requests,"block_num":block.blockNum,"commit_num":block.commitNum,"now":block.time.floor::<psibase::psio::time::Seconds>().ticks()}).to_string();
+            let keys: Vec<_> = keys
+                .values()
+                .map(|k| written(serde_json::json!(k), k.provider))
+                .collect();
+            let requests: Vec<_> = requests
+                .iter()
+                .map(|r| written(serde_json::json!(r), r.provider))
+                .collect();
+            let body=serde_json::json!({"config":SigningConfigTable::read().get_index_pk().get(&()),"keys":keys,"requests":requests,"block_num":block.blockNum,"commit_num":block.commitNum,"now":block.time.floor::<psibase::psio::time::Seconds>().ticks()}).to_string();
             return Some(HttpReply {
                 status: 200,
                 contentType: "application/json".into(),

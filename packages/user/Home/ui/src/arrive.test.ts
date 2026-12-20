@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, askRuling, askedFrom, askedOnce, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords } from "./arrive";
+import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, askRuling, askedFrom, askedOnce, asksStandingFirst, unframedGets, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, SENT_KEY, SENT_MS, MAX_SENT_PLACE } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -261,6 +261,104 @@ describe("nobody is signed in", () => {
         expect(words.said).toBe("Wallet did not open here for somebody who is not signed in.");
         expect(words.hint).toContain(SIGN_CALL);
     });
+    it("while the dock takes a visitor to sign in it says so, and names no press: there is none to make", () => {
+        const words = sendingWords("Wallet");
+        expect(words.said).toBe("Wallet opens for somebody who is signed in.");
+        expect(words.hint).toBe("Taking you to the sign-in page.");
+        expect(`${words.said} ${words.hint}`).not.toContain(SIGN_CALL);
+    });
+});
+
+describe("what says a visitor's app was sent to sign in: the sign-in page's own asking for the tab", () => {
+    const SIGN_IN = "https://supervisor.psibase.example";
+    const APP = "https://wallet.psibase.example";
+    const ask = { dock: 1, type: "account", want: "go", href: `${SIGN_IN}/sign-in.html?app=wallet&path=/` };
+    it("that page's asking, at its own origin, for a slot whose app is another origin's", () => {
+        expect(signInAsksTab(SIGN_IN, SIGN_IN, APP, ask)).toBe(true);
+        // (Nothing it carries is read: without an address, or with any other, it is the same asking.)
+        expect(signInAsksTab(SIGN_IN, SIGN_IN, APP, { dock: 1, type: "account", want: "go" })).toBe(true);
+        expect(signInAsksTab(SIGN_IN, SIGN_IN, APP, { ...ask, href: "https://elsewhere.example/" })).toBe(true);
+    });
+    it("the same words from any other origin are nothing: the app's own, the dock's, another network's", () => {
+        expect(signInAsksTab(APP, SIGN_IN, APP, ask)).toBe(false);
+        expect(signInAsksTab("https://home.psibase.example", SIGN_IN, APP, ask)).toBe(false);
+        expect(signInAsksTab("https://supervisor.other.example", SIGN_IN, APP, ask)).toBe(false);
+        expect(signInAsksTab("null", SIGN_IN, APP, ask)).toBe(false);
+    });
+    it("the slot of that page's own origin (Account & keys) is not ruled here", () => {
+        expect(signInAsksTab(SIGN_IN, SIGN_IN, SIGN_IN, ask)).toBe(false);
+    });
+    it("nothing else that page says is the asking", () => {
+        for (const said of [null, undefined, "go", 1, [], {}, { dock: 1, type: "ask-word" }, { dock: 1, type: "route", path: "/sign-in.html" }, { dock: 1, type: "height", height: 800 }, { dock: 1, type: "account", want: "sign-in" }, { dock: 1, type: "account" }, { dock: 2, type: "account", want: "go" }, { type: "account", want: "go" }, { dock: 1, type: "go", want: "go" }])
+            expect(signInAsksTab(SIGN_IN, SIGN_IN, APP, said)).toBe(false);
+    });
+});
+
+describe("a visitor whose app answers only somebody is taken to sign in by the dock, once for a place", () => {
+    const keeper = () => {
+        const held = new Map<string, string>();
+        return {
+            held,
+            getItem: (k: string) => held.get(k) ?? null,
+            setItem: (k: string, v: string) => void held.set(k, v),
+            removeItem: (k: string) => void held.delete(k),
+        };
+    };
+    const NOW = 1_800_000_000_000;
+    it("the first time at a place: the round, and the place is kept in the tab with the time", () => {
+        const k = keeper();
+        expect(visitorRound(k, "/@wallet/send?to=bob", NOW)).toBe("round");
+        expect(JSON.parse(k.held.get(SENT_KEY)!)).toEqual({ place: "/@wallet/send?to=bob", at: NOW });
+    });
+    it("back at that place, still nobody (Back, or a round they left): the line, not a second round; and the record is taken", () => {
+        const k = keeper();
+        visitorRound(k, "/@wallet/", NOW);
+        expect(visitorRound(k, "/@wallet/", NOW + 30_000)).toBe("line");
+        expect(k.held.has(SENT_KEY)).toBe(false);
+        // (Asked for again after the line, a reload: the round again.)
+        expect(visitorRound(k, "/@wallet/", NOW + 60_000)).toBe("round");
+    });
+    it("at another place the record is not that place's: the round, and the record is now this place's", () => {
+        const k = keeper();
+        visitorRound(k, "/@wallet/", NOW);
+        expect(visitorRound(k, "/@forum/", NOW + 1000)).toBe("round");
+        expect(JSON.parse(k.held.get(SENT_KEY)!).place).toBe("/@forum/");
+        expect(visitorRound(k, "/@wallet/", NOW + 2000)).toBe("round");
+    });
+    it("a record older than ten minutes, or from a clock ahead of this one, sends nobody back to the line", () => {
+        const old = keeper();
+        visitorRound(old, "/@wallet/", NOW);
+        expect(visitorRound(old, "/@wallet/", NOW + SENT_MS + 1)).toBe("round");
+        const ahead = keeper();
+        visitorRound(ahead, "/@wallet/", NOW);
+        expect(visitorRound(ahead, "/@wallet/", NOW - 1)).toBe("round");
+    });
+    it("what is in the tab's storage under that name and is not a record is not one: the round", () => {
+        for (const junk of ["", "null", "{", '"/@wallet/"', '{"place":7,"at":1}', `{"place":"/@wallet/","at":"${NOW}"}`, '{"place":"/@wallet/"}']) {
+            const k = keeper();
+            k.held.set(SENT_KEY, junk);
+            expect(visitorRound(k, "/@wallet/", NOW)).toBe("round");
+            expect(JSON.parse(k.held.get(SENT_KEY)!)).toEqual({ place: "/@wallet/", at: NOW });
+        }
+    });
+    it("WITH NOTHING TO REMEMBER IN, NOBODY IS SENT: no storage, a storage that refuses, a place too long to keep", () => {
+        expect(visitorRound(undefined, "/@wallet/", NOW)).toBe("line");
+        const refuses = { getItem: () => null, setItem: () => void (() => { throw new Error("no room"); })(), removeItem: () => undefined };
+        expect(visitorRound(refuses, "/@wallet/", NOW)).toBe("line");
+        const unread = { getItem: () => { throw new Error("denied"); }, setItem: () => undefined, removeItem: () => undefined };
+        expect(visitorRound(unread, "/@wallet/", NOW)).toBe("line");
+        const k = keeper();
+        expect(visitorRound(k, `/@wallet/${"x".repeat(MAX_SENT_PLACE)}`, NOW)).toBe("line");
+        expect(k.held.size).toBe(0);
+    });
+    it("somebody signed in, or the page came back as it was while leaving: the record is let go", () => {
+        const k = keeper();
+        visitorRound(k, "/@wallet/", NOW);
+        forgetSent(k);
+        expect(k.held.has(SENT_KEY)).toBe(false);
+        expect(visitorRound(k, "/@wallet/", NOW + 1000)).toBe("round");
+        forgetSent(undefined);
+    });
 });
 
 describe("how the person came to the store's page, said as it was", () => {
@@ -275,6 +373,13 @@ describe("how the person came to the store's page, said as it was", () => {
         const words = carriedWords({ ...at, how: "removed" });
         expect(words.said).toBe('@vserver ("Resources") is no longer one of your apps.');
         expect(words.then).toBe("Nothing of it is loaded any more. If you add it again here, it opens at");
+    });
+    it("a page of the network's own that did not come up, of an app the store lists: IT WAS NOT IN THE LIST, so never 'no longer'; and nobody's press chose the moment", () => {
+        // THE FAULT THIS HOLDS: the frame taken away, the store's page said the app "is no longer one of your apps".
+        const words = carriedWords({ ...at, how: "silent" });
+        expect(words.said).toBe('@vserver ("Resources") is not one of your apps.');
+        expect(words.then).toBe("Nothing of it has been loaded. If you add it here, it opens at");
+        expect(holdsPresses({ how: "silent" })).toBe(true);
     });
     it("another app's asking is said as that, however else it is marked", () => {
         expect(carriedWords({ ...at, how: "pressed", asker: { app: "forum", name: "" } }).said).toBe('@forum wants to open @vserver ("Resources"), which is not one of your apps.');
@@ -352,6 +457,41 @@ describe("no app is framed from this device's copy of the list", () => {
     it("the dock's own two wait for nothing", () => {
         expect(waitsForStore("appstore", false)).toBe(false);
         expect(waitsForStore("supervisor", false)).toBe(false);
+    });
+});
+
+describe("whether the chain is asked where an account stands before anything is shown for it (asksStandingFirst)", () => {
+    // (main.ts `show`, for an app the dock may not frame as things are, once the store has said whether it lists it.)
+    it("AN APP THE DOCK'S OWN MENU OFFERS A PAGE OF, which the store lists: ASKED FIRST, not sent to the store's page", () => {
+        // THE FAULT THIS HOLDS: the menu's own row led to the store's page and "Add app" before the page it offered.
+        expect(asksStandingFirst({ listed: true, offered: true, standing: undefined })).toBe(true);
+    });
+    it("ANY OTHER APP THE STORE LISTS: nothing is asked; its page in the store at once, as it was", () => {
+        expect(asksStandingFirst({ listed: true, offered: false, standing: undefined })).toBe(false);
+    });
+    it("ONCE THE CHAIN HAS ANSWERED it is not asked again, whatever it said: what comes through `show` again ends", () => {
+        expect(asksStandingFirst({ listed: true, offered: true, standing: { there: true, producers: true } })).toBe(false);
+        expect(asksStandingFirst({ listed: true, offered: true, standing: { there: true, producers: false } })).toBe(false);
+        expect(asksStandingFirst({ listed: false, offered: false, standing: { there: false, producers: false } })).toBe(false);
+    });
+    it("an account the store does not list is asked about, as before, whether a row offers a page of it or not", () => {
+        expect(asksStandingFirst({ listed: false, offered: false, standing: undefined })).toBe(true);
+        expect(asksStandingFirst({ listed: false, offered: true, standing: undefined })).toBe(true);
+    });
+});
+
+describe("what an account gets that the chain was just asked about and that is still not framed (unframedGets)", () => {
+    it("AN APP THE STORE LISTS, ANSWERED (the producers do not speak for it, or there is no such account): its page in the store, as any listed app", () => {
+        expect(unframedGets({ listed: true }, { there: true })).toBe("store");
+        expect(unframedGets({ listed: true }, { there: false })).toBe("store");
+    });
+    it("COULD NOT BE ASKED CONCLUDES NOTHING, listed or not: the line that says so, not the store's page", () => {
+        expect(unframedGets({ listed: true }, undefined)).toBe("unread");
+        expect(unframedGets({ listed: false }, undefined)).toBe("unread");
+    });
+    it("an account the store does not list has the dock's plain line, by what the chain says there is, as before", () => {
+        expect(unframedGets({ listed: false }, { there: true })).toBe("page");
+        expect(unframedGets({ listed: false }, { there: false })).toBe("none");
     });
 });
 

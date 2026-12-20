@@ -25,7 +25,7 @@ psio_pql_macros::pql_query! {
 psio_pql_macros::pql_query! {
     pub mod history,
     schema = "../client-plugin/api/schema.bin",
-    query = "{ history(last: 20) { seq time what market side token amount incoming avg { quote base } } }",
+    query = "{ history(last: 20) { seq time what market side order token amount incoming base quote avg { quote base } } historyState { behind failed } }",
 }
 
 psio_pql_macros::pql_query! {
@@ -37,7 +37,7 @@ psio_pql_macros::pql_query! {
 psio_pql_macros::pql_query! {
     pub mod quote,
     schema = "../client-plugin/api/schema.bin",
-    query = "query($market: Int!, $side: String!, $amount: UInt64!, $limitQuote: UInt64!, $limitBase: UInt64!, $kind: String, $atLeast: UInt64) { quote(market: $market, side: $side, amount: $amount, limitQuote: $limitQuote, limitBase: $limitBase, kind: $kind, atLeast: $atLeast) { base quote fee restsAt { m x } rests returned minimum refused } }",
+    query = "query($market: Int!, $side: String!, $amount: UInt64!, $limitQuote: UInt64!, $limitBase: UInt64!, $kind: String, $atLeast: UInt64) { quote(market: $market, side: $side, amount: $amount, limitQuote: $limitQuote, limitBase: $limitBase, kind: $kind, atLeast: $atLeast) { base quote fee restsAt { m x } rests returned minimum leastTake refused } }",
 }
 
 psio_pql_macros::pql_query! {

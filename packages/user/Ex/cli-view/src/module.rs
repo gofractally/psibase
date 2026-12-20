@@ -37,6 +37,7 @@ fn key_of(line: &str) -> Option<&'static str> {
         ("s   ", "s"),
         ("p   ", "p"),
         ("c   ", "c"),
+        ("C   ", "C"),
         ("l   ", "l"),
         ("d   ", "d"),
         ("w   ", "w"),
@@ -45,6 +46,7 @@ fn key_of(line: &str) -> Option<&'static str> {
         ("t   ", "t"),
         ("k   ", "k"),
         ("Enter   ", "Enter"),
+        ("Esc   ", "Esc"),
     ]
     .into_iter()
     .find(|(start, _)| line.starts_with(start))
@@ -135,6 +137,7 @@ async fn run(asks: Vec<Ask>) {
                 at_least,
             } => p.take(market, side, amount, worst_price, at_least).await,
             Ask::Cancel(order) => p.cancel(order).await,
+            Ask::CancelAll(market) => p.cancel_all(market).await,
             Ask::SetExpiry {
                 order,
                 expires,
@@ -177,7 +180,10 @@ impl ViewHandler for View {
                 None => *screen = Some(Screen::new(cols, rows)),
             }
         });
-        with(|m| m.signed_in(&host::user()));
+        with(|m| {
+            m.cols = cols;
+            m.signed_in(&host::user())
+        });
         watch();
         redraw();
         Ok(())

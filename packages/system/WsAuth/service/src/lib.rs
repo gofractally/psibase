@@ -45,7 +45,6 @@ pub mod tables {
 mod service {
     use super::*;
     use crate::tables::WsTicketRow;
-    use psibase::ServiceWrapper;
     use serde::Deserialize;
 
     #[derive(

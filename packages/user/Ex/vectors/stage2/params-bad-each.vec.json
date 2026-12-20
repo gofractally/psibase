@@ -3,7 +3,7 @@
   "name": "params-bad-each",
   "rules": ["21", "P"],
   "note": "Rule 21's `bad params`, each condition of actions-2.md section 1 one step outside (refused) and at its edge (accepted), on the defaults (market 0). The tie of the margin to the speed limit on the defaults (maintenance margin 1,055,000; speed 25,000 since run 4, so the defaults no longer stand on the tie): with the default margin a speed of 50,001 is refused ((1,055,000 - 1,000,000) * 10 = 50,000 * 11); with the default speed a maintenance margin of 1,027,499 is refused (27,500 * 10 = 25,000 * 11). `cover_levels_max` is tested against `max_levels` (32 here). RUN 5 (the coordinator's 21:00 decision, point 4): rule 21 also asks the tie that keeps no default (I16); its three lines have their own vectors (`tie-band-off`, `tie-cushion`, `tie-interest`). Here the steps that were accepted at an edge and are past the tie were moved to the nearest parameters that hold: the band off and a margin of 1 only with `debtLimitPpm` 0; margin 1,110,000 beside speed 100,000 only with `debtLimitPpm` 0 (one atom under, 1,109,999, is refused there by the old tie); `debtLimitPpm` 900,000 with a margin of 1,275,000; `rateCeilingPpm` 100,000,000 with `accrueMax` 1,734.",
-  "config": { "max_levels": 32, "open": 0 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 0 },
   "tokens": [],
   "accounts": [],
   "funds": [],

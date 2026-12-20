@@ -21,7 +21,13 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CA, CHAIN, HANDOFF, HOST, KEEPER, ONLY_THIS_MACHINE, PORT, PROXY, PROXY_PORT, RUN } from "./chain-lib.mjs";
+import { CA, CHAIN, HANDOFF, HOST, KEEPER, ONLY_THIS_MACHINE, OTHERS, PORT, PROXY, PROXY_PORT, RUN } from "./chain-lib.mjs";
+
+// (The folder this keeper removes when it ends is only ever its own constant: chain-lib.mjs, "ANOTHER'S CHAIN".)
+if (OTHERS) {
+    console.error("not started: the environment names another's chain (EX_WALK_...). The keeper boots and keeps only its own: run it without them.");
+    process.exit(2);
+}
 
 const TOOLS = process.env.EX_TOOLS;
 const PLAYWRIGHT = process.env.PLAYWRIGHT;

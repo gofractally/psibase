@@ -272,7 +272,7 @@
   "service": "auth-multi",
   "what": "the emit site: every UI event of the service leaves here; the readers are the caller's argument",
   "path": "packages/system/MultiAuth/service/src/events.rs",
-  "line": 161,
+  "line": 163,
   "symbol": "pub fn emit(event: &Event, readers: &[Account])",
   "calls": "events::emit\\("
  },
@@ -304,7 +304,7 @@
   "service": "ex",
   "what": "where an event of the rules is given its audience and its bytes: five to everybody, an order's to its owner alone",
   "path": "packages/user/Ex/service/src/chain.rs",
-  "line": 311,
+  "line": 312,
   "symbol": "fn emit(&mut self, e: Event)",
   "max": 110
  },
@@ -321,6 +321,6 @@
   "path": "packages/user/Ex/service/src/lib.rs",
   "line": 228,
   "symbol": "pub mod ui {",
-  "max": 160
+  "max": 170
  }
 ]

@@ -3,7 +3,7 @@
   "name": "tie-cushion",
   "rules": ["21", "P"],
   "note": "Rule 21's tie, second line: the cushion times the part of the reserve that is NOT lent at the debt limit is at least 1.1 times the speed limit. The defaults stand ON it: 55,000 * 500,000 * 10 = 275,000,000,000 = 25,000 * 11 * 1,000,000 (equality is allowed). One atom past it each way is `bad params`: `speedPpm` 25,001 (275,011,000,000 on the right); `maintenanceMarginPpm` 1,054,999 (274,995,000,000 on the left); `debtLimitPpm` 500,001 (274,999,450,000). A market's own params are held to it too (the fourth refusal is on market 1). A band of 5% is taken with a margin of 1,110,000 (110,000 * 500,000 * 10 = 550,000,000,000 = 50,000 * 11,000,000) and refused with 1,109,999.",
-  "config": { "max_levels": 32, "open": 0 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 0 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -549,10 +549,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000" } }
+            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },

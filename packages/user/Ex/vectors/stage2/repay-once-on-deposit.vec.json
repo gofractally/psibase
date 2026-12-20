@@ -3,7 +3,7 @@
   "name": "repay-once-on-deposit",
   "rules": ["12", "M1", "M2", "I13", "I9"],
   "note": "Run 4 (vi): `toMargin` sends ONE repayment. Bob owes quote. Carol sends 1,000,000 quote into his margin row (not counted: he owes what he owed). Bob's `toMargin` of 2,000,000 quote counts the stranger's deposit (M1), moves his own, and repays ONCE with both: two transfers, `move` then one `repay` of 3,000,000. Then the same with the deposit in the token he does NOT owe: carol's 10,000 base are counted into `held` and only what he moved repays. A move OUT keeps its order: carol sends 1,000,000 quote again and bob's `toSpot` of base repays it first (it reads the line after the repayment), then moves: `repay`, `move`. (Planted: the counted deposit repays apart, before the move: three transfers.) ALL IN THE BLOCK OF HIS BORROW: no clock step. (19 Dec 01:20: in a later block whose clock step charges interest, the clock's K1 looks at the weakest position first, the sender's own too; a deposit it finds in that row is counted and repaid there, apart from and before the move.)",
-  "config": { "max_levels": 32, "open": 47 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 47 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -38,7 +38,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -150,10 +150,10 @@
       "args": { "market": 1, "mode": 1, "side": 0, "amount": "5000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "5000000", "quote": "502512563", "fee": "502513", "levels": 0, "borrowed": "503015076", "repaid": "0", "covers": 0, "stopped": 0 },
+        "result": { "base": "5000000", "quote": "502512563", "fee": "503016", "levels": 0, "borrowed": "503015579", "repaid": "0", "covers": 0, "stopped": 0 },
         "transfers": [
-          { "token": 2, "from": "ex.ex.18.1", "to": "ex.bob.17.1", "amount": "503015076", "memo": "Margin borrow", "data": { "v": 1, "w": "borrow", "mk": 1 } },
-          { "token": 2, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "503015076", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "5000000", "q": "502512563", "f": "502513", "t": "21474836480" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.bob.17.1", "amount": "503015579", "memo": "Margin borrow", "data": { "v": 1, "w": "borrow", "mk": 1 } },
+          { "token": 2, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "503015579", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "5000000", "q": "502512563", "f": "503016", "t": "21474836480" } },
           { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.17.1", "amount": "5000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "5000000", "q": "502512563", "t": "21474836480" } }
         ],
         "events": [
@@ -163,11 +163,11 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "995000000", "100502512563", "1000000000", "0", "502513", 1004]
+            "fields": [1, "995000000", "100502512563", "1000000000", "0", "503016", 1004]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "503015076", "2160433300814954496", 50000, 1000, 0, "0", "0", "0", 0, 0, "15000000", "2160433300814954496", 1004, "0"]
+            "fields": [1, 2, "503015579", "2160435461183504384", 50000, 1000, 0, "0", "0", "0", 0, 0, "15000000", "2160435461183504384", 1004, "0"]
           },
           {
             "name": "traded",
@@ -176,7 +176,7 @@
               0,
               "5000000",
               "502512563",
-              "502513",
+              "503016",
               "5000000",
               0,
               { "m": 3389250978, "x": -25 },
@@ -186,7 +186,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "15000000", "0", "0", "2160433300814954496", 0, "0", "0"]
+            "fields": ["bob", 1, "15000000", "0", "0", "2160435461183504384", 0, "0", "0"]
           }
         ]
       }
@@ -218,11 +218,11 @@
         "events": [
           {
             "name": "debtChanged",
-            "fields": [1, 2, "500015076", "2147548398926954496", 50000, 1000, 0, "0", "0", "0", 0, 0, "15000000", "2147548398926954496", 1004, "0"]
+            "fields": [1, 2, "500015579", "2147550559295504384", 50000, 1000, 0, "0", "0", "0", 0, 0, "15000000", "2147550559295504384", 1004, "0"]
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "15000000", "0", "0", "2147548398926954496", 0, "0", "0"]
+            "fields": ["bob", 1, "15000000", "0", "0", "2147550559295504384", 0, "0", "0"]
           }
         ]
       }
@@ -254,11 +254,11 @@
         "events": [
           {
             "name": "debtChanged",
-            "fields": [1, 2, "498015076", "2138958464334954496", 50000, 1000, 0, "0", "0", "0", 0, 0, "15010000", "2138958464334954496", 1004, "0"]
+            "fields": [1, 2, "498015579", "2138960624703504384", 50000, 1000, 0, "0", "0", "0", 0, 0, "15010000", "2138960624703504384", 1004, "0"]
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "15010000", "0", "0", "2138958464334954496", 0, "0", "0"]
+            "fields": ["bob", 1, "15010000", "0", "0", "2138960624703504384", 0, "0", "0"]
           }
         ]
       }
@@ -290,11 +290,11 @@
         "events": [
           {
             "name": "debtChanged",
-            "fields": [1, 2, "497015076", "2134663497038954496", 50000, 1000, 0, "0", "0", "0", 0, 0, "15009000", "2134663497038954496", 1004, "0"]
+            "fields": [1, 2, "497015579", "2134665657407504384", 50000, 1000, 0, "0", "0", "0", 0, 0, "15009000", "2134665657407504384", 1004, "0"]
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "15009000", "0", "0", "2134663497038954496", 0, "0", "0"]
+            "fields": ["bob", 1, "15009000", "0", "0", "2134665657407504384", 0, "0", "0"]
           }
         ]
       }
@@ -318,10 +318,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "995000000", "quote": "100502512563", "feeBase": "0", "feeQuote": "502513", "shares": "1000000000" } }
+            "market": { "pool": { "base": "995000000", "quote": "100502512563", "feeBase": "0", "feeQuote": "503016", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },
@@ -364,7 +364,7 @@
             "market": {
               "debt": [
                 { "token": 1, "debt": "0", "shares": "0", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null, "due": "0" },
-                { "token": 2, "debt": "497015076", "shares": "2134663497038954496", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": { "collateral": "15009000", "shares": "2134663497038954496" }, "due": "0" }
+                { "token": 2, "debt": "497015579", "shares": "2134665657407504384", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": { "collateral": "15009000", "shares": "2134665657407504384" }, "due": "0" }
               ]
             }
           }
@@ -392,7 +392,7 @@
           "me": {
             "position": {
               "held": { "base": "15009000", "quote": "0" },
-              "debtShares": ["0", "2134663497038954496"],
+              "debtShares": ["0", "2134665657407504384"],
               "lendOrders": 0,
               "due": { "base": "0", "quote": "0" }
             }

@@ -3,7 +3,7 @@
   "name": "exit-queue-gap-cap",
   "rules": ["18s", "C5", "I12", "P"],
   "note": "`exit_gap_cap`: after a quiet day one action pays 600 seconds' worth (34,722 shares), not the day's 5,000,000; the rest of the gap is lost to the queue. The next second pays one second's.",
-  "config": { "max_levels": 32, "open": 32 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 32 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -189,10 +189,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "99965220", "quote": "9996522000", "feeBase": "0", "feeQuote": "0", "shares": "99965220" } }
+            "market": { "pool": { "base": "99965220", "quote": "9996522000", "feeBase": "0", "feeQuote": "0", "shares": "99965220", "product": "999304520964840000" } }
           }
         }
       },

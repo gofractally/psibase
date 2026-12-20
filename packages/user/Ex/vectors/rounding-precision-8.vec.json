@@ -1,9 +1,9 @@
 {
   "v": 1,
   "name": "rounding-precision-8",
-  "rules": ["3", "6", "N5", "N6"],
-  "note": "Tokens' largest precision, 8, as base: one whole unit is 10^8 atoms, so MINX = 10^8, and the minimum order at (901, -20) is ceil(10^8 / 901) = 110,988 atoms: one atom under is `order too small`.",
-  "config": { "max_levels": 32 },
+  "rules": ["3", "6", "N5"],
+  "note": "Tokens' largest precision, 8, as base: one whole unit is 10^8 atoms, and the minimum order at (901, -20) is ceil(10^8 / 901) = 110,988 atoms: one atom under is `order too small`.",
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 8, "listable": true },
     { "id": 2, "precision": 0, "listable": true }
@@ -32,7 +32,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 8, 0]
+            "fields": [1, 1, 2, 1000, 3, 8, 0, 0]
           },
           {
             "name": "poolChanged",
@@ -66,7 +66,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 901, -20, 0, "110988", "110988", "0", true]
+            "fields": [1, 1, 901, -20, 0, "110988", "110988", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -124,10 +124,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "249900000", "quote": "200081", "feeBase": "0", "feeQuote": "1", "shares": "250000000" } }
+            "market": { "pool": { "base": "249900000", "quote": "200081", "feeBase": "0", "feeQuote": "1", "shares": "250000000", "product": "50000000000000" } }
           }
         }
       },

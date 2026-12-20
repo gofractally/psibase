@@ -1,12 +1,21 @@
-//! The person's history: read from the node newest first, kept on the
-//! device once final, and never read again. A walk that is interrupted
-//! goes on where it stood, and leaves no hole.
+//! The person's history.
 //!
-//! ONE LINE A TRADE (actions.md lists (16) and (17)(i)): the transfers
-//! that name one trade (`t` of their data: the seq of the action's
-//! `traded` event) are one line, with the deal's average price; a level's
-//! price is never the line's. A transfer that names no trade is a line
-//! alone. Nothing else joins two transfers.
+//! THEIR TRADES AND PAYOUTS are the exchange's own lines of the person
+//! (`me.history`): a line a trade they made as the taker, a line a payout
+//! of their orders' proceeds. An answer as of the block of an action has
+//! that action's line, so a read that follows the person's action is asked
+//! AS OF THE ACTION'S BLOCK and waits until the node has finished it; where
+//! the node answered earlier than was asked, or the index has not taken
+//! that action's record, the history says it is behind. An answer that was
+//! too early is asked for once more when a later block is heard of; a
+//! record that was not taken is not asked after (no later block brings
+//! it): her next action reads her lines again, or she asks.
+//!
+//! THEIR DEPOSITS AND WITHDRAWALS are read from their transfers with the
+//! exchange, newest first, kept on the device once final, and never read
+//! again; a walk that is interrupted goes on where it stood, and leaves no
+//! hole. Every other transfer (the legs of a trade, a claim, a cancel) is
+//! walked past: no line is put together from legs.
 
 mod common;
 use common::*;
@@ -141,6 +150,9 @@ fn a_page_of_history_is_read_once_and_never_again() {
         psio::to_pssz(&(BASE, 77u64, "SPOT".to_string(), None::<u32>, false)),
     );
     assert_eq!(receipt.state, api::state::APPLIED);
+    // (Her lines at the exchange are read with it, as of her action's block: the view is answered when the
+    // node has finished that block.)
+    host.block();
     let newest = host.latest(&query);
     assert_eq!(newest["history"][0]["what"], json!("DEPOSIT"));
     assert_eq!(newest["history"][0]["amount"], json!(77));
@@ -321,668 +333,6 @@ fn a_history_the_query_service_refuses_the_reader_is_not_read_and_says_the_servi
     assert_eq!(all_of(&host).len(), 3);
 }
 
-// ---------------------------------------------------------------- one line a trade
-
-/// What the lines of alice's history must be, from the token service's log alone: her transfers with the
-/// exchange, oldest first, those that name the same trade of the same market together, every other alone.
-/// (how many transfers, the trade named) a line, NEWEST FIRST.
-fn lines_of_the_log(host: &Host) -> Vec<(u64, Option<u64>)> {
-    let party = |a: &Address| a.beneficiary == "alice" && a.trustee == "ex" || a.trustee == "alice";
-    let mut out: Vec<(u64, Option<(u64, u64)>)> = Vec::new();
-    for record in host
-        .chain
-        .tokens
-        .log
-        .iter()
-        .filter(|r| party(&r.from) || party(&r.to))
-    {
-        let data: Value = serde_json::from_str(&record.data).unwrap_or(Value::Null);
-        let named = data.get("t").map(|t| (n(&data["mk"]), n(t)));
-        match out.last_mut() {
-            Some((legs, trade)) if named.is_some() && *trade == named => *legs += 1,
-            _ => out.push((1, named)),
-        }
-    }
-    out.into_iter()
-        .rev()
-        .map(|(legs, trade)| (legs, trade.map(|(_, t)| t)))
-        .collect()
-}
-
-const LINES: &str = "{ history(last: 100) { seq time what market side order token amount incoming base quote fee avg { quote base } legs price { m x } final } }";
-
-fn n(v: &Value) -> u64 {
-    v.as_u64()
-        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-        .unwrap_or_else(|| panic!("a number: {v}"))
-}
-
-fn lines(host: &mut Host) -> Vec<Value> {
-    host.now(LINES)["history"]
-        .as_array()
-        .expect("the history")
-        .clone()
-}
-
-/// What the MODEL answered a take with (not what the plugin read of it): base, quote, fee, levels.
-fn took(outcome: &ex_model::Outcome) -> (u64, u64, u64, u32) {
-    match &outcome.result {
-        ex_model::Answer::Take(t) => (t.base, t.quote, t.fee, t.levels),
-        other => panic!("{other:?}"),
-    }
-}
-
-/// A trade's line as it must be: all of it from the model's own figures.
-fn trade(
-    side: &str,
-    order: Value,
-    (base, quote, fee, _): (u64, u64, u64, u32),
-    legs: u64,
-) -> Value {
-    let (got, token) = if side == "BUY" {
-        (base, BASE)
-    } else {
-        (quote, QUOTE)
-    };
-    json!({ "what": "FILL", "market": 1, "side": side, "order": order, "token": token, "amount": got, "incoming": true, "base": base, "quote": quote, "fee": fee, "avg": { "quote": quote, "base": base }, "legs": legs })
-}
-
-/// The fields of `line` that `want` names.
-fn part(line: &Value, want: &Value) -> Value {
-    let unsigned = |v: &Value| {
-        v.as_u64()
-            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-            .map_or(v.clone(), |x: u64| json!(x))
-    };
-    Value::Object(
-        want.as_object()
-            .unwrap()
-            .keys()
-            .map(|k| {
-                (
-                    k.clone(),
-                    if line[k].is_object() {
-                        json!({ "quote": n(&line[k]["quote"]), "base": n(&line[k]["base"]) })
-                    } else {
-                        unsigned(&line[k])
-                    },
-                )
-            })
-            .collect(),
-    )
-}
-
-/// Bob's sell orders above the pool's price (2.00): amount, price in hundredths.
-fn levels(host: &mut Host, orders: &[(u64, u64)]) {
-    for (amount, hundredths) in orders {
-        host.act("bob", limit(1, 1, *amount, *hundredths, 100))
-            .unwrap();
-    }
-    host.block();
-}
-
-#[test]
-fn two_equal_takes_in_one_block_are_two_lines() {
-    let mut host = Host::with_market();
-    levels(&mut host, &[(500_000, 210)]);
-    // (Carol buys the pool up to the level's price and into the level: what is bought next comes from the level.)
-    assert_eq!(
-        took(&host.act("carol", take(1, 0, 300_000, 1_000, 1)).unwrap()).3,
-        1
-    );
-    host.block();
-    // Alice buys 1,000 twice, in ONE block: the same market, side, order (none), base and quote.
-    let first = took(&host.act("alice", take(1, 0, 1_000, 1_000, 1)).unwrap());
-    let second = took(&host.act("alice", take(1, 0, 1_000, 1_000, 1)).unwrap());
-    assert_eq!(
-        first, second,
-        "two EQUAL takes: nothing in their legs' data tells them apart"
-    );
-    assert_eq!(
-        (first.0, first.3),
-        (1_000, 1),
-        "each wholly from the one level"
-    );
-    // And in the same block a buy order that rests: the same market and side, and an order of its own.
-    host.act("alice", limit(1, 0, 2_000, 150, 100)).unwrap();
-    host.block();
-    let shown = lines(&mut host);
-    // THREE lines. Each take is one: the level's fill, the payment for it, the fee. The order placed is one.
-    let want = trade("BUY", Value::Null, first, 3);
-    assert_eq!(shown.len(), 3, "{shown:#?}");
-    assert_eq!(
-        shown[1..]
-            .iter()
-            .map(|l| part(l, &want))
-            .collect::<Vec<_>>(),
-        vec![want.clone(), want.clone()],
-        "{shown:#?}"
-    );
-    assert_eq!(
-        (
-            shown[0]["what"].as_str(),
-            n(&shown[0]["legs"]),
-            shown[0]["order"].is_number(),
-            shown[0]["avg"].is_null()
-        ),
-        (Some("PLACE"), 1, true, true),
-        "{shown:#?}"
-    );
-    assert!(
-        n(&shown[1]["seq"]) > n(&shown[2]["seq"]),
-        "newest first, each by its first transfer"
-    );
-    assert_eq!(
-        n(&shown[1]["seq"]) - n(&shown[2]["seq"]),
-        3,
-        "the second take's first transfer follows the first take's three"
-    );
-}
-
-/// THE HOLE THE JOIN FOUND (list (17)(i)): in a market with no fee, a take wholly from a level and then, in
-/// the same second, an EQUAL take wholly from the pool. Their four transfers follow one another in the order
-/// ONE take's would (a level's fill, the payment for it, the payment to the pool, the pool's fill) with the
-/// same market, side, order, base, quote and fee. Only the trade each names says they are two.
-#[test]
-fn in_a_market_without_a_fee_an_equal_take_from_a_level_and_then_from_the_pool_are_two_lines() {
-    let mut host = Host::with_market();
-    host.act(
-        "carol",
-        Action::CreateMarket {
-            base: BASE,
-            quote: QUOTE,
-            base_amount: 10_000_000,
-            quote_amount: 20_000_000,
-            fee_ppm: 0,
-        },
-    )
-    .unwrap();
-    host.block();
-    host.act("bob", limit(2, 1, 500_000, 210, 100)).unwrap();
-    // (Carol buys the pool up to the level's price and into the level.)
-    assert_eq!(
-        took(&host.act("carol", take(2, 0, 300_000, 1_000, 1)).unwrap()).3,
-        1
-    );
-    host.block();
-    // In ONE block: alice buys 10 from the level; bob sells a little into the pool, which is then the better
-    // price by a hair; alice buys 10 again, from the pool, for the same 22.
-    let first = took(&host.act("alice", take(2, 0, 10, 1_000, 1)).unwrap());
-    host.act("bob", take(2, 1, 100, 1, 1_000)).unwrap();
-    let second = took(&host.act("alice", take(2, 0, 10, 1_000, 1)).unwrap());
-    assert_eq!(
-        (first, second),
-        ((10, 22, 0, 1), (10, 22, 0, 0)),
-        "EQUAL deals with no fee; the first from the level alone, the second from the pool alone"
-    );
-    host.block();
-    let shown = lines(&mut host);
-    let want = trade("BUY", Value::Null, first, 2);
-    let mut want2 = want.clone();
-    want2["market"] = json!(2);
-    // (The fee is said by the payment to the pool, which a take from a level alone has not: there is none here.)
-    want2.as_object_mut().unwrap().remove("fee");
-    assert_eq!(
-        shown.iter().map(|l| part(l, &want2)).collect::<Vec<_>>(),
-        vec![want2.clone(), want2.clone()],
-        "two trades, two lines: {shown:#?}"
-    );
-    assert_eq!(
-        all_of(&host).len(),
-        4,
-        "in her list of transfers with the exchange the four are next to each other"
-    );
-    // And each line is the trade it names: the two are two records of the public tape.
-    let named: Vec<Option<u64>> = lines_of_the_log(&host).iter().map(|(_, t)| *t).collect();
-    assert!(
-        named.len() == 2 && named[0].is_some() && named[1].is_some() && named[0] != named[1],
-        "{named:?}"
-    );
-}
-
-#[test]
-fn a_take_over_three_levels_and_the_pool_is_one_line_at_its_average_price() {
-    let mut host = Host::with_market();
-    levels(&mut host, &[(5_000, 205), (5_000, 210), (500_000, 215)]);
-    let before = (
-        host.chain
-            .model
-            .ledger
-            .balance(&Address::spot("alice"), BASE),
-        host.chain
-            .model
-            .ledger
-            .balance(&Address::spot("alice"), QUOTE),
-    );
-    let deal = took(&host.act("alice", take(1, 0, 400_000, 1_000, 1)).unwrap());
-    host.block();
-    let (base, quote, fee, levels) = deal;
-    assert_eq!((base, levels), (400_000, 3), "through three levels");
-    // (What her balances say of it: the base she got; the quote and the fee she paid.)
-    let after = (
-        host.chain
-            .model
-            .ledger
-            .balance(&Address::spot("alice"), BASE),
-        host.chain
-            .model
-            .ledger
-            .balance(&Address::spot("alice"), QUOTE),
-    );
-    assert_eq!(
-        (after.0 - before.0, before.1 - after.1),
-        (base, quote + fee)
-    );
-    let shown = lines(&mut host);
-    // ONE line: three levels' fills, the payment to the levels, the payment to the pool, the pool's fill.
-    assert_eq!(shown.len(), 1, "{shown:#?}");
-    let want = trade("BUY", Value::Null, deal, 6);
-    assert_eq!(part(&shown[0], &want), want);
-    // ITS PRICE IS THE AVERAGE, exactly quote / base of the deal: above the first level's 2.05 and under the
-    // last level's 2.15 (which is the price the take REACHED, the public tape's). No level's price is the line's.
-    assert!(
-        quote * 100 > base * 205 && quote * 100 < base * 215,
-        "{quote} / {base}"
-    );
-    assert_eq!(shown[0]["price"], Value::Null, "a take is of no one level");
-    // The tape says the price reached, not hers.
-    let reached = host.chain.model.markets[&1]
-        .last
-        .expect("the price reached");
-    let reached = reached.m as f64 * 2f64.powi(reached.x as i32);
-    assert!(
-        (reached - 2.15).abs() < 0.01 && (quote as f64 / base as f64) < reached - 0.01,
-        "reached {reached}"
-    );
-}
-
-#[test]
-fn a_match_whose_legs_came_in_two_pages_or_around_an_interrupted_walk_is_one_line_and_never_a_part()
-{
-    // ---- TWO PAGES. Nothing is held; Tokens gives four records a call; the second call fails.
-    let mut host = Host::with_market();
-    deposits(&mut host, 3);
-    levels(&mut host, &[(5_000, 205), (5_000, 210), (500_000, 215)]);
-    let deal = took(&host.act("alice", take(1, 0, 400_000, 1_000, 1)).unwrap());
-    host.block();
-    host.chain.tokens.walk_cap = 4;
-    host.fail_after = Some(1);
-    let query = host.open(LINES);
-    let said = host.answers(&query);
-    assert!(!said.is_empty());
-    for (_, _, answer) in &said {
-        // Four of the take's six transfers are held: no line is made of them.
-        assert_eq!(
-            answer["data"]["history"].as_array().map_or(0, Vec::len),
-            0,
-            "a part of a match is not a line: {answer}"
-        );
-    }
-    assert_eq!(
-        host.reads_taken()
-            .iter()
-            .filter(|r| r.contains("transfers("))
-            .count(),
-        2,
-        "the newest page, and the one that failed"
-    );
-    host.close(query);
-    // The connection is back: the older pages come, and the match is ONE line.
-    host.fail_reads = false;
-    let shown = lines(&mut host);
-    let want = trade("BUY", Value::Null, deal, 6);
-    assert_eq!(part(&shown[0], &want), want, "{shown:#?}");
-    assert_eq!(
-        shown
-            .iter()
-            .map(|l| l["what"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        ["FILL", "DEPOSIT", "DEPOSIT", "DEPOSIT"]
-    );
-    let first = host
-        .chain
-        .tokens
-        .log
-        .iter()
-        .find(|r| r.data.contains("\"fill\"") && r.to == Address::spot("alice"))
-        .map(|r| r.seq);
-    assert_eq!(
-        Some(n(&shown[0]["seq"])),
-        first,
-        "by its FIRST transfer: `before` it, the next page has none of it"
-    );
-    let older = host.now(&LINES.replace(
-        "last: 100",
-        &format!("last: 100, before: \"{}\"", n(&shown[0]["seq"])),
-    ));
-    assert_eq!(
-        older["history"].as_array().map(Vec::len),
-        Some(3),
-        "{older}"
-    );
-
-    // ---- AN INTERRUPTED WALK. The device holds three deposits; the app is closed; she trades elsewhere.
-    let mut host = Host::with_market();
-    deposits(&mut host, 3);
-    host.block_after(2 * 3600);
-    assert_eq!(lines(&mut host).len(), 3);
-    levels(&mut host, &[(5_000, 205), (5_000, 210), (500_000, 215)]);
-    host.closed_for(60);
-    let deal = took(&host.act("alice", take(1, 0, 400_000, 1_000, 1)).unwrap());
-    host.block();
-    host.sign_in("alice");
-    host.chain.tokens.walk_cap = 4;
-    host.fail_after = Some(1);
-    let query = host.open(LINES);
-    for (_, _, answer) in host.answers(&query) {
-        let whats: Vec<&str> = answer["data"]["history"]
-            .as_array()
-            .map(|rows| rows.iter().map(|l| l["what"].as_str().unwrap()).collect())
-            .unwrap_or_default();
-        assert!(
-            !whats.contains(&"FILL"),
-            "above the walk's gap four of the six transfers are held: no line: {answer}"
-        );
-    }
-    host.close(query);
-    // The walk goes on where it stood and meets what was held: ONE line, over the three deposits.
-    host.fail_reads = false;
-    let shown = lines(&mut host);
-    let want = trade("BUY", Value::Null, deal, 6);
-    assert_eq!(part(&shown[0], &want), want, "{shown:#?}");
-    assert_eq!(shown.len(), 4);
-}
-
-/// ONLY `t` MAKES A TRADE'S LINE. A transfer's sender states its data, and a person may send their own row
-/// anything: a transfer whose data says "fill" and names no trade is a line alone, and it has NO average
-/// (the figures `b` and `q` of such data are nobody's deal).
-#[test]
-fn a_transfer_that_says_a_fill_and_names_no_trade_is_a_line_alone_without_an_average() {
-    let mut host = Host::with_market();
-    let orders = host.open("{ orders { id } }");
-    host.latest(&orders);
-    let (from, to, time) = (
-        Address::wallet("alice"),
-        Address::spot("alice"),
-        host.chain.time,
-    );
-    for amount in [700u64, 900] {
-        host.chain
-            .model
-            .apply(
-                time,
-                "alice",
-                &Action::TokensTransfer {
-                    token: BASE,
-                    from: from.clone(),
-                    to: to.clone(),
-                    amount,
-                },
-            )
-            .unwrap();
-        host.chain.tokens.record(
-            time,
-            BASE,
-            &from,
-            &to,
-            amount,
-            "alice",
-            "Order filled",
-            r#"{"v":1,"w":"fill","mk":1,"s":0,"o":0,"b":"1000","q":"2000"}"#,
-        );
-    }
-    host.block();
-    let shown = lines(&mut host);
-    let brief = |l: &Value| {
-        (
-            l["what"].as_str().unwrap().to_string(),
-            n(&l["amount"]),
-            n(&l["legs"]),
-            l["avg"].clone(),
-        )
-    };
-    assert_eq!(
-        shown.iter().map(brief).collect::<Vec<_>>(),
-        vec![
-            ("FILL".to_string(), 900, 1, Value::Null),
-            ("FILL".to_string(), 700, 1, Value::Null)
-        ],
-        "{shown:#?}"
-    );
-}
-
-#[test]
-fn a_transfer_that_names_no_trade_is_a_line_alone_and_a_trade_is_one_line_whatever_action_made_it()
-{
-    let mut host = Host::with_market();
-    // (As a page has it: the person's orders are shown, so the person's own events come.)
-    let orders = host.open("{ orders { id } }");
-    host.latest(&orders);
-    // Alice's two sell orders above the pool, and a third; bob buys through the first two and into the third.
-    for (amount, hundredths) in [(5_000u64, 205u64), (5_000, 210), (500_000, 215)] {
-        host.act("alice", limit(1, 1, amount, hundredths, 100))
-            .unwrap();
-    }
-    host.block();
-    host.act("bob", take(1, 0, 400_000, 1_000, 1)).unwrap();
-    host.block();
-    let figures =
-        |host: &Host, order: u64| host.chain.model.order_figures(order).expect("the order");
-    let (earned1, earned2) = (
-        figures(&host, 1).1.expect("proceeds"),
-        figures(&host, 2).1.expect("proceeds"),
-    );
-    let (left3, earned3) = figures(&host, 3);
-    let earned3 = earned3.expect("proceeds");
-    assert!(
-        earned1 > 0 && earned2 > earned1 && left3 > 0 && earned3 > 0,
-        "{earned1} {earned2} {left3} {earned3}"
-    );
-    // She claims both in ONE block, and cancels the third, which gives back the rest and pays what it earned.
-    host.act("alice", Action::Claim { order: 1 }).unwrap();
-    host.act("alice", Action::Claim { order: 2 }).unwrap();
-    host.act("alice", Action::Cancel { order: 3 }).unwrap();
-    host.block();
-    let shown = lines(&mut host);
-    let brief = |l: &Value| {
-        (
-            l["what"].as_str().unwrap().to_string(),
-            l["order"].as_u64().unwrap_or(0),
-            n(&l["token"]) as u32,
-            n(&l["amount"]),
-            l["incoming"].as_bool().unwrap(),
-            n(&l["legs"]),
-            l["avg"].clone(),
-        )
-    };
-    assert_eq!(
-        shown.iter().map(brief).collect::<Vec<_>>(),
-        vec![
-            // The cancel traded nothing: what it earned and what comes back are a line each, the same order's.
-            (
-                "CANCEL".to_string(),
-                3,
-                QUOTE,
-                earned3,
-                true,
-                1,
-                Value::Null
-            ),
-            ("CANCEL".to_string(), 3, BASE, left3, true, 1, Value::Null),
-            // TWO claims: a line each, each its own order's proceeds.
-            ("CLAIM".to_string(), 2, QUOTE, earned2, true, 1, Value::Null),
-            ("CLAIM".to_string(), 1, QUOTE, earned1, true, 1, Value::Null),
-            ("PLACE".to_string(), 3, BASE, 500_000, false, 1, Value::Null),
-            ("PLACE".to_string(), 2, BASE, 5_000, false, 1, Value::Null),
-            ("PLACE".to_string(), 1, BASE, 5_000, false, 1, Value::Null),
-        ],
-        "{shown:#?}"
-    );
-    // One level's price is on a line of one level, as a detail; such a line has no average.
-    assert!(
-        shown.iter().all(|l| l["price"]["m"].is_number()),
-        "{shown:#?}"
-    );
-    let before = shown.len();
-
-    // A PLACING THAT TRADED: a buy above the pool's price trades and the rest rests: ONE line, at the average.
-    let placed = match host
-        .act("alice", limit(1, 0, 600_000, 230, 100))
-        .unwrap()
-        .result
-    {
-        ex_model::Answer::Place(p) => p,
-        other => panic!("{other:?}"),
-    };
-    assert!(placed.base > 0 && placed.rested > 0, "{placed:?}");
-    // The pool. In with both tokens at another ratio than the pool's: the entry converts, which is a trade,
-    // and everything the entry moved is that trade's ONE line, said by the shares. In again at the pool's own
-    // ratio (what an exit of those shares would pay): nothing is converted, no trade, a line a transfer. Out:
-    // no trade, a line a transfer (the shares; what the pool pays, a token each).
-    host.act(
-        "alice",
-        Action::EnterPool {
-            market: 1,
-            base: 10_000,
-            quote: 30_000,
-            at_least: 0,
-        },
-    )
-    .unwrap();
-    host.block();
-    let share = host.chain.model.markets[&1].share_token;
-    let got = host
-        .chain
-        .model
-        .ledger
-        .balance(&Address::spot("alice"), share);
-    let (x, y) = (
-        host.chain.model.markets[&1].x,
-        host.chain.model.markets[&1].y,
-    );
-    host.act(
-        "alice",
-        Action::EnterPool {
-            market: 1,
-            base: x / 1_000,
-            quote: y / 1_000,
-            at_least: 0,
-        },
-    )
-    .unwrap();
-    host.act(
-        "alice",
-        Action::ExitPool {
-            market: 1,
-            shares: 1_000,
-            at_least: Pair { base: 0, quote: 0 },
-        },
-    )
-    .unwrap();
-    host.block();
-    let shown = lines(&mut host);
-    let new = &shown[..shown.len() - before];
-    // Every line is what the token service's log says it is: the transfers naming one trade, or one transfer.
-    let of_the_log = lines_of_the_log(&host);
-    assert_eq!(
-        shown.iter().map(|l| n(&l["legs"])).collect::<Vec<_>>(),
-        of_the_log.iter().map(|(legs, _)| *legs).collect::<Vec<_>>(),
-        "{shown:#?}"
-    );
-    let whats: Vec<(&str, bool, bool)> = new
-        .iter()
-        .map(|l| {
-            (
-                l["what"].as_str().unwrap(),
-                n(&l["legs"]) > 1,
-                l["avg"].is_null(),
-            )
-        })
-        .collect();
-    let (exits, rest) = whats.split_at(whats.iter().position(|w| w.0 != "EXIT").unwrap());
-    let (plain_entry, rest) = rest.split_at(rest.iter().position(|w| w.1).unwrap());
-    assert!(
-        exits.len() == 3 && exits.iter().all(|w| *w == ("EXIT", false, true)),
-        "an exit trades nothing: a line a transfer: {new:#?}"
-    );
-    assert!(
-        plain_entry.len() >= 2 && plain_entry.iter().all(|w| *w == ("ENTER", false, true)),
-        "an entry that converts nothing: a line a transfer: {new:#?}"
-    );
-    assert_eq!(
-        rest,
-        [("ENTER", true, true), ("FILL", true, false)],
-        "{new:#?}"
-    );
-    // The entry that converted: said by its shares; no average (it is no deal of hers at a price).
-    let entered = &new[new.len() - 2];
-    assert_eq!(
-        (
-            n(&entered["token"]) as u32,
-            n(&entered["amount"]),
-            entered["incoming"].as_bool()
-        ),
-        (share, got, Some(true)),
-        "{entered:#?}"
-    );
-    let want = trade(
-        "BUY",
-        json!(placed.order),
-        (placed.base, placed.quote, placed.fee, 0),
-        n(&new[new.len() - 1]["legs"]),
-    );
-    let placing = &new[new.len() - 1];
-    assert_eq!(part(placing, &want), want, "{shown:#?}");
-    assert!(
-        n(&placing["legs"]) >= 3 && placing["price"]["m"].is_number(),
-        "its fills, its payments and the rest placed; where the rest rests is a detail"
-    );
-}
-
-#[test]
-fn a_line_is_final_when_all_its_transfers_are() {
-    use ex_client_plugin::api::live::Entry;
-    use ex_client_plugin::history::{matched, Leg};
-    let leg = |seq: u64, what: &str, step: u8, is_final: bool| Leg {
-        entry: Entry {
-            seq,
-            time: 50,
-            what: what.into(),
-            market: Some(1),
-            side: Some("BUY".into()),
-            base: Some(10),
-            quote: Some(21),
-            token: 1,
-            amount: 10,
-            incoming: what == "FILL",
-            legs: 1,
-            is_final,
-            ..Entry::default()
-        },
-        step,
-        t: Some(9),
-    };
-    let (fill, pay) = (leg(7, "FILL", 0, true), leg(8, "PAY", 1, false));
-    assert_eq!(fill.trade(), pay.trade());
-    let line = matched(&[&fill, &pay]);
-    assert_eq!(
-        (line.seq, line.legs, line.is_final),
-        (7, 2, false),
-        "one transfer of it may still change: the line is not final"
-    );
-    let line = matched(&[
-        &fill,
-        &Leg {
-            entry: Entry {
-                is_final: true,
-                ..pay.entry.clone()
-            },
-            ..pay.clone()
-        },
-    ]);
-    assert!(line.is_final);
-}
-
 /// Met on a node (2026-12-18, where the token service still refused the pair's read; here the read is one
 /// the node could not finish, `MockTokens::ends`): the history says it could not be read; then a balance of
 /// the person's moves, the walk for newer records begins beside the views, and WHILE ITS PAGE WAS OUT the
@@ -1041,6 +391,7 @@ fn while_a_walk_is_under_way_a_history_that_was_never_read_is_not_said_to_be_emp
         "the view that opened meanwhile waits for the page that is out"
     );
     // The node refuses the page; both say what the first said.
+    host.hold.clear();
     host.answer_held();
     assert!(unread(&host.latest_response(&second)));
     assert!(host
@@ -1096,9 +447,978 @@ fn a_history_asked_again_while_the_walk_begun_beside_it_is_out_is_not_said_to_be
         "asked again while the walk's page is out, the history is said to be empty: {said:?}"
     );
     // The node refuses the page: it is what it was, not read.
+    host.hold.clear();
     host.answer_held();
     assert!(host
         .answers(&shown)
         .iter()
         .all(|(_, _, answer)| unread(answer)));
+}
+
+// ---------------------------------------------------------------- the person's own lines
+
+/// The history as the page asks for it, and how it stands.
+const SHOWN: &str = "{ history(last: 100) { seq what market side order token amount incoming base quote fee avg { quote base } time } historyState { behind failed } }";
+/// (As a page has it: the person's orders are shown above the history, so their own part of the exchange is
+/// subscribed to, and the blocks are heard of.)
+const ORDERS: &str = "{ orders { id market remaining claimable } }";
+/// (And their balances: the wallet is asked, and says when one moves.)
+const BALANCES: &str = "{ balances { token { id } spot } }";
+
+fn current() -> Value {
+    json!({ "behind": false, "failed": null })
+}
+
+fn behind() -> Value {
+    json!({ "behind": true, "failed": null })
+}
+
+/// A history that a view keeps open: what it was last told.
+struct View {
+    query: Query,
+    said: Value,
+}
+
+impl View {
+    fn open(host: &mut Host) -> View {
+        let query = host.open(SHOWN);
+        let said = host.latest(&query);
+        View { query, said }
+    }
+
+    /// Its lines, newest first, each without its place in the list (`seq`); and how the history stands.
+    fn now(&mut self, host: &mut Host) -> (Vec<Value>, Value) {
+        if let Some((_, _, answer)) = host.answers(&self.query).pop() {
+            self.said = answer["data"].clone();
+        }
+        let lines = self.said["history"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the history: {}", self.said))
+            .iter()
+            .map(|line| {
+                let mut line = line.clone();
+                line.as_object_mut().unwrap().remove("seq");
+                line
+            })
+            .collect();
+        (lines, self.said["historyState"].clone())
+    }
+}
+
+/// Alice's own take in market 1, as her view sends it.
+fn takes(host: &mut Host, side: &str, amount: u64) {
+    let worst = match side {
+        "BUY" => api::RatioInput {
+            quote: 1_000,
+            base: 1,
+        },
+        _ => api::RatioInput {
+            quote: 1,
+            base: 1_000,
+        },
+    };
+    let receipt = host.intent(
+        "take",
+        psio::to_pssz(&(1u32, side.to_string(), amount, worst, 0u64)),
+    );
+    assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
+}
+
+/// Alice's own limit order in market 1, as her view sends it.
+fn places(host: &mut Host, side: &str, amount: u64, quote: u64, base: u64) {
+    let receipt = host.intent(
+        "place_limit",
+        psio::to_pssz(&(api::OrderInput {
+            market: 1,
+            mode: "SPOT".into(),
+            side: side.into(),
+            amount,
+            limit: api::RatioInput { quote, base },
+            kind: "STANDARD".into(),
+            expires: None,
+            auto: false,
+        },)),
+    );
+    assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
+}
+
+/// The trades of the open block, as the exchange's own events say them: (side, base, quote, fee, time).
+fn traded(host: &Host) -> Vec<(u8, u64, u64, u64, u32)> {
+    host.chain
+        .blocks
+        .last()
+        .unwrap()
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            ex_model::Event::Traded {
+                side,
+                base,
+                quote,
+                fee,
+                time,
+                ..
+            } => Some((*side, *base, *quote, *fee, *time)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the line of a trade must say, from the trade's own event: what the taker got, both sides of the
+/// deal, its fee and its average price; `order`: the order the placing left resting.
+fn fill(event: (u8, u64, u64, u64, u32), order: Option<u64>) -> Value {
+    let (side, base, quote, fee, time) = event;
+    let buy = side == 0;
+    json!({
+        "what": "FILL", "market": 1, "side": if buy { "BUY" } else { "SELL" }, "order": order,
+        "token": if buy { BASE } else { QUOTE }, "amount": if buy { base } else { quote }, "incoming": true,
+        "base": base, "quote": quote, "fee": fee, "avg": { "quote": quote, "base": base }, "time": time,
+    })
+}
+
+/// What the line of a payout must say: what was paid of each token (none: null), and the one order it was
+/// paid for (none: several, summed).
+fn payout(base: u64, quote: u64, order: Option<u64>, time: u32) -> Value {
+    json!({
+        "what": "PAYOUT", "market": 1, "side": null, "order": order,
+        "token": if base != 0 { BASE } else { QUOTE }, "amount": if base != 0 { base } else { quote },
+        "incoming": true, "base": (base != 0).then_some(base), "quote": (quote != 0).then_some(quote),
+        "fee": null, "avg": null, "time": time,
+    })
+}
+
+/// What the line of a pool entered or left must say: what was pooled of each token (none: null); an entry
+/// paid it out of her exchange balance (not incoming), an exit was paid it.
+fn pool_line(what: &str, base: u64, quote: u64, time: u32) -> Value {
+    json!({
+        "what": what, "market": 1, "side": null, "order": null,
+        "token": if base != 0 { BASE } else { QUOTE }, "amount": if base != 0 { base } else { quote },
+        "incoming": what == "EXIT", "base": (base != 0).then_some(base), "quote": (quote != 0).then_some(quote),
+        "fee": null, "avg": null, "time": time,
+    })
+}
+
+/// The reads of the person's own lines since last asked.
+fn line_reads(host: &mut Host) -> Vec<String> {
+    host.reads_taken()
+        .into_iter()
+        .filter(|read| read.contains("history("))
+        .collect()
+}
+
+/// THE LINE OF A TRADE MADE IN BLOCK B IS IN AN ANSWER AS OF BLOCK B. So the read that follows the person's own
+/// action is asked as of the action's block: it waits until the node has finished that block, and has the
+/// line. Nothing is said of the history meanwhile.
+#[test]
+fn a_take_is_one_line_with_the_trades_own_figures_read_as_of_its_own_block() {
+    let mut host = Host::with_market();
+    let orders = host.open(ORDERS);
+    host.latest(&orders);
+    let mut view = View::open(&mut host);
+    assert_eq!(view.now(&mut host), (vec![], current()), "read, and none");
+    host.reads_taken();
+
+    takes(&mut host, "BUY", 5_000);
+    let trades = traded(&host);
+    assert_eq!(trades.len(), 1);
+    let reads = line_reads(&mut host);
+    assert_eq!(
+        (reads.len(), host.reads_waiting()),
+        (1, 1),
+        "ONE read of her lines, asked as of her action's block, which the node has not finished: {reads:?}"
+    );
+    assert!(
+        reads[0].contains("indexed(market: 1)"),
+        "with it, how the index stands in the market of her action: {reads:?}"
+    );
+    let meanwhile = host.answers(&view.query);
+    assert!(
+        meanwhile
+            .iter()
+            .all(|(_, _, answer)| answer["data"] == view.said),
+        "nothing else is said of the history until that read came: {meanwhile:?}"
+    );
+
+    host.block();
+    assert_eq!(
+        host.reads_waiting(),
+        0,
+        "the block is finished: the read came"
+    );
+    assert_eq!(
+        view.now(&mut host),
+        (vec![fill(trades[0], None)], current())
+    );
+    assert_eq!(
+        line_reads(&mut host),
+        Vec::<String>::new(),
+        "one read for one action"
+    );
+
+    // A sell: what she got is the quote.
+    takes(&mut host, "SELL", 2_000);
+    let sold = traded(&host);
+    host.block();
+    assert_eq!(
+        view.now(&mut host),
+        (vec![fill(sold[0], None), fill(trades[0], None)], current()),
+        "newest first"
+    );
+}
+
+/// Two takes of one block are two lines: nothing joins them, and one read brings both.
+#[test]
+fn two_takes_in_one_block_are_two_lines() {
+    let mut host = Host::with_market();
+    let orders = host.open(ORDERS);
+    host.latest(&orders);
+    let mut view = View::open(&mut host);
+    host.reads_taken();
+    takes(&mut host, "BUY", 5_000);
+    takes(&mut host, "BUY", 5_000);
+    let trades = traded(&host);
+    assert_eq!(trades.len(), 2);
+    host.block();
+    assert_eq!(
+        view.now(&mut host),
+        (
+            vec![fill(trades[1], None), fill(trades[0], None)],
+            current()
+        )
+    );
+    assert_eq!(line_reads(&mut host).len(), 1, "one read brought both");
+}
+
+/// A placing that traded is a trade's line, and names the order it left resting. A claim that pays proceeds
+/// is a payout's line, and names its order. A `cancelAll` that pays the proceeds of several orders is ONE
+/// line, with their sums, and names no order. A placing that only rests, a maker's fill, and a cancel that
+/// pays no proceeds are no line.
+#[test]
+fn a_payout_is_a_line_that_names_its_order_and_a_cancel_all_is_one_line_with_the_sums() {
+    let mut host = Host::with_market();
+    let orders = host.open(ORDERS);
+    host.latest(&orders);
+    let mut view = View::open(&mut host);
+    let ids = |host: &mut Host, orders: &Query| -> Vec<u64> {
+        host.latest(orders)["orders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["id"].as_u64().unwrap())
+            .collect()
+    };
+
+    // A bid above the market that trades and rests: a trade's line, which names the order it left.
+    places(&mut host, "BUY", 3_000_000, 205, 100);
+    let trades = traded(&host);
+    assert_eq!(trades.len(), 1, "it traded");
+    host.block();
+    let bid = ids(&mut host, &orders);
+    assert_eq!(bid.len(), 1, "and left an order");
+    let bought = fill(trades[0], Some(bid[0]));
+    assert_eq!(view.now(&mut host), (vec![bought.clone()], current()));
+
+    // Two asks above it: they rest. No line.
+    places(&mut host, "SELL", 400_000, 220, 100);
+    places(&mut host, "SELL", 400_000, 222, 100);
+    assert_eq!(traded(&host), vec![]);
+    host.block();
+    assert_eq!(
+        view.now(&mut host),
+        (vec![bought.clone()], current()),
+        "a placing that rests is no line"
+    );
+    let asks: Vec<u64> = ids(&mut host, &orders)
+        .into_iter()
+        .filter(|id| *id != bid[0])
+        .collect();
+    assert_eq!(asks.len(), 2);
+
+    // Bob buys through both levels. Not her line: a maker's fill.
+    host.act("bob", take(1, 0, 1_000_000, 1_000, 1)).unwrap();
+    host.block();
+    host.block();
+    assert_eq!(
+        view.now(&mut host),
+        (vec![bought.clone()], current()),
+        "a maker's fill is no line"
+    );
+    // (What a claim or a cancel PAYS each: all its generation is due, each being alone in its own.)
+    let earned: Vec<u64> = asks
+        .iter()
+        .map(|id| host.chain.model.order_pays(*id).unwrap())
+        .collect();
+    assert!(
+        earned[0] > 0 && earned[1] > 0 && earned[0] != earned[1],
+        "both earned: {earned:?}"
+    );
+
+    // She claims the first: a payout of its proceeds, which names it.
+    let receipt = host.intent("claim", psio::to_pssz(&(asks[0],)));
+    assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
+    let claimed_at = host.chain.time;
+    host.block();
+    let first = payout(0, earned[0], Some(asks[0]), claimed_at);
+    assert_eq!(
+        view.now(&mut host),
+        (vec![first.clone(), bought.clone()], current())
+    );
+
+    // Carol sells down into her bid. Then she cancels everything: the second ask's proceeds (quote) and the
+    // bid's (base) are paid in ONE line, which names no order.
+    host.act("carol", take(1, 1, 900_000, 1, 1_000)).unwrap();
+    host.block();
+    let got = host.chain.model.order_pays(bid[0]).unwrap();
+    assert!(got > 0, "the bid earned base");
+    let receipt = host.intent("cancel_all", psio::to_pssz(&(1u32,)));
+    assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
+    let cancelled_at = host.chain.time;
+    host.block();
+    assert_eq!(
+        view.now(&mut host),
+        (
+            vec![payout(got, earned[1], None, cancelled_at), first, bought],
+            current()
+        )
+    );
+}
+
+/// A POOL ENTERED OR LEFT IS A LINE: what went into the pool for the shares (an entry: out of her exchange
+/// balance), or came out of it for them (an exit: into it), of each token. An entry that converts is still
+/// ONE line, and nothing of the conversion's trade is in it: no FILL, no fee, no price. (carol made the
+/// market: alice has no line of that.)
+#[test]
+fn a_pool_entered_or_left_is_a_line_of_what_was_pooled() {
+    let mut host = Host::with_market();
+    let orders = host.open(ORDERS);
+    host.latest(&orders);
+    let mut view = View::open(&mut host);
+    assert_eq!(view.now(&mut host), (vec![], current()));
+    let enters = |host: &mut Host, base: u64, quote: u64| -> u32 {
+        let receipt = host.intent("enter_pool", psio::to_pssz(&(1u32, base, quote, 0u64)));
+        assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
+        host.chain.time
+    };
+
+    // In the pool's own proportion (10,000,000 : 20,000,000): nothing is converted, and the line is what
+    // she gave.
+    let time = enters(&mut host, 100_000, 200_000);
+    assert_eq!(traded(&host), vec![], "nothing to convert");
+    host.block();
+    let first = pool_line("ENTER", 100_000, 200_000, time);
+    assert_eq!(view.now(&mut host), (vec![first.clone()], current()));
+
+    // With base alone: a part of it is sold to the pool first (a trade, on the tape). ONE line: what was
+    // then paid in for the shares, of both tokens, as the exchange's own answer says it.
+    let asked = Action::EnterPool {
+        market: 1,
+        base: 300_000,
+        quote: 0,
+        at_least: 0,
+    };
+    let answer = host
+        .chain
+        .model
+        .clone()
+        .apply(host.chain.time, "alice", &asked)
+        .unwrap()
+        .result;
+    let ex_model::Answer::Enter(e) = answer else {
+        panic!("{answer:?}")
+    };
+    assert!(
+        e.paid_in.base > 0 && e.paid_in.base < 300_000 && e.paid_in.quote > 0,
+        "the entry is to convert: {e:?}"
+    );
+    let time = enters(&mut host, 300_000, 0);
+    assert_eq!(traded(&host).len(), 1, "the conversion is a trade");
+    host.block();
+    let second = pool_line("ENTER", e.paid_in.base, e.paid_in.quote, time);
+    assert_eq!(
+        view.now(&mut host),
+        (vec![second.clone(), first.clone()], current()),
+        "one line, and nothing of the trade in it"
+    );
+
+    // She leaves with half her shares: what the pool paid her, of each token, is what her balances rose by.
+    let held = |host: &Host, token: u32| {
+        host.chain
+            .model
+            .ledger
+            .balance(&Address::spot("alice"), token)
+    };
+    let shares = held(&host, host.chain.model.markets[&1].share_token) / 2;
+    let had = (held(&host, BASE), held(&host, QUOTE));
+    let receipt = host.intent("exit_pool", psio::to_pssz(&(1u32, shares, 0u64, 0u64)));
+    assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
+    let time = host.chain.time;
+    host.block();
+    let got = (held(&host, BASE) - had.0, held(&host, QUOTE) - had.1);
+    assert!(got.0 > 0 && got.1 > 0, "{got:?}");
+    assert_eq!(
+        view.now(&mut host),
+        (
+            vec![pool_line("EXIT", got.0, got.1, time), second, first],
+            current()
+        )
+    );
+}
+
+/// From her transfers with the exchange ONLY a deposit and a withdrawal are lines. The legs of a placing, a
+/// claim and a cancel are walked past, and the list is one, by time, whatever a line was read from.
+#[test]
+fn of_the_transfers_only_a_deposit_and_a_withdrawal_are_lines_and_the_list_is_one_by_time() {
+    let mut host = Host::with_market();
+    let orders = host.open(ORDERS);
+    host.latest(&orders);
+    let mut view = View::open(&mut host);
+    let brief = |lines: &[Value]| -> Vec<(String, u64, u64)> {
+        lines
+            .iter()
+            .map(|l| {
+                (
+                    l["what"].as_str().unwrap().to_string(),
+                    l["token"].as_u64().unwrap(),
+                    l["amount"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+
+    let receipt = host.intent(
+        "deposit",
+        psio::to_pssz(&(BASE, 77u64, "SPOT".to_string(), None::<u32>, false)),
+    );
+    assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
+    host.block();
+    places(&mut host, "SELL", 400_000, 210, 100);
+    host.block();
+    let id = host.latest(&orders)["orders"][0]["id"].as_u64().unwrap();
+    host.act("bob", take(1, 0, 400_000, 1_000, 1)).unwrap();
+    host.block();
+    let (rests, _) = host.chain.model.order_figures(id).unwrap();
+    // What the claim pays: the order is alone in its generation, so all the generation is due.
+    let earned = host.chain.model.order_pays(id).unwrap();
+    assert!(rests > 0 && earned > 0, "filled in part: {rests} {earned}");
+    let receipt = host.intent("claim", psio::to_pssz(&(id,)));
+    assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
+    host.block();
+    let receipt = host.intent("cancel", psio::to_pssz(&(id,)));
+    assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
+    host.block();
+    let receipt = host.intent("withdraw", psio::to_pssz(&(QUOTE, 345u64)));
+    assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
+    host.block();
+
+    let (lines, stands) = view.now(&mut host);
+    assert_eq!(
+        (brief(&lines), stands),
+        (
+            vec![
+                ("WITHDRAW".to_string(), QUOTE as u64, 345),
+                ("PAYOUT".to_string(), QUOTE as u64, earned),
+                ("DEPOSIT".to_string(), BASE as u64, 77),
+            ],
+            current()
+        ),
+        "her deposit, the payout of her order, her withdrawal: newest first"
+    );
+    assert!(
+        all_of(&host).len() > 3,
+        "her transfers with the exchange are more than these: the legs of the placing, the claim and the cancel"
+    );
+
+    // A page of two, and the page before its last line.
+    let page = host.now("{ history(last: 2) { seq what } }");
+    let whats = |page: &Value| -> Vec<String> {
+        page["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["what"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(whats(&page), ["WITHDRAW", "PAYOUT"]);
+    let last = seqs(&page)[1];
+    let older = host.now(&format!(
+        "{{ history(last: 2, before: \"{last}\") {{ seq what }} }}"
+    ));
+    assert_eq!(whats(&older), ["DEPOSIT"]);
+    // Only her trades and payouts.
+    let own = host.now("{ history(what: [\"FILL\", \"PAYOUT\"]) { seq what } }");
+    assert_eq!(whats(&own), ["PAYOUT"]);
+}
+
+/// A RECORD THE INDEX HAS NOT TAKEN. Her lines are read as of her action's block, and the index has not taken
+/// that action's record (its writer did not run): the history says so (it does not claim to be current with
+/// the trade missing). NOTHING ASKS AGAIN BY ITSELF: a later block does not bring a record that was not
+/// taken, so no block that is heard of reads her lines again, and no clock does. What reads them is what
+/// always does: here, her next action.
+#[test]
+fn a_history_whose_record_the_index_has_not_taken_says_so_and_no_later_block_reads_it_again() {
+    let mut host = Host::with_market();
+    let orders = host.open(ORDERS);
+    host.latest(&orders);
+    let mut view = View::open(&mut host);
+    // The index stands still: it takes no record.
+    host.chain.index_stopped = true;
+    takes(&mut host, "BUY", 5_000);
+    let first = traded(&host);
+    host.block();
+    assert_eq!(
+        view.now(&mut host),
+        (vec![], behind()),
+        "read as of her trade's block, and the index has not taken its record"
+    );
+    host.reads_taken();
+    let slept = host.slept.len();
+
+    // The index runs again, and blocks are heard of: nothing is read, and the history says what it said.
+    host.chain.index_stopped = false;
+    host.block();
+    host.block();
+    assert_eq!(
+        line_reads(&mut host),
+        Vec::<String>::new(),
+        "no block asks again"
+    );
+    assert_eq!(view.now(&mut host), (vec![], behind()));
+    assert_eq!(host.slept.len(), slept, "and no wake-up was asked for it");
+
+    // Her next action: her lines are read as of its block, the index has taken every record, both are there.
+    takes(&mut host, "SELL", 1_000);
+    let second = traded(&host);
+    host.block();
+    assert_eq!(
+        view.now(&mut host),
+        (vec![fill(second[0], None), fill(first[0], None)], current())
+    );
+    assert_eq!(
+        line_reads(&mut host).len(),
+        1,
+        "read once, as of her action"
+    );
+}
+
+/// A trade she made on another device: this one hears of it from the wallet (her balance moved), and reads
+/// her lines as of the block the wallet speaks of.
+#[test]
+fn a_trade_made_on_another_device_is_read_when_the_wallet_says_her_balance_moved() {
+    let mut host = Host::with_market();
+    let balances = host.open(BALANCES);
+    host.latest(&balances);
+    let mut view = View::open(&mut host);
+    host.act("alice", take(1, 0, 5_000, 1_000, 1)).unwrap();
+    let trades = traded(&host);
+    host.block();
+    assert_eq!(
+        view.now(&mut host),
+        (vec![fill(trades[0], None)], current())
+    );
+}
+
+/// A placing she made on another device that traded: this one hears of it by the event of her order (no view
+/// shows her balances here, so the wallet says nothing), and reads her lines as of that event's block.
+#[test]
+fn a_placing_made_on_another_device_is_read_when_her_orders_event_is_heard() {
+    let mut host = Host::with_market();
+    let orders = host.open(ORDERS);
+    host.latest(&orders);
+    let mut view = View::open(&mut host);
+    host.act("alice", limit(1, 0, 3_000_000, 215, 100)).unwrap();
+    let trades = traded(&host);
+    assert_eq!(trades.len(), 1, "it traded");
+    host.block();
+    let id = host.latest(&orders)["orders"][0]["id"].as_u64().unwrap();
+    assert_eq!(
+        view.now(&mut host),
+        (vec![fill(trades[0], Some(id))], current())
+    );
+}
+
+/// THE NODE ANSWERS AT AN EARLIER BLOCK THAN WAS ASKED FOR (it did not have the block yet, and the client gave
+/// what it had): the trade is not in what came, the history says it is behind, and it is read again, as of
+/// the block that was asked for, when a later block is heard of.
+#[test]
+fn a_node_that_answers_at_an_earlier_block_than_was_asked_for_leaves_the_history_behind() {
+    let mut host = Host::with_market();
+    let balances = host.open(BALANCES);
+    host.latest(&balances);
+    let mut view = View::open(&mut host);
+    host.early_reads = true;
+    // (On another device: this one knows no action of its own to ask the index of.)
+    host.act("alice", take(1, 0, 5_000, 1_000, 1)).unwrap();
+    let trades = traded(&host);
+    host.block();
+    assert_eq!(
+        view.now(&mut host),
+        (vec![], behind()),
+        "answered as of the block before the trade's: its line is not in it"
+    );
+    host.block();
+    assert_eq!(
+        view.now(&mut host),
+        (vec![fill(trades[0], None)], current())
+    );
+}
+
+/// THE PERSON ASKS (Refresh): her lines are read again, though no block was heard of.
+#[test]
+fn a_history_that_is_behind_is_read_again_when_the_person_asks() {
+    let mut host = Host::with_market();
+    let orders = host.open(ORDERS);
+    host.latest(&orders);
+    let mut view = View::open(&mut host);
+    host.chain.index_stopped = true;
+    takes(&mut host, "BUY", 5_000);
+    let trades = traded(&host);
+    host.block();
+    assert_eq!(view.now(&mut host), (vec![], behind()));
+    // The index catches up in a block this device hears nothing of.
+    host.chain.index_stopped = false;
+    host.chain.next_block(host.chain.time + 1);
+    assert_eq!(view.now(&mut host), (vec![], behind()), "nothing asked");
+    assert!(host.view("refresh", psio::to_pssz(&())).is_ok());
+    assert_eq!(
+        view.now(&mut host),
+        (vec![fill(trades[0], None)], current())
+    );
+}
+
+/// The history is read only while a view shows it. An action made while none does is read when a view next
+/// opens it, and then too as of the action's block.
+#[test]
+fn the_history_is_read_only_while_a_view_shows_it() {
+    let mut host = Host::with_market();
+    let orders = host.open(ORDERS);
+    host.latest(&orders);
+    // (It was shown once, and is not now.)
+    let view = View::open(&mut host);
+    host.close(view.query);
+    host.reads_taken();
+
+    takes(&mut host, "BUY", 5_000);
+    let trades = traded(&host);
+    let reads = host.reads_taken();
+    assert!(
+        reads
+            .iter()
+            .all(|r| !r.contains("history(") && !r.contains("transfers(")),
+        "no view shows the history: it is not read: {reads:?}"
+    );
+    // A view opens it while the node has not finished the action's block: its read waits for that block.
+    let query = host.open(SHOWN);
+    assert!(host.quiet(&query), "not answered without her trade");
+    assert_eq!(host.reads_waiting(), 1);
+    host.block();
+    let said = host.latest(&query);
+    assert_eq!(said["history"].as_array().unwrap().len(), 1, "{said}");
+    assert_eq!(said["history"][0]["amount"], json!(trades[0].1));
+    assert_eq!(said["historyState"], current());
+}
+
+/// An action of hers that has an event too (an order that trades and rests) and moves her balance is heard
+/// of three times: her own applied action, her order's event, the wallet's word. Her lines are read once.
+#[test]
+fn an_action_heard_of_three_times_is_read_once() {
+    let mut host = Host::with_market();
+    let orders = host.open(ORDERS);
+    host.latest(&orders);
+    let balances = host.open(BALANCES);
+    host.latest(&balances);
+    let mut view = View::open(&mut host);
+    host.reads_taken();
+    places(&mut host, "BUY", 3_000_000, 215, 100);
+    let trades = traded(&host);
+    assert_eq!(trades.len(), 1);
+    host.block();
+    let id = host.latest(&orders)["orders"][0]["id"].as_u64().unwrap();
+    assert_eq!(
+        view.now(&mut host),
+        (vec![fill(trades[0], Some(id))], current())
+    );
+    host.block();
+    assert_eq!(line_reads(&mut host).len(), 1);
+}
+
+/// THE SAME WHERE THE BLOCK IS HEARD OF BEFORE HER TRANSACTION'S ANSWER COMES (the chain has applied it; the
+/// host's answer is on its way): her order's event and the wallet's word bring her line, read as of their
+/// block; the answer that comes after is of that same block, and her lines are not read a second time.
+#[test]
+fn an_action_whose_answer_comes_after_its_block_was_heard_of_is_read_once() {
+    let mut host = Host::with_market();
+    let orders = host.open(ORDERS);
+    host.latest(&orders);
+    let balances = host.open(BALANCES);
+    host.latest(&balances);
+    let mut view = View::open(&mut host);
+    host.reads_taken();
+    host.hold_reply = true;
+    let sent = host.send(
+        "ex",
+        VIEW,
+        "place_limit",
+        psio::to_pssz(&(api::OrderInput {
+            market: 1,
+            mode: "SPOT".into(),
+            side: "BUY".into(),
+            amount: 3_000_000,
+            limit: api::RatioInput {
+                quote: 215,
+                base: 100,
+            },
+            kind: "STANDARD".into(),
+            expires: None,
+            auto: false,
+        },)),
+    );
+    let trades = traded(&host);
+    assert_eq!(trades.len(), 1, "the chain has applied it");
+    host.block();
+    let id = host.latest(&orders)["orders"][0]["id"].as_u64().unwrap();
+    assert_eq!(
+        view.now(&mut host),
+        (vec![fill(trades[0], Some(id))], current()),
+        "her line, by her order's event"
+    );
+    assert_eq!(line_reads(&mut host).len(), 1);
+    // The host's answer comes.
+    host.answer_held();
+    assert!(host.replies.contains_key(&sent), "her receipt came");
+    host.block();
+    assert_eq!(
+        line_reads(&mut host),
+        Vec::<String>::new(),
+        "the answer is of the block her lines were read as of: not read again"
+    );
+    assert_eq!(
+        view.now(&mut host),
+        (vec![fill(trades[0], Some(id))], current())
+    );
+}
+
+/// MORE LINES THAN ONE READ GIVES: they are read down, a read after the other, to the oldest the exchange
+/// keeps, and a view pages through all of them. The exchange keeps the newest 148 of a person.
+#[test]
+fn more_lines_than_one_read_gives_are_read_down_to_the_oldest_kept() {
+    let mut host = Host::with_market();
+    let mut trades = Vec::new();
+    for n in 0..160u64 {
+        let action = match n % 2 {
+            0 => take(1, 0, 5_000 + n, 1_000, 1),
+            _ => take(1, 1, 2_000 + n, 1, 1_000),
+        };
+        host.act("alice", action).unwrap();
+        trades.push(*traded(&host).last().unwrap());
+        if n % 5 == 4 {
+            host.block();
+        }
+    }
+    host.block();
+    host.sign_in("alice");
+    host.reads_taken();
+    let query = host.open(SHOWN);
+    let first = host.latest(&query);
+    let reads = line_reads(&mut host);
+    assert_eq!(
+        reads.len(),
+        2,
+        "the newest hundred, then the rest: {reads:?}"
+    );
+    assert!(!reads[0].contains("before") && reads[1].contains("before: 60"));
+    // The view pages through them.
+    let figures = |page: &Value| -> Vec<(u64, u64)> {
+        page["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| (l["base"].as_u64().unwrap(), l["quote"].as_u64().unwrap()))
+            .collect()
+    };
+    let mut all = figures(&first);
+    assert_eq!(all.len(), 100);
+    let last = seqs(&first)[99];
+    let older = host.now(&format!(
+        "{{ history(last: 100, before: \"{last}\") {{ seq base quote }} }}"
+    ));
+    all.extend(figures(&older));
+    let kept: Vec<(u64, u64)> = trades.iter().rev().take(148).map(|t| (t.1, t.2)).collect();
+    assert_eq!(all, kept, "her newest 148 trades, newest first");
+    assert_eq!(
+        line_reads(&mut host),
+        Vec::<String>::new(),
+        "what is held is not read again"
+    );
+}
+
+/// A FORK: of her lines nothing of the other fork stands. They are read again, and a trade the new fork does
+/// not have is gone from the list.
+#[test]
+fn after_a_fork_her_lines_are_read_again_and_a_trade_the_new_fork_has_not_is_gone() {
+    let mut host = Host::with_market();
+    let orders = host.open(ORDERS);
+    host.latest(&orders);
+    let mut view = View::open(&mut host);
+    takes(&mut host, "BUY", 5_000);
+    let first = traded(&host);
+    host.block();
+    takes(&mut host, "BUY", 7_000);
+    let second = traded(&host);
+    host.block();
+    assert_eq!(
+        view.now(&mut host),
+        (vec![fill(second[0], None), fill(first[0], None)], current())
+    );
+    // The chain switches to a fork that does not have her second trade.
+    let person = host.chain.people.get_mut("alice").unwrap();
+    person.lines.pop_back();
+    person.written -= 1;
+    host.reads_taken();
+    host.end_subscriptions("reset");
+    assert_eq!(line_reads(&mut host).len(), 1, "read again");
+    assert_eq!(view.now(&mut host).0, vec![fill(first[0], None)]);
+}
+
+/// A VIEW LETS GO OF ITS QUERY WHILE THE READ OF HER LINES IS OUT (a tab is left): the read is due as it was,
+/// and the next view that opens the history asks for it itself. It does not wait for ever for a read nobody
+/// is making.
+#[test]
+fn a_view_that_lets_go_while_her_lines_are_out_does_not_leave_the_next_one_waiting() {
+    let mut host = Host::with_market();
+    let orders = host.open(ORDERS);
+    host.latest(&orders);
+    takes(&mut host, "BUY", 5_000);
+    let trades = traded(&host);
+    host.block();
+    // The node's answers to reads as of a block (her lines) are on their way from now on.
+    host.hold = vec!["read_at"];
+    let first = host.open(SHOWN);
+    assert!(host.quiet(&first), "it waits for her lines");
+    assert_eq!(host.held_out(), 1, "the read of her lines is out");
+    host.close(first);
+    let second = host.open(SHOWN);
+    assert_eq!(
+        host.held_out(),
+        2,
+        "the next view asks for her lines itself"
+    );
+    host.answer_held();
+    let said = host.latest(&second);
+    assert_eq!(said["history"].as_array().map(Vec::len), Some(1), "{said}");
+    assert_eq!(said["history"][0]["amount"], json!(trades[0].1));
+    assert_eq!(said["historyState"], current());
+}
+
+/// NO LINE OF HERS IS SHOWN ABOVE A DEPOSIT THAT WAS NOT READ YET. Her transfers come a short page at a time
+/// (the token service walks so many records a call), and her trades are older than her newest deposits: a
+/// view that asks for 27 lines is given her 27 newest deposits, read page after page, and not the first short
+/// page of them with her old trades put under it.
+#[test]
+fn an_older_line_of_hers_is_not_shown_above_deposits_that_were_not_read_yet() {
+    let mut host = Host::with_market();
+    for n in 0..3u64 {
+        host.act("alice", take(1, 0, 5_000 + n, 1_000, 1)).unwrap();
+        host.block();
+    }
+    host.block_after(100);
+    deposits(&mut host, 60);
+    host.sign_in("alice");
+    host.chain.tokens.walk_cap = 25;
+    let brief = |page: &Value| -> Vec<(String, u64)> {
+        page["history"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the history: {page}"))
+            .iter()
+            .map(|l| {
+                (
+                    l["what"].as_str().unwrap().to_string(),
+                    l["amount"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let page = host.now("{ history(last: 27) { seq what amount } }");
+    let newest: Vec<(String, u64)> = (0..27).map(|n| ("DEPOSIT".to_string(), 60 - n)).collect();
+    assert_eq!(brief(&page), newest, "her 27 newest deposits");
+    // All of it: her 60 deposits, and under them her three trades.
+    let all = brief(&host.now("{ history(last: 100) { seq what amount } }"));
+    let whats: Vec<&str> = all.iter().map(|(what, _)| what.as_str()).collect();
+    let mut expected = vec!["DEPOSIT"; 60];
+    expected.extend(["FILL"; 3]);
+    assert_eq!(whats, expected);
+}
+
+/// THE READ OF HER LINES FAILS PART WAY (the newest hundred came, the rest did not). What came is shown, the
+/// history says the read failed, and NOTHING IS SHOWN BELOW THE LAST LINE READ: her old deposits, which the
+/// device holds, do not come next as if no line of hers lay between. When the node can be asked again the
+/// read goes on where it stood, and the list is whole.
+#[test]
+fn a_read_of_her_lines_that_fails_part_way_shows_nothing_below_it_and_goes_on_where_it_stood() {
+    // (Twice the same: the first says which read is the second of her lines, the second fails that one.)
+    let scene = || -> Host {
+        let mut host = Host::with_market();
+        deposits(&mut host, 3);
+        host.block_after(2 * 3600);
+        assert_eq!(
+            paged(&mut host).len(),
+            3,
+            "her deposits, final and kept on the device"
+        );
+        for n in 0..120u64 {
+            let action = match n % 2 {
+                0 => take(1, 0, 5_000 + n, 1_000, 1),
+                _ => take(1, 1, 2_000 + n, 1, 1_000),
+            };
+            host.act("alice", action).unwrap();
+            if n % 5 == 4 {
+                host.block();
+            }
+        }
+        host.block();
+        host.sign_in("alice");
+        host.reads_taken();
+        host
+    };
+    let mut host = scene();
+    let whole = host.open(SHOWN);
+    host.latest(&whole);
+    let second = host
+        .reads_taken()
+        .iter()
+        .position(|read| read.contains("history(") && read.contains("before:"))
+        .expect("a second read of her lines");
+
+    let mut host = scene();
+    host.fail_after = Some(second);
+    let mut view = View::open(&mut host);
+    let (lines, stands) = view.now(&mut host);
+    assert_eq!(lines.len(), 100, "the hundred that came");
+    assert!(lines.iter().all(|line| line["what"] == json!("FILL")));
+    assert_eq!(
+        (stands["behind"].clone(), stands["failed"].is_string()),
+        (json!(false), true),
+        "the read failed, and the history says so: {stands}"
+    );
+    let last = seqs(&view.said)[99];
+    let under = format!("{{ history(last: 100, before: \"{last}\") {{ seq what }} }}");
+    assert_eq!(
+        host.now(&under)["history"],
+        json!([]),
+        "nothing below the last line read while older lines of hers are unread"
+    );
+
+    // The node can be asked again, and she asks.
+    host.fail_reads = false;
+    assert!(host.view("refresh", psio::to_pssz(&())).is_ok());
+    let rest = host.now(&under);
+    let whats: Vec<&str> = rest["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line["what"].as_str().unwrap())
+        .collect();
+    let mut expected = vec!["FILL"; 20];
+    expected.extend(["DEPOSIT"; 3]);
+    assert_eq!(whats, expected, "the rest of her trades, then her deposits");
+    assert_eq!(view.now(&mut host).1, current());
 }

@@ -230,12 +230,12 @@ mod tests {
     // the same events
     #[test]
     fn the_packed_event_is_what_the_node_writes() {
-        let alice = AccountNumber::new(0x04dfae831b2ab800);
-        let bob = AccountNumber::new(0x055e340b1ba42900);
+        let alice = AccountNumber::new(0x09178f0000000000);
+        let bob = AccountNumber::new(0x5c5dc00000000000);
         let ty = 0x0102030405060708u64;
         assert_eq!(
             hex(&pack_history_event(Some(&[alice, bob]), ty, b"ABC")),
-            "040004001900000200020000b82a1b83aedf040029a41b0b345e051200000000000000000008070605040302011200414243"
+            "040004001900000200020000000000008f17090000000000c05d5c1200000000000000000008070605040302011200414243"
         );
         assert_eq!(
             hex(&pack_history_event(Some(&[]), ty, b"ABC")),

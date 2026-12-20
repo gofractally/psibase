@@ -10,7 +10,7 @@
 //! service. [`debit_spot`] is the ONE function that takes from a person's
 //! spot row (rule S1).
 
-use crate::math::{self, Bound, Price, Ratio, ASK, BID};
+use crate::math::{self, Price, Ratio, ASK, BID};
 use crate::tables::*;
 use core::cmp::Ordering;
 use psibase::services::tokens::{Address, Kind, Tag};
@@ -148,7 +148,8 @@ pub enum Event {
     },
     /// `open`: false when the order is gone.
     OrderChanged(OrderRow, bool),
-    ConfigChanged(u32),
+    /// The whole configuration: the level limit and the least take.
+    ConfigChanged(u32, u64),
 }
 
 pub trait World {
@@ -230,6 +231,7 @@ fn pool_record(p: &PoolRow, time: u32) -> crate::index::Record {
         sender: AccountNumber::new(0),
         line: crate::index::LINE_NONE,
         order: 0,
+        pooled: None,
     }
 }
 
@@ -334,7 +336,20 @@ pub fn set_max_levels<W: World>(w: &mut W, n: u32) -> R<()> {
     let mut c = w.config();
     c.max_levels = n;
     w.put_config(&c);
-    w.emit(Event::ConfigChanged(n));
+    w.emit(Event::ConfigChanged(n, c.min_take));
+    Ok(())
+}
+
+/// Rule 11b: the least take (point 6, (b)). Any number: the least is
+/// `max(1, n)` atoms, held to one whole token ([`math::least_take`]).
+pub fn set_min_take<W: World>(w: &mut W, n: u64) -> R<()> {
+    if w.sender() != w.ex() {
+        return Err("not owner");
+    }
+    let mut c = w.config();
+    c.min_take = n;
+    w.put_config(&c);
+    w.emit(Event::ConfigChanged(c.max_levels, n));
     Ok(())
 }
 
@@ -368,7 +383,7 @@ pub fn create_market<W: World>(
         return Err("market exists");
     }
     let bp = tb.precision;
-    if base_amount < math::minx(bp) || quote_amount < math::MINY {
+    if base_amount < math::MIN_RESERVE || quote_amount < math::MIN_RESERVE {
         return Err("pool too small");
     }
     if has_base.amount < base_amount || has_quote.amount < quote_amount {
@@ -408,6 +423,7 @@ pub fn create_market<W: World>(
         share_token,
         lo: base.min(quote),
         hi: base.max(quote),
+        qp: tq.precision,
     };
     let p = PoolRow {
         id,
@@ -416,6 +432,7 @@ pub fn create_market<W: World>(
         fx: 0,
         fy: 0,
         t: shares,
+        k: base_amount as u128 * quote_amount as u128,
         unclaimed_base: 0,
         unclaimed_quote: 0,
         next_g: 0,
@@ -425,7 +442,16 @@ pub fn create_market<W: World>(
     w.put_pool(&p);
     w.emit(Event::MarketCreated(m, side_pool));
     let now = w.now();
-    w.index(pool_record(&p, now));
+    // The maker's own line: the creation is the pool's first entry.
+    w.index(crate::index::Record {
+        sender,
+        line: crate::index::LINE_ENTERED,
+        pooled: Some(crate::index::Pooled {
+            base: base_amount,
+            quote: quote_amount,
+        }),
+        ..pool_record(&p, now)
+    });
     w.emit(Event::PoolChanged(p, now));
     Ok(id)
 }
@@ -545,6 +571,26 @@ fn paid_up(o: &mut OrderRow, acc: u128) {
     o.acc0 = acc;
 }
 
+/// What a LIVE order has left in its generation and what a claim or a
+/// cancel PAYS it now: (remaining, paid). SHOWN = PAID: this is also the
+/// order's "to collect" in the queries, and what a view works out from
+/// the generation's `levelChanged` (`due` when `n` is 1, else by shares).
+///
+/// POINT 6, 3: an order ALONE in its generation is paid ALL the
+/// generation is due, by every claim and by its cancel: the takers
+/// paid it for this order's fills and for nobody else's (each part
+/// fill is paid for rounded up to an atom, and the figure by shares
+/// rounds that atom away again). With several orders in the
+/// generation each is paid by its shares ([`order_figures`]), and
+/// the one that is left alone in the end is paid what the others'
+/// rounding left: nothing of `due` is left to sweep. The test of
+/// [`order_figures`] comes first: `overflow` and `fault: due` are
+/// refused as before.
+pub fn order_pays(o: &OrderRow, g: &GenRow) -> R<(u64, u64)> {
+    let (left, by_shares) = order_figures(o, g)?;
+    Ok((left, if g.n == 1 { g.due } else { by_shares }))
+}
+
 /// ONE ACTION ON ONE MARKET: the market's rows in hand, written once when
 /// the action is done, with its events and the PAID check.
 pub struct Act<'a, W: World> {
@@ -556,6 +602,8 @@ pub struct Act<'a, W: World> {
     pub p: PoolRow,
     before: PoolRow,
     max_levels: u32,
+    /// The configuration's least take, atoms ([`math::least_take`]).
+    min_take: u64,
     paid_touched: bool,
     /// `levelChanged`: one per generation, its final figures.
     levels: Vec<GenRow>,
@@ -573,6 +621,10 @@ pub struct Act<'a, W: World> {
     line_order: u64,
     /// The proceeds this action paid the sender from PAID: (base, quote).
     paid: (u64, u64),
+    /// What the sender's entry paid into the pool, or their exit was paid
+    /// out of it: (base, quote). Their line (`index::LINE_ENTERED`,
+    /// `LINE_EXITED`).
+    pooled: (u64, u64),
     /// Without funds, PAID check or transfers: the query's "what would it do".
     pub dry: bool,
 }
@@ -581,7 +633,8 @@ impl<'a, W: World> Act<'a, W> {
     pub fn new(w: &'a mut W, market: u32) -> R<Act<'a, W>> {
         let m = w.market(market).ok_or(NO_MARKET)?;
         let p = w.pool(market).ok_or(NO_MARKET)?;
-        let max_levels = w.config().max_levels;
+        let config = w.config();
+        let (max_levels, min_take) = (config.max_levels, config.min_take);
         Ok(Act {
             ex: w.ex(),
             sender: w.sender(),
@@ -591,6 +644,7 @@ impl<'a, W: World> Act<'a, W> {
             before: p.clone(),
             p,
             max_levels,
+            min_take,
             paid_touched: false,
             levels: Vec::new(),
             orders: Vec::new(),
@@ -599,6 +653,7 @@ impl<'a, W: World> Act<'a, W> {
             line: crate::index::LINE_NONE,
             line_order: 0,
             paid: (0, 0),
+            pooled: (0, 0),
             dry: false,
         })
     }
@@ -662,29 +717,27 @@ impl<'a, W: World> Act<'a, W> {
     }
 
     /// E5: the last order of a generation went. What is left of its `R`
-    /// and of its `due` goes to the pool's fee pot, and its row is removed.
+    /// goes to the pool's fee pot, and its row is removed. NOTHING IS LEFT
+    /// OF ITS `due` (point 6, 3): the order that went last was alone in
+    /// the generation and was paid all of it ([`order_pays`]). A
+    /// generation emptied with proceeds unpaid is a fault, and the action
+    /// that would leave it so is refused.
     fn sweep(&mut self, g: &GenRow) -> R<()> {
-        let leg = Leg {
-            w: "dust",
-            mk: self.id(),
-            ..Default::default()
-        };
-        let to = self.pool_at();
+        if g.due != 0 {
+            return Err("fault: due");
+        }
         if g.r != 0 {
+            let leg = Leg {
+                w: "dust",
+                mk: self.id(),
+                ..Default::default()
+            };
+            let to = self.pool_at();
             let token = self.offered(g.side);
             let from = self.level(g.side, g.rank);
             send(self.w, token, &from, &to, g.r, TERMS_POOL, &leg);
             let pot = self.pot(token);
             *pot = add(*pot, g.r)?;
-        }
-        if g.due != 0 {
-            let token = self.proceeds(g.side);
-            let from = self.paid_at();
-            send(self.w, token, &from, &to, g.due, TERMS_POOL, &leg);
-            let pot = self.pot(token);
-            *pot = add(*pot, g.due)?;
-            *self.unclaimed(g.side) -= g.due;
-            self.paid_touched = true;
         }
         self.w.del_gen(g);
         // A swept generation always says so (list 13): R 0, S 0, closed.
@@ -719,9 +772,10 @@ impl<'a, W: World> Act<'a, W> {
     fn settle(&mut self, g: GenRow) -> R<()> {
         if g.open && g.n == 0 {
             // E5 (list 12): the last order left an OPEN generation. It is
-            // off the book, what is left of its R and its due goes to the
-            // pot, its row is removed, and the next order at the level
-            // starts a new generation. One event: R = 0, S = 0, closed.
+            // off the book, its row is removed, and the next order at the
+            // level starts a new generation. One event: R = 0, S = 0,
+            // closed. (Nothing is left of it to go to the pot: the order
+            // took all of its `R` and, alone, all of its `due`.)
             self.w.book_del(g.market, g.side, g.rank);
             self.w.del_head(g.market, g.side, g.rank);
             self.sweep(&g)
@@ -743,12 +797,6 @@ impl<'a, W: World> Act<'a, W> {
         self.w
             .gen(o.market, o.side, o.rank, o.g)
             .ok_or("fault: generation")
-    }
-
-    /// What a LIVE order has left in its generation and has earned and
-    /// not been paid: (remaining, claimable).
-    fn figures(o: &OrderRow, g: &GenRow) -> R<(u64, u64)> {
-        order_figures(o, g)
     }
 
     /// `offered` of a side's own asset and `proceeds` of the other, as
@@ -842,10 +890,11 @@ impl<'a, W: World> Act<'a, W> {
                 seq,
             });
             // One record for the index service: the trade, and the pool as
-            // the action left it; with the sender's line where they took
-            // (a pool entry that traded leaves none).
+            // the action left it; with the sender's line: they took, or
+            // they entered the pool and this is the entry's conversion.
             if !self.dry {
                 let took = self.line == crate::index::LINE_TOOK;
+                let entered = self.line == crate::index::LINE_ENTERED;
                 let r = crate::index::Record {
                     kind: crate::index::TRADED,
                     px,
@@ -854,17 +903,18 @@ impl<'a, W: World> Act<'a, W> {
                     traded_quote: quote,
                     fee,
                     seq,
-                    sender: if took {
+                    sender: if took || entered {
                         self.sender
                     } else {
                         AccountNumber::new(0)
                     },
-                    line: if took {
-                        crate::index::LINE_TOOK
+                    line: if took || entered {
+                        self.line
                     } else {
                         crate::index::LINE_NONE
                     },
                     order: if took { self.line_order } else { 0 },
+                    pooled: self.pooled_line().filter(|_| entered),
                     ..pool_record(&self.p, time)
                 };
                 self.w.index(r);
@@ -880,6 +930,9 @@ impl<'a, W: World> Act<'a, W> {
                 }
                 (r.traded_base, r.traded_quote) = self.paid;
                 (r.sender, r.line, r.order) = (self.sender, self.line, self.line_order);
+            } else if let Some(pooled) = self.pooled_line() {
+                // An entry that converted nothing, or an exit: their line.
+                (r.sender, r.line, r.pooled) = (self.sender, self.line, Some(pooled));
             }
             self.w.index(r);
         }
@@ -893,6 +946,15 @@ impl<'a, W: World> Act<'a, W> {
             }
         }
         Ok(())
+    }
+
+    /// What was pooled, where the sender's line is an entry or an exit.
+    fn pooled_line(&self) -> Option<crate::index::Pooled> {
+        (self.line == crate::index::LINE_ENTERED || self.line == crate::index::LINE_EXITED)
+            .then_some(crate::index::Pooled {
+                base: self.pooled.0,
+                quote: self.pooled.1,
+            })
     }
 
     /// THE SEQ OF THE ACTION'S TRADE, taken once, when the action is known
@@ -981,14 +1043,13 @@ impl<'a, W: World> Act<'a, W> {
             left: amount,
             ..Default::default()
         };
-        let minx = math::minx(self.m.bp);
         while l.left > 0 && l.levels + l.passed < self.max_levels {
             let level = self.best_for(buy, l.levels, &mut l.passed)?;
             if l.levels + l.passed >= self.max_levels {
                 break;
             }
             let level = level.filter(|(p, _)| math::within(buy, *p, limit));
-            let (x, y) = (self.p.x, self.p.y);
+            let (x, y, k) = (self.p.x, self.p.y, self.p.k);
             let pool_within = if buy {
                 math::pool_cheaper_than_limit(x, y, limit)
             } else {
@@ -997,25 +1058,25 @@ impl<'a, W: World> Act<'a, W> {
             if level.is_none() && !pool_within {
                 break;
             }
-            let pool_beats = match &level {
+            // The hand-over (point 6, 4): with a level ahead the pool is
+            // taken only while its reserve stands above the level's limit
+            // on the kept product; otherwise the level comes first.
+            let ahead = level.as_ref().map(|(p, _)| *p);
+            let pool_beats = match ahead {
                 None => true,
-                Some((p, _)) => {
+                Some(p) => {
                     if buy {
-                        math::pool_cheaper_than(x, y, *p)
+                        math::buy_room(x, k, p) > 0
                     } else {
-                        math::pool_better_than(x, y, *p)
+                        math::sell_room(x, y, k, p) > 0
                     }
                 }
             };
             if pool_beats {
-                let bound = match &level {
-                    Some((p, _)) => Bound::Grid(*p),
-                    None => Bound::Exact(limit),
-                };
                 if buy {
-                    let dx = math::buy_pool_leg(x, y, l.left, bound, minx);
+                    let dx = math::buy_pool_leg(x, y, k, l.left, ahead, limit);
                     if dx > 0 {
-                        let dy = amount_of(math::buy_cost(x, y, dx))?;
+                        let dy = amount_of(math::buy_cost(x, y, k, dx))?;
                         let fee = self.fee(dy);
                         self.p.x -= dx;
                         self.p.y = add(y, dy)?;
@@ -1029,10 +1090,10 @@ impl<'a, W: World> Act<'a, W> {
                         continue;
                     }
                 } else {
-                    let dx = math::sell_pool_leg(x, y, l.left, bound);
+                    let dx = math::sell_pool_leg(x, y, k, l.left, ahead, limit);
                     // A pool leg that would pay nothing is not made (TS H2,
                     // N1): the take goes on with the level.
-                    let dy = math::sell_proceeds(x, y, dx);
+                    let dy = math::sell_proceeds(x, y, k, dx);
                     if dx > 0 && dy > 0 {
                         let fee = self.fee(dx);
                         self.p.x = add(x, dx)?;
@@ -1066,8 +1127,9 @@ impl<'a, W: World> Act<'a, W> {
                 l.fee = add(l.fee, fee)?;
                 l.left -= d;
             } else {
-                let d = l.left.min(math::max_base(g.r, p));
-                let q = math::quote_floor_wide(d, p) as u64;
+                // A bid taken whole is paid the base its whole quote buys
+                // (point 6, (a): [`math::bid_leg`]).
+                let (d, q) = math::bid_leg(g.r, p, l.left);
                 if q == 0 {
                     // A level leg that would pay nothing is not made and
                     // the take ends here (TS H2).
@@ -1223,6 +1285,17 @@ impl<'a, W: World> Act<'a, W> {
         if l.base == 0 {
             return Err(NOTHING);
         }
+        // THE LEAST TAKE (point 6, (b)): what the take hands over, the
+        // amount traded of the token it pays with and the fee, is at least
+        // the configuration's figure, held to one whole token of that
+        // token. By the FILL: a take that fills only in part is measured by
+        // what it would hand over. `take` ONLY: a `placeLimit` is held by
+        // N5 on its whole amount, the part that trades at once with it; the
+        // least take is not asked of it.
+        let precision = if buy { self.m.qp } else { self.m.bp };
+        if cost < math::least_take(self.min_take, precision) as u128 {
+            return Err(TOO_SMALL);
+        }
         if !self.dry {
             self.settle_legs(buy, &l, 0)?;
         }
@@ -1243,16 +1316,14 @@ impl<'a, W: World> Act<'a, W> {
         } else {
             base
         };
-        let (x, y) = (self.p.x, self.p.y);
+        let (x, y, k) = (self.p.x, self.p.y, self.p.k);
         let other = self.w.best(self.id(), side ^ 1);
         let rank = price.rank();
         if side == BID {
-            if math::bid_crosses_pool(x, y, price, math::minx(self.m.bp))
-                || other.is_some_and(|ask| rank >= ask)
-            {
+            if math::bid_crosses_pool(x, k, price) || other.is_some_and(|ask| rank >= ask) {
                 return Err(CROSS);
             }
-        } else if math::ask_crosses_pool(x, y, price) || other.is_some_and(|bid| rank <= bid) {
+        } else if math::ask_crosses_pool(x, y, k, price) || other.is_some_and(|bid| rank <= bid) {
             return Err(CROSS);
         }
         let fresh = |g: u32| GenRow {
@@ -1447,7 +1518,7 @@ impl<'a, W: World> Act<'a, W> {
     /// is left of it and what it earned are paid.
     fn remove(&mut self, mut o: OrderRow) -> R<()> {
         let mut g = self.gen_of(&o)?;
-        let (left, claimable) = Self::figures(&o, &g)?;
+        let (left, claimable) = order_pays(&o, &g)?;
         g.r -= left;
         if g.open {
             g.s -= o.s;
@@ -1489,7 +1560,7 @@ impl<'a, W: World> Act<'a, W> {
         }
         // TS 8 with A5, A6.
         let mut g = self.gen_of(&o)?;
-        let (left, claimable) = Self::figures(&o, &g)?;
+        let (left, claimable) = order_pays(&o, &g)?;
         if g.open && claimable == 0 {
             return Err(NOTHING);
         }
@@ -1510,11 +1581,22 @@ impl<'a, W: World> Act<'a, W> {
             self.paid_touched = true;
             self.paid_out(o.side, claimable)?;
         }
+        // One event per changed thing. An order ALONE in its generation
+        // that stands at the level's `acc` already is paid what the
+        // others' rounding left of `due`: nothing of the order changes,
+        // so its row is not written and it has no event of its own.
+        let stood = o.acc0 == g.acc;
         paid_up(&mut o, g.acc);
         if g.open {
-            self.w.put_order(&o);
+            if !stood {
+                self.w.put_order(&o);
+                self.orders.push((o, true));
+            }
+            // SHOWN = PAID: what the generation is still due moved, and
+            // its `levelChanged` says so (an open generation is paid
+            // something or the claim was `nothing done`).
             self.w.put_gen(&g);
-            self.orders.push((o, true));
+            self.note(&g);
             return Ok(());
         }
         // A closed generation: what is left of the order is paid too and
@@ -1570,7 +1652,6 @@ impl<'a, W: World> Act<'a, W> {
     pub fn enter(&mut self, base: u64, quote: u64, at_least: u64) -> R<EnterOut> {
         self.need(self.m.base, base)?;
         self.need(self.m.quote, quote)?;
-        let minx = math::minx(self.m.bp);
         // The entrant's holding as the conversion goes.
         let (mut a, mut b) = (base as u128, quote as u128);
         let mut out = EnterOut {
@@ -1615,32 +1696,31 @@ impl<'a, W: World> Act<'a, W> {
                     out.whole = false;
                     break;
                 }
-                let (x, y) = (self.p.x, self.p.y);
-                let pool_beats = match &level {
-                    None => true,
-                    Some((p, _)) => {
-                        if selling {
-                            math::pool_better_than(x, y, *p)
-                        } else {
-                            math::pool_cheaper_than(x, y, *p)
-                        }
-                    }
+                let (x, y, k) = (self.p.x, self.p.y, self.p.k);
+                // The most a pool leg may move, as in a take: up to the
+                // hand-over to the level ahead, and a sale not past the
+                // pool's last quote atom.
+                let ahead = level.as_ref().map(|(p, _)| *p);
+                let room = if selling {
+                    ahead
+                        .map_or(u64::MAX, |p| math::sell_room(x, y, k, p))
+                        .min(math::sell_last_room(x, y, k))
+                } else {
+                    ahead.map_or(u64::MAX, |p| math::buy_room(x, k, p))
                 };
-                if pool_beats {
-                    let bound = level.as_ref().map_or(Bound::None, |(p, _)| Bound::Grid(*p));
+                if room != 0 {
                     if selling {
                         // 2. The pool leg, and not past the proportion.
                         let even = |dx: u64| {
                             let s = dx as u128 + fee(dx);
-                            let dy = math::sell_proceeds(x, y, dx) as u128;
+                            let dy = math::sell_proceeds(x, y, k, dx) as u128;
                             s <= a
                                 && math::cmp_mul(a - s, ry - dy, b + dy, rx + s) != Ordering::Less
                         };
                         let hi = u64::MAX - x;
-                        let dx =
-                            math::largest(hi, |dx| math::sell_fits(x, y, dx, bound) && even(dx));
+                        let dx = math::largest(room.min(hi), &even);
                         let stopped = dx < hi && !even(dx + 1);
-                        let dy = math::sell_proceeds(x, y, dx);
+                        let dy = math::sell_proceeds(x, y, k, dx);
                         let made = dx > 0 && dy > 0;
                         if made {
                             let f = self.fee(dx);
@@ -1665,7 +1745,7 @@ impl<'a, W: World> Act<'a, W> {
                         }
                     } else {
                         let even = |dx: u64| {
-                            let dy = math::buy_cost(x, y, dx);
+                            let dy = math::buy_cost(x, y, k, dx);
                             if dy > u64::MAX as u128 {
                                 return false;
                             }
@@ -1674,12 +1754,11 @@ impl<'a, W: World> Act<'a, W> {
                                 && math::cmp_mul(b - s, rx - dx as u128, a + dx as u128, ry + s)
                                     != Ordering::Less
                         };
-                        let hi = x.saturating_sub(minx);
-                        let dx =
-                            math::largest(hi, |dx| math::buy_fits(x, y, dx, bound) && even(dx));
+                        let hi = x.saturating_sub(math::MIN_RESERVE);
+                        let dx = math::largest(room.min(hi), &even);
                         let stopped = dx < hi && !even(dx + 1);
                         if dx > 0 {
-                            let dy = amount(math::buy_cost(x, y, dx))?;
+                            let dy = amount(math::buy_cost(x, y, k, dx))?;
                             let f = self.fee(dy);
                             b -= dy as u128 + f as u128;
                             a += dx as u128;
@@ -1706,14 +1785,16 @@ impl<'a, W: World> Act<'a, W> {
                 let Some((p, g)) = level else { break };
                 let rank = p.rank();
                 if selling {
-                    let most = math::max_base(g.r, p);
+                    // The bid taken whole is paid the base its whole quote
+                    // buys (point 6, (a): [`math::bid_leg`]), here as in a take.
+                    let most = math::all_base(g.r, p).unwrap_or(u64::MAX);
                     let d = math::largest(most, |d| {
                         let f = fee(d);
                         let s = d as u128 + f;
-                        let q = math::quote_floor_wide(d, p);
+                        let q = math::bid_leg(g.r, p, d).1 as u128;
                         s <= a && math::cmp_mul(a - s, ry, b + q, rx + f) != Ordering::Less
                     });
-                    let q = math::quote_floor_wide(d, p) as u64;
+                    let q = math::bid_leg(g.r, p, d).1;
                     if d == 0 || q == 0 {
                         out.whole = d != 0;
                         break;
@@ -1791,10 +1872,15 @@ impl<'a, W: World> Act<'a, W> {
         self.p.y = add(y, amount(dy)?)?;
         self.p.fy = add(fy, amount(dfy)?)?;
         self.p.t = t + sh;
+        // The kept product is set again from the reserves as they now
+        // stand (point 6, 2): only an entry and an exit do that.
+        self.p.k = self.p.x as u128 * self.p.y as u128;
         let paid_in = (amount(dx + dfx)?, amount(dy + dfy)?);
         out.shares = sh;
         out.fee = fees;
         out.paid_in = paid_in;
+        // The entrant's own line: what went into the pool for the shares.
+        (self.line, self.pooled) = (crate::index::LINE_ENTERED, paid_in);
         out.returned = (
             amount(a - paid_in.0 as u128)?,
             amount(b - paid_in.1 as u128)?,
@@ -1944,7 +2030,7 @@ impl<'a, W: World> Act<'a, W> {
         let dy = math::mul_div_floor64(y, shares, t) as u64;
         let dfx = math::mul_div_floor64(fx, shares, t) as u64;
         let dfy = math::mul_div_floor64(fy, shares, t) as u64;
-        if x - dx < math::minx(self.m.bp) || y - dy < math::MINY {
+        if x - dx < math::MIN_RESERVE || y - dy < math::MIN_RESERVE {
             return Err("pool too small");
         }
         let gets = (add(dx, dfx)?, add(dy, dfy)?);
@@ -1956,6 +2042,7 @@ impl<'a, W: World> Act<'a, W> {
         self.p.fx -= dfx;
         self.p.fy -= dfy;
         self.p.t -= shares;
+        self.p.k = self.p.x as u128 * self.p.y as u128;
         let leg = Leg {
             w: "exit",
             mk: self.id(),
@@ -1976,6 +2063,8 @@ impl<'a, W: World> Act<'a, W> {
         let pool = self.pool_at();
         pay_person(self.w, self.m.base, &pool, self.sender, gets.0, &leg);
         pay_person(self.w, self.m.quote, &pool, self.sender, gets.1, &leg);
+        // The leaver's own line: what the shares were paid.
+        (self.line, self.pooled) = (crate::index::LINE_EXITED, gets);
         Ok(gets)
     }
 }
@@ -2200,12 +2289,12 @@ mod tests {
         fn ex(&self) -> AccountNumber { account("ex") }
         fn sender(&self) -> AccountNumber { self.sender }
         fn now(&self) -> u32 { 0 }
-        fn config(&mut self) -> ConfigRow { ConfigRow { next_market: 2, next_order: 1, max_levels: 32 } }
+        fn config(&mut self) -> ConfigRow { ConfigRow { next_market: 2, next_order: 1, max_levels: 32, min_take: 10_000 } }
         fn put_config(&mut self, _: &ConfigRow) { unimplemented!() }
-        fn market(&mut self, id: u32) -> Option<MarketRow> { (id == 1).then_some(MarketRow { id, base: 1, quote: 2, bp: 4, fee_ppm: 0, share_token: 3, lo: 1, hi: 2 }) }
+        fn market(&mut self, id: u32) -> Option<MarketRow> { (id == 1).then_some(MarketRow { id, base: 1, quote: 2, bp: 4, fee_ppm: 0, share_token: 3, lo: 1, hi: 2, qp: 4 }) }
         fn put_market(&mut self, _: &MarketRow) { unimplemented!() }
         fn market_of_pair(&mut self, _: u32, _: u32, _: u32) -> bool { unimplemented!() }
-        fn pool(&mut self, id: u32) -> Option<PoolRow> { (id == 1).then_some(PoolRow { id, x: 0, y: 0, fx: 0, fy: 0, t: 0, unclaimed_base: 0, unclaimed_quote: 0, next_g: 1, handed: 0 }) }
+        fn pool(&mut self, id: u32) -> Option<PoolRow> { (id == 1).then_some(PoolRow { id, x: 0, y: 0, fx: 0, fy: 0, t: 0, k: 0, unclaimed_base: 0, unclaimed_quote: 0, next_g: 1, handed: 0 }) }
         fn put_pool(&mut self, _: &PoolRow) { unimplemented!() }
         fn accepted(&mut self, _: u32) -> bool { unimplemented!() }
         fn set_accepted(&mut self, _: u32, _: u32) { unimplemented!() }
@@ -2277,5 +2366,39 @@ mod tests {
         };
         assert_eq!(cancel_all(&mut w, 1), Err(NOTHING));
         assert_eq!(w.asked, vec![(alice, 1, 65)]);
+    }
+
+    /// E5 since point 6, 3: nothing of a generation's `due` is swept. A
+    /// generation emptied with proceeds unpaid is refused before anything
+    /// of it is sent or removed. (No action reaches it: the last order of
+    /// a generation is alone in it and is paid all of its `due`. This
+    /// world answers no row of a generation, so a sweep that went on
+    /// would fail on the removal.)
+    #[test]
+    fn a_generation_emptied_with_proceeds_unpaid_is_refused() {
+        let mut w = Sender {
+            sender: account("alice"),
+            ..Default::default()
+        };
+        let mut act = Act::new(&mut w, 1).unwrap();
+        let unpaid = GenRow {
+            market: 1,
+            side: 1,
+            rank: 7,
+            g: 0,
+            open: false,
+            r: 3,
+            r0: 3,
+            s: 9,
+            acc: 0,
+            due: 5,
+            n: 0,
+        };
+        assert_eq!(act.sweep(&unpaid), Err("fault: due"));
+        assert!(
+            w.sent.is_empty(),
+            "a generation that was refused sent its dust: {:?}",
+            w.sent
+        );
     }
 }

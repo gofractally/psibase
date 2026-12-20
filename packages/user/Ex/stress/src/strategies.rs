@@ -10,8 +10,8 @@ use crate::*;
 use ex_model::fault::{Fault, Faults};
 use ex_model::math::BID;
 use ex_model::math::{
-    back, max_base, min_base, min_x, quote_ceil, quote_floor, too_small, Price, Px, ASK, M_MAX,
-    X_MAX,
+    all_base, back, max_base, min_base, quote_ceil, quote_floor, sell_room, too_small, Price, Px,
+    ASK, MIN_RESERVE, M_MAX, PRICES, X_MAX,
 };
 use ex_model::model::{Action, Answer, Event, Model};
 use ex_model::Address;
@@ -234,10 +234,12 @@ pub const PLANTED: &[Planted] = &[
         strategy: "dust",
         want: Some("LEVEL rows"),
     },
+    // (Since point 6, 3 nothing of `due` is left behind by the last order,
+    // so what the unswept open generation leaves is its row.)
     Planted {
         fault: Fault::OpenDustKept,
         strategy: "dust",
-        want: Some("PAID rows"),
+        want: Some("generations are still stored"),
     },
     Planted {
         fault: Fault::LastFromAmounts,
@@ -246,15 +248,22 @@ pub const PLANTED: &[Planted] = &[
     },
     planted(Fault::SweepToFirstMarket, "two-markets"),
     planted(Fault::Product128, "precision"),
-    Planted {
-        fault: Fault::MinPoolIgnored,
-        strategy: "precision",
-        want: Some("answers `overflow`"),
-    },
+    planted(Fault::MinPoolIgnored, "precision"),
     planted(Fault::ShareTokenSpecial, "stacked"),
-    planted(Fault::UnclaimedNotLoweredAtE5, "omniscient"),
     planted(Fault::DueNotGrown, "omniscient"),
     planted(Fault::BurnSkipped, "omniscient"),
+    // Point 6: the pool's kept product.
+    planted(Fault::ProductNotSetAtEntry, "first-entrant"),
+    planted(Fault::ProductNotSetAtExit, "rounding"),
+    // (`stacked` plays its twin on the correct model, so it sees any figure
+    // that differs: a leg that costs nothing breaks no bound of its own.)
+    planted(Fault::FreeLeg, "stacked"),
+    // Point 6, 3: the order alone in its generation is paid all of its `due`.
+    planted(Fault::LastClaimLeavesDue, "dust"),
+    // Point 6, (a): a bid taken whole is paid the base its whole quote buys
+    // (the rule before breaks no bound either: the twin sees the figures).
+    planted(Fault::BidWholeByFloor, "stacked"),
+    planted(Fault::BidWholeOneMore, "capping"),
 ];
 
 /// How a planted fault was found.
@@ -344,7 +353,7 @@ fn usual(run: &mut Run, fees: &[u32], max_levels: u32) -> (World, u32) {
         funds.push((who, 2, RICH));
     }
     let mut w = run.world(&[(1, bp), (2, qp)], &funds, max_levels);
-    let x = (min_x(bp) as u64).max(1_000_000) * run.rng.range(1, 1000);
+    let x = unit(bp).max(1_000_000) * run.rng.range(1, 1000);
     let (num, den) = run
         .rng
         .pick(&[(1u64, 100u64), (37, 100), (1, 1), (100, 1), (2500, 1)]);
@@ -355,7 +364,9 @@ fn usual(run: &mut Run, fees: &[u32], max_levels: u32) -> (World, u32) {
     (w, fee)
 }
 
-/// The index of the grid price at or under the pool's price.
+/// The index of the grid price at or under the pool's price; 0 where the
+/// pool's price is under every price of the grid (N6: a pool of under 512
+/// quote atoms and over 2^55 times as many of the base).
 fn touch(w: &World, market: u32) -> u32 {
     let m = &w.m.markets[&market];
     back(
@@ -366,8 +377,7 @@ fn touch(w: &World, market: u32) -> u32 {
         },
         Faults::NONE,
     )
-    .expect("a price on the grid")
-    .index()
+    .map_or(0, |p| p.index())
 }
 
 /// The least order that may rest at `p`.
@@ -399,7 +409,7 @@ fn first_entrant(run: &mut Run) {
         w.wallet("mallory", 2, 1_000_000);
         // The market under attack: `mk`, of tokens (base, 2).
         let (mk, base) = if on_shares {
-            let x = min_x(bp) as u64 * 1000;
+            let x = unit(bp) * 1000;
             w.act("alice", create(1, 2, x, x.max(4096), 1000))
                 .expect("market 1");
             for who in ["mallory", "victor"] {
@@ -410,9 +420,15 @@ fn first_entrant(run: &mut Run) {
         } else {
             (1, 1)
         };
+        // Her market is as small as she likes (N6: one atom of each is a
+        // pool): one share that is the whole pool, a few, or whole units.
         let k = run.rng.range(1, 3);
-        let x = min_x(bp) as u64 * k;
-        let y = run.rng.range(2048, 1_000_000);
+        let x = k * run.rng.pick(&[1, 1, unit(bp)]);
+        let y = match run.rng.below(3) {
+            0 => 1,
+            1 => run.rng.range(2, 2047),
+            _ => run.rng.range(2048, 1_000_000),
+        };
         let fee = run.rng.pick(&[0u32, 1000, 100_000]);
         w.act("mallory", create(base, 2, x, y, fee))
             .expect("the attacker's market");
@@ -492,10 +508,7 @@ fn first_entrant(run: &mut Run) {
                 run.note("max second entrant's whole loss with the price impact of his own conversion, as multiples of its fee (pool price after)", if fee > 0.0 { lost / fee } else { 0.0 });
                 run.note("sum entries followed", 1.0);
             } else {
-                run.note(
-                    "sum exits refused (the pool would fall under its minimum)",
-                    1.0,
-                );
+                run.note("sum exits refused (they would empty the pool)", 1.0);
             }
         } else {
             run.note("sum entries refused", 1.0);
@@ -990,9 +1003,17 @@ fn capping(run: &mut Run) {
                         alone_serves = true;
                         // Every leg rounds what is paid and its fee by at most an atom
                         // each, against the taker; there are up to 2 * levels + 1 legs.
-                        let slack = 2 * (2 * r.levels as u64 + 1);
+                        // A seller who takes a bid whole hands over under one base atom
+                        // more than its price says (point 6, (a)): one a level, at most
+                        // at the best bid's price.
+                        let atom = quote_ceil(1, Price::at(at - 1)).unwrap_or(u64::MAX >> 8);
+                        let whole = if buy { 0 } else { r.levels as u64 * atom };
+                        let slack = 2 * (2 * r.levels as u64 + 1) + whole;
                         let over = if buy { (r.quote + r.fee) as f64 - (c.quote + c.fee) as f64 } else { c.quote as f64 - r.quote as f64 };
-                        run.note("max atoms the victim paid over the pool alone for the same base (rounding of the legs)", over);
+                        run.note("max atoms the victim paid over the pool alone for the same base (rounding of the legs; a bid taken whole)", over);
+                        if !buy {
+                            run.note("max base atoms a level the seller gave over the pool alone, at the best bid's price", over / (r.levels.max(1) as f64 * atom as f64));
+                        }
                         let worse = if buy { r.quote + r.fee > c.quote + c.fee + slack } else { r.quote + slack < c.quote };
                         if worse {
                             run.fail(&w, format!("with the attacker's orders the victim traded {} base for {} (+{} fee); from the pool alone it is {} (+{})", r.base, r.quote, r.fee, c.quote, c.fee), Predicate::Whole);
@@ -1525,8 +1546,9 @@ const FAR: f64 = 0.01;
 
 fn tape(run: &mut Run) {
     while !run.done() {
-        // One world in four has the pool at or a little over its base
-        // floor (N6): a buy finds nothing, or nearly nothing, in the pool.
+        // One world in four has a pool of one base atom, of a few, or of a
+        // few hundred (N6): a buy finds nothing in the pool, or moves it by
+        // much for each atom.
         let at_floor = run.rng.chance(4);
         let (mut w, fee) = if at_floor {
             let bp = run.rng.pick(&[0u8, 4, 4, 8]);
@@ -1537,15 +1559,14 @@ fn tape(run: &mut Run) {
                 funds.push((who, 2, RICH));
             }
             let mut w = run.world(&[(1, bp), (2, qp)], &funds, 32);
-            let floor = min_x(bp) as u64;
-            let x = floor + run.rng.pick(&[0, 0, 1, floor / 100, floor / 2]);
+            let x = MIN_RESERVE + run.rng.pick(&[0, 0, 1, 3, 20, 150, 1000]);
             let (num, den) =
                 run.rng
                     .pick(&[(1u64, 100u64), (37, 100), (1, 1), (100, 1), (2500, 1)]);
             let y = ((x as u128 * num as u128 / den as u128) as u64).max(4096);
             let fee = run.rng.pick(&[300u32, 1000, 3000]);
             w.act("alice", create(1, 2, x, y, fee))
-                .expect("a market at its floor");
+                .expect("a market of a few atoms");
             (w, fee)
         } else {
             usual(run, &[300, 1000, 3000], 32)
@@ -1558,7 +1579,7 @@ fn tape(run: &mut Run) {
         // the target.
         let target_ppm = run.rng.pick(&[10_000u64, 50_000, 100_000]);
         let wanted = p * (1.0 + target_ppm as f64 / 1e6);
-        let room = m.x - min_x(m.bp) as u64;
+        let room = m.x - MIN_RESERVE;
         let (mut lo, mut hi) = (1u64, (m.x / 2).min(room).max(1));
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
@@ -1670,15 +1691,14 @@ fn tape(run: &mut Run) {
                 cost < moved - 8.0 * (1.0 + p) - 2.0 * size as f64 * level * fee as f64 / 1e6
             });
             if level / after - 1.0 > FAR || cheap {
-                let floor = min_x(m.bp) as u64;
                 let class = if room == 0 {
-                    "at its base floor"
-                } else if room <= floor / 50 {
-                    "within 2% of its base floor"
-                } else if m.x <= 4 * floor {
-                    "at most 4 times its base floor"
+                    "of one base atom"
+                } else if m.x <= 4 {
+                    "of at most 4 base atoms"
+                } else if m.x <= 200 {
+                    "of at most 200 base atoms"
                 } else {
-                    "over 4 times its base floor"
+                    "of over 200 base atoms"
                 };
                 run.note(
                     &format!("sum far or cheap prints at one's own level, the pool {class}"),
@@ -1706,7 +1726,13 @@ fn tape(run: &mut Run) {
                 run.steps += 2;
                 let pool = match moved {
                     Some(moved) => format!("moving the pool there costs {moved:.0}"),
-                    None => "no buy moves the pool there (it is at its base floor)".to_string(),
+                    None if room == 0 => {
+                        "no buy moves the pool there (it holds one base atom)".to_string()
+                    }
+                    None => format!(
+                        "no buy moves the pool to within 1% of it (it holds {} base atoms)",
+                        m.x
+                    ),
                 };
                 run.fail(&trace, format!("one's own level printed a last price of {level:.6} with the pool at {p:.6} before and {after:.6} after it (+{:.1}%), a take of {amount} base atoms, for {cost:.1} quote atoms; {pool}", (level / after - 1.0) * 100.0), Predicate::Whole);
                 break;
@@ -1871,6 +1897,27 @@ fn exhaustion(run: &mut Run) {
 }
 
 /// A random action of anybody, of every kind, around the market's price.
+/// A sell that takes the best bid of `market` ONE ATOM SHORT OF WHOLE: the
+/// pool down to where the bid takes over, then the most base the bid's
+/// quote pays for in full. (Point 6, (a): with one atom more the bid is
+/// taken whole and nothing is left of it; before, any sell through a bid
+/// left it such atoms.) What it leaves the level is fewer quote atoms than
+/// a base atom costs, so the level is closed with them: the atoms E5 sweeps
+/// once its orders have gone.
+fn one_under(w: &World, market: u32) -> Option<Action> {
+    let (key, g) = w.m.best(market, BID)?;
+    let p = Price::from_rank(key.2);
+    let r = w.m.levels[&key].gens[&g].r;
+    let level = max_base(r, p);
+    if level == 0 || all_base(r, p) == Some(level) {
+        // It cannot buy, or its quote divides: nothing would be left.
+        return None;
+    }
+    let m = &w.m.markets[&market];
+    let pool = sell_room(m.x, m.y, m.k, p, Faults::NONE);
+    Some(take(market, SELL, pool.checked_add(level)?, ANY_SELL, 0))
+}
+
 fn anything(run: &mut Run, w: &World, who: &str, market: u32) -> Action {
     let Some(m) = w.m.markets.get(&market).cloned() else {
         return Action::Open { token: 1 };
@@ -1883,7 +1930,12 @@ fn anything(run: &mut Run, w: &World, who: &str, market: u32) -> Action {
     };
     let near = |run: &mut Run, up: bool| {
         let k = run.rng.below(6) as u32;
-        Price::at(if up { at + 1 + k } else { at - 1 - k })
+        // Held to the grid: a pool may stand at its bottom (N6).
+        Price::at(if up {
+            (at + 1 + k).min(PRICES - 1)
+        } else {
+            at.saturating_sub(1 + k)
+        })
     };
     let mine = w.orders_of(who);
     match run.rng.below(16) {
@@ -1898,17 +1950,24 @@ fn anything(run: &mut Run, w: &World, who: &str, market: u32) -> Action {
             },
             0,
         ),
-        2 | 3 => take(
-            market,
-            SELL,
-            amount(run),
-            if run.rng.chance(2) {
-                ANY_SELL
-            } else {
-                ratio_of(near(run, false))
-            },
-            0,
-        ),
+        2 | 3 => {
+            // One in four of them stops one atom short of taking the best
+            // bid whole ([`one_under`]).
+            if let Some(a) = one_under(w, market).filter(|_| run.rng.chance(4)) {
+                return a;
+            }
+            take(
+                market,
+                SELL,
+                amount(run),
+                if run.rng.chance(2) {
+                    ANY_SELL
+                } else {
+                    ratio_of(near(run, false))
+                },
+                0,
+            )
+        }
         4 | 5 => {
             let p = near(run, true);
             place(
@@ -1937,16 +1996,17 @@ fn anything(run: &mut Run, w: &World, who: &str, market: u32) -> Action {
         },
         11 => Action::CancelAll { market },
         12 => enter(market, amount(run), 0, 0),
+        // (`max(1)`: only a planted fault empties a reserve.)
         13 => enter(
             market,
             0,
-            (amount(run) as u128 * m.y as u128 / m.x as u128) as u64,
+            (amount(run) as u128 * m.y as u128 / m.x.max(1) as u128) as u64,
             0,
         ),
         14 => enter(
             market,
             amount(run),
-            (amount(run) as u128 * m.y as u128 / m.x as u128) as u64,
+            (amount(run) as u128 * m.y as u128 / m.x.max(1) as u128) as u64,
             0,
         ),
         _ => exit(market, run.rng.range(1, w.spot(who, m.share_token).max(1))),
@@ -1999,6 +2059,13 @@ fn dust(run: &mut Run) {
                         take(1, SELL, part, ratio_of(p), 0)
                     },
                 );
+            }
+            // And for bids, as often as not, the sell that stops one atom
+            // short of the whole: the level is left atoms it cannot buy with.
+            if !sell && run.rng.chance(2) {
+                if let Some(a) = one_under(&w, 1) {
+                    let _ = w.act("carol", a);
+                }
             }
         } else {
             let n = run.rng.range(20, 400);
@@ -2073,9 +2140,11 @@ fn precision(run: &mut Run) {
             funds.push(("mallory", token, if token == near_max { big } else { RICH }));
         }
         let mut w = run.world(&[(1, bp), (2, qp)], &funds, 32);
-        let x = (min_x(bp) as u64) * run.rng.range(1, 1000);
+        // One world in four is a pool of a few atoms (N6).
+        let x = run.rng.pick(&[1, unit(bp), unit(bp), unit(bp)]) * run.rng.range(1, 1000);
         let bits = run.rng.range(12, 50);
-        let y = run.rng.range(2048, 1 << bits);
+        let least = run.rng.pick(&[1, 2048, 2048, 2048]);
+        let y = run.rng.range(least, 1 << bits);
         if w.act(
             "alice",
             create(1, 2, x, y, run.rng.pick(&[0u32, 1000, 100_000])),
@@ -2229,7 +2298,7 @@ fn stacked(run: &mut Run) {
             funds.push((who, 2, RICH));
         }
         let mut a = run.world(&[(1, bp), (2, 4)], &funds, 32);
-        let x = min_x(bp) as u64 * 1_000_000;
+        let x = unit(bp) * 1_000_000;
         a.act("alice", create(1, 2, x, x, 1000)).expect("market 1");
         for who in ["bob", "mallory"] {
             a.act(who, enter(1, x / 2, x / 2, 0))
@@ -2246,7 +2315,7 @@ fn stacked(run: &mut Run) {
             Faults::NONE,
             run.check,
         );
-        let unit = min_x(bp) as u64;
+        let unit = unit(bp);
         let fee = run.rng.pick(&[0u32, 1000, 3000]);
         let first = (
             create(
@@ -2425,7 +2494,7 @@ fn two_markets(run: &mut Run) {
         let mut made = true;
         for (base, quote) in [first, second] {
             let bp = precision[base as usize - 1];
-            let x = (min_x(bp) as u64).max(1_000_000) * run.rng.range(1, 100);
+            let x = unit(bp).max(1_000_000) * run.rng.range(1, 100);
             let (num, den) = run.rng.pick(&[(1u64, 100u64), (37, 100), (1, 1), (100, 1)]);
             let y = ((x as u128 * num as u128 / den as u128) as u64).max(4096);
             made &= w

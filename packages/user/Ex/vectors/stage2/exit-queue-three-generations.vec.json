@@ -3,7 +3,7 @@
   "name": "exit-queue-three-generations",
   "rules": ["18", "18s", "18b", "4n", "I12", "I13"],
   "note": "Three generations with shares waiting, and a slice that leaves two shares over. A pool of 5 * 2^44 shares, one atom of each token a share; `exit_rate_ppm` 160,000. Alice's request of 2^44 shares is netted to 256 (2^68 units a share); bob's 2^43 still join (2^111 + 2^76 units); carol's 2^43 would pass 2^112 and open generation 2. Carol's entry nets 2^44 of the 2^44 + 256 that wait, pro rata: 128 shares are left in each. Dave's request of 2^44 shares would be 2^112 units in generation 2 by itself: generation 3. Ten minutes later the rate allows 97,734,366,913 shares. Pro rata to 128, 128 and 2^44 waiting that is 0.71, 0.71 and 97,734,366,911.58: two shares cannot be split, and they go one each to the oldest generations: 1, 1 and 97,734,366,911. Each generation's part is paid at the same figures of the pool and goes to its rows by stake.",
-  "config": { "max_levels": 32, "open": 32, "params": { "exitRatePpm": 160000 } },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 32, "params": { "exitRatePpm": 160000 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -449,10 +449,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "87863195855167", "quote": "87863195855167", "feeBase": "0", "feeQuote": "0", "shares": "87863195855167" } }
+            "market": { "pool": { "base": "87863195855167", "quote": "87863195855167", "feeBase": "0", "feeQuote": "0", "shares": "87863195855167", "product": "7719941185883435488440597889" } }
           }
         }
       },

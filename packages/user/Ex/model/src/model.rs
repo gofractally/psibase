@@ -16,6 +16,9 @@ pub struct Market {
     pub base: u32,
     pub quote: u32,
     pub bp: u8,
+    /// The quote token's precision, read once at creation as `bp` is: a
+    /// buy's least take is held to one whole quote token.
+    pub qp: u8,
     pub fee_ppm: u32,
     pub share_token: u32,
     pub x: u64,
@@ -23,6 +26,10 @@ pub struct Market {
     pub fx: u64,
     pub fy: u64,
     pub t: u64,
+    /// THE KEPT PRODUCT (point 6, 2): `x * y` when the pool was made and
+    /// after each entry and exit. A trade does not change it; every pool
+    /// leg is priced from it (`math::buy_cost`, `sell_proceeds`).
+    pub k: u128,
     /// Base, quote: the sum of every generation's `due` in that token.
     pub unclaimed: [u64; 2],
     /// `px` of the last trade (list 13): what the index service `ex+2`
@@ -93,6 +100,8 @@ pub struct Model {
     pub next_market: u32,
     pub next_order: u64,
     pub max_levels: u32,
+    /// The least a take may hand over, in atoms (`math::least_take`).
+    pub min_take: u64,
     pub markets: BTreeMap<u32, Market>,
     pub levels: BTreeMap<LevelKey, Level>,
     pub orders: BTreeMap<u64, Order>,
@@ -172,6 +181,9 @@ pub enum Action {
     },
     SetMaxLevels {
         n: u32,
+    },
+    SetMinTake {
+        n: u64,
     },
     ToMargin {
         market: u32,
@@ -356,6 +368,7 @@ pub enum Event {
         share_token: u32,
         base_precision: u8,
         side_pool_of: u32,
+        quote_precision: u8,
     },
     /// `time`: the block's time, as `traded.time` of the same block (list (11)).
     PoolChanged {
@@ -377,6 +390,14 @@ pub enum Event {
         s: u128,
         acc: u128,
         open: bool,
+        /// SHOWN = PAID: what the generation is due (proceeds paid for
+        /// its fills and not yet claimed) and how many orders it has,
+        /// as the action left them. An order ALONE in its generation
+        /// (`n == 1`) is paid all of `due` by a claim or a cancel
+        /// ([`Model::order_pays`]), which the figure by its shares may
+        /// be an atom under: a view says `due` then.
+        due: u64,
+        n: u32,
     },
     OrderChanged {
         account: String,
@@ -405,9 +426,8 @@ pub enum Event {
         time: u32,
         seq: u64,
     },
-    ConfigChanged {
-        max_levels: u32,
-    },
+    /// The whole configuration, whichever figure was set.
+    ConfigChanged { max_levels: u32, min_take: u64 },
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -512,6 +532,7 @@ impl Model {
             next_market: 1,
             next_order: 1,
             max_levels: MAX_LEVELS_DEFAULT,
+            min_take: MIN_TAKE_DEFAULT,
             markets: BTreeMap::new(),
             levels: BTreeMap::new(),
             orders: BTreeMap::new(),
@@ -631,14 +652,25 @@ impl Model {
         Some((remaining(o.s, r, s), earned(o.s, g.acc, o.acc0)))
     }
 
+    /// What a claim or a cancel of the order PAYS now (point 6, 3): ALL
+    /// its generation is due when it is alone in it, the figure by its
+    /// shares ([`Self::order_figures`]) while it shares it. Nothing where
+    /// the action would be refused (`overflow`, `fault: due`).
+    pub fn order_pays(&self, id: u64) -> Option<u64> {
+        let o = self.orders.get(&id)?;
+        let g = &self.levels[&(o.market, o.side, o.price.rank())].gens[&o.g];
+        let by_shares = earned(o.s, g.acc, o.acc0).filter(|e| *e <= g.due)?;
+        Some(if g.n == 1 { g.due } else { by_shares })
+    }
+
     /// TS 6, A2, H1: whether an order resting at `p` would trade there.
     pub fn crosses(&self, market: u32, side: u8, p: Price) -> bool {
         let m = &self.markets[&market];
         if side == BID {
-            bid_crosses_pool(m.x, m.y, m.bp, p, self.faults)
+            bid_crosses_pool(m.x, m.k, p, self.faults)
                 || self.best(market, ASK).is_some_and(|(k, _)| p.rank() >= k.2)
         } else {
-            ask_crosses_pool(m.x, m.y, p, self.faults)
+            ask_crosses_pool(m.x, m.y, m.k, p, self.faults)
                 || self.best(market, BID).is_some_and(|(k, _)| p.rank() <= k.2)
         }
     }
@@ -930,7 +962,23 @@ impl Run {
                     return no("bad number");
                 }
                 self.m.max_levels = *n;
-                self.extra.push(Event::ConfigChanged { max_levels: *n });
+                self.extra.push(Event::ConfigChanged {
+                    max_levels: *n,
+                    min_take: self.m.min_take,
+                });
+                Ok(Answer::None)
+            }
+            Action::SetMinTake { n } => {
+                if sender != EX && !self.f().has(Fault::SetMinTakeAnySender) {
+                    return no("not owner");
+                }
+                // Any number: the least is `max(1, n)` atoms, held to one
+                // whole token (`math::least_take`).
+                self.m.min_take = *n;
+                self.extra.push(Event::ConfigChanged {
+                    max_levels: self.m.max_levels,
+                    min_take: *n,
+                });
                 Ok(Answer::None)
             }
             Action::ToMargin { .. } | Action::ToSpot { .. } | Action::WithdrawMargin { .. } => {
@@ -1023,7 +1071,8 @@ impl Run {
             return no("market exists");
         }
         let bp = self.m.ledger.tokens[&base].precision;
-        if (x0 as u128) < min_x(bp) || y0 < MIN_Y {
+        let qp = self.m.ledger.tokens[&quote].precision;
+        if x0 < MIN_RESERVE || y0 < MIN_RESERVE {
             return no("pool too small");
         }
         if self.spot(base) < x0 || self.spot(quote) < y0 {
@@ -1058,6 +1107,7 @@ impl Run {
                 base,
                 quote,
                 bp,
+                qp,
                 fee_ppm,
                 share_token,
                 x: x0,
@@ -1065,6 +1115,7 @@ impl Run {
                 fx: 0,
                 fy: 0,
                 t,
+                k: x0 as u128 * y0 as u128,
                 unclaimed: [0, 0],
                 last: None,
                 next_g: 0,
@@ -1091,6 +1142,7 @@ impl Run {
             share_token,
             base_precision: bp,
             side_pool_of,
+            quote_precision: qp,
         });
         Ok(id)
     }
@@ -1127,8 +1179,11 @@ impl Run {
     }
 
     /// E5: when the last order of a generation is gone, open or closed
-    /// (list 12), what is left of its `R` and of its `due` goes to the
-    /// pool's fee pot and the generation's row is removed.
+    /// (list 12), what is left of its `R` goes to the pool's fee pot and the
+    /// generation's row is removed. NOTHING IS LEFT OF ITS `due` (point 6,
+    /// 3): the order that went last was alone in the generation and was
+    /// paid all of it (`settle`). A generation emptied with proceeds unpaid
+    /// is a fault, and the action that would leave it so is refused.
     fn sweep(&mut self, key: LevelKey, g: u32) -> R<()> {
         let gen = self.gen(key, g).clone();
         if gen.n > 0 || (gen.open && self.f().has(Fault::OpenDustKept)) {
@@ -1137,6 +1192,9 @@ impl Run {
         let (mk, side, rank) = key;
         if self.f().has(Fault::DustKept) {
             return Ok(());
+        }
+        if gen.due != 0 {
+            return no("fault: due");
         }
         self.m.levels.get_mut(&key).unwrap().gens.remove(&g);
         if self.m.levels[&key].gens.is_empty() && !self.f().has(Fault::GenerationPerLevel) {
@@ -1149,43 +1207,26 @@ impl Run {
         }
         let m = self.mk(mk).clone();
         // A bid offers quote and is paid base; an ask the other way.
-        let (offered, proceeds) = if side == BID {
-            (m.quote, m.base)
-        } else {
-            (m.base, m.quote)
-        };
+        let offered = if side == BID { m.quote } else { m.base };
         let data = Data::new("dust", mk);
         self.send(
             offered,
             Address::level(mk, side, rank),
             Address::pool(mk),
             gen.r,
-            data.clone(),
-        )?;
-        self.send(
-            proceeds,
-            Address::paid(mk),
-            Address::pool(mk),
-            gen.due,
             data,
         )?;
-        let lower = !self.f().has(Fault::UnclaimedNotLoweredAtE5);
         // PLANTED (SweepToFirstMarket): the figures of market 1 take it.
         let pot = if self.f().has(Fault::SweepToFirstMarket) {
             1
         } else {
             mk
         };
-        if lower {
-            self.mk(mk).unclaimed[if side == BID { 0 } else { 1 }] -= gen.due;
-        }
         let m = self.mk(pot);
         if side == BID {
             m.fy = add(m.fy, gen.r)?;
-            m.fx = add(m.fx, gen.due)?;
         } else {
             m.fx = add(m.fx, gen.r)?;
-            m.fy = add(m.fy, gen.due)?;
         }
         Ok(())
     }
@@ -1281,7 +1322,7 @@ impl Run {
     /// Rule 9's legs (TS 9 with A1, A8, G1, H2, N1, Q1, X2).
     pub(crate) fn legs(&mut self, mk: u32, buy: bool, amount: u64, limit: Ratio) -> R<Legs> {
         let f = self.f();
-        let (ppm, bp, pays) = {
+        let (ppm, pays) = {
             let m = &self.m.markets[&mk];
             (
                 if f.has(Fault::TakeFeeNotTaken) {
@@ -1289,7 +1330,6 @@ impl Run {
                 } else {
                     m.fee_ppm
                 },
-                m.bp,
                 if buy { m.quote } else { m.base },
             )
         };
@@ -1306,9 +1346,9 @@ impl Run {
         // PLANTED (TakeFeeRoundsDown): the fee of every leg rounded down.
         let leg_fee = move |a: u64| {
             if f.has(Fault::TakeFeeRoundsDown) {
-                (a as u128 * ppm as u128 / 1_000_000) as u64
+                (a as u128 * ppm as u128 / (PPM - ppm as u128)) as u64
             } else {
-                fee(a, ppm)
+                fee(a, ppm, f)
             }
         };
         while l.left > 0 && l.used < max {
@@ -1322,7 +1362,10 @@ impl Run {
                 }
             }
             let level = found.filter(|(k, _)| within(side, Price::from_rank(k.2), limit, f));
-            let (x, y) = (self.m.markets[&mk].x, self.m.markets[&mk].y);
+            let (x, y, k) = {
+                let m = &self.m.markets[&mk];
+                (m.x, m.y, m.k)
+            };
             // 9b (stage 2): one more bound on the pool leg.
             let band = self.band2(mk, x, y);
             l.band_cut = false;
@@ -1331,37 +1374,27 @@ impl Run {
             if level.is_none() && !pool_beats_limit {
                 break;
             }
-            let pool_beats_level = level.is_none_or(|(k, _)| {
-                let p = Price::from_rank(k.2);
+            // The hand-over (point 6, 4): with a level ahead the pool is
+            // taken only while its reserve stands above the level's limit
+            // on the kept product; otherwise the level comes first.
+            let pool_beats_level = level.is_none_or(|(key, _)| {
+                let p = Price::from_rank(key.2);
                 if buy {
-                    quote_floor_wide(x, p) > w(y)
+                    buy_room(x, k, p, f) > 0
                 } else {
-                    quote_ceil_wide(x, p) < w(y)
+                    sell_room(x, y, k, p, f) > 0
                 }
             });
             if pool_beats_level {
                 let mut bounds = vec![Bound::Ratio(limit)];
-                if let Some((k, _)) = level {
-                    bounds.push(Bound::Price(Price::from_rank(k.2)));
+                if let Some((key, _)) = level {
+                    bounds.push(Bound::Price(Price::from_rank(key.2)));
                 }
                 if buy {
-                    let low = if f.has(Fault::MinPoolIgnored) {
-                        255
-                    } else {
-                        bp
-                    };
-                    let dx = if low == 255 {
-                        largest(l.left.min(x - 1), |dx| {
-                            bounds.iter().all(|b| buy_within(x, y, dx, *b, f))
-                        })
-                    } else {
-                        buy_pool_leg(x, y, l.left, low, &bounds, f, |dx, dy| {
-                            band.buy(x, y, dx, dy)
-                        })
-                    };
-                    l.band_cut = low != 255
-                        && band.bounds()
-                        && dx < buy_pool_leg(x, y, l.left, low, &bounds, f, |_, _| true);
+                    let mut dx =
+                        buy_pool_leg(x, y, k, l.left, &bounds, f, |dx, dy| band.buy(x, y, dx, dy));
+                    l.band_cut = band.bounds()
+                        && dx < buy_pool_leg(x, y, k, l.left, &bounds, f, |_, _| true);
                     if dx > 0 {
                         // K1 (stage 2): the covers come before the action's first leg.
                         if self.k1_first2(mk, buy, &mut l)? {
@@ -1372,7 +1405,11 @@ impl Run {
                             l.k2_cut = true;
                             break;
                         }
-                        let dy = narrow(buy_cost(x, y, dx, f))?;
+                        let dy = narrow(buy_cost(x, y, k, dx, f))?;
+                        if f.has(Fault::MinPoolIgnored) && dx == x - 1 && l.left > dx {
+                            // PLANTED: the pool's last atom goes with the leg, for nothing more.
+                            dx = x;
+                        }
                         let fee = leg_fee(dy);
                         spent += dy as u128 + fee as u128;
                         if spent > funds {
@@ -1400,11 +1437,12 @@ impl Run {
                         continue;
                     }
                 } else {
-                    let dx =
-                        sell_pool_leg(x, y, l.left, &bounds, f, |dx, dy| band.sell(x, y, dx, dy));
-                    l.band_cut =
-                        band.bounds() && dx < sell_pool_leg(x, y, l.left, &bounds, f, |_, _| true);
-                    let dy = sell_proceeds(x, y, dx, f);
+                    let dx = sell_pool_leg(x, y, k, l.left, &bounds, f, |dx, dy| {
+                        band.sell(x, y, dx, dy)
+                    });
+                    l.band_cut = band.bounds()
+                        && dx < sell_pool_leg(x, y, k, l.left, &bounds, f, |_, _| true);
+                    let dy = sell_proceeds(x, y, k, dx, f);
                     // A pool leg that would pay nothing is not made (H2, N1).
                     if dx > 0 && dy > 0 {
                         if self.k1_first2(mk, buy, &mut l)? {
@@ -1463,13 +1501,26 @@ impl Run {
                 .ok_or("overflow")?;
                 (d, q, d)
             } else {
-                let d = l.left.min(max_base(gen.r, p));
-                let q = if f.has(Fault::TakeSellRoundsUp) {
-                    quote_ceil(d, p).map(|q| q.min(gen.r))
+                // A bid taken whole is paid the base its whole quote buys
+                // (point 6, (a): [`bid_leg`]).
+                let (d, q) = if f.has(Fault::BidWholeByFloor) {
+                    // PLANTED: the rule before it, `floor(R / p)` base at most.
+                    let d = l.left.min(max_base(gen.r, p));
+                    (d, quote_floor(d, p).expect("at most R"))
                 } else {
-                    quote_floor(d, p)
-                }
-                .expect("at most R");
+                    bid_leg(gen.r, p, l.left)
+                };
+                let d = if f.has(Fault::BidWholeOneMore) && q == gen.r && l.left > d {
+                    // PLANTED: an atom more than the rounding of the whole quote.
+                    d + 1
+                } else {
+                    d
+                };
+                let q = if f.has(Fault::TakeSellRoundsUp) {
+                    quote_ceil(d, p).map_or(gen.r, |q| q.min(gen.r))
+                } else {
+                    q
+                };
                 if q == 0 {
                     // A level leg that would pay nothing is not made; the take ends (H2).
                     break;
@@ -1687,6 +1738,7 @@ impl Run {
             }
             return no("nothing done");
         }
+        self.least_take(mk, side == BUY, &l)?;
         self.pay_legs(mk, side == BUY, &l, 0)?;
         Ok(TakeResult {
             base: l.base,
@@ -1694,6 +1746,37 @@ impl Run {
             fee: l.fee,
             levels: l.levels,
         })
+    }
+
+    /// THE LEAST TAKE (point 6, (b)): a take that would hand over less
+    /// than the least is refused whole. Measured on what it HANDS OVER,
+    /// the amount traded of the token it pays with and the fee, which is
+    /// the tested model's `amount` of a trade (there a trade is filled
+    /// whole or refused; here a take that fills only in part is measured
+    /// by its fill). `take` only: an order that rests has N5.
+    fn least_take(&self, mk: u32, buy: bool, l: &Legs) -> R<()> {
+        let f = self.f();
+        if f.has(Fault::LeastTakeNotChecked) {
+            return Ok(());
+        }
+        let m = &self.m.markets[&mk];
+        let (hands, precision) = match (buy, f.has(Fault::LeastTakeWrongSide)) {
+            (true, false) => (l.quote as u128 + l.fee as u128, m.qp),
+            (false, false) => (l.base as u128 + l.fee as u128, m.bp),
+            // PLANTED: what the taker receives.
+            (true, true) => (l.base as u128, m.bp),
+            (false, true) => (l.quote as u128, m.qp),
+        };
+        let figure = if f.has(Fault::LeastTakeDefaultUsed) {
+            MIN_TAKE_DEFAULT
+        } else {
+            self.m.min_take
+        };
+        let least = least_take(figure, precision, f) as u128;
+        if hands < least || (f.has(Fault::LeastTakeOffByOne) && hands == least) {
+            return no("order too small");
+        }
+        Ok(())
     }
 
     // Rule 6.
@@ -1848,15 +1931,26 @@ impl Run {
         // A claim and a cancel do not move the level's `acc`: what the order stands at once it is paid.
         let stands_at = gen.acc;
         let (remaining, claimable) = self.m.order_figures(id).unwrap();
-        let claimable = claimable.ok_or("overflow")?;
-        let goes = cancel || (!gen.open && !f.has(Fault::ClaimKeepsClosed));
-        if !goes && claimable == 0 {
-            return Ok(false);
-        }
-        if claimable > gen.due && !f.has(Fault::DueCheckRemoved) && !f.has(Fault::ClaimFromOtherDue)
+        let by_shares = claimable.ok_or("overflow")?;
+        if by_shares > gen.due && !f.has(Fault::DueCheckRemoved) && !f.has(Fault::ClaimFromOtherDue)
         {
             // D 1.4: a level never draws on another's proceeds.
             return no("fault: due");
+        }
+        // POINT 6, 3: an order ALONE in its generation is paid ALL the
+        // generation is due, by every claim and by its cancel: the takers
+        // paid it for this order's fills and for nobody else's (each part
+        // fill is paid for rounded up to an atom, and the figure by shares
+        // rounds that atom away again). With several orders in the
+        // generation each is paid by its shares, as before, and the one
+        // that is left alone in the end is paid what the others' rounding
+        // left: nothing of `due` is left to sweep (E5 sweeps `R` alone).
+        // PLANTED (LastClaimLeavesDue): by its shares, whatever it is.
+        let alone = gen.n == 1 && !f.has(Fault::LastClaimLeavesDue);
+        let claimable = if alone { gen.due } else { by_shares };
+        let goes = cancel || (!gen.open && !f.has(Fault::ClaimKeepsClosed));
+        if !goes && claimable == 0 {
+            return Ok(false);
         }
         let m = self.m.markets[&o.market].clone();
         let (offered, proceeds, un) = if o.side == BID {
@@ -2122,7 +2216,7 @@ impl Run {
         // K1, K2 (stage 2): before a conversion's legs.
         self.k1_enter2(mk, base, quote)?;
         let before = self.m.markets[&mk].clone();
-        let (ppm, bp) = (before.fee_ppm, before.bp);
+        let ppm = before.fee_ppm;
         let (mut a, mut b) = (base, quote);
         let mut out = EnterResult::default();
         // What the levels' rows deliver into the pool, and what PAID gets.
@@ -2170,18 +2264,19 @@ impl Run {
             let stop;
             if sell {
                 let more = |dx: u64, dy: u64| {
-                    let s = dx as u128 + fee(dx, ppm) as u128;
+                    let s = dx as u128 + fee(dx, ppm, f) as u128;
                     s <= a as u128
                         && w(a as u128 - s).mul(w(ry - dy as u128))
                             >= w(b as u128 + dy as u128).mul(w(rx + s))
                 };
-                let dx = sell_pool_leg(m.x, m.y, a, &bounds, f, |dx, dy| {
+                let dx = sell_pool_leg(m.x, m.y, m.k, a, &bounds, f, |dx, dy| {
                     more(dx, dy) && band.sell(m.x, m.y, dx, dy)
                 });
-                let dy = sell_proceeds(m.x, m.y, dx, f);
-                stop = dx >= u64::MAX - m.x || !more(dx + 1, sell_proceeds(m.x, m.y, dx + 1, f));
+                let dy = sell_proceeds(m.x, m.y, m.k, dx, f);
+                stop =
+                    dx >= u64::MAX - m.x || !more(dx + 1, sell_proceeds(m.x, m.y, m.k, dx + 1, f));
                 if dx > 0 && dy > 0 {
-                    let fe = fee(dx, ppm);
+                    let fe = fee(dx, ppm, f);
                     a -= dx + fe;
                     b = add(b, dy)?;
                     let m = self.mk(mk);
@@ -2198,18 +2293,18 @@ impl Run {
                 }
             } else {
                 let more = |dx: u64, dy: u128| {
-                    let s = dy + fee(dy.min(u64::MAX as u128) as u64, ppm) as u128;
+                    let s = dy + fee(dy.min(u64::MAX as u128) as u64, ppm, f) as u128;
                     s <= b as u128
                         && w(b as u128 - s).mul(w(rx - dx as u128))
                             >= w(a as u128 + dx as u128).mul(w(ry + s))
                 };
-                let dx = buy_pool_leg(m.x, m.y, u64::MAX, bp, &bounds, f, |dx, dy| {
+                let dx = buy_pool_leg(m.x, m.y, m.k, u64::MAX, &bounds, f, |dx, dy| {
                     more(dx, dy) && band.buy(m.x, m.y, dx, dy)
                 });
-                stop = dx + 1 >= m.x || !more(dx + 1, buy_cost(m.x, m.y, dx + 1, f));
+                stop = dx + 1 >= m.x || !more(dx + 1, buy_cost(m.x, m.y, m.k, dx + 1, f));
                 if dx > 0 {
-                    let dy = narrow(buy_cost(m.x, m.y, dx, f))?;
-                    let fe = fee(dy, ppm);
+                    let dy = narrow(buy_cost(m.x, m.y, m.k, dx, f))?;
+                    let fe = fee(dy, ppm, f);
                     b -= dy + fe;
                     a = add(a, dx)?;
                     let m = self.mk(mk);
@@ -2240,21 +2335,23 @@ impl Run {
             let m = self.m.markets[&mk].clone();
             let (rx, ry) = rows(&m);
             let (d, gives, delivers, cap) = if sell {
-                let cap = max_base(gen.r, p);
+                // The bid taken whole is paid the base its whole quote buys
+                // (point 6, (a): [`bid_leg`]), here as in a take.
+                let cap = all_base(gen.r, p).unwrap_or(u64::MAX);
                 let d = largest(cap.min(a), |d| {
-                    let fe = fee(d, ppm) as u128;
+                    let fe = fee(d, ppm, f) as u128;
                     let s = d as u128 + fe;
-                    let q = quote_floor(d, p).expect("at most R") as u128;
+                    let q = bid_leg(gen.r, p, d).1 as u128;
                     s <= a as u128
                         && w(a as u128 - s).mul(w(ry)) >= w(b as u128 + q).mul(w(rx + fe))
                 });
-                (d, d, quote_floor(d, p).expect("at most R"), cap)
+                (d, d, bid_leg(gen.r, p, d).1, cap)
             } else {
                 let d = largest(gen.r, |d| {
                     let Some(q) = quote_ceil(d, p) else {
                         return false;
                     };
-                    let fe = fee(q, ppm) as u128;
+                    let fe = fee(q, ppm, f) as u128;
                     let s = q as u128 + fe;
                     s <= b as u128
                         && w(b as u128 - s).mul(w(rx)) >= w(a as u128 + d as u128).mul(w(ry + fe))
@@ -2268,7 +2365,7 @@ impl Run {
             if self.k2_ends2(key, g, delivers, false) {
                 break;
             }
-            let fe = fee(gives, ppm);
+            let fe = fee(gives, ppm, f);
             let grown = gen
                 .acc
                 .checked_add(acc_step(gives, gen.s))
@@ -2383,6 +2480,11 @@ impl Run {
             m.y = add(m.y, py)?;
             m.fy = add(m.fy, pfy)?;
             m.t += sh;
+            if !f.has(Fault::ProductNotSetAtEntry) {
+                // The kept product is set again from the reserves as they
+                // stand now (point 6, 2).
+                m.k = m.x as u128 * m.y as u128;
+            }
         }
         // Transfers: the levels' deliveries; the payment for them; the net
         // of each token between the entrant and the pool; the shares.
@@ -2611,8 +2713,7 @@ impl Run {
         } else {
             (part(m.fx), part(m.fy))
         };
-        if (((m.x - ox) as u128) < min_x(m.bp) || m.y - oy < MIN_Y) && !f.has(Fault::ExitMinIgnored)
-        {
+        if (m.x - ox < MIN_RESERVE || m.y - oy < MIN_RESERVE) && !f.has(Fault::ExitMinIgnored) {
             return no("pool too small");
         }
         let (gx, gy) = (add(ox, ofx)?, add(oy, ofy)?);
@@ -2626,6 +2727,9 @@ impl Run {
             m.fx -= ofx;
             m.fy -= ofy;
             m.t -= shares;
+            if !f.has(Fault::ProductNotSetAtExit) {
+                m.k = m.x as u128 * m.y as u128;
+            }
         }
         let data = Data::new("exit", mk).deal(gx, gy);
         let me = Address::spot(&self.sender);
@@ -2677,6 +2781,9 @@ impl Run {
             } else {
                 (gen.final_r, gen.final_s)
             };
+            // (`due` and `n` are never frozen: the generation's own, as the
+            // action left them. Nothing moves either after a generation
+            // is closed within the same action.)
             Event::LevelChanged {
                 market: key.0,
                 side: key.1,
@@ -2687,6 +2794,8 @@ impl Run {
                 s,
                 acc: gen.acc,
                 open,
+                due: gen.due,
+                n: gen.n,
             }
         };
         // One per generation, in the order first touched (R-B). A generation
@@ -2707,6 +2816,8 @@ impl Run {
                     s: 0,
                     acc: *acc,
                     open: false,
+                    due: 0,
+                    n: 0,
                 });
                 continue;
             }
@@ -2720,8 +2831,16 @@ impl Run {
                 continue;
             };
             if gen.open {
+                // R-B, with `due` and `n` (SHOWN = PAID): the event is sent
+                // when any figure it says changed. A claim in an open
+                // generation moves `due` alone, and says so.
+                // PLANTED (LevelDueQuiet): only when R, S or acc changed.
                 let was = before.levels.get(key).and_then(|b| b.gens.get(g));
-                if was.is_none_or(|b| (b.r, b.s, b.acc) != (gen.r, gen.s, gen.acc)) {
+                let quiet_due = self.m.faults.has(Fault::LevelDueQuiet);
+                if was.is_none_or(|b| {
+                    (b.r, b.s, b.acc) != (gen.r, gen.s, gen.acc)
+                        || (!quiet_due && (b.due, b.n) != (gen.due, gen.n))
+                }) {
                     out.push(level(key, *g, gen, true));
                 }
             } else if self.left_closed.contains(&(*key, *g)) && !quiet {

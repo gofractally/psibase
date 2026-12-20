@@ -3,7 +3,7 @@
   "name": "open-bits-missing-part",
   "rules": ["20"],
   "note": "Rule 20's `missing part`, each case: BORROW (4) needs BAND (2), COVER (8) and QUEUE (32), one lacking at a time; LEND (16) needs BORROW; SUPPORT (128), CLOSE (256), REST (512) need COVER; COVER is never cleared once set; BORROW, LEND and DISCIPLINE (64) may be cleared. 1024 is no part. Only `setOpen` is sent: the parts opened here do nothing in this vector.",
-  "config": { "max_levels": 32, "open": 0, "built": 1023 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 0, "built": 1023 },
   "tokens": [],
   "accounts": [],
   "funds": [],

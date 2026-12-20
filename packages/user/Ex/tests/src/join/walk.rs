@@ -114,6 +114,7 @@ impl Open {
                     psio::to_pssz(&(market, side, amount, worst_price, at_least)),
                 ),
                 Ask::Cancel(order) => self.rig.intent("cancel", psio::to_pssz(&(order,))),
+                Ask::CancelAll(market) => self.rig.intent("cancel_all", psio::to_pssz(&(market,))),
                 Ask::SetExpiry {
                     order,
                     expires,
@@ -328,12 +329,8 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
         "{}",
         open.text()
     );
-    // The list of markets was read once more for the load (the index was a block behind the head), and no more.
-    let reads = open.rig.reads_taken();
-    assert!(
-        reads.len() <= 1 && reads.iter().all(|r| r.contains("markets(first: 100)")),
-        "{reads:?}"
-    );
+    // The load was its subscription: the node was not read beside it.
+    assert_eq!(open.rig.reads_taken(), Vec::<String>::new());
     open.rig.subscribed_taken();
 
     // ---- a deposit by keys, through the wallet again
@@ -400,15 +397,11 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
         r#"{"market":1,"interval":60,"last":5}"#,
     );
     assert_eq!(open.rig.latest(&candles)["data"]["candles"], json!([]));
-    // (What a market shown for the first time is loaded with: the ONE subscription is opened anew with the
-    // market's part beside the others, so the list's part is answered again too and owes its handover read
-    // where the index is behind the head; then the market's trades since the index's block, and its candles.)
+    // (What a market shown for the first time is loaded with: the ONE subscription, opened anew with the
+    // market's part beside the others; and the candles the page asked for, read once.)
     let reads = open.rig.reads_taken();
     assert!(
-        reads.len() <= 3
-            && reads.iter().all(|r| r.contains("tradesAfter(")
-                || r.contains("candles(")
-                || r.contains("markets(first: 100)")),
+        reads.len() == 1 && reads[0].contains("candles("),
         "{reads:?}"
     );
     let subscribed = open.rig.subscribed_taken();
@@ -427,12 +420,21 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     // ---- THE SECOND ACCOUNT BUYS THROUGH IT, AND THE PERSON PRESSES NOTHING
     open.rig.act(BOB, &take(1, 0, 14_0000, 1_000, 1)).unwrap();
     open.sync();
-    let (remaining, claimable) = open.rig.mock.model.order_figures(1).expect("alice's order");
-    let claimable = claimable.expect("what the order earned");
+    let (remaining, by_shares) = open.rig.mock.model.order_figures(1).expect("alice's order");
+    // TO COLLECT IS WHAT A CLAIM PAYS (shown = paid). Her order is ALONE in its generation, so a claim pays
+    // ALL the generation is due (point 6, 3): the whole of what the buyer paid for the fill, which was
+    // rounded up to an atom. The figure by her shares rounds that atom away, and is not what is shown.
+    let claimable = open
+        .rig
+        .mock
+        .model
+        .order_pays(1)
+        .expect("what a claim pays");
     assert!(
         remaining > 0 && remaining < 4_0000 && claimable > 0,
         "the buy took the pool to the order's price and a part of the order"
     );
+    assert_eq!(by_shares, Some(claimable - 1), "the case: an atom apart");
     // The tape, the last price, the day and the book:
     assert_eq!(
         cells(&open.line("Price ")),
@@ -503,6 +505,17 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     );
 
     // ---- collect what it earned, cancel what is left
+    // What is collected is what the row said: all her generation is due.
+    let due: u64 = open
+        .rig
+        .mock
+        .model
+        .levels
+        .values()
+        .flat_map(|l| l.gens.values())
+        .map(|g| g.due)
+        .sum();
+    assert_eq!(due, claimable);
     open.press("l");
     assert_eq!(open.model.message, "Collected");
     open.block().press("c");
@@ -512,14 +525,11 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     assert!(open.text().contains("No open orders"), "{}", open.text());
     assert_eq!(
         (held(&open, base), held(&open, quote)),
-        (
-            (1_246_5000 + remaining, 0, 0),
-            (200_000_00 + claimable, 0, 0)
-        )
+        ((1_246_5000 + remaining, 0, 0), (200_000_00 + due, 0, 0))
     );
     assert_eq!(
         (open.rig.b.spot(alice, base), open.rig.b.spot(alice, quote)),
-        (1_246_5000 + remaining, 200_000_00 + claimable),
+        (1_246_5000 + remaining, 200_000_00 + due),
         "the token service's own rows"
     );
 
@@ -581,18 +591,32 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     );
     quiet(&mut open, "collecting, cancelling, the pool");
 
-    // ---- history: OPEN (2026-12-19, with the owner). The exchange's history is the token service's transfers
-    // of the pair (the person, the exchange), read from the pair's chain, which holds only the transfers of
-    // rows opened with `Terms::LINKS`; a pair with no chain reads EMPTY and nothing is refused
-    // (Tokens/query-service, `transfersIn`). `ex` opens its rows without the bit (service/src/rules.rs,
-    // `TERMS_SPOT`): the read is answered, with no row, and the screen says alice has no history, who traded,
-    // collected and cancelled above. This holds what the chain answers until that is decided: red the day the
-    // rows are linked. (The history's lines and its walk over pages are tested on the mock only:
-    // client-plugin/tests.)
+    // ---- a market order of her own: a trade she makes as the taker.
+    open.keys("Esc s t").typed("1").press("Tab").typed("1");
+    open.press("Enter");
+    assert_eq!(open.model.message, "Order placed", "{}", open.text());
+    assert_eq!(open.sent(), [["take"]]);
+    open.block();
+    quiet(
+        &mut open,
+        "her market order, while no view shows the history",
+    );
+
+    // ---- history. HER TRADES AND PAYOUTS are the exchange's own lines of her (`me.history`): read as of the
+    // block of her last action, and shown as the chain says them. HER DEPOSITS ARE NOT IN IT, OPEN (2026-12-19,
+    // with the owner): they are read from the token service's transfers of the pair (the person, the
+    // exchange), which it answers from the pair's chain; that holds only the transfers of rows opened with
+    // `Terms::LINKS`, and a pair with no chain reads EMPTY: nothing is refused (Tokens/query-service,
+    // `transfersIn`). `ex` opens its rows without the bit (service/src/rules.rs, `TERMS_SPOT`): the read is
+    // answered, with no row. This holds what the chain answers until that is decided: red the day the rows
+    // are linked. (The history's walk over pages is tested on the mock only: client-plugin/tests.)
     open.keys("Esc Esc 4");
+    open.block();
     let reads = open.rig.reads_taken();
     assert!(
-        reads.len() == 1 && reads[0].contains("transfers(limit: 100)"),
+        reads.len() == 2
+            && reads[0].contains("transfers(limit: 100)")
+            && reads[1].contains("history(last: 100)"),
         "{reads:?}"
     );
     let (status, body) = open.rig.asked(Some(ALICE), &reads[0]);
@@ -615,15 +639,96 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
         .count();
     assert!(
         hers > 3,
-        "alice's exchange balance was moved by her deposits and nothing since: {hers}"
+        "alice's exchange balance was moved by her deposits and more since: {hers}"
     );
-    assert!(open.model.history.is_empty() && open.model.history_known);
+    // Her lines as the chain's own service says them, and the mock the same.
+    let (said, _) = open.rig.both(
+        "her lines",
+        Some(ALICE),
+        &format!("query {{ me(user: \"{ALICE}\") {{ history(last: 20) {{ n kind time side base quote baseToken quoteToken }} }} }}"),
+    );
+    assert!(
+        open.rig.differences.is_empty(),
+        "her lines, the service's and the mock's: {:#?}",
+        open.rig.differences
+    );
+    let said: Value = serde_json::from_str(&said).unwrap();
+    let said = said["data"]["me"]["history"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{said}"))
+        .clone();
+    let number = |v: &Value| -> u64 {
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+            .unwrap_or_else(|| panic!("a number: {v}"))
+    };
+    // (What a line gives the person: a buy the base, a sell the quote; a payout what was paid; a pool
+    // entered or left what was pooled.)
+    let chains: Vec<(String, u32, u64, u64)> = said
+        .iter()
+        .map(|l| {
+            let (base, quote) = (number(&l["base"]), number(&l["quote"]));
+            let took = l["kind"] == "TOOK";
+            let of_base = if took { l["side"] == "BUY" } else { base != 0 };
+            (
+                match l["kind"].as_str() {
+                    Some("TOOK") => "FILL",
+                    Some("PAID") => "PAYOUT",
+                    Some("ENTERED") => "ENTER",
+                    Some("EXITED") => "EXIT",
+                    other => panic!("a line of kind {other:?}"),
+                }
+                .to_string(),
+                number(&l["time"]) as u32,
+                number(&l[if of_base { "baseToken" } else { "quoteToken" }]),
+                if of_base { base } else { quote },
+            )
+        })
+        .collect();
+    let kinds: Vec<&str> = chains.iter().map(|l| l.0.as_str()).collect();
+    assert!(
+        kinds.contains(&"FILL") && kinds.contains(&"PAYOUT"),
+        "she traded and was paid out above: {kinds:?}"
+    );
+    // (She made the market, which is its pool's first entry, entered the pool and left it.)
     assert_eq!(
-        lines(&open.model).last().map(String::as_str),
-        Some("  No history yet"),
+        (
+            kinds.iter().filter(|k| **k == "ENTER").count(),
+            kinds.iter().filter(|k| **k == "EXIT").count()
+        ),
+        (2, 1),
+        "{kinds:?}"
+    );
+    assert!(open.model.history_known);
+    let shown: Vec<(String, u32, u64, u64)> = open
+        .model
+        .history
+        .iter()
+        .map(|e| (e.what.clone(), e.time, e.token as u64, e.amount))
+        .collect();
+    assert_eq!(
+        shown, chains,
+        "the view holds her lines as the chain says them"
+    );
+    let text = lines(&open.model);
+    assert_eq!(
+        text.iter()
+            .filter(|l| l.contains("Bought") || l.contains("Sold"))
+            .count(),
+        kinds.iter().filter(|k| **k == "FILL").count(),
         "{}",
         open.text()
     );
+    assert_eq!(
+        (
+            text.iter().filter(|l| l.contains("Enter pool")).count(),
+            text.iter().filter(|l| l.contains("Exit pool")).count()
+        ),
+        (2, 1),
+        "{}",
+        open.text()
+    );
+    assert!(!open.text().contains("No history yet"), "{}", open.text());
     assert!(
         open.model
             .unread

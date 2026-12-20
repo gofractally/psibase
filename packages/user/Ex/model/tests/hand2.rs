@@ -1149,7 +1149,7 @@ fn collateral_leaves_down_to_the_line_not_the_creation_margin() {
 /// `OWED` is not touched. Answers (pot, reserve over its floor, LOST,
 /// OWED, what bob owed, event 15's last figure, the query's `lost`).
 fn a_loss_on_a_state_set_by_hand(faults: Faults) -> (u64, u64, u64, u64, u64, u64, u64) {
-    use ex_model::math::MIN_Y;
+    use ex_model::math::MIN_RESERVE;
     use ex_model::stage2::Action2;
     use ex_model::Address;
     // (Run 5: the vector is the by-hand market with the band off; its first seven steps
@@ -1167,7 +1167,9 @@ fn a_loss_on_a_state_set_by_hand(faults: Faults) -> (u64, u64, u64, u64, u64, u6
     {
         let mk = m.markets.get_mut(&1).unwrap();
         mk.fy = 500;
-        mk.y = MIN_Y + 1_000;
+        mk.y = MIN_RESERVE + 1_000;
+        // (A reserve set by hand: the kept product with it, as an entry or exit sets it.)
+        mk.k = mk.x as u128 * mk.y as u128;
     }
     m.s2.markets.get_mut(&1).unwrap().debt[1].owed = 700;
     // In the block of the vector's last step taken (1006): no interest is added to the pot.
@@ -1208,7 +1210,7 @@ fn a_loss_on_a_state_set_by_hand(faults: Faults) -> (u64, u64, u64, u64, u64, u6
         .expect("the query answers `lost`");
     (
         next.markets[&1].fy,
-        next.markets[&1].y - MIN_Y,
+        next.markets[&1].y - MIN_RESERVE,
         d.lost,
         d.owed,
         out.more.losses[0].2,

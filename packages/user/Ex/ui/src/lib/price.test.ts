@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Level, Price, Ratio } from "../hooks";
 import { clean, fieldText, parseAmount } from "./num";
-import { U64_MAX, compare, fit, gridRatio, minimumBase, parsePrice, reach, restsAt, step, tooSmall, withinReach } from "./price";
+import { U64_MAX, compare, fit, gridRatio, leastTake, minimumBase, parsePrice, reach, restsAt, step, tooSmall, withinReach } from "./price";
 
 const value = (p: Price) => p.m * 2 ** p.x;
 const level = (m: number, x: number, remaining = 5n): Level => ({ side: "SELL", price: { m, x }, remaining });
@@ -118,6 +118,19 @@ describe("the minimum order is one grid position", () => {
         // 0.25 quote atoms per base atom: 3 base atoms are 0 quote atoms
         expect(tooSmall(3n, { m: 512, x: -11 }, 0)).toBe(true);
         expect(tooSmall(4n, { m: 512, x: -11 }, 0)).toBe(false);
+    });
+});
+
+describe("the least a market order hands over", () => {
+    it("is the configured figure in atoms of the token paid with, never over one whole token, never under one atom (the model's figures)", () => {
+        expect(leastTake(10_000n, 6)).toBe(10_000n);
+        expect(leastTake(10_000n, 4)).toBe(10_000n);
+        expect(leastTake(10_000n, 2)).toBe(100n);
+        expect(leastTake(10_000n, 0)).toBe(1n);
+        expect(leastTake(0n, 6)).toBe(1n);
+        expect(leastTake(1n, 6)).toBe(1n);
+        expect(leastTake(250n, 6)).toBe(250n);
+        expect(leastTake(20_000_000n, 6)).toBe(1_000_000n);
     });
 });
 

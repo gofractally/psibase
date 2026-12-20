@@ -1,6 +1,7 @@
 //! A person's own lines: `ex+2`'s rows of the account, a row a line,
 //! answered by `me.history`. What the account itself did that no row of
-//! `ex` keeps: its trades as the taker, and the payouts of its orders.
+//! `ex` keeps: its trades as the taker, the payouts of its orders, and the
+//! pools it entered and left.
 //! Every figure is held to what the actions themselves answered and to
 //! what the order's own row said before it was paid.
 //!
@@ -9,7 +10,7 @@
 
 use super::bench::*;
 use super::direct::world;
-use super::indexed::{at, held, on_the_tape, public};
+use super::indexed::{at, fee_of, held, on_the_tape, public};
 use super::queries::ask;
 use crate::rules::paid_row;
 use crate::OrderInput;
@@ -21,8 +22,9 @@ const DAY: u32 = 86400;
 const LINE: &str =
     "n kind time market baseToken quoteToken side base quote fee px { m x } order seq";
 
-/// `me.history` as `who` is answered it, a block after the last action
-/// (the index is a block late). `page`: the arguments, or none.
+/// `me.history` as `who` is answered it once the block of the last action
+/// is finished (a query is answered as of the last finished block).
+/// `page`: the arguments, or none.
 fn history_of(b: &Bench, who: AccountNumber, page: &str, fields: &str) -> Value {
     b.chain.start_block();
     let query = format!("{{ me(user: \"{who}\") {{ history{page} {{ {fields} }} }} }}");
@@ -62,13 +64,38 @@ fn figures(b: &Bench, who: AccountNumber, order: u64) -> (u64, u64) {
     )
 }
 
+/// What a claim or a cancel of an order PAYS now, worked out from the
+/// service's own rows: ALL its generation is due when it is alone in it
+/// (point 6, 3), the figure by its shares while it shares the generation.
+/// SHOWN = PAID: the read's `claimable` (a person's "To collect") is this
+/// figure (where the figure by shares is an atom of rounding under it
+/// too: `direct::an_order_alone_in_its_generation_is_shown_what_its_claim_pays`).
+fn to_be_paid(b: &Bench, who: AccountNumber, order: u64) -> u64 {
+    let o = b.order(order).expect("the order");
+    let g = b
+        .gens()
+        .into_iter()
+        .find(|g| (g.market, g.side, g.rank, g.g) == (o.market, o.side, o.rank, o.g))
+        .expect("the order's generation");
+    let by_shares = crate::math::earned(o.s, g.acc, o.acc0).expect("it fits");
+    let pays = if g.n == 1 { g.due } else { by_shares };
+    assert_eq!(
+        figures(b, who, order).1,
+        pays,
+        "what the read shows is not what a claim pays (by shares: {by_shares}; alone: {})",
+        g.n == 1
+    );
+    pays
+}
+
 /// The line of a trade the sender made as the taker: the trade's event's
-/// own figures, the market's tokens, and the order the placing left.
+/// own figures (its fee too, which the tape does not hold), the market's
+/// tokens, and the order the placing left.
 fn took(t: &Done, n: u64, market: u32, tokens: (u32, u32), order: Option<u64>) -> Value {
     let e = on_the_tape(t);
     json!({
         "n": n, "kind": "TOOK", "time": e["time"], "market": market, "baseToken": tokens.0, "quoteToken": tokens.1,
-        "side": e["side"], "base": e["base"], "quote": e["quote"], "fee": e["fee"], "px": e["px"], "order": order, "seq": e["seq"],
+        "side": e["side"], "base": e["base"], "quote": e["quote"], "fee": fee_of(t), "px": e["px"], "order": order, "seq": e["seq"],
     })
 }
 
@@ -87,12 +114,29 @@ fn paid(
     })
 }
 
+/// The line of a pool entered or left: what was pooled, of each token, and
+/// nothing else.
+fn pooled(
+    kind: &str,
+    n: u64,
+    time: u32,
+    market: u32,
+    tokens: (u32, u32),
+    amounts: (u64, u64),
+) -> Value {
+    json!({
+        "n": n, "kind": kind, "time": time, "market": market, "baseToken": tokens.0, "quoteToken": tokens.1,
+        "side": "BUY", "base": amounts.0, "quote": amounts.1, "fee": 0, "px": { "m": 0, "x": 0 }, "order": null, "seq": 0,
+    })
+}
+
 /// A take leaves the TAKER's line and none of the maker's; a claim and a
 /// cancel leave the line of the proceeds they paid, and never of what a
 /// cancel gives back unfilled; a `cancelAll` leaves one line, summed; a
 /// placing that trades and rests names the order it left. An order that
 /// only rests, and a cancel or a `cancelAll` that pays nothing, hand the
 /// index nothing and leave no line. Nobody is answered another's lines.
+/// (alice made the market: her first line is that, `c0`.)
 #[psibase::test_case(packages("Tokens", "Ex"))]
 fn a_persons_lines_are_their_own_takes_and_their_orders_payouts(chain: Chain) -> Result<(), Error> {
     let (mut b, alice, bob, base, quote) = world(chain);
@@ -104,6 +148,14 @@ fn a_persons_lines_are_their_own_takes_and_their_orders_payouts(chain: Chain) ->
     let tokens = (base, quote);
     let none = json!([]);
     let lines = |lines: &[&Value]| json!(lines);
+    let c0 = pooled(
+        "ENTERED",
+        0,
+        d,
+        market,
+        tokens,
+        (1_000_000_000, 100_000_000_000),
+    );
 
     // Orders that only rest: no record, no line.
     at(&b, d + 100);
@@ -112,19 +164,19 @@ fn a_persons_lines_are_their_own_takes_and_their_orders_payouts(chain: Chain) ->
     assert_eq!(records(&b, market), (1, 1), "the market's creation alone");
     assert_eq!(
         (history(&b, alice), history(&b, bob)),
-        (none.clone(), none.clone())
+        (lines(&[&c0]), none.clone())
     );
 
     // alice takes, from the pool and from bob's ask: HER line, the trade's own figures.
     at(&b, d + 200);
     let t1 = b.take(alice, market, 0, 0, 824_414, ratio(801, 8), 824_414);
     assert_eq!((t1.u64("base"), t1.u64("levels")), (824_414, 1));
-    let l0 = took(&t1, 0, market, tokens, None);
+    let l0 = took(&t1, 1, market, tokens, None);
     assert_eq!(
         (&l0["base"], &l0["time"]),
         (&json!(824_414), &json!(d + 200))
     );
-    assert_eq!(history(&b, alice), lines(&[&l0]));
+    assert_eq!(history(&b, alice), lines(&[&l0, &c0]));
     // THE MAKER HAS NO LINE OF THE FILL: the record names its sender alone.
     assert_eq!(history(&b, bob), none, "a fill left a line of its maker");
 
@@ -137,7 +189,7 @@ fn a_persons_lines_are_their_own_takes_and_their_orders_payouts(chain: Chain) ->
     assert_eq!(history(&b, bob), lines(&[&p0]));
     assert_eq!(
         history(&b, alice),
-        lines(&[&l0]),
+        lines(&[&l0, &c0]),
         "a claim left a line of the taker"
     );
 
@@ -163,10 +215,11 @@ fn a_persons_lines_are_their_own_takes_and_their_orders_payouts(chain: Chain) ->
         "the ask is to be filled in part: {remaining} left, {claimable} to claim"
     );
     let had = b.spot(bob, base);
+    let pays = to_be_paid(&b, bob, a1);
     at(&b, d + 600);
     b.cancel(bob, a1).ok();
     assert_eq!(b.spot(bob, base), had + remaining);
-    let p1 = paid(1, d + 600, market, tokens, (0, claimable), Some(a1));
+    let p1 = paid(1, d + 600, market, tokens, (0, pays), Some(a1));
     assert_eq!(history(&b, bob), lines(&[&p1, &p0]));
 
     // `cancelAll`: ONE line, the proceeds of the orders it cancelled summed by token, and no order.
@@ -177,7 +230,7 @@ fn a_persons_lines_are_their_own_takes_and_their_orders_payouts(chain: Chain) ->
     let t3 = b.take(alice, market, 0, 0, 100_000, ratio(801, 8), 100_000);
     at(&b, d + 900);
     let t4 = b.take(alice, market, 0, 1, 1_400_000, ratio(799, 8), 0);
-    let (quote_due, base_due) = (figures(&b, bob, a2).1, figures(&b, bob, b2).1);
+    let (quote_due, base_due) = (to_be_paid(&b, bob, a2), to_be_paid(&b, bob, b2));
     assert!(
         quote_due > 0 && base_due > 0,
         "both orders are to be filled: {quote_due}, {base_due}"
@@ -219,14 +272,14 @@ fn a_persons_lines_are_their_own_takes_and_their_orders_payouts(chain: Chain) ->
         placed.u64("base") > 0 && b.order(order).is_some(),
         "the placing is to trade and to rest"
     );
-    let l4 = took(&placed, 4, market, tokens, Some(order));
+    let l4 = took(&placed, 5, market, tokens, Some(order));
     assert_eq!(l4["base"], json!(placed.u64("base")));
     let (l1, l2, l3) = (
-        took(&t2, 1, market, tokens, None),
-        took(&t3, 2, market, tokens, None),
-        took(&t4, 3, market, tokens, None),
+        took(&t2, 2, market, tokens, None),
+        took(&t3, 3, market, tokens, None),
+        took(&t4, 4, market, tokens, None),
     );
-    assert_eq!(history(&b, alice), lines(&[&l4, &l3, &l2, &l1, &l0]));
+    assert_eq!(history(&b, alice), lines(&[&l4, &l3, &l2, &l1, &l0, &c0]));
     assert_eq!(history(&b, bob), lines(&[&p2, &p1, &p0]));
 
     // Every record handed was taken: each action that traded or paid proceeds handed one.
@@ -241,6 +294,228 @@ fn a_persons_lines_are_their_own_takes_and_their_orders_payouts(chain: Chain) ->
     for other in [None, Some(bob)] {
         let refused = ask(&b.chain, other, hers).unwrap_err();
         assert!(refused.contains("permission denied"), "{refused}");
+    }
+    Ok(())
+}
+
+/// A POOL ENTERED OR LEFT IS A LINE of the person's: what went into the
+/// pool for the shares, or came out of it for them, of each token. The
+/// creation of a market is its pool's first entry. Where an entry
+/// converted, the conversion's trade is on the tape as before, by the ONE
+/// record the entry hands, and nothing of that trade is in the line.
+/// Nobody else has a line of it.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn a_pool_entered_or_left_is_a_line_of_what_was_pooled(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let d = (b.now() / DAY + 2) * DAY;
+    at(&b, d);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    let tokens = (base, quote);
+    let lines = |lines: &[&Value]| json!(lines);
+    let pair = |v: &Value| (v["base"].as_u64().unwrap(), v["quote"].as_u64().unwrap());
+    // The pool's two rows, pot included: what its shares own.
+    let rows = |b: &Bench| {
+        let p = b.pool(market);
+        (p.x + p.fx, p.y + p.fy)
+    };
+    let tape =
+        |b: &Bench| public(b, &format!("trades(market: {market}) {{ seq }}"))["trades"].clone();
+
+    // THE CREATION: the maker's line, what they put in.
+    let c0 = pooled(
+        "ENTERED",
+        0,
+        d,
+        market,
+        tokens,
+        (1_000_000_000, 100_000_000_000),
+    );
+    assert_eq!(
+        (history(&b, alice), history(&b, bob)),
+        (lines(&[&c0]), json!([]))
+    );
+    assert_eq!(records(&b, market), (1, 1));
+
+    // An entry in the pool's own proportion converts nothing: no trade, and the line is what was given.
+    at(&b, d + 100);
+    let e1 = b.enter_pool(bob, market, 1_000_000, 100_000_000, 0);
+    assert!(
+        e1.ok().events.iter().all(|e| e["name"] != "traded"),
+        "{:?}",
+        e1.events
+    );
+    assert_eq!(pair(&e1.result["paidIn"]), (1_000_000, 100_000_000));
+    let p1 = pooled(
+        "ENTERED",
+        0,
+        d + 100,
+        market,
+        tokens,
+        (1_000_000, 100_000_000),
+    );
+    assert_eq!(history(&b, bob), lines(&[&p1]));
+    assert_eq!(records(&b, market), (2, 2));
+    assert_eq!(tape(&b), json!([]));
+
+    // An entry with base alone: half of it is sold to the pool first. THE TRADE IS ON THE TAPE, by the one
+    // record the entry hands; THE LINE is what was then paid in for the shares, of BOTH tokens (the pool's
+    // rows grew by the trade and by that, and by nothing else).
+    at(&b, d + 200);
+    let before = rows(&b);
+    let e2 = b.enter_pool(bob, market, 2_000_000, 0, 0);
+    let trade = on_the_tape(&e2);
+    let (sold, bought, in2) = (
+        pair(&e2.result["sold"]),
+        pair(&e2.result["bought"]),
+        pair(&e2.result["paidIn"]),
+    );
+    assert!(
+        sold.0 > 0 && bought.1 > 0 && in2.0 > 0 && in2.1 > 0 && in2.0 < 2_000_000,
+        "the entry is to convert: sold {sold:?}, bought {bought:?}, paid in {in2:?}"
+    );
+    assert_eq!(
+        (trade["base"].as_u64(), trade["quote"].as_u64()),
+        (Some(sold.0), Some(bought.1)),
+        "the tape has the conversion"
+    );
+    let after = rows(&b);
+    assert_eq!(
+        (after.0 - before.0, before.1 + in2.1 - after.1),
+        (sold.0 + e2.u64("fee") + in2.0, bought.1),
+        "what went into the pool for the shares is not what the answer says"
+    );
+    let p2 = pooled("ENTERED", 1, d + 200, market, tokens, in2);
+    assert_eq!(history(&b, bob), lines(&[&p2, &p1]));
+    assert_eq!(
+        records(&b, market),
+        (3, 3),
+        "one record for the trade and the line"
+    );
+    assert_eq!(tape(&b), json!([{ "seq": trade["seq"] }]));
+
+    // `enterInProportion`: an entry like any other.
+    at(&b, d + 300);
+    let e3 = b.enter_in_proportion(bob, market, base, 500_000, u64::MAX);
+    let in3 = pair(&e3.result["paidIn"]);
+    assert!(in3.0 > 0 && in3.1 > 0, "{in3:?}");
+    let p3 = pooled("ENTERED", 2, d + 300, market, tokens, in3);
+    assert_eq!(history(&b, bob), lines(&[&p3, &p2, &p1]));
+
+    // AN EXIT: what the shares were paid, of each token: what arrived in the leaver's balance.
+    let had = (b.spot(bob, base), b.spot(bob, quote));
+    at(&b, d + 400);
+    b.exit_pool(
+        bob,
+        market,
+        e1.u64("shares"),
+        crate::Pair { base: 0, quote: 0 },
+    )
+    .ok();
+    let got = (b.spot(bob, base) - had.0, b.spot(bob, quote) - had.1);
+    assert!(got.0 > 0 && got.1 > 0, "{got:?}");
+    let p4 = pooled("EXITED", 3, d + 400, market, tokens, got);
+    assert_eq!(history(&b, bob), lines(&[&p4, &p3, &p2, &p1]));
+    assert_eq!(records(&b, market), (5, 5));
+
+    // Nobody else has a line of any of it.
+    assert_eq!(history(&b, alice), lines(&[&c0]));
+    // As the rows hold them: the kind, what was pooled, and nothing of the trade.
+    let his = held(&b, bob);
+    assert_eq!(
+        his.lines
+            .iter()
+            .map(|r| (
+                r.line.kind,
+                r.line.base,
+                r.line.quote,
+                r.line.seq,
+                r.line.fee,
+                r.line.order
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (crate::index::LINE_ENTERED, 1_000_000, 100_000_000, 0, 0, 0),
+            (crate::index::LINE_ENTERED, in2.0, in2.1, 0, 0, 0),
+            (crate::index::LINE_ENTERED, in3.0, in3.1, 0, 0, 0),
+            (crate::index::LINE_EXITED, got.0, got.1, 0, 0, 0),
+        ]
+    );
+    Ok(())
+}
+
+/// WHAT WAS POOLED COMES WITH A POOL LINE AND WITH NO OTHER: the writer
+/// takes no record that says otherwise, nor a line it does not know. (The
+/// action is pushed here in a transaction, as anybody may: what it then
+/// writes are rows of the chain's own database, which no query reads.) And
+/// a record that leaves no pool line is the 91 bytes it always was: what
+/// was pooled is its last field, and absent (109 bytes with it).
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_writer_takes_what_was_pooled_with_a_pool_line_and_with_no_other(
+    chain: Chain,
+) -> Result<(), Error> {
+    use crate::index::{
+        Pooled, Record, LINE_ENTERED, LINE_EXITED, LINE_NONE, LINE_PAID, LINE_TOOK, POOL,
+    };
+    let (b, alice, _bob, _base, _quote) = world(chain);
+    let record = |line: u8, pooled: Option<Pooled>| Record {
+        kind: POOL,
+        px: crate::Px { m: 0, x: 0 },
+        market: 1,
+        side: 0,
+        traded_base: 0,
+        traded_quote: 0,
+        fee: 0,
+        seq: 0,
+        base: 1,
+        quote: 1,
+        shares: 1,
+        time: b.now(),
+        sender: alice,
+        line,
+        order: 0,
+        pooled,
+    };
+    let some = Some(Pooled { base: 7, quote: 9 });
+    assert_eq!(psio::to_pssz(&record(LINE_TOOK, None)).len(), 91);
+    assert_eq!(psio::to_pssz(&record(LINE_EXITED, some)).len(), 109);
+    assert_eq!(
+        psio::from_pssz::<Record>(&psio::to_pssz(&record(LINE_EXITED, some))).unwrap(),
+        record(LINE_EXITED, some)
+    );
+    let said = |r: Record| -> Option<String> {
+        let pushed = ex_pkg::ex_index::Wrapper::push_from(&b.chain, alice).index(
+            EX,
+            vec![],
+            Some(psio::to_pssz(&r)),
+            0,
+            0,
+            0,
+            BlockTime::from_ticks(b.now()),
+        );
+        refusal(&pushed.trace)
+    };
+    for (line, pooled, taken) in [
+        (LINE_NONE, None, true),
+        (LINE_TOOK, None, true),
+        (LINE_PAID, None, true),
+        (LINE_ENTERED, some, true),
+        (LINE_EXITED, some, true),
+        (LINE_ENTERED, None, false),
+        (LINE_EXITED, None, false),
+        (LINE_NONE, some, false),
+        (LINE_TOOK, some, false),
+        (LINE_PAID, some, false),
+        (LINE_EXITED + 1, None, false),
+        (LINE_EXITED + 1, some, false),
+    ] {
+        let answer = said(record(line, pooled));
+        assert_eq!(
+            answer.as_deref().map(|text| text.contains("not a record")),
+            if taken { None } else { Some(true) },
+            "line {line}, pooled {pooled:?}: {answer:?}"
+        );
     }
     Ok(())
 }

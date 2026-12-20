@@ -14,7 +14,9 @@ RELAY_DIR=$REPO/apps/btc-relay
 SIGNING_DIR=$REPO/apps/signing
 DAEMON=$SIGNING_DIR/offchain/daemon/target/release/signing-daemon
 W=$(dirname "$LOGS")/walk-bitcoin
-BTC="python3 $APP_DIR/tests/bitcoin.py"
+# (A chain that stays up names a player of its own, WALK_BTC: one that takes
+# bitcoin.py's commands and mines at the clock's time.)
+BTC=${WALK_BTC:-"python3 $APP_DIR/tests/bitcoin.py"}
 P() { "$PSIBASE" "$@" -a "http://$PSIBASE_HOST/" --proxy "unix:$CHAIN/socket"; }
 push() { echo "$1" | P push --trace error -; }
 fuel() { bash "$REPO/tools/apps-demo/fuel.sh" "$BUILD" "$CHAIN" "$1"; }
@@ -43,6 +45,9 @@ mined() { # [root]
     push "[{\"sender\":\"publisher\",\"service\":\"btcrelay\",\"method\":\"headers\",\"data\":{\"headers\":[\"$(echo "$block" | field raw)\"]}}]" >&2 || return 1
     echo "$block"
 }
+# One more block on the chain (with `root`, if given) that NOBODY brings to the relay: the relay
+# learns of it only from whoever proves something in it. Prints {"raw","id"}.
+mined_quietly() { $BTC mine "$W/bitcoin.json" "$@"; }
 height() { python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))) - 1)' "$W/bitcoin.json"; }
 daemons() { local i; for i in 0 1 2; do "$DAEMON" once "$W/daemon-$i.json" || true; done; }
 until_true() { # <tries> <test command...>: one pass of each daemon, then the test

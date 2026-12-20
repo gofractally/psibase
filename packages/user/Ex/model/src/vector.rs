@@ -111,6 +111,13 @@ pub fn setup(v: &Value) -> R<Model> {
     {
         m.max_levels = n as u32;
     }
+    // The least take a vector plays at; none stated: the default.
+    if let Some(n) = v.get("config").and_then(|c| c.get("min_take")) {
+        m.min_take = match n {
+            Value::String(t) => t.parse().map_err(|_| format!("config.min_take: {t}"))?,
+            n => n.as_u64().ok_or("config.min_take: not a u64")?,
+        };
+    }
     // Stage 2 (vectors-2.md): `config.open`, `config.params`.
     crate::vector2::setup(v, &mut m)?;
     Ok(m)
@@ -185,6 +192,7 @@ pub fn action(name: &str, a: &Value) -> R<Action> {
             at_least: big(a, "atLeast")?,
         },
         "setMaxLevels" => Action::SetMaxLevels { n: small(a, "n")? },
+        "setMinTake" => Action::SetMinTake { n: big(a, "n")? },
         "toMargin" => Action::ToMargin {
             market: small(a, "market")?,
             token: small(a, "token")?,
@@ -285,6 +293,7 @@ pub fn action_json(a: &Action) -> (&'static str, Value) {
             json!({ "market": market, "mode": mode, "side": side, "amount": s(amount), "worstPrice": ratio(worst_price), "atLeast": s(at_least) }),
         ),
         Action::SetMaxLevels { n } => ("setMaxLevels", json!({ "n": n })),
+        Action::SetMinTake { n } => ("setMinTake", json!({ "n": s(n) })),
         Action::ToMargin {
             market,
             token,
@@ -385,6 +394,7 @@ fn event(e: &Event) -> Value {
             share_token,
             base_precision,
             side_pool_of,
+            quote_precision,
         } => (
             "marketCreated",
             json!([
@@ -394,10 +404,14 @@ fn event(e: &Event) -> Value {
                 fee_ppm,
                 share_token,
                 base_precision,
-                side_pool_of
+                side_pool_of,
+                quote_precision
             ]),
         ),
-        Event::ConfigChanged { max_levels } => ("configChanged", json!([max_levels])),
+        Event::ConfigChanged {
+            max_levels,
+            min_take,
+        } => ("configChanged", json!([max_levels, s(min_take)])),
         Event::PoolChanged {
             market,
             x,
@@ -420,6 +434,8 @@ fn event(e: &Event) -> Value {
             s: shares,
             acc,
             open,
+            due,
+            n,
         } => (
             "levelChanged",
             json!([
@@ -431,7 +447,9 @@ fn event(e: &Event) -> Value {
                 s(r),
                 s(shares),
                 s(acc),
-                open
+                open,
+                s(due),
+                n
             ]),
         ),
         Event::OrderChanged {
@@ -539,8 +557,8 @@ pub fn finals(m: &Model) -> Value {
     let mut queries = vec![];
     for (id, mk) in &m.markets {
         queries.push(json!({
-            "query": format!("public {{ market(id: {id}) {{ pool {{ base quote feeBase feeQuote shares }} }} }}"),
-            "answer": { "public": { "market": { "pool": { "base": s(mk.x), "quote": s(mk.y), "feeBase": s(mk.fx), "feeQuote": s(mk.fy), "shares": s(mk.t) } } } }
+            "query": format!("public {{ market(id: {id}) {{ pool {{ base quote feeBase feeQuote shares product }} }} }}"),
+            "answer": { "public": { "market": { "pool": { "base": s(mk.x), "quote": s(mk.y), "feeBase": s(mk.fx), "feeQuote": s(mk.fy), "shares": s(mk.t), "product": s(mk.k) } } } }
         }));
         // What the index service answers (one block late on a chain): list 12.
         queries.push(json!({
@@ -589,7 +607,9 @@ pub fn finals(m: &Model) -> Value {
             .iter()
             .filter(|(_, o)| &o.owner == owner)
             .map(|(id, o)| {
-                let (remaining, claimable) = m.order_figures(*id).unwrap();
+                // SHOWN = PAID: `claimable` is what a claim pays the order.
+                let (remaining, _) = m.order_figures(*id).unwrap();
+                let claimable = m.order_pays(*id);
                 let open = m.levels[&(o.market, o.side, o.price.rank())].gens[&o.g].open;
                 json!({ "node": { "id": s(id), "market": o.market, "side": side_name(o.side), "kind": kind_name(o.kind, m.faults), "price": price(o.price), "generation": o.g,
                     "shares": s(o.s), "acc0": s(o.acc0), "remaining": s(remaining), "claimable": s(claimable.unwrap_or(u64::MAX)), "open": open } })
@@ -879,7 +899,7 @@ pub const TEXTS: &[&str] = &[
 pub const RULES: &[&str] = &[
     "T0", "N1", "N2", "N3", "N4", "N5", "N6", "N7", "S1", "E2", "E4", "E5", "E6", "I1", "I2", "I3",
     "I4", "I5", "I6", "0", "1", "2", "3", "4", "4b", "4c", "5", "6", "7", "7b", "8", "9", "11",
-    "12", "M",
+    "11b", "12", "M",
 ];
 
 /// The rules and refusal texts no vector of the set covers.

@@ -24,10 +24,18 @@ pub struct Picture {
     pub pools: BTreeMap<u32, (u64, u64, u64, u64, u64)>,
     /// (market, side, m, x, generation) -> (R, S, acc, open)
     pub gens: BTreeMap<GenKey, (u64, u128, u128, bool)>,
+    /// (market, side, m, x, generation) -> (due, n): what the generation
+    /// is still due and how many orders it has, from its `levelChanged`.
+    /// An order ALONE in its generation goes by `due`. Every action that
+    /// moves either says so (a claim in an open generation too), so this
+    /// is compared with a fresh read like every other figure.
+    pub dues: BTreeMap<GenKey, (u64, u32)>,
     pub orders: BTreeMap<u64, MyOrder>,
     pub max_levels: u32,
+    pub min_take: u64,
     pub tape: BTreeMap<u64, (u32, u8, u64, u64)>,
-    pub markets: BTreeMap<u32, (u32, u32, u32, u32, u8, u32)>,
+    /// (base, quote, fee, share token, base precision, side pool of, quote precision)
+    pub markets: BTreeMap<u32, (u32, u32, u32, u32, u8, u32, u8)>,
 }
 
 fn gen_key(key: &(u32, u8, u32), g: u32) -> GenKey {
@@ -36,8 +44,11 @@ fn gen_key(key: &(u32, u8, u32), g: u32) -> GenKey {
 }
 
 /// live.md section 3: (remaining, claimable) of an order from the public
-/// figures of its generation.
-pub fn derive(o: &MyOrder, gen: (u64, u128, u128, bool)) -> (u64, u64) {
+/// figures of its generation. SHOWN = PAID: an order ALONE in its
+/// generation (`n == 1`) can collect ALL the generation is due, which is
+/// what a claim or a cancel pays it; one that shares it, the figure by its
+/// shares.
+pub fn derive(o: &MyOrder, gen: (u64, u128, u128, bool), (due, n): (u64, u32)) -> (u64, u64) {
     let (r, s_all, acc, _) = gen;
     let remaining = if s_all == 0 {
         0
@@ -48,12 +59,12 @@ pub fn derive(o: &MyOrder, gen: (u64, u128, u128, bool)) -> (u64, u64) {
             .to_u64()
             .expect("remaining fits")
     };
-    let earned = w(o.s)
+    let by_shares = w(o.s)
         .mul(w(acc - o.acc0))
         .shr(64)
         .to_u64()
         .expect("earned fits");
-    (remaining, earned)
+    (remaining, if n == 1 { due } else { by_shares })
 }
 
 impl Picture {
@@ -61,6 +72,7 @@ impl Picture {
     pub fn read(m: &Model) -> Picture {
         let mut p = Picture {
             max_levels: m.max_levels,
+            min_take: m.min_take,
             ..Picture::default()
         };
         for (id, mk) in &m.markets {
@@ -74,6 +86,7 @@ impl Picture {
                     mk.share_token,
                     mk.bp,
                     m.share_of(mk.base).or(m.share_of(mk.quote)).unwrap_or(0),
+                    mk.qp,
                 ),
             );
         }
@@ -85,6 +98,7 @@ impl Picture {
                     (gen.final_r, gen.final_s, gen.acc, false)
                 };
                 p.gens.insert(gen_key(key, *g), figures);
+                p.dues.insert(gen_key(key, *g), (gen.due, gen.n));
             }
         }
         for (id, o) in &m.orders {
@@ -112,6 +126,7 @@ impl Picture {
                 share_token,
                 base_precision,
                 side_pool_of,
+                quote_precision,
             } => {
                 self.markets.insert(
                     *market,
@@ -122,6 +137,7 @@ impl Picture {
                         *share_token,
                         *base_precision,
                         *side_pool_of,
+                        *quote_precision,
                     ),
                 );
             }
@@ -146,9 +162,12 @@ impl Picture {
                 s,
                 acc,
                 open,
+                due,
+                n,
             } => {
-                self.gens
-                    .insert((*market, *side, *m, *x, *generation), (*r, *s, *acc, *open));
+                let at = (*market, *side, *m, *x, *generation);
+                self.gens.insert(at, (*r, *s, *acc, *open));
+                self.dues.insert(at, (*due, *n));
             }
             Event::OrderChanged {
                 account,
@@ -164,11 +183,12 @@ impl Picture {
                 ..
             } => {
                 if *open {
+                    let at = (*market, *side, *m, *x, *generation);
                     self.orders.insert(
                         *order,
                         MyOrder {
                             account: account.clone(),
-                            at: (*market, *side, *m, *x, *generation),
+                            at,
                             s: *s,
                             acc0: *acc0,
                         },
@@ -190,7 +210,13 @@ impl Picture {
                     .entry(*seq)
                     .or_insert((*market, *side, *base, *quote));
             }
-            Event::ConfigChanged { max_levels } => self.max_levels = *max_levels,
+            Event::ConfigChanged {
+                max_levels,
+                min_take,
+            } => {
+                self.max_levels = *max_levels;
+                self.min_take = *min_take;
+            }
         }
     }
 
@@ -235,10 +261,11 @@ impl Picture {
 
     /// The picture against a fresh read.
     pub fn agrees(&self, m: &Model) -> Result<(), String> {
-        if self.max_levels != m.max_levels {
+        if (self.max_levels, self.min_take) != (m.max_levels, m.min_take) {
             return Err(format!(
-                "config: pictured {}, is {}",
-                self.max_levels, m.max_levels
+                "config: pictured {:?}, is {:?}",
+                (self.max_levels, self.min_take),
+                (m.max_levels, m.min_take)
             ));
         }
         let fresh = Picture::read(m);
@@ -258,6 +285,14 @@ impl Picture {
                 return Err(format!(
                     "generation {key:?}: pictured {:?}, is {figures:?}",
                     self.gens.get(key)
+                ));
+            }
+        }
+        for (key, kept) in &fresh.dues {
+            if self.dues.get(key) != Some(kept) {
+                return Err(format!(
+                    "generation {key:?}: pictured (due, n) {:?}, is {kept:?}",
+                    self.dues.get(key)
                 ));
             }
         }
@@ -286,10 +321,15 @@ impl Picture {
                 .gens
                 .get(&o.at)
                 .ok_or(format!("order {id}: its generation is not pictured"))?;
-            let derived = derive(o, gen);
-            let (remaining, claimable) = m.order_figures(*id).unwrap();
-            if derived != (remaining, claimable.unwrap()) {
-                return Err(format!("order {id} of {}: derived (remaining, claimable) {derived:?}, the model has ({remaining}, {claimable:?})", o.account));
+            let kept = *self.dues.get(&o.at).ok_or(format!(
+                "order {id}: what its generation is due is not pictured"
+            ))?;
+            let derived = derive(o, gen, kept);
+            // SHOWN = PAID: what the picture says an order can collect is what a claim PAYS it.
+            let (remaining, _) = m.order_figures(*id).unwrap();
+            let pays = m.order_pays(*id);
+            if (Some(derived.0), Some(derived.1)) != (Some(remaining), pays) {
+                return Err(format!("order {id} of {}: derived (remaining, claimable) {derived:?} by {kept:?}, the model has {remaining} and pays {pays:?}", o.account));
             }
             let open = m.levels[&(
                 o.at.0,

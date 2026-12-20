@@ -3,7 +3,7 @@
   "name": "exit-queue-small-pool",
   "rules": ["18", "18s", "C5"],
   "note": "The carried fraction ([model rep:L37]: with whole shares only, a small pool never paid). A pool of 1,000,000 shares pays 0.5787 of a share a second. Poked every second for twelve seconds it retires 0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0 shares: six, with 0.944 of a share carried (6.944 by the rate, which falls with the shares), where a slice that drops its fraction would retire none.",
-  "config": { "max_levels": 32, "open": 32 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 32 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -415,10 +415,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "999994", "quote": "99999400", "feeBase": "0", "feeQuote": "0", "shares": "999994" } }
+            "market": { "pool": { "base": "999994", "quote": "99999400", "feeBase": "0", "feeQuote": "0", "shares": "999994", "product": "99998800003600" } }
           }
         }
       },

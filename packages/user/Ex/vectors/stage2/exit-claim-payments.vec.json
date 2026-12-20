@@ -3,7 +3,7 @@
   "name": "exit-claim-payments",
   "rules": ["18b", "18s", "I5'", "I12", "I1'", "I13"],
   "note": "Rule 18b. Before any slice a claim has nothing to pay and nothing to burn: `nothing to claim`. After the slice of the pin alice's claim pays her part of both tokens POOL -> SPOT (`data.w` = `exit`) and burns the 34,722 retired shares (QUEUE -> ISSUER, then the burn): supply = T + RETIRED before and after (I5'). A second claim in the block is `nothing to claim`. Carol has no exit: `no exit`. The row stays while shares of it wait; event 14 says its `taken` and `burnt`.",
-  "config": { "max_levels": 32, "open": 32 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 32 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -193,10 +193,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "99965278", "quote": "9996527800", "feeBase": "0", "feeQuote": "0", "shares": "99965278" } }
+            "market": { "pool": { "base": "99965278", "quote": "9996527800", "feeBase": "0", "feeQuote": "0", "shares": "99965278", "product": "999305680561728400" } }
           }
         }
       },

@@ -3,7 +3,7 @@
   "name": "m-move-refusals",
   "rules": ["12"],
   "note": "Rule 12, every refusal of the three moves in the order written: `margin not open` (before the part is opened); `no market`; `not this market's token` (token 3 exists and bob holds it); `zero amount`; `insufficient funds` (the spot row for `toMargin`; what is counted in the margin account for the other two). With no debt possible no move is refused for the position.",
-  "config": { "max_levels": 32, "open": 0 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 0 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true },
@@ -38,7 +38,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 4, 4, 0]
+            "fields": [1, 1, 2, 1000, 4, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -173,10 +173,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000" } }
+            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },

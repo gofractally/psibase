@@ -3,10 +3,15 @@
 //   ONE   1280 x 800, light   the exchange under Home's dock: added from Home, opened, used
 //   TWO   390 x 844, dark     the same, narrow and dark
 //
-// THE EXCHANGE IS USED IN HOME ONLY. Its own address opened in a tab (by each of the two while signed in at Home, by
-// nobody after ONE has signed out, and by a third person signed in at Home in ONE's browser) must end in Home with
-// the exchange open at the same place: nothing is drawn, framed or asked at the exchange's own address, and the
-// presses the way takes are counted.
+// IN HOME AN APP IS REACHED AS A PERSON REACHES IT (walk-lib.mjs, "Home's home screen"): by its icon on the home
+// screen, or, once it is open, by its row in the network's menu; the store's list, where the exchange is added, is
+// behind the App Store's icon.
+//
+// THE EXCHANGE IS USED IN HOME ONLY. Its own address opened in a tab (by each of the two while signed in at Home,
+// and by a third person signed in at Home in ONE's browser) must end in Home with the exchange open at the same
+// place: nothing is drawn, framed or asked at the exchange's own address, and the presses the way takes are
+// counted. BY NOBODY, after ONE has signed out, it ends at the network's sign-in page, which names the exchange and
+// the place asked for as where to come back to (the owner's rule of 19 Dec 2026 for a place that needs an account).
 //
 // A RUN ENDS "failed" WITH EVERY STEP TAKEN while a red line stands. A red that is not the exchange's to mend is
 // marked OUTSIDE EX and counted apart; it fails the run all the same.
@@ -27,16 +32,19 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { act as walletAct, heldFor } from "../../../Tokens/ui/e2e/groups.mjs";
-import { HOST, PORT, ROOT, RUN, handOff, keeper, originOf, pushAsProducer, cli } from "./chain-lib.mjs";
+import { HOST, OUT, PORT, ROOT, handOff, keeper, originOf, pushAsProducer, cli } from "./chain-lib.mjs";
 import {
-    ENGINE, HOME, T, ZONE, askNode, check, closeBrowser, counts, frameOf, freeName, homeState, hostOf, inView, note, notes, person, press, red, reds, shot, signIn, signOut,
-    signUp, step, type, until, words, scrolled,
+    ENGINE, HOME, T, ZONE, askNode, check, closeBrowser, counts, frameOf, freeName, homeScreen, homeState, hostOf, inView, note, notes, openApp, person, press, red, reds,
+    shot, signIn, signOut, signUp, step, storeList, type, until, words, scrolled,
 } from "./walk-lib.mjs"; // prettier-ignore
 
 const EX_VEC = process.env.EX_VEC;
 if (!EX_VEC || !fs.existsSync(EX_VEC)) throw new Error("EX_VEC: the model's tool, built from this tree (cargo build -p ex-model --bin ex-vec)");
-const SETUP = path.join(RUN, "walk", "setup.json");
+const SETUP = path.join(OUT, "walk", "setup.json");
 const hand = handOff();
+// (The walk's own files: in the keeper's run folder, which has the place, or with another's chain in the walker's
+// own folder. After the hand-off was read: nothing is made where no chain is up.)
+fs.mkdirSync(path.join(OUT, "walk"), { recursive: true });
 const PAIR = "prod.aurum/prod.argent"; // (a token's name is its issuer's: the token service's way of saying it)
 // THE TWO TOKENS DIFFER IN PLACES: aurum has 4, argent 8. (A price in atoms is 10,000 times the price a person reads.)
 const PB = 4, PQ = 8, SCALE = 10 ** (PQ - PB); // prettier-ignore
@@ -84,37 +92,38 @@ const tokens = async () => {
 };
 
 // ------------------------------------------------------------------ the wallet, as a person uses it
-const openFromMenu = async (p, app) => {
+/**
+ * THE EXCHANGE ADDED IN THE STORE'S LIST (behind the App Store's icon on Home's home screen): "Add" beside it, one
+ * press, after which its row says "Open". The row's words, as they stood before the press.
+ */
+const addInStore = async (p) => {
     const { page } = p;
-    if (!(await page.locator("#panel-net.open").count())) await press(p, page, page, "#net", "Home's bar: the network's menu");
-    await page.waitForSelector("#panel-net.open", { timeout: T });
-    await press(p, page, page, `#panel-net.open [data-open="${app}"]:visible`, `the network's menu: ${app}`);
-    return until(`${app} under the dock`, async () => ((await homeState(page)).active === app ? frameOf(page, app) : undefined));
-};
-/** Home's own way to a new app: the network's menu, Home, the store's Add on Exchange, the app's tile. The exchange's frame under the dock. */
-const addFromStore = async (p) => {
-    const { page } = p;
-    await press(p, page, page, "#net", "Home's bar: the network's menu");
-    await page.waitForSelector("#panel-net.open", { timeout: T });
-    await press(p, page, page, '#panel-net.open [data-do="desktop"]:visible', "the network's menu: Home");
-    // (Narrow, the menu is as wide as the window: it is over the store until it has gone.)
-    await page.locator("#panel-net").waitFor({ state: "hidden", timeout: T });
+    await storeList(p);
     const add = page.locator('#store [data-add="ex"]');
     await add.waitFor({ state: "visible", timeout: T });
-    await add.scrollIntoViewIfNeeded();
-    await press(p, page, page, add, "the store: Add on Exchange");
-    const tile = page.locator('#desktop [data-open="ex"]:visible').first();
-    await tile.waitFor({ state: "visible", timeout: T });
-    await tile.scrollIntoViewIfNeeded();
-    await press(p, page, page, tile, "the apps: Exchange");
-    const frame = await until("the exchange under the dock", async () => ((await homeState(page)).active === "ex" ? frameOf(page, "ex") : undefined));
+    // (The store is a list: a person scrolls it to the app. Said, and no fault.)
+    const box = await add.boundingBox();
+    if (box && box.y + box.height > page.viewportSize().height) {
+        note(p.tag, `the store lists Exchange below the window (y ${Math.round(box.y)} of ${page.viewportSize().height}): scrolled to, as a list is`);
+        await add.scrollIntoViewIfNeeded();
+    }
+    const listed = words(await page.locator('#store [data-store-app="ex"]').innerText().catch(() => ""));
+    await press(p, page, page, add, "the store's list: Add beside Exchange");
+    await page.locator('#store [data-store-app="ex"] a.app-open[data-open="ex"]').waitFor({ state: "visible", timeout: T });
+    return listed;
+};
+/** Home's own way to a new app: the store's list, Add beside Exchange, and its icon on the home screen. The exchange's frame under the dock. */
+const addFromStore = async (p) => {
+    await addInStore(p);
+    await homeScreen(p);
+    const frame = await openApp(p, "ex");
     await frame.locator("#strip #pair").waitFor({ timeout: T });
     return frame;
 };
 /** SET-UP: the person takes a token the producer's account sent (it waits until they do): Activity, the token's screen, its one button. */
 const takeToken = async (p, token) => {
     const { page } = p;
-    const frame = await openFromMenu(p, "tokens");
+    const frame = await openApp(p, "tokens");
     await frame.locator('[data-testid="tabbar"]').getByRole("link", { name: "Activity", exact: true }).first().click();
     const row = frame.locator(`main [data-testid="waiting-for-you"] [data-testid="waiting"][data-token="${token}"]`);
     await row.first().waitFor({ timeout: T });
@@ -128,7 +137,7 @@ const takeToken = async (p, token) => {
 };
 /** The wallet's own figure of a token, on its first screen, as atoms. */
 const inWallet = async (p, token) => {
-    const frame = await openFromMenu(p, "tokens");
+    const frame = await openApp(p, "tokens");
     await frame.locator('[data-testid="tabbar"]').getByRole("link", { name: "Wallet", exact: true }).first().click();
     const row = frame.locator(`main [data-testid="token-row"][data-token="${token}"]`);
     await row.waitFor({ timeout: T });
@@ -366,7 +375,7 @@ const metThere = (went) => (went.drawn.length + went.frames.length + went.asks.l
 // ------------------------------------------------------------------ the model's word
 /** The steps the two took, run through the model: its answers a step, and the rows at the end. */
 const model = (accounts, funds, steps) => {
-    const file = path.join(RUN, "walk", `model-${ENGINE}.vec.json`);
+    const file = path.join(OUT, "walk", `model-${ENGINE}.vec.json`);
     const vector = {
         v: 1, name: `walk-${ENGINE}`, rules: [], note: "the node walk's markets, as the pages were pressed", config: { max_levels: 32 },
         tokens: [{ id: 1, precision: PB, listable: true }, { id: 2, precision: PQ, listable: true }],
@@ -428,32 +437,20 @@ try {
 
     // ---------------------------------------------------------------- B1: added from Home, opened, the dock's bar
     let exOne;
-    await step(one, "B1 Home: the apps, the store, Add on Exchange, and it opens under the dock", async () => {
+    await step(one, "B1 Home: the store's list behind the App Store's icon, Add beside Exchange, and its icon on the home screen opens it under the dock", async () => {
         const { page } = one;
         one.markPrompts();
         const pushes = one.pushes.length;
-        await press(one, page, page, "#net", "Home's bar: the network's menu");
-        await page.waitForSelector("#panel-net.open", { timeout: T });
-        await press(one, page, page, '#panel-net.open [data-do="desktop"]:visible', "the network's menu: the apps");
-        await page.waitForSelector("#desktop", { timeout: T });
-        const add = page.locator('#store [data-add="ex"]');
-        await add.waitFor({ state: "visible", timeout: T });
-        // (The store is a list: a person scrolls it to the app. Said, and no fault.)
-        const box = await add.boundingBox();
-        if (box && box.y + box.height > page.viewportSize().height) {
-            note(one.tag, `the store lists Exchange below the window (y ${Math.round(box.y)} of ${page.viewportSize().height}): scrolled to, as a list is`);
-            await add.scrollIntoViewIfNeeded();
-        }
-        const listed = words(await page.locator('#store [data-store-app="ex"]').innerText().catch(() => ""));
-        await press(one, page, page, add, "the store: Add on Exchange");
-        const tile = page.locator('#desktop [data-open="ex"]:visible').first();
-        await tile.waitFor({ state: "visible", timeout: T });
-        if (!(await tile.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }))) await tile.scrollIntoViewIfNeeded(); // prettier-ignore
-        await press(one, page, page, tile, "the apps: Exchange");
-        const frame = await until("the exchange under the dock", async () => ((await homeState(page)).active === "ex" ? frameOf(page, "ex") : undefined));
+        const listed = await addInStore(one);
+        await homeScreen(one);
+        const icon = page.locator('#track .slot[data-key="ex"] .name').first();
+        await icon.waitFor({ state: "visible", timeout: T });
+        const named = words(await icon.textContent().catch(() => ""));
+        check(named === "Exchange", `the home screen's icon of the exchange is named "${named}"`);
+        const frame = await openApp(one, "ex");
         await frame.locator("#app").waitFor({ timeout: T });
         exOne = ex(one, page, frame);
-        return `the store says "${listed.slice(0, 80)}"; passkey asked: ${one.prompts().join(", ") || "nothing"}; transactions: ${one.pushes.length - pushes}`;
+        return `the store says "${listed.slice(0, 80)}"; the icon on the home screen: "${named}"; passkey asked: ${one.prompts().join(", ") || "nothing"}; transactions: ${one.pushes.length - pushes}`;
     });
     await step(one, "B1 the dock's bar over the exchange: the network, the app's name, the account; the page under it, not behind it", async () => {
         const { page } = one;
@@ -755,7 +752,7 @@ try {
     await step(one, "C the wallet's own figure afterwards is what the page says is in the wallet, and what was sent less what was paid in", async () => {
         const wallet = [await inWallet(one, GOLD), await inWallet(one, SILVER)];
         check(wallet.join() === [purse.one.gold, purse.one.silver].join(), `the wallet says ${wallet.join(", ")} atoms; what was sent less what was paid in is ${purse.one.gold} and ${purse.one.silver}`);
-        exOne.scope = await openFromMenu(one, "ex");
+        exOne.scope = await openApp(one, "ex");
         const rows = await exOne.balances();
         const shown = [GOLD, SILVER].map((t) => rows.find((r) => r.token === t)?.cells[3]);
         check(atoms(shown[0], PB) === wallet[0] && atoms(shown[1], PQ) === wallet[1], `the page says "${shown.join('", "')}" in the wallet; the wallet has ${wallet.join(", ")} atoms`);
@@ -983,6 +980,8 @@ try {
 
     // ---------------------------------------------------------------- B6: the pool (TWO enters while ONE's order waits for its time)
     let shares = 0n;
+    // (What TWO pooled, in atoms of aurum and of argent: going in, the model's word of the entry; coming out, what came back.)
+    const pooled = { in: null, out: null };
     await step(two, "B6 TWO enters the pool with 100 argent: shares appear", async () => {
         two.markPrompts();
         const pushes = two.pushes.length;
@@ -999,6 +998,8 @@ try {
         did("two", "enterPool", { market: MM, base: "0", quote: String(silver("100")), atLeast: "0" });
         const { vector, said } = await figures([["two", exTwo]], "after entering the pool");
         shares = BigInt(vector.steps[steps.length - 1].expect.result.shares);
+        const paidIn = vector.steps[steps.length - 1].expect.result.paidIn;
+        pooled.in = [BigInt(paidIn.base), BigInt(paidIn.quote)];
         check(shares > 0n && rowOf(vector, "two", MM + 2) === shares, `the model gives ${shares} shares`);
         await exTwo.atab("pool");
         await until("the pool tab says the shares", async () => atoms((await exTwo.text("#myshares")).split("·")[0], PB) === shares);
@@ -1046,6 +1047,7 @@ try {
         const back = /^([\d,.]+) prod\.aurum \+ ([\d,.]+) prod\.argent$/.exec(out);
         const came = [(await exTwo.available(GOLD)) - had[0], (await exTwo.available(SILVER)) - had[1]];
         if (!back || atoms(back[1], PB) !== came[0] || atoms(back[2], PQ) !== came[1]) red(two.tag, `LEAVING THE POOL, THE SHEET SAID "${out}" WOULD COME BACK; what came (the model's, to the atom) is ${came[0]} atoms of aurum and ${came[1]} of argent`);
+        pooled.out = came;
         return `the sheet said "${out}"; what came back: ${came[0]} atoms of aurum and ${came[1]} of argent, the model's; the model: ${said}; ${tally(two, pushes)}`;
     });
 
@@ -1076,9 +1078,10 @@ try {
     for (const [p, x] of [[one, exOne], [two, exTwo]]) {
         await step(p, "B7 History: not read is not none (Not available, with Refresh); what the node said is behind Details", async () => {
             await x.atab("history");
-            await until("the history's answer", async () => (await x.count("#acct #unread")) + (await x.count("#acct tr[data-seq]")) + (await x.count("#acct .empty")) > 0);
+            // (Read, it shows the person's resting orders and their lines; with neither, that there is none yet.)
+            await until("the history's answer", async () => (await x.count("#acct #unread")) + (await x.count("#acct tr[data-seq]")) + (await x.count("#acct tr[data-resting]")) + (await x.count("#acct .empty")) > 0);
             const panel = await x.text("#acct");
-            if (await x.count("#acct tr[data-seq]")) return `the history is read: ${await x.count("#acct tr[data-seq]")} lines ("${panel.slice(0, 160)}")`;
+            if ((await x.count("#acct tr[data-seq]")) + (await x.count("#acct tr[data-resting]"))) return `the history is read: ${await x.count("#acct tr[data-resting]")} resting orders, ${await x.count("#acct tr[data-seq]")} lines ("${panel.slice(0, 160)}")`;
             check((await x.text("#acct #unread .badge")) === "Not available" && (await x.count("#acct #reread")) === 1, `the panel says "${panel}"`);
             check(!/No history/.test(panel), `the panel says "${panel}"`);
             await inView(x.page, x.scope.locator("#acct #unread"), "Not available");
@@ -1091,6 +1094,30 @@ try {
             return `the panel: "${panel}"; Details: "${why}"`;
         });
     }
+
+    // ---------------------------------------------------------------- B7: a pool entered or left is a line of the person's own history
+    // WHAT WAS POOLED, OF BOTH TOKENS, to the atom: TWO's entry is what the model says went into the pool for the
+    // shares (the argent given, less what was not used, part of it turned into aurum on the way), TWO's exit is what
+    // came back, and ONE's is the people's market as it was made (a market made is its maker's entry).
+    for (const [p, x, lines] of [
+        [two, exTwo, () => [["ENTER", "Enter pool", pooled.in], ["EXIT", "Exit pool", pooled.out]]],
+        [one, exOne, () => [["ENTER", "Enter pool", [gold("100"), silver("200")]]]],
+    ]) {
+        await step(p, `B7 History: ${p === two ? "the pool TWO entered and the pool TWO left are two lines, each" : "the market ONE made is a line of ONE's,"} with what was pooled of both tokens`, async () => {
+            await x.atab("history");
+            const said = [];
+            for (const [what, word, want] of lines()) {
+                check(want, `the walk did not note what was pooled for ${word}`);
+                const row = x.scope.locator(`#hlines tr[data-what="${what}"]`).first();
+                await row.waitFor({ timeout: T });
+                const cells = (await row.locator("td").allInnerTexts()).map(words);
+                const both = cells.map((cell) => /^([\d,.]+) prod\.aurum \+ ([\d,.]+) prod\.argent$/.exec(cell)).find(Boolean);
+                check(cells[1] === word && both && atoms(both[1], PB) === want[0] && atoms(both[2], PQ) === want[1], `the history's newest ${word} line says "${cells.join('" | "')}"; what was pooled is ${want[0]} atoms of aurum and ${want[1]} of argent`);
+                said.push(`${word} ${both[0]}`);
+            }
+            return said.join("; ");
+        }, { fatal: false });
+    } // prettier-ignore
 
     // ---------------------------------------------------------------- B8: back to the wallet
     await step(one, "B8 ONE withdraws 50 argent: the wallet's page over ours says what moves, its button; Available is down, and what the page says is in the wallet", async () => {
@@ -1107,7 +1134,7 @@ try {
         purse.one.silver += silver("50");
         const shown = (await exOne.balances()).find((r) => r.token === SILVER)?.cells[3];
         const wallet = await inWallet(one, SILVER);
-        exOne.scope = await openFromMenu(one, "ex");
+        exOne.scope = await openApp(one, "ex");
         const again = (await exOne.balances()).find((r) => r.token === SILVER)?.cells[3];
         check(wallet === purse.one.silver, `the wallet has ${wallet} atoms of argent; with the 50 back it should hold ${purse.one.silver}`);
         if (shown === "—" || atoms(shown, PQ) !== wallet) red(one.tag, `AFTER THE WITHDRAWAL the page said "${shown}" argent in the wallet; the wallet has ${wallet} atoms (opened again, the page says "${again}")`);
@@ -1152,7 +1179,7 @@ try {
 
     // ---------------------------------------------------------------- B9: signed out; another person in the same browser; back
     let before = [];
-    await step(one, "B9 ONE signs out in Home; the exchange's own address in a tab then ends in Home, signed out, and nothing of ONE's is shown anywhere on the way", async () => {
+    await step(one, "B9 ONE signs out in Home; the exchange's own address in a tab then ends at the network's sign-in page, which names the exchange and the place asked for as where to come back to (or in Home, as nobody), and nothing of ONE's is shown anywhere on the way", async () => {
         before = [await exOne.available(GOLD), await exOne.available(SILVER)];
         await one.page.bringToFront();
         await signOut(one);
@@ -1180,16 +1207,24 @@ try {
         check(!body.includes("prod.aurum") && !/\d{3},\d{3}/.test(body), `SIGNED OUT, THE TAB SHOWS FIGURES: "${body.slice(0, 200)}"`);
         check(!metThere(went), `AT THE EXCHANGE'S OWN ADDRESS: ${metThere(went)}`);
         const st = went.ended === "Home" ? await homeState(tab) : {};
-        // THE RULE: the tab ends in Home, signed out. Where it does not, the exchange's page had no part in it (it draws
-        // nothing and hands the tab on when it is served; a load the node did not serve never reached it).
-        if (went.ended !== "Home") red(one.tag, `OUTSIDE EX: SIGNED OUT IN HOME, THE EXCHANGE'S OWN ADDRESS DID NOT END IN HOME but at ${went.ended} (${where}; the way: ${went.way.join(" → ")}): the node sent the load, which had no session of that host, to the network's sign-in page, so the exchange's page was never served and handed nothing on`);
+        // THE RULE (the owner's, 19 Dec 2026): somebody who is not signed in, at a place that needs an account, is taken
+        // to the network's sign-in page, with that place as where they come back to. So the tab ends THERE, naming the
+        // exchange and the place that was asked for; or in Home, as nobody. Where it ends anywhere else, or in Home as
+        // somebody, the exchange's page had no part in it (it draws nothing and hands the tab on when it is served; a
+        // load the node did not serve never reached it): OUTSIDE EX.
+        let back = "";
+        if (went.ended === "the network's sign-in page") {
+            const at = new URL(tab.url());
+            back = `${at.searchParams.get("app") ?? ""}${at.searchParams.get("path") ?? ""}`;
+            if (back !== `ex${place()}`) red(one.tag, `OUTSIDE EX: SIGNED OUT IN HOME, THE NETWORK'S SIGN-IN PAGE DOES NOT NAME THE PLACE ASKED FOR AS WHERE TO COME BACK TO: it names "${back}", and the exchange's own address was asked for ${place()} (${where}; the way: ${went.way.join(" → ")})`);
+        } else if (went.ended !== "Home") red(one.tag, `OUTSIDE EX: SIGNED OUT IN HOME, THE EXCHANGE'S OWN ADDRESS ENDED NEITHER AT THE NETWORK'S SIGN-IN PAGE NOR IN HOME but at ${went.ended} (${where}; the way: ${went.way.join(" → ")})`);
         else if (st.account !== null) red(one.tag, `OUTSIDE EX: SIGNED OUT IN HOME, HOME IN A NEW TAB IS STILL ${st.account}`);
         // (Said, and no red of this step: the exchange's own host answering the browser of somebody who signed out.)
         if (went.way.some((at) => at.startsWith("ex/") && !at.startsWith("ex/common/"))) note(one.tag, `after Home's sign-out the node still SERVED the exchange's page at its own address to that browser (a session of that host outlives the sign-out: outside Ex); the page drew nothing and handed the tab to Home, which knew nobody`);
         await shot(one, tab, "b9-signed-out");
         await tab.close();
         await one.page.bringToFront();
-        return `the way: ${went.way.join(" → ")}${enteredBy(went)}; ended: ${went.ended}${went.ended === "Home" ? `, as ${st.account ?? "nobody"}` : ""}, at ${where}; ${shown}; presses on the way: ${went.presses.length}`;
+        return `the way: ${went.way.join(" → ")}${enteredBy(went)}; ended: ${went.ended}${went.ended === "Home" ? `, as ${st.account ?? "nobody"}` : `, to come back to "${back}"`}, at ${where}; ${shown}; presses on the way: ${went.presses.length}`;
     }, { fatal: false });
     const C = freeName("thr");
     await step(one, "B9 another person signs up in the browser ONE signed out of: under Home's dock the exchange shows them nothing of ONE's, and its own address in a tab is handed to Home as them, with their figures and never ONE's", async () => {
@@ -1219,7 +1254,7 @@ try {
         await signOut(one);
         one.markPrompts();
         await signIn(one, A);
-        const frame = await openFromMenu(one, "ex");
+        const frame = await openApp(one, "ex");
         await frame.locator("#strip #pair").waitFor({ timeout: T });
         exOne = ex(one, one.page, frame);
         const { said } = await figures([["one", exOne], ["two", exTwo]], "after signing in again");

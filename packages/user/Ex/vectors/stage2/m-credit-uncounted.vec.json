@@ -3,7 +3,7 @@
   "name": "m-credit-uncounted",
   "rules": ["23", "M1", "I9"],
   "note": "A deposit `ex` did not make stays uncounted until an action of its owner reads the position: carol's 200 into bob's row are in `me.margin` at the end and in no position (the final queries show both), because bob did nothing after it.",
-  "config": { "max_levels": 32, "open": 1 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 1 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -37,7 +37,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -149,10 +149,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000" } }
+            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },

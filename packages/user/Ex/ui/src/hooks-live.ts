@@ -17,6 +17,7 @@ import balancesQuery from "./queries/balances.graphql";
 import bookQuery from "./queries/book.graphql";
 import candlesQuery from "./queries/candles.graphql";
 import hasPermissionQuery from "./queries/has-permission.graphql";
+import historyStateQuery from "./queries/history-state.graphql";
 import historyQuery from "./queries/history.graphql";
 import marketQuery from "./queries/market.graphql";
 import marketsQuery from "./queries/markets.graphql";
@@ -56,7 +57,7 @@ const orderArg = (o: H.OrderInput): Methods["place_limit"]["args"]["order"] => (
 }); // prettier-ignore
 
 const NOT_OPEN = "margin not open";
-const NO_QUOTE: H.Quote = { base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, reach: null, refused: null };
+const NO_QUOTE: H.Quote = { base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, least_take: 0n, reach: null, refused: null };
 const notOpen = (): Promise<H.Receipt> => Promise.resolve({ state: "REFUSED", id: null, refused: NOT_OPEN });
 /** A stage 2 query on a network without stage 2: answered once, with what an account without margin has. */
 const fixed =
@@ -109,6 +110,8 @@ export const hooks: H.ExHooks = {
             undefined,
             (unread) => ({ unread }),
         ),
+    // (Where the history itself could not be read, `history` says so: this then claims nothing.)
+    history_state: live<H.HistoryState>(historyStateQuery, {}, "historyState", { behind: false, failed: null }),
     has_permission: (token) => live<H.Permission>(hasPermissionQuery, { token }, "hasPermission", { read: false, deposit: false }),
     // ---- previews
     // (A press of the form's button waits for these two, so each ALWAYS answers: where the plugin could not, the

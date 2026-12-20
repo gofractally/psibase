@@ -3,7 +3,7 @@
   "name": "tie-covers-per-action",
   "rules": ["21", "P", "K1"],
   "note": "Rule 21 (run 5, the coordinator's 22:30 decision, G): every action has at least one cover step to its name: `coversPerAction` is from 1 to 8. The defaults with `coversPerAction` 0 are `bad params`; with 1 they are taken; 0 is refused also where nothing can be borrowed (`debtLimitPpm` 0: the smallest reading, the text does not say otherwise); 8 is taken and 9 is not; a market's own parameters are held to the same (market 1: 0 refused, 1 taken). (Planted: 0 is taken.)",
-  "config": { "max_levels": 32, "open": 0 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 0 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -604,10 +604,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000" } }
+            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },

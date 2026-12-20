@@ -3,7 +3,7 @@
   "name": "rejected-proxy-rule",
   "rules": ["3", "tokens C3"],
   "note": "MODEL ONLY. Rule 3's proxy clause by itself: a token with all three settings that may proxy ACCEPT (5) or TRANSFER (6) is `token not listable`; another proxy bit (10) does not matter. Tokens creates no such token (a proxied token keeps take, freeze and cancel), so no chain can play this; the clause stays in the rule as a second lock.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true },
@@ -44,7 +44,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 10, 2, 1000, 11, 4, 0]
+            "fields": [1, 10, 2, 1000, 11, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -74,10 +74,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000000", "quote": "1000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000" } }
+            "market": { "pool": { "base": "1000000", "quote": "1000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000", "product": "1000000000000" } }
           }
         }
       },

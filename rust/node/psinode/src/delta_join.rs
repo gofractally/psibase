@@ -459,7 +459,7 @@ fn join_from(
     // P: the id of the bytes the peer gave
     let theirs = psibase::packed_header_block_id(&header)
         .map_err(|e| format!("{address}: the header of block {number}: {e}"))?;
-    let header: psibase::BlockHeader = psibase::exact_pssz(&header)
+    psibase::exact_pssz::<psibase::BlockHeader>(&header)
         .map_err(|e| format!("{address}: the header of block {number}: {e}"))?;
     if theirs != trusted {
         return Err(format!(

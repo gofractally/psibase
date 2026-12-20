@@ -3,7 +3,7 @@
   "name": "create-first-shares",
   "rules": ["3", "I4", "I5"],
   "note": "The first shares are the base amount (TS 3), whatever the quote; the share token is the next token id and has the base's precision.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 3000, 3, 4, 0]
+            "fields": [1, 1, 2, 3000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -61,7 +61,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [2, 2, 1, 2000, 4, 4, 0]
+            "fields": [2, 2, 1, 2000, 4, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -90,10 +90,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "20000", "quote": "1000000", "feeBase": "0", "feeQuote": "0", "shares": "20000" } }
+            "market": { "pool": { "base": "20000", "quote": "1000000", "feeBase": "0", "feeQuote": "0", "shares": "20000", "product": "20000000000" } }
           }
         }
       },
@@ -112,10 +112,10 @@
         }
       },
       {
-        "query": "public { market(id: 2) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 2) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000000", "quote": "20000", "feeBase": "0", "feeQuote": "0", "shares": "1000000" } }
+            "market": { "pool": { "base": "1000000", "quote": "20000", "feeBase": "0", "feeQuote": "0", "shares": "1000000", "product": "20000000000" } }
           }
         }
       },

@@ -106,6 +106,7 @@ describe("each query of the contract is one prepared live query, and its answer 
         balances: () => hooks.balances(null),
         "wallet-tokens": () => hooks.wallet_tokens,
         history: () => hooks.history(null, null, null, 20, null),
+        "history-state": () => hooks.history_state,
         "has-permission": () => hooks.has_permission(1),
         quote: () => hooks.quote({ market: 1, mode: "SPOT", side: "BUY", amount: 15000n, limit: { quote: 19n, base: 10n }, kind: "STANDARD", expires: null, auto: false }, null),
         "pool-entry": () => hooks.pool_entry(1, 100000n, 0n),
@@ -172,6 +173,9 @@ describe("each query of the contract is one prepared live query, and its answer 
     it("a preview: where it rests is a grid price, the typed price an exact fraction", () => {
         const quote = answered("quote", opens.quote() as H.Live<H.Quote>).value;
         expect([typeof quote.rests, typeof quote.at_most, typeof quote.levels, quote.refused]).toEqual(["bigint", "bigint", "number", null]);
+        // (The two figures the form says, whole numbers of atoms: a limit order's minimum and a market order's least.)
+        const figures = cases.quote.data.quote as { minimum: number; leastTake: number };
+        expect([quote.minimum, quote.least_take, figures.minimum > 0 && figures.leastTake > 0]).toEqual([big(figures.minimum), big(figures.leastTake), true]);
         expect(Object.keys(quote.rests_at!).sort()).toEqual(["m", "x"]);
         const parsed = answered("parse-price", hooks.parse_price(1, "SELL", "205.5")).value!;
         expect(parsed.limit.quote * 1000n).toBe(parsed.limit.base * 2055n);
@@ -250,6 +254,20 @@ describe("a live query", () => {
         expect(rowsOf(seen[3]).length).toBeGreaterThan(0);
     });
 
+    it("the history's state is the plugin's own answer: behind, and the words of a read that failed", () => {
+        // (The bytes are the plugin's own: its answers where the index had not said her trade, and where the read did not come.)
+        const told = fixture as unknown as Record<"history-state-behind" | "history-state-failed", { answer: string; data: { historyState: { behind: boolean; failed: string | null } } }>;
+        const host = play();
+        const seen: H.HistoryState[] = [];
+        hooks.history_state((answer) => seen.push(answer));
+        const hand = (answer: Uint8Array) => host.opened[0].onItem({ block: 9, pending: false, followed: true, answer });
+        hand(bytes(told["history-state-behind"].answer));
+        hand(bytes(told["history-state-failed"].answer));
+        const words = told["history-state-failed"].data.historyState.failed!;
+        expect(words.length).toBeGreaterThan(0);
+        expect(seen).toEqual([{ behind: true, failed: null }, { behind: false, failed: words }]);
+    });
+
     it("the wallet's list: null where the wallet has not let this app read, and where no answer can be had; never an empty list of either", () => {
         // (The bytes are the plugin's own: its answer where the wallet has not let it read.)
         const told = fixture as unknown as { "wallet-tokens-unread": { answer: string; data: { walletTokens: null } } };
@@ -276,7 +294,7 @@ describe("a live query", () => {
         for (const query of host.opened) query.onItem({ block: 9, pending: false, followed: true, answer: new Uint8Array([2]) });
         expect(quotes.length).toBe(1);
         expect(quotes[0].refused?.length).toBeGreaterThan(0);
-        expect({ ...quotes[0], refused: null }).toEqual({ base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, reach: null, refused: null });
+        expect({ ...quotes[0], refused: null }).toEqual({ base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, least_take: 0n, reach: null, refused: null });
         expect(prices).toEqual([null]);
         // (And the plugin's own answers are what they were.)
         host.opened[0].onItem({ block: 9, pending: false, followed: true, answer: bytes(cases.quote.answer) });

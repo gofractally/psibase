@@ -148,6 +148,10 @@ const done = async (w, name) => {
     if (SHOTS) await w.page.screenshot({ path: path.join(SHOTS, name.replace(/[^a-z0-9]+/gi, "-") + ".png"), fullPage: true });
     await w.page.close();
 };
+/** A picture of THE WINDOW as it is at this point of a walk (not the whole page): what a person sees then. */
+const shot = async (w, name) => {
+    if (SHOTS) await w.page.screenshot({ path: path.join(SHOTS, name.replace(/[^a-z0-9]+/gi, "-") + ".png") });
+};
 const num = (text) => Number(text.replace(/[^0-9.]/g, ""));
 
 // ----------------------------------------------------------------- stage 1
@@ -276,6 +280,14 @@ async function stage1(context, narrow, scheme, tag) {
     await w.targets("the market form");
     await w.press("#go");
     await w.toast("Bought 0.05 BTC");
+    // the market minimum: a sale under the exchange's least (0.0001 BTC) is told its figure while it is typed, and a press sends nothing
+    await w.press(".sides .s");
+    await w.type("#amount", "0.00005");
+    await w.until("the market minimum is said", async () => (await w.text("#msg")) === "Minimum 0.0001 BTC");
+    await w.press("#go");
+    await w.until("the press is answered", async () => !(await page.isDisabled("#go")));
+    ok((await w.text("#msg")) === "Minimum 0.0001 BTC" && ((await w.count("#toast")) === 0 || !(await w.text("#toast")).startsWith("Sold")), "a sale under the market minimum was sent");
+    await w.press(".sides .b");
     await w.press(".types button:nth-child(1)");
 
     // keys alone reach the form's controls
@@ -340,6 +352,11 @@ async function stage1(context, narrow, scheme, tag) {
     await w.atab("history");
     const hist = () => w.count("#acct tr[data-seq]");
     ok((await hist()) >= 25, "fewer than a page of history");
+    // first the person's resting orders (what rests, what is to collect), above the lines; what was collected above
+    // is a line that names its order
+    ok((await w.count("#hresting tr[data-resting]")) >= 1, "the history does not begin with the resting orders");
+    ok(await page.evaluate(() => document.querySelector("#hresting").getBoundingClientRect().bottom <= document.querySelector("#hlines").getBoundingClientRect().top), "the resting orders are not above the lines");
+    ok(/^#\d+$/.test(await w.text('#hlines tr[data-what="PAYOUT"] [data-order]')), "a payout's line does not name its order");
     ok((await w.mock("exMock.asked.history.length")) === 0, "an older page was asked for before More");
     const shown = await hist();
     await w.press("#morehistory");
@@ -382,6 +399,14 @@ async function stage1(context, narrow, scheme, tag) {
     await w.press("#ok");
     await w.toast("Exited pool");
     await w.until("one share fewer", async () => Math.abs((await shares()) - (s0 + get - 1)) < 0.0002);
+    // the entry and the exit are lines of the history, each with what was pooled of both tokens
+    await w.atab("history");
+    await w.until("the pool's lines", async () => (await w.count('#hlines tr[data-what="EXIT"]')) > 0 && (await w.count('#hlines tr[data-what="ENTER"]')) > 0);
+    for (const [what, word] of [["ENTER", "Enter pool"], ["EXIT", "Exit pool"]]) {
+        const cells = await page.locator(`#hlines tr[data-what="${what}"]`).first().locator("td").allInnerTexts();
+        ok(cells[1] === word && /^[\d,.]+ BTC \+ [\d,.]+ USD$/.test(cells[3]), `the history's ${word} line says "${cells[1]}", "${cells[3]}"`);
+    }
+    await w.atab("pool");
     // BTC/USD's shares have a market: they can be sold now
     ok((await w.count('[data-pool="market"]')) === 0, "a market for these shares exists, yet making one is offered");
     await w.press('[data-pool="sell"]');
@@ -396,7 +421,7 @@ async function stage1(context, narrow, scheme, tag) {
     await w.press('#picker [data-mk="2"]');
     await w.atab("pool");
     await w.press('[data-pool="join"]');
-    await w.type("#p-quote", "8000"); // (a market's first pool is at least one whole token: more than one share is entered for)
+    await w.type("#p-quote", "8000"); // (8,000 USD: more than one share is entered for)
     await w.until("the entry's preview", async () => /shares$/.test(await w.text("#p-shares")) && (await w.text("#p-conv")).endsWith("USD"));
     await w.press("#ok");
     await w.toast("Entered pool");
@@ -477,6 +502,41 @@ async function states(context, narrow, tag) {
     await w.until("the one pressed is cancelled", async () => (await w.count("#acct tr[data-mark]")) === 2);
     ok((await w.count('#acct tr[data-mark="9102"]')) === 1 && (await w.count('#acct tr[data-mark="9110"]')) === 1, "the wrong orders were cancelled");
     await done(w, `${tag} expiring`);
+
+    // The history while the person's last action is not in it yet: marked, and never as if it were all; the person's
+    // press reads it. In each scheme: the picture "history not live" is the window WHILE the mark stands, and the one
+    // "history behind" is the whole page at the end, on the History tab, after the presses.
+    for (const scheme of SCHEMES) {
+        w = await open(context, `tick=off&index=behind&scheme=${scheme}`, narrow);
+        await w.section("order");
+        await w.press(".types button:nth-child(2)");
+        await w.type("#amount", "0.01");
+        await w.press("#go");
+        await w.toast("Bought");
+        await w.atab("history");
+        const newest = () => w.page.locator("#hlines tbody tr").first().getAttribute("data-seq");
+        const was = await newest();
+        ok((await w.text("#acct #notlive .badge")) === "Not live", "a history that may lack the person's last action is not marked");
+        // (The mark and its press are in the window together with the tab just pressed and the head of the list they
+        // are about: a person on the History tab sees both without looking for them.)
+        await w.see("#acct #reread");
+        const unseen = await w.page.evaluate(() => ["#atabs [data-atab=history]", "#acct #notlive .badge", "#acct #reread", "#acct #hresting thead"].filter((s) => { const b = document.querySelector(s).getBoundingClientRect(); return !(b.width > 0 && b.top >= 0 && b.bottom <= innerHeight && b.left >= 0 && b.right <= innerWidth); })); // prettier-ignore
+        ok(unseen.length === 0, `not in the window with the mark: ${unseen.join(", ")}`);
+        await shot(w, `${tag} history not live ${scheme}`);
+        await w.press("#acct #reread");
+        await w.until("the trade's line", async () => (await w.count("#acct #notlive")) === 0 && (await newest()) !== was);
+        ok((await w.text("#hlines tbody tr:first-child")).includes("Bought"), "the line read is not the trade");
+        // All her orders in the market cancelled in one: ONE line of what they paid, which names no order.
+        await w.atab("orders");
+        await w.press("#cancelall");
+        await w.toast("Orders cancelled");
+        await w.atab("history");
+        await w.press("#acct #reread");
+        await w.until("the cancel's line", async () => (await w.text("#hlines tbody tr:first-child")).includes("Cancelled orders paid out"));
+        ok((await w.count("#hlines tbody tr:first-child [data-order]")) === 0, "the line of a cancel-all names an order");
+        await w.overflow("the history with the cancel's line");
+        await done(w, `${tag} history behind ${scheme}`);
+    }
 }
 
 // ----------------------------------------------------------------- stage 2

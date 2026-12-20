@@ -3,8 +3,8 @@
 The contract is `mocks/trade/build/` (`actions.md`, `service.schema`, `live.md`,
 `tokens-contract.md`, `vectors/README.md`). This build follows change lists (1) to (10) for the
 service `ex` and for the queries that `ex+1` can answer from `ex`'s own tables, and the index
-service `ex+2` (trades, candles, pool points, a market's `last`, `prevClose`, `day`,
-`indexBlock`; its tape by list (16): see "The index service"), and list (17)(i): a trade named
+service `ex+2` (trades, candles, pool points, a market's `last`, `prevClose`, `day`; its
+tape by list (16): see "The index service"), and list (17)(i): a trade named
 in every transfer of it. Since H2 (2026-12-18) it stands on step 3's token service: see "On the
 real tokens of step 3".
 
@@ -253,25 +253,48 @@ and what `ex` does with it:
   chain's databases to `db` and asks the node itself for an index thread's, which the node
   refuses an unprivileged service ("service may not open databases"); `ex+1` therefore calls
   `db.open` by name and imports the handle.
-- The index is read ONE BLOCK LATE (`indexBlock` says which block it holds).
+- A TRANSACTION reads the index ONE BLOCK LATE. A QUERY reads it as of the block it is
+  answered at, like the service's own rows: the index of a block is part of that block's state
+  (found 2026-12-19; held by the join, `tests/src/join/fold.rs`,
+  `her_own_trade_is_in_her_history_as_of_its_own_block...`; the node's notes say the same,
+  `rust/node/psinode-native/INDEX-THREADS.md`, "The block before, case by case"). These notes
+  said "read one block late" of both.
+- GONE FROM THE QUERIES (2026-12-19): `tradesAfter` and `indexBlock`. Both served the plugin's
+  once-more ask after a load (live.md 2.4 as it was), which guarded against an index a block
+  behind its query: a state a query is never in. With that ask gone nothing called either
+  (not the plugin, the page or the terminal view), so both left `ex+1`, with `TradeTail`, the
+  ring's `after` and `oldest` (`ex_index::tape`), and their tests.
+- GONE WITH THEM, WHAT NOBODY READ (2026-12-19, its own commit):
+  (1) `ex+2`'s HEAD ROW (the block of the last record taken, 16 bytes rewritten a record) and
+  its table: no query read it once `indexBlock` was gone. The people's two tables took the
+  numbers 4 and 5 (the table macro allows no gap).
+  (2) `fee` in the ring's record, and `Trade.fee` in the queries. Searched, in all of this
+  package and outside it: the plugin asked `trades` for `fee` and used it in one place only,
+  the fee sums of the OPEN pool point, which it makes from trades it HEARS (event 3's own
+  `fee`), never from a row of the tape; the shape the plugin gives its views for a trade
+  (`client-plugin/api/src/live.rs`) never had a fee, so the page, its dummy and the terminal
+  view could not show one; the tests that read it held it equal to event 3's.
+  STAYS: event 3's `fee`; the hand-over record's `fee`, from which `ex+2` makes the pool
+  points' fee sums and the taker's own line; `fee` of a person's line (`me.history`).
+  The ring's record went from 42 bytes to 34 and N from 194 to 240 (the next section).
 - NO QUERY SCANS. The tape is ONE row a market, read by its key (the next section). Every
   other list is one seek and a run of rows in key order, and everything is bounded per market.
   Bytes are key plus packed value, measured (the lines `MEASURE` of `tests/src/indexed.rs`):
 
   | Query | Index (key) | Kept per market | Cost of a trade |
   |---|---|---|---|
-  | `trades`, `tradesAfter` | tape (market) | 1 row: a ring of the newest 194 trades | the row put back, 8,177 bytes (key 15 + value 8,162), one record of it changed |
+  | `trades` | tape (market) | 1 row: a ring of the newest 240 trades | the row put back, 8,189 bytes (key 15 + value 8,174), one record of it changed |
   | `candles`, `Market.day` | candles (market, interval, start) | newest 1,440 of each of 6 intervals | 6 rows of 84 bytes rewritten: 504 |
   | `poolPoints` | points (market, interval, start) | newest 1,440 of each of 6 intervals | 6 rows of 76 bytes rewritten: 456 |
   | `Market.last`, `prevClose`, `indexed` | markets (market) | 1 row | 111 bytes rewritten |
-  | `indexBlock` | head | 1 row for the service | 16 bytes rewritten |
 
-  A trade: 15 rows written, 9,264 bytes; none of them is a new row but the ring at a market's
+  A trade: 14 rows written, 9,260 bytes (16 rows and 9,383 bytes with the taker's own head
+  and line row, "A person's own lines"); none of them is a new row but the ring at a market's
   first trade, and a candle and a point when an interval starts (160 bytes an interval, until
-  its 1,440 are there). A pool change without a trade: 8 rows, 583 bytes. A market at its
-  bounds holds 17,282 rows, 1,390,688 bytes (1.39 MB), whatever is traded. The service's own
-  cost per trade besides: the 74 bytes of the record in the block and one row (the seq counter,
-  list 8).
+  its 1,440 are there). A pool change without a trade: 7 rows, 567 bytes. A market at its
+  bounds holds 17,282 rows, 1,390,700 bytes (1.39 MB), whatever is traded. The service's own
+  cost per trade besides: the 91 bytes of the record in the block (74 before it named its
+  sender, their line and the order) and one row (the seq counter, list 8).
 - `Px` packs to 6 bytes in pssz as a member struct (list 14 says 5: `m` 4 and `x` 1; the sixth
   is the packing's, for a struct inside a struct). The ring's own price (`TapePx`) is a
   fixed-layout record and packs to the 5.
@@ -285,28 +308,27 @@ in 8kb circular buffer in a single row in the DB".
   psio's derives, nothing packed by hand:
 
   ```
-  TapeRow   { market: u32, written: u64, ring: [TapeTrade; 194] }                           8,162 bytes
-  TapeTrade { seq: u64, time: u32, side: u8, base: u64, quote: u64, fee: u64, px: TapePx }     42 bytes
-  TapePx    { m: u32, x: i8 }                                                                    5 bytes
+  TapeRow   { market: u32, written: u64, ring: [TapeTrade; 240] }                 8,174 bytes
+  TapeTrade { seq: u64, time: u32, side: u8, base: u64, quote: u64, px: TapePx }     34 bytes
+  TapePx    { m: u32, x: i8 }                                                          5 bytes
   ```
 
   `TapeTrade` and `TapePx` are fixed-layout records (`definition_will_not_change`: a record's
-  bytes are its fields' and nothing else, 8 + 4 + 1 + 8 + 8 + 8 + 5 = 42), and an array of them
+  bytes are its fields' and nothing else, 8 + 4 + 1 + 8 + 8 + 5 = 34), and an array of them
   is its records one after another. The row is an ordinary table row (an extensible record: a
-  2-byte header, then 4 + 8 + 194 x 42). So the value is 8,162 bytes WHATEVER it holds: the
+  2-byte header, then 4 + 8 + 240 x 34). So the value is 8,174 bytes WHATEVER it holds: the
   size is exact, not a bound, and no test has to search for a worst content. Under its key
-  (15 bytes) the row is 8,177.
-- N = 194 (`tape::TAPE`), the most records for which the packed value is at most 8,192 bytes
-  (`tape::ROW_BOUND`): a 195th would make it 8,204. The seven fields cannot be under 42 bytes
-  as fixed-size fields, and 195 x 42 = 8,190 leaves 2 bytes: 195 would fit only in a row that
-  holds nothing but a 2-byte cursor, with no market (a table's key is taken from its row), no
-  count of trades (which `known` needs) and no header. The plain table row was taken, at the
-  price of that one record.
+  (15 bytes) the row is 8,189.
+- N = 240 (`tape::TAPE`), the most records for which the packed value is at most 8,192 bytes
+  (`tape::ROW_BOUND`): a 241st would make it 8,208. The six fields cannot be under 34 bytes
+  as fixed-size fields, and 241 x 34 = 8,194 is over the bound by itself: no row of any shape
+  holds a 241st. (While a record held the trade's `fee` it was 42 bytes and N was 194, the row
+  8,162: "GONE WITH THEM" above.)
 - THE RING: `written` counts the market's trades ever written, and trade k (from 0) lies in slot
-  `k mod 194`. The row has all its slots from the market's first trade (the unused ones are
+  `k mod 240`. The row has all its slots from the market's first trade (the unused ones are
   zero records), so it never changes size, and a trade's work is the same at the first wrap
   and the thousandth.
-- A TRADE WRITES IN PLACE: `ex+2` reads the row's bytes, overwrites one 42-byte record and the
+- A TRADE WRITES IN PLACE: `ex+2` reads the row's bytes, overwrites one 34-byte record and the
   count through psio's mutable view (`PsszMutView`; pssz-spec section 17: a fixed-size value
   overwritten in place leaves the bytes canonical), and puts the bytes back. No other record is
   unpacked or packed. The row is still put back WHOLE: the service's `kv_put` takes a value, not
@@ -314,8 +336,7 @@ in 8kb circular buffer in a single row in the DB".
 - THE ROW IS MADE BY A MARKET'S FIRST TRADE, whole (`TapeRow::empty`, packed once by the
   coder). The other choice, with the market (its first record is the pool `createMarket`
   makes), would put 8 KB under every market made, traded or not, and `createMarket` has no fee
-  of its own in stage 1. A market that never trades holds no ring; `trades` of it is empty and
-  `tradesAfter` says `known: true` with no rows.
+  of its own in stage 1. A market that never trades holds no ring; `trades` of it is empty.
 - TABLE 0: the ring took the number of the table it replaces (`TradeTable`, one row a trade,
   key (market, seq)): the table macro allows no gap in the numbers. On a chain that ran the old
   index, the old rows would lie on under table 0 as dead rows (the ring's key, a market alone,
@@ -326,31 +347,26 @@ in 8kb circular buffer in a single row in the DB".
   `Trade.levels` in the queries, and the same two fields of the hand-over record (event 3
   keeps both). Nothing else is kept per trade anywhere: candles, points, `last`, `prevClose`,
   `day`, `handed` and `done` are as they were.
-- THE QUERIES READ ONE ROW EACH: the market's ring by its key, 8,162 bytes of value under 15 of
-  key: no seek and no run (and `indexBlock`, where asked, the head row as before).
+- THE QUERY READS ONE ROW: the market's ring by its key, 8,174 bytes of value under 15 of
+  key: no seek and no run.
   `trades(market, last, before)`: the ring's records under `before`, newest first, at most
   `last` and at most 100; a page older than the ring's oldest record is empty.
-  `tradesAfter(market, after)`: the records after `after`, oldest first. The ring holds 194,
-  under the 500 a call may give, so `more` is never true (it is answered as the schema asks).
-- `known`, THE READING TAKEN: `known` is false when the ring HAS DROPPED a trade and `after` is
-  older than its oldest record's seq; true otherwise, and for a market with no ring. So `known:
-  true` says exactly "`rows` are every trade after `after`". List (16) says "`known: false`
-  when `after` is older than the ring's oldest"; to the letter that is also false for `after:
-  0`, or any seq before the market's first trade, on a ring that has lost nothing, where the
-  answer IS everything. `after` need not be a trade's seq (the plugin asks from 0 and from its
-  own mark, a block's last seq). This is the rule `MockEx` already had, and it CHANGES what
-  the service said before the ring: `known` was then "`after` is a record of the tape", false
-  for 0 and for a block's last seq.
+  (`tradesAfter(market, after)`, with its `known` and `more`, is gone: see "GONE FROM THE
+  QUERIES" above.)
 - WHAT FOLLOWED outside the two services: `MockEx` (`mock-backends/src/ex.rs`, the stand-in of
-  the plugin's and the terminal view's tests) keeps 194 (`TAPE_KEPT`, a copy by hand of
-  `tape::TAPE`: no test of this package holds the two equal), a trade row without `poolBase`
-  and `levels`, and the `known` rule it had. The plugin's wire type for a trade never read the
+  the plugin's and the terminal view's tests) keeps 240 (`TAPE_KEPT`, a copy by hand of
+  `tape::TAPE`, held equal by the join, `tests/src/join/wire.rs`; the page's dummy has the
+  same copy, held by `ui/src/hooks-dummy.test.ts`), and a trade row without `fee`, `poolBase`
+  and `levels`. The plugin's wire type for a trade never read the
   two fields. The picture's own 500 (`client-plugin/src/picture.rs`) stays: it is the device's
   bound on what it has heard, which live.md 5 calls its own; only its comment said the node
   keeps as many. The shared vectors and the model hold events, not index rows: unchanged.
-- BEFORE AND AFTER, the tape of 500 rows as built (1def3618d1) and the ring:
+- BEFORE AND AFTER, the tape of 500 rows as built (1def3618d1) and the ring AS IT WAS FIRST
+  BUILT (194 records of 42 bytes, `ex+2`'s head row written, the record without its sender).
+  Now (the table above): 14 rows and 9,260 bytes a trade, the ring's row 8,189, a market at
+  its bounds 1,390,700 bytes, the record 91 bytes.
 
-  | | One row a trade, 500 kept | The ring |
+  | | One row a trade, 500 kept | The ring, as first built |
   |---|---|---|
   | Rows written by a trade | 15 | 15 |
   | Rows removed by a trade, at most | 13 | 12 |
@@ -371,21 +387,20 @@ in 8kb circular buffer in a single row in the DB".
 - THE TESTS (`tests/src/indexed.rs`), each with the planted faults that turn it red
   (`build/runs/faults.py` plants one at a time in `ex+2` or `ex+1` and runs that one test;
   the first four need no chain and run on the service's own functions):
-  - `the_ring_row_is_the_most_records_that_fit_in_8192_bytes`: N one too many (195, "the row is
-    8204 bytes"); N one too few (193, "has room for one more record").
+  - `the_ring_row_is_the_most_records_that_fit_in_8192_bytes`: N one too many (241, "the row is
+    8208 bytes"); N one too few (239, "has room for one more record").
   - `the_ring_holds_exactly_the_newest_trades_in_order` (N - 1, N, N + 1 and 3N + 5 trades): a
     trade written one slot on; the wrap overwriting the newest; the count not raised.
   - `a_page_of_trades_goes_back_across_the_wrap`: the order reversed; `before` taken as "up to
     and with".
-  - `trades_after_knows_the_rings_oldest_and_not_what_has_left`: `known` for a seq that has
-    left; the ring's oldest not known; not known while nothing has left.
   - `the_tape_the_candles_and_the_points_are_what_was_traded` (a chain; every row against event
-    3's own fields): a record's `quote` and `fee` swapped; the block's time left out; the ring
+    3's own fields): a record's `base` and `quote` swapped; a buy's fee left out of its
+    point's sum (the fee is in no record of the ring now); the block's time left out; the ring
     put under another market's key; the ring started again by every trade; `trades` without
-    its `before`; `tradesAfter` with the rows of another seq.
+    its `before`.
   - `only_the_newest_trades_candles_and_points_are_kept` (a chain; the stored row's bytes after
-    1, N - 1, N and N + 1 trades, and the ring after 1,445): a page of more than 100; `known`
-    true whatever the seq; the gas limit under the worst record (a).
+    1, N - 1, N and N + 1 trades, and the ring after 1,445): a page of more than 100; the gas
+    limit under the worst record (a).
   - `a_markets_first_trade_makes_its_ring_when_its_points_are_full` (a chain): the gas limit
     under record (b).
 
@@ -416,8 +431,8 @@ in 8kb circular buffer in a single row in the DB".
   not take the request, and then the whole action is refused).
 - So it is made impossible by construction, not caught afterwards:
   1. The work of one record is FIXED: one market row read and, for a trade, the market's ring
-     row (8,162 bytes from its first trade on); where the record carries the sender's line,
-     their head read; at most 17 rows written and 12 removed, every key and value of a fixed
+     row (8,174 bytes from its first trade on); where the record carries the sender's line,
+     their head read; at most 16 rows written and 12 removed, every key and value of a fixed
      size. Nothing a trader chooses adds work: not the levels crossed, not amounts, not the
      market, not the time, not how many trades the ring holds (one record is overwritten where
      it lies), not how many lines the sender has (one row is put where it lies). A record only
@@ -427,19 +442,24 @@ in 8kb circular buffer in a single row in the DB".
   2. The WORST record takes the dearest branch of each, and there are two to measure, because
      a market's first trade cannot have a list of candles to trim:
      (a) a trade that starts a new candle and a new point in all six intervals with all twelve
-     lists full: 15 rows written, 12 removed, the ring written in place;
+     lists full: 14 rows written (16 with the taker's head and line row), 12 removed, the ring
+     written in place;
      (b) a market's FIRST trade, which packs the ring row whole, with its six lists of points
-     full (pool changes only, before): 15 rows written, 6 removed.
-     MEASURED by bisection on the stated gas (`build/runs/gas2.txt`, 2026-12-19), with the
-     ring, the 91-byte record and the taker's own line (bob takes every trade of the test, so
-     in (a) his line goes over his oldest, and (b) is also his first line): (a) recorded at
-     722,500 gas, lost at 721,250; (b) recorded at 662,890, lost at 662,031. Before the line
-     (the 74-byte record) they were 678,750 and 615,078; with one row a trade (500 kept) the
+     full (pool changes only, before): 14 rows written (16 likewise), 6 removed.
+     MEASURED by bisection on the stated gas (`build/runs/gas2.txt`), with the ring, the
+     91-byte record and the taker's own line (bob takes every trade of the test, so in (a) his
+     line goes over his oldest, and (b) is also his first line). LAST ON 2026-12-20, at the
+     merge with head 9a13cbc66c, with the writer as it is (no head row of `ex+2`'s own, the
+     ring's record without its fee, the pool's lines): (a) recorded at 707,031 gas, lost at
+     706,250; (b) recorded at 655,781, lost at 654,765. On 2026-12-19, when a record still
+     wrote `ex+2`'s own head row (one row more, 16 bytes) and the ring's row was 12 bytes
+     shorter, they were 722,500 (lost at 721,250) and 662,890 (lost at 662,031); before the
+     line (the 74-byte record) 678,750 and 615,078; with one row a trade (500 kept) the
      worst was (a) at 691,250. (A pool change is cheaper than either: no candle, no ring. A
      record handed for a line alone is measured below, "A person's own lines".)
   3. `ex` states 1,000,000 gas a record (`index::GAS`), as before the ring. THE RULE FOR A
      LIMIT: the measured worst leaves at least a quarter of the limit unused. Here it leaves
-     27.75% (the limit is the measured worst and 38%). The margin is for the compiled code,
+     29.3% (the limit is the measured worst and 41%). The margin is for the compiled code,
      the only thing the count depends on: another compiler or library version moves it; no
      data does.
   4. The test `only_the_newest_trades_candles_and_points_are_kept` runs (a) five times (1,445
@@ -462,15 +482,14 @@ in 8kb circular buffer in a single row in the DB".
 - THE CHECK THAT SHOWS A LOSS (built): `ex` counts the records it hands over, per market
   (`PoolRow.handed`; not the seq counter, which is one number for the service and counts
   trades only), and `ex+2` counts the records it indexed (`MarketRow.records`). The query
-  `public { indexed(market: N) { handed done } }` gives both: two row reads. `done` is read one
-  block late, so right after an action of the market it is behind by that block's records;
-  a block later the two are equal unless a record was lost, and they then stay apart for good.
+  `public { indexed(market: N) { handed done } }` gives both: two row reads, as of the block
+  the query is answered at. The two are equal unless a record was lost, and they then stay
+  apart for good. (These notes said `done` is a block behind right after an action: it is not,
+  for a query; see "A TRANSACTION reads the index ONE BLOCK LATE" above.)
   COST: 8 bytes in the market's pool row, which every action that hands a record over already
   writes, and 8 bytes in `ex+2`'s market row, which every record already rewrites: no new row
   and no new write. Tests: the worst-record test asks it first (1,446 handed, 1,446 done), and
   with the gas limit planted too low it is that line that fails ("records were lost").
-- `tradesAfter.more` can never be true while the ring holds 194 and a call gives 500; it is
-  answered as the schema asks.
 - `prevClose`: the `px` of the last trade before the day of the newest one, or, when nothing
   has traded today, of the newest one. `day`: the D1 candle of today, null without one.
 - Lists 13 and 14: `last`, `prevClose` and a candle's open, high, low, close are the trade's
@@ -486,7 +505,8 @@ in 8kb circular buffer in a single row in the DB".
 - WHAT IS KEPT. For each account that ever took or was paid: ONE HEAD ROW (`PersonTable`, key the
   account: how many lines it ever wrote) and ONE ROW A LINE (`LineTable`, key (account, slot),
   slot = the line's number mod 148): the account's newest 148 lines (`ex_index::person::LINES`,
-  the one place that says how many). A line is one of two things the account itself did that no
+  the one place that says how many). A line is one of two things (four since 2026-12-20: "A
+  pool entered or left is a line", below) the account itself did that no
   row of `ex` keeps: it traded as the TAKER (a take; a placing that traded: the trade's own
   figures as on the tape, and the order the placing left resting), or proceeds of its orders
   were PAID to it (a claim, a cancel, a `cancelAll`: what was paid of each token; the one order,
@@ -536,23 +556,29 @@ in 8kb circular buffer in a single row in the DB".
   billing is built, each account that takes or is paid once leaves 123 bytes on every node, and
   up to 12,912 if it goes on, paid by nobody. A record adds at most one line and, once, the
   head.
-- THE GAS, measured by bisection on the stated figure (`build/runs/gas2.txt`), the record of 91
+- THE GAS, measured by bisection on the stated figure (`build/runs/gas2.txt`; last on
+  2026-12-20, at the merge with head 9a13cbc66c, with the writer as it is), the record of 91
   bytes and the sender's line with it:
   (a) the worst record (a trade that starts a new candle and a new point in all six intervals
   with all twelve lists full, the tape's ring and the taker's lines wrapping): recorded at
-  722,500, lost at 721,250 (it was 678,750 before the line);
+  707,031, lost at 706,250 (722,500 on 2026-12-19, when a record still wrote `ex+2`'s own
+  head row; 678,750 before the line);
   (b) a market's first trade with its six lists of points full, which is also the taker's first
-  line: recorded at 662,890, lost at 662,031 (it was 615,078);
-  (c) a record of kind `PAID` (the market's row, the head, one line row, the service's head
-  row): a person's first line recorded at 100,156, lost at 100,000; every line of a
-  person up to one that takes the place of their oldest (149 payouts) recorded at 100,625,
-  lost at 100,468.
+  line: recorded at 655,781, lost at 654,765 (662,890 on 2026-12-19; 615,078 before the line);
+  (c) a record of kind `PAID` (the market's row, the head, one line row): a person's first
+  line recorded at 85,156, lost at 85,000; every line of a person up to one that takes the
+  place of their oldest (149 payouts) recorded at 85,625, lost at 85,468 (100,156 and 100,625
+  on 2026-12-19, with `ex+2`'s own head row).
+  (a) and both of (c) are each about 15,000 under their figure of the day before, which is
+  what one row put less a record would save; between the two measures lie that change, the
+  ring's record without its fee, the pool's lines and the trains head took since, and they
+  were not measured apart.
   The work of a line is the same for a person's first and for every later one (the head read,
   one row put, the head put): it does not depend on 148 or on what the person holds.
   THE RULE FOR A LIMIT: the measured worst leaves at least a quarter of the limit unused.
-  `index::GAS` stays 1,000,000: (a) leaves 27.75% of it unused. `index::GAS_PAID` is 140,000:
-  (c) leaves 28.1% of it unused. A claim's sender states 140,000 gas where it stated none (a
-  record of this kind would otherwise state 1,000,000).
+  `index::GAS` stays 1,000,000: (a) leaves 29.3% of it unused. `index::GAS_PAID` stays 140,000
+  (set when (c) was 100,625): (c) leaves 38.8% of it unused. A claim's sender states 140,000
+  gas where it stated none (a record of this kind would otherwise state 1,000,000).
 - THE TESTS (`tests/src/lines.rs`; the bounds test in `tests/src/indexed.rs`, where bob takes
   all 1,445 trades), each with the planted faults that turn it red:
   - `a_persons_lines_are_their_own_takes_and_their_orders_payouts` (a chain; every figure
@@ -573,13 +599,80 @@ in 8kb circular buffer in a single row in the DB".
     more than was asked.
   - `a_payout_alone_writes_a_persons_first_line`,
     `a_payout_alone_writes_a_line_over_a_persons_oldest` (a chain; 1 and 149 payouts, each a
-    record of its own): `GAS_PAID` under the measured cost (100,000: "records were lost").
+    record of its own): `GAS_PAID` under the measured cost ("records were lost": at 100,000
+    when it was planted on 2026-12-19; since the measure of 2026-12-20 the two lose their
+    records at 85,000 and at 85,468, and 100,000 would pass).
   - `only_the_newest_trades_candles_and_points_are_kept` and
     `a_markets_first_trade_makes_its_ring_when_its_points_are_full`: `GAS` under (a) and
     under (b) ("records were lost").
 - NOT TESTED, and why: that no timer reads the history (nothing can show the absence of one;
   where the reads are made is in the plugin's notes); that the five public events carry no
   account (a rule for whoever changes `mod ui`, as above).
+
+### A pool entered or left is a line (2026-12-20)
+
+Ordered by the coordinator (list of 20 Dec): `LINE_ENTERED = 3`, `LINE_EXITED = 4`, a trailing
+`pooled` on the record, `ex+2`'s writer, `ex+1`'s kinds. A third and a fourth thing the account
+itself did that no row of `ex` keeps: it ENTERED a market's pool, it LEFT one.
+
+- WHAT THE LINE SAYS: what was POOLED, of each token, and nothing else (`time`, `market`,
+  `base`, `quote`; `seq`, `side`, `px`, `fee` and `order` are 0). ENTERED: what went into the
+  pool's rows for the shares (the action's own answer, `paidIn`). EXITED: what the shares were
+  paid out of the pool (what arrives in the leaver's balance). The line's own 55 bytes are as
+  they were: `kind` took two more values, no field was added, so no row of `ex+2` changes shape.
+- TWO CHOICES OF OURS, to be confirmed or turned:
+  1. AN ENTRY'S FIGURE IS WHAT WAS PAID IN FOR THE SHARES, not what the person's balance moved
+     by. An entry with one token sells about half of it to the pool first: the balance of the
+     token given falls by all of it, and the line says about half of it and the other token
+     beside it (2,000,000 of base given: the line says about 1,000,000 base and the quote the
+     other half bought). The two differ by the conversion, which is a trade on the tape; its
+     fee is in the entry's answer and in no line. The other choice (the net movement of each
+     token) would say a figure the pool never got and would hide the half that was converted.
+  2. `createMarket` LEAVES AN ENTERED LINE of the maker, with the two amounts it put in: the
+     creation is the pool's first entry (the dummy has always shown it so). Taking it out is
+     one expression in `rules::create_market`.
+- WHAT WRITES IT: the record the action hands anyway (`createMarket`, `enterPool`,
+  `enterInProportion`, `exitPool` each change the pool and so always handed one). The record
+  gained ONE field, its last: `pooled: Option<Pooled { base, quote }>`, present with
+  `LINE_ENTERED` and `LINE_EXITED` and with no other line. A record without it is the 91 bytes
+  it always was (pssz leaves a trailing absent optional out); with it the record is 109 bytes
+  and names its sender, as a take's does. No new record, no new kind of record, no new gas figure stated.
+  AN ENTRY THAT CONVERTED hands ONE record of kind `TRADED`: the trade's own figures for the
+  tape and the candles, as before, and `line = LINE_ENTERED` with `pooled` for the line. `ex+2`
+  writes the line from `pooled` alone.
+- THE WRITER (`ex+2`, `index`) refuses ("not a record") a pool line without `pooled`, `pooled`
+  with any other line, and a line over 4.
+- THE READ: `ex+1`'s `LineKind` has `ENTERED` and `EXITED`; nothing else of `me.history`
+  changed (same rows, same range reads, answered to the person alone).
+- WHO IS NAMED WHERE is unchanged: the five public events and the tape name nobody; the records
+  of a creation, an entry and an exit now name their sender, whom the block already names as
+  the action's sender, and only `ex+2`'s writer reads a record.
+- THE COST. Each creation, entry and exit now also writes the sender's line: the head read, one
+  line row put, the head put (87 bytes a line up to the person's 148th, 36 once for the head,
+  then 0), as a take's record does. These records state `index::GAS` (1,000,000) as before.
+  A pool change without a trade wrote 7 rows, 567 bytes; an entry or an exit now writes 9, 690.
+  MEASURED AGAIN WITH THE POOL'S LINES (2026-12-20, `build/runs/gas2.txt`; the figures are
+  under "A person's own lines", THE GAS): the two dearest records are still trades with the
+  sender's line, recorded at 707,031 and at 655,781 of the 1,000,000 stated. The second is the
+  test of 1,445 exits (`a_markets_first_trade_makes_its_ring_when_its_points_are_full`), each
+  of which now writes a line and is recorded. NOT MEASURED BY ITSELF: an entry's or an exit's
+  own record. An entry's conversion at full lists does a trade's work and reads 18 bytes more
+  (`pooled`); no test bisects the gas on such a record.
+- THE TESTS (`tests/src/lines.rs`), each red under the planted faults named:
+  - `a_pool_entered_or_left_is_a_line_of_what_was_pooled` (a chain: a creation; an entry in
+    proportion; an entry with base alone, whose conversion is on the tape by the one record;
+    `enterInProportion`; an exit; the rows as `ex+2` holds them): the entry leaving no line;
+    the exit leaving none; the creation leaving none; the entry's line saying what was given;
+    an entry that converted leaving no line; the exit's tokens swapped; the pool line written
+    from the trade's figures; the pool line keeping the trade's seq and fee; an exit answered
+    as an entry; an entry answered as a payout.
+  - `the_writer_takes_what_was_pooled_with_a_pool_line_and_with_no_other` (a chain; the action
+    pushed in a transaction with twelve records): a pool line without `pooled` taken;
+    `pooled` taken with another line; a line of 5 taken; `pooled` not the record's last
+    field (the record without it is then 92 bytes, not 91).
+  - `a_persons_lines_are_their_own_takes_and_their_orders_payouts` now begins with the maker's
+    creation line; `join::walk` holds the service and the mock to the same lines, kinds
+    included (the mock's creation leaving no line turns it red).
 
 ## Rule 8's last line: an order that is paid stands at its level's figure (2026-12-19)
 
@@ -592,8 +685,8 @@ in 8kb circular buffer in a single row in the DB".
   (1023, 54) = 18,428,729,675,200,069,632 quote atoms a base atom; fee 100 ppm; the pool 1,000,000
   and 1,000,000):
   1. mallory rests an ask of 3 atoms at P: R 3, S 3.
-  2. bob buys 997,953: 997,952 from the pool (down to its floor of 2,048) and ONE atom at the
-     level for P. `acc` = floor(P * 2^64 / 3) = 113,316,686,640,664,078,165,049,551,888,899,375,104.
+  2. bob buys 1,000,000: 999,999 from the pool (all but its last atom: N6 as of 2026-12-19) and
+     ONE atom at the level for P. `acc` = floor(P * 2^64 / 3) = 113,316,686,640,664,078,165,049,551,888,899,375,104.
   3. mallory claims: P.
   4. The quote goes back to bob: three transfers of Tokens of 18,428,730,774,711,697,408 (2^40 + P),
      her spot row to her wallet, her wallet to bob's, bob's wallet to his spot row.
@@ -641,9 +734,9 @@ in 8kb circular buffer in a single row in the DB".
 - A BID has the mirrored figure in BASE and is mended by the same lines (`order_figures` and the
   claim are one piece of code for both sides). It passes with ONE order: vector
   `claim-past-u64-bid`. A bid for 2^64 - 1 base atoms at the grid's bottom, (512, -64), one quote
-  atom for 2^55 base atoms, rests 512 quote atoms. bob sells 487,519,785 through the pool (down to
-  its floor of 2,048 quote) and 2^63 + 2^55 - 1 = 9,259,400,833,873,739,775 into the level for 256
-  of them; mallory claims that base and passes it back by three transfers of Tokens; bob sells
+  atom for 2^55 base atoms, rests 512 quote atoms. bob sells 2^55 - 1,000,000 through the pool (down to
+  the bid's own price: one quote atom is left in it) and 2^63 + 2^55 - 1 =
+  9,259,400,833,873,739,775 into the level for 256 of them; mallory claims that base and passes it back by three transfers of Tokens; bob sells
   2^63 - 1 = 9,223,372,036,854,775,807 more for 255. Since it joined the order has earned
   2^64 + 2^55 - 2 base. Before: `claim` and `cancel` `overflow`. Now: the claim pays 2^63 - 1 and
   the cancel gives back the quote atom still resting.
@@ -666,8 +759,9 @@ in 8kb circular buffer in a single row in the DB".
     `claim-partial` step 5).
   - the plugin (`client-plugin/tests/intents.rs`):
     `a_paid_order_keeps_what_rests_and_can_claim_only_what_it_earns_after`: a claim of an open
-    generation sends the person's `orderChanged` and no `levelChanged`; the plugin takes it as the
-    same order with nothing earned since. Planted: the figure it held kept -> claimable is not 0
+    generation sends the person's `orderChanged` and no `levelChanged` (as of "Shown = paid"
+    below it sends the generation's `levelChanged` too); the plugin takes it as the same order
+    with nothing earned since. Planted: the figure it held kept -> claimable is not 0
     after the claim; the paid order taken as a new one -> what rests reads 0.
 - FOR STAGE 2, which is stacked on this: its code meets the change where it builds or matches an
   order row (`OrderRow { .., acc0, taken }` in the service, `Order { .., acc0, taken }` in the
@@ -755,10 +849,437 @@ under the two amounts, and why its two texts (`too much`, `fault: leg`) are this
   not code that calls `ex` from an action of its own. Here nothing depends on it: the
   transaction's arguments are the amount and the bound, and the figure is the action's.
 
+## N6: the least pool is one atom of each token (2026-12-19)
+
+The owner's ruling (first hand): no minimum reserve beyond what the arithmetic itself needs.
+`MINX = max(2^11, 10^bp)` and `MINY = 2^11` are gone; the model's notes (the last section of
+`model/CONTRACT-NOTES.md`) say what the evidence was and what follows from it.
+
+- WHAT CHANGED IN `service/`, all of it:
+  - `math.rs`: `MINY` and `minx(bp)` are gone; `MIN_RESERVE = 1`. `buy_pool_leg` and
+    `bid_crosses_pool` lost their `minx` argument and hold `x - 1` (the pool's last atom is not
+    for sale: `buy_cost` divides by `x - dx`). `sell_fits` lost its test of the quote that is
+    left: `floor(y * dx / (x + dx))` is under `y` whatever `dx` is, so the test could not fail.
+  - `rules.rs`: `createMarket` refuses `pool too small` for an amount of 0 and nothing else; the
+    take and the entry's conversion pass no floor; `exitPool` refuses `pool too small` where a
+    reserve would be left with nothing, which is leaving with every share there is.
+  - `lib.rs`: one comment (the base's precision is read for N5 alone now).
+  No table, action, argument, event or refusal text changed. `MarketRow.bp` stays (N5).
+- WHAT IS NO LONGER REFUSED: pools under a whole base unit or under 2,048 atoms a side, at
+  creation and when leaving; a buy below the old base floor; a sell below the old quote floor.
+- VECTORS: `create-refusals`, `create-precisions`, `take-pool-minimum`, `exit-with-pot` (two
+  steps more), `adv-first-inflation`, `rounding-grid-top`, `claim-past-u64-ask`,
+  `claim-past-u64-bid` re-scripted (the last three reached their far level through a pool that
+  stopped at its floor; it now sells all but its last atom, or down to the bid's own price);
+  `place-least-pool` is new; `found/found-tape-1` is the stress driver's finding F3 as it is
+  now (a pool of one base atom). No other vector's figures moved.
+- TESTS: `math::tests::the_least_pool` (the legs and the crossing test by hand), the vectors
+  above through the driver, and `direct::` (the two plays past a u64 with their new figures).
+- PLANTED in `service/src`, each run alone and put back, each red:
+  - a buy may take the pool's last atom (`x - 0`): `take-pool-minimum` step 2, refused
+    `attempt to divide by zero` where it succeeds;
+  - the old floor on a buy's pool leg: `take-pool-minimum` step 2 buys 2,952 where 4,999 are
+    stated;
+  - the old quote floor on a sell: `take-pool-minimum` step 4 sells 39,080 where 1,000,000 are
+    stated;
+  - `bid_crosses_pool` without its guard for a pool of one base atom: `place-least-pool` step
+    1, `attempt to divide by zero`; with the old floor in its place: step 3 rests where
+    `would cross` is stated;
+  - `createMarket` without its test of the base amount: `create-precisions` step 0 answers
+    Tokens' `amount must be more than zero` where `pool too small` is stated; without its test
+    of the quote amount: step 2 succeeds; with the old floors: step 1 is refused;
+  - `exitPool` may empty the pool: `exit-with-pot` step 11 succeeds where `pool too small` is
+    stated; with the old floors: step 13 is refused where it succeeds;
+  - the entry's conversion may buy the last atom: `adv-first-inflation` step 42,
+    `attempt to divide by zero`; with the old floor: step 43 gives 27 shares where 36 are
+    stated.
+## Point 6: the spot arithmetic follows the tested model, to the atom (2026-12-20)
+
+The coordinator's decision (a detail, changeable): the tested model of the exchange's arithmetic
+is the reference, and ours follows it to the atom. The reasons, the formulas and what each means
+are in the model's notes (`model/CONTRACT-NOTES.md`, the section of the same name). This section
+is items 1, 2 and 4 of that point as the service has them (one commit: each alone leaves the
+pinned figures of the others wrong).
+
+- THE DECLARED SHAPE THAT CHANGED: `PoolRow` has `k: u128` (after `t`), the product the pool
+  keeps. The query service's `Pool` answers it as `product` (text: it is up to 128 bits). No
+  action, argument, event or refusal text changed, and no event carries `k`: a reader of the
+  events keeps it himself (it is `base * quote` of the `poolChanged` whose `shares` differ from
+  the one before, and the `product` of the query when he starts).
+- WHAT CHANGED IN `service/`, all of it:
+  - `lib.rs`: the field, with its comment.
+  - `math.rs`:
+    - `fee(a, fee_ppm) = ceil(a * fee_ppm / (10^6 - fee_ppm))` (it was `/ 10^6`). `MAX_FEE_PPM`
+      is 100,000 as it was, so the divisor is 900,000 at least.
+    - `buy_cost(x, y, k, dx) = max(ceil(k / (x - dx)) - y, 1)` for `dx >= 1` and
+      `sell_proceeds(x, y, k, dx) = y - min(ceil(k / (x + dx)), y)` (they were
+      `ceil(y * dx / (x - dx))` and `floor(y * dx / (x + dx))`). The floor of one atom on a buy
+      is ours (the model's notes say where it is needed).
+    - `base_limit(k, p) = isqrt(floor(k / p)) + 1`, `quote_limit(k, p) = isqrt(floor(k * p)) + 1`
+      (128 bits wide by `mul_wide` and `div_wide`; a limit over 128 bits means no room),
+      `buy_room(x, k, p) = x - base_limit`, `sell_room(x, y, k, p) = ceil(k / quote_limit) - x`
+      where `y > quote_limit`, else 0, and `sell_last_room(x, y, k) = k - x` where `y > 1`,
+      else 0 (a sell's pool leg ends where the pool is down to its last quote atom). `isqrt`
+      and `ceil_div` are new.
+    - `buy_pool_leg(x, y, k, left, level, l)` and `sell_pool_leg(..)`: the largest leg within
+      `left`, within the room before the level ahead (if one is), within the pool's last atom
+      (a buy: `x - 1`; a sell: `sell_last_room`), and within the taker's worst price `l` on the
+      reserves as they stand after the leg. `buy_within` and `sell_within` are that last test.
+    - `bid_crosses_pool(x, k, p)` and `ask_crosses_pool(x, y, k, p)`: room for one atom.
+    - GONE: `Bound`, `buy_fits`, `sell_fits`, `pool_cheaper_than`, `pool_better_than` (the
+      hand-over by the reserves as they stood). `pool_cheaper_than_limit` and
+      `pool_better_than_limit` (the worst price before any leg) stay.
+  - `rules.rs`: `createMarket` sets `k`; a take's legs and the entry's conversion read `k` and
+    ask the room before the level ahead in place of the comparison of prices; the entry's
+    conversion, when it sells, also holds `sell_last_room`; `enterPool`, `enterInProportion`
+    and `exitPool` set `k = x * y` once the shares have changed; a post-only order's test of the
+    pool takes `k`.
+- THE QUERY SERVICE: `Pool.product`. Nothing else: `inProportion` reads the reserves and the
+  pot, not `k`, and its figures did not move.
+- WHAT IS NOW DIFFERENT FOR A PERSON:
+  - the fee of every take and of an entry's conversion is a little more: 62,543 where it was
+    62,481 on the pinned leg of 62,480,414 (`pool-leg-pinned`), one part in a thousand of what
+    is handed over, not of what arrives;
+  - the atom a pool leg rounds is given back by the next leg (a walk there and back ends where
+    it began), where it stayed in the pool before;
+  - a sell is filled only as far as the pool pays for it: the rest of the amount comes back in
+    the answer (a part fill, as at a worst price), where the pool took all of it before;
+  - an order rests, and a take hands over to it, at a point that is at most a few atoms from
+    where it was.
+- VECTORS: every file was written again (the final pool query asks `product`). The model's notes
+  list what was re-scripted and what is new (`take-pool-product`, `take-worst-before-ask`); the
+  package's own `tests/vectors-b/pool-leg-pinned` has the model's new figures on its 8 lines of
+  figures.
+- TESTS: `math::tests`: `the_fee_is_inside_what_is_handed_over`,
+  `the_pool_is_priced_from_its_kept_product`, `the_least_pool`, `the_hand_over` (the tested
+  model's own figures: before an ask at 150.25 the pool sells 832,293 base for 124,947,944;
+  before a bid at 149.75 it takes 834,377 for 125,052,209). `direct::` and `proportion::` with
+  their figures moved to the model's. THE AUDIT every vector and stream is checked by
+  (`tests/src/driver.rs`, `bench.rs`) no longer says "X * Y fell in a take" (it may, by what a
+  leg rounds): it says "the kept product moved with the shares unchanged" and "X * Y is under
+  the kept product".
+- PLANTED in `service/src` (and one in the query service), each run alone and put back, each
+  red:
+  - the fee on top again (`PPM` for `PPM - fee_ppm`): `pool-leg-pinned` step 1, fee 62,481
+    where 62,543 is stated;
+  - a buy priced from the reserves as they stand: `take-pool-product` step 2 costs 2 where 1
+    is stated; a sell so: `adv-rounding-small-trades` step 2 is paid 100 where 101 is stated;
+  - `k` not set at creation: `create-first-shares`, the final query (and every leg after it);
+    not set after an entry: `enter-worked-example`, the final query; not set after an exit:
+    `exit-with-pot`;
+  - a buy's hand-over one atom later, and one atom sooner: `adv-dust-minimum-orders` step 42
+    (19,419,741 and 19,419,739 base where 19,419,740 is stated);
+  - a sell's hand-over one atom later: `enter-level-part` step 2; one atom sooner:
+    `claim-past-u64-bid` step 2;
+  - a buy with no floor of one atom: `take-pool-product` step 2 costs 0 where 1 is stated;
+  - the entry's conversion without the hand-over to the order ahead, selling:
+    `enter-level-part` step 2 (4,985,066 sold and no level crossed where 4,997,289 are
+    stated); buying: `enter-through-asks` step 2;
+  - a sell past the pool's last quote atom: `take-pool-minimum` step 5 sells all
+    1,000,000,000,000 for 79 (and a fee of 1,001,001,002) where 78,999,999 is stated; the
+    entry's conversion so: `adv-first-inflation` step 43;
+  - the worst price not held where an order is ahead, buying: `take-worst-before-ask` step 2
+    (the ask sells 112,275 where 112,284 is stated; no other vector noticed, which is why
+    that vector was added); selling: `claim-bid-pinned` step 2;
+  - the query's `product` answered from the reserves: `pool-leg-pinned`, the final query
+    (100,000,000,000,354,772,604 where 100,000,000,000,000,000,000 is stated).
+
+### 3. An order alone in its generation is paid all the generation is due (2026-12-20)
+
+The rule, why it holds at every claim and not only at the last, what it means where several
+orders share a generation, and where that differs from the tested model: the model's notes, the
+section of the same number. What the service has of it:
+
+- NO DECLARED SHAPE CHANGED: no row, query type, event, action, argument or refusal text
+  (`fault: due` was there). What no longer happens: a transfer PAID -> POOL (`data.w = "dust"`).
+  A transfer with that word is now always LEVEL -> POOL, what is left of a closed level's `R`.
+- WHAT CHANGED IN `service/`, all of it, in `rules.rs`:
+  - `Act::figures` (what `claim`, `cancel` and `cancelAll` PAY an order): `order_figures` first,
+    so `overflow` and `fault: due` refuse as before; then all of `g.due` where `g.n == 1`, the
+    figure by shares otherwise. Both callers ask it before they lower `n`.
+  - `Act::sweep` (E5): refuses `fault: due` where anything is left of the generation's `due`,
+    before it sends or removes anything; sends what is left of `R` (LEVEL -> POOL) and adds it
+    to the pot. Gone from it: the transfer PAID -> POOL, the pot's gain of `due`, the lowering
+    of `unclaimed` and the mark that PAID was touched (E4 is still run by the claim or cancel
+    that paid).
+  - `order_figures` (public: what the query service answers as `remaining` and `claimable`) is
+    NOT changed: the figure by shares.
+- SO WHAT AN ORDER IS SHOWN TO HAVE EARNED CAN BE UNDER WHAT IT IS PAID, by the rounding (an
+  atom after nearly every fill of an order alone). The walk over the chain through the terminal
+  view holds the figures as they are (`tests/src/join/walk.rs`: the row says 316.12, the claim
+  pays 316.13 and the history line says 316.13). The coordinator's ruling (2026-12-20): shown
+  must equal paid; that is the commit after this one, not this one. NOW SO: "Shown = paid"
+  below; `order_figures` is as it was, the queries answer by `order_pays`, and the walk's row
+  says 316.13.
+- READINGS 5 AND 8 ABOVE: "then the dust" and "E5 (dust to the pool)" are the LEVEL's `R` alone
+  now. THE COST STATED UNDER "Rule 8's last line" ("that dust stays in the generation's `due`
+  and goes to the pot with its last order") is no longer so: it goes to the generation's last
+  order.
+- TESTS:
+  - `rules::tests::a_generation_emptied_with_proceeds_unpaid_is_refused` (new): the sweep of a
+    generation with `due` 5 and `R` 3 is refused `fault: due` and sends nothing.
+  - `direct::an_emptied_open_generation_is_swept_and_removed`, with typed figures: a level
+    paid 1,001 base; bob, a third of the shares, 333; alice, then alone, 668 (667 by her
+    shares); nothing from PAID to the pool, the pot unchanged, PAID at 0.
+  - `lines::a_persons_lines_are_their_own_takes_and_their_orders_payouts`: a payout's line says
+    what was paid, read from the generation's own row where the order is alone.
+  - `join::walk::a_person_trades_on_the_chain_through_the_terminal_view`: as said above.
+  - the vectors through the driver: 23 files moved (the model's notes).
+- PLANTED in `service/src/rules.rs`, each run alone and put back, each red:
+  - the order alone paid by its shares (the last order's claim leaving `due` to the sweep):
+    `adv-claim-races` step 34, bob's last claim, is refused `fault: due` where 38,410 is
+    stated; `direct::an_emptied_open_generation_is_swept_and_removed`, the `lines` test and
+    the walk over the chain are refused the same way at the cancel of the order alone;
+  - the rule before, whole (by shares, and the sweep sends what is left of `due` to the pot):
+    `adv-claim-races` step 34 pays 38,404 and sends 6 PAID -> POOL where one transfer of
+    38,410 is stated; the `direct` test sees 667 and one atom to the pool where 668 is stated;
+  - the sweep's test of `due` removed: `rules::tests::a_generation_emptied_with_proceeds_unpaid_is_refused`
+    (the sweep goes on to remove the row);
+  - "alone" taken for "with one other" (`n <= 2`): `adv-claim-races` step 20, bob is paid
+    125,873, all the generation is due, where 12,609 is stated.
+
+### (a) A bid taken whole is paid the base its whole locked quote buys (2026-12-20)
+
+The rule, what it means for a seller, and the one place where ours still parts from the tested
+model (a bid left unable to buy one base atom is closed; there it rests on): the model's notes,
+the section of the same name. What the service has of it:
+
+- NO DECLARED SHAPE CHANGED: no row, action, argument, event, query or refusal text.
+- `service/src/math.rs`: `all_base(r, p)`, `ceil(r / price)` held to a u64 (nothing when it does
+  not fit), and `bid_leg(r, p, left)`, a sell's leg at a bid: `(all, r)` for a seller with
+  `left >= all`, else `(left, floor(left * p))`. `max_base` is now read by `can_buy` alone.
+- `service/src/rules.rs`: the sell's level leg of `legs` (a `take`, and the taking part of a
+  `placeLimit`) and of `enter` (the conversion of an entry with too much base) take their two
+  figures from `bid_leg`; the entry's search runs up to `all` and stops, as before, when it took
+  less than that. Nothing else: the fill, `due`, the closing of a level that cannot buy and the
+  transfers are as they were (the level's row now simply holds nothing after it was taken whole,
+  so its sweep moves nothing).
+- THE TESTED FILES THROUGH THE SERVICE (`tests/src/tested.rs`, new): each of the nine
+  `vectors/tested/*.tvec.json` is played on a test chain with the real token service (the
+  vector driver's own setup and actions: `driver::setup`, `Run::play`), every open order is
+  claimed after a take, and EVERY figure the form has is read from the chain: the step's
+  answer from the action's own result, its `traded` event and the transfers `ex` sent (a fill's
+  parts through the pool and through the orders: what went into PAID, and what the pool's row
+  paid the seller); the balances and the shares from the token service's rows; the pool from
+  its row (`product` is `k`); the orders from `ex`'s tables. What was read and what the file
+  states are compared both ways: a figure that differs, one the file states and nobody read,
+  and one that was read and the file leaves out each fail the file. No step may be refused, a
+  claim may be refused only with `nothing done`, and the audit (I1 to I6, S1) runs after every
+  step. All nine agree. A file of another form, with `extended` keys or with a configuration
+  figure stage 1 does not have is refused whole before anything is played; a file of the folder
+  that is not one of the nine by name must be such a file, and is not played.
+  `service/build.rs` lists the folder (one generated test a file: `tests::tested::tested_<name>`).
+- The vector driver (`tests/src/driver.rs`) lost nothing: its head (tokens, accounts,
+  configuration, funds) is now `setup`, which the tested driver shares.
+- Tests: the nine files; `every_figure_a_file_states_is_compared` (two files that between them
+  have every member of the form: each leaf of each step's `tested` made another value, each
+  member and list entry left out, and a figure nobody reads put in, are each seen);
+  `a_file_this_driver_cannot_read_is_refused_not_run`; `the_nine_files_are_there_and_readable`;
+  `math::tests::a_bid_is_taken_whole_or_in_part` (by hand, as the model's); the four new
+  vectors and the two that moved (the model's notes).
+- PLANTED, each run alone and put back, each red:
+  - in `service/src/math.rs`, the rule before (`floor(R / price)` base at most):
+    `tested-bid-filled-whole` step 2, `fill.quote` 172,316,716 where 172,316,568 is tested;
+    `take-level-bid-whole` (299,168,189 where 299,168,091); `take-level-bid-rest-whole` (the
+    sell of 100,004 is `filled too little`); `enter-through-bid-whole`; `rest-back`; the test
+    by hand;
+  - the bid taken whole only by a seller with MORE than `all`: `take-level-bid-rest-whole` (the
+    level's row is asked for more than it holds: the token service refuses) and the test by hand;
+  - the bid taken whole one atom early: `take-level-bid-one-under` (9,975,300 where 9,975,299)
+    and the test by hand;
+  - `all` rounded down: `tested-bid-filled-whole` (172,316,717), `take-level-bid-whole`, the
+    test by hand;
+  - in `service/src/rules.rs`, the entry's leg alone left on the rule before:
+    `enter-through-bid-whole` (19,828,689 shares where 19,828,688); the take's leg alone:
+    `tested-bid-filled-whole`, `take-level-bid-whole`, `rest-back`;
+  - POINT 6's OTHER RULES, planted again in the service against the tested files (they were
+    shown red against our own vectors with their commits): the fee on top, `tested-first-buy`
+    `fill.fee` 150,151 where 150,301; a buy priced from the reserves, `tested-pool-legs` step 3
+    39,364,283 where 39,364,282; a sell priced from the reserves, the same file step 2,
+    74,364,264 where 74,364,265; the product not set at an entry, `tested-entry-first`
+    `pool.product`; the hand-over one atom late, buying and selling, `tested-hand-over`
+    (`fill.pool.base` 832,294 where 832,293; step 5 `fill.quote`); the order alone paid by its
+    shares, `tested-orders-in-part` (step 3, the maker's balance: 274,828,229,770 where
+    274,828,229,771) and `tested-ask-filled-whole` ("the claim of order 1 is refused
+    `fault: due`");
+  - in the driver itself: no claim after a take (`tested-orders-in-part`: the maker's balance);
+    the pool's product not read (`tested-first-buy`: "pool.product: tested ..., not read from
+    the chain"); a stated figure nobody read let pass (`every_figure_a_file_states_is_compared`);
+    any configuration taken (`a_file_this_driver_cannot_read_is_refused_not_run`).
+  The driver's refusal of a claim that is refused (other than `nothing done`) has no plant of
+  its own: no service without a fault refuses such a claim. With the order alone paid by its
+  shares it is what names the trouble (above). The driver compares a step before it plays the
+  next, so the first figure that differs is the one reported (the plants of the driver and of
+  the order alone were run again after that was made so).
+
+### (b) The least take: a market order hands over at least the configuration's figure (2026-12-20)
+
+The second addition; the model's notes say where it comes from (the tested model's `min_trade`,
+whose amount its own comment says is not set) and why it is a figure of the configuration.
+
+- **The rule** (`rules.rs`, `Act::take`; `math::least_take`). After the legs, after `filled too
+  little` and `nothing done`: what the take hands over, the amount traded of the token it pays
+  with and the fee (`Act::cost`: for a buy quote and fee, for a sell base and fee), is at least
+  `min(max(1, figure), 10^precision)` atoms of that token; under it, `order too small` (the
+  existing text). In a dry run too: the query's `quote` says the refusal the action would give.
+  `take` ONLY: a `placeLimit` is held by N5 on its whole amount, the part that trades at once
+  with it, and the least take is not asked of it; nor of an entry's conversion or an exit.
+- **THE CHANGES TO `service/`**, all of D:
+  - `lib.rs`: `ConfigRow.min_take: u64` (last field); `MarketRow.qp: u8` (last field: the quote
+    token's precision, read once at creation as `bp` is); the action `setMinTake(n: u64)`; the
+    event records `ConfigChanged.minTake: u64` and `MarketCreated.quotePrecision: u8` (each the
+    record's last field).
+  - `math.rs`: `DEFAULT_MIN_TAKE = 10_000`, `least_take(figure, precision)` and its test.
+  - `rules.rs`: `set_min_take` (rule 11b: only `ex`, `not owner`; any number; it emits
+    `configChanged`); `Event::ConfigChanged(max_levels, min_take)`, which `set_max_levels` emits
+    with the least take as it stands; `create_market` keeps `qp`; `Act` reads the figure with
+    the level limit, from the one read of the configuration it already made; the check in
+    `Act::take`.
+  - `chain.rs`: a fresh configuration has `min_take: DEFAULT_MIN_TAKE`; `emit` writes the two
+    new fields.
+- **DECLARED SHAPES** (a chain that has `ex` installed needs a fresh one; one install with
+  commit A's `PoolRow.k`): `ConfigRow.min_take`, `MarketRow.qp`, the action `setMinTake`,
+  `configChanged.minTake`, `marketCreated.quotePrecision`; and of the queries (`ex+1`)
+  `config.minTake` (a number) and `market.quotePrecision`.
+- **The queries** (`query-service`): `config { minTake }` and `market { quotePrecision }`; a
+  chain with no configuration row yet answers the default, as it does for `maxLevels`.
+- **The plugin** (`client-plugin`). The OPEN market's picture keeps the two figures a take is
+  previewed by: the least take (`Open.min_take`: read with the market, then kept by
+  `configChanged`) and the quote token's precision (`Open.qp`: read with the market; it never
+  changes). The open market's query asks both (`config { maxLevels minTake }`,
+  `market { ... quotePrecision }`) and an answer without either is refused ("the exchange's
+  answer has no config.minTake"), not played at a default. The preview's model is given both,
+  so a `quote` for a take under the least says `order too small` by the chain's own figure.
+  The LIST's picture has no use for either and does not ask or keep them: of `marketCreated`
+  it takes what it took, and of `configChanged` the level limit.
+- **The page.** While a market amount under the least is typed, the line under the button says
+  "Amount too small" (the words `order too small` already had); a press sends nothing and says
+  the same. The dummy hooks refuse such a take by the same rule (`lib/price.ts` `leastTake`;
+  the figure is the dummy's option `minTake`, 10,000 unless a test sets it). The terminal says
+  "Amount too small" where it says a refusal. (BUILT IN THE NEXT COMMIT, by the coordinator's
+  answer: the figure is said, "Minimum 0.0001 BTC", by one more field of the plugin's `Quote`,
+  and a market order is held by this least alone on the page and the terminal. See
+  `client-plugin/CONTRACT-NOTES.md`, section 14. Nothing of `service/` changed for it.)
+- **Tests.** `math::tests::the_least_take_is_the_figure_held_to_one_whole_token`;
+  `direct::the_least_take_is_the_configurations_held_to_one_whole_token` (on a chain: 8 and 2
+  decimals; the query's `minTake` and both precisions; a buy one atom under one whole quote
+  token and at it; a sell one atom under 10,000 and at it, with the read's `quote` saying the
+  same of each; `not owner`; the figure set to 50 and used); the four vectors of `take-least`
+  and the thirteen that play at 1, through the driver (it sets `config.min_take` as `ex` before
+  step 0); the nine tested files at the default. The plugin:
+  `intents::a_take_under_the_chains_least_is_refused_as_it_is_typed_and_the_figure_follows_its_event`
+  (the figure read; `ex` sets 10,000 and the open quote is answered again by the event alone,
+  with no read; one atom more passes; a buy's least is one whole quote token; sent all the
+  same, the receipt has the service's words). The page: `lib/price.test.ts`,
+  `hooks-dummy.test.ts` (every sale from 9,950 to 10,000 atoms is refused exactly where amount
+  and fee are under 10,000; a purchase under one dollar), `app.test.tsx` (3 PSI for 0.0000225
+  BTC: said while typed, nothing sent; 30 PSI: bought).
+- **Planted, each run alone and put back, each red** (`least`: the eight tests whose names
+  hold the word, in the service's test module; the plugin's test above; the page's unit tests):
+  - in `rules.rs` and `math.rs`: the check left out (`direct`: a buy of 97 is not refused); a
+    take handing over exactly the least refused; what is RECEIVED measured, at that token's
+    precision; the other token's precision alone; the fee left out of the measure (each: the
+    buy of 98, which hands over one whole quote token, is refused); the whole-token bound left
+    out (`math::tests`: 10,000 where 100); the configured figure ignored; `setMinTake` by
+    anybody (`not owner` not said); the figure set not kept (the query still says 10,000);
+    `setMaxLevels`' event saying the default least (`take-least-set`, step 9: `[8, "10000"]`
+    where `[8, "1"]`); the market's `qp` taken from the base (`(8, 8)` where `(8, 2)`); the
+    check skipped in a dry run (the read's `quote` of the sell of 9,989 says nothing);
+  - in the queries: `config.minTake` answering the default (10,000 where 50 was set);
+    `market.quotePrecision` answering the base's (8 where 2);
+  - in the plugin: the preview on the model's default; `configChanged`'s least take not kept;
+    the figure read not kept; the preview's market given the base's precision for the quote;
+    the quote precision read as 0; the open market's query not asking `minTake`, and not
+    asking `quotePrecision` (each: the plugin's test);
+  - in the page: the dummy's check left out; its fee left out of the measure; a take handing
+    over exactly the least refused; what is received measured; the dummy's option ignored (the
+    dummy's tests, and the page's where the words are concerned); the whole-token bound left
+    out (`lib/price.test.ts`); the words not shown while the amount is typed (`app.test.tsx`).
+  One planted change passed every test and was TAKEN OUT rather than kept: the preview's
+  ledger was to give the quote token its precision (it says 0, as before; nothing reads it).
+- **Tests that trade small amounts** set the figure to one atom, as the small-amount vectors
+  do: two of `direct::` (`an_emptied_open_generation_is_swept_and_removed`,
+  `what_nobody_has_a_share_of_in_a_closed_level_goes_to_the_pot`), `indexed::` before its take
+  of one atom, the plugin's test host (`tests/common/mod.rs` `Host::on`) and one dummy test.
+  Two had an amount raised instead (`direct::a_trade_says_the_price_its_final_fill_reached`: a
+  sell of 100,000; `join::fold::her_own_trade_...`: a sell of 30,000), and the page's test of
+  two tokens buys 30 PSI where it bought 3. `tests/vectors-b/pool-leg-pinned` has the event's
+  eighth field. The join's random walk plays at the default: its market sells of under some
+  9,970 base atoms (it sells 500 to 120,500 a take) are now refused, by the chain and by the
+  mock alike, and the walk compares that as it compares every answer.
+
+### Shown = paid: "to collect" is what a claim pays (2026-12-20)
+
+The coordinator's ruling: a person is not shown 316.12 where 316.13 arrives. What an order can
+collect is, wherever it is said, what a claim or a cancel pays it now: all its generation is due
+while it is alone in it, the figure by its shares while it shares it. The model's notes of the
+same name have the rule's reasons and how its one corner was found.
+
+- DECLARED SHAPE, one: `levelChanged` (event 2) has two fields more, at its END: `due: u64`,
+  what the generation is still due (paid in for its fills, not yet claimed; quote for an ask,
+  base for a bid), and `n: u32`, how many orders it has, both as the action left them. They are
+  the row's own figures and are never frozen (a closed generation's `R` and `S` are). A swept
+  generation says 0 and 0. Nothing else declared moved: no row, action, argument, refusal text
+  or query type.
+- WHEN THE EVENT IS SENT: once per generation whose `R`, `S`, `acc`, `open`, `due` or `n` the
+  action changed. New of that: A CLAIM IN AN OPEN GENERATION sends its generation's event (it
+  moves `due` alone; it sent the claimant's `orderChanged` only). Every other action that moves
+  `due` or `n` sent the event already. THE COST: one public event more for such a claim, which
+  names nobody, and 12 bytes more in every `levelChanged`. The bound on an action's events is
+  not touched (a claim sends two at most).
+- ONE EVENT PER CHANGED THING: a claim that leaves the ORDER as it was writes no order row and
+  sends no `orderChanged`. One case: an order alone in an open generation that stands at its
+  level's `acc` already (it was paid by its shares while it shared the level) and collects what
+  the others' rounding left of `due`. The service sent the order's event there with nothing
+  changed, the model none, and no vector reached it; `events-alone-leftover` does now. What
+  tells the claimant's view that the claim went through: the generation's `levelChanged`
+  (`due` 0, `n` 1: nothing more to collect) and the person's balance, which the token service
+  says (the plugin's notes, section 15, have the test of the picture).
+- A VIEW'S RULE, with no guessing: `claimable = due` when `n == 1`, else
+  `floor(s * (acc - acc0) / 2^64)`.
+- WHAT CHANGED IN `service/`, all of it:
+  - `lib.rs`, `mod ui`: `LevelChanged` has `due` and `n` (the module is 164 lines; the docs
+    tool's bound on it is raised from 160 to 170 in `tools/schema-docs/source-sites.json`, the
+    one line of this commit outside the package).
+  - `chain.rs`, `emit`: the two fields, from the generation's row.
+  - `rules.rs`: `order_pays` (public, a free function) is what `Act::figures` was, which is
+    gone: `claim`, `cancel` and `cancelAll` pay by it and the query service answers by it, so
+    the figure shown and the figure paid are ONE function. In `cancel_or_claim`, the open
+    branch: the generation is noted for its event; the order's row is written and its event
+    sent only where its `acc0` moved.
+- THE QUERY SERVICE (`ex+1`), `order_of`: `claimable` is `rules::order_pays`. No shape changed;
+  the figure is one atom higher where an order alone was shown the figure by its shares.
+  (`order_figures` stays public: the tested files' test reads what rests by it.)
+- TESTS:
+  - `direct::an_order_alone_in_its_generation_is_shown_what_its_claim_pays` (new): an ask of
+    300,001 alone at 100.125, 200,001 of it bought: the row says `due` 20,025,101 where the
+    shares give 20,025,100; the read says 20,025,101, the claim pays it, then 0 and 0; after a
+    second fill 5,006,351 where the shares give 5,006,350, and the cancel pays that.
+  - `lines::` `to_be_paid`: what the read shows IS what the payout's line says.
+  - `join::walk`, the chain through the terminal view: the row says 316.13, the claim pays
+    316.13 and the history line says 316.13 (RED FIRST: 31612 shown, 31613 paid).
+  - the vectors through the driver: 100 files, every `levelChanged` with its two fields, the
+    22 claims with their generation's event, `events-alone-leftover`, and the `me` answers
+    with what a claim pays (49 one atom higher).
+- PLANTED, each run alone through the whole chain suite and put back, each red:
+  - a claim not noting its generation (`rules.rs`): `adv-claim-races` step 6, bob's claim, has
+    the order's event alone where the level's, with due 41,807 and n 3, is stated first;
+  - the unchanged order written and said again (`rules.rs`): `events-alone-leftover` step 8,
+    dave's claim, sends two events where one is stated;
+  - the event saying nothing due (`chain.rs`): `adv-claim-races` step 5, the take;
+  - the event saying one order always (`chain.rs`): `adv-claim-races` step 3, the second
+    order of the level;
+  - the query answering the figure by shares (`query-service`): the new `direct` test,
+    20,025,100 where 20,025,101 is paid.
+- NOT RUN for this: the stress driver's long run (its crate builds and its own four tests are
+  in the suites); any walk in a browser; gas (a claim in an open generation now sends one
+  event more: measured with the rest at the final tip).
+
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the
   tester's host functions are made by the `psibase::service` macro for the crate that holds the
   service only. `service/build.rs` lists the vector files (the tester has no folder listing).
 - `tests/run.sh [filter]` after `build/env.sh`. There is one generated test per vector file:
-  `vector_<name>` (dashes as underscores), so a vector runs alone.
+  `vector_<name>` (dashes as underscores), so a vector runs alone; and one per file of the
+  tested model's own answers, `tested::tested_<name>`.

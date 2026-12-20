@@ -2,8 +2,8 @@
   "v": 1,
   "name": "rounding-grid-top",
   "rules": ["6", "9", "N1", "N3", "TS A3"],
-  "note": "The top of what a u64 can pay: an ask at (1023, 54), 18,428,729,675,200,069,632 quote atoms a base atom (precisions 0 and 8; the edge is the size of the price, not the precision). One atom costs a u64; two do not fit: `overflow` (an amount paid). A buyer who cannot pay the one atom: `insufficient funds`. A bid whose offer does not fit: `overflow`.",
-  "config": { "max_levels": 32 },
+  "note": "The top of what a u64 can pay: an ask at (1023, 54), 18,428,729,675,200,069,632 quote atoms a base atom (precisions 0 and 8; the edge is the size of the price, not the precision). The pool sells all but its last atom on the way there (999,999 of 1,000,000). One atom of the level costs a u64; two do not fit: `overflow` (an amount paid). A buyer who can pay the pool's leg (999,999,000,000 and its fee, of his 2,000,000,000,000) and not the one atom: `insufficient funds`. A bid whose offer does not fit: `overflow`.",
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 0, "listable": true },
     { "id": 2, "precision": 8, "listable": true }
@@ -13,6 +13,7 @@
     { "account": "alice", "token": 1, "spot": "10000000000000" },
     { "account": "alice", "token": 2, "spot": "10000000000000" },
     { "account": "bob", "token": 1, "spot": "10000000000000" },
+    { "account": "bob", "token": 2, "spot": "1000000000000" },
     { "account": "bob", "token": 2, "spot": "1000000000000" }
   ],
   "steps": [
@@ -32,7 +33,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 0, 0]
+            "fields": [1, 1, 2, 1000, 3, 0, 0, 8]
           },
           {
             "name": "poolChanged",
@@ -57,7 +58,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 1023, 54, 0, "5", "5", "0", true]
+            "fields": [1, 1, 1023, 54, 0, "5", "5", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -70,14 +71,14 @@
       "time": 1002,
       "sender": "bob",
       "action": "take",
-      "args": { "market": 1, "mode": 0, "side": 0, "amount": "997954", "worstPrice": { "quote": "18428729675200069632", "base": "1" }, "atLeast": "0" },
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "1000001", "worstPrice": { "quote": "18428729675200069632", "base": "1" }, "atLeast": "0" },
       "expect": { "refused": "overflow" }
     },
     {
       "time": 1003,
       "sender": "bob",
       "action": "take",
-      "args": { "market": 1, "mode": 0, "side": 0, "amount": "997953", "worstPrice": { "quote": "18428729675200069632", "base": "1" }, "atLeast": "0" },
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "1000000", "worstPrice": { "quote": "18428729675200069632", "base": "1" }, "atLeast": "0" },
       "expect": { "refused": "insufficient funds" }
     },
     {
@@ -96,17 +97,17 @@
       { "address": "ex.alice.16.0", "token": 2, "amount": "9999999000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 3, "amount": "1000000", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 2, "amount": "1000000000000", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 2, "amount": "2000000000000", "terms": 35 },
       { "address": "ex.ex.18.1", "token": 1, "amount": "1000000", "terms": 33 },
       { "address": "ex.ex.18.1", "token": 2, "amount": "1000000", "terms": 33 },
       { "address": "ex.ex.19.4319478783", "token": 1, "amount": "5", "terms": 1 }
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000000", "quote": "1000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000" } }
+            "market": { "pool": { "base": "1000000", "quote": "1000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000", "product": "1000000000000" } }
           }
         }
       },

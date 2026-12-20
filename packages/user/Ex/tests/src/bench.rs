@@ -560,6 +560,11 @@ impl Bench {
         self.done(r.trace, Value::Null)
     }
 
+    pub fn set_min_take(&mut self, sender: AccountNumber, n: u64) -> Done {
+        let r = crate::Wrapper::push_from(&self.chain, sender).setMinTake(n);
+        self.done(r.trace, Value::Null)
+    }
+
     // `ex`'s own rows, read from its tables.
 
     pub fn market(&self, id: u32) -> MarketRow {
@@ -690,11 +695,18 @@ impl Bench {
             if own != 0 {
                 faults.push(format!("I4 market {}: ISSUER holds {own} shares", m.id));
             }
-            // I6: the pool's floors.
-            if p.x < math::minx(m.bp) || p.y < math::MINY {
+            // I6: no reserve is empty.
+            if p.x < math::MIN_RESERVE || p.y < math::MIN_RESERVE {
                 faults.push(format!(
-                    "I6 market {}: reserves ({}, {}) under the floor",
+                    "I6 market {}: reserves ({}, {}): one is empty",
                     m.id, p.x, p.y
+                ));
+            }
+            // I6: the pool never holds less than its kept product asks.
+            if (p.x as u128 * p.y as u128) < p.k {
+                faults.push(format!(
+                    "I6 market {}: X * Y of ({}, {}) is under the kept product {}",
+                    m.id, p.x, p.y, p.k
                 ));
             }
         }

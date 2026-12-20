@@ -34,7 +34,6 @@ faults! {
     CancelPaysTwice = "cancel", "cancel pays claimable twice";
     MintBeforeFee = "enter", "minting before the fee is in the pot";
     PotLeftOut = "exit", "pot left out of the payment";
-    UnclaimedNotLoweredAtE5 = "paid", "unclaimed not lowered at E5";
     MakerSpotDebit = "spot", "a fill debiting a maker's spot row (stopped by the guard S1)";
     Product128 = "rounding", "a 128-bit product where 256 is needed";
     PayOwnBalance = "rejected", "paying a person's own balance instead of SPOT";
@@ -46,10 +45,20 @@ faults! {
     PoolSellRoundsUp = "take-pool", "the pool's dy of a sell rounded up";
     TakeBuyRoundsDown = "take-level", "a buy's level payment rounded down";
     TakeSellRoundsUp = "take-level", "a sell's level proceeds rounded up";
+    BidWholeByFloor = "take-level", "a bid taken whole is paid for the base its quote buys rounded down and keeps the atoms left over (the rule before point 6, (a))";
+    BidWholeOneMore = "take-level", "a bid taken whole takes one base atom more than its whole quote buys";
     TakeFeeNotTaken = "take-pool", "no fee on a take";
+    FeeOnTop = "take-pool", "the fee as a part of what reaches the pool or the makers, on top of it (the form before point 6)";
+    LegFromReserves = "take-pool", "a pool leg priced from the reserves as they stand, not from the kept product";
+    FreeLeg = "take-pool", "a buy inside the pool's rounding costs nothing";
+    HandOverOff = "take-level", "a pool leg before a level ends one atom past the hand-over";
+    SellPastLastAtom = "take-pool", "a sell hands the pool base past where it is down to its last quote atom";
+    LastClaimLeavesDue = "paid", "an order alone in its generation paid by its shares, not all of its `due` (the rule before point 6, 3)";
+    ProductNotSetAtEntry = "enter", "the kept product not set again after an entry";
+    ProductNotSetAtExit = "exit", "the kept product not set again after an exit";
     LevelLimitOffByOne = "take-limit", "one level more than max_levels";
     AtLeastIgnored = "take-limit", "atLeast not tested";
-    MinPoolIgnored = "take-pool", "a buy may take the pool under MINX";
+    MinPoolIgnored = "take-pool", "a buy may take the pool's last atom of the base";
     RestBuyRoundsUp = "rest", "a buy remainder rests at the price above its limit";
     RestAfterLimit = "rest", "a remainder rests although max_levels stopped the take";
     RestUnderMinimum = "rest", "a remainder under the minimum rests";
@@ -68,7 +77,7 @@ faults! {
     EnterIgnoresLevels = "enter", "single-token entry converts through the pool only";
     EnterAtLeastIgnored = "enter", "atLeast of enterPool not tested";
     ExitRoundsUp = "exit", "leaving receives rounded up";
-    ExitMinIgnored = "exit", "leaving may take the pool under its minimum";
+    ExitMinIgnored = "exit", "leaving may empty the pool";
     BurnSkipped = "exit", "shares not burnt";
     MintExtra = "create", "one share minted and not delivered";
     MarketExistsOneWay = "create", "market exists tested in one orientation only";
@@ -76,6 +85,13 @@ faults! {
     FrozenIgnored = "rejected", "a frozen spot row not tested";
     FeeNotInPot = "", "the fee is in the row but in no figure";
     SetMaxLevelsAnySender = "take-limit", "setMaxLevels by anybody";
+    // The least take (point 6, (b)).
+    LeastTakeNotChecked = "take-least", "a take that hands over less than the least is taken";
+    LeastTakeOffByOne = "take-least", "a take that hands over exactly the least is refused";
+    LeastTakeWrongSide = "take-least", "the least take measured on what the taker receives, not on what he hands over";
+    LeastTakeNoTokenBound = "take-least", "the least take not held to one whole token of the token paid with";
+    LeastTakeDefaultUsed = "take-least", "the least take is the default whatever the configuration says";
+    SetMinTakeAnySender = "take-least", "setMinTake by anybody";
     MarginOpen = "place", "the margin actions do not refuse";
     // live.md (list 8).
     ClosedLevelEventMissing = "events", "an event left out for a closed generation";
@@ -87,6 +103,7 @@ faults! {
     OpenDustKept = "claim", "E5 not done when the last order leaves an OPEN generation (the rule before list 12)";
     LastFromAmounts = "events", "px and the last price taken from the trade's quote / base instead of the price reached (the rule before list 13)";
     SweptClosedSilent = "events", "no event when the last order leaves a closed generation (the rule before list 13)";
+    LevelDueQuiet = "events", "no levelChanged when a claim in an open generation moved what it is due (the rule before shown = paid): a view goes on showing what was already paid";
     GenerationPerLevel = "place", "generation numbers counted per level, from 0 (the rule before list 13)";
     // Rule 4b, the read `inProportion`.
     ProportionRoundsDown = "proportion", "inProportion's answer rounded down";

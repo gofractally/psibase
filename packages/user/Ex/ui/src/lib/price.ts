@@ -112,6 +112,16 @@ export const quoteFloor = (base: Quantity, p: Price): Quantity => (p.x >= 0 ? (b
 export const quoteCeil = (base: Quantity, p: Price): Quantity => (p.x >= 0 ? (base * BigInt(p.m)) << BigInt(p.x) : ceilDiv(base * BigInt(p.m), 1n << BigInt(-p.x)));
 /** Quote atoms at a grid price, in base atoms, rounded down. */
 export const baseFloor = (quote: Quantity, p: Price): Quantity => (p.x >= 0 ? quote / (BigInt(p.m) << BigInt(p.x)) : (quote << BigInt(-p.x)) / BigInt(p.m));
+/** The same rounded up: the base that buys ALL of a bid's quote atoms. */
+export const baseCeil = (quote: Quantity, p: Price): Quantity => (p.x >= 0 ? ceilDiv(quote, BigInt(p.m) << BigInt(p.x)) : ceilDiv(quote << BigInt(-p.x), BigInt(p.m)));
+/**
+ * The least a market order may hand over, its fee included, in atoms of the token it pays with: the service's
+ * configured figure, never under one atom and never over one whole token (a token of few decimals is not held to more).
+ */
+export const leastTake = (figure: Quantity, precision: number): Quantity => {
+    const whole = pow10(precision), least = figure > 1n ? figure : 1n; // prettier-ignore
+    return least < whole ? least : whole;
+};
 /** An order of `base` atoms resting at `p` is under the minimum (or cannot be said in quote atoms at all). */
 export const tooSmall = (base: Quantity, p: Price, basePrecision: number): boolean => base < minimumBase(p, basePrecision) || quoteFloor(base, p) === 0n;
 

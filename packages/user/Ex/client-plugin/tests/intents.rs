@@ -68,7 +68,12 @@ fn a_makers_remaining_and_claimable_follow_the_public_level_events_of_a_market_t
     // Somebody else takes part of it: no event is sent to the maker, the level's is public.
     host.act("bob", take(2, 0, 300_000, 1_000, 1)).unwrap();
     host.block();
-    let (remaining, claimable) = host.chain.model.order_figures(id).unwrap();
+    // (To collect: what a claim PAYS the order, as everywhere it is shown.)
+    let figures = |host: &Host| {
+        let (remaining, _) = host.chain.model.order_figures(id).unwrap();
+        (remaining, host.chain.model.order_pays(id))
+    };
+    let (remaining, claimable) = figures(&host);
     assert!(
         remaining > 0 && remaining < 500_000 && claimable.unwrap() > 0,
         "the take reached the order: {remaining} left"
@@ -80,7 +85,7 @@ fn a_makers_remaining_and_claimable_follow_the_public_level_events_of_a_market_t
     // The rest is taken: the generation closes, and what can be claimed is final.
     host.act("carol", take(2, 0, 900_000, 1_000, 1)).unwrap();
     host.block();
-    let (remaining, claimable) = host.chain.model.order_figures(id).unwrap();
+    let (remaining, claimable) = figures(&host);
     let closed = host.latest(&orders)["orders"].clone();
     assert_eq!(
         (
@@ -98,8 +103,9 @@ fn a_makers_remaining_and_claimable_follow_the_public_level_events_of_a_market_t
 }
 
 /// Rule 8's last line (2026-12-19): an order that is PAID stands at its level's figure from then on. A
-/// claim of an open generation sends the person's `orderChanged`, with the figure moved, and no
-/// `levelChanged`: what rests is as held, and nothing can be claimed until the level is paid again.
+/// claim of an open generation sends the person's `orderChanged`, with the figure moved, and the
+/// generation's `levelChanged` with what it is still due: what rests is as held, and nothing can be claimed
+/// until the level is paid again.
 #[test]
 fn a_paid_order_keeps_what_rests_and_can_claim_only_what_it_earns_after() {
     let mut host = two_markets();
@@ -111,7 +117,8 @@ fn a_paid_order_keeps_what_rests_and_can_claim_only_what_it_earns_after() {
     let id = host.latest(&orders)["orders"][0]["id"].as_u64().unwrap();
     host.act("bob", take(2, 0, 300_000, 1_000, 1)).unwrap();
     host.block();
-    let (remaining, earned) = host.chain.model.order_figures(id).unwrap();
+    let (remaining, _) = host.chain.model.order_figures(id).unwrap();
+    let earned = host.chain.model.order_pays(id);
     assert!(
         remaining > 0 && earned.unwrap() > 0,
         "the take reached the order: {remaining} left"
@@ -137,7 +144,8 @@ fn a_paid_order_keeps_what_rests_and_can_claim_only_what_it_earns_after() {
     // was paid in since she joined.
     host.act("bob", take(2, 0, 100_000, 1_000, 1)).unwrap();
     host.block();
-    let (left, since) = host.chain.model.order_figures(id).unwrap();
+    let (left, _) = host.chain.model.order_figures(id).unwrap();
+    let since = host.chain.model.order_pays(id);
     assert!(
         left < remaining && since.unwrap() > 0,
         "the second take reached the order: {left} left"
@@ -1161,4 +1169,106 @@ fn the_interface_has_no_method_that_reads() {
             psio::to_pssz(&(Vec::<u8>::new(),))
         )
         .is_err());
+}
+
+/// THE LEAST TAKE (point 6: D). A market order that would hand over fewer atoms than the service's least
+/// (the configuration's figure, held to one whole token of the token paid with) is refused by the service
+/// with `order too small`. What the form is told as the amount is typed is that same word, by the chain's OWN
+/// figure: the one the configuration's query answered, and the one its event says once `ex` changes it (no
+/// read). BASE has four places and QUOTE two; the fee is 0.3%: a sell of 9,970 hands over 9,970 + 30.
+///
+/// THE FIGURE IS SAID with every quote (`leastTake`), for a view to say what is enough: of the token the
+/// side pays with (a sell: base, 10,000 atoms; a buy: quote, one whole token of two places, 100 atoms), by
+/// the chain's figure and not the default.
+#[test]
+fn a_take_under_the_chains_least_is_refused_as_it_is_typed_and_the_figure_follows_its_event() {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ui/src/queries/quote.graphql"
+    ))
+    .unwrap();
+    let prepared = Prepared::new(&text);
+    let asked = |side: &str, amount: u64, limit: (u64, u64)| {
+        prepared.request(
+            &json!({ "market": 1, "mode": "SPOT", "side": side, "amount": amount.to_string(), "limitQuote": limit.0.to_string(), "limitBase": limit.1.to_string(), "kind": "STANDARD", "atLeast": "0" })
+                .to_string(),
+        )
+    };
+    let number = |v: &serde_json::Value| -> u64 {
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+            .unwrap_or_else(|| panic!("a number: {v}"))
+    };
+    let mut host = Host::with_market();
+    let mut newest = |host: &mut Host, watch: u64| -> serde_json::Value {
+        let item = host.watched(watch).pop().expect("a quote");
+        prepared.read(&item.answer)["data"]["quote"].clone()
+    };
+    // This host's chain has the figure at one atom, and the plugin read it: the sale is not refused.
+    let small = host.watch(asked("SELL", 9_969, (1, 1_000)));
+    let q = newest(&mut host, small);
+    assert_eq!(
+        (q["refused"].as_str(), number(&q["base"]), number(&q["fee"])),
+        (None, 9_969, 30),
+        "{q}"
+    );
+    assert_eq!(number(&q["leastTake"]), 1, "the chain's figure: {q}");
+    // `ex` sets the service's default. The quote that is open is answered again, by the event alone.
+    host.act("ex", Action::SetMinTake { n: 10_000 }).unwrap();
+    host.reads.clear();
+    host.block();
+    let q = newest(&mut host, small);
+    assert_eq!(q["refused"].as_str(), Some("order too small"), "{q}");
+    assert_eq!(number(&q["leastTake"]), 10_000, "a sale pays in base: {q}");
+    assert!(
+        host.reads.is_empty(),
+        "the figure is the event's: {:?}",
+        host.reads
+    );
+    host.unwatch(small);
+    // One atom more hands over 10,000 with its fee.
+    let enough = host.watch(asked("SELL", 9_970, (1, 1_000)));
+    let q = newest(&mut host, enough);
+    assert_eq!(
+        (q["refused"].as_str(), number(&q["base"]), number(&q["fee"])),
+        (None, 9_970, 30),
+        "{q}"
+    );
+    host.unwatch(enough);
+    // A buy pays in QUOTE, of two places: its least is one whole token, 100 atoms, not 10,000.
+    let under = host.watch(asked("BUY", 40, (1_000, 1)));
+    let q = newest(&mut host, under);
+    assert_eq!(q["refused"].as_str(), Some("order too small"), "{q}");
+    assert_eq!(
+        number(&q["leastTake"]),
+        100,
+        "a purchase pays in quote: {q}"
+    );
+    host.unwatch(under);
+    let over = host.watch(asked("BUY", 60, (1_000, 1)));
+    let q = newest(&mut host, over);
+    assert_eq!(q["refused"].as_str(), None, "{q}");
+    assert!(
+        (100..10_000).contains(&(number(&q["quote"]) + number(&q["fee"]))),
+        "{q}"
+    );
+    host.unwatch(over);
+    // Sent all the same, the service's refusal is the receipt's words, and nothing is traded.
+    let receipt = host.intent(
+        "take",
+        psio::to_pssz(&(
+            1u32,
+            "SELL".to_string(),
+            9_969u64,
+            RatioInput {
+                quote: 1,
+                base: 1_000,
+            },
+            0u64,
+        )),
+    );
+    assert_eq!(
+        (receipt.state.as_str(), receipt.refused.as_deref()),
+        (state::REFUSED, Some("order too small"))
+    );
 }

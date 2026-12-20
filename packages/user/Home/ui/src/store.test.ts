@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { cardOf, cardsOf, categoriesOf, dockOf, keepDock, keptDock, namedOf, pageOf, pictureOf, searchOf } from "./store";
+import { cardOf, cardsOf, categoriesOf, dockOf, keepDock, keptDock, namedOf, pictureOf, searchOf } from "./store";
 
 const card = (account: string, more: Record<string, unknown> = {}) => ({ account, name: "", line: "", category: "", icon: "", banner: "", control: "", added: 0, pre_added: false, published: 0, updated: 0, ...more });
 const CANDIDATES = [
@@ -30,14 +30,6 @@ describe("the store's answers, as the dock takes them", () => {
         ]);
         expect(namedOf(cards[1], "alice")).toBeUndefined();
         expect(namedOf(cards[0], "alice")?.name).toBe("Wallet");
-    });
-
-    it("a page of the store's list gives its cards and whether there is more", () => {
-        const page = pageOf({ edges: [{ node: card("forum", { name: "Forum" }), cursor: "forum" }, { node: null }, 7], pageInfo: { hasNextPage: true, endCursor: "forum" } });
-        expect(page.cards.map((c) => c.account)).toEqual(["forum"]);
-        expect(page.next).toBe("forum");
-        expect(pageOf({ edges: [], page_info: { has_next_page: false, end_cursor: "" } })).toEqual({ cards: [], next: undefined });
-        expect(pageOf("nonsense")).toEqual({ cards: [], next: undefined });
     });
 
     it("only the store's own categories are shown, and a search is asked only if it can be", () => {

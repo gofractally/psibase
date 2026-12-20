@@ -83,7 +83,7 @@ const WORDS: Record<string, string> = {
     "token not listable": "This token cannot be listed",
     "bad fee": "Fee too high",
     "market exists": "This market exists already",
-    "pool too small": "Amounts too small for a pool",
+    "pool too small": "A pool cannot be left empty",
     "margin not open": "Margin is not open yet",
     "bad kind": "Lending is not open yet",
     "bad price": "Enter a price",

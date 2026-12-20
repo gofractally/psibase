@@ -3,7 +3,7 @@
   "name": "rejected-listing",
   "rules": ["3", "tokens A12", "tokens C3"],
   "note": "The listing rule as it can be met on chain (tokens-contract.md A12, C3): `token not listable` for a token that lacks one of the three settings (7, 8, 9) and for a proxied token (5 may proxy ACCEPT, 6 TRANSFER: Tokens creates such a token only WITHOUT the three settings, so on chain it fails the rule twice over; the proxy clause alone is `rejected-proxy-rule`, model only); `token frozen` for a frozen spot row (base, then quote); and Tokens' own text when the issuer denied `ex` (only \"refused\" is compared).",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true },

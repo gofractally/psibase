@@ -35,6 +35,7 @@ pub fn taken(chain: &Chain) -> Vec<Value> {
                         json!(e.shareToken),
                         json!(e.basePrecision),
                         json!(e.sidePoolOf),
+                        json!(e.quotePrecision),
                     ],
                 )
             }
@@ -67,6 +68,8 @@ pub fn taken(chain: &Chain) -> Vec<Value> {
                         s(e.shares),
                         s(e.acc),
                         json!(e.open),
+                        s(e.due),
+                        json!(e.n),
                     ],
                 )
             }
@@ -109,7 +112,10 @@ pub fn taken(chain: &Chain) -> Vec<Value> {
             }
             ui::CONFIG_CHANGED => {
                 let e: ui::ConfigChanged = psio::from_pssz(data).unwrap();
-                ("configChanged", vec![json!(e.maxLevels)])
+                (
+                    "configChanged",
+                    vec![json!(e.maxLevels), json!(e.minTake.to_string())],
+                )
             }
             _ => continue,
         };

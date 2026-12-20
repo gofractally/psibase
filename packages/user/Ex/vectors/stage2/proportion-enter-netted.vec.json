@@ -3,7 +3,7 @@
   "name": "proportion-enter-netted",
   "rules": ["4c", "4n", "18s", "I5'", "I12"],
   "note": "Rule 4c under stage 2 and 4n: new money nets first, as for `enterPool` (the state of `exit-net-entry`). Alice waits with 50,000,000 shares. (1) Bob enters in proportion from BASE with 1,000,000: he is minted the shares the two amounts pay for and his result says them and `paidIn`, as with nobody waiting; at once a slice of as many of the waiting shares is retired at the pool's value per share then, and the pool ends with the shares, reserves and price it had before he came (to the rounding of his entry); alice's money is put aside for her claim. (2) Carol enters in proportion from QUOTE with 6,000,000,000 and no bound: more than is waiting: every waiting share is retired and the generation closes. (3) Alice claims. No trade anywhere. (Planted: an entry in proportion that does not net.)",
-  "config": { "max_levels": 32, "open": 32 },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 32 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -212,10 +212,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "111000000", "quote": "11100000000", "feeBase": "0", "feeQuote": "0", "shares": "111000000" } }
+            "market": { "pool": { "base": "111000000", "quote": "11100000000", "feeBase": "0", "feeQuote": "0", "shares": "111000000", "product": "1232100000000000000" } }
           }
         }
       },

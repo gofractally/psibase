@@ -461,9 +461,17 @@ pub fn held_rows(
 
 struct Sub {
     text: String,
-    /// The open block when it was answered, and how many of its events the answer already held.
-    answered_in: u32,
-    held: usize,
+    /// The first block whose events it is sent: the one that was open when it was answered.
+    from: u32,
+}
+
+/// A READ OF THE INDEX ALONE: a series (candles, pool points) or a page of the tape. The mock answers `ex`'s
+/// own rows as of the open block so far and the index as of the blocks before it; such a read holds nothing
+/// of the open block, so it is as of the block finished last, and is stamped so.
+fn of_the_index_alone(text: &str) -> bool {
+    ["candles(", "poolPoints(", "trades("]
+        .iter()
+        .any(|root| text.starts_with(&format!("query {{ public {{ {root}")))
 }
 
 /// BOTH REAL HOSTS ANSWER A SLEEP AFTER A MINUTE AT THE MOST, whatever was asked (`Math.min(60_000, ms)` in
@@ -505,6 +513,23 @@ pub struct Host {
     pub reads: Vec<String>,
     /// The node does not answer reads (the connection is gone).
     pub fail_reads: bool,
+    /// A READ AS OF A BLOCK THE NODE HAS NOT FINISHED (`read_at`) is held until that block ends, as by a
+    /// client that asks the node for that block and is answered then: an answer as of a block holds what
+    /// the index took of that block. On: the client stopped asking and gives what the node has now, stamped
+    /// as it is (the last block finished: an earlier one than was asked for).
+    pub early_reads: bool,
+    /// The reads that wait for their block: (the request, the block, the query's text).
+    late_reads: Vec<(u64, u32, String)>,
+    /// THE EVENTS OF A BLOCK ARE ON THEIR WAY: the block is finished at the node (a read is answered as of
+    /// it, the index took it) and no subscription has been sent its events, until `send_held_events`. (A
+    /// read goes its own way to the node; its answer may be there before the socket's word of the same block.)
+    pub hold_events: bool,
+    held_events: Vec<u32>,
+    /// A READ IS ON ITS WAY TO THE NODE: it is answered as the node is when it gets there (`reads_arrive`),
+    /// not as it was when the plugin asked. (`hold`: the other half of the way; the answer is made at once
+    /// and is late in reaching the plugin.)
+    pub slow_reads: bool,
+    slow: Vec<(u64, u32, String)>,
     /// This many more reads are answered; then the connection is gone (`fail_reads`).
     pub fail_after: Option<usize>,
     /// The device takes no write (its store is full, or gone): a table's write fails.
@@ -821,6 +846,9 @@ impl Host {
     /// The same over tokens and balances of a test's own (tokens of other places than `ledger`'s).
     pub fn on(ledger: Ledger) -> Host {
         let mut chain = MockEx::new(ledger);
+        // (The least take at one atom: these tests trade small amounts, as the small-amount vectors do.
+        // The rule itself, at the service's default and as `ex` sets it: intents.rs.)
+        chain.model.min_take = 1;
         // (The exchange's rows link their transfers by counterparty: the pair's read has the history to
         // give. NOT THE EXCHANGE OF TODAY, whose rows are not linked and whose pair reads empty on a chain:
         // `MockTokens::links`.)
@@ -854,6 +882,12 @@ impl Host {
             held: Vec::new(),
             hold_submit: false,
             held_submits: Vec::new(),
+            early_reads: false,
+            late_reads: Vec::new(),
+            hold_events: false,
+            held_events: Vec::new(),
+            slow_reads: false,
+            slow: Vec::new(),
             hold_reply: false,
             txs: BTreeMap::new(),
             next_tx: 1,
@@ -945,6 +979,52 @@ impl Host {
         }
     }
 
+    /// A read's answer: of the node as it is now, with the block it is as of. A read that asked for a
+    /// block the node has not finished, and is answered all the same (`early_reads`), is as of the last
+    /// block that is finished: what the index holds.
+    fn answer_read(&mut self, text: &str, at_least: u32) -> (&'static str, Vec<u8>) {
+        match self.fail_after {
+            Some(0) => {
+                self.fail_reads = true;
+                self.fail_after = None;
+            }
+            Some(left) => self.fail_after = Some(left - 1),
+            None => {}
+        }
+        if self.fail_reads {
+            return (
+                ERROR,
+                failure("lost", "the connection to the node was lost"),
+            );
+        }
+        let (status, body) = self
+            .chain
+            .answered(self.reader().map(str::to_string).as_deref(), text);
+        let mut block = self.stamp();
+        if at_least >= self.chain.block || of_the_index_alone(text) {
+            let finished = self.chain.block - 1;
+            block = Stamp {
+                number: finished,
+                id: format!("{finished:08x}"),
+            };
+        }
+        match status {
+            200 => (
+                OK,
+                psio::to_pssz(&Stamped {
+                    body: body.into_bytes(),
+                    block: Some(block),
+                }),
+            ),
+            _ => (ERROR, refused_query(status, body.as_bytes())),
+        }
+    }
+
+    /// How many reads wait for a block the node does not have yet.
+    pub fn reads_waiting(&self) -> usize {
+        self.late_reads.len()
+    }
+
     fn answer_subscription(&mut self, id: u64, text: String) {
         let reader = self.reader().map(str::to_string);
         let (status, answer) = self.chain.answered(reader.as_deref(), &text);
@@ -965,14 +1045,8 @@ impl Host {
             }),
         );
         if self.follows {
-            self.subs.insert(
-                id,
-                Sub {
-                    text,
-                    answered_in: self.chain.block,
-                    held: self.chain.events_so_far(),
-                },
-            );
+            let from = self.chain.block;
+            self.subs.insert(id, Sub { text, from });
         } else {
             broker::reply(
                 plugin,
@@ -1296,52 +1370,35 @@ impl Host {
                         continue;
                     }
                     "read" | "read_at" => {
-                        let text = match envelope.method.as_str() {
-                            "read" => String::from_utf8(
-                                psio::from_pssz::<args::read>(&envelope.body)
-                                    .unwrap()
-                                    .request
-                                    .body,
-                            )
-                            .unwrap(),
+                        let (text, at_least) = match envelope.method.as_str() {
+                            "read" => (
+                                String::from_utf8(
+                                    psio::from_pssz::<args::read>(&envelope.body)
+                                        .unwrap()
+                                        .request
+                                        .body,
+                                )
+                                .unwrap(),
+                                0,
+                            ),
                             _ => {
                                 let a: args::read_at = psio::from_pssz(&envelope.body).unwrap();
-                                assert!(
-                                    a.at_least <= self.chain.block,
-                                    "a read at a block the node has not"
-                                );
-                                String::from_utf8(a.request.body).unwrap()
+                                (String::from_utf8(a.request.body).unwrap(), a.at_least)
                             }
                         };
                         self.reads.push(text.clone());
-                        match self.fail_after {
-                            Some(0) => {
-                                self.fail_reads = true;
-                                self.fail_after = None;
-                            }
-                            Some(left) => self.fail_after = Some(left - 1),
-                            None => {}
+                        // (ON ITS WAY TO THE NODE: answered as the node is when it arrives, `reads_arrive`.)
+                        if self.slow_reads {
+                            self.slow.push((id, at_least, text));
+                            continue;
                         }
-                        if self.fail_reads {
-                            (
-                                ERROR,
-                                failure("lost", "the connection to the node was lost"),
-                            )
-                        } else {
-                            let (status, body) = self
-                                .chain
-                                .answered(self.reader().map(str::to_string).as_deref(), &text);
-                            match status {
-                                200 => (
-                                    OK,
-                                    psio::to_pssz(&Stamped {
-                                        body: body.into_bytes(),
-                                        block: Some(self.stamp()),
-                                    }),
-                                ),
-                                _ => (ERROR, refused_query(status, body.as_bytes())),
-                            }
+                        // (ASKED AS OF A BLOCK THE NODE HAS NOT FINISHED: it waits for that block's end,
+                        // `block_after`.)
+                        if at_least >= self.chain.block && !self.early_reads {
+                            self.late_reads.push((id, at_least, text));
+                            continue;
                         }
+                        self.answer_read(&text, at_least)
                     }
                     "submit" | "submit_under" => {
                         let actions = if envelope.method == "submit" {
@@ -1440,25 +1497,17 @@ impl Host {
 
     /// The open block is done: every subscription is sent its events, and
     /// the next block opens `seconds` later.
+    ///
+    /// A SUBSCRIPTION ANSWERED WHILE THE BLOCK WAS OPEN IS SENT THE WHOLE BLOCK, its events from before the
+    /// answer too. A node answers a subscription as of a block that is finished and sends the next block
+    /// whole; here the answer held the open block's rows so far and the index of the blocks before it, so the
+    /// block's trades are in the answer's index figures only by its events, each once.
     pub fn block_after(&mut self, seconds: u32) {
         let block = self.chain.block;
-        let ids: Vec<(u64, usize)> = self
-            .subs
-            .iter()
-            .map(|(id, s)| (*id, if s.answered_in == block { s.held } else { 0 }))
-            .collect();
-        for (id, held) in ids {
-            let events = self.chain.events_after(block, held, self.reader());
-            broker::reply(
-                plugin,
-                id,
-                NEXT,
-                psio::to_pssz(&Update {
-                    block,
-                    answer: None,
-                    events,
-                }),
-            );
+        if self.hold_events {
+            self.held_events.push(block);
+        } else {
+            self.send_events(block);
         }
         // (A wallet that is `late`: the exchange's plugin has done with the block before the wallet hears of it.)
         if self.wallet.late {
@@ -1472,11 +1521,64 @@ impl Host {
         }
         self.serve(None);
         self.chain.next_block(self.chain.time + seconds);
+        // The block a read waited for is finished: it is answered now.
+        let open = self.chain.block;
+        let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.late_reads)
+            .into_iter()
+            .partition(|(_, at_least, _)| *at_least < open);
+        self.late_reads = later;
+        for (id, at_least, text) in now {
+            let (method, body) = self.answer_read(&text, at_least);
+            broker::reply(plugin, id, method, body);
+        }
         self.pass(self.chain.time as u64 * 1000);
     }
 
     pub fn block(&mut self) {
         self.block_after(1);
+    }
+
+    /// Every subscription that was answered before `block` ended is sent the block's events, whole.
+    fn send_events(&mut self, block: u32) {
+        let ids: Vec<u64> = self
+            .subs
+            .iter()
+            .filter(|(_, sub)| sub.from <= block)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            let events = self.chain.events(block, self.reader());
+            broker::reply(
+                plugin,
+                id,
+                NEXT,
+                psio::to_pssz(&Update {
+                    block,
+                    answer: None,
+                    events,
+                }),
+            );
+        }
+    }
+
+    /// The reads that were on their way (`slow_reads`) reach the node and are answered as it is now; none is
+    /// slow from now on.
+    pub fn reads_arrive(&mut self) {
+        self.slow_reads = false;
+        for (id, at_least, text) in std::mem::take(&mut self.slow) {
+            let (method, body) = self.answer_read(&text, at_least);
+            broker::reply(plugin, id, method, body);
+        }
+        self.serve(None);
+    }
+
+    /// The events of the OLDEST block that were on their way (`hold_events`) arrive. With the last such block,
+    /// none is held from now on.
+    pub fn send_held_block(&mut self) {
+        let block = self.held_events.remove(0);
+        self.hold_events = !self.held_events.is_empty();
+        self.send_events(block);
+        self.serve(None);
     }
 
     /// From now on the wallet's plugin answers from its tables as of the block it heard last ([`Wallet::behind`]).
@@ -1555,6 +1657,7 @@ impl Host {
         self.subs.clear();
         self.held_subs.clear();
         self.sleepers.clear();
+        self.late_reads.clear();
         self.wallet.lives.clear();
         self.wallet.own_lives.clear();
         self.chain.next_block(self.chain.time + seconds);
@@ -1957,8 +2060,15 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
                 (f.x, f.y, f.t, f.fx, f.fy)
             ));
         }
-        // (Until a block after the load is heard, what comes of trades waits for the handover: live.md 2.4.)
-        if !hb.behind && (h.last, h.prev_close, h.day) != (f.last, f.prev_close, f.day) {
+        // The product the pool keeps is not in any event: the picture keeps
+        // it by the rule (set where the shares change), a fresh read asks it.
+        if h.k != f.k {
+            return Err(format!(
+                "the list: the kept product of market {id}: {} != {}",
+                h.k, f.k
+            ));
+        }
+        if (h.last, h.prev_close, h.day) != (f.last, f.prev_close, f.day) {
             return Err(format!(
                 "the list: last, prevClose, day of market {id}: {:?} != {:?}",
                 (h.last, h.prev_close, h.day),
@@ -1974,7 +2084,13 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
     if (h.x, h.y, h.t, h.fx, h.fy) != (f.x, f.y, f.t, f.fx, f.fy) {
         return Err("the open market's pool".into());
     }
-    if ho.caught_up && (h.last, h.prev_close, h.day) != (f.last, f.prev_close, f.day) {
+    if h.k != f.k {
+        return Err(format!(
+            "the open market's kept product: {} != {}",
+            h.k, f.k
+        ));
+    }
+    if (h.last, h.prev_close, h.day) != (f.last, f.prev_close, f.day) {
         return Err(format!(
             "the open market's last, prevClose, day: {:?} != {:?}",
             (h.last, h.prev_close, h.day),
@@ -1994,7 +2110,7 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
     }
     // The tape: the plugin holds the newest 500, the fresh read the newest 100.
     let newest: Vec<_> = ho.tape.values().rev().take(fo.tape.len()).rev().collect();
-    if ho.caught_up && newest != fo.tape.values().collect::<Vec<_>>() {
+    if newest != fo.tape.values().collect::<Vec<_>>() {
         return Err(format!(
             "the tape: {} held, {} fresh",
             ho.tape.len(),

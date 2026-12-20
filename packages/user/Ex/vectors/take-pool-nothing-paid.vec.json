@@ -3,7 +3,7 @@
   "name": "take-pool-nothing-paid",
   "rules": ["9", "TS H2", "TS N1"],
   "note": "TS H2 and N1: a sell's pool leg that would pay nothing is not made. Pool 1,000,000 base to 5,000 quote: a sell of 100 would receive floor(5000 * 100 / 1000100) = 0: `nothing done`. A sell of 300 receives 1.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 0, "listable": true },
     { "id": 2, "precision": 0, "listable": true }
@@ -31,7 +31,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 0, 0]
+            "fields": [1, 1, 2, 1000, 3, 0, 0, 0]
           },
           {
             "name": "poolChanged",
@@ -95,10 +95,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000300", "quote": "4999", "feeBase": "1", "feeQuote": "0", "shares": "1000000" } }
+            "market": { "pool": { "base": "1000300", "quote": "4999", "feeBase": "1", "feeQuote": "0", "shares": "1000000", "product": "5000000000" } }
           }
         }
       },

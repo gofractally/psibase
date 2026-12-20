@@ -3,7 +3,7 @@
   "name": "place-refusals",
   "rules": ["6", "N2", "N3", "N5", "E2"],
   "note": "Rule 6: every refusal in the order written, post only; then orders that rest. `bad kind` is asked with kind 3, a kind no build has (2 is LEND, stage 2's lend order: a build that has lend orders answers it by rule 6L). The minimum at 100 is ceil(10^4 / 800) = 13 base atoms.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -196,7 +196,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 800, -3, 0, "1300", "1300", "0", true]
+            "fields": [1, 0, 800, -3, 0, "1300", "1300", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -221,7 +221,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 801, -3, 1, "13", "13", "0", true]
+            "fields": [1, 1, 801, -3, 1, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -276,10 +276,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000" } }
+            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },

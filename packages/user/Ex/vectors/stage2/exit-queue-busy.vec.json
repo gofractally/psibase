@@ -3,7 +3,7 @@
   "name": "exit-queue-busy",
   "rules": ["18", "18s", "21", "P", "I13"],
   "note": "`exit queue busy`: the work of a slice is bounded by `exit_generations_max`, here 1. Alice's request is netted to one share, which leaves generation 1 closed to a joiner of 2^40 - 1 shares (rule 18's bound). Carol's small request still fits and joins it. Bob's does not fit and would open a second generation while shares wait in the first: refused in words, and nothing changes. A second later the slice retires what waits in generation 1 (the rate allows 2,912 shares; two wait), and the same request opens generation 2.",
-  "config": { "max_levels": 32, "open": 32, "params": { "exitGenerationsMax": 1 } },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 32, "params": { "exitGenerationsMax": 1 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -34,7 +34,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -261,10 +261,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "5099511628774", "quote": "5099511628774", "feeBase": "0", "feeQuote": "0", "shares": "5099511628774" } }
+            "market": { "pool": { "base": "5099511628774", "quote": "5099511628774", "feeBase": "0", "feeQuote": "0", "shares": "5099511628774", "product": "26005018852001254384743076" } }
           }
         }
       },

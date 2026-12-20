@@ -90,17 +90,26 @@ fn first_entrant_inflation() {
             out[i]
         );
     }
-    // All he lost is the conversion he asked for: its fee and the two atoms.
+    // All he lost is the conversion he asked for (its fee with it) and
+    // that rounding. His holding had base in excess of the swollen share's
+    // proportion: the pool took the 4,095 base it pays for, at the fee.
     let fee = num(&r["fee"]) as i128;
-    let sold = num(&r["sold"]["quote"]) as i128;
-    assert_eq!(net(&v, 43..=44, "victor", 2), -(sold + fee) - 2);
+    let sold = num(&r["sold"]["base"]) as i128;
+    assert_eq!((sold, fee), (4_095, 455));
     assert_eq!(
         net(&v, 43..=44, "victor", 1),
-        num(&r["bought"]["base"]) as i128 - 2
+        -(sold + fee) - (paid[0] - out[0])
     );
+    assert_eq!(
+        net(&v, 43..=44, "victor", 2),
+        num(&r["bought"]["quote"]) as i128 - (paid[1] - out[1])
+    );
+    // His shares were minted whole, 22 of them, beside the ONE share that
+    // was all the pool (N6: one atom of the base is a pool).
+    assert_eq!(num(&result(&v, 43)["shares"]), 22);
     assert_eq!(row(&v, "ex.victor.16.0", 3), "0");
-    // Mallory's shares did not grow, and nothing came to her in his actions.
-    assert_eq!(row(&v, "ex.mallory.16.0", 3), "20000");
+    // Mallory's share did not grow, and nothing came to her in his actions.
+    assert_eq!(row(&v, "ex.mallory.16.0", 3), "1");
     assert_eq!(
         (
             net(&v, 42..=44, "mallory", 1),
@@ -201,7 +210,7 @@ fn rounding_extraction() {
 fn single_token_entry_sandwich() {
     let v = run("adv-sandwich-entry");
     let clean = num(&result(&v, 2)["shares"]);
-    assert_eq!(clean, 4_985_065);
+    assert_eq!(clean, 4_985_063);
     assert_eq!(refused(&v, 4), "too few shares");
     let got = num(&result(&v, 5)["shares"]);
     assert!(got < clean);
@@ -241,10 +250,10 @@ fn fee_evasion_by_entering_and_leaving() {
     let v = run("adv-fee-enter-exit");
     let r = result(&v, 2);
     let sold = num(&r["sold"]["base"]);
-    assert_eq!(sold, 4_985_069);
-    // The conversion paid the market's fee on what it sold, rounded up.
-    let fee = (sold * 1000 + 999_999) / 1_000_000;
-    assert_eq!((num(&r["fee"]), fee), (4_986, 4_986));
+    assert_eq!(sold, 4_985_066);
+    // The conversion paid the market's fee on what it sold, the part of what was handed over, rounded up.
+    let fee = (sold * 1000 + 998_999) / 999_000;
+    assert_eq!((num(&r["fee"]), fee), (4_991, 4_991));
     // The round trip: base given up is at least what a take selling `sold`
     // gives up (sold + fee), and the quote got is no more than that take's.
     let gave = -net(&v, 2..=3, "mallory", 1);
@@ -254,7 +263,7 @@ fn fee_evasion_by_entering_and_leaving() {
     assert_eq!(num(&take["base"]), sold);
     assert!(got <= num(&take["quote"]) as i128, "got {got}");
     assert_eq!(net(&v, 4..=4, "mallory", 2), num(&take["quote"]) as i128);
-    assert_eq!(row(&v, "ex.mallory.16.0", 3), "0");
+    assert_eq!(row(&v, "ex.mallory.16.0", 3), "4985065");
 }
 
 /// adv-claim: nobody is paid more than their share of what the level was
@@ -264,24 +273,25 @@ fn claim_races() {
     let v = run("adv-claim-races");
     let n = steps(&v);
     let mut paid_in = 0u128; // by takers, into PAID
-    let (mut takes, mut dust) = (0u128, 0u128);
+    let mut takes = 0u128;
     for i in 0..n {
         let e = &v["steps"][i]["expect"];
         if let Some(text) = e["refused"].as_str() {
             assert!(!text.starts_with("fault:"), "step {i}: {text}");
             continue;
         }
-        for (j, (from, to, token, amount)) in transfers(&v, i).into_iter().enumerate() {
+        for (from, to, token, amount) in transfers(&v, i) {
             let amount: u128 = amount.parse().unwrap();
             if to == "ex.ex.22.1" {
                 assert_eq!(token, 2);
                 paid_in += amount;
                 takes += 1;
             }
-            if from == "ex.ex.22.1" && to == "ex.ex.18.1" {
-                assert_eq!(e["transfers"][j]["data"]["w"], "dust");
-                dust += amount;
-            }
+            // Point 6, 3: nothing of what the takers paid goes to the pot.
+            assert!(
+                !(from == "ex.ex.22.1" && to == "ex.ex.18.1"),
+                "step {i}: proceeds were swept to the pool"
+            );
         }
     }
     assert_eq!(takes, 7);
@@ -302,11 +312,21 @@ fn claim_races() {
     // Carol's cancel gave her back exactly what was not sold.
     assert_eq!(net(&v, 17..=17, "carol", 1), 1525);
     assert_eq!(net(&v, 17..=17, "carol", 2), 0);
-    // Every atom the takers paid went to an order or, at the end, to the pot.
-    assert_eq!(out + dust, paid_in);
-    // Rule 8's last line: each PAYMENT is rounded down once, so the dust is under an atom a payment
-    // (bob's 7, carol's 3, dave's 1).
-    assert!(dust <= 7 + 3 + 1, "{dust}");
+    // Every atom the takers paid went to an order: bob's, alone in the generation at the end, is
+    // paid all that is left of its `due`.
+    assert_eq!(out, paid_in);
+    // Rule 8's last line: each PAYMENT is rounded down once, so what the earlier payments left for
+    // the last one is under an atom a payment (bob's own 6 before it, carol's 3, dave's 1): 38,410,
+    // where his shares of what was paid in since his last payment came to 38,404.
+    assert_eq!(
+        transfers(&v, n - 2),
+        vec![(
+            "ex.ex.22.1".to_string(),
+            "ex.bob.16.0".to_string(),
+            2,
+            "38410".to_string()
+        )]
+    );
     assert_eq!(row(&v, "ex.ex.22.1", 2), "0");
     // A second claim, and a claim after the order is gone.
     assert_eq!(refused(&v, 7), "nothing done");

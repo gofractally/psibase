@@ -179,10 +179,15 @@ fn shared_secret(dh: &[u8], enc: &[u8], recipient: &[u8]) -> Vec<u8> {
 
 /// What KeySchedule gives in base mode (RFC 9180, 5.1).
 struct Schedule {
-    context: Vec<u8>,
-    secret: Vec<u8>,
     key: Vec<u8>,
     base_nonce: Vec<u8>,
+    // The rest of it, which nothing here uses: kept where the RFC's test
+    // vectors are checked.
+    #[cfg(test)]
+    context: Vec<u8>,
+    #[cfg(test)]
+    secret: Vec<u8>,
+    #[cfg(test)]
     exporter_secret: Vec<u8>,
 }
 
@@ -195,8 +200,11 @@ fn key_schedule(shared: &[u8], info: &[u8]) -> Schedule {
     Schedule {
         key: labeled_expand(HPKE_SUITE, &secret, b"key", &context, KEY_LEN),
         base_nonce: labeled_expand(HPKE_SUITE, &secret, b"base_nonce", &context, NONCE_LEN),
+        #[cfg(test)]
         exporter_secret: labeled_expand(HPKE_SUITE, &secret, b"exp", &context, 32),
+        #[cfg(test)]
         context,
+        #[cfg(test)]
         secret,
     }
 }
@@ -455,6 +463,7 @@ pub fn no_core_file() -> Result<()> {
 }
 
 /// The largest core file this process may write, in bytes.
+#[cfg(test)]
 pub fn core_file_limit() -> u64 {
     let mut limit = libc::rlimit {
         rlim_cur: 1,
@@ -601,7 +610,8 @@ pub fn check(record: &Record, chain: &str, now_seconds: u64, account: &str) -> R
     if !chain.is_empty() && !record.chain.eq_ignore_ascii_case(chain) {
         bail!("The response is for another network than the one this terminal is connected to. Nothing was signed in.");
     }
-    if psibase::AccountNumber::from_exact(&record.account).is_err() || record.account.is_empty() {
+    // (A NAME: the text of a number, `#...`, is the name of no account.)
+    if record.account.parse::<psibase::AccountName>().is_err() {
         bail!("The response names no account.");
     }
     Ok(())
@@ -1270,6 +1280,30 @@ mod tests {
         assert!(
             other.contains("is for the account alice") && other.contains("started for bob"),
             "{other}"
+        );
+    }
+
+    // The account a record names is named by its NAME. The text of a
+    // hashed account's number (`#...`) reads as an account to whoever
+    // reads numbers; here it names none, also where the sign-in was
+    // started for that same text. The hashed name is a name like any other.
+    #[test]
+    fn a_record_names_its_account_by_name_and_not_by_a_numbers_text() {
+        let (_, _, record) = vector();
+        let hashed = psibase::AccountNumber::from_exact("tkbznonku").unwrap();
+        assert_eq!(hashed.to_string(), "#lahl5g6q6hxia");
+        let naming = |text: &str| {
+            check(
+                &changed(&record, |r| r.account = text.into()),
+                "c0ffee",
+                1,
+                text,
+            )
+        };
+        assert!(naming("tkbznonku").is_ok());
+        assert_eq!(
+            naming("#lahl5g6q6hxia").unwrap_err().to_string(),
+            "The response names no account."
         );
     }
 

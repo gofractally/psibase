@@ -3,7 +3,7 @@
   "name": "exit-queue-last-joiner",
   "rules": ["18", "18s", "18b", "21", "I12"],
   "note": "A joiner in the last hundredth of a percent of a generation, with a slice every second (honest use; under the first text of rule 18 such a joiner lost about a fifth of each slice to the fee pot). Alice asks to leave with 10,201,000 shares. With a fast rate (all shares in 100 s) one slice of ten seconds retires 10,200,000 of them, a tenth of the pool's 102,000,000: 1,000 wait, each standing for 10,201 times the units of a fresh share. The operator sets the rate back to 5% a day. Bob asks to leave with 2,000,000 shares and joins the generation at 2,000 times alice's remaining stake. Twenty slices of one second retire about 53 shares each, 53 base and 5,300 quote put aside a slice. Bob's claim pays his part by stake of each, 2,000 of every 2,001 units, short by under one atom a token for the whole of it.",
-  "config": { "max_levels": 32, "open": 32, "params": { "exitRatePpm": 1000000, "exitDay": 100 } },
+  "config": { "max_levels": 32, "min_take": "10000", "open": 32, "params": { "exitRatePpm": 1000000, "exitDay": 100 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "paramsChanged",
@@ -849,10 +849,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "91798938", "quote": "9179893800", "feeBase": "0", "feeQuote": "0", "shares": "91798938" } }
+            "market": { "pool": { "base": "91798938", "quote": "9179893800", "feeBase": "0", "feeQuote": "0", "shares": "91798938", "product": "842704501792784400" } }
           }
         }
       },

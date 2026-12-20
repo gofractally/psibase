@@ -3,7 +3,7 @@
   "name": "cancel-all",
   "rules": ["7b"],
   "note": "Rule 7b: 34 orders of one account; cancelAll removes the 32 of lowest id and answers cancelled 32, more true (19 Dec: the answer says whether more of the sender's orders of the market remain beyond the last one it judged); again: 2, more false; again: `nothing done`. Another account's orders are not touched.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -61,7 +61,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 700, -3, 0, "8750", "8750", "0", true]
+            "fields": [1, 0, 700, -3, 0, "8750", "8750", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -86,7 +86,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 700, -3, 0, "17500", "17500", "0", true]
+            "fields": [1, 0, 700, -3, 0, "17500", "17500", "0", true, "0", 2]
           },
           {
             "name": "orderChanged",
@@ -111,7 +111,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 701, -3, 1, "8763", "8763", "0", true]
+            "fields": [1, 0, 701, -3, 1, "8763", "8763", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -136,7 +136,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 702, -3, 2, "8775", "8775", "0", true]
+            "fields": [1, 0, 702, -3, 2, "8775", "8775", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -161,7 +161,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 703, -3, 3, "8788", "8788", "0", true]
+            "fields": [1, 0, 703, -3, 3, "8788", "8788", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -186,7 +186,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 704, -3, 4, "8800", "8800", "0", true]
+            "fields": [1, 0, 704, -3, 4, "8800", "8800", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -211,7 +211,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 705, -3, 5, "8813", "8813", "0", true]
+            "fields": [1, 0, 705, -3, 5, "8813", "8813", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -236,7 +236,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 706, -3, 6, "8825", "8825", "0", true]
+            "fields": [1, 0, 706, -3, 6, "8825", "8825", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -261,7 +261,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 707, -3, 7, "8838", "8838", "0", true]
+            "fields": [1, 0, 707, -3, 7, "8838", "8838", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -286,7 +286,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 708, -3, 8, "8850", "8850", "0", true]
+            "fields": [1, 0, 708, -3, 8, "8850", "8850", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -311,7 +311,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 709, -3, 9, "8863", "8863", "0", true]
+            "fields": [1, 0, 709, -3, 9, "8863", "8863", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -336,7 +336,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 710, -3, 10, "8875", "8875", "0", true]
+            "fields": [1, 0, 710, -3, 10, "8875", "8875", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -361,7 +361,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 711, -3, 11, "8888", "8888", "0", true]
+            "fields": [1, 0, 711, -3, 11, "8888", "8888", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -386,7 +386,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 712, -3, 12, "8900", "8900", "0", true]
+            "fields": [1, 0, 712, -3, 12, "8900", "8900", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -411,7 +411,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 713, -3, 13, "8913", "8913", "0", true]
+            "fields": [1, 0, 713, -3, 13, "8913", "8913", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -436,7 +436,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 714, -3, 14, "8925", "8925", "0", true]
+            "fields": [1, 0, 714, -3, 14, "8925", "8925", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -461,7 +461,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 715, -3, 15, "8938", "8938", "0", true]
+            "fields": [1, 0, 715, -3, 15, "8938", "8938", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -486,7 +486,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 716, -3, 16, "8950", "8950", "0", true]
+            "fields": [1, 0, 716, -3, 16, "8950", "8950", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -511,7 +511,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 717, -3, 17, "8963", "8963", "0", true]
+            "fields": [1, 0, 717, -3, 17, "8963", "8963", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -536,7 +536,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 718, -3, 18, "8975", "8975", "0", true]
+            "fields": [1, 0, 718, -3, 18, "8975", "8975", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -561,7 +561,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 719, -3, 19, "8988", "8988", "0", true]
+            "fields": [1, 0, 719, -3, 19, "8988", "8988", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -586,7 +586,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 720, -3, 20, "9000", "9000", "0", true]
+            "fields": [1, 0, 720, -3, 20, "9000", "9000", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -611,7 +611,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 721, -3, 21, "9013", "9013", "0", true]
+            "fields": [1, 0, 721, -3, 21, "9013", "9013", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -636,7 +636,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 722, -3, 22, "9025", "9025", "0", true]
+            "fields": [1, 0, 722, -3, 22, "9025", "9025", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -661,7 +661,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 723, -3, 23, "9038", "9038", "0", true]
+            "fields": [1, 0, 723, -3, 23, "9038", "9038", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -686,7 +686,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 724, -3, 24, "9050", "9050", "0", true]
+            "fields": [1, 0, 724, -3, 24, "9050", "9050", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -711,7 +711,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 725, -3, 25, "9063", "9063", "0", true]
+            "fields": [1, 0, 725, -3, 25, "9063", "9063", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -736,7 +736,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 726, -3, 26, "9075", "9075", "0", true]
+            "fields": [1, 0, 726, -3, 26, "9075", "9075", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -761,7 +761,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 727, -3, 27, "9088", "9088", "0", true]
+            "fields": [1, 0, 727, -3, 27, "9088", "9088", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -786,7 +786,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 728, -3, 28, "9100", "9100", "0", true]
+            "fields": [1, 0, 728, -3, 28, "9100", "9100", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -811,7 +811,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 729, -3, 29, "9113", "9113", "0", true]
+            "fields": [1, 0, 729, -3, 29, "9113", "9113", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -836,7 +836,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 730, -3, 30, "9125", "9125", "0", true]
+            "fields": [1, 0, 730, -3, 30, "9125", "9125", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -861,7 +861,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 731, -3, 31, "9138", "9138", "0", true]
+            "fields": [1, 0, 731, -3, 31, "9138", "9138", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -886,7 +886,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 732, -3, 32, "9150", "9150", "0", true]
+            "fields": [1, 0, 732, -3, 32, "9150", "9150", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -911,7 +911,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 733, -3, 33, "9163", "9163", "0", true]
+            "fields": [1, 0, 733, -3, 33, "9163", "9163", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -967,131 +967,131 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 700, -3, 0, "8750", "8750", "0", true]
+            "fields": [1, 0, 700, -3, 0, "8750", "8750", "0", true, "0", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 701, -3, 1, "0", "0", "0", false]
+            "fields": [1, 0, 701, -3, 1, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 702, -3, 2, "0", "0", "0", false]
+            "fields": [1, 0, 702, -3, 2, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 703, -3, 3, "0", "0", "0", false]
+            "fields": [1, 0, 703, -3, 3, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 704, -3, 4, "0", "0", "0", false]
+            "fields": [1, 0, 704, -3, 4, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 705, -3, 5, "0", "0", "0", false]
+            "fields": [1, 0, 705, -3, 5, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 706, -3, 6, "0", "0", "0", false]
+            "fields": [1, 0, 706, -3, 6, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 707, -3, 7, "0", "0", "0", false]
+            "fields": [1, 0, 707, -3, 7, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 708, -3, 8, "0", "0", "0", false]
+            "fields": [1, 0, 708, -3, 8, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 709, -3, 9, "0", "0", "0", false]
+            "fields": [1, 0, 709, -3, 9, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 710, -3, 10, "0", "0", "0", false]
+            "fields": [1, 0, 710, -3, 10, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 711, -3, 11, "0", "0", "0", false]
+            "fields": [1, 0, 711, -3, 11, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 712, -3, 12, "0", "0", "0", false]
+            "fields": [1, 0, 712, -3, 12, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 713, -3, 13, "0", "0", "0", false]
+            "fields": [1, 0, 713, -3, 13, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 714, -3, 14, "0", "0", "0", false]
+            "fields": [1, 0, 714, -3, 14, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 715, -3, 15, "0", "0", "0", false]
+            "fields": [1, 0, 715, -3, 15, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 716, -3, 16, "0", "0", "0", false]
+            "fields": [1, 0, 716, -3, 16, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 717, -3, 17, "0", "0", "0", false]
+            "fields": [1, 0, 717, -3, 17, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 718, -3, 18, "0", "0", "0", false]
+            "fields": [1, 0, 718, -3, 18, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 719, -3, 19, "0", "0", "0", false]
+            "fields": [1, 0, 719, -3, 19, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 720, -3, 20, "0", "0", "0", false]
+            "fields": [1, 0, 720, -3, 20, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 721, -3, 21, "0", "0", "0", false]
+            "fields": [1, 0, 721, -3, 21, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 722, -3, 22, "0", "0", "0", false]
+            "fields": [1, 0, 722, -3, 22, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 723, -3, 23, "0", "0", "0", false]
+            "fields": [1, 0, 723, -3, 23, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 724, -3, 24, "0", "0", "0", false]
+            "fields": [1, 0, 724, -3, 24, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 725, -3, 25, "0", "0", "0", false]
+            "fields": [1, 0, 725, -3, 25, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 726, -3, 26, "0", "0", "0", false]
+            "fields": [1, 0, 726, -3, 26, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 727, -3, 27, "0", "0", "0", false]
+            "fields": [1, 0, 727, -3, 27, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 728, -3, 28, "0", "0", "0", false]
+            "fields": [1, 0, 728, -3, 28, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 729, -3, 29, "0", "0", "0", false]
+            "fields": [1, 0, 729, -3, 29, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 730, -3, 30, "0", "0", "0", false]
+            "fields": [1, 0, 730, -3, 30, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 731, -3, 31, "0", "0", "0", false]
+            "fields": [1, 0, 731, -3, 31, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "orderChanged",
@@ -1239,11 +1239,11 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 732, -3, 32, "0", "0", "0", false]
+            "fields": [1, 0, 732, -3, 32, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 733, -3, 33, "0", "0", "0", false]
+            "fields": [1, 0, 733, -3, 33, "0", "0", "0", false, "0", 0]
           },
           {
             "name": "orderChanged",
@@ -1275,10 +1275,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000" } }
+            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },

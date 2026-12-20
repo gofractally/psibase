@@ -64,7 +64,7 @@ const snake = (name: string) => name.replace(/[A-Z]/g, (c) => "_" + c.toLowerCas
 /** The fields that are 64-bit amounts or keys wherever they are numbers (hooks.ts: `Quantity`, `Seq`, `TradeSeq`, `OrderId`). */
 const WIDE = new Set([
     "base", "quote", "fee_base", "fee_quote", "shares", "remaining", "claimable", "amount", "at_least", "wallet", "spot", "in_orders", "fee", "at_most",
-    "rests", "returned", "minimum", "seq", "order", "size_quote", "borrowed", "lendable",
+    "rests", "returned", "minimum", "least_take", "seq", "order", "size_quote", "borrowed", "lendable",
 ]); // prettier-ignore
 /** The fields that are printed prices (lists 13, 14: `Px { m x }`), which the page's contract has as exact fractions. */
 const PRINTED = new Set(["last", "prev_close", "open", "high", "low", "close"]);

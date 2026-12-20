@@ -121,6 +121,7 @@ pub fn model(open: &Open, funds: Option<(u64, u64)>) -> Model {
         .unwrap_or(0);
     model.ledger = ledger;
     model.max_levels = open.max_levels;
+    model.min_take = open.min_take;
     model.next_market = m.id + 1;
     model.markets.insert(
         m.id,
@@ -128,6 +129,7 @@ pub fn model(open: &Open, funds: Option<(u64, u64)>) -> Model {
             base: m.base,
             quote: m.quote,
             bp: m.bp,
+            qp: open.qp,
             fee_ppm: m.fee_ppm,
             share_token: m.share_token,
             x: m.x,
@@ -135,6 +137,7 @@ pub fn model(open: &Open, funds: Option<(u64, u64)>) -> Model {
             fx: m.fx,
             fy: m.fy,
             t: m.t,
+            k: m.k,
             unclaimed: [0, 0],
             last: None,
             next_g,
@@ -217,6 +220,12 @@ pub fn quote(
     let mut out = Quote {
         reach: reach(open, side).map(live_price),
         minimum: back.map_or(0, |g| math::min_base(g, bp).min(u64::MAX as u128) as u64),
+        // (What a take hands over is of the token it pays with: a buy the quote token, a sell the base.)
+        least_take: math::least_take(
+            open.min_take,
+            if side == math::BUY { open.qp } else { bp },
+            Faults::NONE,
+        ),
         ..Quote::default()
     };
     let action = match at_least {

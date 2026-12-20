@@ -17,7 +17,7 @@ live queries.
 |---|---|---|
 | `ex` | `service` | the actions and the events (rules: `model`, the same code) |
 | `r-ex` (ex+1) | `query-service` | the queries of `ex`, and the app's site served from Files |
-| `ex-index` (ex+2) | `index-service` | the tape (a ring of the newest 194 trades a market), candles, pool points |
+| `ex-index` (ex+2) | `index-service` | the tape (a ring of the newest 240 trades a market), candles, pool points; each person's own lines (their newest 148) |
 
 The site is the folder `site` of the `ex` account's files (`site-store =
 "files"`):
@@ -69,7 +69,41 @@ walks load the Playwright that is cached on the machine (`PLAYWRIGHT`).
 |---|---|---|
 | the chain | `node chain.mjs` (stays up); `node chain-ask.mjs install <Ex.psi> [--reinstall]`, `... stop` | boots the node with its gate on, hands the producer over by passkey (no test flag), installs the package |
 | ex walk production | `node production-people.mjs` | two people sign up and in with passkeys (Chromium's own authenticator) and each sends one transaction |
-| ex walk chromium, ex walk webkit | `EX_VEC=<ex-vec> [ENGINE=webkit] node ex-walk.mjs` | two people under Home's dock (1280 light; 390 dark), two tokens of different places (4 and 8): add from Home's store, the network's first market made from the page and paid in from the wallet (on a chain that has none), wallet read and deposits, a market of their own and what the page then says is in the wallet (looked at, nothing pressed; `STOP=figure` ends the run there), a limit order and a take, collect, cancel by press and at its time (typed in the device's time, which is not UTC), the pool, a press made at once, history, withdraw; the exchange's own address in a tab (signed in, signed out, another person signed in); sign out, another person in the same browser, and in again. Every figure is compared with the model's (`ex-vec`), to the atom |
+| ex walk chromium, ex walk webkit | `EX_VEC=<ex-vec> [ENGINE=webkit] node ex-walk.mjs` | two people under Home's dock (1280 light; 390 dark), two tokens of different places (4 and 8): added in the store's list behind the App Store's icon and opened by its icon on Home's home screen, the network's first market made from the page and paid in from the wallet (on a chain that has none), wallet read and deposits, a market of their own and what the page then says is in the wallet (looked at, nothing pressed; `STOP=figure` ends the run there), a limit order and a take, collect, cancel by press and at its time (typed in the device's time, which is not UTC), the pool, a press made at once, history (the pool entered and left and the market made are lines, with what was pooled of both tokens), withdraw; the exchange's own address in a tab (signed in: handed to Home at the same place; signed out: the network's sign-in page, which names that place to come back to; another person signed in); sign out, another person in the same browser, and in again. Every figure is compared with the model's (`ex-vec`), to the atom |
+
+ON THE SHARED WALK CHAIN (the keeper of `packages/system/MultiAuth/ui/e2e`,
+https on port 8631; 2026-12-20, head 9a13cbc66c) the three walks were run
+as they are, through that chain's loader, which changes text in memory
+for one run: the four constants of `chain-lib.mjs` (run folder, name,
+port, proxy), and the places of the walk's own files and pictures and of
+the copy of Home's walk library (`production-people.mjs`), which were kept
+in a folder of the walker's. No tracked file differs for it. The names
+the walks draw are of the readable kind (about one name in eight of
+their shape is stored hashed; what the pages do for such a name is not
+walked). NOT DONE: the walks stand on their own copy of the walk library
+and of the keeper's scripts, written before head had its own
+(`MultiAuth/ui/e2e/walk-lib.mjs`, which UnionVote's node walk uses);
+moving onto head's needs two things of it first: a time zone for a
+person, and a press on a long page that a person scrolls to.
+
+ON ANOTHER'S CHAIN WITHOUT THE LOADER (since those runs): a walk takes a
+chain that is not this keeper's from the environment, all six or none:
+`EX_WALK_HOST`, `EX_WALK_PORT`, `EX_WALK_RUN` (the folder of the chain's
+`handoff.json`), `EX_WALK_CA` (the folder of its `ca.pem`), `EX_WALK_OUT`
+(a folder of the walker's own for what the walk writes) and
+`EX_WALK_PROXY_PORT` (0: none; then Chromium only). The top of
+`ui/e2e/chain-lib.mjs` says what each is and what is read of the
+hand-off. With a keeper of this shape the admin's token is asked of it;
+with none, the hand-off's own `token` is given to the command line, or no
+token. The producer's account is `prod` in every case (the tokens the
+walk makes are named after it). The keeper and its asker refuse to run
+with these variables. NOT RUN ON A CHAIN THIS WAY: checked by syntax and
+by starts with no chain up (the default, a variable missing, the
+keeper's refusal, how the command line is called with and without a
+token and a proxy, and the walk as far as the tool's own refusal of a
+key file that is not there). `production-people.mjs` also needs, in
+`EX_WALK_OUT/walk`, the copy of Home's walk library the keeper makes for
+its own chain, and a chain with no test flag.
 
 A walk presses what is drawn where it is drawn: it says so where a
 control was outside the window or under something else, and never
@@ -130,9 +164,13 @@ the token service's words).
 - TIMES on the page are the device's own, written the device's way; a
   time that is typed is the device's time; no zone is named outside
   Details. The terminal view writes UTC digits and names no zone (below).
-- HISTORY. One line a trade: every transfer of a trade names the trade
-  (`t`, its `seq`), and the person's transfers of one `(market, t)` are one
-  line at its average. Any other transfer is a line alone.
+- HISTORY. A trade the person made as the taker (one line, at its
+  average), a payout of their orders' proceeds, and a pool they entered
+  or left are the exchange's OWN LINES of the person (`me.history` on
+  `r-ex`, kept by `ex-index`: a line an action of the person's own, their
+  newest 148, answered to them alone). Their deposits and withdrawals are
+  read from the token service's transfers of the pair (on a chain: "Not
+  built" below). No line is put together from the legs of a transfer.
 - ANOTHER SERVICE THAT ENTERS A POOL "AT THE MARKET'S OWN RATIO" asks `ex`
   first: `inProportion(market, token, amount)` (rule 4b, a read: no row,
   no transfer, no event) answers the least amount of the market's other
@@ -164,15 +202,18 @@ the token service's words).
   switch, which is off. `enterInProportion` (rule 4c) is built without
   what stage 2 puts before its figure, the action's own clock step and
   its covers: today nothing runs between its start and the figure.
-- THE PERSON'S HISTORY ON A CHAIN READS EMPTY TODAY (OPEN, with the owner;
-  2026-12-19): `r-ex` asks the token service for the pair's transfers
+- THE PERSON'S DEPOSITS AND WITHDRAWALS ON A CHAIN READ EMPTY TODAY (OPEN,
+  with the owner; 2026-12-19): `r-ex` asks the token service for the
+  pair's transfers
   (`transfersIn(ex, token?, the person, before, limit)`), which it
   answers from the pair's chain. Only the transfers of rows opened with
   `Terms::LINKS` (bit 8) are on a chain; a pair with no chain reads empty
-  and nothing is refused. `ex` opens its rows without the bit, so the
-  page and the terminal view say "No history" to a person who has one.
-  (For a list that could NOT be read, whatever failed it, they say "Not
-  available" with Refresh; the node's words are behind Details: H3,
+  and nothing is refused. `ex` opens its rows without the bit, so over a
+  chain the history has the person's trades, payouts and pool entries and
+  exits (the exchange's own lines of them, `me.history`) and no deposit
+  and no withdrawal.
+  (For a list that could NOT be read, whatever failed it, the page and
+  the terminal view say "Not available" with Refresh; the node's words are behind Details: H3,
   2026-12-18.) What linking costs and touches:
   `service/CONTRACT-NOTES.md`, LINKS. The lines themselves are tested on
   the mock's token log.

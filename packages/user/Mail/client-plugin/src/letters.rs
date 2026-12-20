@@ -9,12 +9,29 @@ use crate::api::{
 };
 use key_roots_client_api::{self as roots, key_kind, key_state, KeyOf};
 use psibase_app_keys as keys;
+use psibase_client_plugin::names::AccountNumber;
 
 /// An account's number; None for what is not an account's name.
 pub fn number_of(name: &str) -> Option<u64> {
     (!name.is_empty() && name.len() <= 24)
         .then(|| roots::number_of(name))
         .flatten()
+}
+
+/// THE ACCOUNT A TEXT IS OF: a name, or the text of a number (for a hashed
+/// account `#` and 13 characters, which is how Mail's service says such a
+/// sender). None for what is no account's text, and for a numbered
+/// account (`name+3`): letters are between primary accounts.
+///
+/// Two texts are of one account where their NUMBERS are equal
+/// (`psibase_client_plugin::names`): a hashed account's name and the text
+/// of its number are different texts.
+pub fn account(text: &str) -> Option<AccountNumber> {
+    AccountNumber::from_text(text).filter(|account| account.subaccount() == 0)
+}
+
+fn same_account(one: &str, other: &str) -> bool {
+    matches!((account(one), account(other)), (Some(one), Some(other)) if one == other)
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -182,9 +199,13 @@ pub fn open(secret: &[u8], context: &[u8], boxed: &[u8]) -> Option<Letter> {
 /// (the account in whose files it was) to `to`. Anybody can seal a box to
 /// an account's key, and a letter says what it likes about itself: only
 /// where it was stored says who wrote it.
+///
+/// `from` and `to` are each a name or the text of a number, and so is what
+/// the letter says: they are compared as accounts ([`account`]), never as
+/// text.
 pub fn is_for(letter: &Letter, from: &str, to: &str) -> bool {
-    letter.from == from
-        && letter.to == to
+    same_account(&letter.from, from)
+        && same_account(&letter.to, to)
         && letter.id.len() == ID_LEN
         && letter
             .in_reply_to

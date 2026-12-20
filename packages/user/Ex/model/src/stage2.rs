@@ -14,7 +14,7 @@
 use crate::clock::{self, Band};
 use crate::fault::Fault;
 use crate::ledger::{Address, EX};
-use crate::math::{largest, min_x, mul_div_floor, Ratio, BUY, MIN_Y};
+use crate::math::{largest, mul_div_floor, Ratio, BUY, MIN_RESERVE};
 use crate::model::{
     add, no, Action, Answer, Data, Event, Legs, LevelKey, Model, Run, TakeResult, R,
 };
@@ -1157,13 +1157,13 @@ impl Run {
         // rule, as before. (A cover's pool leg is not bounded by it: it lowers `R[t]` and
         // `SD[t]` together.)
         // PLANTED (LegReadsWholeReserve): `R[t] >= SD[t]`, the reading before.
-        let bp = self.m.markets[&mk].bp;
         let sd = if f.has(Fault::LegIgnoresLent) {
             [0, 0]
         } else {
             [0usize, 1].map(|t| {
                 let lent = m2.debt[t].sd;
-                let floor = if t == 0 { min_x(bp) as u64 } else { MIN_Y };
+                // (N6, 20 Dec: the floor is stage 1's one atom of each token.)
+                let floor = MIN_RESERVE;
                 if lent == 0 || f.has(Fault::LegReadsWholeReserve) {
                     lent
                 } else {
@@ -1678,6 +1678,9 @@ impl Run {
             m.y -= out[2];
             m.fy -= out[3];
             m.t -= retired;
+            // The slice is an exit: the kept product is set again from the reserves as
+            // they stand now (point 6, 2), as stage 1's `exitPool` does.
+            m.k = m.x as u128 * m.y as u128;
         }
         let touched: Vec<u32> = legs.iter().map(|l| l.generation).collect();
         self.x2.slices.extend(legs);

@@ -3,7 +3,7 @@
   "name": "adv-dust-minimum-orders",
   "rules": ["6", "9", "N5", "N7"],
   "note": "adv-dust: mallory puts a minimum order (13 atoms) on each of 40 grid positions above the pool to shorten takers' orders. A take is cut at max_levels = 32 levels, never fails, and fills each level at that level's own price and never past its limit; the rest of the order is returned, and a second take goes on from there. Mallory's orders fill at the prices she asked: no gain beyond that.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -77,7 +77,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -114,7 +114,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 801, -3, 0, "13", "13", "0", true]
+            "fields": [1, 1, 801, -3, 0, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -139,7 +139,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 802, -3, 1, "13", "13", "0", true]
+            "fields": [1, 1, 802, -3, 1, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -164,7 +164,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 803, -3, 2, "13", "13", "0", true]
+            "fields": [1, 1, 803, -3, 2, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -189,7 +189,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 804, -3, 3, "13", "13", "0", true]
+            "fields": [1, 1, 804, -3, 3, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -214,7 +214,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 805, -3, 4, "13", "13", "0", true]
+            "fields": [1, 1, 805, -3, 4, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -239,7 +239,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 806, -3, 5, "13", "13", "0", true]
+            "fields": [1, 1, 806, -3, 5, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -264,7 +264,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 807, -3, 6, "13", "13", "0", true]
+            "fields": [1, 1, 807, -3, 6, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -289,7 +289,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 808, -3, 7, "13", "13", "0", true]
+            "fields": [1, 1, 808, -3, 7, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -314,7 +314,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 809, -3, 8, "13", "13", "0", true]
+            "fields": [1, 1, 809, -3, 8, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -339,7 +339,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 810, -3, 9, "13", "13", "0", true]
+            "fields": [1, 1, 810, -3, 9, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -364,7 +364,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 811, -3, 10, "13", "13", "0", true]
+            "fields": [1, 1, 811, -3, 10, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -389,7 +389,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 812, -3, 11, "13", "13", "0", true]
+            "fields": [1, 1, 812, -3, 11, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -414,7 +414,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 813, -3, 12, "13", "13", "0", true]
+            "fields": [1, 1, 813, -3, 12, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -439,7 +439,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 814, -3, 13, "13", "13", "0", true]
+            "fields": [1, 1, 814, -3, 13, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -464,7 +464,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 815, -3, 14, "13", "13", "0", true]
+            "fields": [1, 1, 815, -3, 14, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -489,7 +489,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 816, -3, 15, "13", "13", "0", true]
+            "fields": [1, 1, 816, -3, 15, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -514,7 +514,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 817, -3, 16, "13", "13", "0", true]
+            "fields": [1, 1, 817, -3, 16, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -539,7 +539,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 818, -3, 17, "13", "13", "0", true]
+            "fields": [1, 1, 818, -3, 17, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -564,7 +564,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 819, -3, 18, "13", "13", "0", true]
+            "fields": [1, 1, 819, -3, 18, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -589,7 +589,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 820, -3, 19, "13", "13", "0", true]
+            "fields": [1, 1, 820, -3, 19, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -614,7 +614,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 821, -3, 20, "13", "13", "0", true]
+            "fields": [1, 1, 821, -3, 20, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -639,7 +639,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 822, -3, 21, "13", "13", "0", true]
+            "fields": [1, 1, 822, -3, 21, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -664,7 +664,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 823, -3, 22, "13", "13", "0", true]
+            "fields": [1, 1, 823, -3, 22, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -689,7 +689,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 824, -3, 23, "13", "13", "0", true]
+            "fields": [1, 1, 824, -3, 23, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -714,7 +714,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 825, -3, 24, "13", "13", "0", true]
+            "fields": [1, 1, 825, -3, 24, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -739,7 +739,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 826, -3, 25, "13", "13", "0", true]
+            "fields": [1, 1, 826, -3, 25, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -764,7 +764,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 827, -3, 26, "13", "13", "0", true]
+            "fields": [1, 1, 827, -3, 26, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -789,7 +789,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 828, -3, 27, "13", "13", "0", true]
+            "fields": [1, 1, 828, -3, 27, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -814,7 +814,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 829, -3, 28, "13", "13", "0", true]
+            "fields": [1, 1, 829, -3, 28, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -839,7 +839,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 830, -3, 29, "13", "13", "0", true]
+            "fields": [1, 1, 830, -3, 29, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -864,7 +864,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 831, -3, 30, "13", "13", "0", true]
+            "fields": [1, 1, 831, -3, 30, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -889,7 +889,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 832, -3, 31, "13", "13", "0", true]
+            "fields": [1, 1, 832, -3, 31, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -914,7 +914,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 833, -3, 32, "13", "13", "0", true]
+            "fields": [1, 1, 833, -3, 32, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -939,7 +939,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 834, -3, 33, "13", "13", "0", true]
+            "fields": [1, 1, 834, -3, 33, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -964,7 +964,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 835, -3, 34, "13", "13", "0", true]
+            "fields": [1, 1, 835, -3, 34, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -989,7 +989,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 836, -3, 35, "13", "13", "0", true]
+            "fields": [1, 1, 836, -3, 35, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -1014,7 +1014,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 837, -3, 36, "13", "13", "0", true]
+            "fields": [1, 1, 837, -3, 36, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -1039,7 +1039,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 838, -3, 37, "13", "13", "0", true]
+            "fields": [1, 1, 838, -3, 37, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -1064,7 +1064,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 839, -3, 38, "13", "13", "0", true]
+            "fields": [1, 1, 839, -3, 38, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -1089,7 +1089,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 840, -3, 39, "13", "13", "0", true]
+            "fields": [1, 1, 840, -3, 39, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -1105,176 +1105,176 @@
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "400000000", "worstPrice": { "quote": "900", "base": "8" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "19419740", "quote": "1980432731", "fee": "1980471", "levels": 32 },
+        "result": { "base": "19419740", "quote": "1980432712", "fee": "1982454", "levels": 32 },
         "transfers": [
-          { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 801, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743010", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 802, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743011", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 803, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743012", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 804, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743013", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 805, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743014", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 806, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743015", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 807, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743016", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 808, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743017", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 809, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743018", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 810, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743019", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 811, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743020", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 812, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743021", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 813, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743022", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 814, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743023", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 815, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743024", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 816, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743025", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 817, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743026", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 818, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743027", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 819, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743028", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 820, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743029", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 821, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743030", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 822, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743031", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 823, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743032", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 824, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743033", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 825, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743034", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 826, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743035", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 827, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743036", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 828, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743037", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 829, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743038", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 830, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743039", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 831, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743040", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 832, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.22.1", "amount": "42472", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.18.1", "amount": "1982370730", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432731", "f": "1980471", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.18.1", "to": "ex.victor.16.0", "amount": "19419324", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } }
+          { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 801, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743010", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 802, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743011", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 803, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743012", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 804, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743013", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 805, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743014", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 806, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743015", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 807, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743016", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 808, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743017", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 809, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743018", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 810, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743019", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 811, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743020", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 812, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743021", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 813, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743022", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 814, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743023", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 815, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743024", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 816, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743025", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 817, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743026", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 818, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743027", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 819, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743028", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 820, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743029", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 821, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743030", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 822, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743031", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 823, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743032", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 824, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743033", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 825, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743034", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 826, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743035", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 827, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743036", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 828, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743037", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 829, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743038", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 830, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743039", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 831, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743040", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 832, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.22.1", "amount": "42472", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.18.1", "amount": "1982372694", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432712", "f": "1982454", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.victor.16.0", "amount": "19419324", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } }
         ],
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "980580676", "101980390259", "1000000000", "0", "1980471", 1042]
+            "fields": [1, "980580676", "101980390240", "1000000000", "0", "1982454", 1042]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 801, -3, 0, "0", "13", "1847512367997679708002", false]
+            "fields": [1, 1, 801, -3, 0, "0", "13", "1847512367997679708002", false, "1302", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 802, -3, 1, "0", "13", "1850350328624404254404", false]
+            "fields": [1, 1, 802, -3, 1, "0", "13", "1850350328624404254404", false, "1304", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 803, -3, 2, "0", "13", "1851769308937766527606", false]
+            "fields": [1, 1, 803, -3, 2, "0", "13", "1851769308937766527606", false, "1305", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 804, -3, 3, "0", "13", "1854607269564491074008", false]
+            "fields": [1, 1, 804, -3, 3, "0", "13", "1854607269564491074008", false, "1307", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 805, -3, 4, "0", "13", "1857445230191215620411", false]
+            "fields": [1, 1, 805, -3, 4, "0", "13", "1857445230191215620411", false, "1309", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 806, -3, 5, "0", "13", "1858864210504577893612", false]
+            "fields": [1, 1, 806, -3, 5, "0", "13", "1858864210504577893612", false, "1310", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 807, -3, 6, "0", "13", "1861702171131302440014", false]
+            "fields": [1, 1, 807, -3, 6, "0", "13", "1861702171131302440014", false, "1312", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 808, -3, 7, "0", "13", "1863121151444664713216", false]
+            "fields": [1, 1, 808, -3, 7, "0", "13", "1863121151444664713216", false, "1313", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 809, -3, 8, "0", "13", "1865959112071389259618", false]
+            "fields": [1, 1, 809, -3, 8, "0", "13", "1865959112071389259618", false, "1315", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 810, -3, 9, "0", "13", "1868797072698113806020", false]
+            "fields": [1, 1, 810, -3, 9, "0", "13", "1868797072698113806020", false, "1317", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 811, -3, 10, "0", "13", "1870216053011476079222", false]
+            "fields": [1, 1, 811, -3, 10, "0", "13", "1870216053011476079222", false, "1318", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 812, -3, 11, "0", "13", "1873054013638200625624", false]
+            "fields": [1, 1, 812, -3, 11, "0", "13", "1873054013638200625624", false, "1320", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 813, -3, 12, "0", "13", "1875891974264925172027", false]
+            "fields": [1, 1, 813, -3, 12, "0", "13", "1875891974264925172027", false, "1322", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 814, -3, 13, "0", "13", "1877310954578287445228", false]
+            "fields": [1, 1, 814, -3, 13, "0", "13", "1877310954578287445228", false, "1323", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 815, -3, 14, "0", "13", "1880148915205011991630", false]
+            "fields": [1, 1, 815, -3, 14, "0", "13", "1880148915205011991630", false, "1325", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 816, -3, 15, "0", "13", "1881567895518374264832", false]
+            "fields": [1, 1, 816, -3, 15, "0", "13", "1881567895518374264832", false, "1326", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 817, -3, 16, "0", "13", "1884405856145098811234", false]
+            "fields": [1, 1, 817, -3, 16, "0", "13", "1884405856145098811234", false, "1328", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 818, -3, 17, "0", "13", "1887243816771823357636", false]
+            "fields": [1, 1, 818, -3, 17, "0", "13", "1887243816771823357636", false, "1330", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 819, -3, 18, "0", "13", "1888662797085185630838", false]
+            "fields": [1, 1, 819, -3, 18, "0", "13", "1888662797085185630838", false, "1331", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 820, -3, 19, "0", "13", "1891500757711910177240", false]
+            "fields": [1, 1, 820, -3, 19, "0", "13", "1891500757711910177240", false, "1333", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 821, -3, 20, "0", "13", "1894338718338634723643", false]
+            "fields": [1, 1, 821, -3, 20, "0", "13", "1894338718338634723643", false, "1335", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 822, -3, 21, "0", "13", "1895757698651996996844", false]
+            "fields": [1, 1, 822, -3, 21, "0", "13", "1895757698651996996844", false, "1336", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 823, -3, 22, "0", "13", "1898595659278721543246", false]
+            "fields": [1, 1, 823, -3, 22, "0", "13", "1898595659278721543246", false, "1338", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 824, -3, 23, "0", "13", "1900014639592083816448", false]
+            "fields": [1, 1, 824, -3, 23, "0", "13", "1900014639592083816448", false, "1339", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 825, -3, 24, "0", "13", "1902852600218808362850", false]
+            "fields": [1, 1, 825, -3, 24, "0", "13", "1902852600218808362850", false, "1341", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 826, -3, 25, "0", "13", "1905690560845532909252", false]
+            "fields": [1, 1, 826, -3, 25, "0", "13", "1905690560845532909252", false, "1343", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 827, -3, 26, "0", "13", "1907109541158895182454", false]
+            "fields": [1, 1, 827, -3, 26, "0", "13", "1907109541158895182454", false, "1344", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 828, -3, 27, "0", "13", "1909947501785619728856", false]
+            "fields": [1, 1, 828, -3, 27, "0", "13", "1909947501785619728856", false, "1346", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 829, -3, 28, "0", "13", "1912785462412344275259", false]
+            "fields": [1, 1, 829, -3, 28, "0", "13", "1912785462412344275259", false, "1348", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 830, -3, 29, "0", "13", "1914204442725706548460", false]
+            "fields": [1, 1, 830, -3, 29, "0", "13", "1914204442725706548460", false, "1349", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 831, -3, 30, "0", "13", "1917042403352431094862", false]
+            "fields": [1, 1, 831, -3, 30, "0", "13", "1917042403352431094862", false, "1351", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 832, -3, 31, "0", "13", "1918461383665793368064", false]
+            "fields": [1, 1, 832, -3, 31, "0", "13", "1918461383665793368064", false, "1352", 1]
           },
           {
             "name": "traded",
@@ -1282,8 +1282,8 @@
               1,
               0,
               "19419740",
-              "1980432731",
-              "1980471",
+              "1980432712",
+              "1982454",
               "19419324",
               32,
               { "m": 3489660928, "x": -25 },
@@ -1301,56 +1301,56 @@
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "400000000", "worstPrice": { "quote": "900", "base": "8" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "37771738", "quote": "4085637775", "fee": "4085647", "levels": 8 },
+        "result": { "base": "37771738", "quote": "4085637769", "fee": "4089737", "levels": 8 },
         "transfers": [
-          { "token": 1, "from": "ex.ex.19.4315743041", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 833, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
-          { "token": 1, "from": "ex.ex.19.4315743042", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 834, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
-          { "token": 1, "from": "ex.ex.19.4315743043", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 835, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
-          { "token": 1, "from": "ex.ex.19.4315743044", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 836, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
-          { "token": 1, "from": "ex.ex.19.4315743045", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 837, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
-          { "token": 1, "from": "ex.ex.19.4315743046", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 838, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
-          { "token": 1, "from": "ex.ex.19.4315743047", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 839, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
-          { "token": 1, "from": "ex.ex.19.4315743048", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 840, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
-          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.22.1", "amount": "10878", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
-          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.18.1", "amount": "4089712544", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637775", "f": "4085647", "t": "188978561024" } },
-          { "token": 1, "from": "ex.ex.18.1", "to": "ex.victor.16.0", "amount": "37771634", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } }
+          { "token": 1, "from": "ex.ex.19.4315743041", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 833, "x": -3, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743042", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 834, "x": -3, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743043", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 835, "x": -3, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743044", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 836, "x": -3, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743045", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 837, "x": -3, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743046", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 838, "x": -3, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743047", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 839, "x": -3, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743048", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 840, "x": -3, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } },
+          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.22.1", "amount": "10878", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } },
+          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.18.1", "amount": "4089716628", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637769", "f": "4089737", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.victor.16.0", "amount": "37771634", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } }
         ],
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "942809042", "106066017156", "1000000000", "0", "6066118", 1043]
+            "fields": [1, "942809042", "106066017131", "1000000000", "0", "6072191", 1043]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 833, -3, 32, "0", "13", "1921299344292517914466", false]
+            "fields": [1, 1, 833, -3, 32, "0", "13", "1921299344292517914466", false, "1354", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 834, -3, 33, "0", "13", "1924137304919242460868", false]
+            "fields": [1, 1, 834, -3, 33, "0", "13", "1924137304919242460868", false, "1356", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 835, -3, 34, "0", "13", "1925556285232604734070", false]
+            "fields": [1, 1, 835, -3, 34, "0", "13", "1925556285232604734070", false, "1357", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 836, -3, 35, "0", "13", "1928394245859329280472", false]
+            "fields": [1, 1, 836, -3, 35, "0", "13", "1928394245859329280472", false, "1359", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 837, -3, 36, "0", "13", "1931232206486053826875", false]
+            "fields": [1, 1, 837, -3, 36, "0", "13", "1931232206486053826875", false, "1361", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 838, -3, 37, "0", "13", "1932651186799416100076", false]
+            "fields": [1, 1, 838, -3, 37, "0", "13", "1932651186799416100076", false, "1362", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 839, -3, 38, "0", "13", "1935489147426140646478", false]
+            "fields": [1, 1, 839, -3, 38, "0", "13", "1935489147426140646478", false, "1364", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 840, -3, 39, "0", "13", "1936908127739502919680", false]
+            "fields": [1, 1, 840, -3, 39, "0", "13", "1936908127739502919680", false, "1365", 1]
           },
           {
             "name": "traded",
@@ -1358,11 +1358,11 @@
               1,
               0,
               "37771738",
-              "4085637775",
-              "4085647",
+              "4085637769",
+              "4089737",
               "37771634",
               8,
-              { "m": 3774873597, "x": -25 },
+              { "m": 3774873596, "x": -25 },
               1043,
               "188978561024"
             ]
@@ -1386,7 +1386,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 900, -3, 40, "45000000000", "45000000000", "0", true]
+            "fields": [1, 0, 900, -3, 40, "45000000000", "45000000000", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -1408,19 +1408,19 @@
       { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.ex.18.1", "token": 1, "amount": "942809042", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "106072083274", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "106072089322", "terms": 33 },
       { "address": "ex.ex.19.4298965892", "token": 2, "amount": "45000000000", "terms": 1 },
       { "address": "ex.ex.22.1", "token": 2, "amount": "53350", "terms": 33 },
       { "address": "ex.mallory.16.0", "token": 1, "amount": "39480", "terms": 35 },
       { "address": "ex.victor.16.0", "token": 1, "amount": "57191478", "terms": 35 },
-      { "address": "ex.victor.16.0", "token": 2, "amount": "9948927863376", "terms": 35 }
+      { "address": "ex.victor.16.0", "token": 2, "amount": "9948927857328", "terms": 35 }
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "942809042", "quote": "106066017156", "feeBase": "0", "feeQuote": "6066118", "shares": "1000000000" } }
+            "market": { "pool": { "base": "942809042", "quote": "106066017131", "feeBase": "0", "feeQuote": "6072191", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },
@@ -1428,7 +1428,7 @@
         "query": "public { market(id: 1) { last { m x } } }",
         "answer": {
           "public": {
-            "market": { "last": { "m": 3774873597, "x": -25 } }
+            "market": { "last": { "m": 3774873596, "x": -25 } }
           }
         }
       },
@@ -1461,121 +1461,121 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1301", "open": false }
+                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1302", "open": false }
                 },
                 {
-                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 802, "x": -3 }, "generation": 1, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1303", "open": false }
+                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 802, "x": -3 }, "generation": 1, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1304", "open": false }
                 },
                 {
-                  "node": { "id": "3", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 803, "x": -3 }, "generation": 2, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1304", "open": false }
+                  "node": { "id": "3", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 803, "x": -3 }, "generation": 2, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1305", "open": false }
                 },
                 {
-                  "node": { "id": "4", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 804, "x": -3 }, "generation": 3, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1306", "open": false }
+                  "node": { "id": "4", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 804, "x": -3 }, "generation": 3, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1307", "open": false }
                 },
                 {
-                  "node": { "id": "5", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 805, "x": -3 }, "generation": 4, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1308", "open": false }
+                  "node": { "id": "5", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 805, "x": -3 }, "generation": 4, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1309", "open": false }
                 },
                 {
-                  "node": { "id": "6", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 806, "x": -3 }, "generation": 5, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1309", "open": false }
+                  "node": { "id": "6", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 806, "x": -3 }, "generation": 5, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1310", "open": false }
                 },
                 {
-                  "node": { "id": "7", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 807, "x": -3 }, "generation": 6, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1311", "open": false }
+                  "node": { "id": "7", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 807, "x": -3 }, "generation": 6, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1312", "open": false }
                 },
                 {
                   "node": { "id": "8", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 808, "x": -3 }, "generation": 7, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1313", "open": false }
                 },
                 {
-                  "node": { "id": "9", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 809, "x": -3 }, "generation": 8, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1314", "open": false }
+                  "node": { "id": "9", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 809, "x": -3 }, "generation": 8, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1315", "open": false }
                 },
                 {
-                  "node": { "id": "10", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 810, "x": -3 }, "generation": 9, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1316", "open": false }
+                  "node": { "id": "10", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 810, "x": -3 }, "generation": 9, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1317", "open": false }
                 },
                 {
-                  "node": { "id": "11", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 811, "x": -3 }, "generation": 10, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1317", "open": false }
+                  "node": { "id": "11", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 811, "x": -3 }, "generation": 10, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1318", "open": false }
                 },
                 {
-                  "node": { "id": "12", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 812, "x": -3 }, "generation": 11, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1319", "open": false }
+                  "node": { "id": "12", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 812, "x": -3 }, "generation": 11, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1320", "open": false }
                 },
                 {
-                  "node": { "id": "13", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 813, "x": -3 }, "generation": 12, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1321", "open": false }
+                  "node": { "id": "13", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 813, "x": -3 }, "generation": 12, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1322", "open": false }
                 },
                 {
-                  "node": { "id": "14", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 814, "x": -3 }, "generation": 13, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1322", "open": false }
+                  "node": { "id": "14", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 814, "x": -3 }, "generation": 13, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1323", "open": false }
                 },
                 {
-                  "node": { "id": "15", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 815, "x": -3 }, "generation": 14, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1324", "open": false }
+                  "node": { "id": "15", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 815, "x": -3 }, "generation": 14, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1325", "open": false }
                 },
                 {
                   "node": { "id": "16", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 816, "x": -3 }, "generation": 15, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1326", "open": false }
                 },
                 {
-                  "node": { "id": "17", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 817, "x": -3 }, "generation": 16, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1327", "open": false }
+                  "node": { "id": "17", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 817, "x": -3 }, "generation": 16, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1328", "open": false }
                 },
                 {
-                  "node": { "id": "18", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 818, "x": -3 }, "generation": 17, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1329", "open": false }
+                  "node": { "id": "18", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 818, "x": -3 }, "generation": 17, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1330", "open": false }
                 },
                 {
-                  "node": { "id": "19", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 819, "x": -3 }, "generation": 18, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1330", "open": false }
+                  "node": { "id": "19", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 819, "x": -3 }, "generation": 18, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1331", "open": false }
                 },
                 {
-                  "node": { "id": "20", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 820, "x": -3 }, "generation": 19, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1332", "open": false }
+                  "node": { "id": "20", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 820, "x": -3 }, "generation": 19, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1333", "open": false }
                 },
                 {
-                  "node": { "id": "21", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 821, "x": -3 }, "generation": 20, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1334", "open": false }
+                  "node": { "id": "21", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 821, "x": -3 }, "generation": 20, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1335", "open": false }
                 },
                 {
-                  "node": { "id": "22", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 822, "x": -3 }, "generation": 21, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1335", "open": false }
+                  "node": { "id": "22", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 822, "x": -3 }, "generation": 21, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1336", "open": false }
                 },
                 {
-                  "node": { "id": "23", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 823, "x": -3 }, "generation": 22, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1337", "open": false }
+                  "node": { "id": "23", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 823, "x": -3 }, "generation": 22, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1338", "open": false }
                 },
                 {
                   "node": { "id": "24", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 824, "x": -3 }, "generation": 23, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1339", "open": false }
                 },
                 {
-                  "node": { "id": "25", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 825, "x": -3 }, "generation": 24, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1340", "open": false }
+                  "node": { "id": "25", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 825, "x": -3 }, "generation": 24, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1341", "open": false }
                 },
                 {
-                  "node": { "id": "26", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 826, "x": -3 }, "generation": 25, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1342", "open": false }
+                  "node": { "id": "26", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 826, "x": -3 }, "generation": 25, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1343", "open": false }
                 },
                 {
-                  "node": { "id": "27", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 827, "x": -3 }, "generation": 26, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1343", "open": false }
+                  "node": { "id": "27", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 827, "x": -3 }, "generation": 26, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1344", "open": false }
                 },
                 {
-                  "node": { "id": "28", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 828, "x": -3 }, "generation": 27, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1345", "open": false }
+                  "node": { "id": "28", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 828, "x": -3 }, "generation": 27, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1346", "open": false }
                 },
                 {
-                  "node": { "id": "29", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 829, "x": -3 }, "generation": 28, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1347", "open": false }
+                  "node": { "id": "29", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 829, "x": -3 }, "generation": 28, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1348", "open": false }
                 },
                 {
-                  "node": { "id": "30", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 830, "x": -3 }, "generation": 29, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1348", "open": false }
+                  "node": { "id": "30", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 830, "x": -3 }, "generation": 29, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1349", "open": false }
                 },
                 {
-                  "node": { "id": "31", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 831, "x": -3 }, "generation": 30, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1350", "open": false }
+                  "node": { "id": "31", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 831, "x": -3 }, "generation": 30, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1351", "open": false }
                 },
                 {
                   "node": { "id": "32", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 832, "x": -3 }, "generation": 31, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1352", "open": false }
                 },
                 {
-                  "node": { "id": "33", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 833, "x": -3 }, "generation": 32, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1353", "open": false }
+                  "node": { "id": "33", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 833, "x": -3 }, "generation": 32, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1354", "open": false }
                 },
                 {
-                  "node": { "id": "34", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 834, "x": -3 }, "generation": 33, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1355", "open": false }
+                  "node": { "id": "34", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 834, "x": -3 }, "generation": 33, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1356", "open": false }
                 },
                 {
-                  "node": { "id": "35", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 835, "x": -3 }, "generation": 34, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1356", "open": false }
+                  "node": { "id": "35", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 835, "x": -3 }, "generation": 34, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1357", "open": false }
                 },
                 {
-                  "node": { "id": "36", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 836, "x": -3 }, "generation": 35, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1358", "open": false }
+                  "node": { "id": "36", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 836, "x": -3 }, "generation": 35, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1359", "open": false }
                 },
                 {
-                  "node": { "id": "37", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 837, "x": -3 }, "generation": 36, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1360", "open": false }
+                  "node": { "id": "37", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 837, "x": -3 }, "generation": 36, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1361", "open": false }
                 },
                 {
-                  "node": { "id": "38", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 838, "x": -3 }, "generation": 37, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1361", "open": false }
+                  "node": { "id": "38", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 838, "x": -3 }, "generation": 37, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1362", "open": false }
                 },
                 {
-                  "node": { "id": "39", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 839, "x": -3 }, "generation": 38, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1363", "open": false }
+                  "node": { "id": "39", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 839, "x": -3 }, "generation": 38, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1364", "open": false }
                 },
                 {
                   "node": { "id": "40", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 840, "x": -3 }, "generation": 39, "shares": "13", "acc0": "0", "remaining": "0", "claimable": "1365", "open": false }

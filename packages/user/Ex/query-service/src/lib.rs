@@ -13,9 +13,8 @@
 //! world that reads the chain and writes to memory: there is one
 //! arithmetic, the action's.
 //!
-//! `indexBlock`, `trades`, `tradesAfter`, `candles`, `poolPoints` and a
-//! market's `last`, `prevClose`, `day` are read from the index service
-//! `ex+2`.
+//! `trades`, `candles`, `poolPoints` and a market's `last`, `prevClose`,
+//! `day` are read from the index service `ex+2`.
 //!
 //! `me.transfers` is the token service's own range read of the pair (the
 //! exchange, the person): `transfersIn(ex, token?, counterparty = user,
@@ -162,7 +161,6 @@ mod service {
             side: side_of(t.side),
             base: t.base,
             quote: t.quote,
-            fee: t.fee,
             px: px(t.px.into()),
             time: t.time,
         }
@@ -170,8 +168,8 @@ mod service {
 
     /// A market's tape: the ONE row `ex+2` keeps of it, a ring
     /// (`ex_index::tape`, actions.md list (16)); none before the market's
-    /// first trade. `trades` and `tradesAfter` each read that one row by
-    /// its key, 8,162 bytes under 15 of key, and nothing else of the tape.
+    /// first trade. `trades` reads that one row by its key, 8,174 bytes
+    /// under 15 of key, and nothing else of the tape.
     fn tape_of(market: u32) -> Option<ex_index::tables::TapeRow> {
         indexed::<_, ex_index::tables::TapeTable>()
             .get_index_pk()
@@ -294,6 +292,9 @@ mod service {
     struct Config {
         grid_bits: i32,
         max_levels: i32,
+        /// The least a take may hand over, in atoms of the token it pays
+        /// with: `max(1, minTake)`, and never more than one whole token.
+        min_take: u64,
         /// STAGE 2: false.
         margin_open: bool,
     }
@@ -305,6 +306,9 @@ mod service {
         fee_base: u64,
         fee_quote: u64,
         shares: u64,
+        /// The kept product every pool leg is priced from (`PoolRow.k`): a
+        /// number of up to 128 bits, as text.
+        product: String,
         per_share_base: Ratio,
         per_share_quote: Ratio,
     }
@@ -315,6 +319,9 @@ mod service {
         base: u32,
         quote: u32,
         base_precision: i32,
+        /// The quote token's precision as the market keeps it (a buy's least
+        /// take is held to one whole quote token).
+        quote_precision: i32,
         fee_ppm: u32,
         share_token: u32,
         side_pool_of: Option<u32>,
@@ -351,7 +358,6 @@ mod service {
         side: Side,
         base: u64,
         quote: u64,
-        fee: u64,
         px: Px,
         time: u32,
     }
@@ -362,6 +368,10 @@ mod service {
         Took,
         /// Proceeds of the person's orders were paid to them.
         Paid,
+        /// The person entered the market's pool.
+        Entered,
+        /// The person left the market's pool.
+        Exited,
     }
     /// One line of the person's own history: `ex+2`'s row of the account
     /// (`ex_index::person`). `n`: the line's number, from 0, over every
@@ -369,8 +379,9 @@ mod service {
     /// `quote`, `fee` and `px` are the trade's own (as on the tape);
     /// `order` is the order the placing left resting. PAID: `base` and
     /// `quote` are the proceeds paid, of each token; `order` is the one
-    /// order paid, none: the orders of a `cancelAll`, summed. The tokens
-    /// are the market's.
+    /// order paid, none: the orders of a `cancelAll`, summed. ENTERED,
+    /// EXITED: `base` and `quote` are what was paid into the pool for the
+    /// shares, or out of it for them. The tokens are the market's.
     #[derive(SimpleObject)]
     struct HistoryLine {
         n: u64,
@@ -388,18 +399,12 @@ mod service {
         seq: u64,
     }
     /// A market's records for the index service: handed over by `ex`, and
-    /// indexed by `ex+2` (read one block late). Equal a block after the
-    /// market's last action unless a record was lost.
+    /// indexed by `ex+2`. Both are read as of the block the query is
+    /// answered at: equal unless a record was lost.
     #[derive(SimpleObject)]
     struct Indexed {
         handed: u64,
         done: u64,
-    }
-    #[derive(SimpleObject)]
-    struct TradeTail {
-        known: bool,
-        rows: Vec<Trade>,
-        more: bool,
     }
     #[derive(SimpleObject)]
     struct Candle {
@@ -442,6 +447,10 @@ mod service {
         minimum: u64,
         reach: Option<Price>,
         refused: Option<String>,
+        /// The least a market order on this side must hand over, its fee
+        /// with it, in atoms of the token it pays with (actions.md rule 9:
+        /// the configuration's figure, held to one whole token).
+        least_take: u64,
     }
 
     #[derive(SimpleObject)]
@@ -591,6 +600,7 @@ mod service {
             base: m.base,
             quote: m.quote,
             base_precision: m.bp as i32,
+            quote_precision: m.qp as i32,
             fee_ppm: m.fee_ppm,
             share_token: m.share_token,
             side_pool_of: share_of(m.base).or_else(|| share_of(m.quote)),
@@ -600,6 +610,7 @@ mod service {
                 fee_base: p.fx,
                 fee_quote: p.fy,
                 shares: p.t,
+                product: p.k.to_string(),
                 per_share_base: Ratio {
                     quote: p.x.saturating_add(p.fx),
                     base: p.t,
@@ -657,7 +668,8 @@ mod service {
         let g = GenTable::with_service(EX)
             .get_index_pk()
             .get(&(o.market, o.side, o.rank, o.g))?;
-        let (remaining, claimable) = rules::order_figures(o, &g).ok()?;
+        // SHOWN = PAID: "to collect" is what a claim pays the order now.
+        let (remaining, claimable) = rules::order_pays(o, &g).ok()?;
         Some(Order {
             id: o.id,
             market: o.market,
@@ -716,6 +728,7 @@ mod service {
             Config {
                 grid_bits: math::GRID_BITS as i32,
                 max_levels: config().max_levels as i32,
+                min_take: config().min_take,
                 margin_open: false,
             }
         }
@@ -879,14 +892,6 @@ mod service {
             }
         }
 
-        /// The last block a trade or a pool change of which the index holds.
-        async fn index_block(&self) -> u32 {
-            indexed::<_, ex_index::tables::HeadTable>()
-                .get_index_pk()
-                .get(&())
-                .map_or(0, |h| h.block)
-        }
-
         /// A pool's points of one interval, newest first, at most 500.
         async fn pool_points(
             &self,
@@ -941,33 +946,6 @@ mod service {
                 .collect()
         }
 
-        /// Everything after a seq the asker holds, oldest first, at most
-        /// 500 (the ring holds fewer, so `more` is false). `known`: no
-        /// trade after that seq has left the ring; false when the ring has
-        /// dropped a trade and `after` is older than its oldest record
-        /// (the asker's tape then has a gap and it reads `trades` afresh).
-        /// ONE row read: the market's ring.
-        async fn trades_after(&self, market: u32, after: u64) -> TradeTail {
-            let Some(tape) = tape_of(market) else {
-                return TradeTail {
-                    known: true,
-                    rows: Vec::new(),
-                    more: false,
-                };
-            };
-            let (known, records) = tape.after(after);
-            let more = records.len() > 500;
-            TradeTail {
-                known,
-                rows: records
-                    .iter()
-                    .take(500)
-                    .map(|t| trade_of(market, t))
-                    .collect(),
-                more,
-            }
-        }
-
         /// A market's candles of one interval, newest first, at most 500.
         async fn candles(
             &self,
@@ -1020,6 +998,7 @@ mod service {
             let mut out = Quote {
                 reach: reach_of(o.market, o.side),
                 minimum: back.map_or(0, |g| math::minb(bp, g)),
+                least_take: math::least_take(config().min_take, if buy { act.m.qp } else { bp }),
                 ..Default::default()
             };
             // What the order takes from the spot row: the trade and what rests.
@@ -1305,8 +1284,8 @@ mod service {
         /// page by a range of their keys (two where the page crosses the
         /// wrap): no row is read that is not answered. Each line's tokens
         /// are its market's: one row of `ex` read by its key for each
-        /// market the lines name. The index is read a block late: a line
-        /// is here a block after its action.
+        /// market the lines name. A query reads the index as of the block
+        /// it is answered at: a line is here as of its action's own block.
         async fn history(&self, last: Option<i32>, before: Option<u64>) -> Vec<HistoryLine> {
             let Some(head) = indexed::<_, ex_index::tables::PersonTable>()
                 .get_index_pk()
@@ -1333,10 +1312,11 @@ mod service {
                     });
                     page.push(HistoryLine {
                         n: run.line(row.slot),
-                        kind: if l.kind == ex::index::LINE_TOOK {
-                            LineKind::Took
-                        } else {
-                            LineKind::Paid
+                        kind: match l.kind {
+                            ex::index::LINE_TOOK => LineKind::Took,
+                            ex::index::LINE_ENTERED => LineKind::Entered,
+                            ex::index::LINE_EXITED => LineKind::Exited,
+                            _ => LineKind::Paid,
                         },
                         time: l.time,
                         market: l.market,

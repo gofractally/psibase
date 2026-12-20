@@ -146,6 +146,7 @@ impl World for OnChain {
                 next_market: 1,
                 next_order: 1,
                 max_levels: crate::math::DEFAULT_MAX_LEVELS,
+                min_take: crate::math::DEFAULT_MIN_TAKE,
             })
     }
     fn put_config(&mut self, c: &ConfigRow) {
@@ -319,6 +320,7 @@ impl World for OnChain {
                     shareToken: m.share_token,
                     basePrecision: m.bp,
                     sidePoolOf: side_pool,
+                    quotePrecision: m.qp,
                 };
                 stream(&Audience::Public, ui::MARKET_CREATED, &psio::to_pssz(&e));
             }
@@ -346,15 +348,18 @@ impl World for OnChain {
                     shares: g.s,
                     acc: g.acc,
                     open: g.open,
+                    due: g.due,
+                    n: g.n,
                 };
                 stream(&Audience::Public, ui::LEVEL_CHANGED, &psio::to_pssz(&e));
             }
-            Event::ConfigChanged(max_levels) => {
+            Event::ConfigChanged(max_levels, min_take) => {
                 stream(
                     &Audience::Public,
                     ui::CONFIG_CHANGED,
                     &psio::to_pssz(&ui::ConfigChanged {
                         maxLevels: max_levels,
+                        minTake: min_take,
                     }),
                 );
             }

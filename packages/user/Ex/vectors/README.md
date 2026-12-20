@@ -6,6 +6,15 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-20: SHOWN = PAID. `levelChanged` has two fields more at its end, `due` and `n`: what the
+  generation is still due and how many orders it has, as the action left them (never frozen; a
+  swept generation says 0 and 0). The event is sent when either moved too, so a claim in an open
+  generation sends its generation's event (22 steps gained one). A claim that leaves the order
+  as it was (alone, standing at its level's `acc`, paid the atom the others' rounding left) sends
+  that event and NO `orderChanged`. An order's `claimable` in a `me` query is what a claim pays
+  it: all of `due` when it is alone in its generation, the figure by its shares otherwise (49
+  answers one atom higher). 60 files written again (and `found/found-tape-1`) and one new,
+  `events-alone-leftover`: 100 files. Planted fault of the family `events`: `LevelDueQuiet`.
 - 2026-12-19: `cancelAll` answers `{ "cancelled": n, "more": bool }` where it answered the count
   (rule 7b; the model's commit d54388dc04): whether an order of the sender's in the market lies
   beyond the last one it judged. Five vectors reprint that one answer and nothing else:
@@ -39,7 +48,7 @@ kind, m, x, market, counts) are numbers.
   "v": 1,
   "name": "pool-leg-pinned",
   "rules": ["9", "N2", "TS A1"],             // what it exercises; the coverage report is built from this
-  "config": { "max_levels": 32 },            // optional; defaults of actions.md otherwise
+  "config": { "max_levels": 32, "min_take": "10000" },   // optional; defaults of actions.md otherwise
   "tokens": [ { "id": 1, "precision": 4, "listable": true }, ... ],
   "accounts": ["alice", "bob"],
   "funds": [ { "account": "alice", "token": 1, "spot": "..." , "wallet": "..." } ],   // rows before step 0
@@ -51,19 +60,19 @@ kind, m, x, market, counts) are numbers.
                 "worstPrice": { "quote": "801", "base": "8" }, "atLeast": "0" },
       "expect": {
         "refused": null,                      // or the exact text of actions.md
-        "result": { "base": "624414", "quote": "62480414", "fee": "62481", "levels": 0 },
+        "result": { "base": "624414", "quote": "62480414", "fee": "62543", "levels": 0 },
         "transfers": [                        // in order; from/to as trustee.beneficiary.kind.tag
-          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "62542895",
-            "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "624414", "q": "62480414", "f": "62481", "t": "8589934592" } },
+          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "62542957",
+            "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "624414", "q": "62480414", "f": "62543", "t": "8589934592" } },
           ...
         ],
-        "events": [ { "name": "poolChanged", "fields": [1, "999375586", "100062480414", "...", "0", "62481", 1001] }, ... ]
+        "events": [ { "name": "poolChanged", "fields": [1, "999375586", "100062480414", "...", "0", "62543", 1001] }, ... ]
       } },
     ...
   ],
   "final": {                                  // optional: checked after the last step
     "rows":   [ { "address": "ex.ex.18.1", "token": 1, "amount": "..." } ],
-    "queries":[ { "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }", "answer": { ... } } ]
+    "queries":[ { "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }", "answer": { ... } } ]
   }
 }
 ```
@@ -89,19 +98,20 @@ kind, m, x, market, counts) are numbers.
 | `place` | rule 6 post-only and standard: every refusal in order; joining a generation; TS A4's nearly empty generation | minimum computed in atoms, not by N5 |
 | `back` | N3: a typed price between two grid prices rests below (buy) and above (sell); on a grid price exactly; out of range | rounding to the nearest |
 | `take-pool` | rule 9 pool legs, the pinned numbers, the Ratio bound hit exactly, one atom either side of it | bound compared by division |
-| `take-level` | rule 9 level legs, TS G1, H2, N1, Q1, X2; `due` grows by exactly what the level is paid | fee added to a reserve instead of the pot |
+| `take-level` | rule 9 level legs, TS G1, H2, N1, Q1, X2; `due` grows by exactly what the level is paid; a bid taken whole is paid the base its whole quote buys, at its bound and one atom under it | fee added to a reserve instead of the pot |
 | `take-limit` | N7: stops at `max_levels`; the rest is not taken; `atLeast` 0, partial, all; `filled too little`; passed-over levels count | counting pool legs as levels |
+| `take-least` | rule 9's least take and rule 11b (`setMinTake`): a take that would hand over, its fee with it, fewer atoms of the token it pays with than `min(max(1, figure), one whole token)` is `order too small`; at the default of 10,000, one atom under it and exactly at it, on each side; measured by the fill where a take fills in part; after `filled too little`; not asked of a `placeLimit`; the one-whole-token bound on a token of 2 decimals and of none; the figure set (`not owner`; 0 and 1 are one atom; held to a whole token), and `configChanged` saying both figures | the check left out; a take handing over exactly the least refused; what is received measured; the whole-token bound left out; the configured figure ignored; `setMinTake` by anybody |
 | `rest` | rule 6: remainder rests back; not rested when the level limit stopped it; not rested under the minimum; never crosses | resting at the typed limit's nearest grid price |
-| `claim` | rule 8, E5, TS A5, A6: partial claims, closed generations, the last order's dust to the pool | paying from another generation's `due` |
+| `claim` | rule 8, E5, TS A5, A6: partial claims, closed generations, the last order paid all its generation is due, what is left of a closed level's `R` to the pool | paying from another generation's `due` |
 | `cancel` | rule 7, 7b: with and without proceeds; `cancelAll` bound and answer (`{ cancelled, more }`: 34 orders, then the two left, then `nothing done`); a second cancel of the same order is `no order` (what a second device's expiration meets) | cancel pays `claimable` twice |
 | `timeless` | T0: the same steps run at block times a second apart and ten years apart give the same results, refusals, transfers, rows and query answers (only `traded.time` and the candles' starts differ); an order rests through any gap; no action changes or pays an order it neither trades with nor names; `OrderInput` has no time | an order removed, skipped or refused because of the block's time |
-| `events` | `live.md`: a picture built from one read and then ONLY the events of the following steps equals a fresh read after every step, for every field of its completeness table (book, pool, the maker's remaining and claimable by section 3, config, the tape by `seq`; a balance is no event of `ex`: the token service says it); a cancel in a closed generation; `enterPool` with a conversion; `open`; `setMaxLevels` | a closed generation's event carrying what is left instead of the frozen `R`; events out of the fixed order |
+| `events` | `live.md`: a picture built from one read and then ONLY the events of the following steps equals a fresh read after every step, for every field of its completeness table (book, pool, the maker's remaining and claimable by section 3, config, the tape by `seq`; a balance is no event of `ex`: the token service says it); a cancel in a closed generation; `enterPool` with a conversion; `open`; `setMaxLevels`; `due` and `n` of a generation, by which an order alone in it shows what a claim pays it (`events-alone-leftover`: the atom two roundings left, collected by a claim that changes nothing of the order) | a closed generation's event carrying what is left instead of the frozen `R`; events out of the fixed order; no event when a claim moved what an open generation is due |
 | `history` | actions.md list (17), tokens-contract.md M: every transfer of a trade (a take, a placing that traded with its rest, an entry that converted) carries `data.t`, the `seq` of the action's `traded`; no other transfer carries one. In a market with no fee, a take wholly from a level and in the same second an equal take wholly from the pool: equal in every figure but `t` | a trade's transfers without `t` |
 | `enter` | rule 4: both tokens in proportion; one token (pool only; through levels; stopped by the limit); `too few shares`; the recomputed example of design 1.10 | minting before the fee is in the pot |
 | `proportion` | rule 4b, the read `inProportion(market, token, amount)`: the least amount of the market's other token with which `amount` is not in excess by rule 4's first test, on the pool's rows (reserve plus pot), rounded up; both tokens; one atom; tokens of very different atoms; a second market on the same tokens; every refusal in its order (`no market`, `not this market's token`, `zero amount`, `overflow`); the answer entered by `enterPool` converts nothing, also beside a level at the pool's price and a bid that cannot buy (TS G1: closed and passed over, still no leg); a read sends nothing and says nothing | the answer rounded down; the pot left out; the two rows swapped; the pool of market 1 whatever the market; a token that is not the market's answered; a zero amount answered; an answer beyond a u64 cut instead of refused; a `poolChanged` sent by the read |
 | `proportion-enter` | rule 4c, `enterInProportion(market, token, amount, atMost)`: rule 4's entry of `amount` of one token and of rule 4b's figure for it of the other, where that figure is at most `atMost`; the base given, the quote given; a second market on the same tokens; `atMost` equal to the figure accepted and one atom under it `too much`, where the proportion is exact and where it is not; every refusal in its order (rule 4b's four, `too much` before the funds are looked at, then rule 4's `insufficient funds` and `too few shares`); the sender must hold the two amounts, never `atMost`; beside a level at the pool's price and a bid that cannot buy (closed and passed over as `enterPool` does, no leg); tokens of very different atoms; nothing is ever sold: `sold`, `bought`, `fee`, `levels` 0, `returned` nothing, no `traded`, no transfer names a trade | entering with `atMost` instead of the figure (the leg is then refused); the same and selling the excess as `enterPool` would; the figure rounded down; the figure from the pool's two rows swapped; the two amounts each on the other token's side; `atMost` not tested; rule 4's `returned` answered |
 | `exit` | rule 5: amounts with the pot; `pool too small`; `too little` | pot left out of the payment |
-| `paid` | I3 and E4 across long mixed sequences; `audit` equal at every step | `unclaimed` not lowered at E5 |
+| `paid` | I3 and E4 across long mixed sequences; `audit` equal at every step; `due` and `unclaimed` to the last atom: an order alone in its generation is paid all of its `due` (point 6, 3) | an order alone in its generation paid by its shares |
 | `spot` | S1 and I4: no debit of a spot row outside its owner's action, over every action | a fill debiting the maker's spot row |
 | `rounding` | one atom, `u64` maximum, `overflow` only where an amount is stored or paid (TS A3); precision 0 and 18 tokens; prices at both ends of the grid | a 128-bit product where 256 is needed |
 | `rejected` | tokens-contract.md A10, A12: a person who set "reject" on a token is still paid into SPOT by a fill, a claim and a cancel; `createMarket` answers `token not listable` for a token that can proxy ACCEPT or TRANSFER or lacks one of the three settings, `token frozen` for a frozen spot row, and fails with Tokens' text when the issuer denied `ex` | paying a person's own balance instead of SPOT |
@@ -121,10 +131,10 @@ checked after every action; the generator also reports the attacker's best resul
 | `adv-dust` | Minimum orders on every next grid position to shorten takers' orders (design 1G.4); orders exactly at N5 at both ends of the grid | I1 to I6; a take still fills those levels; the attacker's orders fill at their own prices: no gain beyond that |
 | `adv-time` | Thousands of orders placed in one block and left for years; block times jumping; many accounts cancelling in the same block (what client-side expirations at one moment look like) | no action does work for orders it does not trade with or name: the transfers and the table rows touched by an action do not grow with the number or age of other people's resting orders; each cancel is paid for by its own sender |
 | `adv-rounding` | Millions of one-atom and near-minimum takes, places, claims and pool entries in both directions | the attacker's total of both tokens, valued at any price, never exceeds what they put in plus honest counterparties' losses of zero: every atom of rounding goes to the pool (I1 with the pot never falling) |
-| `adv-first` | The first entrant creates a pool at the floor, then tries to swell the share price before a second entry (gifts are impossible, A7; by trades) | the second entrant's shares are worth at least what they paid less fees; `too few shares` protects them with `atLeast` |
+| `adv-first` | The first entrant creates the least pool there is (one base atom: one share that is the whole pool), then tries to swell the share price before a second entry (gifts are impossible, A7; by trades) | the second entrant's shares are worth at least what they paid less fees; `too few shares` protects them with `atLeast` |
 | `adv-sandwich` | Trades just before and after a victim's single-token `enterPool` and a victim's `take` | the victim never gets fewer shares than `atLeast` or a worse price than `worstPrice`; without those set the loss is bounded by the pool's move and is reported |
 | `adv-claim` | Claims and cancels of the same generation interleaved across accounts and blocks; double claims; claims after the generation closed | I3; no order is paid more than `floor(s * (acc - acc0) / 2^64)`, `acc0` being the level's `acc` when it joined or was last paid; `fault: due` never fires on honest input |
-| `adv-rows` | Opening as many level rows and orders as funds allow; 256 open orders an account; markets created at the floor in bulk | the cost falls on the attacker's transactions; no action of another account becomes more than a constant slower (measured: time of a take against the number of rows) |
+| `adv-rows` | Opening as many level rows and orders as funds allow; 256 open orders an account; markets of one atom a side created in bulk | the cost falls on the attacker's transactions; no action of another account becomes more than a constant slower (measured: time of a take against the number of rows) |
 | `adv-fee` | Entering with one token and leaving again instead of trading; round trips through a market on the shares (design 1.11) | the round trip costs at least the fee a take of the same size pays |
 | `adv-spot` | Every action sent by an account that is not the beneficiary, every argument naming another account | S1: no transfer out of a spot row but its owner's |
 | `adv-paid` | Any stream at all with planted faults in ONE market's arithmetic (a wrong price, share or amount, never a wrong row) | no row of another market, and no spot row, changes (design 1.4's first test) |
@@ -137,7 +147,8 @@ pool leg (`/Users/dlarimer/agents/c++/notes/trade-spec-stage1.md` section 3 and 
 
 ## In this folder (package A, 2026-12-18, contract list (8))
 
-This file is the contract's `vectors/README.md` as of change list (14) of `actions.md`, copied (one line differs: the `poolChanged` example in "Format" has its seventh field, the block's time, which the contract's file still lacks; and the families `proportion`, rule 4b, and `proportion-enter`, rule 4c, are this tree's additions of 2026-12-19). The 86 files beside
+This file is the contract's `vectors/README.md` as of change list (14) of `actions.md`, copied (one line differs: the `poolChanged` example in "Format" has its seventh field, the block's time, which the contract's file still lacks; and the families `proportion`, rule 4b, and `proportion-enter`, rule 4c, are this tree's additions of 2026-12-19; and since point 6, 2026-12-20, the example's fee is the
+fee inside what is handed over and its pool query asks `product`). The 100 `.vec.json` files beside
 it are WRITTEN BY THE MODEL (`packages/user/Ex/model`, `ex-vec gen`) from the scripts in
 `model/src/scenarios.rs`; nobody typed an `expect`. The figures worked out by hand are held apart,
 in `model/tests/hand.rs` and `model/tests/live.rs`. To check a build against them: read each file,
@@ -187,6 +198,35 @@ The `events` family's property ("a picture built from one read and then ONLY the
 fresh read after every step") is a property of a driver, not of a file: the model's is
 `model/tests/common/picture.rs`, run over every vector here and over the random stream.
 
+### `product`, and `tested/` (point 6, 2026-12-20)
+
+- `final.queries` asks every market's pool for `product` too
+  (`pool { base quote feeBase feeQuote shares product }`): the product the pool keeps and prices
+  every leg from, a number of up to 128 bits as text. It is `base * quote` as they stood when the
+  market was made or the shares last changed; a trade does not change it.
+- `tested/*.tvec.json` are NOT written by this model and not of the format above. They are the
+  tested model's own answers (`"form": "tested 1"`; each file's `how` says how it is read),
+  copied byte for byte from the tree that prints them and never edited here: per step a
+  `tested` object with every account's balances and shares, the pool (with `product`), the
+  orders still resting and the step's own answer. `model/src/tested.rs` runs each through this
+  model (`model/tests/tested.rs`) and `tests/src/tested.rs` through the service on a test chain
+  (one test a file, listed by `service/build.rs`); each compares every figure, and refuses a
+  file that carries `extended` (those are of stage 2), another form, or a configuration figure
+  stage 1 does not have. The tested model pays a maker when he is filled: a driver claims every
+  open order after a take before it compares. All nine agree in both (since the bid taken whole).
+
+### `config.min_take` (point 6, (b), 2026-12-20)
+
+- `config` may say `min_take` (a u64 as text) beside `max_levels`: the service's least take as
+  the vector starts, 10,000 where it is not said. A driver sets it before step 0 (as `ex`, by
+  `setMinTake`) where it differs from the service's default; that set-up is no step and its
+  event is not compared.
+- Thirteen files that show small amounts on purpose say `"min_take": "1"`; the four of
+  `take-least` play at the default and set the figure in their own steps (`setMinTake`, rule
+  tag `11b`).
+- `marketCreated` has an eighth field, the quote token's precision, and `configChanged` two:
+  `[maxLevels, "<minTake>"]`.
+
 ### `found/`: traces the stress driver finds (package G)
 
 `packages/user/Ex/stress` plays seeded adversaries against the model (`ex-stress list`). When one
@@ -230,9 +270,10 @@ The same driver exports any run as vectors for a chain driver to replay
 3. **An emptied generation**, open (list 12) or closed (list 13 iii): when its last order leaves,
    ONE `levelChanged` is sent with `R = 0`, `S = 0`, `open = false` and the generation's `acc`
    unchanged, in the place of that generation's event (order first touched); the sweep's
-   transfers come after the cancel's or claim's own payments, LEVEL -> POOL if anything is left
-   of `R`, then PAID -> POOL if anything is left of `due` (`data.w = "dust"`; a transfer of 0 is
-   not made). Vectors: `claim-open-generation-swept`, `events-closed-generation`.
+   transfer comes after the cancel's or claim's own payments: LEVEL -> POOL if anything is left
+   of `R` (`data.w = "dust"`; a transfer of 0 is not made). NOTHING goes PAID -> POOL (point 6,
+   3, 2026-12-20): the last order of a generation, alone in it, is paid all of its `due`.
+   Vectors: `claim-open-generation-swept`, `events-closed-generation`.
 
 ## Stage 2 (package A2, run 1, 2026-12-18): what `vectors-2.md` adds, as these files hold it
 

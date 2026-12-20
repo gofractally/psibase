@@ -18,24 +18,95 @@ real tokens of step 3 and the wallet's live queries (H2, 2026-12-18).
 | 4 | Extra queries | `depth(market)`, `poolCurve(market, points)`, `parsePrice(market, side, text)`: derived fields the views need, worked out from the picture. |
 | 5 | Extra intents | `refresh()`: the Refresh button of a view that is not live (the person's own action; it reads the parts that are not followed, once). `tick()`: see 3 below. |
 | 6 | `book(first)` | Clamped to 100 a side at load (paged from the index); events remove and add levels; when levels held run under `maxLevels` and the load said there were more, ONE deeper page is read. |
-| 7 | `markets` | The first page (100, by id) is the list's subscription; further pages are read when a view asks (`after`). The handover read (live.md 2.4) is of the first page only. A market created later arrives whole by event 0 where the pages held reach the end of the list. |
+| 7 | `markets` | The first page (100, by id) is the list's subscription; further pages are read when a view asks (`after`). A market created later arrives whole by event 0 where the pages held reach the end of the list. |
 | 8 | `balances(tokens: null)` | "The tokens of the open markets and any held": nobody lists "the tokens an app holds for a person", so the wallet is asked about the tokens of the markets held (base, quote, share token; the open ones first; at most 100, the wallet's limit a query) and any token a view named. ONE live query on the wallet for all of them (5). |
 | 9 | `PoolEntry.whole` | Derived (the amounts given were taken whole: nothing returned). |
 | 10 | Shared bucket | Not built (the task says so). Expirations and stops are in the device bucket only; `Order.expires` is null for an order whose record another device made. |
 | 11 | `withdraw` | The wallet's transfer alone (the wallet's `request_payment` out of the spot row into the person's own balance, asked each time), in a transaction of one action: it needs nothing of `ex`, also when `ex` is frozen. A deposit is `ex.open` and the wallet's transfer, in one transaction. |
-| 12 | `Entry` (lists 16, 17) | One line a TRADE (the transfers that name it by `t`), with `avg` and `legs`; any other transfer a line alone. What was read where the lists are short is in 4. |
+| 12 | `Entry`; `historyState` | A line is the exchange's own line of the person (`me.history`: a trade as the taker, a payout) or, of their transfers, a deposit or a withdrawal: nothing is put together from the legs of an action (lists 16, 17 are replaced: 4). `price` and `legs` are gone from `Entry`. NEW: `historyState { behind failed }`. |
 | 13 | `Receipt`: `NEEDS_USER`, `ask` | plugin.schema has the plugin ANSWER `NEEDS_USER` with the wallet's page in `ask`. The real hosts do not work so (8, point 3): the plugin's own call must END in the wallet's `needs-user` failure for a host to take the person to the wallet. So the plugin passes that failure up as the wallet said it (`lib.rs::wallet_said`), and `NEEDS_USER` and `ask` are GONE from the plugin's receipt (`state` is APPLIED or REFUSED). The page's hooks keep a `NEEDS_USER` of their own, made from the library's `needsUser` (the wallet's sentence, and the hop its ONE button hands to `plugin.proceed`); the terminal view says the wallet's sentence. No address is built and no id is read on the page. |
 
 ## 2. How each part is kept live
 
 One read per opening of the subscription (the load), then only the service's events, folded
-in the contract's order (live.md 1). The node is read again only: once per
-part for the handover (live.md 2.4: `tradesAfter` for the open market,
-`markets` for the list rows' `last/prevClose/day`), both when the first block
-AFTER the load is heard; a page a view navigates to (older trades, candles,
-pool points, history, a deeper book page); and, for a part whose
-subscription ended, on the person's Refresh, their own applied action or a
-view opening a query (next point).
+in the contract's order (live.md 1). The node is read again only for: a
+page a view navigates to (older trades, candles, pool points, history, a
+deeper book page); and, for a part whose subscription ended, on the
+person's Refresh, their own applied action or a view opening a query (next
+point).
+
+- **NO READ FOLLOWS THE LOAD (2026-12-19; live.md 2.4 as it was is not
+  done).** A subscription's answer is read as of a block that is finished:
+  the exchange's rows and its index of one and the same block. The events
+  that follow are of the next block on, each block whole. So every trade
+  is either in the answer (the tape, a row's `last/prevClose/day`) or in an
+  event after it, never both and never neither, and the plugin folds each
+  trade it hears, once (`picture.rs`, `Open::apply`, `MarketP::trade`).
+  The plugin as it was asked once more per part when the first block after
+  the load was heard (`tradesAfter` for the open market, `markets` for the
+  list's rows), against an index a block behind its query: a state a node
+  is never in for a query. Those two reads, `tradesAfter`, `indexBlock`,
+  the thresholds of the two series reads and the dedup of a trade by its
+  seq are gone, from the plugin, the query service and the mock.
+  Tests: `tests/stream.rs`
+  (`the_picture_kept_by_events_equals_a_fresh_read_after_every_step_and_nothing_is_read_again`:
+  700 blocks, no read; `the_trades_of_the_block_the_views_opened_in_are_each_in_the_picture_once_and_nothing_is_read`),
+  and the join's fold over a tester chain.
+  INFERRED, NOT SEEN: the terminal host asks a subscription AGAIN UNDER
+  THE SAME NUMBER (`rust/clpsi/src/driver.rs`, `ASK_AGAIN`). If a frame of
+  the old asking reached the plugin after the new answer, its trades would
+  be folded twice: the plugin does not guard against that, and no dedup by
+  `seq` comes back for it. Read in the driver's code, not met on a node:
+  events of a subscription are dropped until its answer is in, and the
+  socket is one ordered stream, so an old frame would have to come after
+  the new answer. Recorded on issue 2776 (its `ASK_AGAIN` item); it is the
+  host's to keep.
+
+- **A SERIES A VIEW ASKS FOR IS JOINED AT ITS ANSWER'S OWN BLOCK
+  (2026-12-19).** The candles and the pool points of an open market are
+  read when a view asks (a navigation), over HTTP, beside the socket the
+  events come by; the answer and the events of the blocks around it cross
+  on the way. The rule (`picture.rs`, `Open::candles_read`,
+  `Open::points_read`, `Open::apply`): the answer REPLACES the series
+  held and the series remembers the block the answer is of
+  (`candles_at`, `points_at`, by interval; the stamp of the read). An
+  event of a LATER block is folded onto it once; an event of that block
+  or an earlier one is not folded onto it, whenever it is heard. The
+  three ways they cross:
+  (a) the answer is of an earlier block than what was heard while it was
+  on its way: WHILE A SERIES READ IS OUT the market keeps the trades and
+  pool changes it hears, each with its block (`heard`), and the answer
+  takes those of a later block than its own, in the order heard;
+  (b) the answer holds a block whose events arrive after it: they are not
+  folded onto the series (they still move the market's pool, tape and
+  last price, which are the subscription's);
+  (c) what was kept is of a block the answer holds: not folded.
+  The fee sums of a point go the same two ways as the candles. The open
+  point's close is the pool as the last pool change of a later block left
+  it, which is the pool the picture holds whenever the picture is ahead
+  of the answer; where the answer is ahead, it is the answer's.
+  WHAT IS KEPT IS KEPT ONLY WHILE A READ IS OUT (`lib.rs`, `SeriesRead`,
+  a guard): from the asking until the read is answered, fails, or is
+  dropped where it waits by a view that let go of its query. With the
+  last read out, the list is emptied; no list grows with time.
+  AN ANSWER THAT SAYS NO BLOCK (a node without the headers) is taken as
+  older than everything kept, as everywhere (`psibase_client_plugin::stamp`).
+  A MARKET ANSWERED AGAIN while a series read is out (its subscription
+  asked for again, the part read again) is another market to that read
+  (`Open.made`, counted by `lib.rs::opened`): it holds none of the series
+  and heard nothing for the read, so the late answer is dropped and the
+  view, whose series is still not held, has it read again.
+  NOT MENDED: an answer of an EARLIER block than the events folded BEFORE
+  the read went out (a node behind the socket's by more than the host's
+  floor forgives, `stamp::against_floor` "far"): those trades are in
+  neither. The host's floor is what keeps a read at or after the last
+  event delivered.
+  Tests: `tests/series.rs`, seven, against the mock's own index after
+  every step; the played host got the three crossings (`hold`: the answer
+  is late; `hold_events`, `send_held_block`: a block's events are late;
+  `slow_reads`, `reads_arrive`: the read is late in reaching the node)
+  and stamps a read of the index alone as of the block finished last (it
+  stamped the open block, whose trades such an answer does not hold).
 
 - **NO TIMER ASKS AGAIN (the owner's rule, 2026-12-18).** A subscription
   that ends, for whatever reason (`no-place`, `reset`, `lost`, `too-slow`,
@@ -75,10 +146,10 @@ view opening a query (next point).
   `orderChanged` has no `taken`. The picture keeps `acc0` and what the order
   earned since (`floor(s * (acc - acc0) / 2^64)`), and THAT is `claimable`:
   nothing is subtracted. A claim of an open generation sends the person's
-  `orderChanged` with `acc0` moved and no `levelChanged`: the plugin takes it
-  as the SAME order (same shares, same generation), with nothing earned since
-  and what rests as it held it; it does not look for the level's figures of
-  the block (there are none) and reads nothing. The answer to a view is
+  `orderChanged` with `acc0` moved (and, as of section 15, its generation's
+  `levelChanged`): the plugin takes it as the SAME order (same shares, same
+  generation), with nothing left to collect and what rests as it held it,
+  and reads nothing. The answer to a view is
   `remaining`, `claimable`, `open` as before; nothing says "paid so far" or
   "sold so far" (the service's row holds neither). Held by
   `tests/intents.rs`
@@ -86,7 +157,8 @@ view opening a query (next point).
   (planted: the earned figure kept -> 62,016 claimable after the claim where
   it is 0; the paid order taken as a new one -> 0 resting where it is 378,575).
 - A maker's `remaining` and `claimable` come from `levelChanged` of its
-  generation (live.md 3), also for a market that is not open. A swept
+  generation (live.md 3), also for a market that is not open. `claimable`
+  is what a claim pays: section 15. A swept
   generation (R 0, S 0, open false) removes that generation only: the event
   of an old generation never touches the level's new one (list 13).
 - A subscription that the host holds (the node has no place) is assumed not
@@ -105,9 +177,8 @@ view opening a query (next point).
   query, and the answer is split by those names (`wire::parts`).
   READINGS TAKEN, each recorded here because the list's sentence is short:
   - OPENED ANEW WHEN A PART COMES INTO USE that the standing subscription
-    does not name. The answer has every part and EACH IS REPLACED by it, so
-    each owes its handover read again where the index is behind (the list's
-    `markets`, an open market's `tradesAfter`). The parts ONE query wants
+    does not name. The answer has every part and EACH IS REPLACED by it
+    (nothing is read beside it). The parts ONE query wants
     come into use together: one opening. A page that opens its views one
     after another still opens the subscription once a view that brings a
     new part (three at the load of the list, a market and the person).
@@ -119,9 +190,9 @@ view opening a query (next point).
     that is not theirs) fails every part of that opening: the service
     answers one query. Before, only the person's part failed.
   - When it ends, every part is not followed; `again` opens ONE.
-  - The history's walk after the person's events is started beside the
-    subscription's task (not awaited in it), so the other parts' events do
-    not wait for its pages.
+  - The history's reads after the person's events are started beside the
+    subscription's task (not awaited in it), and only while a view shows
+    the history (4), so the other parts' events do not wait for them.
 
 ## 3. Expiration and stops (client side)
 
@@ -230,98 +301,207 @@ confirmed by the owner 2026-12-18). What changed here on that day:
 
 ## 4. History
 
-ONE LINE AN ACTION (plugin.schema change (16), parts (i) and (ii)). The
-person's own history is an `Entry` a MATCH: the transfers ONE action of
-theirs made, with the deal's `base`, `quote`, `fee`, the average `avg` and
-the count `legs`.
+REBUILT 2026-12-19 (`src/history.rs`, `src/memo.rs`). A line is no longer
+put together from the legs of an action (the transfers that named a trade
+by `t`): the wallet's list of a pair cannot give a maker their fills under
+any answer to the open question of `Terms::LINKS`, and over a real chain
+it reads empty today. A LINE IS READ FROM ONE OF TWO PLACES AND FROM NO
+OTHER:
 
-- THE DEVICE KEEPS TRANSFERS, keyed by Tokens' `seq`, as before; a line is
-  made of them when a view asks (`history::select`). The kept row is
-  `{ seq, entry, step }`: `step` (where rule 9 puts the transfer in its
-  action) is new, and `entry` has the two new fields. No second shape is
-  read; the app was never installed, so no device holds the old one.
-- A transfer is final (kept, never read again) when it was seen again
-  unchanged or is older than 1 h by the device's clock
-  (`history::FINAL_AGE_S`); A LINE IS FINAL WHEN ALL ITS TRANSFERS ARE. The
-  walk back resumes from `resume` after an interruption and loops on `more`,
-  never on a page's length.
-- The decoding of memo text and transfer data is ONE module (`memo.rs`:
-  memo-format.md is a proposal); it also says each transfer's `step`.
-- GROUPING IS BY THE TRADE'S NUMBER (list (17)(i)). Every transfer of a
-  trade (a take; a placing that crossed; an entry's conversion) carries
-  `t`, the trade's `seq`, in its data (`memo::decode` reads it; the kept
-  row is `{ seq, entry, step, t }`). The person's transfers that name the
-  same `(mk, t)` are ONE line, exactly; `history::continues` and the rule
-  of adjacency are gone. A TRANSFER THAT NAMES NO TRADE IS A LINE ALONE,
-  with `avg` null: a deposit, a withdrawal, a placing that only rests, a
-  claim (a line a token), a cancel's returns (a line each), a pool entry
-  that converted nothing and a pool exit (a line a transfer), the dust of
-  a sweep. READINGS TAKEN: an entry that converted carries `t` on ALL its
-  transfers and is one ENTER line (said by the shares, no average: it is no
-  trade of the person's at a price); the trades of one action that makes
-  several (none does today) would be a line each.
-- A LINE (`history::matched`): `seq` and `time` are its FIRST transfer's
-  (the lowest), so a page asked `before` a line never cuts one. `what` is
-  FILL when something traded: a placing that traded is the TRADE's line,
-  `order` the order that rests and `price` where it rests. `token`,
-  `amount`, `incoming` are what the person GOT (a trade: the sum that came
-  in of the token received; a pool entry: the shares); else the first
-  transfer's.
-- `avg` IS `quote / base` OF THE DEAL, exactly (the two integers), and only
-  for a TRADE of the person's (a take, a placing that traded) with `base`
-  not 0. READING TAKEN: the list says "null when base is 0 or the entry is
-  no deal"; a claim's and a pool entry's or exit's `b`, `q` are two amounts
-  of one action and not the two sides of a trade at a price, so `avg` is
-  null for them, as for a cancel, a placing that did not trade, a deposit
-  and a withdrawal. No interface changes with the other reading.
-- `price` IS A DETAIL: given only from a transfer that names ONE level
-  (the rest placed, a claim, a cancel), never a level a take went through.
-  The views show the average through their one text function (the page's
-  `px.text`, the terminal's `Px::text`); the page says an order's own price
-  as the cell's title. The tape and the market keep `px`.
-- NEVER A PART OF A LINE: the oldest line held is withheld while older
-  transfers may be its own (the walk back is unfinished below it, or an
-  interrupted walk left a gap). A line of one transfer is never withheld.
-- ONLY `t` MAKES A TRADE'S LINE. A transfer whose data says `fill` and
-  names no trade is a line alone, without an average (`history::matched`).
-  The data of a transfer is read WHOEVER SENT IT: a person may send their
-  own row anything (nobody else can pay into it but `ex`), so a line made
-  up that way misleads only its own sender. Not changed: reading only the
-  transfers `ex` sent (`by`) would be the stricter rule.
-- THE HOLE IS CLOSED (it was: in a market with no fee, a take wholly from
-  the levels and then, in the same second, an equal take wholly from the
-  pool read as one action). It is the vector
-  `history-two-takes-one-second` and the test
-  `in_a_market_without_a_fee_an_equal_take_from_a_level_and_then_from_the_pool_are_two_lines`.
-- The live tail: newer history is due when an `orderChanged` of the person
-  is heard, and when the wallet says an exchange balance moved (`heldBy`,
-  whatever device moved it); it is walked while a view shows the history.
-  That walk runs BESIDE what began it (`lib.rs::walk_beside`), and when it
-  ends the views are answered again: a walk that could not read is the
-  history's failure, said once, and a history that held nothing does not
-  go on saying "nothing". (Found red on the chain: the join's page test
-  answered `history: []` where the token service had refused the read.)
-- OVER A REAL CHAIN THE HISTORY READS EMPTY TODAY (OPEN, with the owner;
+| Line (`Entry.what`) | Read from | The index behind it |
+|---|---|---|
+| FILL: a trade the person made as the TAKER (a take; a placing that traded: `order` is then the order it left resting) | `me.history` of `ex+1`, kind `TOOK` | `ex+2`'s rows of the person: the head by its key (the account), then the lines of the page by a range of their keys (account, slot). Never a scan; never more rows than are answered. The newest 148 of a person are kept |
+| PAYOUT: proceeds of the person's orders paid to them (a claim, or a cancel that paid proceeds: `order` names the one order; a `cancelAll` that paid: ONE line with the sums of both tokens, `order` null) | `me.history`, kind `PAID` | the same |
+| ENTER, EXIT: the person entered or left a market's pool (2026-12-20, section 16): `base`, `quote` what was paid into the pool for the shares, or out of it for them | `me.history`, kinds `ENTERED`, `EXITED` | the same |
+| DEPOSIT, WITHDRAW: the person's own transfer into and out of their exchange balance | `me.transfers` of `ex+1`: the token service's range read of the pair (person, `ex`) | Tokens' list of the pair (only where the rows are linked: see "over a real chain" below) |
+
+- NOT A LINE, and nothing pretends otherwise: a placing that only rests;
+  a cancel that pays no proceeds; A MAKER'S SINGLE FILLS (nobody keeps
+  them: what an order still has resting and what it has ready to collect
+  are the order's own row, `orders { remaining claimable }`, and what it
+  was paid before are its PAYOUT lines, which name it). (The pool's
+  entries and exits were no line until 2026-12-20: section 16.)
+- OF THE TRANSFERS ONLY A DEPOSIT AND A WITHDRAWAL (`memo::decode`): a
+  transfer without data into the person's spot row from elsewhere, or out
+  of it to the person's own. Every other transfer of the pair (the legs
+  of a placing, a trade, a claim, a cancel, the pool) is walked past and
+  kept nowhere. The walk itself is as it was: newest first, `before =
+  upTo` while `more`, never judged by a page's length; an interrupted walk
+  goes on from `Saved::resume`; a record is final (kept on the device,
+  never read again) when a later read gave it again unchanged or it is
+  older than an hour by the device's clock (`FINAL_AGE_S`).
+- THE DEVICE'S TABLE CHANGED SHAPE: `HistoryRow { seq, entry }` (`step`
+  and `t` are gone), and it holds deposits and withdrawals only. No second
+  shape is read: the app was never installed, so no device holds the old
+  one. THE PERSON'S OWN LINES ARE HELD IN MEMORY ONLY (`history::Lines`):
+  the exchange keeps them, and a device that starts again reads them
+  again (one read of 100; a second for the rest of the 148).
+- THE LINE AS A VIEW IS GIVEN IT (`history::entry`). FILL: `side`;
+  `base`, `quote`, `fee` of the deal; `avg` = `quote / base`, the two
+  integers; `token`, `amount` what the person got (a buy: the base; a
+  sell: the quote). PAYOUT: `base`, `quote` what was paid of each token
+  (null where nothing); `token`, `amount` the base where some was paid,
+  else the quote. (`price` and `legs` are no fields of a line: neither
+  was ever said, and they left the shape with the views, 2026-12-19.)
+  `final`: older than an hour, or (a deposit, a withdrawal) kept on the
+  device.
+- ONE LIST, NEWEST FIRST (`history::select`), whatever a line was read
+  from: by time; within a second the person's own lines (by their number)
+  above a deposit or a withdrawal (by its transfer's seq). `Entry.seq` is
+  that place (`history::order_key`: time, then which of the two, then the
+  number), and `before` takes it. While transfers older than those walked
+  are unread, none of the person's own lines older than the oldest
+  transfer walked is shown (an unread page may hold a deposit that belongs
+  above it): the view asks for the older page first. Below the gap of an
+  interrupted walk no transfer is shown until the gap is closed.
+
+WHERE A READ OF THE HISTORY BEGINS, AND NOWHERE ELSE (`src/lib.rs`):
+
+1. A VIEW ASKS: a query that selects `history` while something is due,
+   under way or was never read (`Want::History`); and a view that pages
+   past what was walked, one older page of the transfers
+   (`Want::HistoryOlder`).
+2. THE PERSON'S OWN APPLIED ACTION (`applied`): the transfers are due,
+   and their lines as of the action's block (`Lines::note`).
+3. AN EVENT OF AN ORDER OF THE PERSON'S (`take`, `OrderChanged`): the
+   same as of the event's block (`Lines::note`).
+4. THE WALLET'S WORD THAT A BALANCE OF THEIRS MOVED (`held_said`), on
+   whatever device it was moved: the same as of the block the wallet
+   speaks of.
+5. A LATER BLOCK IS HEARD OF WHILE THE LINES ARE BEHIND (`Lines::heard`;
+   next point).
+6. THE PERSON'S REFRESH (`refresh`).
+7. A FORK (the subscription ends with `reset`): only the final transfers
+   stand; of the lines nothing does (a line's number may be another
+   line's on the new fork), and both are read again.
+
+2 to 5 and 7 read only while a view shows the history
+(`walk_if_shown`: a query that selects `history` is open), beside what
+began them (the receipt of an action does not wait for it); else what is
+due is read when a view next opens it. A read that is out is not asked
+for a second time: what was noted meanwhile is read when it came. NO
+CLOCK BEGINS A READ AND NONE REPEATS ONE: the plugin asks for no wake-up
+for the history (the test of the index behind holds that none was asked
+for; that no timer exists anywhere else cannot be shown by a test).
+
+AS OF WHICH BLOCK (FOUND 2026-12-19, held by the join: `tests/src/join/
+fold.rs`, `her_own_trade_is_in_her_history_as_of_its_own_block...`). A
+query is answered as of the last block the node has finished, the
+exchange's rows and its index alike: as of the block of her trade the
+chain has her line, and every record handed over is taken (`indexed {
+handed done }` equal); asked while that block is being made, it says
+nothing of the trade at all. It is a TRANSACTION that reads the index a
+block late, not a query (the node's own notes say the same: the index of a
+block is part of that block's state, `rust/node/psinode-native/
+INDEX-THREADS.md`, "The block before, case by case"). So:
+
+- THE READ OF HER LINES ASKS TO BE AS OF HER ACTION'S OWN BLOCK
+  (`host::read_at`), no earlier (an earlier answer lacks the line) and no
+  later (a later block is not needed, and would be waited for). The first
+  build asked for the block after; the join showed that block is not
+  needed.
+- With the newest lines the plugin asks how the index stands in the
+  market of her last action (`public { indexed(market) { handed done }
+  }`, two row reads).
+- BEHIND (`historyState.behind`): the node answered as of an earlier
+  block than was asked for (the client stopped asking: the stamp says so),
+  or the index has not taken her action's record (`handed` not equal to
+  `done`, the ONE condition: on a node that is a record the index LOST or
+  has not got to, since the index of a block is in that block's state).
+  The lines are shown as read and the views say they are not live.
+  AN ANSWER THAT WAS TOO EARLY is asked for once more, as of the block
+  that was asked for and not given, when a later block is heard of.
+  A RECORD THE INDEX HAS NOT TAKEN IS NOT ASKED AFTER: no later block
+  brings it by itself, and a read a block spent on it would be paid for
+  with nothing to bring. The lines stay "not live" until something that
+  reads them anyway does (her next action, an event of an order of hers,
+  the wallet's word that a balance moved, a view opening, her Refresh),
+  and `behind` ends with the first such read that finds `handed` equal to
+  `done`. A LOST RECORD'S LINE NEVER COMES, and while the market's counts
+  stay apart every read that follows an action of hers in that market says
+  `behind`. Not mended here: the service's check that shows a loss is per
+  market (`indexed`), not per line.
+  NOT MENDED EITHER, BOTH FAULTS AT ONCE: an answer that was too early
+  AND a record the index then did not take. The early answer is of a
+  block before her action, so its `handed` equals its `done` and her
+  action is no longer asked after (`Lines::page` clears it); the once-more
+  read at the right block then asks no stand, and says nothing is behind
+  though the line is missing: THE VIEWS SAY LIVE. A Refresh asks no stand
+  either. Her next action in that market shows it: the counts are apart
+  from then on, and the views say "Not live". The mock cannot play it (its
+  `handed` counts the open block), so no test holds it.
+- THE MOCK'S INDEX holds the blocks that are finished
+  (`MockEx::next_block`), and a read of the plugin's tests is of a
+  finished block: one asked as of a block is held until the mock has
+  finished it (`tests/common/mod.rs`, `late_reads`), and a subscription
+  answered while a block is open is sent that block whole
+  (`block_after`), which is what a node does (it answers as of the block
+  before and sends the next block from its first event).
+
+THE TWO VIEWS OF IT (the page, `ui/src/components/account.tsx`,
+`History`; the terminal, `cli-view/src/model.rs`, `Screen::History`):
+
+- FIRST the person's resting orders (`orders`, every market): of each,
+  what still rests and what is ready to collect, and no other figure (no
+  size, nothing of "filled so far"). An order's earlier payouts are its
+  "Order paid out" lines below, which name it by the number its row has
+  (`#12`). A maker's single fills are kept by nobody, and neither view
+  says anything about them or about how many lines are kept.
+- BELOW, the lines, newest first: "Bought", "Sold" (the person's price is
+  the trade's average, never the tape's), "Order paid out #n",
+  "Cancelled orders paid out" (the sums of one cancel-all; no order),
+  "Deposit", "Withdraw".
+- "No history yet" is said of an answer that had no line, with no order
+  resting, that is current; of nothing else. "Not available" with
+  Refresh: nothing of the history could be read. "Not live" with Refresh:
+  what is shown was read before and may lack the newest
+  (`historyState.behind`, or `failed` while lines are held). The words of
+  whoever failed a read are behind the page's Details; the terminal has
+  no place for them.
+- WAITING IS NOT "NONE": while the first answer is still out neither view
+  says a word of the history: no "No history yet", no mark, no press.
+- THE TERMINAL SAYS THE PAGE'S FIGURES. What rests of an order is said in
+  the base whichever side (a bid's row holds quote: what that buys at its
+  price, rounded down, the page's `baseFloor`): on the Orders screen, in
+  the history's first group, and for a bid level of the order book.
+- THE TERMINAL'S LISTS FIT THE TERMINAL (`table`, `Model::cols`): every
+  column is as wide as its widest cell, and where the rows are still
+  wider than the terminal WHOLE columns give way, the least needed first,
+  in the page's own order where it is narrow. Orders: Expires (its words
+  then stand under the order's row), then Side. The first group: Side,
+  Price. The lines: Price, Market, Time. Balances: In wallet, In orders.
+  Markets: Volume, Today. No cell is cut; what an order still has and
+  what it paid never give way.
+
+`historyState { behind failed }` is answered from what the last read
+said: it asks for nothing and does not count as a view of the history.
+`failed`: the last read did not come, in the node's words; where lines
+are held they are shown still (a failed read of the transfers does not
+keep the person's own lines from being read and shown, and the other way
+round), and a history that holds nothing fails in those words instead of
+saying "none".
+
+- OVER A REAL CHAIN THE TRANSFERS READ EMPTY TODAY (OPEN, with the owner;
   2026-12-19). `ex+1` answers `me.transfers` with the token service's own
-  range read of the pair (`transfersIn(ex, token?, the person, before,
-  limit)`), which walks the pair's chain: only the transfers of rows
-  opened with `Terms::LINKS` are on one, and a pair with no chain reads
-  empty; nothing is refused any more ("ex has not turned on its
-  counterparty index" is gone with Tokens' step 3). `ex` opens its rows
-  without the bit, so the field `history` answers `[]` for a person who
-  has transfers with the exchange, and the views say "No history" (the
-  join holds this to the chain: `tests/src/join`, `fold`, `wire`, `walk`;
-  it is red the day the rows are linked). The walk over pages, and every
-  line, are tested on the mock's token log with the exchange's rows
-  linked (`MockTokens::links`), whose records the join holds to the real
-  token service's (the party's own read, without a counterparty).
+  range read of the pair, which walks the pair's chain: only the
+  transfers of rows opened with `Terms::LINKS` are on one, and `ex` opens
+  its rows without the bit. So over a real chain the history has the
+  person's trades and payouts and NO deposit and no withdrawal (the join
+  holds this to the chain: `tests/src/join`, `fold` and `walk`; it is red
+  the day the rows are linked). The walk over pages and the deposit and
+  withdrawal lines are tested on the mock's token log with the exchange's
+  rows linked (`MockTokens::links`), whose records the join holds to the
+  real token service's (the party's own read, without a counterparty).
 - A HISTORY READ THAT FAILS is the history's failure whatever failed it
-  (`lib.rs`, `history_page`: one arm): the connection lost (the tests'
-  `fail_after`); the query service's own refusal of a reader who is not
-  the person, in a 200 body (`Host::no_session`; held to the chain by the
-  join's `wire`); a run of the query the node could not finish, 500
-  (`MockTokens::ends`: no service of today ends this read, the tests'
+  (`lib.rs`, `history_page`, `lines_page`): the connection lost (the
+  tests' `fail_after`); the query service's own refusal of a reader who
+  is not the person, in a 200 body (`Host::no_session`; held to the chain
+  by the join's `wire`); a run of the query the node could not finish,
+  500 (`MockTokens::ends`: no service of today ends this read, the tests'
   own words). Nothing reads the words.
+- A VIEW THAT OPENS THE HISTORY WHILE A READ IS OUT waits for it: the
+  rows held are not said meanwhile as if they were the answer (of a
+  history that was never read they are none).
 
 ## 5. The balances: the wallet's live `heldBy` (switched, H2 2026-12-18)
 
@@ -397,9 +577,9 @@ HELD TO THE REAL SERVICES by the join (`tests/src/join`, on a tester
 chain; what it changed in the mock): the mock types a query's arguments as
 the real query service does (a u64 is a plain number; in quotes it is
 refused); an event's type carries the kind bits the node writes
-(`1 << 56`); `indexBlock` is the block of the last record indexed; another
+(`1 << 56`); another
 person's `me` is refused in the service's words; the tape is the index's
-ring (`TAPE_KEPT` = 194, held to `ex_index::tape::TAPE` by a test). Every
+ring (`TAPE_KEPT` = 240, held to `ex_index::tape::TAPE` by a test). Every
 query text of `wire.rs` and every event's bytes are equal on both along a
 seeded stream, `me.transfers` included (both refuse it in the token
 service's words) and the one subscription's text too. In the join the
@@ -476,7 +656,9 @@ order it would be met:
 5. THE HISTORY FAILS, in the token service's words (4, last point): Tokens
    answers no read of a pair. THE PAGE SHOWS THAT AS "No history". Tokens'
    to build (the links per pair, or a way to turn them on), then nothing
-   here changes but the mock's switch.
+   here changes but the mock's switch. (SINCE 2026-12-19, section 4: the
+   read is answered, empty, and the person's trades and payouts are the
+   exchange's own lines.)
 6. `ex` OPENS ROWS WITHOUT A COUNTERPARTY TERMS BIT: there is none on the
    branch (service/CONTRACT-NOTES.md). If one is added and must be set
    when a row is opened, rows opened before it cannot get it.
@@ -533,8 +715,8 @@ said would be met, as it was met:
   dock both work as in Chromium, and the walk's second person deposits
   and goes on there.
 - 8.5, THE HISTORY: the page and the terminal view now say "Not available"
-  with Refresh where the read failed, whatever failed it, and "No history"
-  only for a list that was read and is empty (`ui/src/hooks.ts`, `Unread`;
+  with Refresh where the read failed, whatever failed it, and "No history
+  yet" only for a list that was read and is empty (`ui/src/hooks.ts`, `Unread`;
   `cli-view/src/model.rs`, `NOT_AVAILABLE`). The node's words are behind
   Details.
 - 8.8, A u64 AS DECIMAL TEXT: taken by the supervisor's argument check; a
@@ -879,8 +1061,19 @@ goes with the next answer that says none is left (before the list has
 moved: the receipt is ahead of the event), goes when the orders it was
 said of are gone, and an order placed after does not bring it back.
 
-THE TERMINAL VIEW has no cancel-all (its orders screen cancels one order,
-`c`): nothing there names the action, before this change or after.
+THE TERMINAL VIEW (`cli-view/src/model.rs`; added after this note, in its
+own commit): key `C` on the Orders screen, beside `c`, for the market of
+the order chosen; offered from two orders of the person's there, or while
+the note stands. THE KEY ASKS, because one letter's case beside `c` must
+not cancel a market's orders by a slip: "Cancel all your orders in
+<pair>?", Enter sends, any other key keeps them and does nothing else
+(Esc does not leave the view, `c` does not cancel the order chosen). The
+second press asks as the first did. The words when it is applied are the
+page's; the note is "More orders are still open. Press C again.", under
+the page's rule (that market only; it goes with a receipt that says none
+is left, before the list has moved, and when the orders it was said of
+are gone; an order placed after does not bring it back; another action's
+receipt does not take it away).
 
 TESTS. `tests/intents.rs`: 33 orders, then one, then none (with an order
 of the person's in another market and another person's in this one, which
@@ -889,8 +1082,328 @@ read. The join (`tests/src/join/fold.rs`,
 `every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means`)
 holds the same two answers on the tester, where the REAL query service
 answers the read. The page: `ui/src/app.test.tsx` (two tests named
-"Cancel all ..."), `hooks-live.test.ts`, `hooks-dummy.test.ts`. Planted
+"Cancel all ..."), `hooks-live.test.ts`, `hooks-dummy.test.ts`. The
+terminal: `cli-view/tests/screen.rs`,
+`cancel_all_is_asked_first_and_only_enter_sends_it` and
+`a_cancel_all_that_leaves_orders_open_says_so_and_the_same_key_takes_the_rest`
+(eighteen planted in the view's model alone, each red and put back). Planted
 in the implementation alone, one at a time, each red and put back: nine
 in the plugin, thirteen in the page, and two on the tester (a query that
 names a field the service has not, which the mock refuses as well, and
 `more` always false).
+
+## 13. The product a pool keeps (point 6, 2026-12-20)
+
+Since point 6 the service prices every pool leg from a product the pool
+KEEPS (`PoolRow.k`: `base * quote` as they stood when the market was made
+or its shares last changed; a trade does not change it). The previews
+(`quote`, `entry`, the reach) are the model's arithmetic on the picture,
+so the picture has to hold that product too, and NO EVENT CARRIES IT.
+
+- AT THE LOAD it is read: the market query asks
+  `pool { base quote feeBase feeQuote shares product }` (`wire.rs`,
+  `MARKET`; `product` is a number of up to 128 bits, as text), for the
+  list's rows and for the open market alike.
+- BY THE EVENTS it is kept by the service's own rule: a `poolChanged`
+  whose `shares` differ from the picture's sets it to that event's
+  `base * quote`; any other `poolChanged` leaves it (`picture.rs`,
+  `MarketP::pool`). An entry always mints a share or is refused, an exit
+  of no shares is refused, and one action sends one `poolChanged` for a
+  market, so "the shares changed" is exactly "the service set it again".
+  A market made while the picture stands begins at shares 0, so its first
+  `poolChanged` sets it.
+- THE PLUGIN'S OWN ANSWERS DO NOT CARRY IT (plugin.schema's `Pool` is as
+  it was). The page needs it for nothing it shows: the previews are the
+  plugin's. The depth chart's pool curve is drawn from `base * quote` of
+  the reserves, which is the kept product or a few atoms over it (what
+  the legs since rounded): an estimate, as that curve always was.
+- THE FEE in the previews is the service's new one
+  (`ceil(a * ppm / (10^6 - ppm))`) with no change here: it is the
+  model's function.
+
+TESTS. `tests/stream.rs`: the comparison of the picture with a fresh read
+(`tests/common/mod.rs`, `agrees`) now compares the product too, for every
+row of the list and for the open market, after each of 700 blocks of
+takes, orders, entries and exits; the join's fold holds the same against
+the real query service on the tester. `tests/page.rs`: the previews in
+the page's fixture are the new figures. Planted in the implementation
+alone, each red and put back: the product never set by an event (step
+12, after the first entry: `the kept product of market 2: 50000000000000
+!= 50118197699059`); set by every event (step 0, after the first trade);
+taken from the reserves at the load, in the plugin and in the mock's
+answer (the page's fixture: the previews move).
+
+## 14. The least take is said; a market order is held by it alone (2026-12-20)
+
+The coordinator's two answers to the report of the least take (service
+`05290ce545`; `service/CONTRACT-NOTES.md`, "(b) The least take"). Both are
+of the plugin's answer, the page and the terminal: no rule of the service
+changed, and nothing of `service/` but one sentence of its notes. The
+QUERY service (`ex+1`) says the same figure in its own `quote`, so that the
+two quotes still say the same of every field (point 3 below).
+
+1. THE FIGURE IS SAID. `Quote` has one more field, at its end:
+   `least_take` (`leastTake` in the published schema): the least a MARKET
+   order on that side must hand over, its fee with it, in atoms of the
+   token it pays with (a buy: the quote token; a sell: the base token).
+   It is the service's `min(max(1, minTake), 10^precision)`, worked out by
+   the model's own function (`ex_model::math::least_take`) from the two
+   figures the open market's picture keeps (`Open.min_take`, kept by
+   `configChanged`; `Open.qp`). It is of the market and the side, so every
+   quote with a side says it, a limit order's too (which is not held by
+   it). A quote refused for another reason says it as well; `bad side` and
+   `no market` say 0.
+2. A MARKET ORDER IS HELD BY THE LEAST TAKE ALONE. `Quote.minimum` (N5, one
+   grid position at the price) is the LIMIT order's. The form held a
+   market order to it as well, at its worst price, which the service never
+   did: on a base token of 8 places that minimum is some 0.001 to 0.002 of
+   a token where the service takes 0.0001. Now:
+   - the page (`ui/src/components/form.tsx`): a take (`type === "market"`
+     on the Spot account) is refused by the form exactly where the quote
+     says `order too small`, in the words "Minimum 0.0001 BTC" (a sell;
+     the base token) or "Minimum 1 USD" (a buy; the quote token), while
+     the amount is typed and on a press, which sends nothing. A limit
+     order keeps "Minimum 0.001224 BTC at this price". (A market order on
+     the Margin account goes as a limit order, plugin.schema's `take` has
+     no mode, and stays held as one. Stage 2 is not open.)
+   - the terminal (`cli-view/src/model.rs`, `refused_words`): the same
+     words, in the form's line and on Enter. Before this the terminal said
+     "Amount too small" for either kind and never said the limit order's
+     minimum, which it had read all along; it says that one now too
+     ("Minimum 0.002 issuer.#1 at this price").
+   - the dummy hooks say the same figure (`hooks-dummy.ts`; the option
+     `minTake`), and refuse by the figure they say.
+
+3. THE SERVICE'S OWN READ SAYS IT TOO. `ex+1`'s `quote` has the same field
+   at its end (`leastTake`, a number; `query-service/src/lib.rs`: the
+   service's `math::least_take` of the configuration's figure and the
+   precision of the token the side pays with). The join compares the
+   plugin's quote with the service's, field by field, by the page's own
+   query text (`tests/src/join/fold.rs`,
+   `the_services_quote_and_the_plugins_own_say_the_same`): with the field
+   in the page's query and not in the service's answer that test was red
+   (the first run of the suites for this commit). Now the figure the
+   plugin says is held against the service's on the tester's chain, for
+   twelve orders.
+
+WHAT THE FIGURE IS NOT: the least AMOUNT to type. It is of what is handed
+over, and the fee is on top of the amount: a sale of 0.0000997 BTC at a fee
+of 0.3 % hands over 0.0001 and is taken. And it is measured by the FILL: an
+amount over the figure that fills only in part (its worst price, the level
+limit) can still be under it, and is then said the same words.
+
+FILES WRITTEN AGAIN by their own tests (`PSIO_WRITE_FIXTURES=1`):
+`api/schema.bin`, `api/schema.graphql` (the field and its description),
+`ui/src/queries/answers.fixture.json` (the quote's request and answer).
+The schema test first, then the page's: the page's queries are prepared
+against the file the first one writes.
+
+TESTS. `tests/intents.rs`,
+`a_take_under_the_chains_least_is_refused_as_it_is_typed_and_the_figure_follows_its_event`:
+the figure at the chain's own (1), then 10,000 by the event for a sale
+(base, four places) and 100 for a purchase (quote, two places: one whole
+token). `cli-view/tests/screen.rs`,
+`an_amount_too_small_is_said_with_what_is_enough_and_is_not_sent`: a
+market sale, a market purchase and a limit order, each said with its
+figure and none asked of the plugin; then the limit order of an amount the
+market would not take is placed, and a market sale of one whole token is
+taken. The page: `app.test.tsx` (0.0005 BTC: a limit order says its
+minimum, the market order is sold; 0.00005 BTC: "Minimum 0.0001 BTC", a
+press sends nothing; a purchase under a dollar: "Minimum 1 USD"; the
+two-token test: "Minimum 0.0001 BTC" for 3 PSI), `hooks-dummy.test.ts`
+(the figure by side, by the option, held to one whole token, and at no
+figure one atom), `hooks-live.test.ts` (the page reads both figures of the
+plugin's answer as whole numbers of atoms). The service's side, on the
+tester: `direct::the_least_take_is_the_configurations_held_to_one_whole_token`
+(the read's `leastTake`: 10,000 for a sell and 100 for a buy on tokens of 8
+and 2 places; 50 and 50 once `ex` sets 50) and the join's comparison.
+
+RED FIRST: the page's new test, before the form changed, at the market
+sale of 0.0005 BTC: `expected 'Minimum 0.001227 BTC at this price' to be
+''`.
+
+PLANTED in the implementation alone, each run by itself, each put back
+byte for byte, each red (26):
+- the query service (2): the other token's precision (the direct test: a
+  sell says 100 and a buy 10,000; and the join: the two quotes part); the
+  default where the configuration says otherwise (10,000 and 100 where 50
+  and 50 are set).
+- the plugin's preview (3): the other token's precision (a sale says 100,
+  not 10,000); the default where the chain says otherwise (10,000, not 1);
+  the figure not held to one whole token (a purchase says 10,000, not 100).
+- the terminal (8): a sale read with the quote's places; a purchase read
+  with the base's; the two tokens' names crossed; a purchase said with no
+  figure; a market order said the limit order's minimum; the figure not
+  kept from the answer; the limit order's minimum not said; a too-small
+  order sent all the same.
+- the form (8): a market order held by the limit order's minimum (the
+  form as it was); held by it only while typed; only on the press; the
+  figure read with the other token's places ("Minimum 1 BTC"); the other
+  side's token named; the press saying no figure; the typed line saying no
+  figure; a limit order said the least take.
+- the dummy (3): the other token's precision; the default where the option
+  says otherwise; not held to one whole token.
+- the page's reading of the plugin (2): the figure read as a small number
+  (not a whole number of atoms of any size); the page's query not asking
+  it.
+
+NOT RUN for this: any walk, in a browser or on a chain (the walks come at
+the end of point 6; the mock walk has no market order under either
+minimum). The page shown to people (`ui/mock-dist`) is not built again.
+
+## 15. Shown = paid: "to collect" is what a claim pays (2026-12-20)
+
+The coordinator's ruling: a person is not shown 316.12 where 316.13
+arrives. The rule and the event: `service/CONTRACT-NOTES.md`, "Shown =
+paid". What the plugin has of it:
+
+- NO SHAPE OF THE PLUGIN CHANGED (`api/schema.bin` is as it was). An
+  order's `claimable`, a balance's `claimable` and the terminal's "to
+  collect" say another figure where an order is alone in its generation:
+  what its claim or cancel pays.
+- THE EVENT. `wire::LevelChanged` reads the two fields at its end, `due`
+  and `n`; `picture::Ev::LevelChanged` carries them.
+- THE RULE (`MyOrder::follow`, live.md section 3): `earned` is `due` when
+  `n` is 1, else `floor(s * (acc - acc0) / 2^64)`. Nothing is guessed: every
+  action that moves `due` or `n` sends the generation's `levelChanged`, a
+  claim in an open generation too. The book (`Open`) does not use them.
+- THE LOAD. The person's orders are read with `claimable` as the query
+  service says it, which is the same figure (`rules::order_pays`).
+- A CLAIM THAT CHANGES NOTHING OF THE ORDER. An order alone in an open
+  generation that stands at its level's `acc` (paid by its shares while
+  it shared the level) can collect what the others' rounding left of
+  `due`. Its claim sends ONE event, the generation's `levelChanged` with
+  `due` 0, and no `orderChanged`. So what tells her view that the claim
+  went through is (1) that event: `follow` gives 0 to collect, and (2)
+  her balance: the wallet's live row of what the exchange holds for her
+  is higher by what was paid. (And the receipt of her own press, as for
+  any action.) `tests/stream.rs`
+  `a_lone_order_paid_up_is_shown_the_atom_left_and_its_claim_is_heard_from_the_level_alone`:
+  alice 4,000,001 and bob 6,000,000 at 2.5; carol buys 9,999,900 for
+  24,999,750; by shares bob 14,999,848 and alice 9,999,901, an atom under;
+  both claim, bob cancels; her order and her quote balance say 1 to
+  collect; her claim sends the level's event alone; then 0 and 0, her
+  exchange balance one higher, the order otherwise as it was, a second
+  claim `nothing done`, nothing read.
+- TESTS THAT MOVED. `tests/stream.rs`, the stream of 700 blocks, was RED
+  FIRST with only the mock answering what a claim pays (step 102: `earned:
+  4207` held, 4208 read). `tests/intents.rs`: the two maker tests compare
+  what is shown with `order_pays`. The terminal view's `tests/screen.rs`:
+  the row's figure IS the payout's (316.13 and 316.13; they were held apart
+  as 316.12 and 316.13). `ui/src/queries/answers.fixture.json`: one figure,
+  92,286 where 92,285.
+- THE MOCK (`mock-backends`): `orders.claimable` is `Model::order_pays`;
+  its `levelChanged` record has the two fields.
+- THE PAGE'S DUMMY already paid what it showed (it keeps one figure an
+  order and pays that): not changed.
+- PLANTED, each run alone and put back, each red unless said:
+  - the picture going by shares always: the stream (4207 where 4208), the
+    new test (0 shown where 1), the terminal's row against the claim
+    (31,612 where 31,613);
+  - "alone" taken for "with one other" (`n <= 2`), and the wire saying one
+    order always: an order that shares its level shows all the level is
+    due (99,227 where 62,016; 88,286 where 31,921);
+  - the wire dropping `due`: 0 shown where 1, where 4,208;
+  - a paid order keeping the figure it held: 62,016 after the claim where 0;
+  - the mock answering the figure by shares; the mock's event saying
+    nothing due: the stream and the new test.
+  - NOT RED, and why it is left: the figures kept for an order PLACED in
+    the block being heard (`Mine.recent`) with `due` and `n` set to 0. An
+    order just placed has nothing to collect whichever way it is worked
+    out (alone in a new generation: `due` is 0; joining one: it stands at
+    `acc`), so no answer can differ. The figures are kept as the event
+    says them.
+
+NOT RUN for this: any walk in a browser (the walks come at the end of
+point 6). The page shown to people (`ui/mock-dist`) is not built again.
+
+## 16. A pool entered or left is a line (2026-12-20)
+
+Ordered by the coordinator (20 Dec): the plugin produces `Entry.what`
+ENTER and EXIT (the dummy has always logged them; the shape already named
+them). Nothing of the published shape changed but two descriptions
+(`Entry`, `history`: `api/schema.graphql`; `api/schema.bin` is byte for
+byte what it was).
+
+- READ FROM `me.history` like a trade and a payout: `ex+1` answers the
+  kinds `ENTERED` and `EXITED` (`wire::lines` takes the four kinds and
+  refuses any other, as before; `history::Kind`).
+- THE LINE AS A VIEW IS GIVEN IT (`history::entry`): `what` ENTER or EXIT;
+  `market`; `base`, `quote`: what was paid into the pool for the shares
+  (an entry) or out of it for them (an exit), null where nothing; `token`,
+  `amount`: the base where there is some, else the quote (as a payout);
+  `incoming`: FALSE for an entry (it came out of the exchange balance),
+  true for an exit; `side`, `order`, `fee`, `avg` null.
+- AN ENTRY THAT CONVERTS IS ONE LINE, the entry's, with what went into the
+  pool after the conversion: no FILL beside it, no fee, no price. The
+  conversion is a trade of the market (on the tape and in the candles);
+  what it cost the person is in the entry's own answer and preview
+  (`sold`, `bought`, `fee`), not in the history. So the line of an entry
+  with one token says about half of what was given, and the other token
+  beside it: the service's choice, flagged to the coordinator
+  (service/CONTRACT-NOTES.md, "A pool entered or left is a line").
+- THE CREATION OF A MARKET is its pool's first entry: an ENTER line of the
+  maker with the two amounts put in (the service's second flagged choice).
+- THE VIEWS. The page had the row already (`components/account.tsx`:
+  "Enter pool", "Exit pool", both amounts joined by "+"); the dummy now
+  logs the line in the plugin's form (`base`, `quote`, `incoming` false
+  for an entry). The terminal draws both tokens, the second on a line of
+  its own under the first, signed − for an entry and + for an exit.
+- TESTS, each red under the planted faults named:
+  `tests/history.rs::a_pool_entered_or_left_is_a_line_of_what_was_pooled`
+  (an entry in proportion, an entry with base alone that converts, an
+  exit: the mock's entry line saying what was given; its exit's tokens
+  swapped; an entry answered as a payout; the mock leaving the trade's
+  line for an entry that converted; the wire taking an exit for an entry;
+  an entry said to come in; an entry called a payout; an exit said to go
+  out); the terminal's
+  `the_pool_is_entered_with_the_shares_the_preview_says_and_left_by_shares`
+  (one token shown of a pool line; an entry signed +); the dummy's three
+  pool tests and the page's "a pool entered or left is a line of the
+  history" (the dummy's entry said to come in; its line saying one token;
+  its creation leaving no line; the page showing one token). Over the
+  chain: `tests/src/join/walk.rs` (her creation, entry and exit are lines
+  of the service's and of the mock's alike, and the terminal shows two
+  "Enter pool" and one "Exit pool").
+- THE MOCK'S WALK (`ui/e2e/ex-mock.mjs`, Chromium and Playwright's
+  WebKit, wide and narrow, light and dark): after its entry and its exit
+  the History tab has an "Enter pool" and an "Exit pool" line, each with
+  "<amount> BTC + <amount> USD"; and a sale at the market under the
+  exchange's least is told "Minimum 0.0001 BTC" while it is typed, and a
+  press sends nothing. Each step is red on a planted build (the page
+  showing one token of a pool line; the form saying the other token's
+  least), built to another folder than the one shown to people.
+- NOT TESTED: an entry or an exit made on another device is read like a
+  trade made there (by the wallet's word that a balance moved, or her
+  orders' event): the same path as a FILL's, held for FILL by section 4's
+  tests, not played again for a pool line.
+
+## 17. An answer is its own query's (the page, 2026-12-20)
+
+- MET BY THE WALK ON A NODE (head 9a13cbc66c, the first run of
+  `ui/e2e/ex-walk.mjs` there): the New market sheet, opened a second time,
+  said for a moment what the wallet and the exchange held when it was
+  first opened (1,000,001,000,600 aurum and 5,000 argent, where the first
+  market and a deposit had since left 1,000,000,000,600 and 4,990). A
+  picture taken a moment later shows the right figures: the plugin's
+  answer was never wrong.
+- THE CAUSE was the page's own (`ui/src/lib/use.ts`, `useLive`): the hook
+  kept the last answer of a query it had stopped, and showed it again
+  when the same query was opened again, until the new answer came. The
+  wallet's list of tokens (`walletTokens`) is the one query the page
+  opens and stops by itself (it is asked while the New market sheet is
+  up, and not otherwise); every query of a person is stopped and opened
+  again when they sign out and in.
+- THE MEND: a stopped query has no answer. The hook forgets the answer
+  when it stops the query, and drops what a stopped query hands over
+  late. Until its own answer comes the sheet draws from the Balances
+  rows, which are live. No query, no plugin code and no shape changed.
+- WHY NO TEST SAW IT: the dummy hooks answer at the moment they are
+  asked, so there is no moment between. The new test's source answers
+  when it is told to, as a node does.
+- THE TEST (`ui/src/lib/use.test.tsx`, two cases), red under each of:
+  the hook keeping a stopped query's answer; a stopped query's late
+  answer taken; the answer of a query of another name shown (for one
+  render: the test keeps every render).
+- NOT TESTED in a browser by itself: the node walk's step that met it
+  reads the sheet at once after it opens, and is the check there.
