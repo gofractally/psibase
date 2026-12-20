@@ -6,6 +6,10 @@
 //! signed in again, opens its seed as at a first use. No node and no broker: a host is played here
 //! (`common`).
 //!
+//! NO HOST DOES THIS TODAY: an instance has one user for its whole life, and `login` is its first
+//! message, sent once. The kit signs a second account into one instance (`Host::sign_in`) to hold the
+//! plugin to its own guard.
+//!
 //! EVERY TEST IS PLAYED TWICE ([`both`]): the account whose seed is open has a name whose number
 //! gives the name back, and one that is hashed. The accounts are told apart by their numbers.
 

@@ -465,7 +465,7 @@ impl Host {
     }
 
     /// Another account is signed in to this instance: the broker's `login` again, to a module that
-    /// holds what the account before it opened.
+    /// holds what the account before it opened. (No host does so today: one user per instance.)
     pub fn sign_in(&mut self, user: &str) {
         self.user = user.to_string();
         broker::login(plugin, user, "chat", CHAIN_ID);

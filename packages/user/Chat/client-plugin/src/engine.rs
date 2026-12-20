@@ -282,6 +282,8 @@ pub fn mine() -> Result<()> {
 }
 
 /// AN ACCOUNT WAS SIGNED IN (`login`; the plugin's memory says who).
+/// THE PLUGIN'S OWN GUARD: no host signs a second account into a live
+/// instance today (one user per instance), and nothing here leans on that.
 /// Where the seed that is open is ANOTHER account's, IT IS DROPPED, at
 /// this first moment the plugin knows of it: the identity and everything
 /// that was opened under it leave memory, so that what runs with no
