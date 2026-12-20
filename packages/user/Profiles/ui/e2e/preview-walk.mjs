@@ -9,12 +9,18 @@
 // from the device, said so in the console, and the person saw no picture until the network's came. The unit tests
 // do not see it (happy-dom keeps no policy), and the node walks read the picture's address, not whether it is drawn.
 //
+// WHERE THE PAGE IS. An app is used in Home, never at its own address (gofractally/psibase#2892): the walk's own
+// Home (`HOME_PAGE`: a frame of the app for the place its address names, as Home's page makes one) is where the page
+// is opened, and what is pressed and read is in that frame (../../../Home/ui/e2e/in-home.mjs). The policy's
+// `frame-ancestors` is the browser's to keep there too. (The mock has no library and hands no tab over: that the
+// page's entry does at its own address is src/main.test.ts.)
+//
 // WHAT IS WALKED. The page is the mock's build (`yarn mock`: ../mock-dist/index.html, the page with the dummy
 // hooks: alice, sample data, a change confirmed after a moment). It is served with THE POLICY READ FROM THE
 // PACKAGE'S OWN FILE, its `{{root}}` written out as the Sites service writes it. (The mock's one script is in the
 // page itself, which the policy forbids, as it should: here it is served beside the page as a file of the site, as
 // a build's script is.) Each on a line of its own ("ok" / "FAIL"):
-//   1  the page is drawn for alice under the policy
+//   1  the page is drawn for alice under the policy, in Home's frame
 //   2  a picture is chosen in the browser's own chooser: it is drawn from the device while "Saving…" shows, and
 //      from the network's address once the network has it
 //   3  the browser blocked nothing by the policy, and the console said nothing
@@ -30,12 +36,26 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { appIn } from "../../../Home/ui/e2e/in-home.mjs";
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ENGINE = process.env.ENGINE === "webkit" ? "webkit" : "chromium";
 const MOCK = process.env.MOCK ?? path.join(here, "../mock-dist/index.html");
 const POLICY = process.env.POLICY ?? path.join(here, "../../service/Cargo.toml");
 const ROOT = "psibase.test";
 const APP = `https://profiles.${ROOT}`;
+const HOME = `https://home.${ROOT}`;
+/** The walk's Home: the app's page in a frame of the stage, for the place the address names (`/@profiles<path>`). */
+const HOME_PAGE = `<!doctype html><meta charset="utf-8"><title>Home (the walk's)</title><body style="margin:0">
+<div id="stage"></div><script>
+const place = /^\\/@profiles(\\/.*)?$/.exec(location.pathname);
+if (place) {
+  const app = document.createElement("iframe");
+  app.dataset.app = "profiles"; app.style = "width:100%;height:100vh;border:0";
+  app.src = "${APP}" + (place[1] ?? "/") + location.search + location.hash;
+  document.getElementById("stage").append(app);
+}
+</script>`;
 const ELSEWHERE = `https://elsewhere.${ROOT}`;
 const T = 20000;
 /** A picture to choose, and what the walk's network answers for one: a PNG of one red dot. */
@@ -89,6 +109,7 @@ try {
     await context.route((url) => url.protocol !== "blob:" && url.protocol !== "data:", (route) => {
         const url = new URL(route.request().url());
         const headers = { "Content-Security-Policy": policy };
+        if (url.origin === HOME) return route.fulfill({ contentType: "text/html", body: HOME_PAGE });
         if (url.origin === APP && url.pathname === "/") return route.fulfill({ contentType: "text/html", body: html, headers });
         if (url.origin === APP && url.pathname === "/mock.js") return route.fulfill({ contentType: "text/javascript", body: script, headers });
         if (url.origin === APP && url.pathname === "/avatar/alice") return route.fulfill({ contentType: PICTURE.mimeType, body: PICTURE.buffer, headers });
@@ -113,21 +134,28 @@ try {
         document.addEventListener("load", picture(true), true);
         document.addEventListener("error", picture(false), true);
     });
-    const view = await context.newPage();
+    const tab = await context.newPage();
     const consoleSaid = [];
-    view.on("console", (m) => (m.type() === "error" || /content security policy/i.test(m.text())) && consoleSaid.push(m.text().slice(0, 300)));
-    view.on("pageerror", (e) => consoleSaid.push(`(error) ${String(e?.message ?? e).slice(0, 300)}`));
+    tab.on("console", (m) => (m.type() === "error" || /content security policy/i.test(m.text())) && consoleSaid.push(m.text().slice(0, 300)));
+    tab.on("pageerror", (e) => consoleSaid.push(`(error) ${String(e?.message ?? e).slice(0, 300)}`));
+    // `view`: the tab, answering as the app's document while Home shows it (in-home.mjs `asPage`).
+    const app = appIn(tab, "profiles", ROOT);
+    const view = app.asPage();
 
     await step("1. the page is drawn for alice under the policy Profiles' package sets for its site", async () => {
         check(directive("img-src"), `the policy says nothing of pictures: "${policy}"`);
-        await view.goto(`${APP}/`);
+        await tab.goto(`${HOME}/@profiles/`);
+        await app.shown();
+        check(app.where() === "home", `the page is ${app.where() ?? "nowhere"}, not in Home's frame, at ${tab.url()}`);
         await view.locator("#choose-picture:not([disabled])").waitFor({ state: "visible", timeout: T });
         const account = (await view.locator("#shown-account").innerText()).trim();
         check(account === "@alice", `the page is drawn for "${account}", not @alice`);
         return `"${directive("img-src")}"`;
     });
     await step('2. a picture is chosen: it is drawn from the device while "Saving…" shows, and from the network\'s address once the network has it', async () => {
-        const chooser = view.waitForEvent("filechooser", { timeout: T });
+        const chooser = tab.waitForEvent("filechooser", { timeout: T });
+        // (Where the press below fails, the chooser never comes: said by the step, not by a promise nobody awaits.)
+        chooser.catch(() => {});
         await view.locator("#choose-picture").click();
         await (await chooser).setFiles(PICTURE);
         const network = (p) => p.from !== "the device";
