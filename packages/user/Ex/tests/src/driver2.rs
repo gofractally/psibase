@@ -1479,6 +1479,35 @@ fn played(chain: Chain, vector: &Value) -> Result<Tally, String> {
 /// with blocks started by hand only (`in_block`): a test that goes on
 /// from a vector's state starts its own block ([`super::emptied`]).
 pub(super) fn stepped(chain: Chain, vector: &Value) -> Result<(Run, Tally), String> {
+    stepped_as(chain, vector, None)
+}
+
+/// THE ONE EXCEPTION TO I16's AUDIT, BY NAME AND PER PLAY ([`super::far`]).
+/// A play that stands on a state THE MODEL'S OWN CHECKER FAILS TODAY: a
+/// provider's whole exit beside standing debt leaves the pool at its
+/// floor, and I16 does not hold there until the exit slice's rule (the
+/// coordinator's ruling C of 19 Dec) is built. From the step `from` on,
+/// the driver does not ask I16 of such a play; every other audit and
+/// every comparison stays.
+///
+/// WHOEVER MAKES ONE ASSERTS FIRST that the model's own checked run of
+/// the same vector fails by I16 at exactly `from` (`far::modelled` is the
+/// one place): the day that run passes, the assertion is red and this
+/// switch goes. It must not outlive its reason.
+pub(super) struct I16Off {
+    pub from: usize,
+}
+
+/// [`stepped`] for a play under [`I16Off`].
+pub(super) fn stepped_i16_off(
+    chain: Chain,
+    vector: &Value,
+    off: I16Off,
+) -> Result<(Run, Tally), String> {
+    stepped_as(chain, vector, Some(off))
+}
+
+fn stepped_as(chain: Chain, vector: &Value, off: Option<I16Off>) -> Result<(Run, Tally), String> {
     let mut run = setup(chain, vector)?;
     let config = &vector["config"];
     // Before step 0: the defaults new markets start with, then the parts.
@@ -1630,8 +1659,10 @@ pub(super) fn stepped(chain: Chain, vector: &Value) -> Result<(Run, Tally), Stri
                 run.names.push((named, made));
             }
             // THE AUDITS, before the outcome is compared: what must hold whatever the vector says.
+            // (I16 is asked of a run that keeps rule 21's tie, but for a play under `I16Off`.)
+            let no_default = tied && off.as_ref().is_none_or(|off| *i < off.from);
             let faults = audit_step(
-                &run.b, &was, sender, action, args, &result, &sent, block_time, tied,
+                &run.b, &was, sender, action, args, &result, &sent, block_time, no_default,
             );
             if !faults.is_empty() {
                 return Err(words(&format!("the audit: {faults:#?}")));

@@ -439,6 +439,14 @@ pub fn sell_fits(x: u64, y: u64, dx: u64, bound: Bound) -> bool {
     }
 }
 
+/// Whether, after a sell of `dx`, the pool is not cheaper than the level
+/// price `p`: `quote_ceil(X + dx, P) <= Y - dy`. THE PRICE ALONE: not the
+/// floor `MINY` ([`sell_fits`] asks both). `x + dx` fits a u64.
+pub fn sell_within(x: u64, y: u64, dx: u64, p: Price) -> bool {
+    let rest = y - sell_proceeds(x, y, dx);
+    quote_ceil_wide(x + dx, p) <= rest as u128
+}
+
 /// The pool leg of a sell: the largest `dx <= left` that leaves
 /// `y >= MINY` and the pool not cheaper than `bound`.
 pub fn sell_pool_leg(x: u64, y: u64, left: u64, bound: Bound) -> u64 {

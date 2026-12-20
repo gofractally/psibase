@@ -121,6 +121,11 @@ impl Tried {
 
 /// How K4's sale is made: by a cover step, or by `payBack` (rule 15).
 struct SaleOpts {
+    /// THE SALE OF A COVER STEP (K1, K1b, K1c, `cover`, 16b's covers), for
+    /// which the book's levels are read as the rulings of 19 Dec say (K4:
+    /// "a cover takes a level only when the pool's leg has reached its
+    /// price"); `payBack`'s own sale keeps its limits and is not.
+    cover: bool,
     /// 9b bounds its pool legs (rule 15). A cover step's are not bounded.
     bounded: bool,
     /// The most levels it takes.
@@ -148,7 +153,9 @@ struct Sale {
     /// Each level's delivery, in leg order.
     fills: Vec<(Price, u64)>,
     last_level: Option<Price>,
-    /// It ended because what is left of the collateral cannot pay for one more atom.
+    /// It ended because what is left of the collateral cannot pay for one
+    /// more atom AT THE POOL, or, in a sale that is no cover's, at a level
+    /// (19 Dec, ruling A: a cover's sale never because of a level's price).
     out_of_collateral: bool,
     /// Rule 9's `stopped`, and rule 15's 4.
     stopped: u8,
@@ -1102,6 +1109,10 @@ impl<'a, W: World> Act<'a, W> {
             // Rule 15: K2 reads the weakest of the side the sale takes from.
             self.k2_start(!sell);
         }
+        // 19 Dec (rulings A and D): a level at which a cover can trade
+        // nothing is NO LEVEL: from there the book is empty for the rest
+        // of this sale, and the next round is the pool alone.
+        let mut no_levels = false;
         loop {
             let need = target - s.raised.min(target);
             if need == 0 {
@@ -1111,7 +1122,7 @@ impl<'a, W: World> Act<'a, W> {
                 s.stopped = 1;
                 break;
             }
-            let found = self.best(book)?;
+            let found = if no_levels { None } else { self.best(book)? };
             if let (true, Some((p, g))) = (sell, &found) {
                 // A bid that cannot buy is closed as it is and counted.
                 if !math::can_buy(g.r, *p) {
@@ -1263,6 +1274,32 @@ impl<'a, W: World> Act<'a, W> {
                 }
                 break;
             };
+            // 19 Dec (ruling B, "the pool's own reach"): A COVER TAKES A
+            // LEVEL ONLY WHEN THE POOL'S LEG HAS REACHED ITS PRICE: the pool
+            // leg that the level's price ALONE allows (the floor and the
+            // collateral set aside) trades nothing more. A buy: one more
+            // base atom at the pool would pass the level's price; a sell:
+            // the most the pool takes before its price is under the bid's
+            // raises nothing. Where the pool sells no more of the token for
+            // another reason (its floor), the sale ends there as on an
+            // empty book: AN ORDER OF A THIRD PARTY AT A PRICE WORSE THAN
+            // THE POOL'S NEVER CHANGES A COVER STEP, and under the service's
+            // rule at K5 and K6 it makes no trial say "cannot be covered".
+            if o.cover {
+                let reached = if sell {
+                    let room = u64::MAX - x;
+                    let reach = math::largest(room, |dx| math::sell_proceeds(x, y, dx) < need)
+                        .saturating_add(1)
+                        .min(room);
+                    let by_price = math::largest(reach, |dx| math::sell_within(x, y, dx, p));
+                    math::sell_proceeds(x, y, by_price) == 0
+                } else {
+                    !math::buy_fits(x, y, 1, Bound::Grid(p))
+                };
+                if !reached {
+                    break;
+                }
+            }
             // `free`: what the level and the need allow; `d`: what the
             // collateral can pay of it.
             let (free, d) = if sell {
@@ -1289,7 +1326,37 @@ impl<'a, W: World> Act<'a, W> {
                     d
                 }
             };
-            if d == 0 || raises(d) == 0 {
+            let nothing = d == 0 || raises(d) == 0;
+            // 19 Dec (ruling D, under C4c: never a refusal inside the clock
+            // step or K1): a level whose accumulator, or any figure the
+            // fill feeds (its `due`, the market's `unclaimed`, the fee
+            // pot), would pass its type is a level at which the cover can
+            // trade nothing. (A sale that is no cover's is the sender's own
+            // action: its fill answers `overflow`, as a take's does.)
+            let unfit = o.cover && !nothing && {
+                let gives = if sell {
+                    Some(d)
+                } else {
+                    math::quote_ceil(d, p)
+                };
+                let pot = if sell { self.p.fx } else { self.p.fy };
+                let unclaimed = *self.unclaimed(g.side);
+                !gives.is_some_and(|gives| {
+                    g.acc.checked_add(math::acc_step(gives, g.s)).is_some()
+                        && g.due.checked_add(gives).is_some()
+                        && unclaimed.checked_add(gives).is_some()
+                        && pot.checked_add(fee(gives)).is_some()
+                })
+            };
+            if nothing || unfit {
+                // 19 Dec (ruling A): A LEVEL AT WHICH THE COVER CAN TRADE
+                // NOTHING IS NO LEVEL: the sale goes on as on an empty book
+                // (the pool alone, or its end). Out of collateral is said
+                // only at the pool.
+                if o.cover {
+                    no_levels = true;
+                    continue;
+                }
                 if raises(free) > 0 {
                     s.out_of_collateral = true;
                 }
@@ -1373,6 +1440,7 @@ impl<'a, W: World> Act<'a, W> {
             target,
             p.held[c],
             &SaleOpts {
+                cover: true,
                 bounded: false,
                 levels: par.coverLevelsMax,
                 limit: None,
@@ -1641,6 +1709,7 @@ impl<'a, W: World> Act<'a, W> {
             target,
             p.held[c],
             &SaleOpts {
+                cover: false,
                 bounded: true,
                 levels: self.max_levels,
                 limit: Some(limit),

@@ -496,7 +496,26 @@ FAULTS_DUE = [
  ('DU18', "upgrade: a market's `DUE` does not start at zero", [(D, '        earn_edge: 0,\n        due: 0,\n', '        earn_edge: 0,\n        due: 1,\n')], 'upgrade::'),
 ]
 
-FAULTS = FAULTS_2F + FAULTS_2AB + FAULTS_2CD + FAULTS_2E + FAULTS_4C + FAULTS_4 + FAULTS_7B + FAULTS_DUE
+# ---- A COVER AND THE BOOK'S LEVELS (the coordinator's rulings A, B and D of 19 Dec; the model's c75c421046, its
+# ---- note 25): a cover takes a level only when the pool's leg has reached its price; a level at which it can
+# ---- trade nothing is no level; a level whose figures would not take the fill is no level for a cover. The
+# ---- model's plants and where each is here: CoverPaysAnyLevel LV1, LevelEndsCover LV2, LevelFigureUnasked LV4.
+# ---- NO TWIN: DryCoverUnsaid (the alarm is the model's step check, not a text or an event of the service).
+# ---- NO PLAY: ruling A's line with ruling B in force (a level the pool's price HAS reached of which nothing can
+# ---- be paid, at a pool that sells nothing): the model has none either, and LV2 takes both out; LV1 shows A
+# ---- standing when B is gone. The three other adds ruling D asks (`due`, `unclaimed`, the fee pot) and the
+# ---- selling side of B at the quote floor: read beside the model's lines, no state.
+FAULTS_FAR = [
+ ('LV1', "ruling B out alone: a cover takes a level the pool's price has not reached, at whatever price it names (the model's CoverPaysAnyLevel: eleven atoms of the ask at 600,000 are paid 6,600,704; a level of which nothing can be paid is still no level)", [(D, '                if !reached {\n                    break;\n                }\n', '                if !reached && false {\n                    break;\n                }\n')], 'far::an_order_worse'),
+ ('LV2', "rulings A and B out, THE WHOLE READING BEFORE 19 DEC (the model's LevelEndsCover): a far ask of which the cover can pay nothing ends the trial's sale as out of collateral: `nothing to cover` and A FALSE EVENT 19 with the position's whole debt", [(D, '                if !reached {\n                    break;\n                }\n', '                if !reached && false {\n                    break;\n                }\n'), (D, '                if o.cover {\n                    no_levels = true;\n                    continue;\n                }\n', '                if o.cover && unfit {\n                    no_levels = true;\n                    continue;\n                }\n')], 'far::an_order_worse'),
+ ('LV3', "ruling B's end said as out of collateral: a level the pool's price has not reached ends the sale as if the collateral could pay no more (a false event 19 by the other door)", [(D, '                if !reached {\n                    break;\n                }\n', '                if !reached {\n                    s.out_of_collateral = true;\n                    break;\n                }\n')], 'far::an_order_worse'),
+ ('LV4', "ruling D out: a cover's fill is made without asking whether the level's accumulator takes it: the cover is `overflow`, and every action whose K1 comes to that level (the model's LevelFigureUnasked; the state is set by hand)", [(D, '            let unfit = o.cover && !nothing && {\n', '            let unfit = o.cover && !nothing && false && {\n')], 'far::a_level_whose_figures'),
+ ('LV5', "ruling B too far, a cover that BUYS: no ask is ever reached (a level at the pool's own price is not taken)", [(D, '                    !math::buy_fits(x, y, 1, Bound::Grid(p))\n', '                    !math::buy_fits(x, y, 1, Bound::Grid(p)) && false\n')], 'far::a_level_the_pools_price'),
+ ('LV5s', 'ruling B too far, a cover that SELLS: no bid is ever reached', [(D, '                    math::sell_proceeds(x, y, by_price) == 0\n', '                    math::sell_proceeds(x, y, by_price) == 0 && false\n')], 'stage2_cover_step_levels'),
+ ('LV6', "ruling D's other half lost: a fill at a level whose accumulator would pass its type is made anyway (a taker's own take there is no longer `overflow`; the state is set by hand)", [(R, '        g.acc = g\n            .acc\n            .checked_add(math::acc_step(paid, g.s))\n            .ok_or(OVERFLOW)?;\n', '        g.acc = g.acc.saturating_add(math::acc_step(paid, g.s));\n')], 'far::a_takers_own_take'),
+]
+
+FAULTS = FAULTS_2F + FAULTS_2AB + FAULTS_2CD + FAULTS_2E + FAULTS_4C + FAULTS_4 + FAULTS_7B + FAULTS_DUE + FAULTS_FAR
 
 # NOT FAULTS: changes of the code that no input can tell from the code as it is. They are kept with the reason,
 # so that nobody plants them again and reads a green run as a missing test. faults.py does not run them.
