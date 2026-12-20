@@ -6,9 +6,14 @@
 
 pub use union_vote_client_api as api;
 
+pub mod picture;
+pub mod query;
+
 use api::{ApiHandler, Member, Motion, Union};
+use psibase_client_plugin::live::Live;
 use psibase_client_plugin::{host, kind, Error, Result};
 use serde_json::Value;
+use std::cell::Cell;
 
 struct UnionVote;
 
@@ -54,7 +59,7 @@ const UNION_FIELDS: &str = "account totalVotes needed period members { account v
 const MOTION_FIELDS: &str =
     "id title proposer state passed yes no total needed closes secondsLeft votes { member yes }";
 
-fn checked(account: &str) -> Result<&str> {
+pub(crate) fn checked(account: &str) -> Result<&str> {
     if is_account(account) {
         Ok(account)
     } else {
@@ -263,6 +268,87 @@ pub fn members_changed(body: &[u8], service: u64) -> Option<String> {
     (event.account != 0).then(|| psibase_names::account_number_to_string(event.account))
 }
 
+/// Which of the service's events say that a motion was opened, that a
+/// member voted, and that a motion ended (`union_vote::events`).
+pub const MOTION_OPENED_EVENT: u8 = 7;
+pub const VOTED_EVENT: u8 = 8;
+pub const MOTION_ENDED_EVENT: u8 = 9;
+
+/// The data of `MOTION_OPENED_EVENT`, as the service packs it
+/// (`union_vote::events::MotionOpened`; an account packs as its number).
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
+pub struct MotionOpenedData {
+    pub id: u64,
+    /// The union.
+    pub account: u64,
+    pub proposer: u64,
+    pub title: psio::pssz::BoundedString<120>,
+    /// Block times, seconds.
+    pub opened: u32,
+    pub closes: u32,
+    /// The proposer voted yes in the same action, with the `votes` it holds.
+    pub voted_yes: bool,
+    pub votes: u32,
+    /// The service's own count as it was opened.
+    pub passed: bool,
+}
+
+/// The data of `VOTED_EVENT` (`union_vote::events::Voted`).
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
+pub struct VotedData {
+    pub id: u64,
+    pub account: u64,
+    pub member: u64,
+    pub yes: bool,
+    /// The votes the member holds, as counted.
+    pub votes: u32,
+    /// Block time, seconds.
+    pub when: u32,
+    /// The service's own count after this vote.
+    pub passed: bool,
+    pub cannot_pass: bool,
+}
+
+/// The data of `MOTION_ENDED_EVENT` (`union_vote::events::MotionEnded`).
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
+pub struct MotionEndedData {
+    pub id: u64,
+    pub account: u64,
+    /// 1 executed, 2 expired, 3 withdrawn.
+    pub state: u8,
+    /// Block time, seconds.
+    pub ended: u32,
+    /// The ended motions of the union that are no longer kept.
+    pub forgotten: psio::pssz::BoundedList<u64, 64>,
+}
+
+/// One thing the service said, as a subscriber is sent it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Heard {
+    /// The members of this union changed (its account, as text).
+    Members(String),
+    Opened(MotionOpenedData),
+    Voted(VotedData),
+    Ended(MotionEndedData),
+}
+
+/// An event's body as a subscriber is sent it: what `service` said. None:
+/// another service's event, an event this plugin does not know, or data
+/// that is not the event's.
+pub fn heard(body: &[u8], service: u64) -> Option<Heard> {
+    let (emitter, index, data) = event_wire::unpack_body(body)?;
+    if emitter != service {
+        return None;
+    }
+    match index {
+        MEMBERS_CHANGED_EVENT => members_changed(body, service).map(Heard::Members),
+        MOTION_OPENED_EVENT => psio::from_pssz(data).ok().map(Heard::Opened),
+        VOTED_EVENT => psio::from_pssz(data).ok().map(Heard::Voted),
+        MOTION_ENDED_EVENT => psio::from_pssz(data).ok().map(Heard::Ended),
+        _ => None,
+    }
+}
+
 /// What the plugin tells its views for the events of one update: one
 /// `roles_members_changed` per member change in it, in order.
 pub fn to_tell(events: &[Vec<u8>], service: u64) -> Vec<api::events::MembersChanged> {
@@ -273,54 +359,71 @@ pub fn to_tell(events: &[Vec<u8>], service: u64) -> Vec<api::events::MembersChan
         .collect()
 }
 
-fn tell(event: api::events::MembersChanged) {
+pub(crate) fn tell(event: api::events::MembersChanged) {
     api::events::api::Proxy(psibase_client_plugin::Notify::views())
         .roles_members_changed(event.account);
 }
 
-thread_local! {
-    /// The subscription to the service's events was started.
-    static FOLLOWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Follows the service's events for as long as the instance lives: the
-/// node sends a subscriber the events the signed-in account may read.
-/// The subscription's query asks for nothing that is kept.
-async fn follow() -> Result<()> {
-    let service = psibase_names::account_number_from_str(api::SERVICE);
-    loop {
-        let user = host::user();
-        if user.is_empty() {
-            let _ = host::sleep(2_000).await;
-            continue;
-        }
-        let mut heard = false;
-        let mut updates = host::subscribe(unions_query(&user)?);
-        while let Some(update) = updates.next().await {
-            let Ok(update) = update else { break };
-            heard = true;
-            for event in to_tell(&update.events, service) {
-                tell(event);
-            }
-        }
-        // Subscribed again at once: the host holds the next subscription
-        // until the node can be asked. One that ended before it said
-        // anything is not asked for in a loop.
-        if !heard {
-            let _ = host::sleep(2_000).await;
-        }
+/// One answer of a live query: the query run over what is held, after
+/// what it selects and is not held was read. A query that was just opened
+/// reads again what could not be read before.
+async fn evaluate(query: &[u8], opened: &Cell<bool>) -> Result<Live> {
+    let user = host::user();
+    picture::signed_in(&user);
+    if opened.replace(false) {
+        picture::forget_failures();
     }
+    let limits = psio::graphql::Limits::default();
+    let mut root = query::Root::of(&user);
+    let mut answer = psio::graphql::service::answer(&root, query, &limits);
+    let needs = root.needs();
+    // (With nobody signed in too: a union and a motion are public.)
+    if !needs.is_empty() {
+        picture::ensure(&user, &needs).await;
+        // (What another query is reading is waited for: no answer is sent
+        // that lacks what is on its way.)
+        loop {
+            let read = picture::changed().wait();
+            if !picture::being_read(&needs) {
+                break;
+            }
+            read.await;
+        }
+        root = query::Root::of(&user);
+        answer = psio::graphql::service::answer(&root, query, &limits);
+    }
+    Ok(Live {
+        // (The newest block anything held was read at.)
+        block: picture::block(),
+        // (A live query changes nothing: nothing is shown ahead of the chain.)
+        pending: false,
+        // (A union's members and its motions are kept current where the node sends this plugin the
+        // service's events and the account is told of that union: a member of it, or the union itself.)
+        followed: picture::followed() && !root.not_followed(),
+        answer,
+    })
 }
 
 impl ApiHandler for UnionVote {
     /// The broker signs the plugin in when a view of the app is opened
     /// (a page, the terminal, or the dock with nothing asked): the
     /// service's events are followed from then on.
-    async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
-        if !FOLLOWING.with(|f| f.replace(true)) {
-            psibase_client_plugin::spawn(follow());
-        }
+    async fn login(&self, user: String, _service: String, _chain: String) -> Result<()> {
+        // (What is held of another account is nobody's to be told now.)
+        picture::signed_in(&user);
+        picture::start_following();
         Ok(())
+    }
+
+    async fn live(&self, query: Vec<u8>) -> Result<Live> {
+        // (Withdrawn: this task is dropped where it waits.)
+        let opened = Cell::new(true);
+        let changed = picture::changed();
+        psibase_client_plugin::live::serve(&changed, || evaluate(&query, &opened)).await
+    }
+
+    async fn check(&self) -> Result<()> {
+        picture::check(&host::user()).await
     }
 
     async fn unions(&self) -> Result<Vec<Union>> {
@@ -342,6 +445,7 @@ impl ApiHandler for UnionVote {
 }
 
 psibase_client_plugin::export! {
+    contract: 2,
     interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move {

@@ -916,7 +916,12 @@ fn heard(chain: &Chain) -> Vec<(AccountNumber, Vec<AccountNumber>)> {
             let (audience, body) = event_wire::unpack(&emitted.event).unwrap();
             let (service, index, data) = event_wire::unpack_body(body).unwrap();
             assert_eq!(service, Wrapper::SERVICE.value);
-            assert_eq!(index, crate::events::MEMBERS_CHANGED);
+            (audience, index, data.to_vec())
+        })
+        // (What is told of a motion is another event: `said`.)
+        .filter(|(_, index, _)| *index == crate::events::MEMBERS_CHANGED)
+        .map(|(audience, index, data)| {
+            let data = &data[..];
             let account = crate::events::members_changed(index, data).expect("its data");
             // What the client plugin's tests are held to: the number 6,
             // and for tradeunion these very bytes (the same literal is in
@@ -1030,6 +1035,444 @@ fn a_change_of_members_or_votes_is_told_once_with_the_union_and_nothing_else_is(
             UNION,
             sorted(vec![UNION, LLC, DAVE, ERIN, FRANK, HARBOR, MALLORY])
         )]
+    );
+    Ok(())
+}
+
+// ---- what is told of a motion ---------------------------------------------
+
+use crate::events::{MotionEnded, MotionOpened, Voted};
+
+/// One thing this service told of a motion.
+#[derive(Debug, PartialEq)]
+enum Said {
+    Opened(MotionOpened),
+    Voted(Voted),
+    Ended(MotionEnded),
+}
+
+/// What this service told of motions in the blocks finished since the
+/// last call, in order: each with who it went to (sorted) and its bytes.
+fn said(chain: &Chain) -> Vec<(Said, Vec<AccountNumber>, Vec<u8>)> {
+    chain.start_block();
+    chain
+        .take_events()
+        .iter()
+        .filter(|emitted| emitted.service == Wrapper::SERVICE)
+        .filter_map(|emitted| {
+            assert_eq!(emitted.kind, 0, "a live event, never a stored one");
+            let (audience, body) = event_wire::unpack(&emitted.event).unwrap();
+            let (service, index, data) = event_wire::unpack_body(body).unwrap();
+            assert_eq!(service, Wrapper::SERVICE.value);
+            assert!(data.len() <= event_wire::MAX_EVENT_DATA);
+            // The numbers are part of the interface: 7, 8 and 9.
+            let what = match index {
+                7 => Said::Opened(psio::from_pssz(data).expect("a MotionOpened")),
+                8 => Said::Voted(psio::from_pssz(data).expect("a Voted")),
+                9 => Said::Ended(psio::from_pssz(data).expect("a MotionEnded")),
+                6 => return None,
+                other => panic!("event {other}"),
+            };
+            let event_wire::Audience::Accounts(readers) = audience else {
+                panic!("a motion is told to everybody")
+            };
+            assert!(readers.len() <= event_wire::MAX_READERS);
+            let mut sorted = readers.clone();
+            sorted.sort();
+            sorted.dedup();
+            assert_eq!(sorted.len(), readers.len(), "a reader is named twice");
+            Some((
+                what,
+                sorted.into_iter().map(AccountNumber::new).collect(),
+                data.to_vec(),
+            ))
+        })
+        .collect()
+}
+
+fn withdraw(chain: &Chain, who: AccountNumber, id: u64) -> TransactionTrace {
+    push(chain, vec![Wrapper::pack_from(who).close(id)], &[])
+}
+
+fn has(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|window| window == needle)
+}
+
+// FAULT: a motion opened, a vote or a motion's end is not told, or told
+// twice; an event says another motion, union, member, time or count
+// than what is stored; the proposer's yes in the same action is not
+// said, or its votes are; `passed` or `cannot_pass` is not the count
+// after the vote; a refused action tells something; an event carries the
+// arguments of a motion's actions.
+#[psibase::test_case(packages("UnionVote", "Nft"))]
+fn a_motion_opened_a_vote_and_an_end_are_each_told_once_as_they_are_stored(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    trade_union(&chain);
+    let everyone = sorted(vec![UNION, LLC, DAVE, ERIN, FRANK, HARBOR]);
+    assert_eq!(said(&chain), []);
+
+    // OPENED with the proposer's yes: dave holds 20.
+    let action = mint(UNION, 811);
+    assert!(action.rawData.len() >= 4, "the action has arguments");
+    let first = propose(&chain, DAVE, vec![action.clone()], true);
+    let row = stored(&chain, first).unwrap();
+    assert_eq!(row.closes, row.opened + PERIOD);
+    let told = said(&chain);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        told[0].0,
+        Said::Opened(MotionOpened {
+            id: first,
+            account: UNION,
+            proposer: DAVE,
+            title: psio::pssz::BoundedString("Pay the printer".into()),
+            opened: row.opened,
+            closes: row.closes,
+            voted_yes: true,
+            votes: 20,
+            passed: false,
+        })
+    );
+    assert_eq!(told[0].1, everyone);
+    // NOTHING OF THE ACTION: not its arguments, not its method.
+    assert!(
+        !has(&told[0].2, &action.rawData),
+        "the action's arguments are in the event"
+    );
+    assert!(!has(&told[0].2, &action.method.value.to_le_bytes()));
+    assert!(told[0].2.len() < 80, "{} bytes", told[0].2.len());
+
+    // A VOTE that passes it: erin's 16 with dave's 20 are 36 of 60.
+    assert!(vote(&chain, ERIN, first, true));
+    let when = stored(&chain, first).unwrap().votes[1].when;
+    assert_eq!(
+        said(&chain)
+            .into_iter()
+            .map(|(what, readers, _)| (what, readers))
+            .collect::<Vec<_>>(),
+        [(
+            Said::Voted(Voted {
+                id: first,
+                account: UNION,
+                member: ERIN,
+                yes: true,
+                votes: 16,
+                when,
+                passed: true,
+                cannot_pass: false,
+            }),
+            everyone.clone()
+        )]
+    );
+
+    // REFUSED actions tell nothing: a second vote, somebody who is no member, a motion not passed.
+    let second = propose(&chain, LLC, vec![mint(UNION, 812)], false);
+    let opened = said(&chain);
+    assert_eq!(opened.len(), 1);
+    let Said::Opened(ref open) = opened[0].0 else {
+        panic!("{opened:?}")
+    };
+    // (Opened without a vote: no yes and no votes are said.)
+    assert_eq!(
+        (open.id, open.proposer, open.voted_yes, open.votes),
+        (second, LLC, false, 0)
+    );
+    refused(
+        push(
+            &chain,
+            vec![Wrapper::pack_from(ERIN).vote(first, false)],
+            &[],
+        ),
+        "already voted",
+    );
+    refused(
+        push(
+            &chain,
+            vec![Wrapper::pack_from(MALLORY).vote(second, true)],
+            &[],
+        ),
+        NOT_MEMBER,
+    );
+    refused(execute(&chain, FRANK, second), NOT_PASSED);
+    assert_eq!(said(&chain), []);
+
+    // NO votes: the llc's 12 leave 48 that could say yes; dave's 20 more leave 28 of 60, which cannot pass.
+    assert!(!vote(&chain, LLC, second, false));
+    assert!(!vote(&chain, DAVE, second, false));
+    let votes: Vec<(AccountNumber, bool, u32, bool, bool)> = said(&chain)
+        .into_iter()
+        .map(|(what, readers, _)| {
+            assert_eq!(readers, everyone);
+            let Said::Voted(v) = what else {
+                panic!("{what:?}")
+            };
+            assert_eq!((v.id, v.account), (second, UNION));
+            (v.member, v.yes, v.votes, v.passed, v.cannot_pass)
+        })
+        .collect();
+    assert_eq!(
+        votes,
+        [
+            (LLC, false, 12, false, false),
+            (DAVE, false, 20, false, true)
+        ]
+    );
+
+    // CARRIED OUT: told once, by whoever sent it.
+    ok(execute(&chain, MALLORY, first));
+    let ended = stored(&chain, first).unwrap().ended;
+    assert_eq!(
+        said(&chain)
+            .into_iter()
+            .map(|(what, readers, _)| (what, readers))
+            .collect::<Vec<_>>(),
+        [(
+            Said::Ended(MotionEnded {
+                id: first,
+                account: UNION,
+                state: EXECUTED,
+                ended,
+                forgotten: psio::pssz::BoundedList(Vec::new()),
+            }),
+            everyone.clone()
+        )]
+    );
+
+    // WITHDRAWN by its proposer.
+    ok(withdraw(&chain, LLC, second));
+    let ended = stored(&chain, second).unwrap().ended;
+    assert_eq!(
+        said(&chain)
+            .into_iter()
+            .map(|(what, readers, _)| (what, readers))
+            .collect::<Vec<_>>(),
+        [(
+            Said::Ended(MotionEnded {
+                id: second,
+                account: UNION,
+                state: WITHDRAWN,
+                ended,
+                forgotten: psio::pssz::BoundedList(Vec::new()),
+            }),
+            everyone.clone()
+        )]
+    );
+
+    // EXPIRED: one closed by anybody after its period; one found past its period by the next `propose`,
+    // which is told BEFORE the motion that propose opens.
+    let third = propose(&chain, DAVE, vec![mint(UNION, 813)], false);
+    let fourth = propose(&chain, DAVE, vec![mint(UNION, 814)], false);
+    said(&chain);
+    after(&chain, PERIOD + 1);
+    assert_eq!(
+        said(&chain),
+        [],
+        "a period that ends in silence tells nothing"
+    );
+    ok(withdraw(&chain, MALLORY, third));
+    let fifth = propose(&chain, ERIN, vec![mint(UNION, 815)], false);
+    let told: Vec<(u8, u64, u8)> = said(&chain)
+        .into_iter()
+        .map(|(what, readers, _)| {
+            assert_eq!(readers, everyone);
+            match what {
+                Said::Ended(e) => {
+                    assert_eq!(e.ended, stored(&chain, e.id).unwrap().ended);
+                    (9, e.id, e.state)
+                }
+                Said::Opened(o) => (7, o.id, 0),
+                Said::Voted(v) => (8, v.id, 0),
+            }
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [(9, third, EXPIRED), (9, fourth, EXPIRED), (7, fifth, 0)]
+    );
+    Ok(())
+}
+
+// FAULT: a motion is told to somebody who is no longer a member, or not
+// to a member who was added, or not to the union's own account; or to
+// the members as they were when the motion was opened.
+#[psibase::test_case(packages("UnionVote", "Nft"))]
+fn a_motion_is_told_to_the_members_as_they_are_then_and_to_the_union(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    trade_union(&chain);
+    // A member whose name does not fit its number.
+    let named: AccountName = "tkbznonku".parse().unwrap();
+    let hashed = named.number();
+    assert!(hashed.is_hashed(), "{hashed}");
+    chain.new_account(named).unwrap();
+
+    // A motion is open while the members change: harbor leaves, the hashed account comes.
+    // (Harbor votes on it while it is a member: its vote stays in the motion after it left.)
+    let open = propose(&chain, DAVE, vec![mint(UNION, 821)], false);
+    assert!(!vote(&chain, HARBOR, open, false));
+    let before = sorted(vec![UNION, LLC, DAVE, ERIN, FRANK, HARBOR]);
+    assert_eq!(
+        said(&chain)
+            .into_iter()
+            .map(|(_, readers, _)| readers)
+            .collect::<Vec<_>>(),
+        [before.clone(), before.clone()]
+    );
+    by_motion(
+        &chain,
+        vec![Wrapper::pack_from(UNION).setUnion(
+            UNION,
+            members(&[(LLC, 12), (DAVE, 20), (ERIN, 16), (FRANK, 6), (hashed, 6)]),
+            PERIOD,
+        )],
+    );
+    // (The motion that changed the members was itself told to the members before, harbor among them.)
+    let during = said(&chain);
+    assert_eq!(during.len(), 3, "{during:?}");
+    assert!(during.iter().all(|(_, readers, _)| *readers == before));
+
+    // FROM NOW ON: the members after and the union. Harbor is told nothing; the new member is.
+    let now = sorted(vec![UNION, LLC, DAVE, ERIN, FRANK, hashed]);
+    assert!(!now.contains(&HARBOR) && now.contains(&hashed) && now.contains(&UNION));
+    assert!(!vote(&chain, hashed, open, true));
+    let next = propose(&chain, hashed, vec![mint(UNION, 822)], true);
+    assert!(!vote(&chain, DAVE, next, true));
+    assert!(vote(&chain, ERIN, next, true));
+    ok(execute(&chain, HARBOR, next));
+    ok(withdraw(&chain, DAVE, open));
+    let told = said(&chain);
+    assert_eq!(told.len(), 6, "{told:?}");
+    for (what, readers, _) in &told {
+        assert_eq!(*readers, now, "{what:?}");
+    }
+    // (The new member's vote weighs what it holds, and is said so.)
+    let Said::Voted(ref first) = told[0].0 else {
+        panic!("{told:?}")
+    };
+    assert_eq!((first.member, first.votes), (hashed, 6));
+    let Said::Opened(ref opened) = told[1].0 else {
+        panic!("{told:?}")
+    };
+    assert_eq!(
+        (opened.proposer, opened.voted_yes, opened.votes),
+        (hashed, true, 6)
+    );
+    Ok(())
+}
+
+// FAULT: a motion its proposer's yes alone passes is told as not passed
+// (whoever follows the union would be offered no sending until somebody
+// else voted); or one it does not pass is told as passed.
+#[psibase::test_case(packages("UnionVote", "Nft"))]
+fn a_motion_opened_says_whether_the_proposers_yes_passes_it(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    for name in [DAVE, ERIN, MALLORY] {
+        chain.new_account(name).unwrap();
+    }
+    // Dave holds 3 of 4 votes.
+    union_of(&chain, UNION, &[(DAVE, 3), (ERIN, 1)]);
+    let opened = |chain: &Chain| -> Vec<(AccountNumber, bool, u32, bool)> {
+        said(chain)
+            .into_iter()
+            .filter_map(|(what, _, _)| match what {
+                Said::Opened(o) => Some((o.proposer, o.voted_yes, o.votes, o.passed)),
+                _ => None,
+            })
+            .collect()
+    };
+    propose(&chain, DAVE, vec![mint(UNION, 831)], true);
+    propose(&chain, DAVE, vec![mint(UNION, 832)], false);
+    propose(&chain, ERIN, vec![mint(UNION, 833)], true);
+    assert_eq!(
+        opened(&chain),
+        [
+            (DAVE, true, 3, true),
+            (DAVE, false, 0, false),
+            (ERIN, true, 1, false)
+        ]
+    );
+    Ok(())
+}
+
+// FAULT: an ended motion that is no longer kept is not named, so that
+// whoever follows the union keeps it for ever; or one that is still kept
+// is named.
+#[psibase::test_case(packages("UnionVote", "Nft"))]
+fn the_ended_motions_no_longer_kept_are_named(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    trade_union(&chain);
+    let mut ids = Vec::new();
+    for n in 0..MAX_PAST as u32 + 2 {
+        let id = propose(&chain, DAVE, vec![mint(UNION, 900 + n)], false);
+        ok(withdraw(&chain, DAVE, id));
+        ids.push(id);
+    }
+    let forgotten: Vec<Vec<u64>> = said(&chain)
+        .into_iter()
+        .filter_map(|(what, _, _)| match what {
+            Said::Ended(ended) => Some(ended.forgotten.0),
+            _ => None,
+        })
+        .collect();
+    // The first MAX_PAST ends forget nothing; each one after forgets the oldest kept.
+    let mut expected = vec![Vec::new(); MAX_PAST];
+    expected.push(vec![ids[0]]);
+    expected.push(vec![ids[1]]);
+    assert_eq!(forgotten, expected);
+    assert!(stored(&chain, ids[0]).is_none() && stored(&chain, ids[1]).is_none());
+    assert!(stored(&chain, ids[2]).is_some());
+    Ok(())
+}
+
+// FAULT: the service packs an event by another layout than the client
+// plugin reads it by (a member moved, added or taken away on one side
+// only). The same three literals are in the plugin's test
+// `the_events_are_read_as_the_service_packs_them`, which packs its own
+// declarations of these events.
+#[psibase::test_case(packages("UnionVote", "Nft"))]
+fn the_events_are_packed_as_the_plugin_reads_them(
+    _chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let opened = MotionOpened {
+        id: 7,
+        account: UNION,
+        proposer: DAVE,
+        title: psio::pssz::BoundedString("Pay the printer".to_string()),
+        opened: 1_797_241_680,
+        closes: 1_797_500_880,
+        voted_yes: true,
+        votes: 20,
+        passed: false,
+    };
+    let voted = Voted {
+        id: 7,
+        account: UNION,
+        member: ERIN,
+        yes: true,
+        votes: 16,
+        when: 1_797_242_400,
+        passed: true,
+        cannot_pass: false,
+    };
+    let ended = MotionEnded {
+        id: 7,
+        account: UNION,
+        state: EXECUTED,
+        ended: 1_797_321_600,
+        forgotten: psio::pssz::BoundedList(vec![3, 4]),
+    };
+    assert_eq!(
+        (
+            psio::to_hex(&psio::to_pssz(&opened)).as_str(),
+            psio::to_hex(&psio::to_pssz(&voted)).as_str(),
+            psio::to_hex(&psio::to_pssz(&ended)).as_str()
+        ),
+        (
+            "27070000000000000000000AD58C17D71F0000000000580A362750BB1F6BD0AF236B01140000000050617920746865207072696E746572",
+            "23070000000000000000000AD58C17D71F000000000000B500011000000020BE1F6B0100",
+            "1700070000000000000000000AD58C17D71F0180F3206B170003000000000000000400000000000000"
+        )
     );
     Ok(())
 }

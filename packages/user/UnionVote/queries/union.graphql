@@ -1,0 +1,8 @@
+# A union's page: the union as the reader sees it, and the motions kept for it.
+query Union($account: String!) {
+  union(account: $account) {
+    account number totalVotes needed period governed changes changed yours
+    members { account number votes you }
+  }
+  motions(union: $account) { id title proposer state passed executed closed yes total needed closes ended secondsLeft }
+}

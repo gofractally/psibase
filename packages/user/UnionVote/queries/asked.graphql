@@ -1,0 +1,4 @@
+# The ask page (somebody acts as a union): the union's voting period and its members' votes.
+query Asked($account: String!) {
+  union(account: $account) { period totalVotes needed members { number votes } }
+}
