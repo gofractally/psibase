@@ -61,10 +61,15 @@ export type ToHost =
     /** The terminal page's answer to what the host asked it on the channel `ch` (host.ts, FILES). */
     | { t: "answer"; ch: string; id: number; ok: boolean; json: string }
     | { t: "detach"; ch: string }
-    /** `beside`: the call's byte values, as the page gave them (bytes; host.ts `call`). */
-    | { t: "call"; ch: string; id: number; method: string; args: string; beside?: Beside }
-    /** The page `ch` opens a live query on its app's plugin (`query`: bytes, as the page gave them), and lets go of one (host.ts `live`, `liveStop`). */
-    | { t: "live"; ch: string; id: number; query: Uint8Array }
+    /**
+     * `beside`: the call's byte values, as the page gave them (bytes; host.ts `call`).
+     * `reads`: THE CALL ONLY READS (host.ts `Open.reads`), by the word of the frame that made the channel (frame.ts
+     * `onlyReads`). A frame is this origin's own code, as the host is: its word for the channel's app is taken the
+     * same way. Anything but `true` is no word.
+     */
+    | { t: "call"; ch: string; id: number; method: string; args: string; beside?: Beside; reads?: true }
+    /** The page `ch` opens a live query on its app's plugin (`query`: bytes, as the page gave them), and lets go of one (host.ts `live`, `liveStop`). `reads`: as a call's. */
+    | { t: "live"; ch: string; id: number; query: Uint8Array; reads?: true }
     | { t: "live-stop"; ch: string; id: number }
     /** The network's name, for the page `ch` (answered as a payload). */
     | { t: "network-name"; ch: string; id: number }
@@ -575,7 +580,7 @@ export const serveHost = (
                 const run = () => {
                     if (signedOut || !host) return fail(signedOut ? SIGNED_OUT : "the host could not start");
                     host.then(
-                        (h) => frame.channels.get(message.ch) === channel && h.call(channel, message.id, message.method, message.args, message.beside),
+                        (h) => frame.channels.get(message.ch) === channel && h.call(channel, message.id, message.method, message.args, message.beside, message.reads === true ? true : undefined),
                         (e) => fail(`the host could not start: ${(e as Error)?.message ?? e}`),
                     );
                 };
@@ -592,7 +597,7 @@ export const serveHost = (
                 const run = () => {
                     if (signedOut || !host) return fail(signedOut ? SIGNED_OUT : "the host could not start");
                     host.then(
-                        (h) => frame.channels.get(m.ch) === channel && (m.t === "live" ? h.live(channel, m.id, m.query) : h.liveStop(channel, m.id)),
+                        (h) => frame.channels.get(m.ch) === channel && (m.t === "live" ? h.live(channel, m.id, m.query, m.reads === true ? true : undefined) : h.liveStop(channel, m.id)),
                         (e) => fail(`the host could not start: ${(e as Error)?.message ?? e}`),
                     );
                 };
@@ -742,15 +747,15 @@ export const remoteHost = (
             names.delete(channel);
             port.post({ t: "detach", ch });
         },
-        call(channel, id, method, args, beside) {
+        call(channel, id, method, args, beside, reads) {
             const ch = names.get(channel);
             if (ch === undefined) return;
-            port.post({ t: "call", ch, id, method, args, ...(beside ? { beside } : {}) });
+            port.post({ t: "call", ch, id, method, args, ...(beside ? { beside } : {}), ...(reads === true ? { reads } : {}) });
         },
-        live(channel, id, query) {
+        live(channel, id, query, reads) {
             const ch = names.get(channel);
             if (ch === undefined) return;
-            port.post({ t: "live", ch, id, query });
+            port.post({ t: "live", ch, id, query, ...(reads === true ? { reads } : {}) });
         },
         liveStop(channel, id) {
             const ch = names.get(channel);
