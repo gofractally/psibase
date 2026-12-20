@@ -19,9 +19,12 @@
 //     comes while it is open, is drawn as new for as long as the list stays open (`fresh`).
 //   - HOW LONG AGO a notice is, is counted against THE CHAIN'S TIME as the page was last told it (`chainTime`), never
 //     the device's clock. A newer time has each follower read again what its app last said (a notice held back
-//     until then is given). It is right whenever the list is drawn: when it opens, and at each new value.
-//   - WHOEVER DRAWS IS TOLD ONLY WHEN WHAT A PERSON IS SHOWN IS ANOTHER (`subscribe`): a block that reveals nothing,
-//     and a value said again as it was, tell nobody.
+//     until then is given), AND WHERE THE LIST STANDS OPEN AND A NOTICE IN IT THEN SAYS ANOTHER AGE ("now" is "1m")
+//     WHOEVER DRAWS IS TOLD: an open list goes on saying how long ago by the chain's time, with nothing pressed. A
+//     list that is put away is right when it is opened. Nothing here counts time itself: the page is told a later
+//     time by its plugin's events, or reads one at a moment.
+//   - WHOEVER DRAWS IS TOLD ONLY WHEN WHAT A PERSON IS SHOWN IS ANOTHER (`subscribe`): a block that changes no text
+//     shown, and a value said again as it was, tell nobody.
 //   - WHAT IS NEW at a step of an app's follower is handed on, once (`announce`): the system's notifications are
 //     raised from it (notify-core.ts), and nothing of that is decided here.
 //   - A NODE THAT TELLS THE PAGE OF NO BLOCK (it is at its limit, or the connection to it is lost: `chainTime` says
@@ -127,9 +130,14 @@ export const badges = (deps: BadgesDeps) => {
     let open = false;
     const fresh = new Set<string>();
     const subs = new Set<() => void>();
+    /** How many times whoever draws was told: so that one change tells them once. */
+    let draws = 0;
     const emit = () => {
+        draws++;
         for (const draw of [...subs]) draw();
     };
+    /** HOW LONG AGO EACH LISTED NOTICE SAYS IT IS, by the chain's time as it is held, as one text: what a later time alone changes of what a person is shown. */
+    const agesSaid = () => [...following.values()].map((of) => (of.picture?.notices ?? []).map((notice) => agoOf(notice.at, time ?? notice.at)).join(",")).join(";");
     const keep = () => {
         if (account !== null) deps.kept.write(account, marks);
     };
@@ -242,6 +250,8 @@ export const badges = (deps: BadgesDeps) => {
             // (The chain's time goes on and never back: what is not later than what was told is not news.)
             if (time !== undefined && told.data <= time) return void (turned && !opening && emit());
             const first = time === undefined;
+            // (What the list says of each notice's age, by the time held until now.)
+            const ages = first ? "" : agesSaid();
             time = told.data;
             if (first) {
                 // (THE TIME IS KNOWN FROM HERE ON: the apps are followed, and whoever draws is told there is something to draw.)
@@ -250,8 +260,13 @@ export const badges = (deps: BadgesDeps) => {
                 return emit();
             }
             // (Each follower reads again what its app last said: whoever draws is told where that shows something else.)
+            const drawn = draws;
             for (const of of [...following.values()]) of.follower?.again();
-            if (turned && !opening) emit();
+            // (AND WHERE THE LIST STANDS OPEN AND A NOTICE IN IT SAYS ANOTHER AGE BY THE LATER TIME, "now" being "1m": no
+            // app said anything, so nothing else tells whoever draws, and the list would say "now" for ever. Told once:
+            // not again where a follower told them just now. A later time that changes no text shown tells nobody; a
+            // list that is put away is drawn with the ages of then when it is opened.)
+            if (!opening && (turned || (open && draws === drawn && agesSaid() !== ages))) emit();
         });
     };
 

@@ -1,6 +1,7 @@
 // Walks THE APPS' BADGES on the dummy hooks (mock-dist/index.html, built by `yarn mock`), headless, as a person would:
 // the count on each icon, the bell by the account's name, the list it opens ("Alerts") and a press on one of its rows,
-// at a wide window and on a phone, in light and in dark; then with nobody signed in, and where no app says a badge;
+// at a wide window and on a phone, in light and in dark; then blocks in which nobody says anything, the list standing
+// open (how long ago goes on by itself); then with nobody signed in, and where no app says a badge;
 // then at a node that tells the page of no block: one that comes to while the page is open and later tells it again,
 // and one the page starts at (each at a wide window and on a phone, by an account of each kind of name).
 //
@@ -36,7 +37,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { hashedName, kindOf, numberText, readableName } from "../../../Tokens/ui/e2e/names.mjs";
-import { notLive, nothingSaid, signedOut, startsNotLive, walk } from "./badges-steps.mjs";
+import { agesAlone, notLive, nothingSaid, signedOut, startsNotLive, walk } from "./badges-steps.mjs";
 import { intoSight, pressOn, until } from "./launcher-steps.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -133,6 +134,30 @@ const SAMPLE = {
             ["tokens", "41", "11m"],
             ["chat", BIG, "12m"],
             ["accounts", "7", "15m"],
+            ["mail", "7", "1h"],
+            ["teams", "3", "3h"],
+            ["tokens", "38", "3d"],
+        ],
+    },
+    /**
+     * Blocks in which nobody says anything, the list standing open: after ten minutes of them (Exchange's notice,
+     * stamped at ten minutes, comes with those), and after ten minutes more, with which nothing comes.
+     */
+    alone: {
+        first: [
+            ["exchange", "9", "now"],
+            ["tokens", "41", "10m"],
+            ["chat", BIG, "12m"],
+            ["accounts", "7", "15m"],
+            ["mail", "7", "1h"],
+            ["teams", "3", "3h"],
+            ["tokens", "38", "3d"],
+        ],
+        second: [
+            ["exchange", "9", "10m"],
+            ["tokens", "41", "20m"],
+            ["chat", BIG, "22m"],
+            ["accounts", "7", "25m"],
             ["mail", "7", "1h"],
             ["teams", "3", "3h"],
             ["tokens", "38", "3d"],
@@ -258,6 +283,8 @@ const parts = [
     part("390 dark, a hashed name", { ...PHONE, scheme: "dark", tag: "phone-dark", ...as(hashed) }, walk),
     part("1280 dark, a hashed name", { ...DESK, scheme: "dark", tag: "desk-dark", ...as(hashed) }, walk),
     part("390 light, a readable name", { ...PHONE, scheme: "light", tag: "phone-light", ...as(readable) }, walk),
+    part("1280 dark, blocks in which nobody says anything, the list open, a readable name", { ...DESK, scheme: "dark", tag: "desk-dark", ...as(readable) }, agesAlone),
+    part("390 light, blocks in which nobody says anything, the list open, a hashed name", { ...PHONE, scheme: "light", tag: "phone-light", ...as(hashed) }, agesAlone),
     part("1280, nobody signed in", { ...DESK, hash: "#signed-out", tag: "desk-signed-out" }, signedOut),
     part("390 dark, no app says a badge", { ...PHONE, scheme: "dark", hash: "#badges-none", tag: "phone-none" }, nothingSaid),
     part("1280 light, the node comes to tell the page of no block, a readable name", { ...DESK, scheme: "light", tag: "desk-light", ...as(readable) }, notLive),

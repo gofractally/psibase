@@ -558,6 +558,30 @@ export async function nothingSaid(t) {
 }
 
 // ---------------------------------------------------------------------------------------------------------
+// HOW LONG AGO GOES ON BY ITSELF, the list standing open: blocks in which no app says anything make each row older by
+// the chain's time, with nothing pressed in Home and no app asked. The strip's "Block" is ten minutes of such blocks.
+// THE FIRST brings the one notice that was held back until then (so something is said to the page with it); THE
+// SECOND BRINGS NOTHING WITH IT: only the chain's time goes on, and the rows must turn all the same.
+// ---------------------------------------------------------------------------------------------------------
+export async function agesAlone(t) {
+    const { check, sample: s } = t;
+    t.pressed = 0;
+    let list = await openList(t);
+    if (!list) return check(false, "the bell does not open the list");
+    await t.world.block();
+    list = await listSays(t, s.alone.first);
+    check(same(list.rows.map(lineOf), s.alone.first), `ten minutes of blocks, the list open: the notice that was held back comes, and each row says its age by the chain's time (${saysRows(t, list.rows)})`);
+    const was = { asked: (await t.badges()).asked.length, effects: await t.effects() };
+    await t.world.block();
+    list = await listSays(t, s.alone.second);
+    check(same(list.rows.map(lineOf), s.alone.second), `ten minutes more in which no app says anything and no notice comes: each row of the open list says its new age BY ITSELF (${list.rows.map((row) => row.ago).join(", ")}; before: ${s.alone.first.map((row) => row[2]).join(", ")})`);
+    const now = { asked: (await t.badges()).asked.length, effects: await t.effects() };
+    check(now.asked === was.asked && same(now.effects, was.effects) && (await isOpen(t)) && t.pressed === 1, `for which no app was asked again (${now.asked - was.asked}), nothing was done anywhere, and nothing was pressed in Home but the bell that opened the list (${t.pressed} presses)`);
+    await t.picture("ages-alone");
+    check(t.errors.length === 0, `no error in the page, and nothing asked of anywhere ${t.errors.join(" | ")}`);
+}
+
+// ---------------------------------------------------------------------------------------------------------
 // A NODE THAT TELLS THE PAGE OF NO BLOCK (it is at its limit of pages to tell, or the connection to it is lost): what
 // Home shows does not change by itself any more. It is brought up to date AT A MOMENT, and at nothing else: here, the
 // list opened and an app opened. The sign of it is the one Home has for "no network": the fuel's line without its

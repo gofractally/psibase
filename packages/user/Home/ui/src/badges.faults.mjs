@@ -96,6 +96,8 @@ const SKIPS = "if (of.at >= since || of.under > 0) continue;";
 const IF_READ = "                if (read) again(since);\n";
 const ASKS_AGAIN = "            of.follower?.stop();\n            start(app, of, wanted.as);";
 const NOT_LIVE = "return account !== null && time !== undefined && asOf;";
+const AGES_DRAWN = "            if (!opening && (turned || (open && draws === drawn && agesSaid() !== ages))) emit();\n";
+const AGES_SAID = "const agesSaid = () => [...following.values()].map((of) => (of.picture?.notices ?? []).map((notice) => agoOf(notice.at, time ?? notice.at)).join(\",\")).join(\";\");";
 const A_MOMENT = "        moment() {\n            atMoment(++moments);\n        },";
 const OPENED_MOMENT = "            // (And it is a moment: where nothing comes by itself, what the list shows is brought up to date.)\n            atMoment(++moments);\n";
 const ANOTHER = "                for (const app of [...following.keys()]) unfollow(app);\n                fresh.clear();\n                open = false;\n                account = who;\n                marks = who === null ? new Map() : deps.kept.read(who);";
@@ -221,7 +223,17 @@ const BADGES_FAULTS = [
     ["a time handed as followed is taken for one that is not, and the other way round", "            asOf = !told.followed;\n", "            asOf = told.followed;\n"],
     ["the time is followed no longer, or again: whoever draws is not told", LATER, LATER.replace("return void (turned && !opening && emit());", "return;")],
     ["a time said again as it was has whoever draws told", LATER, LATER.replace("return void (turned && !opening && emit());", "return void (!opening && emit());")],
-    ["the time is followed no longer, said with a later time: whoever draws is not told", "            if (turned && !opening) emit();\n", ""],
+    ["the time is followed no longer, said with a later time: whoever draws is not told", AGES_DRAWN, AGES_DRAWN.replace("turned || ", "")],
+    // ---- how long ago goes on by itself in a list that stands open ----
+    ["A LIST THAT STANDS OPEN SAYS \"now\" FOR EVER: a later time by which a notice says another age tells nobody", AGES_DRAWN, "            if (turned && !opening) emit();\n"],
+    ["every later time has whoever draws told while the list is open, whatever it changes", AGES_DRAWN, AGES_DRAWN.replace(" && agesSaid() !== ages", "")],
+    ["a later time by which a notice says another age has whoever draws told while the list is put away", AGES_DRAWN, AGES_DRAWN.replace("open && ", "")],
+    ["a block that reveals a notice and makes a row older has whoever draws told twice", AGES_DRAWN, AGES_DRAWN.replace("draws === drawn && ", "")],
+    ["how many times whoever draws was told is not counted", "        draws++;\n", ""],
+    ["a notice's age is read against its own time, which no later time changes", AGES_SAID, AGES_SAID.replace("agoOf(notice.at, time ?? notice.at)", "agoOf(notice.at, notice.at)")],
+    ["only the first followed app's notices are looked at for another age", AGES_SAID, AGES_SAID.replace("[...following.values()]", "[...following.values()].slice(0, 1)")],
+    ["only each app's newest notice is looked at for another age", AGES_SAID, AGES_SAID.replace("(of.picture?.notices ?? [])", "(of.picture?.notices ?? []).slice(0, 1)")],
+    ["the ages of before are read once the later time is held: never another", "            const ages = first ? \"\" : agesSaid();\n            time = told.data;\n", "            time = told.data;\n            const ages = first ? \"\" : agesSaid();\n"],
 ];
 
 const BELL_COUNT = `        ...(countText(unseen) ? [el("span", { class: "count", "aria-hidden": "true" }, countText(unseen))] : []),`;

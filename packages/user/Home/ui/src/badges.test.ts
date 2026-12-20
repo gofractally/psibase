@@ -301,6 +301,58 @@ for (const [kind, draw] of [
                 expect(draws).toBe(1);
                 expect(w.asked.filter((app) => app === "trade4")).toEqual(["trade4"]);
             });
+            it("A LIST THAT STANDS OPEN GOES ON SAYING HOW LONG AGO BY ITSELF: a block by which a notice in it says another age has whoever draws told, once; a block by which none does tells nobody; no app is asked", async () => {
+                // (An app with two notices, of which the older one alone turns at a block: ten seconds and a hundred old.)
+                const { w, keeper } = await begun({ says: { ...SAYS(), clock5: { count: 2, notices: [notice(5, T - 10), notice(4, T - 100)] } } });
+                keeper.follow(ME, [...APPS, "clock5"]);
+                await settled();
+                keeper.opened();
+                const asked = w.asked.length;
+                let draws = 0;
+                keeper.subscribe(() => draws++);
+                const ages = () => Object.fromEntries(keeper.rows().map((row) => [`${row.app} ${row.id}`, row.ago]));
+                expect(ages()).toMatchObject({ "wallet1 41": "now", "clock5 5": "now", "clock5 4": "1m", "talk3 9007199254740993": "2m" });
+                // (Nineteen seconds on: nothing says another age.)
+                w.block(T + 19);
+                expect(draws).toBe(0);
+                // (Twenty: the older notice of the two is two minutes old, and it alone turns.)
+                w.block(T + 20);
+                expect(ages()).toMatchObject({ "wallet1 41": "now", "clock5 5": "now", "clock5 4": "2m", "talk3 9007199254740993": "2m" });
+                expect(draws).toBe(1);
+                w.block(T + 39);
+                expect(draws).toBe(1);
+                // (Forty: the first app's notice is a minute old.)
+                w.block(T + 40);
+                expect(ages()).toMatchObject({ "wallet1 41": "1m", "clock5 5": "now" });
+                expect(draws).toBe(2);
+                // (Sixty: another app's turns, and the newer of the two.)
+                w.block(T + 60);
+                expect(ages()).toMatchObject({ "talk3 9007199254740993": "3m", "clock5 5": "1m" });
+                expect(draws).toBe(3);
+                expect(w.asked.length).toBe(asked);
+            });
+            it("the list put away: a block by which a notice says another age tells nobody, and the list says the ages of then when it is opened", async () => {
+                const { w, keeper } = await begun();
+                keeper.opened();
+                keeper.closed();
+                let draws = 0;
+                keeper.subscribe(() => draws++);
+                w.block(T + 600);
+                expect(draws).toBe(0);
+                keeper.opened();
+                expect(listed(keeper)).toEqual(["wallet1 41 10m", "talk3 9007199254740993 12m", "letters2 7 1h", "wallet1 38 3d"]);
+            });
+            it("a block that both reveals a notice held back and makes a row of the open list older has whoever draws told once, not twice", async () => {
+                const { w, keeper } = await begun({ says: { ...SAYS(), trade4: { count: 1, notices: [notice(9, T + 600)] } } });
+                keeper.follow(ME, [...APPS, "trade4"]);
+                await settled();
+                keeper.opened();
+                let draws = 0;
+                keeper.subscribe(() => draws++);
+                w.block(T + 600);
+                expect(listed(keeper).slice(0, 2)).toEqual(["trade4 9 now", "wallet1 41 10m"]);
+                expect(draws).toBe(1);
+            });
             it("UNTIL THE CHAIN'S TIME IS TOLD NOBODY IS FOLLOWED: no app is asked or listened to, and nothing is shown, not even a count that has no notices", async () => {
                 const { w, keeper } = await begun({ time: undefined, says: { ...SAYS(), meter6: { count: 2, notices: [] } } });
                 keeper.follow(ME, [...APPS, "meter6"]);
@@ -775,6 +827,22 @@ for (const [kind, draw] of [
                 w.read(T + 660);
                 await settled();
                 expect(listed(keeper)).toEqual(["wallet1 9 1m"]);
+            });
+            it("the list stands open there: its rows say another age only at a moment, by the time that was read for it; whoever draws is told once for it, and no app's answer as it was tells them again", async () => {
+                const { w, keeper } = await atLimit();
+                keeper.opened();
+                w.read(T);
+                await settled();
+                let draws = 0;
+                keeper.subscribe(() => draws++);
+                // (No block is told, and nothing is read on a clock: the list says what it said.)
+                expect(listed(keeper)).toEqual(AT_START);
+                // (An app brought forward: the head is read ten minutes on.)
+                keeper.moment();
+                w.read(T + 600);
+                await settled();
+                expect(listed(keeper)).toEqual(["wallet1 41 10m", "talk3 9007199254740993 12m", "letters2 7 1h", "wallet1 38 3d"]);
+                expect(draws).toBe(1);
             });
             it("A MOMENT WHILE AN APP'S ASK IS UNDER WAY asks that app nothing more; once it was answered, the next moment asks it again", async () => {
                 const { w, keeper } = await atLimit();

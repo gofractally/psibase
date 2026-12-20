@@ -1292,7 +1292,10 @@ Each with the alternative that was not taken.
       plugin follows the chain's head and says it (`client-plugin/`:
       `chain_time`, `chain_time_changed`; `chain-time.ts`). UNTIL IT
       IS KNOWN NO APP IS ASKED AND NOTHING IS SHOWN: no count, and no bell
-      that would say there are no alerts.
+      that would say there are no alerts. A LIST THAT STANDS OPEN GOES ON
+      SAYING HOW LONG AGO BY ITSELF: at a later time by which a notice in
+      it says another age ("now" is "1m") it is drawn again, and at no
+      other block; nothing in the page counts time (`badges.ts`).
     - Whose: the account in use (a role's, under a role), once the store
       has said the account's apps and its settings were read; nobody
       while signed out, or while the device and the account have parted
