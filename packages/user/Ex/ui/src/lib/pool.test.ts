@@ -193,6 +193,39 @@ describe("the depth chart's series", () => {
         expect(few.length).toBeLessThanOrEqual(2 * 10 + 2 + 4);
         for (const l of [...bids, ...asks]) expect(few.some((q) => q.price.m === l.price.m && q.price.x === l.price.x)).toBe(true);
     });
+    // HALF THE PRICE EACH SIDE (the widest zoom but All). The pool trades X * |sqrt(P / p) - 1| from its price P to p:
+    // to 1.5 P it sells 18.35% of its base, to P / 2 it buys 41.42% as much again.
+    const X = Number(p.base), P = 1024; // prettier-ignore
+    const curve = (price: number) => X * Math.abs(Math.sqrt(P / price) - 1);
+    const num = (q: { price: { m: number; x: number } }) => q.price.m * 2 ** q.price.x;
+    it("out to half the price each side every grid price is reached: the far points are the edges themselves", () => {
+        const every = depthPoints(p, bids, asks, 500_000, 4096);
+        expect([every[0].price, every[every.length - 1].price]).toEqual([{ m: 512, x: 0 }, { m: 768, x: 1 }]);
+        expect([Number(every[0].pool), Number(every[every.length - 1].pool)].map((v) => Math.round(v / 100))).toEqual([4142, 1835]);
+        // (a pool whose price is no grid price, far from 1: the same, to the grid price inside each edge)
+        const odd = { base: 123_456_789n, quote: 9_876_543_210_123n }, at = Number(odd.quote) / Number(odd.base); // prettier-ignore
+        const far = depthPoints(odd, [], [], 500_000, 4096);
+        const [low, high] = [num(far[0]), num(far[far.length - 1])];
+        expect([low >= at / 2, low < (at / 2) * (1 + 1 / 512), high <= at * 1.5, high > at * 1.5 * (1 - 1 / 512)]).toEqual([true, true, true, true]);
+    });
+    it("out to half the price the pool's part is a curve and no straight line: half way out the sellers' side is over the chord from the price to the edge and the buyers' side under it, each by what the pool's rule gives", () => {
+        const wide = depthPoints(p, bids, asks, 500_000);
+        const side = (up: boolean) => wide.filter((q) => (up ? num(q) > P : num(q) < P));
+        /** How far the point nearest half way out is from the straight line between the price (nothing) and the edge. */
+        const off = (pts: typeof wide, edge: (typeof wide)[number]) => {
+            const half = (P + num(edge)) / 2, mid = pts.reduce((a, q) => (Math.abs(num(q) - half) < Math.abs(num(a) - half) ? q : a)); // prettier-ignore
+            const chord = (to: number) => (to * (num(mid) - P)) / (num(edge) - P);
+            return { is: Number(mid.pool) - chord(Number(edge.pool)), rule: curve(num(mid)) - chord(curve(num(edge))) };
+        };
+        const sellers = side(true), buyers = side(false); // prettier-ignore
+        const up = off(sellers, sellers[sellers.length - 1]), down = off(buyers, buyers[0]); // prettier-ignore
+        // sellers: 10.6% of the pool's base at 1.25 P against a chord of 9.2%; buyers: 15.5% at 0.75 P against a chord of 20.7%
+        expect([Math.round(up.rule / 1000), Math.round(down.rule / 1000)]).toEqual([14, -52]);
+        expect([Math.abs(up.is - up.rule) < 2, Math.abs(down.is - down.rule) < 2]).toEqual([true, true]);
+        // and the orders still step on it: each level counts from its own price outward
+        expect([at(513, 1).orders, at(515, 1).orders, at(1022, 0).orders, at(1019, 0).orders]).toEqual([100n, 350n, 100n, 300n]);
+        expect(wide.filter((q) => [513, 515].includes(q.price.m) && q.price.x === 1).map((q) => q.orders)).toEqual([100n, 350n]);
+    });
 });
 
 describe("a take stops where it was told to", () => {

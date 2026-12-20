@@ -131,7 +131,11 @@ export function PriceChart({ market, candles, interval, now, readInto }: { marke
 }
 
 // ------------------------------------------------------------------ depth
-export const ZOOMS = [5000, 10000, 20000, 50000, 100000, 0]; // part of the price shown each side of it, in ppm; 0: all
+export const ZOOMS = [5000, 10000, 20000, 50000, 100000, 250000, 500000, 0]; // part of the price shown each side of it, in ppm; 0: all
+/** A zoom as its button says it: the part each side in percent, or All. */
+export const zoomName = (ppm: number): string => (ppm ? `${ppm / 10000}%` : "All");
+/** One step in or out from a zoom, never past the first or the last. */
+export const zoomStep = (zoom: number, d: number): number => Math.min(ZOOMS.length - 1, Math.max(0, zoom + d));
 
 export function DepthChart(props: {
     market: Market; book: Level[]; zoom: number; onZoom: (d: number) => void; readInto: HTMLElement | null;

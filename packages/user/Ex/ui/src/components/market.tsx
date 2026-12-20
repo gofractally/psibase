@@ -8,7 +8,7 @@ import { about, clock, fixed, pct, shortStamp, trim, units } from "../lib/num";
 import { levelBase } from "../lib/pool";
 import { useLive, useNarrow } from "../lib/use";
 import { pairName, prices, tokenLabel, usePage } from "../view";
-import { DepthChart, PoolChart, PriceChart, RateChart } from "./charts";
+import { DepthChart, PoolChart, PriceChart, RateChart, ZOOMS, zoomName, zoomStep } from "./charts";
 
 export const INTERVALS: [number, string][] = [[60, "1m"], [300, "5m"], [900, "15m"], [3600, "1h"], [14400, "4h"], [86400, "1d"]]; // prettier-ignore
 export type ChartMode = "price" | "depth" | "rate" | "pool";
@@ -100,13 +100,13 @@ export function ChartPanel(props: {
                 {mode !== "depth" && seg("ivals", INTERVALS, interval, props.setInterval)}
                 {mode === "pool" && seg("punit", [[0, quote], [1, base]], punit, props.setPunit)}
                 {mode === "rate" && seg("rtok", [[0, quote], [1, base]], rtok, setRtok)}
-                {mode === "depth" && seg("zooms", [[0, "0.5%"], [1, "1%"], [2, "2%"], [3, "5%"], [4, "10%"], [5, "All"]], zoom, props.setZoom)}
+                {mode === "depth" && seg("zooms", ZOOMS.map((z, i): [number, string] => [i, zoomName(z)]), zoom, props.setZoom)}
             </div>
             <div id="ohlc" className={mode === "depth" ? "wrap" : ""} ref={setRead} />
             <div id="plot">
                 {mode === "price" && candles && <PriceChart market={market} candles={candles} interval={interval} now={hooks.now()} readInto={read} />}
                 {mode === "depth" && (
-                    <DepthChart market={market} book={props.book} zoom={zoom} onZoom={(d) => props.setZoom(Math.min(5, Math.max(0, zoom + d)))} edge={margin?.edge} marked={props.marked} preview={props.preview} readInto={read} />
+                    <DepthChart market={market} book={props.book} zoom={zoom} onZoom={(d) => props.setZoom(zoomStep(zoom, d))} edge={margin?.edge} marked={props.marked} preview={props.preview} readInto={read} />
                 )}
                 {mode === "pool" && points && <PoolChart market={market} points={points} interval={interval} now={hooks.now()} inBase={!!punit} readInto={read} />}
                 {mode === "rate" && margin && rates && <RateChart points={rates} rule={margin.rate_rule} target={margin.utilisation_target} interval={interval} readInto={read} />}

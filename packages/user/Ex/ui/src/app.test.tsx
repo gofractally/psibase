@@ -722,6 +722,45 @@ describe("the page", () => {
         await form.press("#go");
         expect(doc.querySelector("#dlg h3")?.textContent).toBe("Deposit USD");
     });
+    it("the depth chart's zooms: eight, from half a percent to half the price each side, then All; 2% to begin with; the one pressed is the one shown; the wheel moves one zoom and never past the last or the first; an order of hers marked far from the price widens the chart to the first zoom that holds it", async () => {
+        const doc = await page("");
+        const { field, press, until } = orderForm(doc);
+        await press("#mode button:nth-child(2)");
+        const zooms = () => [...doc.querySelectorAll("#zooms button")] as HTMLButtonElement[];
+        const shown = () => zooms().filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.textContent);
+        expect(zooms().map((b) => b.textContent)).toEqual(["0.5%", "1%", "2%", "5%", "10%", "25%", "50%", "All"]);
+        expect(shown()).toEqual(["2%"]);
+        await act(async () => zooms()[6].click());
+        expect(shown()).toEqual(["50%"]);
+        // THE WHEEL (one step a turn, turns apart in time): out from 50% is All, and All is the last; in from 1% is 0.5%, the first.
+        const real = Date.now.bind(Date);
+        let ahead = 0;
+        const clock = vi.spyOn(Date, "now").mockImplementation(() => real() + ahead);
+        try {
+            const wheel = async (deltaY: number) => {
+                ahead += 1000;
+                await act(async () => doc.querySelector("#plot .plotbox")!.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true })));
+                return shown();
+            };
+            expect([await wheel(1), await wheel(1), await wheel(-1), await wheel(-1)]).toEqual([["All"], ["All"], ["50%"], ["25%"]]);
+            await act(async () => zooms()[1].click());
+            expect([await wheel(-1), await wheel(-1), await wheel(1)]).toEqual([["0.5%"], ["0.5%"], ["1%"]]);
+        } finally {
+            clock.mockRestore();
+        }
+        // HER ORDERS FAR UNDER THE PRICE (about 64,000): 20% under it is inside 25%, 30% inside 50%, 60% inside neither.
+        const ids = () => [...doc.querySelectorAll("#acct tr[data-mark]")].map((r) => r.getAttribute("data-mark"));
+        for (const [price, zoom] of [["51200", "25%"], ["44800", "50%"], ["25600", "All"]]) {
+            await act(async () => zooms()[2].click());
+            const before = ids();
+            await type(field("price"), price);
+            await type(field("amount"), "0.01");
+            await press("#go");
+            await until(() => ids().length === before.length + 1);
+            await press(`#acct tr[data-mark="${ids().find((id) => !before.includes(id))}"]`);
+            expect([price, shown()]).toEqual([price, [zoom]]);
+        }
+    });
     it("in a sheet, Show asks the wallet and what it answers is said in the sheet (the word at the foot of the page is under it); allowed, the figure is there to press", async () => {
         const doc = await page("show=nowallet");
         const mock = (globalThis as unknown as { exMock: { request_read(): Promise<unknown> } }).exMock;

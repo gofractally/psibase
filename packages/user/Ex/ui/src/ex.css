@@ -309,3 +309,8 @@ span.does{font-size:12.5px;line-height:1.25;white-space:normal}
 /* the word at the foot of the page never takes a press meant for what is under it (its link or its one button does) */
 #toast{pointer-events:none} #toast a,#toast button{pointer-events:auto}
 td.wrap{white-space:normal}
+/* the depth chart's eight zooms on a narrow page: one line across the panel, each an equal part of it */
+@media (max-width:700px){
+  #chart .phead{padding-left:8px;padding-right:8px}
+  #zooms{flex:1 1 100%;gap:0} #zooms button{flex:1 1 0;min-width:0;padding:0}
+}

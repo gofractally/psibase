@@ -222,9 +222,33 @@ async function stage1(context, narrow, scheme, tag) {
     await w.until("the 1d candles", async () => (await w.count("#plot svg")) === 1);
     await w.press("#mode button:nth-child(2)");
     await w.until("the depth chart", async () => (await w.text("#ohlc")).includes("Pool") && (await w.text("#ohlc")).includes("Orders"));
-    ok((await w.count("#zooms button")) === 6, "the depth chart's six zooms are not there");
+    ok((await page.locator("#zooms button").allInnerTexts()).join(" ") === "0.5% 1% 2% 5% 10% 25% 50% All", `the depth chart's eight zooms are not there: ${(await page.locator("#zooms button").allInnerTexts()).join(" ")}`);
+    // all eight on one line and in the window, at a phone's width too
+    const zooms = await page.evaluate(() => [...document.querySelectorAll("#zooms button")].map((b) => { const r = b.getBoundingClientRect(); return { top: Math.round(r.top), left: r.left, right: r.right, in: innerWidth }; })); // prettier-ignore
+    ok(zooms.every((z) => z.top === zooms[0].top && z.left >= -0.5 && z.right <= z.in + 0.5), `the zooms are not on one line in the window: ${JSON.stringify(zooms.map((z) => [z.top, Math.round(z.left), Math.round(z.right)]))}`);
     await w.press("#zooms button:nth-child(4)");
     ok((await page.getAttribute("#zooms button:nth-child(4)", "aria-pressed")) === "true", "the zoom pressed is not the zoom shown");
+    // HALF THE PRICE EACH SIDE: the pool's line is seen to be the curve it is. Half way out the sellers' side stands over
+    // the straight line from the price to the edge (it flattens: 7.5% of the edge's height at the middle) and the
+    // buyers' side under it (it steepens: 12.7%); and the orders still step on it.
+    await w.press("#zooms button:nth-child(7)");
+    const drawn = await page.evaluate(() => {
+        const points = (path) => (path.getAttribute("d").match(/-?[\d.]+,-?[\d.]+/g) ?? []).map((s) => s.split(",").map(Number));
+        return ["up", "down"].map((side) => {
+            const pool = points(document.querySelector(`#plot .depth-${side} .poolcurve`)), total = points(document.querySelector(`#plot .depth-${side} .ordersline`)); // prettier-ignore
+            const [x0, y0] = pool[0], [x1, y1] = pool[pool.length - 1], half = (x0 + x1) / 2; // prettier-ignore
+            const [xm, ym] = pool.reduce((a, q) => (Math.abs(q[0] - half) < Math.abs(a[0] - half) ? q : a));
+            const chord = y0 + ((y1 - y0) * (xm - x0)) / (x1 - x0);
+            // (the picture's y grows downward: over the chord is a smaller y)
+            return { off: (chord - ym) / (y0 - y1), high: y0 - y1, steps: total.filter((q, i) => i > 0 && q[0] === total[i - 1][0] && Math.abs(q[1] - total[i - 1][1]) >= 1).length };
+        });
+    });
+    const [buyers, sellers] = drawn;
+    ok(sellers.high > 20 && sellers.off > 0.06 && sellers.off < 0.09, `at 50% the sellers' side of the pool's line is not the curve (over the chord by ${sellers.off.toFixed(3)} of ${sellers.high.toFixed(0)} px; the rule gives 0.075)`);
+    ok(buyers.high > 20 && buyers.off < -0.11 && buyers.off > -0.14, `at 50% the buyers' side of the pool's line is not the curve (under the chord by ${(-buyers.off).toFixed(3)} of ${buyers.high.toFixed(0)} px; the rule gives 0.127)`);
+    ok(buyers.steps > 0 && sellers.steps > 0, `at 50% the orders' steps are not to be seen (buyers ${buyers.steps}, sellers ${sellers.steps})`);
+    if (!narrow) await shot(w, `${tag} depth at 50`);
+    await w.press("#zooms button:nth-child(4)");
     await w.press("#mode button:nth-child(3)");
     await w.until("the pool chart", async () => (await w.count("#plot svg")) === 1 && (await w.count("#punit button")) === 2);
     await w.press("#punit button:nth-child(2)");
