@@ -363,6 +363,11 @@ body {
     padding: 9px 12px;
     min-height: 64px;
 }
+/* A row that cannot be drawn: its words, where the row would be. */
+.unshown {
+    padding: 9px 12px;
+    font-size: 13px;
+}
 .row:hover,
 .row[aria-current="page"] {
     background: var(--muted);

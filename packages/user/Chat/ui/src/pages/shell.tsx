@@ -97,6 +97,19 @@ export const Shell = () => {
     );
 };
 
+/**
+ * WHAT IS DRAWN WHERE DRAWING A ROUTE THREW outside a row (the routes' `errorElement`, ../app.tsx): this page's own
+ * words with the one way on, never the router's screen. Where one pane threw, the rest of the page stays.
+ */
+export const Broken = () => (
+    <div className="nothing" data-testid="broken">
+        <p role="alert">Something went wrong.</p>
+        <Link to="/" className="btn">
+            Back to Chats
+        </Link>
+    </div>
+);
+
 /** What the side of the list shows when no conversation is open (a wide frame only). */
 export const Nothing = () => (
     <div className="nothing" data-testid="nothing">

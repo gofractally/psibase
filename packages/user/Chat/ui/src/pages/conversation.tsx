@@ -22,6 +22,7 @@ import { Link, Outlet, useNavigate, useParams } from "react-router-dom";
 
 import { Account } from "@/components/account";
 import { Composer } from "@/components/composer";
+import { Drawn, NoMessage } from "@/components/drawn";
 import { Face, GroupFace } from "@/components/face";
 import { Message } from "@/components/message";
 import { useChat, useEvent, useInfo, useThread } from "@/hooks/use-chat";
@@ -169,7 +170,8 @@ const Conversation = ({ conv }: { conv: Hex }) => {
         for (const line of thread.messages) {
             const at = ms(line.sent_ms);
             const key = dayKey(at);
-            if (key !== day) out.push({ day: (day = key), at });
+            // (A line whose time is no date has no day of its own: it stands where the plugin put it, under the day before it.)
+            if (key && key !== day) out.push({ day: (day = key), at });
             out.push(line);
         }
         return out;
@@ -266,7 +268,9 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                                 <span>{dayName(row.at)}</span>
                             </li>
                         ) : (
-                            <Message key={row.id} conv={conv} line={row} group={info?.group ?? false} request={request} onReply={setReply} onJump={jump} onError={setError} />
+                            <Drawn key={row.id} of={row} instead={<NoMessage id={row.id} />}>
+                                <Message conv={conv} line={row} group={info?.group ?? false} request={request} onReply={setReply} onJump={jump} onError={setError} />
+                            </Drawn>
                         ),
                     )}
                 </ol>

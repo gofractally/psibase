@@ -8,6 +8,7 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { Account } from "@/components/account";
+import { Drawn, NoRow } from "@/components/drawn";
 import { Face, GroupFace } from "@/components/face";
 import { type Conversations, useChat } from "@/hooks/use-chat";
 import { sameAccount } from "@/lib/account";
@@ -128,14 +129,18 @@ export const ConversationList = ({ list }: { list: Conversations }) => {
                     <p className="muted pad small">From people who are not in your contacts. They are not told whether you read this.</p>
                     <ul>
                         {requests.map((line) => (
-                            <Request key={line.conv} line={line} />
+                            <Drawn key={line.conv} of={line} instead={<NoRow words="This request cannot be shown." />}>
+                                <Request line={line} />
+                            </Drawn>
                         ))}
                     </ul>
                 </section>
             )}
             <ul data-testid="conversations">
                 {lines.map((line) => (
-                    <Row key={line.conv} line={line} open={line.conv === conv} />
+                    <Drawn key={line.conv} of={line} instead={<NoRow words="This conversation cannot be shown." />}>
+                        <Row line={line} open={line.conv === conv} />
+                    </Drawn>
                 ))}
             </ul>
             {!list.loading && !list.error && lines.length + requests.length === 0 && (

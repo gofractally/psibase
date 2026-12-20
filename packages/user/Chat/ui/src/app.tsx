@@ -16,7 +16,7 @@ import { ConversationPage, Opened } from "@/pages/conversation";
 import { Gate, Starting } from "@/pages/gate";
 import { InfoPage } from "@/pages/info";
 import { NewGroup, NewMessage } from "@/pages/new";
-import { Nothing, Shell } from "@/pages/shell";
+import { Broken, Nothing, Shell } from "@/pages/shell";
 import type { ChatPlugin } from "@/plugin";
 import type { ChatReads, Live, Standing } from "@/reads";
 import type { Rtc } from "@/rtc/types";
@@ -26,19 +26,28 @@ export const routes: RouteObject[] = [
     {
         path: "/",
         element: <Shell />,
+        // WHATEVER THROWS WHILE A ROUTE IS DRAWN is said in this page's own words (`Broken`), never on the router's
+        // screen: here for the frame itself, and below for what the frame holds.
+        errorElement: <Broken />,
         children: [
-            { path: "", element: <Nothing /> },
-            { path: "new", element: <NewMessage /> },
-            { path: "new-group", element: <NewGroup /> },
             {
-                path: "c/:conv",
-                element: <Opened />,
+                // (No address of its own.) What throws in the pane beside the list is said in that pane: the list stays.
+                errorElement: <Broken />,
                 children: [
-                    { path: "", element: <ConversationPage /> },
-                    { path: "info", element: <InfoPage /> },
+                    { path: "", element: <Nothing /> },
+                    { path: "new", element: <NewMessage /> },
+                    { path: "new-group", element: <NewGroup /> },
+                    {
+                        path: "c/:conv",
+                        element: <Opened />,
+                        children: [
+                            { path: "", element: <ConversationPage /> },
+                            { path: "info", element: <InfoPage /> },
+                        ],
+                    },
+                    { path: "*", element: <Nothing /> },
                 ],
             },
-            { path: "*", element: <Nothing /> },
         ],
     },
 ];

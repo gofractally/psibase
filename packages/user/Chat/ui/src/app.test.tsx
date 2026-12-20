@@ -20,7 +20,7 @@ import { LIST_PAGE, THREAD_MAX, THREAD_PAGE } from "@/hooks/use-chat";
 import { type Vault, vaultSeedStore } from "@/identity";
 import { ATTACHMENT_CAP } from "@/lib/attachments";
 import type { CallLine, ConvInfo, Hex } from "@/plugin";
-import type { Live, ThreadPage } from "@/reads";
+import type { ListName, ListPage, Live, Place, ThreadPage } from "@/reads";
 import type { CallMedia, Rtc } from "@/rtc/types";
 import { DAY, FakePlugin, NOON, hex16, pictureHash, worded } from "@/test/fake-plugin";
 import { unanswered } from "@/test/unanswered";
@@ -2301,5 +2301,146 @@ describe("the seed that is open is another account's", () => {
         expect(find("list")).toBeNull();
         expect(plugin.made("unlock")).toHaveLength(handed);
         expect(await left()).toEqual([]);
+    });
+});
+
+// ------------------------------------------------ what cannot be drawn
+
+/**
+ * The largest time the plugin's u64 can say, 2^64-1. The reader hands it as a bigint and ../reads-live.ts hands on the
+ * number of it (the fake plugin stands behind that): no date can be made of it.
+ */
+const NO_DATE = Number(2n ** 64n - 1n);
+
+describe("what somebody else wrote and cannot be drawn", () => {
+    /** The rows of the open thread, in order: a day by its name, a line by what it says. */
+    const thread = () => Array.from(document.querySelectorAll(".thread > li"), (li) => (li.matches('[data-testid="day"]') ? `day: ${text(li)}` : text(li.querySelector(".text") ?? li)));
+    /** The rows of a list, in order: a row by its conversation, one that is not drawn by its words. */
+    const listed = (id: string) => Array.from(find(id)!.querySelectorAll("li"), (li) => li.querySelector<HTMLElement>("[data-conv]")?.dataset.conv ?? li.getAttribute("data-conv") ?? text(li));
+    const ring = (state: string, more: Partial<CallLine> = {}): CallLine => ({ call: hex16(0xc1), conv: hex16(1), from: "bob", video: false, state: state as CallLine["state"], reason: "", verified: false, peers: [{ account: "bob", cid: "c1", verified: false }], ...more });
+
+    it("shows no time for a line whose time is no date, gives it no day of its own, and leaves it where the plugin put it", async () => {
+        const plugin = alice().dm(1, "bob");
+        const first = plugin.say(1, "bob", "before everything", NO_DATE);
+        plugin.say(1, "bob", "are you there?", NOON - DAY);
+        const lost = plugin.say(1, "bob", "at no time", NO_DATE);
+        plugin.say(1, "bob", "", NO_DATE, { kind: "missed", note: "voice" });
+        plugin.say(1, "bob", "still yesterday", NOON - DAY + 60_000);
+        plugin.say(1, "bob", "lunch?", NOON - 5000);
+        const last = plugin.say(1, "bob", "at one", NOON - 4000);
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(thread()).toEqual(["before everything", "day: Yesterday", "are you there?", "at no time", "Missed call from @bob", "still yesterday", "day: Today", "lunch?", "at one"]);
+        // No time is drawn for the three; the others have theirs.
+        expect([bubble(first.id), bubble(lost.id), find("system-line")].map((line) => line!.querySelector("time"))).toEqual([null, null, null]);
+        expect(text(bubble(last.id)!.querySelector("time"))).toMatch(/^\d\d:\d\d$/);
+        expect(text(find("conversation"))).not.toMatch(/Invalid Date|NaN/);
+    });
+
+    it("shows no time in the list for a conversation whose last line's time is no date", async () => {
+        const plugin = talking();
+        plugin.say(2, "carol", "from the end of time", NO_DATE);
+        await show(plugin);
+        expect([text(row(2)!.querySelector(".row-last")), text(row(2)!.querySelector("time"))]).toEqual(["from the end of time", ""]);
+        expect(text(row(1)!.querySelector("time"))).toMatch(/^\d\d:\d\d$/);
+    });
+
+    it("says no size of a file whose size is none", async () => {
+        const plugin = talking();
+        const file = (index: number, size: number) => ({ index, name: `file-${index}.pdf`, mime: "application/pdf", size });
+        plugin.say(1, "bob", "three files", NOON - 3000, { attachments: [file(0, -5), file(1, NaN), file(2, 812)] });
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(all("attachment-file").map((chip) => [text(chip.querySelector(".file-name")), chip.querySelector("small.muted")?.textContent ?? null])).toEqual([
+            ["file-0.pdf", null],
+            ["file-1.pdf", null],
+            ["file-2.pdf", "812 B"],
+        ]);
+    });
+
+    it("says of a message that cannot be drawn that it cannot be shown, and every other row stays", async () => {
+        const plugin = talking();
+        // (What a line holds is the plugin's to type. One that is not so: reactions that are no list, and a group's line about nobody.)
+        const odd = plugin.say(1, "bob", "with reactions that are no list", NOON - 3000, { reactions: null as never });
+        plugin.say(1, "bob", null as never, NOON - 2500, { kind: "group", note: "added" });
+        plugin.say(1, "bob", "and one after them", NOON - 2000);
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(thread()).toEqual(["day: Yesterday", "are you there?", "yes", "day: Today", "lunch?", "at one", "This message cannot be shown.", "This message cannot be shown.", "and one after them"]);
+        expect([find("broken"), !!composer(), rowsOf()]).toEqual([null, true, [hex16(1), hex16(3), hex16(2)]]);
+        // The plugin says the line again, whole: it is drawn.
+        await say(() => {
+            odd.reactions = [];
+            plugin.told();
+        });
+        expect(thread().slice(-3)).toEqual(["with reactions that are no list", "This message cannot be shown.", "and one after them"]);
+    });
+
+    it("says of a conversation and of a request that cannot be drawn that they cannot be shown, and every other row stays", async () => {
+        const plugin = talking().dm(8, "erin", { request: true }).dm(9, "frank", { request: true });
+        plugin.say(8, "erin", "hello?", NOON - 1000);
+        // (A request whose last line is no text, and a group whose name is none.)
+        plugin.say(9, "frank", { no: "text" } as never, NOON - 900);
+        plugin.conv(hex16(3)).title = null as never;
+        await show(plugin);
+        expect([listed("requests"), listed("conversations")]).toEqual([
+            ["This request cannot be shown.", hex16(8)],
+            [hex16(1), "This conversation cannot be shown.", hex16(2)],
+        ]);
+        expect(find("broken")).toBeNull();
+    });
+
+    it("does not draw a call whose state it has no words for, and draws it once it has", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        for (const state of ["on-hold", "constructor", ""]) {
+            await say(() => plugin.emit("call", ring(state)));
+            expect([state, all("call").length, all("unshown").length, find("broken"), !!find("conversation")]).toEqual([state, 0, 0, null, true]);
+        }
+        await say(() => plugin.emit("call", ring("active")));
+        expect(find("call")!.dataset.state).toBe("active");
+    });
+
+    it("says of a call that cannot be drawn that it cannot be shown, and the rest of the page stays", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        await say(() => plugin.emit("call", ring("ringing-in", { peers: undefined as never })));
+        expect([all("unshown").map((it) => text(it)), all("call").length, find("broken"), !!find("conversation"), rowsOf().length]).toEqual([["This call cannot be shown."], 0, null, true, 3]);
+        // The plugin says it again, whole: it is drawn.
+        await say(() => plugin.emit("call", ring("ringing-in")));
+        expect([all("unshown").length, find("call")?.dataset.state]).toEqual([0, "ringing-in"]);
+    });
+
+    it("says that something went wrong where what throws is no row: in the pane that threw, with the list beside it and the way back", async () => {
+        const plugin = talking();
+        // (A group whose name is none: its row cannot be drawn, and neither can the head of its conversation.)
+        plugin.conv(hex16(3)).title = null as never;
+        await show(plugin, `/c/${hex16(3)}`);
+        const broken = find("broken", find("pane-main")!)!;
+        expect([text(broken.querySelector('[role="alert"]')), text(broken.querySelector("a"))]).toEqual(["Something went wrong.", "Back to Chats"]);
+        expect(rowsOf()).toEqual([hex16(1), hex16(2)]);
+        await press(broken.querySelector("a"));
+        expect([find("broken"), !!find("nothing")]).toEqual([null, true]);
+        await press(row(1));
+        expect(find("conversation")!.dataset.conv).toBe(hex16(1));
+    });
+
+    it("and where the whole page cannot be drawn: in its own words, never on the router's screen", async () => {
+        /** A plugin whose list holds a row that is none: nothing a row's own frame could catch. */
+        class Odd extends FakePlugin {
+            list(_which: ListName, _first: number, _after: Place | null, tell: (now: Live<ListPage>) => void) {
+                tell({ data: { rows: [null as never], more: false, next: null }, error: undefined, pending: false, followed: true });
+                return () => undefined;
+            }
+        }
+        await show(new Odd("alice").ready());
+        expect([text(find("broken")?.querySelector('[role="alert"]') ?? null), find("shell")]).toEqual(["Something went wrong.", null]);
+        expect(text()).not.toContain("Unexpected Application Error");
+    });
+});
+
+describe.each(NAMES)("a call, signed in with a %s name", (_kind, user) => {
+    it("names who else is in it, and never the person's own account, which the plugin names by its number", async () => {
+        const plugin = new FakePlugin(user).ready().dm(1, "bob");
+        await show(plugin);
+        await say(() => plugin.emit("call", { call: hex16(0xc1), conv: hex16(1), from: plugin.me, video: false, state: "ringing-out", reason: "", verified: false, peers: [{ account: plugin.me, cid: "c0", verified: false }, { account: "bob", cid: "c1", verified: false }] }));
+        expect(accountsIn(find("call"))).toEqual(["bob"]);
     });
 });
