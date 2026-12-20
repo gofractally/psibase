@@ -7,8 +7,8 @@
 //
 // WHAT IS KEPT, in this origin's local storage, PER ACCOUNT: which apps are
 // open, in the order they were opened, where each was (its last route), and
-// the account's favourite apps once it has edited them, and the welcome it
-// is in the middle of. An account never sees another's.
+// the welcome it is in the middle of. An account never sees another's. (What
+// a device kept of the stars of before is carried as it is: `favs`, below.)
 
 /** An account's name, and so a label of a host name: nothing else is made into an address. */
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";

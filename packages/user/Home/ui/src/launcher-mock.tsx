@@ -7,7 +7,8 @@
 // THE NETWORK'S BUTTON OPENS HOME'S OWN PANEL (net-panel.ts): THE OPEN APPS, the one most recently in front first, each
 // with its close, as Home's page draws and keeps them (open-apps.ts). An app is open here from the first press on it
 // until its close: its page is a stand-in of the mock's own that stays as it was left while another app is in front
-// ("Next page" turns it), and a close takes it away, so that the app opens at its first page again. What the mock
+// ("Next page" turns it; where it is at is kept as the dock's desk keeps an app's place), and a close takes it away
+// and keeps nothing of where it was, so that the app opens at its first page again. What the mock
 // holds of each open app is noted on the page (`data-open`). The account's button is a picture: it opens nothing.
 //
 // ACTING IN THE BACKGROUND is here too, as Home will have it: the question's sheet (background.tsx) over the stage,
@@ -253,22 +254,25 @@ const lineOf = (app: string) => apps.find((one) => one.app === app)?.about ?? li
 // page beside it. A frame here is the mock's stand-in for an app's page: which page it is at, and a press that turns it.
 const books: Books<HTMLElement, { path: string }> = { frames: new Map(), titles: new Map(), heights: new Map(), greeted: new Map(), silent: new Set(), slots: new Map(), left: new Set() };
 const PAGE_TALL = 600;
+/** Where each app was, as the dock's desk keeps it for the next time the app is loaded (here: which page). A close keeps nothing of it. */
+const places = new Map<string, number>();
 const pageOf = (frame: HTMLElement) => Number(frame.dataset.page);
 const turnTo = (frame: HTMLElement, page: number) => {
     const app = frame.dataset.frame ?? "";
     frame.dataset.page = String(page);
+    places.set(app, page);
     frame.replaceChildren(el("p", { class: "mock-page" }, `Page ${page}`), el("button", { class: "press quiet mock-next", type: "button" }, "Next page"));
     // (What a page says of itself, as an app's page says it to the dock.)
     books.titles.set(app, `Page ${page}`);
     books.heights.set(app, PAGE_TALL * page);
 };
-/** The app's page is loaded: a new frame, at its first page. */
+/** The app's page is loaded: a new frame, where the app was (its first page, where nothing is kept of that). */
 const load = (app: string) => {
     const frame = el("section", { class: "mock-frame", "data-frame": app });
     books.frames.set(app, frame);
     books.slots.set(app, { path: "/" });
     books.greeted.set(app, 1);
-    turnTo(frame, 1);
+    turnTo(frame, places.get(app) ?? 1);
     $("mock-frames").append(frame);
 };
 const open = openApps<HTMLElement, { path: string }>({
@@ -277,7 +281,7 @@ const open = openApps<HTMLElement, { path: string }>({
     forget: () => undefined,
     front,
     onTop: () => undefined,
-    unkept: () => undefined,
+    unkept: (app) => void places.delete(app),
     home: () => home(),
     draw: () => draw(),
 });
@@ -294,9 +298,12 @@ const show = (app: string) => {
 const openAtStart = () => {
     for (const app of [...books.frames.keys()]) open.drop(app);
     open.clear();
+    places.clear();
     if (PLAIN || ARRANGED_SINCE) return;
     for (const app of OPEN_AT_START) load(app);
-    for (const app of [...OPEN_AT_START].reverse()) open.seen(app);
+    // (The last of them was loaded behind and has not been in front, as an app the dock loads for somebody who reaches
+    // the person: it stands after those that were.)
+    for (const app of OPEN_AT_START.slice(0, -1).reverse()) open.seen(app);
 };
 
 // ---------------------------------------------------------------------------------------------------------
