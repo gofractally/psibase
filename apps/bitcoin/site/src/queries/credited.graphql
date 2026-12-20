@@ -1,0 +1,3 @@
+query($outpoints: [String!]!) {
+  credited(outpoints: $outpoints)
+}

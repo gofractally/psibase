@@ -6,8 +6,9 @@ import { AddressText, CopyButton, Notice, PrimaryButton, Row, Screen, Section } 
 import { useBridge } from "@/hooks/use-bridge";
 import { useWallet } from "@/hooks/use-wallet";
 import { AmountError, formatBtc, parseBtc } from "@/lib/bitcoin/format";
-import { bridgeNetworkName } from "@/lib/bridge";
+import { bridgeNetworkName, depositFeeText } from "@/lib/bridge";
 import { bridgePlugin } from "@/lib/bridge-plugin";
+import { dateText } from "@/lib/words";
 
 import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
@@ -34,8 +35,8 @@ export const MoveIn = () => {
         if (!amountText.trim() || !state) return {};
         try {
             const sats = parseBtc(amountText);
-            if (sats < BigInt(state.min_deposit))
-                return { error: `The smallest amount the bridge takes is ${formatBtc(BigInt(state.min_deposit))}.` };
+            if (sats < state.minDeposit)
+                return { error: `The smallest amount the bridge takes is ${formatBtc(state.minDeposit)}.` };
             return { sats };
         } catch (e) {
             return { error: e instanceof AmountError ? e.message : "Enter an amount." };
@@ -102,7 +103,7 @@ export const MoveIn = () => {
                             <Row label="Counts after">
                                 {state.required} confirmation{state.required === 1 ? "" : "s"} on Bitcoin
                             </Row>
-                            <Row label="Bridge fee">{state.deposit_fee_bps / 100}% of the amount</Row>
+                            <Row label="Bridge fee">{depositFeeText(state, dateText)}</Row>
                         </div>
                         <p className="text-muted-foreground mt-2 text-sm">
                             The deposit address is yours alone: whatever is paid to it is held for your account and for

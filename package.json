@@ -32,6 +32,7 @@
             "packages/user/Invite/ui",
             "packages/user/Mining/ui",
             "packages/user/Profiles/ui",
+            "packages/user/Psi/ui",
             "packages/user/Forum/ui",
             "packages/user/Chat/ui",
             "packages/user/Ex/ui",
