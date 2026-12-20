@@ -2,7 +2,8 @@
 // headless, as a person would: the switch "Notifications" at the top of the list of alerts while they were never
 // asked, the browser's own question, the same switch in Settings with one switch for each app under it, and what is
 // raised while the window is out of sight; at a wide window and on a phone, in light and in dark. Then a person who
-// refuses the browser's question, and a browser that has no such notifications.
+// refuses the browser's question, and a browser that has no such notifications. And where every app REFUSED Home's
+// question at first (the page's `#badges-none`): what an app says after it has said what it holds is raised.
 //
 //   node e2e/notify-mock.mjs <chromium|webkit> [the page's file] [a folder for pictures | none]
 //
@@ -39,7 +40,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { hashedName, kindOf, numberText, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 import { pressOn, until } from "./launcher-steps.mjs";
-import { none, refused, walk } from "./notify-steps.mjs";
+import { none, refused, unanswered, walk } from "./notify-steps.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [engine, file = path.join(here, "..", "mock-dist", "index.html"), shotsArg = "none"] = process.argv.slice(2);
@@ -189,7 +190,7 @@ const ready = async (page, counting) => {
     await until(page, (counting) => Object.keys(JSON.parse(document.documentElement.dataset.badges).counts).length >= counting && Boolean(document.querySelector("#track .slot")), counting);
 };
 /** A person's browser at the page, and what the steps need of this runner. */
-const open = async (browser, { width, height, scheme = "light", touch = false, tag, who, device }) => {
+const open = async (browser, { width, height, scheme = "light", touch = false, tag, who, device, state = "", counting = SAMPLE.counting }) => {
     const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, deviceScaleFactor: 2, hasTouch: touch, isMobile: false });
     await context.addInitScript(played, device);
     const page = await context.newPage();
@@ -202,8 +203,8 @@ const open = async (browser, { width, height, scheme = "light", touch = false, t
     page.on("request", (request) => {
         if (request.url().split("#")[0] !== address && !request.url().startsWith("data:")) errors.push(`a request went out: ${request.url()}`);
     });
-    await page.goto(`${address}#as/${encodeURIComponent(who.me)}`);
-    await ready(page, SAMPLE.counting);
+    await page.goto(`${address}#${state}as/${encodeURIComponent(who.me)}`);
+    await ready(page, counting);
     const frame = (app) => `#mock-frames .mock-frame[data-frame="${app}"]`;
     /** A press on the strip at the page's foot (the world's, not a person's in Home): its other presses are turned to first, where the one wanted is not shown. */
     const strip = async (set, id, what) => {
@@ -272,6 +273,10 @@ const hashed = { me: hashedName("nf5") };
 const [DESK, PHONE] = [{ width: 1280, height: 900 }, { width: 390, height: 844, touch: true }];
 const NEVER_ASKED = { permission: "default", none: false };
 const HAS_NONE = { permission: "default", none: true };
+/** A browser the person allowed before, and Home's switch never turned off: on. */
+const ALLOWED = { permission: "granted", none: false };
+/** The page where no app says a badge when Home asks: each refuses the question, and no icon has a count. */
+const UNANSWERED = { state: "badges-none/", counting: 0 };
 
 /** The parts of the walk: each a person's browser of its own, that has kept nothing. */
 const parts = [
@@ -283,6 +288,8 @@ const parts = [
     part("390 light, refused, a hashed name", { ...PHONE, scheme: "light", tag: "phone-light-refused", who: hashed, device: NEVER_ASKED }, refused),
     part("1280 light, a browser with no notifications, a hashed name", { ...DESK, scheme: "light", tag: "desk-light-none", who: hashed, device: HAS_NONE }, none),
     part("390 dark, a browser with no notifications, a readable name", { ...PHONE, scheme: "dark", tag: "phone-dark-none", who: readable, device: HAS_NONE }, none),
+    part("1280 dark, every app refused Home's question at first, a readable name", { ...DESK, scheme: "dark", tag: "desk-dark-unanswered", who: readable, device: ALLOWED, ...UNANSWERED }, unanswered),
+    part("390 light, every app refused Home's question at first, a hashed name", { ...PHONE, scheme: "light", tag: "phone-light-unanswered", who: hashed, device: ALLOWED, ...UNANSWERED }, unanswered),
 ];
 
 let browser;

@@ -452,3 +452,18 @@ export async function none(t) {
     check(pane.apps.length === s.apps.length && pane.apps.every((one) => one.checked === "true") && same(pane.apps.map((one) => one.name), s.apps.map(name)), `one switch for each app, on (${pane.apps.length})`);
     await t.picture("settings-none");
 }
+
+// ---------------------------------------------------------------------------------------------------------
+// EVERY APP REFUSED HOME'S QUESTION AT FIRST (the page's `#badges-none`), in a browser the person allowed before. An app
+// then says what it holds, as a plugin does once it has read the account's data, and after that one notice: what it
+// says first is where Home starts from, and the notice after it is news.
+// ---------------------------------------------------------------------------------------------------------
+export async function unanswered(t) {
+    const { check, sample: s } = t;
+    const [first] = s.arrivals;
+    t.pressed = 0;
+    await t.device.hide();
+    const raised = (await oneMore(t)) ?? [];
+    await t.device.show();
+    check(raised.length === 1 && same([raised[0].title, raised[0].body], [t.names[first.app], `${first.title}\n${first.text}`]), `an app that refused Home's question at first says what it holds and then a notice: the notice is raised, out of sight (${raisedSays(raised)})`);
+}

@@ -114,6 +114,8 @@ const FAULTS = [
     { name: "the page tells the notifier the switch is on, whatever is kept", file: MOCK, find: "    switchedOff: () => notifyKept.off(),", put: "    switchedOff: () => false," },
     { name: "raised though the person refused", file: CORE, find: ON_ONLY, put: `notifyState(device, deps.switchedOff()) === "ask"` },
     { name: "the notifier reads the browser's word without looking whether it has one", file: CORE, find: DEVICE, put: `${DEVICE}            void (device as Device).permission;\n` },
+    // (An app whose first answer was a refusal: what it says first is where Home starts from, and announces nothing.)
+    { name: "an app that refused Home's question says a notice as the first thing it says", file: MOCK, find: "    saysFirst(app);\n", put: "" },
 
     // ---- a press on a notification ----
     { name: "a notice is opened as it is raised, before any press", file: CORE, find: "                        made.close?.();\n                    };\n", put: "                        made.close?.();\n                    };\n                    (made.onclick as () => void)();\n" },

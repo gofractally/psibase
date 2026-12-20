@@ -50,7 +50,9 @@
 //   (none)                 the sample: a folder, two pages, and three apps open behind Home
 //   #as/<account>          the sample, signed in as that account, in that spelling
 //   #signed-out            nobody is signed in: no bell, no home screen, and no app is asked anything
-//   #badges-none           the sample, and no app says a badge
+//   #badges-none           the sample, and no app says a badge when Home asks (each refuses the question, as a
+//                          plugin that has not read the account's data yet; "Notice" then has an app say what it
+//                          holds, and after it one notice). `#badges-none/as/<account>`: as that account.
 //                          (these three are read when the page is loaded, not when the fragment changes)
 //   #plain                 the launcher as a new person meets it: nothing kept, no app open
 //   #starred               a person who had starred apps before the home screen could be arranged, and never arranged
@@ -129,12 +131,12 @@ import { STORE_APP, type StoreCard } from "./store";
 import { websiteRow } from "./website";
 
 const hooks = dummy.hooks;
-/** `#as/<account>` in the address (read when the page is loaded): the sample's person is this account, in this spelling. */
-const AS = /^#as\/(.+)$/.exec(location.hash)?.[1];
+/** `#as/<account>` in the address (read when the page is loaded): the sample's person is this account, in this spelling. (After `#badges-none` too.) */
+const AS = /^#(?:badges-none\/)?as\/(.+)$/.exec(location.hash)?.[1];
 const AS_ACCOUNT = AS === undefined ? undefined : decodeURIComponent(AS);
-/** `#signed-out`: nobody is signed in. `#badges-none`: no app says a badge. */
+/** `#signed-out`: nobody is signed in. `#badges-none`: no app says a badge when Home asks. */
 const SIGNED_IN = location.hash !== "#signed-out";
-const NO_BADGES = location.hash === "#badges-none";
+const NO_BADGES = /^#badges-none(?:\/as\/.+)?$/.test(location.hash);
 /** `#starred-arranged` in the address (read when the page is loaded): a person who arranged their home screen, had starred apps before, and got two apps since. */
 const ARRANGED_SINCE = location.hash === "#starred-arranged";
 const $ = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
@@ -388,9 +390,18 @@ const blockAt = (time: number) => {
     document.documentElement.dataset.chainTime = String(time);
     dummy.said("chainTime");
 };
+/**
+ * AN APP THAT HAS SAID NOTHING YET (Home's question was refused: `#badges-none`) FIRST SAYS WHAT IT HOLDS, as a plugin
+ * does once it has read the account's data (rust/psibase_client_plugin/src/badge.rs): that say is where Home starts
+ * from, and nothing of it is news. Only what the app says after it is.
+ */
+const saysFirst = (app: string) => {
+    if (!Object.hasOwn(dummy.data.badges, app)) dummy.badgeSay(app, { count: 0, notices: [] });
+};
 /** A NOTICE ARRIVES ("Notice"): the next app in its turn says one more, in a block a little later than the last: one more waits, and its plugin keeps the newest eight. */
 const arrive = () => {
     const { app, title, text, path } = ARRIVALS[arrivals % ARRIVALS.length];
+    saysFirst(app);
     const was = saidBy(app);
     const id = 100 + arrivals++;
     blockAt(dummy.data.chainTime + ARRIVES_AFTER);
