@@ -115,7 +115,8 @@ impl Signer {
     pub fn sign(&self, digest: B256) -> Signature {
         let compact =
             signing_core::sign(&self.seed, self.key, &[0, 0], &hex::encode(digest)).unwrap();
-        let signature = k256::ecdsa::Signature::from_slice(&hex::decode(&compact).unwrap()).unwrap();
+        let signature =
+            k256::ecdsa::Signature::from_slice(&hex::decode(&compact).unwrap()).unwrap();
         let key = verifying_key(&self.public);
         let v = (0..2u8)
             .find(|v| {
@@ -190,7 +191,11 @@ pub fn run() -> Run {
     let deployer = Key::new(DEPLOYER);
     let signers: Vec<Signer> = (1..=3).map(Signer::new).collect();
     let thousand_eth = U256::from(1000) * U256::from(10).pow(U256::from(18));
-    let mut chain = Chain::new(CHAIN_ID, BEACON_GENESIS, &[(deployer.address, thousand_eth)]);
+    let mut chain = Chain::new(
+        CHAIN_ID,
+        BEACON_GENESIS,
+        &[(deployer.address, thousand_eth)],
+    );
 
     // Block 1: the vault, for the three providers' addresses.
     let mut code = creation_code();
@@ -198,7 +203,9 @@ pub fn run() -> Run {
         abi::bytes32(deployment()),
         abi::Value::Fixed(signers.iter().map(|s| abi::address(s.address)).collect()),
     ]));
-    let created = &chain.mine(at(SLOTS[0]), vec![Tx::create(&deployer, code)]).receipts[0];
+    let created = &chain
+        .mine(at(SLOTS[0]), vec![Tx::create(&deployer, code)])
+        .receipts[0];
     assert!(created.success, "the vault was not created");
     let vault = created.created.unwrap();
     // (Not assert_eq: a failure would print both codes.)
@@ -210,8 +217,12 @@ pub fn run() -> Run {
     // Block 2: the deposit.
     let deposit = abi::call("deposit(uint64)", &[abi::uint(depositor())]);
     let value = U256::from(DEPOSIT) * U256::from(UNIT);
-    let deposited =
-        &chain.mine(at(SLOTS[1]), vec![Tx::call(&deployer, vault, deposit).value(value)]).receipts[0];
+    let deposited = &chain
+        .mine(
+            at(SLOTS[1]),
+            vec![Tx::call(&deployer, vault, deposit).value(value)],
+        )
+        .receipts[0];
     assert!(deposited.success, "the deposit failed");
 
     // The batch: one payment. Its hash is keccak-256 of each payment's
@@ -252,8 +263,12 @@ pub fn run() -> Run {
             ),
         ],
     );
-    let executed =
-        &chain.mine(at(SLOTS[2]), vec![Tx::call(&deployer, vault, calldata.clone())]).receipts[0];
+    let executed = &chain
+        .mine(
+            at(SLOTS[2]),
+            vec![Tx::call(&deployer, vault, calldata.clone())],
+        )
+        .receipts[0];
     assert!(executed.success, "the batch was not executed");
     // The vault hashed the payments itself, and says what it hashed.
     let event = &executed.logs[executed.log(vault, abi::topic(EXECUTED)).unwrap()];
@@ -280,7 +295,10 @@ pub fn fixture() -> Fixture {
     let (account, account_fact) = evidence::account(&run.chain, 1, run.vault);
     // What the bridge's `init` asks of the vault's account.
     assert_eq!(account_fact.code_hash, RUNTIME_KECCAK.trim());
-    assert_eq!(account_fact.code_hash, hex::encode(keccak256(runtime_code())));
+    assert_eq!(
+        account_fact.code_hash,
+        hex::encode(keccak256(runtime_code()))
+    );
     Fixture {
         vault: hex::encode(run.vault),
         deployment: hex::encode(deployment()),

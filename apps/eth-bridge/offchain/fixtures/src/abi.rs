@@ -14,7 +14,12 @@ pub enum Value {
 }
 
 pub fn uint(n: impl TryInto<U256>) -> Value {
-    Value::Word(n.try_into().ok().expect("an unsigned integer").to_be_bytes())
+    Value::Word(
+        n.try_into()
+            .ok()
+            .expect("an unsigned integer")
+            .to_be_bytes(),
+    )
 }
 pub fn address(a: Address) -> Value {
     Value::Word(a.into_word().0)

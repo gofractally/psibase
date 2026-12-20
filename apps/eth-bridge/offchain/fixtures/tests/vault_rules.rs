@@ -37,7 +37,10 @@ fn the_vault_keeps_its_rules() {
         // A deposit is whole units, for somebody. Plain ETH is not taken.
         assert!(ask(units(1), deposit(123)).is_ok());
         assert_eq!(refused(U256::from(1), deposit(123)), "deposit units");
-        assert_eq!(refused(units(1) + U256::from(1), deposit(123)), "deposit units");
+        assert_eq!(
+            refused(units(1) + U256::from(1), deposit(123)),
+            "deposit units"
+        );
         assert_eq!(refused(units(1), deposit(0)), "deposit units");
         assert!(ask(units(1), vec![]).is_err());
 
@@ -95,7 +98,10 @@ fn the_vault_keeps_its_rules() {
         assert_eq!(refused(U256::ZERO, execute(amount, [&a, &a])), authority);
         assert_eq!(refused(U256::ZERO, execute(amount, [&b, &a])), authority);
         // Another amount than was signed.
-        assert_eq!(refused(U256::ZERO, execute(amount + 1, [&a, &b])), authority);
+        assert_eq!(
+            refused(U256::ZERO, execute(amount + 1, [&a, &b])),
+            authority
+        );
         // A signer and a stranger, in the order of their addresses.
         let stranger = Signer::new(4);
         let other = signed(amount, &stranger);
@@ -107,7 +113,10 @@ fn the_vault_keeps_its_rules() {
         assert_eq!(refused(U256::ZERO, execute(amount, pair)), authority);
         // A signature that is not 65 bytes.
         let short = a[..64].to_vec();
-        assert_eq!(refused(U256::ZERO, execute(amount, [&short, &b])), "signature size");
+        assert_eq!(
+            refused(U256::ZERO, execute(amount, [&short, &b])),
+            "signature size"
+        );
         // More than the vault holds beyond what is already set aside:
         // 1,000,000 units came in and 800,000 are allocated.
         let all = vault::DEPOSIT - vault::PAYMENT;

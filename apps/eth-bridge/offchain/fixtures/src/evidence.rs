@@ -55,11 +55,19 @@ pub fn block(block: &Block) -> BlockFacts {
 
 /// The first log that `emitter` wrote with `topic` in transaction
 /// `transaction` of block `number`, with the proof of its receipt.
-pub fn log(chain: &Chain, number: u64, transaction: usize, emitter: Address, topic: B256) -> Proved {
+pub fn log(
+    chain: &Chain,
+    number: u64,
+    transaction: usize,
+    emitter: Address,
+    topic: B256,
+) -> Proved {
     let sealed = &chain.blocks[number as usize];
     let receipt = &sealed.receipts[transaction];
     assert!(receipt.success, "the transaction failed");
-    let index = receipt.log(emitter, topic).expect("the log is in the receipt");
+    let index = receipt
+        .log(emitter, topic)
+        .expect("the log is in the receipt");
     let log = &receipt.logs[index];
     let proof = ReceiptProof {
         receipts_root: hex::encode(sealed.receipts_root),
