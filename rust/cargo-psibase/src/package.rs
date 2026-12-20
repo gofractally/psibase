@@ -52,22 +52,60 @@ pub struct PsibaseMetadata {
 /// A package's accounts: its services' accounts, then the plain accounts
 /// its root crate names (`accounts = [...]`), each an account's exact
 /// name and none twice.
+///
+/// A hashed account's number does not give its name back, so the name of
+/// each hashed plain account is kept in `names`, where the names of the
+/// hashed services are: `meta.json` lists a hashed account by its name
+/// ([`write_meta`]), and whoever installs the package registers the account
+/// under the name read there.
 fn with_extra_accounts(
     services: &[AccountNumber],
     extra: &[String],
+    names: &mut HashMap<AccountNumber, psibase::AccountName>,
 ) -> Result<Vec<AccountNumber>, anyhow::Error> {
     let mut accounts = services.to_vec();
     for name in extra {
-        let account = AccountNumber::from_exact(name)
+        let named: psibase::AccountName = name
+            .parse()
             .map_err(|_| anyhow!("accounts: {name:?} is not an account name"))?;
+        let account = named.number();
         if accounts.contains(&account) {
             return Err(anyhow!(
                 "accounts: {name} is named twice, or is one of the package's services"
             ));
         }
+        if account.is_hashed() {
+            names.insert(account, named);
+        }
         accounts.push(account);
     }
     Ok(accounts)
+}
+
+/// A package's `meta.json`. Where the package has a hashed account, its
+/// accounts and services are listed by NAME (`names`): the loader refuses
+/// the `#...` of a number for one (rust/psibase/src/package.rs, "meta.json
+/// requires the full account name").
+fn write_meta(
+    out: &mut impl Write,
+    meta: &Meta,
+    names: &HashMap<AccountNumber, psibase::AccountName>,
+) -> Result<(), anyhow::Error> {
+    if names.is_empty() {
+        write!(out, "{}", psio::to_ijson(meta))?;
+    } else {
+        let name = |id: AccountNumber| names.get(&id).copied().unwrap_or_else(|| id.into());
+        let mut document = serde_json::to_value(meta)?;
+        let full_names = |ids: &[AccountNumber]| {
+            ids.iter()
+                .map(|&id| name(id).to_string())
+                .collect::<Vec<_>>()
+        };
+        document["accounts"] = json!(full_names(&meta.accounts));
+        document["services"] = json!(full_names(&meta.services));
+        serde_json::to_writer(out, &document)?;
+    }
+    Ok(())
 }
 
 impl PsibaseMetadata {
@@ -566,7 +604,7 @@ impl<'a> PackageBuilder<'a> {
     fn finish(
         self,
         service_wasms: Vec<(AccountNumber, ServiceSchema, PathBuf)>,
-        names: HashMap<AccountNumber, psibase::AccountName>,
+        mut names: HashMap<AccountNumber, psibase::AccountName>,
         // The UI-events document of each service that declares UI events.
         ui_events: Vec<(AccountNumber, PathBuf)>,
         // The schema of the GraphQL queries of each service that declares
@@ -601,7 +639,7 @@ impl<'a> PackageBuilder<'a> {
         };
 
         let services: Vec<_> = service_wasms.iter().map(|p| p.0).collect();
-        let accounts = with_extra_accounts(&services, &extra_accounts)?;
+        let accounts = with_extra_accounts(&services, &extra_accounts, &mut names)?;
 
         let crate_to_account: HashMap<&str, AccountNumber> = service_crates
             .iter()
@@ -705,19 +743,7 @@ impl<'a> PackageBuilder<'a> {
             let options = SimpleFileOptions::DEFAULT;
             out.start_file("meta.json", options)?;
             let name = |id: AccountNumber| names.get(&id).copied().unwrap_or_else(|| id.into());
-            if names.is_empty() {
-                write!(out, "{}", psio::to_ijson(&meta))?;
-            } else {
-                let mut document = serde_json::to_value(&meta)?;
-                let full_names = |ids: &[AccountNumber]| {
-                    ids.iter()
-                        .map(|&id| name(id).to_string())
-                        .collect::<Vec<_>>()
-                };
-                document["accounts"] = json!(full_names(&meta.accounts));
-                document["services"] = json!(full_names(&meta.services));
-                serde_json::to_writer(&mut out, &document)?;
-            }
+            write_meta(&mut out, &meta, &names)?;
             for (service, info, path) in service_wasms {
                 let service = name(service);
                 out.start_file(
@@ -1039,6 +1065,7 @@ mod tests {
             super::with_extra_accounts(
                 &services,
                 &names.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+                &mut std::collections::HashMap::new(),
             )
         };
         assert_eq!(named(&[]).unwrap(), vec![account!("genesis")]);
@@ -1051,9 +1078,64 @@ mod tests {
             &["not an account"],
             &["genesis"],
             &["psi", "psi"],
+            // No name at all, and a number's text, which is no name.
+            &[""],
+            &["#lahl5g6q6hxia"],
         ] {
             assert!(named(refused).is_err(), "{refused:?}");
         }
+    }
+
+    // A plain account whose name is hashed (`tkbznonku`; every name of 24
+    // characters) is in the package BY ITS NAME: what is written here is
+    // what the installer loads (`psibase::PackagedService`), and it makes
+    // the account under the name it reads. Its number's text there
+    // (`#lahl5g6q6hxia`) is refused by the loader: no package at all.
+    #[test]
+    fn a_hashed_plain_account_is_in_the_package_by_its_name() {
+        use psibase::{account, AccountNumber};
+        let services = [account!("genesis")];
+        let long = "abcdefghijklmnopqrstuvwx";
+        let plain = ["tkaghnhqw", "tkbznonku", long, "tkbznonku+3"];
+        let number = |name: &str| AccountNumber::from_exact(name).unwrap();
+        assert!(!number("tkaghnhqw").is_hashed());
+        assert_eq!(number("tkbznonku").to_string(), "#lahl5g6q6hxia");
+        assert!(long.len() == 24 && number(long).is_hashed());
+
+        let mut names = std::collections::HashMap::new();
+        let accounts = super::with_extra_accounts(
+            &services,
+            &plain.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+            &mut names,
+        )
+        .unwrap();
+        let meta = psibase::Meta {
+            name: "Plain".to_string(),
+            version: "1.0.0".to_string(),
+            scope: "network".to_string(),
+            description: "A package with plain accounts".to_string(),
+            depends: Vec::new(),
+            accounts: accounts.clone(),
+            services: services.to_vec(),
+            exports: Vec::new(),
+        };
+        let mut package = zip::write::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        package
+            .start_file("meta.json", zip::write::SimpleFileOptions::DEFAULT)
+            .unwrap();
+        super::write_meta(&mut package, &meta, &names).unwrap();
+        let mut package = package.finish().unwrap();
+        package.set_position(0);
+
+        let loaded = psibase::PackagedService::new(package).unwrap();
+        assert_eq!(loaded.get_accounts(), accounts);
+        assert_eq!(
+            accounts
+                .iter()
+                .map(|account| loaded.account_name(*account).to_string())
+                .collect::<Vec<_>>(),
+            ["genesis", "tkaghnhqw", "tkbznonku", long, "tkbznonku+3"]
+        );
     }
 
     // A folder's files are listed in the order of their names at every

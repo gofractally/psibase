@@ -3997,8 +3997,124 @@ pub async fn get_installed_manifest(
 ) -> Result<PackageManifest, anyhow::Error> {
     let url = packages::SERVICE
         .url(base_url)?
-        .join(&format!("/manifest?package={}&owner={}", package, owner))?;
+        .join(&manifest_path(package, owner))?;
     crate::as_json(client.get(url)).await
+}
+
+/// A value as it is written into a URL's query (`?key=value`): every byte
+/// but a letter, a digit and `-`, `.`, `_`, `~` as `%XX`, which is what the
+/// node's reader of a query undoes (libraries/psibase/common/src/Rpc.cpp,
+/// `readQueryItem`). An account goes into a query through this: the `#` of
+/// a hashed account's number begins a URL's FRAGMENT, which is never sent,
+/// so the value would arrive empty.
+pub fn query_value(text: &str) -> String {
+    const WRITTEN_AS_IT_IS: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+    percent_encoding::utf8_percent_encode(text, WRITTEN_AS_IT_IS).to_string()
+}
+
+/// Where `packages` serves the schema it holds for `service`.
+pub fn schema_path(service: AccountNumber) -> String {
+    format!("/schema?service={}", query_value(&service.to_string()))
+}
+
+/// Where `packages` serves the manifest of `owner`'s installed package `package`.
+pub fn manifest_path(package: &str, owner: AccountNumber) -> String {
+    format!(
+        "/manifest?package={}&owner={}",
+        query_value(package),
+        query_value(&owner.to_string())
+    )
+}
+
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+
+    /// A query as the C++ services' reader takes it apart
+    /// (libraries/psibase/common/src/Rpc.cpp, `readQueryItem`): items at
+    /// `&`, key and value at the first `=`, `%XX` undone and nothing else.
+    fn read_as_cpp(query: &str) -> Vec<(String, String)> {
+        let plain = |text: &str| {
+            percent_encoding::percent_decode_str(text)
+                .decode_utf8()
+                .unwrap()
+                .into_owned()
+        };
+        query
+            .split('&')
+            .map(|item| {
+                let (key, value) = item.split_once('=').unwrap();
+                (plain(key), plain(value))
+            })
+            .collect()
+    }
+
+    /// The same query as a Rust service's reader takes it apart
+    /// ([`crate::HttpRequest::query`]: form fields, where `+` is a space).
+    fn read_as_rust(path: &str, query: &str) -> Vec<(String, String)> {
+        let request = crate::HttpRequest {
+            target: format!("{path}?{query}").into(),
+            ..Default::default()
+        };
+        let mut items: Vec<(String, String)> = request.query().into_iter().collect();
+        items.sort();
+        items
+    }
+
+    // An account written into the query of a request for a schema or a
+    // manifest reaches the service as the account it is: also a hashed one
+    // (`#...`, which unescaped begins the fragment, and a fragment is not
+    // sent), also a numbered one (`+N`, a space to a reader of form fields).
+    #[test]
+    fn an_account_in_a_query_reaches_the_service_whole() {
+        let base = url::Url::parse("https://packages.psibase.test/").unwrap();
+        let hashed = AccountNumber::from_exact("tkbznonku").unwrap();
+        assert_eq!(hashed.to_string(), "#lahl5g6q6hxia");
+        assert!(!AccountNumber::from_exact("tkaghnhqw").unwrap().is_hashed());
+        for name in [
+            "tkaghnhqw",
+            "tkbznonku",
+            "tkbznonku+3",
+            "abcdefghijklmnopqrstuvwx",
+        ] {
+            let account = AccountNumber::from_exact(name).unwrap();
+            let text = account.to_string();
+
+            let url = base.join(&schema_path(account)).unwrap();
+            assert_eq!((url.path(), url.fragment()), ("/schema", None), "{name}");
+            let query = url.query().unwrap();
+            let sent = vec![("service".to_string(), text.clone())];
+            assert_eq!(read_as_cpp(query), sent, "{name}");
+            assert_eq!(read_as_rust("/schema", query), sent, "{name}");
+
+            // A package's name is text: whatever it holds stays its own.
+            for package in ["Tokens", "a b&owner=x#y+z%41"] {
+                let url = base.join(&manifest_path(package, account)).unwrap();
+                assert_eq!((url.path(), url.fragment()), ("/manifest", None), "{name}");
+                let query = url.query().unwrap();
+                assert_eq!(
+                    read_as_cpp(query),
+                    [
+                        ("package".to_string(), package.to_string()),
+                        ("owner".to_string(), text.clone())
+                    ],
+                    "{name} {package}"
+                );
+                assert_eq!(
+                    read_as_rust("/manifest", query),
+                    [
+                        ("owner".to_string(), text.clone()),
+                        ("package".to_string(), package.to_string())
+                    ],
+                    "{name} {package}"
+                );
+            }
+        }
+    }
 }
 
 /// Where `x-packages` keeps the manifest of the node-local package whose
