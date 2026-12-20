@@ -227,9 +227,24 @@ input[data-form-type="other"]::-webkit-contacts-auto-fill-button {
 .coin-turn .coin-face {
     backface-visibility: hidden;
     -webkit-backface-visibility: hidden;
+    /*
+     * THE SIDE THAT FACES AWAY IS ALSO NOT DRAWN BY THE WALLET'S OWN WORD,
+     * from the moment the coin is edge-on (0.095 s into its 0.7 s turn, by
+     * the turn's curve). A coin then shows one side and only one even
+     * where an engine draws a face that is turned away (Playwright's
+     * headless WebKit does, in the plainest case).
+     */
+    transition: visibility 0s linear 0.095s;
 }
 .coin-face-back {
     transform: rotateY(180deg);
+}
+.coin-turn .coin-face-back,
+.coin-turns[data-over] .coin-turn .coin-face {
+    visibility: hidden;
+}
+.coin-turns[data-over] .coin-turn .coin-face-back {
+    visibility: visible;
 }
 
 /* How long a large coin's back still shows: a ring that runs out. Drawn only; the page counts nothing by it. */
@@ -263,7 +278,8 @@ input[data-form-type="other"]::-webkit-contacts-auto-fill-button {
     }
 }
 @media (prefers-reduced-motion: reduce) {
-    .coin-turn {
+    .coin-turn,
+    .coin-turn .coin-face {
         transition: none;
     }
     .coin-ring,

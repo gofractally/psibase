@@ -13,6 +13,11 @@
 //   3. THAT THIS WALK CAN SEE WHAT IT SAYS IS NOT THERE: the same drawing put in the page as MARKUP does ask for its
 //      outside image and does run its script; and as a bare image outside the wallet's box it does move what is
 //      around it. (If either were not seen, 1 and 2 would say nothing.)
+//   4. THE TURN, as each engine draws it: a coin of a row and a large coin show their front; turned (the mark the
+//      page sets on a coin that is turned), they show their back and nothing of the front; turned back, the front
+//      again. By the colour drawn at a point of the coin, held against a patch of each side's colour beside it.
+//      And the side that faces away is left undrawn by the wallet's own rule: Playwright's headless WebKit draws a
+//      face that is turned away, so the engine is not counted on for it.
 //
 // At a desk's width and at a phone's. No chain is needed: the page is served here, on this machine, at a port the
 // system picks, and every request it gets is counted.
@@ -57,6 +62,10 @@ const cases = Object.fromEntries(
 );
 for (const name of ["row", "large", "mark", "halves"]) if (!cases[name]) throw new Error(`src/fixtures/coin.guard.html has no case ${name}`);
 const SRC = /src="data:image\/svg\+xml;base64,[^"]*"/g;
+// The colour of each side of the kept markup's coins: the plain drawing's, and the wallet's own disc behind it.
+const FRONT_COLOUR = /fill="(#[0-9a-f]+)"/.exec(Buffer.from(/src="data:image\/svg\+xml;base64,([^"]*)"/.exec(cases.row)[1], "base64").toString("utf8"))?.[1];
+const BACK_COLOUR = /coin-face-back[^>]*>.*?background-color:([^;"]+)/.exec(cases.row)?.[1];
+if (!FRONT_COLOUR || !BACK_COLOUR) throw new Error("src/fixtures/coin.guard.html: the colours of a row's coin were not found");
 const srcOf = (svg) => `src="data:image/svg+xml;base64,${Buffer.from(svg, "utf8").toString("base64")}"`;
 
 /** What an issuer must never get onto the page. `tag` says which page's drawing asked. */
@@ -83,6 +92,9 @@ html { font-size: 16px; } body { margin: 0; font: 16px/1.3 sans-serif; }
 .row { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr); align-items: start; gap: 4px 12px; padding: 10px 14px; }
 .head { display: flex; align-items: center; gap: 8px; padding: 6px 8px; }
 .stage { display: flex; flex-direction: column; align-items: center; gap: 24px; padding: 24px 16px; }
+.patch { width: 24px; height: 24px; }
+/* (The classes of the shared theme that the wallet's own disc, a coin's back here, is drawn with: stood in for.) */
+.flex { display: flex; } .size-full { width: 100%; height: 100%; } .items-center { align-items: center; } .justify-center { justify-content: center; } .rounded-full { border-radius: 9999px; } .text-white { color: #fff; }
 </style></head><body>
 <p id="before">before</p>
 <div class="row" id="row">${put(row)}<div id="row-words">psi</div></div>
@@ -90,6 +102,8 @@ html { font-size: 16px; } body { margin: 0; font: 16px/1.3 sans-serif; }
 <div class="head" id="head">${put(cases.mark)}<span id="head-words">@psi</span></div>
 <div class="stage" id="stage">${put(cases.large)}<div id="stage-words">psi</div></div>
 <p id="after">after</p>
+<div class="patch" id="patch-front" style="background-color:${FRONT_COLOUR}"></div>
+<div class="patch" id="patch-back" style="background-color:${BACK_COLOUR}"></div>
 ${inline}
 </body></html>`;
 };
@@ -189,6 +203,44 @@ for (const [where, viewport] of [
     const sizes = plain.coins.map((coin) => coin.split(" ").slice(-2).join(" "));
     check(sizes.join("; ") === `40 40; 40 40; 22 22; ${large} ${large}`, `the wallet's sizes: a row's coin 40, a mark 22, a large coin ${large} (drawn: ${sizes.join("; ")})`);
     await tab.screenshot({ path: path.join(SHOTS, `${ENGINE}-${viewport.width}-plain.png`) });
+
+    // (4) THE TURN, AS THIS ENGINE DRAWS IT. One pixel, a quarter in from a coin's left edge at half its height:
+    // inside the front's drawing and inside the back's disc, clear of the disc's letter.
+    const pixel = async (x, y) => (await tab.screenshot({ clip: { x, y, width: 1, height: 1 } })).toString("base64");
+    const patch = async (id) => {
+        const box = await tab.locator(`#${id}`).boundingBox();
+        return pixel(Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2));
+    };
+    const [frontPatch, backPatch] = [await patch("patch-front"), await patch("patch-back")];
+    check(frontPatch !== backPatch, `the two sides' colours are told apart (${FRONT_COLOUR}, ${BACK_COLOUR})`);
+    for (const [id, what] of [["row", "a row's coin"], ["stage", "a large coin"]]) {
+        const coin = tab.locator(`#${id} .coin`);
+        const box = await coin.boundingBox();
+        const at = [Math.round(box.x + box.width * 0.25), Math.round(box.y + box.height * 0.5)];
+        // (And which side the WALLET'S OWN RULE leaves undrawn: an engine that hides a face turned away is not
+        // counted on, and a back that does not cover the whole coin would let the front's mirror image through.)
+        const sides = () =>
+            coin.evaluate((el) =>
+                ["coin-front", "coin-back"].map((side) => getComputedStyle(el.querySelector(`[data-testid="${side}"]`)).visibility).join(" "),
+            );
+        const front = await pixel(...at);
+        const frontSides = await sides();
+        await coin.evaluate((el) => el.setAttribute("data-over", ""));
+        await tab.waitForTimeout(1100);
+        const back = await pixel(...at);
+        const backSides = await sides();
+        if (id === "stage") await tab.screenshot({ path: path.join(SHOTS, `${ENGINE}-${viewport.width}-turned.png`) });
+        await coin.evaluate((el) => el.removeAttribute("data-over"));
+        await tab.waitForTimeout(1100);
+        const again = await pixel(...at);
+        check(front === frontPatch, `${what} shows its front before it is turned`);
+        check(back === backPatch, `${what}, turned, shows its back and nothing of its front`);
+        check(again === frontPatch, `${what}, turned back, shows its front again`);
+        check(
+            frontSides === "visible hidden" && backSides === "hidden visible" && (await sides()) === "visible hidden",
+            `${what}: the side that faces away is left undrawn by the wallet's own rule (front and back: ${frontSides}; turned: ${backSides})`,
+        );
+    }
 
     // (1) and (2): THE HOSTILE DRAWING, AS THE PAGE SHOWS A COIN.
     await opened("/hostile");
