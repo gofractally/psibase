@@ -170,17 +170,73 @@ fn a_remainder_rests_back() {
             num(&r["fee"]),
             num(&r["rested"])
         ],
-        [3_754_607, 375_522_201, 3_760, 245_393]
+        [3_754_608, 375_522_202, 3_760, 245_392]
     );
-    // The seller receives the bid's quote rounded DOWN; the atom stays in the level's row.
+    // The bid is taken WHOLE (point 6, (a)): the seller receives all the
+    // quote it locked and hands over the base that buys it, 25,521,746 /
+    // 100.25 = 254,581.007 rounded UP. Nothing stays in the level's row.
     assert_eq!(
         transfers(&v, 2)[0],
-        t("ex.ex.19.4298965794", "ex.carol.16.0", 2, "25521745")
+        t("ex.ex.19.4298965794", "ex.carol.16.0", 2, "25521746")
+    );
+    assert_eq!(
+        transfers(&v, 2)[1],
+        t("ex.carol.16.0", "ex.ex.22.1", 1, "254582")
     );
     assert_eq!(
         transfers(&v, 2)[4],
-        t("ex.carol.16.0", "ex.ex.19.4315743006", 1, "245393")
+        t("ex.carol.16.0", "ex.ex.19.4315743006", 1, "245392")
     );
+}
+
+/// POINT 6, (a), by hand: a sell's leg at a bid. The seller who has the
+/// base that buys ALL the bid's quote (its quote over the price, rounded
+/// UP) hands that over and gets all of it; with one atom less he gets his
+/// base's price rounded DOWN.
+#[test]
+fn a_bid_is_taken_whole_or_in_part() {
+    use ex_model::math::{all_base, bid_leg, can_buy, Price};
+    // The tested model's own case: a bid for 300,011 at 149.75 locked
+    // 44,926,648 quote (44,926,647.25 rounded up), which 300,012 base buy
+    // (300,011.005 rounded up).
+    let p = Price { m: 599, x: -2 };
+    let r = 44_926_648;
+    assert_eq!(all_base(r, p), Some(300_012));
+    assert_eq!(bid_leg(r, p, 1_150_000), (300_012, r));
+    assert_eq!(bid_leg(r, p, 300_012), (300_012, r));
+    // One atom under: 300,011 * 149.75 = 44,926,647.25, rounded down.
+    assert_eq!(bid_leg(r, p, 300_011), (300_011, 44_926_647));
+    assert_eq!(bid_leg(r, p, 1), (1, 149));
+    // A quote that divides: 15,000 at 150 is 100 base either way.
+    let even = Price { m: 600, x: -2 };
+    assert_eq!(all_base(15_000, even), Some(100));
+    assert_eq!(bid_leg(15_000, even, 100), (100, 15_000));
+    assert_eq!(bid_leg(15_000, even, 99), (99, 14_850));
+    // A price of whole quote atoms (600 * 2^3 = 4,800): 4,801 quote take 2 base.
+    let high = Price { m: 600, x: 3 };
+    assert_eq!(all_base(4_801, high), Some(2));
+    assert_eq!(bid_leg(4_801, high, 2), (2, 4_801));
+    assert_eq!(bid_leg(4_801, high, 1), (1, 4_800));
+    // The size of it is under one base atom whatever the bid's size. The
+    // smallest: a bid for ONE base atom at 99.75 locks 100 quote atoms
+    // (99.75 rounded up); a seller with two atoms hands over both for them,
+    // a seller with one gets 99. (On a token with no decimals the atom is a
+    // whole token: said in the notes.)
+    let small = Price { m: 798, x: -3 };
+    assert_eq!(ex_model::math::quote_ceil(1, small), Some(100));
+    assert_eq!(bid_leg(100, small, 2), (2, 100));
+    assert_eq!(bid_leg(100, small, 1), (1, 99));
+    // One quote atom at 149.75 would go for one base atom: such a level is
+    // never offered (it cannot buy an atom: TS G1 closes it).
+    assert_eq!(bid_leg(1, p, 1), (1, 1));
+    assert!(!can_buy(1, p) && !can_buy(149, p) && can_buy(150, p));
+    // The grid's bottom, 2^-55 quote a base atom: 511 quote atoms are
+    // 511 * 2^55 base, 512 are 2^64, which nobody can hand over: such a
+    // bid is only ever taken in part.
+    let low = Price { m: 512, x: -64 };
+    assert_eq!(all_base(511, low), Some(511 << 55));
+    assert_eq!(all_base(512, low), None);
+    assert_eq!(bid_leg(u64::MAX, low, u64::MAX), (u64::MAX, 511));
 }
 
 /// 13 atoms is the least order at 100.125 with precision 4 (N5); a

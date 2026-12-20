@@ -1077,8 +1077,9 @@ impl<'a, W: World> Act<'a, W> {
                 l.fee = add(l.fee, fee)?;
                 l.left -= d;
             } else {
-                let d = l.left.min(math::max_base(g.r, p));
-                let q = math::quote_floor_wide(d, p) as u64;
+                // A bid taken whole is paid the base its whole quote buys
+                // (point 6, (a): [`math::bid_leg`]).
+                let (d, q) = math::bid_leg(g.r, p, l.left);
                 if q == 0 {
                     // A level leg that would pay nothing is not made and
                     // the take ends here (TS H2).
@@ -1712,14 +1713,16 @@ impl<'a, W: World> Act<'a, W> {
                 let Some((p, g)) = level else { break };
                 let rank = p.rank();
                 if selling {
-                    let most = math::max_base(g.r, p);
+                    // The bid taken whole is paid the base its whole quote
+                    // buys (point 6, (a): [`math::bid_leg`]), here as in a take.
+                    let most = math::all_base(g.r, p).unwrap_or(u64::MAX);
                     let d = math::largest(most, |d| {
                         let f = fee(d);
                         let s = d as u128 + f;
-                        let q = math::quote_floor_wide(d, p);
+                        let q = math::bid_leg(g.r, p, d).1 as u128;
                         s <= a && math::cmp_mul(a - s, ry, b + q, rx + f) != Ordering::Less
                     });
-                    let q = math::quote_floor_wide(d, p) as u64;
+                    let q = math::bid_leg(g.r, p, d).1;
                     if d == 0 || q == 0 {
                         out.whole = d != 0;
                         break;

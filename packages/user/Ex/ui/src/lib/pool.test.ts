@@ -312,4 +312,25 @@ describe("the pool is priced from the product it keeps, and hands over to an ord
         expect(down.pool).toEqual({ base: 1_000_000_000n, quote: 150_000_000_000n });
         expect(down.book.map((l) => l.remaining)).toEqual([27_345_600n]);
     });
+    it("a bid taken whole is paid the base its whole quote buys (tested-bid-filled-whole), figure for figure", () => {
+        // a bid for 300,011 at 149.75 holds 44,926,648 quote (44,926,647.25 rounded up), which 300,012 base buy
+        const bid = (remaining: bigint) => [{ side: "BUY", price: { m: 599, x: -2 }, remaining } as Level];
+        const t = take(first, bid(44_926_648n), "SELL", 1_150_000n, null, 32, 1000);
+        expect([t.base, t.quote, t.fee, t.pool_base, t.levels]).toEqual([1_150_000n, 172_316_568n, 1_153n, 849_988n, 1]);
+        expect(t.pool).toEqual({ base: 1_000_849_988n, quote: 149_872_610_080n });
+        expect(t.book).toEqual([]);
+        // at the level alone (the pool stands where it hands over): exactly the base that buys it all, and one atom under
+        const at = { ...t.pool, k: first.k };
+        const all = take(at, bid(44_926_648n), "SELL", 300_012n, gridRatio({ m: 599, x: -2 }), 32, 0);
+        expect([all.base, all.quote, all.pool_base, all.left]).toEqual([300_012n, 44_926_648n, 0n, 0n]);
+        expect(all.book).toEqual([]);
+        // 300,011 * 149.75 = 44,926,647.25, rounded down: one quote atom is left, which cannot buy an atom, and the bid is closed
+        const under = take(at, bid(44_926_648n), "SELL", 300_011n, gridRatio({ m: 599, x: -2 }), 32, 0);
+        expect([under.base, under.quote, under.pool_base, under.left]).toEqual([300_011n, 44_926_647n, 0n, 0n]);
+        expect(under.book).toEqual([]);
+        // and a part that leaves the bid able to buy stays in the book
+        const part = take(at, bid(44_926_648n), "SELL", 100_000n, gridRatio({ m: 599, x: -2 }), 32, 0);
+        expect([part.base, part.quote]).toEqual([100_000n, 14_975_000n]);
+        expect(part.book.map((l) => l.remaining)).toEqual([29_951_648n]);
+    });
 });

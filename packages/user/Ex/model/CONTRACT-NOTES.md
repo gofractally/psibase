@@ -739,3 +739,84 @@ generation's last order (E5). Now:
 - **The tested files.** `tested-orders-as-found`, `tested-orders-in-part`, `tested-hand-over`
   and `tested-ask-filled-whole` now agree in every figure: eight of the nine. Left:
   `tested-bid-filled-whole` (the first addition).
+
+### (a) A bid taken whole is paid the base its whole locked quote buys (2026-12-20)
+
+The first addition. A bid locks its base's price rounded UP: 300,011 base at 149.75 are
+44,926,647.25, so 44,926,648 quote atoms. In the tested model the seller who takes that level
+whole hands over the base that buys ALL of that quote, 44,926,648 / 149.75 rounded UP, 300,012,
+and gets all of it. Ours sold a bid `floor(R / price)` base at most, 300,011 for 44,926,647: one
+quote atom stayed in the level's row, the level was closed (it could buy nothing more), the atom
+went back to the maker with his claim, and the seller's next atom went through the pool
+(`tested-bid-filled-whole`: 849,989 through the pool where the tested model has 849,988, and
+148 quote atoms more for the seller). Now:
+
+- **The rule** (`math::bid_leg`, with `math::all_base`). A seller with `left` base at a bid
+  generation holding `R` quote at price `p`, with `all = ceil(R / p)`: if `left >= all` he hands
+  over `all` and gets `R`; otherwise he hands over `left` and gets `floor(left * p)`, as before.
+  An `all` beyond a u64 is never reached (nobody has that much base): such a bid is only ever
+  taken in part. The generation's `due` grows by what the seller hands over, as before, so a
+  maker alone is paid the base his whole locked quote buys (item 3).
+- **Where.** Every sell's leg at a bid: a `take`, the taking part of a `placeLimit` (both go
+  through `legs`), and the conversion of an entry that brings too much base (`enter`). One rule,
+  one function.
+- **What it means for the seller.** At a bid he takes whole he hands over up to one base atom
+  more than the quote he gets is worth at the level's price (300,012 for what 300,011.005 buy).
+  That is the tested model's rounding: what a taker hands over is rounded up. Before, a leg's
+  quote was rounded down for him; either way the atom of rounding is the taker's.
+- **How much that is.** Under one BASE atom a level taken whole, whatever the bid's size;
+  before, it was under one QUOTE atom a leg. The atom goes to the level's makers. On the least
+  bid it is a large part: a bid for 13 atoms at 99.875 (the least there at a precision of 4)
+  locks 1,299 quote atoms and takes 14; on a base token with NO decimals a bid for 1 at 99.75
+  locks 100 quote atoms and takes 2 whole tokens from a seller who has them (`tests/hand.rs`
+  pins that case). A seller's preview shows what he will get; nothing he sends holds it:
+  `atLeast` is the least BASE filled, and his worst price (a limit sell's limit) is compared
+  with the level's price, not with what the leg pays, so at a bid at his own limit he is
+  filled up to one base atom under it. The stress driver's `capping`
+  shows it (least bids on every level before a market sell: the seller gave up to one base
+  atom a level over the pool alone) and its bound now allows exactly that
+  (`stress/FINDINGS.md`). Said to the coordinator with this commit.
+- **NOT CHANGED: a bid that cannot buy one base atom is closed (TS G1, Q1).** A fill in part can
+  leave a level fewer quote atoms than a base atom costs (a sell of exactly 300,011 above leaves
+  one). Ours closes the level there and the atoms go back to its makers with their claims, as
+  before. THE TESTED MODEL DIFFERS HERE: its level stays in the book with those atoms, and the
+  next seller hands over one base atom for them (its `route`: `cap = lvl_in(avail)`, which is 1
+  for anything under one atom's price). None of the nine files reaches it (in each, a bid is
+  taken whole by one take or is left able to buy), so no file shows it;
+  `take-level-bid-one-under` pins ours. Said to the coordinator with this commit.
+- **The planted fault** is `BidWholeByFloor` (family `take-level`): the rule before. Held by
+  `take-level-bid-whole` and `take-level-bid-rest-whole` (and by `rest-back` and
+  `paid-long-mixed`), by `tested-bid-filled-whole` (`tests/tested.rs`: 172,316,716 where
+  172,316,568 is tested) and by the stress driver's `stacked` strategy (its twin on the correct
+  model sees the figure). A second, `BidWholeOneMore` (a bid taken whole takes one base atom
+  MORE than its whole quote buys), is there for the bound of `capping`, which finds it; eight
+  vectors fail with it, three of them of its family.
+- **Planted in the model's own code** (not the fault flag), each run alone and put back, each
+  red: the entry's leg at a bid left on the rule before (`enter-through-bid-whole`: 19,828,689
+  shares where 19,828,688 are stated); the bid taken whole only by a seller with MORE than
+  `all` (`tests/hand.rs` `a_bid_is_taken_whole_or_in_part`: a seller with exactly 300,012 gets
+  44,926,797, more than the bid holds; the vector files fail in the model's own arithmetic);
+  `all` rounded down (`tests/hand.rs`; `tests/tested.rs`; `claim-bid-pinned` 500,574 where
+  500,573); the bid taken whole one atom early (`tests/hand.rs`: 300,011 base get all
+  44,926,648; `claim-bid-pinned`).
+- **The vectors.** Two moved: `rest-back` (carol's ask takes bob's bid whole: 254,582 base for
+  its 25,521,746 quote, where it sold 254,581 for 25,521,745 and one atom stayed) and
+  `paid-long-mixed`. Four are new, 95 files in all: `take-level-bid-whole` (a bid for 200,003
+  at 99.75 inside a sell of 3,000,000: 200,004 base for its 19,950,300 quote, and the claim
+  pays 200,004 with no quote back), `take-level-bid-rest-whole` (the bound: after a fill in
+  part, a seller with EXACTLY the base that buys the rest, 100,004, gets all 9,975,300),
+  `take-level-bid-one-under` (one atom less, 100,003: 9,975,299, the level is closed with one
+  atom and the claim gives it back) and `enter-through-bid-whole` (an entry's conversion takes
+  a bid for 2,000,003 whole: 2,000,004 base for its 199,500,300 quote).
+- **By hand**: `tests/hand.rs` `a_bid_is_taken_whole_or_in_part` (the tested model's own case
+  at its bound and one atom under it, a quote that divides, a price of whole quote atoms, and
+  the grid's bottom, where `all` is beyond a u64); `a_remainder_rests_back` (the moved figures
+  of `rest-back`).
+- **The tested files.** All nine agree in every figure, through this model (`tests/tested.rs`:
+  the list of the files that still part is gone) and through the service on a test chain
+  (`tests/src/tested.rs`, the service's notes).
+- **The driver** (`src/tested.rs`) now refuses a file that sets a configuration figure stage 1
+  does not have (the stage 2 files that are plain but for `config.open`), and a claim it makes
+  after a take that is refused with anything but `nothing done` fails the file with that
+  refusal's words (it was passed over, and showed only as a balance that differs). Each planted
+  away and put back, each red in `tests/tested.rs`.

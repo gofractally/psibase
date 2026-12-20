@@ -12,7 +12,11 @@
 //! filled, so every open order is claimed after a take before balances are
 //! compared; orders are numbered from 1 as they are placed. A file that
 //! names `extended` keys carries what stage 1 does not have (a surcharge, a
-//! speed limit, a clock): it is REFUSED, never run in part.
+//! speed limit, a clock), and so does one that sets a configuration figure
+//! stage 1 does not have: it is REFUSED, never run in part.
+//!
+//! (The same files through the service on a test chain:
+//! `tests/src/tested.rs`.)
 
 use crate::fault::Faults;
 use crate::ledger::Address;
@@ -23,6 +27,10 @@ use serde_json::Value;
 
 type R<T> = Result<T, String>;
 
+/// The configuration figures stage 1 has: a file that sets another is of
+/// a later stage.
+const CONFIG: [&str; 1] = ["max_levels"];
+
 /// The form this driver reads, and nothing beyond it.
 pub fn readable(v: &Value) -> R<()> {
     if v.get("form").and_then(Value::as_str) != Some("tested 1") {
@@ -32,6 +40,14 @@ pub fn readable(v: &Value) -> R<()> {
         return Err(
             "the vector carries `extended` keys (stage 2: surcharge, limit, clock): not run".into(),
         );
+    }
+    if let Some(config) = v.get("config") {
+        let config = config.as_object().ok_or("`config` is not an object")?;
+        if let Some(key) = config.keys().find(|k| !CONFIG.contains(&k.as_str())) {
+            return Err(format!(
+                "the vector sets `config.{key}`, which stage 1 does not have: not run"
+            ));
+        }
     }
     Ok(())
 }
@@ -273,8 +289,14 @@ pub fn run(v: &Value, faults: Faults) -> R<()> {
                 .map(|(id, o)| (*id, o.owner.clone()))
                 .collect();
             for (id, owner) in open {
-                // A claim with nothing to pay is refused and changes nothing.
-                let _ = m.apply(time, &owner, &Action::Claim { order: id });
+                match m.apply(time, &owner, &Action::Claim { order: id }) {
+                    Ok(_) => {}
+                    // A claim with nothing to pay is refused and changes nothing.
+                    Err(why) if why == "nothing done" => {}
+                    Err(why) => {
+                        return Err(at(format!("the claim of order {id} is refused `{why}`")))
+                    }
+                }
             }
         }
         state(&m, tested).map_err(at)?;

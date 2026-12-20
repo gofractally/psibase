@@ -1302,13 +1302,26 @@ impl Run {
                 .ok_or("overflow")?;
                 (d, q, d)
             } else {
-                let d = l.left.min(max_base(gen.r, p));
-                let q = if f.has(Fault::TakeSellRoundsUp) {
-                    quote_ceil(d, p).map(|q| q.min(gen.r))
+                // A bid taken whole is paid the base its whole quote buys
+                // (point 6, (a): [`bid_leg`]).
+                let (d, q) = if f.has(Fault::BidWholeByFloor) {
+                    // PLANTED: the rule before it, `floor(R / p)` base at most.
+                    let d = l.left.min(max_base(gen.r, p));
+                    (d, quote_floor(d, p).expect("at most R"))
                 } else {
-                    quote_floor(d, p)
-                }
-                .expect("at most R");
+                    bid_leg(gen.r, p, l.left)
+                };
+                let d = if f.has(Fault::BidWholeOneMore) && q == gen.r && l.left > d {
+                    // PLANTED: an atom more than the rounding of the whole quote.
+                    d + 1
+                } else {
+                    d
+                };
+                let q = if f.has(Fault::TakeSellRoundsUp) {
+                    quote_ceil(d, p).map_or(gen.r, |q| q.min(gen.r))
+                } else {
+                    q
+                };
                 if q == 0 {
                     // A level leg that would pay nothing is not made; the take ends (H2).
                     break;
@@ -1960,15 +1973,17 @@ impl Run {
             let m = self.m.markets[&mk].clone();
             let (rx, ry) = rows(&m);
             let (d, gives, delivers, cap) = if sell {
-                let cap = max_base(gen.r, p);
+                // The bid taken whole is paid the base its whole quote buys
+                // (point 6, (a): [`bid_leg`]), here as in a take.
+                let cap = all_base(gen.r, p).unwrap_or(u64::MAX);
                 let d = largest(cap.min(a), |d| {
                     let fe = fee(d, ppm, f) as u128;
                     let s = d as u128 + fe;
-                    let q = quote_floor(d, p).expect("at most R") as u128;
+                    let q = bid_leg(gen.r, p, d).1 as u128;
                     s <= a as u128
                         && w(a as u128 - s).mul(w(ry)) >= w(b as u128 + q).mul(w(rx + fe))
                 });
-                (d, d, quote_floor(d, p).expect("at most R"), cap)
+                (d, d, bid_leg(gen.r, p, d).1, cap)
             } else {
                 let d = largest(gen.r, |d| {
                     let Some(q) = quote_ceil(d, p) else {

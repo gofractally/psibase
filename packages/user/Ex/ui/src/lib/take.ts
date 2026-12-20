@@ -11,9 +11,13 @@
 // stops and the rest is returned. Every part pays its own fee, in the token
 // paid: the part `feePpm` of what is handed over for it. Roundings are in
 // the pool's favour.
+//
+// A bid taken WHOLE is paid the base its whole quote buys: the seller hands
+// over that quote at the level's price rounded UP and gets all of it. A
+// seller with less gets his base's price rounded down.
 import type { Level, Pair, Ppm, Quantity, Ratio, Side } from "../hooks";
 import { buyCost, buyRoom, fee, largest, sellLastRoom, sellProceeds, sellRoom } from "./pool";
-import { baseFloor, compare, gridRatio, quoteCeil, quoteFloor } from "./price";
+import { baseCeil, baseFloor, compare, gridRatio, quoteCeil, quoteFloor } from "./price";
 
 export type Taken = {
     /** Base traded, and the quote paid (a buy) or received (a sell) for it, before the fee. */
@@ -74,14 +78,17 @@ export function take<L extends Level>(pool: Kept, book: L[], side: Side, want: Q
         if (!level || !levelWithin) { ended = level || limit ? "limit" : "empty"; break; } // prettier-ignore
         if (levels >= maxLevels) { ended = "levels"; break; } // prettier-ignore
         // the level, at its own price
-        const has = buy ? level.remaining : baseFloor(level.remaining, level.price);
-        const d = min(left, has);
+        // what takes it whole: all an ask offers; for a bid, the base that buys all its quote (rounded up)
+        const all = buy ? level.remaining : baseCeil(level.remaining, level.price);
+        const whole = left >= all;
+        const d = whole ? all : left;
         if (d > 0n) {
-            const q = buy ? quoteCeil(d, level.price) : quoteFloor(d, level.price);
-            level.remaining -= buy ? d : min(q, level.remaining);
+            const q = buy ? quoteCeil(d, level.price) : whole ? level.remaining : quoteFloor(d, level.price);
+            level.remaining -= buy ? d : q;
             left -= d; base += d; quote += q; paid += fee(buy ? q : d, feePpm); // prettier-ignore
         }
-        if (d >= has) level.remaining = 0n;
+        // (a bid left unable to buy one atom is closed: what is left of it goes back to its makers)
+        if (whole || (!buy && baseFloor(level.remaining, level.price) <= 0n)) level.remaining = 0n;
         levels++;
     }
     return { base, quote, fee: paid, pool_base: poolBase, levels, left, ended: left <= 0n ? "filled" : ended, pool: { base: X, quote: Y }, book: after.filter((l) => l.remaining > 0n) };

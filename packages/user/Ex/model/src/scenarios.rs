@@ -610,6 +610,28 @@ fn takes() -> Vec<(String, Value)> {
             .step("carol", take(1, SELL, 2_000_000, p(798), 0))
             .step("bob", claim(1))
             .done(),
+        vec("take-level-bid-whole", &["9", "8"], "Point 6, (a): a bid taken WHOLE is paid the base its whole locked quote buys. A bid for 200,003 at 99.75 locks 19,950,300 quote (19,950,299.25 rounded up). A sell of 3,000,000 at any price: 2,799,996 go through the pool and the bid is taken whole: the seller hands over 200,004 base for it (19,950,300 / 99.75, rounded UP) and gets all 19,950,300 from the level's row. The claim pays the maker 200,004 base and no quote comes back: the row is empty. (Before point 6 the bid sold 200,003 for 19,950,299 and its last quote atom went back to the maker with his claim.)")
+            .usual()
+            .step("bob", post(1, BUY, 200_003, p(798)))
+            .step("carol", take(1, SELL, 3_000_000, ANY_SELL, 0))
+            .step("bob", claim(1))
+            .done(),
+        vec("take-level-bid-rest-whole", &["9", "8"], "Point 6, (a), at its bound: a bid filled in part, and its rest taken whole by a seller who hands over EXACTLY the base that buys it. The pool is first walked down to 99.75, so that each sell goes to the level alone. A bid for 200,003 at 99.75 (19,950,300 quote); a sell of 100,000 gets 9,975,000 and leaves 9,975,300, which 100,004 base buy (100,003.0075 rounded up): the sell of 100,004 gets all 9,975,300. The maker is paid 200,004 base.")
+            .usual()
+            .step("carol", take(1, SELL, 5_000_000, p(798), 0))
+            .step("bob", post(1, BUY, 200_003, p(798)))
+            .step("carol", take(1, SELL, 100_000, p(798), 100_000))
+            .step("carol", take(1, SELL, 100_004, p(798), 100_004))
+            .step("bob", claim(1))
+            .done(),
+        vec("take-level-bid-one-under", &["9", "8", "TS G1"], "Point 6, (a), one atom under its bound: as take-level-bid-rest-whole, but the second sell is of 100,003, one atom less than buys the rest. It is not the bid taken whole: it gets its price rounded DOWN, 9,975,299, and one quote atom stays in the level's row. The level cannot buy an atom with it and is closed (TS G1); the maker's claim pays 200,003 base and gives the quote atom back.")
+            .usual()
+            .step("carol", take(1, SELL, 5_000_000, p(798), 0))
+            .step("bob", post(1, BUY, 200_003, p(798)))
+            .step("carol", take(1, SELL, 100_000, p(798), 100_000))
+            .step("carol", take(1, SELL, 100_003, p(798), 100_003))
+            .step("bob", claim(1))
+            .done(),
     ];
     let five = |name: &str, rules: &[&str], note: &str| {
         let mut v = vec(name, rules, note).usual();
@@ -730,6 +752,12 @@ fn pools() -> Vec<(String, Value)> {
         vec("enter-through-levels", &["4", "E4", "I3", "B10"], "Single-token entry through pool AND levels: a bid of 2,000,000 at 99.875 stands; the entrant brings 40,000,000 base. The pool is sold down to 99.875, then the level is sold into (its quote goes LEVEL -> POOL, the entrant's base for it SPOT -> PAID), then the pool again.")
             .usual()
             .step("carol", post(1, BUY, 2_000_000, p(799)))
+            .step("bob", enter(1, 40_000_000, 0, 0))
+            .step("carol", claim(1))
+            .done(),
+        vec("enter-through-bid-whole", &["4", "9"], "Point 6, (a), in an entry: a bid the conversion takes WHOLE is paid the base its whole locked quote buys, as in a take. A bid for 2,000,003 at 99.75 locks 199,500,300 quote (199,500,299.25 rounded up); the entrant brings 40,000,000 base. The pool is sold down to 99.75, then the bid is taken whole: 2,000,004 base for it (199,500,300 / 99.75, rounded UP) go SPOT -> PAID and all 199,500,300 quote go LEVEL -> POOL; then the pool again. The maker's claim pays 2,000,004 base and no quote comes back.")
+            .usual()
+            .step("carol", post(1, BUY, 2_000_003, p(798)))
             .step("bob", enter(1, 40_000_000, 0, 0))
             .step("carol", claim(1))
             .done(),

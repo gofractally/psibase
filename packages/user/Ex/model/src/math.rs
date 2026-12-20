@@ -314,6 +314,29 @@ pub fn max_base(r: u64, p: Price) -> u64 {
         .unwrap_or(u64::MAX)
 }
 
+/// `ceil(r / price)`: the base that buys ALL of `r` quote atoms at `p`.
+/// Nothing when it does not fit a `u64` (nobody can hand that much over).
+pub fn all_base(r: u64, p: Price) -> Option<u64> {
+    w(r).shl(64).div_ceil(p.scaled()).to_u64()
+}
+
+/// A SELL'S LEG AT A BID: what a seller with `left` base trades with a
+/// generation holding `r` quote atoms at `p`, as `(base he hands over,
+/// quote the level's row delivers)`.
+///
+/// THE BID TAKEN WHOLE (point 6, (a); the tested model's `route`): a seller
+/// who has the base that buys all of `r` ([`all_base`]: `r / p` rounded UP)
+/// hands that over and gets all of `r`. The makers are paid the base their
+/// WHOLE locked quote buys, and nothing is left in the row. A seller with
+/// less hands over all he has left and gets its price rounded down, which
+/// is under `r`.
+pub fn bid_leg(r: u64, p: Price, left: u64) -> (u64, u64) {
+    match all_base(r, p) {
+        Some(all) if left >= all => (all, r),
+        _ => (left, quote_floor(left, p).expect("under r")),
+    }
+}
+
 /// TS G1: a bid level can buy when what it buys is paid at least one atom.
 pub fn can_buy(r: u64, p: Price) -> bool {
     !quote_floor_wide(max_base(r, p), p).is_zero()

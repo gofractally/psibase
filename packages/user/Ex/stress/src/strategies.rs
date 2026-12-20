@@ -10,8 +10,8 @@ use crate::*;
 use ex_model::fault::{Fault, Faults};
 use ex_model::math::BID;
 use ex_model::math::{
-    back, max_base, min_base, quote_ceil, quote_floor, too_small, Price, Px, ASK, MIN_RESERVE,
-    M_MAX, PRICES, X_MAX,
+    all_base, back, max_base, min_base, quote_ceil, quote_floor, sell_room, too_small, Price, Px,
+    ASK, MIN_RESERVE, M_MAX, PRICES, X_MAX,
 };
 use ex_model::model::{Action, Answer, Event, Model};
 use ex_model::Address;
@@ -260,6 +260,10 @@ pub const PLANTED: &[Planted] = &[
     planted(Fault::FreeLeg, "stacked"),
     // Point 6, 3: the order alone in its generation is paid all of its `due`.
     planted(Fault::LastClaimLeavesDue, "dust"),
+    // Point 6, (a): a bid taken whole is paid the base its whole quote buys
+    // (the rule before breaks no bound either: the twin sees the figures).
+    planted(Fault::BidWholeByFloor, "stacked"),
+    planted(Fault::BidWholeOneMore, "capping"),
 ];
 
 /// How a planted fault was found.
@@ -999,9 +1003,17 @@ fn capping(run: &mut Run) {
                         alone_serves = true;
                         // Every leg rounds what is paid and its fee by at most an atom
                         // each, against the taker; there are up to 2 * levels + 1 legs.
-                        let slack = 2 * (2 * r.levels as u64 + 1);
+                        // A seller who takes a bid whole hands over under one base atom
+                        // more than its price says (point 6, (a)): one a level, at most
+                        // at the best bid's price.
+                        let atom = quote_ceil(1, Price::at(at - 1)).unwrap_or(u64::MAX >> 8);
+                        let whole = if buy { 0 } else { r.levels as u64 * atom };
+                        let slack = 2 * (2 * r.levels as u64 + 1) + whole;
                         let over = if buy { (r.quote + r.fee) as f64 - (c.quote + c.fee) as f64 } else { c.quote as f64 - r.quote as f64 };
-                        run.note("max atoms the victim paid over the pool alone for the same base (rounding of the legs)", over);
+                        run.note("max atoms the victim paid over the pool alone for the same base (rounding of the legs; a bid taken whole)", over);
+                        if !buy {
+                            run.note("max base atoms a level the seller gave over the pool alone, at the best bid's price", over / (r.levels.max(1) as f64 * atom as f64));
+                        }
                         let worse = if buy { r.quote + r.fee > c.quote + c.fee + slack } else { r.quote + slack < c.quote };
                         if worse {
                             run.fail(&w, format!("with the attacker's orders the victim traded {} base for {} (+{} fee); from the pool alone it is {} (+{})", r.base, r.quote, r.fee, c.quote, c.fee), Predicate::Whole);
@@ -1885,6 +1897,27 @@ fn exhaustion(run: &mut Run) {
 }
 
 /// A random action of anybody, of every kind, around the market's price.
+/// A sell that takes the best bid of `market` ONE ATOM SHORT OF WHOLE: the
+/// pool down to where the bid takes over, then the most base the bid's
+/// quote pays for in full. (Point 6, (a): with one atom more the bid is
+/// taken whole and nothing is left of it; before, any sell through a bid
+/// left it such atoms.) What it leaves the level is fewer quote atoms than
+/// a base atom costs, so the level is closed with them: the atoms E5 sweeps
+/// once its orders have gone.
+fn one_under(w: &World, market: u32) -> Option<Action> {
+    let (key, g) = w.m.best(market, BID)?;
+    let p = Price::from_rank(key.2);
+    let r = w.m.levels[&key].gens[&g].r;
+    let level = max_base(r, p);
+    if level == 0 || all_base(r, p) == Some(level) {
+        // It cannot buy, or its quote divides: nothing would be left.
+        return None;
+    }
+    let m = &w.m.markets[&market];
+    let pool = sell_room(m.x, m.y, m.k, p, Faults::NONE);
+    Some(take(market, SELL, pool.checked_add(level)?, ANY_SELL, 0))
+}
+
 fn anything(run: &mut Run, w: &World, who: &str, market: u32) -> Action {
     let Some(m) = w.m.markets.get(&market).cloned() else {
         return Action::Open { token: 1 };
@@ -1917,17 +1950,24 @@ fn anything(run: &mut Run, w: &World, who: &str, market: u32) -> Action {
             },
             0,
         ),
-        2 | 3 => take(
-            market,
-            SELL,
-            amount(run),
-            if run.rng.chance(2) {
-                ANY_SELL
-            } else {
-                ratio_of(near(run, false))
-            },
-            0,
-        ),
+        2 | 3 => {
+            // One in four of them stops one atom short of taking the best
+            // bid whole ([`one_under`]).
+            if let Some(a) = one_under(w, market).filter(|_| run.rng.chance(4)) {
+                return a;
+            }
+            take(
+                market,
+                SELL,
+                amount(run),
+                if run.rng.chance(2) {
+                    ANY_SELL
+                } else {
+                    ratio_of(near(run, false))
+                },
+                0,
+            )
+        }
         4 | 5 => {
             let p = near(run, true);
             place(
@@ -2019,6 +2059,13 @@ fn dust(run: &mut Run) {
                         take(1, SELL, part, ratio_of(p), 0)
                     },
                 );
+            }
+            // And for bids, as often as not, the sell that stops one atom
+            // short of the whole: the level is left atoms it cannot buy with.
+            if !sell && run.rng.chance(2) {
+                if let Some(a) = one_under(&w, 1) {
+                    let _ = w.act("carol", a);
+                }
             }
         } else {
             let n = run.rng.range(20, 400);

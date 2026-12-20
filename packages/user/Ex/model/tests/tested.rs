@@ -30,31 +30,14 @@ fn file(name: &str) -> Value {
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
-/// WHERE THIS MODEL STILL PARTS from the tested one, file by file: the first
-/// figure that differs, pinned. Each line leaves with the commit that aligns
-/// its rule (the name in brackets); a line that no longer holds fails the
-/// test, so the list cannot go stale.
-const NOT_YET: [(&str, &str); 1] = [
-    // [(a): a bid taken whole gets the base its whole locked quote buys]
-    (
-        "tested-bid-filled-whole",
-        "step 2: fill.quote: ours 172316716, tested 172316568",
-    ),
-];
-
-/// Every figure the tested model states, after every step, is this model's
-/// (but for the lines of `NOT_YET`).
+/// Every figure the tested model states, after every step of each of the
+/// nine, is this model's.
 #[test]
 fn this_model_answers_as_the_tested_model_does() {
     let mut wrong = vec![];
     for name in FILES {
-        let got = tested::run(&file(name), Faults::NONE).err();
-        let pinned = NOT_YET
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, t)| t.to_string());
-        if got != pinned {
-            wrong.push(format!("{name}: {got:?}, pinned {pinned:?}"));
+        if let Err(why) = tested::run(&file(name), Faults::NONE) {
+            wrong.push(format!("{name}: {why}"));
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
@@ -92,6 +75,13 @@ fn a_file_of_another_form_is_refused_not_run() {
     let mut v = file("tested-first-buy");
     v["form"] = serde_json::json!("tested 2");
     assert!(tested::run(&v, Faults::NONE).unwrap_err().contains("form"));
+    // So is one that sets a configuration figure stage 1 does not have (the
+    // stage 2 files that are plain but for it).
+    let mut v = file("tested-first-buy");
+    v["config"]["open"] = serde_json::json!(63);
+    assert!(tested::run(&v, Faults::NONE)
+        .unwrap_err()
+        .contains("config.open"));
     // And a figure that is not the tested model's is seen: the driver reads
     // what it compares.
     let mut v = file("tested-first-buy");
@@ -110,7 +100,7 @@ fn a_file_of_another_form_is_refused_not_run() {
 /// the file that bears on it.
 #[test]
 fn each_planted_fault_parts_the_two() {
-    let cases: [(Fault, &str, &str); 10] = [
+    let cases: [(Fault, &str, &str); 11] = [
         (Fault::FeeOnTop, "tested-first-buy", "fill.fee"),
         (Fault::LegFromReserves, "tested-pool-legs", "fill.quote"),
         (
@@ -146,9 +136,16 @@ fn each_planted_fault_parts_the_two() {
             Fault::LastClaimLeavesDue,
             "tested-ask-filled-whole",
             // Filled whole, the generation is closed: its last claim would leave
-            // an atom of `due`, which nothing sweeps any more, so it is refused
-            // (`fault: due`) and the maker is paid nothing.
-            "step 2: balance of maker, token 2: ours 274877906944, tested 274922982996",
+            // an atom of `due`, which nothing sweeps any more, so it is refused.
+            "step 2: the claim of order 1 is refused `fault: due`",
+        ),
+        // Point 6, (a): a bid taken whole, paid for the base its quote buys
+        // rounded down, keeps one quote atom; the pool leg is one base atom
+        // longer and the seller gets 148 quote atoms more.
+        (
+            Fault::BidWholeByFloor,
+            "tested-bid-filled-whole",
+            "step 2: fill.quote: ours 172316716, tested 172316568",
         ),
     ];
     for (fault, name, figure) in cases {

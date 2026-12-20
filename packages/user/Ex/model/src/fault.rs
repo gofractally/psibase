@@ -42,6 +42,8 @@ faults! {
     PoolSellRoundsUp = "take-pool", "the pool's dy of a sell rounded up";
     TakeBuyRoundsDown = "take-level", "a buy's level payment rounded down";
     TakeSellRoundsUp = "take-level", "a sell's level proceeds rounded up";
+    BidWholeByFloor = "take-level", "a bid taken whole is paid for the base its quote buys rounded down and keeps the atoms left over (the rule before point 6, (a))";
+    BidWholeOneMore = "take-level", "a bid taken whole takes one base atom more than its whole quote buys";
     TakeFeeNotTaken = "take-pool", "no fee on a take";
     FeeOnTop = "take-pool", "the fee as a part of what reaches the pool or the makers, on top of it (the form before point 6)";
     LegFromReserves = "take-pool", "a pool leg priced from the reserves as they stand, not from the kept product";

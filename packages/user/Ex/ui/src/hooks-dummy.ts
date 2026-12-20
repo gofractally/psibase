@@ -18,7 +18,7 @@ import type {
 } from "./hooks"; // prettier-ignore
 import { fixed, priceDecimals } from "./lib/num";
 import { buyRoom, enter, fee as feeOf, poolEntry, sellRoom } from "./lib/pool";
-import { baseFloor, compare, gridRatio, minimumBase, parsePrice, quoteCeil, quoteFloor, rank, reach, restsAt, samePrice, step, stopReached, tooSmall } from "./lib/price";
+import { baseCeil, baseFloor, compare, gridRatio, minimumBase, parsePrice, quoteCeil, quoteFloor, rank, reach, restsAt, samePrice, step, stopReached, tooSmall } from "./lib/price";
 import { type TakenOf, take } from "./lib/take";
 
 export type Show = "" | "empty" | "signedout" | "busy" | "position" | "risk" | "expiring" | "unread" | "nowallet" | "waiting";
@@ -613,7 +613,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             const filled = (o.remaining * (was.remaining - (is?.remaining ?? 0n))) / was.remaining;
             if (filled <= 0n) continue;
             o.remaining -= filled;
-            o.claimable += o.side === "SELL" ? quoteFloor(filled, o.price) : baseFloor(filled, o.price);
+            // (a bid taken whole is paid the base its whole quote buys, rounded up)
+            o.claimable += o.side === "SELL" ? quoteFloor(filled, o.price) : (is ? baseFloor : baseCeil)(filled, o.price);
             if (o.remaining <= 0n) o.open = false;
         }
         m.X = t.pool.base;

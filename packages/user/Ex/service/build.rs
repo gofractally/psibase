@@ -2,14 +2,14 @@
 //! files by name but no folder listing, so the names are fixed at build:
 //! one generated test per vector file.
 
-fn names(dir: &str) -> String {
+fn names(dir: &str, ending: &str) -> String {
     println!("cargo:rerun-if-changed={dir}");
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .map(|entries| {
             entries
                 .filter_map(|e| e.ok())
                 .map(|e| e.file_name().to_string_lossy().to_string())
-                .filter(|n| n.ends_with(".vec.json"))
+                .filter(|n| n.ends_with(ending))
                 .collect()
         })
         .unwrap_or_default();
@@ -33,6 +33,23 @@ fn tests(folder: &str, prefix: &str, names: &str) -> String {
         .collect()
 }
 
+/// One test per file of the tested model's own answers
+/// (`vectors/tested/*.tvec.json`), played by `tests/src/tested.rs`.
+fn tested(names: &str) -> String {
+    names
+        .split(',')
+        .filter(|n| !n.is_empty())
+        .map(|n| {
+            let name = n.trim_end_matches(".tvec.json");
+            let id: String = name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
+            format!("#[test]\nfn {id}() {{\n    play(\"{name}\");\n}}\n")
+        })
+        .collect()
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     // The shared vectors, those the stress driver found, this package's
@@ -46,8 +63,14 @@ fn main() {
     ];
     let text: String = sets
         .iter()
-        .map(|(folder, prefix)| tests(folder, prefix, &names(&format!("../{folder}"))))
+        .map(|(folder, prefix)| tests(folder, prefix, &names(&format!("../{folder}"), ".vec.json")))
         .collect();
-    let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("vector_tests.rs");
-    std::fs::write(out, text).unwrap();
+    let dir = std::env::var("OUT_DIR").unwrap();
+    let dir = std::path::Path::new(&dir);
+    std::fs::write(dir.join("vector_tests.rs"), text).unwrap();
+    std::fs::write(
+        dir.join("tested_tests.rs"),
+        tested(&names("../vectors/tested", ".tvec.json")),
+    )
+    .unwrap();
 }

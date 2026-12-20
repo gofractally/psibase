@@ -89,7 +89,7 @@ kind, m, x, market, counts) are numbers.
 | `place` | rule 6 post-only and standard: every refusal in order; joining a generation; TS A4's nearly empty generation | minimum computed in atoms, not by N5 |
 | `back` | N3: a typed price between two grid prices rests below (buy) and above (sell); on a grid price exactly; out of range | rounding to the nearest |
 | `take-pool` | rule 9 pool legs, the pinned numbers, the Ratio bound hit exactly, one atom either side of it | bound compared by division |
-| `take-level` | rule 9 level legs, TS G1, H2, N1, Q1, X2; `due` grows by exactly what the level is paid | fee added to a reserve instead of the pot |
+| `take-level` | rule 9 level legs, TS G1, H2, N1, Q1, X2; `due` grows by exactly what the level is paid; a bid taken whole is paid the base its whole quote buys, at its bound and one atom under it | fee added to a reserve instead of the pot |
 | `take-limit` | N7: stops at `max_levels`; the rest is not taken; `atLeast` 0, partial, all; `filled too little`; passed-over levels count | counting pool legs as levels |
 | `rest` | rule 6: remainder rests back; not rested when the level limit stopped it; not rested under the minimum; never crosses | resting at the typed limit's nearest grid price |
 | `claim` | rule 8, E5, TS A5, A6: partial claims, closed generations, the last order paid all its generation is due, what is left of a closed level's `R` to the pool | paying from another generation's `due` |
@@ -138,7 +138,7 @@ pool leg (`/Users/dlarimer/agents/c++/notes/trade-spec-stage1.md` section 3 and 
 ## In this folder (package A, 2026-12-18, contract list (8))
 
 This file is the contract's `vectors/README.md` as of change list (14) of `actions.md`, copied (one line differs: the `poolChanged` example in "Format" has its seventh field, the block's time, which the contract's file still lacks; and the families `proportion`, rule 4b, and `proportion-enter`, rule 4c, are this tree's additions of 2026-12-19; and since point 6, 2026-12-20, the example's fee is the
-fee inside what is handed over and its pool query asks `product`). The 91 `.vec.json` files beside
+fee inside what is handed over and its pool query asks `product`). The 95 `.vec.json` files beside
 it are WRITTEN BY THE MODEL (`packages/user/Ex/model`, `ex-vec gen`) from the scripts in
 `model/src/scenarios.rs`; nobody typed an `expect`. The figures worked out by hand are held apart,
 in `model/tests/hand.rs` and `model/tests/live.rs`. To check a build against them: read each file,
@@ -199,9 +199,11 @@ fresh read after every step") is a property of a driver, not of a file: the mode
   copied byte for byte from the tree that prints them and never edited here: per step a
   `tested` object with every account's balances and shares, the pool (with `product`), the
   orders still resting and the step's own answer. `model/src/tested.rs` runs each through this
-  model (`model/tests/tested.rs`) and compares every figure; it refuses a file that carries
-  `extended` (those are of stage 2) or another form. The tested model pays a maker when he is
-  filled: the driver claims every open order after a take before it compares.
+  model (`model/tests/tested.rs`) and `tests/src/tested.rs` through the service on a test chain
+  (one test a file, listed by `service/build.rs`); each compares every figure, and refuses a
+  file that carries `extended` (those are of stage 2), another form, or a configuration figure
+  stage 1 does not have. The tested model pays a maker when he is filled: a driver claims every
+  open order after a take before it compares. All nine agree in both (since the bid taken whole).
 
 ### `found/`: traces the stress driver finds (package G)
 

@@ -14,3 +14,4 @@ mod join;
 mod lines;
 mod proportion;
 mod queries;
+mod tested;

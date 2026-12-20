@@ -960,10 +960,85 @@ section of the same number. What the service has of it:
   - "alone" taken for "with one other" (`n <= 2`): `adv-claim-races` step 20, bob is paid
     125,873, all the generation is due, where 12,609 is stated.
 
+### (a) A bid taken whole is paid the base its whole locked quote buys (2026-12-20)
+
+The rule, what it means for a seller, and the one place where ours still parts from the tested
+model (a bid left unable to buy one base atom is closed; there it rests on): the model's notes,
+the section of the same name. What the service has of it:
+
+- NO DECLARED SHAPE CHANGED: no row, action, argument, event, query or refusal text.
+- `service/src/math.rs`: `all_base(r, p)`, `ceil(r / price)` held to a u64 (nothing when it does
+  not fit), and `bid_leg(r, p, left)`, a sell's leg at a bid: `(all, r)` for a seller with
+  `left >= all`, else `(left, floor(left * p))`. `max_base` is now read by `can_buy` alone.
+- `service/src/rules.rs`: the sell's level leg of `legs` (a `take`, and the taking part of a
+  `placeLimit`) and of `enter` (the conversion of an entry with too much base) take their two
+  figures from `bid_leg`; the entry's search runs up to `all` and stops, as before, when it took
+  less than that. Nothing else: the fill, `due`, the closing of a level that cannot buy and the
+  transfers are as they were (the level's row now simply holds nothing after it was taken whole,
+  so its sweep moves nothing).
+- THE TESTED FILES THROUGH THE SERVICE (`tests/src/tested.rs`, new): each of the nine
+  `vectors/tested/*.tvec.json` is played on a test chain with the real token service (the
+  vector driver's own setup and actions: `driver::setup`, `Run::play`), every open order is
+  claimed after a take, and EVERY figure the form has is read from the chain: the step's
+  answer from the action's own result, its `traded` event and the transfers `ex` sent (a fill's
+  parts through the pool and through the orders: what went into PAID, and what the pool's row
+  paid the seller); the balances and the shares from the token service's rows; the pool from
+  its row (`product` is `k`); the orders from `ex`'s tables. What was read and what the file
+  states are compared both ways: a figure that differs, one the file states and nobody read,
+  and one that was read and the file leaves out each fail the file. No step may be refused, a
+  claim may be refused only with `nothing done`, and the audit (I1 to I6, S1) runs after every
+  step. All nine agree. A file of another form, with `extended` keys or with a configuration
+  figure stage 1 does not have is refused whole before anything is played; a file of the folder
+  that is not one of the nine by name must be such a file, and is not played.
+  `service/build.rs` lists the folder (one generated test a file: `tests::tested::tested_<name>`).
+- The vector driver (`tests/src/driver.rs`) lost nothing: its head (tokens, accounts,
+  configuration, funds) is now `setup`, which the tested driver shares.
+- Tests: the nine files; `every_figure_a_file_states_is_compared` (two files that between them
+  have every member of the form: each leaf of each step's `tested` made another value, each
+  member and list entry left out, and a figure nobody reads put in, are each seen);
+  `a_file_this_driver_cannot_read_is_refused_not_run`; `the_nine_files_are_there_and_readable`;
+  `math::tests::a_bid_is_taken_whole_or_in_part` (by hand, as the model's); the four new
+  vectors and the two that moved (the model's notes).
+- PLANTED, each run alone and put back, each red:
+  - in `service/src/math.rs`, the rule before (`floor(R / price)` base at most):
+    `tested-bid-filled-whole` step 2, `fill.quote` 172,316,716 where 172,316,568 is tested;
+    `take-level-bid-whole` (299,168,189 where 299,168,091); `take-level-bid-rest-whole` (the
+    sell of 100,004 is `filled too little`); `enter-through-bid-whole`; `rest-back`; the test
+    by hand;
+  - the bid taken whole only by a seller with MORE than `all`: `take-level-bid-rest-whole` (the
+    level's row is asked for more than it holds: the token service refuses) and the test by hand;
+  - the bid taken whole one atom early: `take-level-bid-one-under` (9,975,300 where 9,975,299)
+    and the test by hand;
+  - `all` rounded down: `tested-bid-filled-whole` (172,316,717), `take-level-bid-whole`, the
+    test by hand;
+  - in `service/src/rules.rs`, the entry's leg alone left on the rule before:
+    `enter-through-bid-whole` (19,828,689 shares where 19,828,688); the take's leg alone:
+    `tested-bid-filled-whole`, `take-level-bid-whole`, `rest-back`;
+  - POINT 6's OTHER RULES, planted again in the service against the tested files (they were
+    shown red against our own vectors with their commits): the fee on top, `tested-first-buy`
+    `fill.fee` 150,151 where 150,301; a buy priced from the reserves, `tested-pool-legs` step 3
+    39,364,283 where 39,364,282; a sell priced from the reserves, the same file step 2,
+    74,364,264 where 74,364,265; the product not set at an entry, `tested-entry-first`
+    `pool.product`; the hand-over one atom late, buying and selling, `tested-hand-over`
+    (`fill.pool.base` 832,294 where 832,293; step 5 `fill.quote`); the order alone paid by its
+    shares, `tested-orders-in-part` (step 3, the maker's balance: 274,828,229,770 where
+    274,828,229,771) and `tested-ask-filled-whole` ("the claim of order 1 is refused
+    `fault: due`");
+  - in the driver itself: no claim after a take (`tested-orders-in-part`: the maker's balance);
+    the pool's product not read (`tested-first-buy`: "pool.product: tested ..., not read from
+    the chain"); a stated figure nobody read let pass (`every_figure_a_file_states_is_compared`);
+    any configuration taken (`a_file_this_driver_cannot_read_is_refused_not_run`).
+  The driver's refusal of a claim that is refused (other than `nothing done`) has no plant of
+  its own: no service without a fault refuses such a claim. With the order alone paid by its
+  shares it is what names the trouble (above). The driver compares a step before it plays the
+  next, so the first figure that differs is the one reported (the plants of the driver and of
+  the order alone were run again after that was made so).
+
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the
   tester's host functions are made by the `psibase::service` macro for the crate that holds the
   service only. `service/build.rs` lists the vector files (the tester has no folder listing).
 - `tests/run.sh [filter]` after `build/env.sh`. There is one generated test per vector file:
-  `vector_<name>` (dashes as underscores), so a vector runs alone.
+  `vector_<name>` (dashes as underscores), so a vector runs alone; and one per file of the
+  tested model's own answers, `tested::tested_<name>`.
