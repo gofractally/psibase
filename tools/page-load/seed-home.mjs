@@ -18,6 +18,12 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+// What an action returned, from a pushed transaction's trace. (A new
+// token's number is read there: the query that lists an account's tokens
+// answers that account's session only, and this script has none.) The trace
+// names the sender by its number, which is not the name where the name is
+// hashed: names.mjs.
+import { returned } from "./names.mjs";
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -50,22 +56,6 @@ const cli = (...a) => execFileSync(CLI, a, { encoding: "utf8", stdio: ["pipe", "
 // (An admin's request: over the node's socket, which needs no sign-in; the service is named by the Host of the URL.)
 const curl = (...a) => execFileSync("curl", ["-sS", "--unix-socket", `${CHAIN}/socket`, ...a], { encoding: "utf8" });
 const gateUrl = `http://x-http.${HOST}/identity_gate`;
-// What `sender`'s action `method` returned, from a pushed transaction's
-// trace. (A new token's number is read here: the query that lists an
-// account's tokens answers that account's session only, and this script
-// has none.)
-const returned = (trace, sender, method) => {
-    const walk = (x) => {
-        if (!x || typeof x !== "object") return undefined;
-        if (x.action?.sender === sender && x.action?.method === method && x.retval != null) return x.retval;
-        for (const v of Object.values(x)) {
-            const found = walk(v);
-            if (found !== undefined) return found;
-        }
-        return undefined;
-    };
-    return walk(trace);
-};
 
 const KEY = path.join(OUT, `${USER}.wif`);
 const KEY_PEM = path.join(OUT, `${USER}.pem`);

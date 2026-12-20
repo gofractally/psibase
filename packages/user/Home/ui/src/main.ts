@@ -49,9 +49,9 @@ import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/ac
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
-import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askRuling, askedFrom, askedOnce, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
+import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askRuling, askedFrom, askedOnce, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, asksStandingFirst, unframedGets, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
-import { type Action, type Role, type Standing, REGISTRY_APP, connectRoles, connectRolesSend, makeAccountWays, roles, tellRole } from "./roles-hooks";
+import { type Action, type Role, type Standing, REGISTRY_APP, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { mayAskApps, throughHome } from "./asks";
 import { introLink } from "./intro-link";
@@ -175,8 +175,9 @@ const inDock = (app: string) => apps.some((a) => a.app === app);
  * framed: its page in the store is shown instead (`show`, "carried").
  */
 // (`stackAuth`: the auth services of the stack in use, once the frame has confirmed it: `roleAuth`, below.)
-// (`networksOwn`: an account the store does not list that the producers speak for, as the chain answered: `standings`.)
-const mayShow = (app: string) => mayFrame({ app, inDock: inDock(app), sessionAuth: sessionAuthNow(), stackAuth: roleConfirmed && rolePath.length ? roleAuth : [], networksOwn: isNetworksOwn({ listed: isListed(app), standing: standings.get(app), silent: silentOwn.has(app) }) });
+// (`networksOwn`: an account the store does not list that the producers speak for, as the chain answered: `standings`.
+// `offered`: or one the store does list, where a row of the dock's own menu offers a page of it: roles-hooks.ts `menuOffers`.)
+const mayShow = (app: string) => mayFrame({ app, inDock: inDock(app), sessionAuth: sessionAuthNow(), stackAuth: roleConfirmed && rolePath.length ? roleAuth : [], networksOwn: isNetworksOwn({ listed: isListed(app), offered: menuOffers(app), standing: standings.get(app), silent: silentOwn.has(app) }) });
 /**
  * THE AUTH SERVICE OF THE ACCOUNT IN USE (the person's; the role's while in a role), as the accounts service said
  * it for THAT account: the one app the dock frames that is in nobody's list (arrive.ts `mayFrame`). It is where the
@@ -214,6 +215,7 @@ let stray: { app: string; path: string; kind: StrayKind; again?: true } | undefi
  * Where each account the store does not list stands, as the chain answered it (roles-hooks.ts `standingOf`): whether
  * there is such an account (arrive.ts `StrayKind`), and whether the producers speak for it (arrive.ts
  * `isNetworksOwn`: then its page is framed); and the requests that wait for that answer.
+ * (And each app the store lists that a row of the dock's own menu offers a page of: arrive.ts `asksStandingFirst`.)
  */
 const standings = new Map<string, Standing>();
 /** One of the network's own pages whose frame was made and whose page never came up, while its frame is being taken away (`slotIs`). */
@@ -302,7 +304,9 @@ const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
     // arrive.ts `isNetworksOwn`; its site does not let the dock frame it): it is not a page of the dock's. Its frame
     // is taken away and the address gets the dock's plain line (`dropGone`, through `show`). Not kept: the next
     // time it is asked for it is tried again.
-    if (slot.cover === "silent" && !inDock(app) && isNetworksOwn({ listed: isListed(app), standing: standings.get(app) }) && !mayFrame({ app, inDock: false, sessionAuth: sessionAuthNow(), stackAuth: roleConfirmed && rolePath.length ? roleAuth : [] })) {
+    // (The same for an app the store lists that was framed so because the dock's menu offers a page of it,
+    // `menuOffers`: its frame is taken away, and through `show` it has its page in the store, as a listed app has.)
+    if (slot.cover === "silent" && !inDock(app) && isNetworksOwn({ listed: isListed(app), offered: menuOffers(app), standing: standings.get(app) }) && !mayFrame({ app, inDock: false, sessionAuth: sessionAuthNow(), stackAuth: roleConfirmed && rolePath.length ? roleAuth : [] })) {
         silentOwn.add(app);
         dropGone();
         silentOwn.delete(app);
@@ -746,7 +750,11 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
         }
         // LISTED, AND NOT INSTALLED: the app's own page IN THE STORE, where the person may add it; the dock keeps
         // where they were going, says it over that page, and goes on if the app is added (`readDock`).
-        if (storeKnown.has(app)) {
+        // (NOT YET FOR AN APP A ROW OF THE DOCK'S OWN MENU OFFERS A PAGE OF, while the chain has not said where its
+        // account stands: that is asked first, below, and what was asked for comes through here again with the
+        // answer. The producers may speak for it, and then its page needs no adding. arrive.ts `asksStandingFirst`.)
+        const first = asksStandingFirst({ listed: storeKnown.has(app), offered: menuOffers(app), standing: standings.get(app) });
+        if (storeKnown.has(app) && !first) {
             // (THE PLACE KEPT IS THE PLACE SHOWN, WHOLE: one too long to show is not kept. arrive.ts `keptPlace`.)
             carried = { app, ...keptPlace(route), who, ...(asker ? { asker } : {}), ...(how && !asker ? { how } : {}) };
             // (Brought up by something other than the person's own press on the dock: the store's page takes no
@@ -757,15 +765,15 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
             if (!push) history.replaceState(null, "", address(STORE_APP, storePage(app)));
             return show(STORE_APP, storePage(app), push);
         }
-        // NOT IN THE STORE AT ALL. WHERE THE ACCOUNT STANDS is asked of the chain, once per account (a few times
-        // where it cannot be asked): ONE OF THE NETWORK'S OWN PAGES (the producers speak for its account: arrive.ts
-        // `isNetworksOwn`) is framed, through here again. Any other account's site gets a line saying so and a link
-        // to a tab of its own: no frame, nothing told, nothing kept. A name no account has gets the line that says
-        // that and no press (nothing is there to open). If the chain still cannot be asked, the line says so,
-        // concludes nothing, and its press asks again. (arrive.ts `StrayKind`.)
+        // NOT IN THE STORE AT ALL (or listed, and asked about first: above). WHERE THE ACCOUNT STANDS is asked of the
+        // chain, once per account (a few times where it cannot be asked): ONE OF THE NETWORK'S OWN PAGES (the
+        // producers speak for its account: arrive.ts `isNetworksOwn`) is framed, through here again. Any other
+        // account's site gets a line saying so and a link to a tab of its own: no frame, nothing told, nothing kept.
+        // A name no account has gets the line that says that and no press (nothing is there to open). If the chain
+        // still cannot be asked, the line says so, concludes nothing, and its press asks again. (arrive.ts `StrayKind`.)
         const exists = standings.get(app)?.there;
-        if (exists === undefined && !accountAsking.want(app, { path: route, push, ...(asker ? { asker } : {}), ...(how ? { how } : {}) })) return;
-        if (exists === undefined) {
+        if (first && !accountAsking.want(app, { path: route, push, ...(asker ? { asker } : {}), ...(how ? { how } : {}) })) return;
+        if (first) {
             // (Nothing of the app in front stays meanwhile, as when the line is drawn at once; a line about this very
             // account, whose press asked again, stays until the answer.)
             carried = undefined;
@@ -787,8 +795,13 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
                 if (!wanted || active || (stray && stray.app !== app)) return;
                 // (One of the network's own pages: framed, as it was asked for.)
                 if (mayShow(app)) return show(app, wanted.path, wanted.push, wanted.asker, wanted.how);
+                // (ANSWERED, AND NOT ONE, for an app the store lists: its page in the store, through here again, as
+                // for any listed app. Where the chain could not be asked nothing is concluded, for it as for any
+                // account: the line that says so, and no frame. arrive.ts `unframedGets`.)
+                const gets = unframedGets({ listed: storeKnown.has(app) }, said?.answer);
+                if (gets === "store") return show(app, wanted.path, wanted.push, wanted.asker, wanted.how);
                 carried = undefined;
-                stray = { app, path: wanted.path, kind: strayKindOf(said ? said.answer.there : undefined) };
+                stray = { app, path: wanted.path, kind: gets };
                 drawDesktop();
                 draw();
             });
@@ -1257,7 +1270,9 @@ const dropGone = () => {
     save();
     if (front) {
         active = undefined;
-        show(front.app, front.path, false, undefined, "removed");
+        // (A page of the network's own that did not come up, `slotIs`: it was framed without being in the list, so
+        // the line over its page in the store does not say that it left the list. arrive.ts `Carried`, "silent".)
+        show(front.app, front.path, false, undefined, silentOwn.has(front.app) ? "silent" : "removed");
     }
 };
 
