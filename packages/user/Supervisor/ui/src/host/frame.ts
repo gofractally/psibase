@@ -64,7 +64,7 @@ import { refusedAs } from "./call-as";
 import { blockNumber } from "./floor";
 import { freshFloor, recordFloor } from "./floor-record";
 import { DOCK_APP, serviceFromOrigin, underDock } from "./origin";
-import { hostSet } from "./host-set";
+import { hostSet, onePageEach } from "./host-set";
 import { type Acting, type NotConfirmed, actingOf, hostKey, readOf, stackVerdict, toldAs } from "./acting";
 import { viewOf } from "./shell";
 import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
@@ -1071,6 +1071,14 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         entering.set(page.key, entered);
         await entered;
     };
+    // THE WINDOW CAME TO THE FRONT (this frame's document is visible when the page that holds it is): a person looks
+    // at it again. Each host a page of this frame is on is told once (host.ts `pageFront`): where the node had no
+    // place for the host's event socket, that is one of the moments at which it is asked again (events.ts). Nothing
+    // is said when the window is hidden, and nothing is scheduled.
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState !== "visible") return;
+        for (const page of onePageEach(pages.values())) page.host!.pageFront(page.channel);
+    });
     window.addEventListener("storage", (event) => {
         if (event.storageArea !== window.localStorage) return;
         for (const page of pages.values()) {

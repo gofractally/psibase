@@ -346,7 +346,7 @@ export type HostDeps = {
      * failed (supervisor.ts `hostSubmit`; background.ts `leftThisBrowser`).
      */
     submit(request: SubmitRequest): Promise<Submitted>;
-    socket: Omit<EventSocketDeps, "token" | "setTimeout">;
+    socket: Omit<EventSocketDeps, "token" | "setTimeout" | "now">;
     tables: TableStore;
     /** The user's list of outside hosts (outside-store.ts). */
     outsideStore: OutsideStore;
@@ -579,6 +579,11 @@ export class ClientHost {
     private nextSub = 0;
     private socket: EventSocket | undefined;
     private socketState: SocketState | undefined;
+    /**
+     * Whether the event socket has said what came of a connection (the node subscribed it, or it was lost) since
+     * this host began. Until it has, its FIRST connection is not asked for yet, or under way (`socketWord`).
+     */
+    private socketSpoke = false;
     private head = 0;
     /** The event socket's connection was lost since it last spoke (see `events`, the state handler). */
     private wasLost = false;
@@ -650,9 +655,34 @@ export class ClientHost {
 
     // ----------------------------------------------------------- pages
 
+    /**
+     * A PERSON'S MOMENT, as far as this host sees one: a page connected (`attach`: a navigation; `page`), a page
+     * called its app's plugin (`call`: an action) or opened a live query on it (`live`: a view was built, or its
+     * "Try again" pressed), or a page's window came to the front (`pageFront`: the frame's word). A plugin's own
+     * call (`hostCall`) is none, whatever it asks. The event socket is told: where the node said it has no place
+     * for this host (1013), it is asked its queries again THEN (events.ts `moment`), and no timer asks them (the
+     * socket's one timer there makes a bare probe, which asks nothing until the node keeps it): at once for a page
+     * that connected, which has nothing to show yet; for the others, which would only ask again what was asked,
+     * not within the socket's floor. This host cannot see a press: a page that calls of its own accord is taken
+     * for one, and the floor bounds what that can cause.
+     */
+    private moment(page = false) {
+        this.socket?.moment(page);
+    }
+
+    /**
+     * THE WINDOW OF THE PAGE `channel` CAME TO THE FRONT (the frame saw its document become visible: frame.ts). A
+     * person looks at it again: a moment, held under the socket's floor like a call, for what the page shows was
+     * asked before. Only for a page that is attached here.
+     */
+    pageFront(channel: Channel) {
+        if (this.channels.has(channel)) this.moment();
+    }
+
     /** A page of `channel.app` is there: its plugin is started if it is not. */
     attach(channel: Channel) {
         this.channels.add(channel);
+        this.moment(true);
         // A new page view has no floor: it takes the node's head from its first answer (floor.ts).
         if (!this.floors.has(channel)) this.floors.set(channel, 0);
         this.serve(channel);
@@ -786,6 +816,7 @@ export class ClientHost {
         const fail = (code: HostErrorCode, message: string) =>
             channel.send({ kind: "reply", id, ok: false, source: "host", code, message });
         if (beside !== undefined && !isBeside(beside)) return fail("bad-arguments", `the byte values of a call are bytes, at most ${CALL_BYTES_MAX} of them together (8 MiB)`);
+        this.moment();
         void this.plugin(channel.app).then(
             (there) => {
                 if (this.ended) return fail("session-ended", "the session ended");
@@ -858,6 +889,7 @@ export class ClientHost {
         if ((mine?.size ?? 0) >= MAX_LIVE_PER_PAGE) return end(`too many live queries are open on this page (${MAX_LIVE_PER_PAGE}): stop one first`);
         if (!mine) this.lives.set(channel, (mine = new Map()));
         mine.set(id, undefined);
+        this.moment();
         /** Whether the page still wants it: not stopped, and not gone, while its plugin was started. */
         const wanted = () => this.lives.get(channel) === mine && mine!.has(id) && mine!.get(id) === undefined;
         const fail = (message: string) => {
@@ -1020,13 +1052,27 @@ export class ClientHost {
 
     // ------------------------------------------------- what comes out
 
+    /**
+     * WHAT THE EVENT SOCKET'S STATE IS TO A PAGE whose plugin runs.
+     *   - No socket yet (no plugin follows anything), or its FIRST connection under way: "live". The plugin runs,
+     *     and nothing it follows is behind, for nothing was followed before. The first connection is not a
+     *     connection made AGAIN, so it is no "starting": a page that was told "live" when its plugin started is told
+     *     nothing until something comes of it, and then only what is new to it ("not live", "stale"; the node's
+     *     word that the socket is subscribed is "live", which it was told).
+     *   - A LATER connection under way (after a drop, or for a new token): "starting", until it is subscribed.
+     *   - Otherwise the socket's own word.
+     */
+    private socketWord(): Pick<HostState, "status" | "reason"> {
+        const s = this.socketState;
+        if (!s || s.status === "live" || (s.status === "connecting" && !this.socketSpoke)) return { status: "live", reason: "" };
+        if (s.status === "connecting") return { status: "starting", reason: "" };
+        return { status: s.status, reason: s.reason };
+    }
+
     private stateFor(app: string, loaded: boolean): HostState {
         const base = { user: this.deps.told ?? this.deps.user, service: app, session: this.deps.session };
         if (!loaded) return { ...base, status: "starting", reason: "" };
-        const s = this.socketState;
-        if (!s || s.status === "live") return { ...base, status: "live", reason: "" };
-        if (s.status === "connecting") return { ...base, status: "starting", reason: "" };
-        return { ...base, status: s.status, reason: s.reason };
+        return { ...base, ...this.socketWord() };
     }
 
     private process(outcome: Outcome) {
@@ -2429,9 +2475,10 @@ export class ClientHost {
 
     private events(): EventSocket {
         return (this.socket ??= createEventSocket(
-            { ...this.deps.socket, token: this.deps.token, setTimeout: this.deps.setTimeout },
+            { ...this.deps.socket, token: this.deps.token, setTimeout: this.deps.setTimeout, now: () => this.deps.now() },
             {
                 state: (state) => {
+                    const before = this.socketWord();
                     // The socket was lost and is being made again: the name is asked again by whoever asks next.
                     if (state.status !== "live" && this.socketState?.status === "live") this.network = undefined;
                     // The connection was LOST and speaks again: the node behind it may be another, or the
@@ -2446,7 +2493,13 @@ export class ClientHost {
                         );
                     }
                     this.socketState = state;
+                    if (state.status !== "connecting") this.socketSpoke = true;
                     if (state.status !== "live") this.head = 0;
+                    // THE PAGES ARE TOLD WHAT CHANGED FOR THEM, and nothing twice: not the first connection being made,
+                    // and not "live" when it is subscribed (`socketWord`). (Told both, a page saw "starting, live" a
+                    // second time at every load, and whoever asks once at each "live" asked twice.)
+                    const now = this.socketWord();
+                    if (now.status === before.status && now.reason === before.reason) return;
                     for (const channel of this.channels)
                         if (this.plugins.has(channel.app))
                             channel.send({ kind: "state", state: this.stateFor(channel.app, true) });
