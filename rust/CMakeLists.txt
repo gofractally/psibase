@@ -1065,6 +1065,20 @@ set_tests_properties(rust-node-at-least-block PROPERTIES
     TIMEOUT 700
 )
 
+# One execution's share of sequence numbers (gofractally/psibase#2655;
+# programs/psinode/tests/test_sequence_share.py, the C++ node's test too):
+# a real transaction through Transact, 1,024 calls applied and 1,025 not.
+add_test(
+    NAME rust-node-sequence-share
+    COMMAND ${rust_node_python_test} --test test_sequence_share --time-limit 300
+)
+set_tests_properties(rust-node-sequence-share PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 400
+)
+
 # What a reply is stamped with, and a transaction pushed again byte for
 # byte: answered from the record of its application, in the block it is in
 # (gofractally/psibase#2368, #2419; programs/psinode/tests/test_block_stamp.py,

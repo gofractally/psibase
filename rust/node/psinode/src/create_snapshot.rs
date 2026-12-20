@@ -836,9 +836,9 @@ mod tests {
             head: None,
             consensus: psibase::JointConsensus::default(),
         };
-        status.consensus.next = next.map(|blockNum| psibase::PendingConsensus {
+        status.consensus.next = next.map(|block_num| psibase::PendingConsensus {
             consensus: psibase::Consensus::default(),
-            blockNum,
+            blockNum: block_num,
         });
         status
     }

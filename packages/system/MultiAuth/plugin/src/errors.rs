@@ -9,4 +9,8 @@ plugin_error! {
     BadAnswer(msg: String) => "The shared-account service's answer: {msg}",
     Refused(msg: String) => "{msg}",
     NotThisService(msg: &'a str) => "Not an action of the shared-account service: {msg}",
+    // THE MARK of "the account's own send was refused because the account has no fuel": its message
+    // begins with the kind `out-of-fuel: ` (logic.rs `out_of_fuel`), and the pages go by the kind.
+    // (Last, so that no other error's code moves.)
+    OutOfFuel(account: String) { crate::logic::out_of_fuel(account) },
 }
