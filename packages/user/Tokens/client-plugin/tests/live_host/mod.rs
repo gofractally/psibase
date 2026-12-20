@@ -436,6 +436,7 @@ pub fn answer_with(subscription: u64, block: u32, snapshot: &str) {
         block,
         answer: Some(snapshot.as_bytes().to_vec()),
         events: vec![],
+        time: None,
     };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
     settle();
@@ -447,6 +448,7 @@ pub fn block(subscription: u64, block: u32, events: Vec<Event>) {
         block,
         answer: None,
         events: events.into_iter().map(body).collect(),
+        time: None,
     };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
     settle();

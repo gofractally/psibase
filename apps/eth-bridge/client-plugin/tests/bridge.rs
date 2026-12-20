@@ -103,6 +103,7 @@ fn start(block: u32) -> (u64, Vec<Envelope>) {
         block,
         answer: Some(state_json(99_900_000, "null").into_bytes()),
         events: vec![],
+        time: None,
     };
     broker::reply(plugin, subscribe.request, NEXT, psio::to_pssz(&update));
     (subscribe.request, sent())
@@ -136,6 +137,7 @@ fn block(subscription: u64, block: u32, events: Vec<Vec<u8>>) -> Vec<Envelope> {
             block,
             answer: None,
             events,
+            time: None,
         }),
     );
     sent()
@@ -312,6 +314,7 @@ fn when_the_subscription_ends_it_says_stale_and_subscribes_again_at_once() {
         block: 38,
         answer: Some(state_json(7, "null").into_bytes()),
         events: vec![],
+        time: None,
     };
     broker::reply(plugin, again.request, NEXT, psio::to_pssz(&update));
     assert_eq!(events_of(&sent()), ["state_changed", "synced"]);

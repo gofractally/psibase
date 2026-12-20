@@ -29,7 +29,7 @@ export type SocketRequest = {
 /** What arrives. Bodies and answers stay bytes: plugins read them. */
 export type SocketMessage =
     | { type: "subscribed"; block: number }
-    | { type: "events"; block: number; sub: number; bodies: Uint8Array[] }
+    | { type: "events"; block: number; sub: number; time: number; bodies: Uint8Array[] }
     | { type: "reset"; block: number }
     | { type: "result"; sub: number; block: number; status: number; body: Uint8Array }
     | { type: "gap"; sub: number; oldest: number };
@@ -87,6 +87,8 @@ const declare = (psio: Psio) => {
             sub: u32,
             // Each as its bytes: that is how a plugin is given them.
             events: list(nested(UiEventBody, { deferred: true })),
+            // The block's time: its header's, seconds since 1970.
+            time: u32,
         }),
         EventsReset: record("EventsReset", { block: u32 }),
         QueryResult: record("QueryResult", {
@@ -138,8 +140,9 @@ const declare = (psio: Psio) => {
                     return { type: "result", sub, block, status, body };
                 }
                 case "EventsOfBlock": {
-                    const { block, sub, events } = value;
-                    return { type: "events", block, sub, bodies: events };
+                    // (The time is the block's; no app is passed it.)
+                    const { block, sub, events, time } = value;
+                    return { type: "events", block, sub, time, bodies: events };
                 }
             }
         },

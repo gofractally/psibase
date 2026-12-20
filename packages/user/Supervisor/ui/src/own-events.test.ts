@@ -42,13 +42,23 @@ const PYTHON = {
     ],
     // EventsSubscribed(7)
     subscribed: "000407000000",
-    // EventsOfBlock(300, 17, [the three bodies]), EventsOfBlock(300, 17, [])
+    // EventsOfBlock(300, 17, [the three bodies], 1766102400),
+    // EventsOfBlock(300, 17, [], 1766102400): the last member is the
+    // block's time (gofractally/psibase#2659)
     events:
+        "01100000002c0100001100000010000000809544690c0000002300000038000000" +
+        "120000000000a814a54802000000000000011200010203" +
+        "12000000000020d98d0e0100000000000001120004" +
+        "120000000000a814a54801000000000000021200",
+    noEvents: "01100000002c010000110000001000000080954469",
+    // What the node sent before the time was a member, which is not read:
+    // the two messages above as Python packs the record without it
+    eventsBefore2659:
         "010c0000002c010000110000000c0000000c0000002300000038000000" +
         "120000000000a814a54802000000000000011200010203" +
         "12000000000020d98d0e0100000000000001120004" +
         "120000000000a814a54801000000000000021200",
-    noEvents: "010c0000002c010000110000000c000000",
+    noEventsBefore2659: "010c0000002c010000110000000c000000",
     // EventsReset(9)
     reset: "020409000000",
     // QueryResult(17, 300, 200, '{"data":"é"}'), QueryResult(1, 2, 404, b'')
@@ -76,16 +86,19 @@ const body = (service: bigint, type: bigint, ...data: number[]) => [
     ...u16(18),
     ...data,
 ];
-/** [1][12][block][sub][where the list is][where each body is]*n [body]*n */
+/** The time every message of events here says its block has. */
+const TIME = 1766102400;
+/** [1][16][block][sub][where the list is][time][where each body is]*n [body]*n */
 const events = (block: number, sub: number, ...bodies: number[][]) => {
     let at = 4 * bodies.length;
     const starts = bodies.map((b) => u32((at += b.length) - b.length));
     return message(
         [1],
-        u32(12),
+        u32(16),
         u32(block),
         u32(sub),
-        u32(12),
+        u32(16),
+        u32(TIME),
         ...starts,
         ...bodies,
     );
@@ -199,9 +212,13 @@ describe("the packed messages", () => {
         bad([4], [8], u32(1), u32(1), [0]);
         // Events: no list; a body that begins past the end; one that begins
         // before the one before it
-        bad([1], u32(12), u32(1), u32(1));
-        bad([1], u32(12), u32(1), u32(1), u32(12), u32(40), mine);
-        bad([1], u32(12), u32(1), u32(1), u32(12), u32(8), u32(4), mine);
+        bad([1], u32(16), u32(1), u32(1));
+        bad([1], u32(16), u32(1), u32(1), u32(16), u32(TIME), u32(40), mine);
+        bad([1], u32(16), u32(1), u32(1), u32(16), u32(TIME), u32(8), u32(4), mine);
+        // Events as the node sent them before the block's time was a
+        // member (gofractally/psibase#2659): not read, with or without events
+        expect(() => read(fromHex(PYTHON.eventsBefore2659).buffer, MINE)).toThrow();
+        expect(() => read(fromHex(PYTHON.noEventsBefore2659).buffer, MINE)).toThrow();
         // Text is not spoken here: as bytes it is nothing.
         expect(() => read("{}" as unknown as ArrayBuffer, MINE)).toThrow();
     });

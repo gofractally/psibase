@@ -71,7 +71,8 @@ const body = (service: bigint, type: bigint, ...data: number[]) => [
 const events = (block: number, sub: number, ...bodies: number[][]) => {
     let at = 4 * bodies.length;
     const starts = bodies.map((b) => u32((at += b.length) - b.length));
-    return message([1], u32(12), u32(block), u32(sub), u32(12), ...starts, ...bodies);
+    // [1][16][block][sub][where the list is][the block's time]: the time is not passed to an app
+    return message([1], u32(16), u32(block), u32(sub), u32(16), u32(1766102400), ...starts, ...bodies);
 };
 const result = (sub: number, block: number, status: number, text: string) =>
     message([3], u32(14), u32(sub), u32(block), u16(status), u32(14), [

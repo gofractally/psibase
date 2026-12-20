@@ -230,6 +230,7 @@ impl Host {
             block: self.node.block,
             answer: Some(self.answer(&self.node.rows)),
             events: vec![],
+            time: None,
         });
     }
 
@@ -240,6 +241,7 @@ impl Host {
             block,
             answer: None,
             events,
+            time: None,
         });
     }
 

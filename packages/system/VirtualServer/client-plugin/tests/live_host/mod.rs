@@ -149,6 +149,7 @@ pub fn block(subscription: u64, block: u32, events: Vec<Vec<u8>>) {
         answer: (block == 40)
             .then(|| br#"{"data":{"userResources":{"balanceUnits":"0"}}}"#.to_vec()),
         events,
+        time: None,
     };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
     settle();
