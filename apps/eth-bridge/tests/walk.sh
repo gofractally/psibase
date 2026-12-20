@@ -15,8 +15,9 @@
 #                  batch is proven, and the tokens are retired.
 #
 # THE ETHEREUM SIDE IS A TEST. There is no Ethereum node: the vault, the
-# deposit and the executed batch are transactions of a private development
-# EVM, saved with their proofs in ../eth-relay/core/fixtures/relay-fixture.json
+# deposit and the executed batch are transactions of the bridge's test chain
+# (offchain/fixtures runs the checked-in vault in an EVM), saved with their
+# proofs in ../eth-relay/core/fixtures/relay-fixture.json
 # (the vault's three signers are the keys of the seeds 01.., 02.., 03..,
 # which is why the providers' daemons are given those seeds here). The
 # beacon chain is the relay's TEST one (one known key, 512 times) at this

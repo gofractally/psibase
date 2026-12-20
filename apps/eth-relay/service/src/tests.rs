@@ -1,10 +1,11 @@
 //! TESTS, on a simulated chain (`cargo psibase test -p ethrelay`).
 //!
 //! The evidence is `core/fixtures/relay-fixture.json`: real BLS signatures
-//! of a TEST committee around real receipts and account proofs of a private
-//! development EVM (`core/examples/make_fixture.rs`). The package the tests
-//! install gives the validator its `isVerify` flag, as a network's
-//! producers would.
+//! of a TEST committee (`core/examples/make_fixture.rs`) around real
+//! receipts and account proofs of the bridge's test chain (the checked-in
+//! vault run in an EVM, `apps/eth-bridge/offchain/fixtures`). The package
+//! the tests install gives the validator its `isVerify` flag, as a
+//! network's producers would.
 //!
 //! What is tested is what the relay PROMISES an app that reads it: nothing
 //! is believed without a proof the validator checked; the proof must be of
