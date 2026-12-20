@@ -21,12 +21,17 @@ export const QUESTION_FAULTS = [
     { name: "question: Not now ends the question", file: RULE, find: "    const notNow = () => {\n        offer = undefined;\n        deps.draw();", put: `    const notNow = () => {\n        offer = undefined;\n        ends("closed");` },
     { name: "question: the window's close is said as busy", file: RULE, find: `        closed: () => ends("closed"),`, put: `        closed: () => ends("busy"),` },
     { name: "question: the window's close says nothing to the page that asked", file: RULE, find: "        if (how) deps.undecided(was, how);\n", put: "" },
-    { name: "question: what was under the window stays covered when the window goes", file: DRAWN, find: `child.toggleAttribute("inert", on || stays(child));`, put: `child.toggleAttribute("inert", true);` },
+    { name: "question: what was under the window stays covered when the window goes (the cover is left over the home screen too)", file: DRAWN, find: `child.toggleAttribute("inert", on || stays(child));`, put: `child.toggleAttribute("inert", true);` },
     { name: "question: the Block press is said as closed", file: RULE, find: `if (deps.up()?.askerApp === app) return ends("blocked");`, put: `if (deps.up()?.askerApp === app) return ends("closed");` },
     { name: "question: a blocked app's request is put up all the same", file: RULE, find: `            if (ruling.does === "blocked") return deps.undecided(asked, notShownHow(ruling.does));\n`, put: `            if (ruling.does === "blocked") return deps.show(asked);\n` },
     { name: "question: a blocked app's request is said as busy", file: RULE, find: `(does === "blocked" ? "blocked" : does === "busy"`, put: `(does === "blocked" ? "busy" : does === "busy"` },
     { name: "question: busy is said as cannot-show", file: RULE, find: `does === "busy" ? "busy" : "cannot-show")`, put: `does === "busy" ? "cannot-show" : "cannot-show")` },
     { name: "question: the bar offers to block an app at its first question", file: RULE, find: "            if (ruling.offer) offer = { askerApp: asked.askerApp };\n", put: "            offer = { askerApp: asked.askerApp };\n" },
+    // ---- the person leaves the page that asked ----
+    { name: "question: a question stays up when the app that asked leaves the front", file: RULE, find: `            if (!up || up.askerApp === front) return;\n            ends("closed");\n`, put: `            if (!up || up.askerApp === front) return;\n` },
+    { name: "question: a question whose asker left the front ends and its page is told nothing", file: RULE, find: `            if (!up || up.askerApp === front) return;\n            ends("closed");\n`, put: `            if (!up || up.askerApp === front) return;\n            ends(undefined);\n` },
+    { name: "question: a question ends when the person goes to another app, and stays up over the dock's own screen", file: RULE, find: `            if (!up || up.askerApp === front) return;\n            ends("closed");\n`, put: `            if (!up || up.askerApp === front || front === undefined) return;\n            ends("closed");\n` },
+    { name: "question: back from the dock's own screen the app's next question is offered a block", file: RULE, find: `            if (front === undefined) askedAt.clear();\n        },\n        listRead`, put: `        },\n        listRead` },
     // ---- the dummy-hooks page's own ----
     { name: "question: an error is thrown whenever the dummy-hooks page's question is drawn", file: MOCK, find: "            if (!on || !stage) return;\n            asker = long", put: `            if (!on || !stage) return;\n            queueMicrotask(() => {\n                throw new Error("planted");\n            });\n            asker = long` },
 ];

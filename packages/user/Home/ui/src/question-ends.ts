@@ -7,7 +7,9 @@
 // that asked can tell the person something calm in its own words and let them press again:
 //
 //   "closed"       the person closed the window (its ×, Escape, the dock's own Back in it), or the window went with
-//                  the page under it.
+//                  the page under it, or THE PERSON LEFT THE PAGE THAT ASKED (the dock's own screen, another app):
+//                  questions are one at a time, so a question nobody can see must not stay up and answer "busy" to
+//                  whatever app the person went to (`seen`).
 //   "busy"         another question was up: one at a time, and none is kept for later.
 //   "blocked"      the person blocked this app's requests: the Block press itself ends the question that is up so,
 //                  and so is every later request answered while the block stands.
@@ -81,6 +83,12 @@ export type QuestionEnds<Q extends Question> = {
     refusedOk(): void;
     /** `front` comes to the front (undefined: the dock's own screen): what the bar said of another app is over. */
     goes(front: string | undefined): void;
+    /**
+     * WHAT IS IN FRONT, said whenever the dock draws (`front`; undefined: the dock's own screen). A QUESTION IS UP
+     * ONLY WHILE THE APP WHOSE PAGE ASKED IS IN FRONT: when it is not, the question ends as closed. The window and
+     * what it laid over the stage go with it, the held call is answered, and a new press asks again.
+     */
+    seen(front: string | undefined): void;
     /** The account's list of apps was read: nothing is said of an app that left it, or about one that is on it now. */
     listRead(): void;
     /** The account changed: what the bar said of the last one's apps is over. */
@@ -177,6 +185,13 @@ export const questionEnds = <Q extends Question>(deps: QuestionDeps<Q>): Questio
             if (refused && front !== refused.askerApp) refused = undefined;
             if (offer && front !== offer.askerApp) offer = undefined;
             // (The dock's own screen: what each app asked before it is no longer "again at once".)
+            if (front === undefined) askedAt.clear();
+        },
+        seen(front) {
+            const up = deps.up();
+            if (!up || up.askerApp === front) return;
+            ends("closed");
+            // (The dock's own screen, as at `goes`: what the app asked before it is no longer "again at once".)
             if (front === undefined) askedAt.clear();
         },
         listRead() {

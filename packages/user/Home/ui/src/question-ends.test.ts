@@ -295,3 +295,58 @@ describe("the bar's offer to block an app that asked again at once, and its pres
         expect(e.q.bar()).toBeUndefined();
     });
 });
+
+describe("a question is up only while the app whose page asked is in front", () => {
+    it("with the asker in front, drawing ends nothing; another app in front: the question ends as `closed`, and that app's own question goes up", () => {
+        const h = made();
+        h.q.arrives(asked("a"));
+        h.q.seen("ex");
+        expect(h.window).toEqual(["up a"]);
+        expect(h.said).toEqual([]);
+        h.state.front = "chat";
+        h.q.goes("chat");
+        h.q.seen("chat");
+        expect(h.window).toEqual(["up a", "down a"]);
+        expect(h.said).toEqual(["a closed"]);
+        // (One at a time: the app the person went to is not answered `busy` for a question nobody can see.)
+        h.q.arrives(asked("c", { askerApp: "chat", channel: "chat:1:main" }));
+        expect(h.window.at(-1)).toBe("up c");
+        expect(h.said).toEqual(["a closed"]);
+        // (And drawn again with nothing of ex's up: nothing more is ended.)
+        h.q.seen("chat");
+        expect(h.window.at(-1)).toBe("up c");
+    });
+
+    it("the dock's own screen in front: the question ends as `closed`; back at the app, its next press asks again and is not `again at once`", () => {
+        const h = made();
+        h.q.arrives(asked("a"));
+        h.state.front = undefined;
+        h.q.goes(undefined);
+        h.q.seen(undefined);
+        expect(h.window).toEqual(["up a", "down a"]);
+        expect(h.said).toEqual(["a closed"]);
+        h.state.front = "ex";
+        h.q.goes("ex");
+        h.q.seen("ex");
+        h.state.now += 500;
+        h.q.arrives(asked("b"));
+        expect(h.window.at(-1)).toBe("up b");
+        expect(h.q.bar()).toBeUndefined();
+    });
+
+    it("ended by going to another app, it is the app's last question as any that ended: asked again under the dock's two seconds, the bar offers", () => {
+        const h = made();
+        h.q.arrives(asked("a"));
+        h.state.now += 3000;
+        h.state.front = "chat";
+        h.q.goes("chat");
+        h.q.seen("chat");
+        h.state.front = "ex";
+        h.q.goes("ex");
+        h.q.seen("ex");
+        h.state.now += ASK_AGAIN_MS - 1;
+        h.q.arrives(asked("b"));
+        expect(h.window.at(-1)).toBe("up b");
+        expect(h.q.bar()).toEqual({ kind: "offer", askerApp: "ex" });
+    });
+});

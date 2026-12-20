@@ -1138,6 +1138,11 @@ const openSettingsPage = () => {
 };
 
 const draw = () => {
+    // A QUESTION IS UP ONLY WHILE THE APP WHOSE PAGE ASKED IS IN FRONT (question-ends.ts `seen`): the person went to
+    // the dock's own screen or to another app, and the question ends as closed, here, before anything is drawn. Its
+    // window goes, and with it what the window made of the stage: every child of the stage is `inert` while a window
+    // is up (`underAsking`), the dock's own screen among them, and only the question's end lifts that.
+    questions.seen(active);
     const width = widthClass(window.innerWidth);
     document.body.dataset.width = width;
     document.body.dataset.signed = who ? "in" : "out";
@@ -1182,8 +1187,9 @@ const draw = () => {
     const known = active ? appOf(active) : undefined;
     const title = active ? titles.get(active) : undefined;
     document.title = active ? `${known?.name ?? active}${title ? `: ${title}` : ""}` : settingsPage.up ? "Settings" : "Home";
-    // What is on top of an app belongs to that app's place on the stage: shown only while it is in front.
-    $("ask").hidden = !asking || asking.askerApp !== active;
+    // (The window is the question's: a question whose asker is not in front has ended above, so one that is up is
+    // the app in front's.)
+    $("ask").hidden = !asking;
     drawBar();
     $("bar").hidden = wanted ? wanted.app !== active : hostWanted ? hostWanted.app !== active : !questions.bar();
     // (While the window is shown the bar is a row of its frame, under its title: it never lies over the window.)

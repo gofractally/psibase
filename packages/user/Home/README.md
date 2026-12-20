@@ -192,6 +192,15 @@ Each with the alternative that was not taken.
    nothing was decided: the asking app hears the owning app's refusal and may
    ask again; the request stays on record in the owning app until it runs out.
    Declining is the owning app's own button.
+   **A question is up only while the app that asked is in front.** When the
+   person goes to the dock's own screen or to another app, or closes the
+   app, the question ends the same way, as closed (`question-ends.ts`
+   `seen`): questions are one at a time, so a question nobody can see must
+   not stay up and answer "busy" to whatever app the person went to. Its
+   window goes and the stage takes presses again; back at the app, a new
+   press asks again. Until 2026-12-20 the window was only hidden: the
+   question stayed up, and everything on the stage stayed `inert` under it,
+   the dock's own screen included.
 9. **An approval comes up over the app that asked, and that app is brought to
    the front.** If the person is in another app when a request arrives, the
    dock switches to the asker. Alternative: a badge on the asker's entry.
@@ -1096,7 +1105,8 @@ Each with the alternative that was not taken.
     `makeFront`; `main.ts` `tellShown`, run by every draw and by the top
     document's `visibilitychange`). ONE NOTION FOR A PAGE, "shown to the
     person or not": shown is the app in front (for an approval page: the
-    app it is on top of) AND the dock's own tab visible; so hiding the
+    app it is on top of, and it is gone when that app leaves the front:
+    decision 8) AND the dock's own tab visible; so hiding the
     tab, or putting the installed app away, tells the app in front the
     same thing as bringing another app forward. A page asks common-lib,
     never the document: `dock.visible()`, `dock.onVisibility(handler)`,
@@ -1732,7 +1742,11 @@ it, each with what it needs.
 - **Another app's approval page is put on top only for the app in front**,
   and takes no press for 1.2 s after it appears. A background app's request
   is answered "not now"; it is not brought forward. Alternative: bringing
-  the asking app forward, as before.
+  the asking app forward, as before. And it stays only while that app is in
+  front: when the person leaves it, the question ends, nothing decided
+  (decision 8). Alternative not taken: keeping it for the person's return;
+  then the app they went to is answered "busy" for a question they cannot
+  see.
 - **A background app's calls are still carried** (a wallet stays current
   while another app is in front); nothing is raised for it.
 - **When the account changes, every app's frame is discarded.** After a

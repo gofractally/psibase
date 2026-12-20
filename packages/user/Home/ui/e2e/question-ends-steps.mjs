@@ -6,12 +6,14 @@
 //   asker.ask(t)       the asking page's own press that makes a call which needs another app's answer
 //   asker.answers(t)   what each of its calls was answered, in order, AS THE PAGE SHOWS IT: the word it was handed
 //                      ("closed", "busy", "blocked", "cannot-show"), or null while the call is held
+//   asker.app          the app whose page asks, and asker.other: an app with an icon on the home screen that is not open
+//   asker.front(t)     the app in front, as the runner says it of the page (null: one of Home's own screens)
 // Here: the dummy-hooks page's stand-in (src/question-mock.ts), run by approvals-mock.mjs. Home itself on a chain has
 // the same window and bar by the same ids; its asking page is an app's own.
 //
 // A CONTROL IS PRESSED ONLY WHERE A PERSON CAN SEE IT: `pressOn` (launcher-steps.mjs) finds it whole in the window,
 // at rest, with nothing over it, and presses it there with the pointer.
-import { pressOn, until } from "./launcher-steps.mjs";
+import { icon, pressOn, toScreenOf, until } from "./launcher-steps.mjs";
 
 /** What is drawn of `selector`: its box, whether it is shown, whole inside the window, and itself what a pointer at its middle meets; its ground and words. */
 const sight = (page, selector) =>
@@ -58,7 +60,18 @@ const comes = async (ask) => {
 export const mockAsker = {
     ask: (t) => pressOn(t, "#mock-withdraw", "the asking page's Withdraw"),
     answers: (t) => t.page.evaluate(() => [...document.querySelectorAll("#mock-calls li")].map((line) => line.dataset.undecided || null)),
+    app: "exchange",
+    other: "chat",
+    front: (t) => t.page.evaluate(() => JSON.parse(document.documentElement.dataset.open).front),
 };
+/** The network's button is pressed and its panel has come down, at rest. */
+const panelDown = async (t) =>
+    (await pressOn(t, "#net", "the bar's network button")) &&
+    (await until(t.page, () => {
+        const panel = document.getElementById("panel-net");
+        const style = getComputedStyle(panel);
+        return panel.classList.contains("open") && style.opacity === "1" && style.visibility === "visible" && (style.transform === "none" || style.transform === "matrix(1, 0, 0, 1, 0, 0)");
+    }));
 
 /**
  * THE WINDOW IS UP WITH THE BAR'S OFFER (the app's second question at once): nothing of the window is under the bar,
@@ -121,6 +134,38 @@ const asksFirst = (asker) => async (t) => {
     check((await windowUp(page)) && clear(title) && !(await barUp(page)) && JSON.stringify(await asker.answers(t)) === "[null]", "the asking page's press brings the owning app's page up in Home's window, its call held, and the bar offers nothing", { title: title?.text, answers: await asker.answers(t) });
 };
 
+/**
+ * THE PERSON LEAVES THE PAGE THAT ASKED WITH ITS QUESTION UP, by the network's panel, for the home screen: the question
+ * ends (its window is gone), the home screen takes a press at once (an icon opens its app), and back at the page that
+ * asked its call was answered `closed` and a new press asks again.
+ */
+const leaves = (asker) => async (t) => {
+    const { page, check } = t;
+    await asker.ask(t);
+    await comesUp(page);
+    const held = await asker.answers(t);
+    if (!(await panelDown(t))) return check(false, "with the question up the network's button brings its panel down");
+    await pressOn(t, '#panel-net [data-do="desktop"]', "Home, in the network's panel");
+    await comes(async () => (await asker.front(t)) === null);
+    await goes(page);
+    check((await asker.front(t)) === null && !(await windowUp(page)), "with a question up, Home in the network's panel brings the home screen, and the question's window is gone with the page that asked", await asker.front(t));
+    // (By its icon, once the home screen has drawn it, on the screen it stands on, pressed where a person sees it:
+    // under a cover it would meet no press.)
+    await until(page, (selector) => !!document.querySelector(selector), icon(asker.other));
+    if (await toScreenOf({ ...t, names: {} }, asker.other)) await pressOn(t, icon(asker.other), "an icon on the home screen");
+    await comes(async () => (await asker.front(t)) === asker.other);
+    check((await asker.front(t)) === asker.other, "the home screen takes a press at once: a press on an app's icon opens that app", await asker.front(t));
+    if (!(await panelDown(t))) return check(false, "from the app that was opened the network's button brings its panel down");
+    await pressOn(t, `#panel-net [data-open="${asker.app}"]`, "the row of the app that asked, in the network's panel");
+    await comes(async () => (await asker.front(t)) === asker.app);
+    const back = await asker.answers(t);
+    check((await asker.front(t)) === asker.app && back.length === held.length && back.at(-1) === "closed" && !(await windowUp(page)), "back at the page that asked: its call was answered `closed`, and no window is up", back);
+    await asker.ask(t);
+    await comesUp(page);
+    const again = await asker.answers(t);
+    check((await windowUp(page)) && again.length === back.length + 1 && again.at(-1) === null && !(await barUp(page)), "a new press asks again: its question comes up, its call held, and the bar offers nothing", again);
+};
+
 /** THE FOUR WAYS, as the asking page lists what it is handed for each. */
 const lists = () => async (t) => {
     const { page, check } = t;
@@ -139,5 +184,6 @@ export const questionParts = (asker = mockAsker) => [
     ["a question with the bar, long words", "#question-bar-long", withBar("Not now")(asker)],
     ["a question, and Block", "#question-bar", blocks(asker)],
     ["a first question", "#question", asksFirst(asker)],
+    ["a question, and the person goes to the home screen", "#question", leaves(asker)],
     ["how a question ended, as the page is handed it", "#question-reasons", lists()],
 ];

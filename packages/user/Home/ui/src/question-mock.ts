@@ -255,10 +255,12 @@ export const questionMock = (m: QuestionMockDeps) => {
             if (!on || !ask || !bar || !stage) return;
             const front = m.front();
             // (As Home's page says it when the person goes somewhere: `show`, `showDesktop`.)
-            if (front !== seenFront) rule.goes(front);
+            const went = front !== seenFront;
             seenFront = front;
-            // What is on top of an app belongs to that app's place on the stage: shown only while it is in front.
-            ask.hidden = !up || up.askerApp !== front;
+            if (went) rule.goes(front);
+            // (And as Home's page says it at every draw: a question is up only while the app that asked is in front.)
+            rule.seen(front);
+            ask.hidden = !up;
             const narrow = document.body.dataset.width === "narrow";
             const said = rule.bar();
             // (Drawn again only when it says something else: a press on its way in it is not cut off.)
