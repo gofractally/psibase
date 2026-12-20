@@ -55,7 +55,8 @@ describe("the page", () => {
         expect((doc.querySelector("#expires") as HTMLSelectElement).value).toBe("none");
         expect((doc.querySelector("#expires") as HTMLSelectElement).selectedOptions[0]?.textContent).toBe("Until cancelled");
         expect(doc.querySelectorAll("#acct tr[data-mark]").length).toBe(4);
-        expect(doc.querySelector("#go")?.textContent).toBe("Buy BTC");
+        // (as it opens the form has a price and no amount: its button asks for one)
+        expect(doc.querySelector("#go")?.textContent).toBe("Enter an amount");
     });
     it("the one switch on: margin, lending, stops and the rate are there", async () => {
         const doc = await page("stage2=on");
@@ -72,15 +73,15 @@ describe("the page", () => {
         await type(price, "63,900.12349x");
         expect(price.value).toBe("63900.1234");
         expect(doc.querySelector("#rests")?.textContent).toBe("63,828.125");
-        // Under the minimum of that price: said while it is typed, and the button is off for as long.
+        // Under the minimum of that price: the button says it while it is typed, and is off for as long. Nothing stands under it.
         const go = doc.querySelector("#go") as HTMLButtonElement;
         await type(doc.querySelector("#amount") as HTMLInputElement, "0.001");
-        expect([doc.querySelector("#msg")?.textContent, go.disabled]).toEqual(["Minimum 0.001224 BTC at this price", true]);
+        expect([go.textContent, doc.querySelector("#msg")?.textContent, go.disabled]).toEqual(["Minimum 0.001224 BTC", "", true]);
         await type(doc.querySelector("#amount") as HTMLInputElement, "0.01");
-        expect([doc.querySelector("#msg")?.textContent, go.disabled]).toEqual(["", false]);
+        expect([go.textContent, doc.querySelector("#msg")?.textContent, go.disabled]).toEqual(["Buy BTC", "", false]);
         expect(doc.querySelector("#est")?.textContent).toBe("638.2813 USD");
     });
-    it("a market order is held by the exchange's least alone, and the form says that figure: what a limit order's minimum would refuse is sold; under the least, the minimum of the token paid with is said, the button is off and nothing is sent", async () => {
+    it("a market order is held by the exchange's least alone, and the button says that figure: what a limit order's minimum would refuse is sold; under the least, the minimum of the token paid with is the off button's words and nothing is sent", async () => {
         const doc = await page("");
         const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
         const until = async (done: () => boolean) => {
@@ -89,38 +90,39 @@ describe("the page", () => {
         const press = (selector: string) => act(async () => (doc.querySelector(selector) as HTMLButtonElement).click());
         const said = (selector: string) => doc.querySelector(selector)?.textContent ?? "";
         const amount = doc.querySelector("#amount") as HTMLInputElement, btc = async () => (await first(mock.balances([3])))[0].spot; // prettier-ignore
-        // 0.0005 BTC: A LIMIT ORDER of it is under the minimum of its price (one grid position, some 0.0015 BTC), and the form says that minimum.
+        // 0.0005 BTC: A LIMIT ORDER of it is under the minimum of its price (one grid position, some 0.0015 BTC), and the button says that minimum.
+        const go = doc.querySelector("#go") as HTMLButtonElement;
         await press(".sides .s");
         await type(amount, "0.0005");
-        await until(() => said("#msg") !== "");
-        expect(said("#msg")).toMatch(/^Minimum 0\.001\d+ BTC at this price$/);
-        // AT THE MARKET the exchange takes it (it hands over more than 0.0001 BTC): the form says nothing against it, and it is sold.
+        await until(() => go.disabled);
+        expect([said("#go"), said("#msg")]).toEqual([expect.stringMatching(/^Minimum 0\.001\d+ BTC$/), ""]);
+        // AT THE MARKET the exchange takes it (it hands over more than 0.0001 BTC): nothing is said against it, and it is sold.
         await press(".types button:nth-child(2)");
         await until(() => /\d/.test(said("#est")));
-        expect(said("#msg")).toBe("");
+        expect([said("#go"), said("#msg"), go.disabled]).toEqual(["Sell BTC", "", false]);
         const before = await btc();
         await press("#go");
         await until(() => said("#toast").startsWith("Sold") || said("#msg") !== "");
         expect([said("#msg"), said("#toast")]).toEqual(["", "Sold 0.0005 BTC"]);
         const paid = before - (await btc()); // (the amount and its fee)
         expect([paid > 50_000n, paid < 50_100n]).toEqual([true, true]);
-        // 0.00005 BTC and its fee are under the least, 10,000 of BTC's smallest units: the figure is said while it is typed,
-        // and the button is off for as long. There is nothing to press, and nothing is sent.
-        const go = doc.querySelector("#go") as HTMLButtonElement, sent = vi.spyOn(mock, "take"); // prettier-ignore
+        // 0.00005 BTC and its fee are under the least, 10,000 of BTC's smallest units: the button says the figure while it is
+        // typed, and is off for as long. There is nothing to press, and nothing is sent.
+        const sent = vi.spyOn(mock, "take");
         await type(amount, "0.00005");
-        await until(() => said("#msg") !== "");
-        expect([said("#msg"), go.disabled]).toEqual(["Minimum 0.0001 BTC", true]);
+        await until(() => go.disabled);
+        expect([said("#go"), said("#msg"), go.disabled]).toEqual(["Minimum 0.0001 BTC", "", true]);
         const held = await btc();
         await press("#go");
-        expect([said("#msg"), sent.mock.calls.length, await btc()]).toEqual(["Minimum 0.0001 BTC", 0, held]);
+        expect([said("#go"), sent.mock.calls.length, await btc()]).toEqual(["Minimum 0.0001 BTC", 0, held]);
         // A PURCHASE PAYS IN USD: its least is one dollar (10,000 of USD's smallest units), said in USD.
         await press(".sides .b");
         await type(amount, "0.00001");
-        await until(() => said("#msg") !== "");
-        expect([said("#msg"), go.disabled]).toEqual(["Minimum 1 USD", true]);
+        await until(() => go.disabled);
+        expect([said("#go"), said("#msg"), go.disabled]).toEqual(["Minimum 1 USD", "", true]);
         await type(amount, "0.00002");
-        await until(() => /\d/.test(said("#est")));
-        expect([said("#msg"), go.disabled, /^≈ 1\.\d+ USD$/.test(said("#est"))]).toEqual(["", false, true]);
+        await until(() => /\d/.test(said("#est")) && !go.disabled);
+        expect([said("#go"), said("#msg"), go.disabled, /^≈ 1\.\d+ USD$/.test(said("#est"))]).toEqual(["Buy BTC", "", false, true]);
     });
     it("an order with a time says the app cancels it then, in the contract's words; the person withdraws that on the open order and the row asks", async () => {
         const doc = await page("");
@@ -475,20 +477,20 @@ describe("the page", () => {
         mock.quote = late(mock.quote.bind(mock));
         return readings;
     };
-    /** The order form, as the tests below type into it and read it. `says`: what stands under the button, and whether the button is off. */
+    /** The order form, as the tests below type into it and read it. `says`: the button's words, what stands under it, and whether it is off. */
     const orderForm = (doc: Document) => {
         const go = doc.querySelector("#go") as HTMLButtonElement;
         return {
             go,
             field: (id: string) => doc.querySelector("#" + id) as HTMLInputElement,
             press: (selector: string) => act(async () => (doc.querySelector(selector) as HTMLElement).click()),
-            says: () => [doc.querySelector("#msg")?.textContent ?? "", go.disabled],
+            says: () => [go.textContent ?? "", doc.querySelector("#msg")?.textContent ?? "", go.disabled],
             until: async (done: () => boolean) => {
                 for (let i = 0; i < 300 && !done(); i++) await act(async () => new Promise((r) => setTimeout(r, 10)));
             },
         };
     };
-    it("a press of Buy never does nothing: pressed before the plugin has read what is typed, the order typed is the one that leaves, or the form says why not", async () => {
+    it("a press of Buy never does nothing: pressed before the plugin has read what is typed, the order typed is the one that leaves, or the form says why not: under the button what the press was answered, until the button says it itself", async () => {
         const doc = await page("");
         const { parsePrice } = await import("./lib/price");
         const { first } = await import("./lib/history");
@@ -503,6 +505,8 @@ describe("the page", () => {
         mock.place_limit = (o) => (placed.push(o), place(o));
         mock.take = (...a) => (taken.push(a), take(...a));
         const go = doc.querySelector("#go") as HTMLButtonElement, msg = () => doc.querySelector("#msg")?.textContent; // prettier-ignore
+        /** The button's words, what stands under it, whether it is off. */
+        const says = () => [go.textContent, msg(), go.disabled];
         const field = (id: string) => doc.querySelector("#" + id) as HTMLInputElement;
         const until = async (done: () => boolean) => {
             for (let i = 0; i < 200 && !done(); i++) await act(async () => new Promise((r) => setTimeout(r, 10)));
@@ -520,11 +524,12 @@ describe("the page", () => {
         // Typed and pressed in one go: the form has no "Rests at" yet, and nothing against the order: the button is to press.
         await type(field("price"), "60000.5");
         await type(field("amount"), "0.01");
-        expect([doc.querySelector("#rests"), msg(), go.disabled]).toEqual([null, "", false]);
+        expect([doc.querySelector("#rests"), ...says()]).toEqual([null, "Buy BTC", "", false]);
         await act(async () => go.click());
-        expect([placed.length, go.disabled]).toEqual([0, true]);
+        // (while the press waits for the reading the button is off, and says what it does)
+        expect([placed.length, ...says()]).toEqual([0, "Buy BTC", "", true]);
         await gone();
-        expect(msg()).toBe("");
+        expect(says()).toEqual(["Enter an amount", "", true]);
         expect(placed.map((o) => [o.market, o.side, o.amount, o.kind])).toEqual([[1, "BUY", 10n ** BigInt(b.precision - 2), "STANDARD"]]);
         expect(placed[0].limit).toEqual(parsePrice("60000.5", b.precision, q.precision, "BUY"));
         expect(rows() - before).toBe(1);
@@ -533,58 +538,71 @@ describe("the page", () => {
         // nothing leaves. (Nothing was said against it when it was pressed: no reading had come.)
         await type(field("price"), "60000.5");
         await type(field("amount"), "900000");
-        expect([msg(), go.disabled]).toEqual(["", false]);
+        expect(says()).toEqual(["Buy BTC", "", false]);
         await act(async () => go.click());
         await come();
-        // (The reading is there now: the button stays off with those words, and there is nothing to press.)
-        expect([msg(), go.disabled, placed.length]).toEqual(["Not enough USD", true, 1]);
+        // (The reading is there now: the button says it itself and is off. It is said in that one place.)
+        expect([...says(), placed.length]).toEqual(["Not enough USD", "", true, 1]);
 
         // A price that is none, the plugin says, pressed before it has said so: the form says so. Nothing leaves.
         await type(field("amount"), "");
         await type(field("price"), "0");
         await type(field("amount"), "0.01");
-        expect([msg(), go.disabled]).toEqual(["", false]);
+        expect(says()).toEqual(["Buy BTC", "", false]);
         await act(async () => go.click());
         await come();
-        expect([msg(), go.disabled, placed.length]).toEqual(["Enter a price", true, 1]);
+        expect([...says(), placed.length]).toEqual(["Enter a price", "", true, 1]);
 
         // A market order the same: pressed at once, it is sent at the worst price shown.
         await act(async () => (doc.querySelectorAll(".types button")[1] as HTMLButtonElement).click());
         await type(field("amount"), "0.01");
         const worst = field("worst").value;
-        expect([msg(), go.disabled]).toEqual(["", false]);
+        expect(says()).toEqual(["Buy BTC", "", false]);
         await act(async () => go.click());
         await gone();
-        expect(msg()).toBe("");
+        expect(says()).toEqual(["Enter an amount", "", true]);
         expect(taken.map((a) => [a[0], a[1], a[2], a[3], a[4]])).toEqual([[1, "BUY", 10n ** BigInt(b.precision - 2), parsePrice(worst, b.precision, q.precision, "BUY"), 0n]]);
+
+        // WHAT ONLY THE EXCHANGE KNOWS, it says when the order reaches it: the reading had nothing against the order. That
+        // answer to the press stands under the button, which is to press again; the next key takes it away.
+        mock.take = () => Promise.resolve({ state: "REFUSED", id: null, refused: "market closed" });
+        await type(field("amount"), "0.01");
+        await come();
+        expect(says()).toEqual(["Buy BTC", "", false]);
+        await act(async () => go.click());
+        await until(() => msg() !== "");
+        expect([...says(), field("amount").value]).toEqual(["Buy BTC", "Market closed", false, "0.01"]);
+        await type(field("amount"), "0.02");
+        await come();
+        expect(says()).toEqual(["Buy BTC", "", false]);
     });
-    it("more than the person has: the button is off and Not enough of the token paid with stands under it, with no press; brought under what they have the button is to press, and the order leaves", async () => {
+    it("more than the person has: the button is off and its words are Not enough of the token paid with, with no press; brought under what they have it is the side's button again, and the order leaves", async () => {
         const doc = await page("");
         const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
-        const { go, field, press, says, until } = orderForm(doc);
+        const { field, press, says, until } = orderForm(doc);
         const placed = vi.spyOn(mock, "place_limit");
         const has = async (token: number) => (await first(mock.balances([token])))[0].spot;
         const [usd, btc] = [await has(2), await has(3)];
         // A PURCHASE at 60,000 USD a BTC of more BTC than her USD pay for.
         await type(field("price"), "60000");
         await type(field("amount"), String(Math.floor(Number(usd) / 1e4 / 60000) + 1));
-        expect([go.textContent, ...says()]).toEqual(["Buy BTC", "Not enough USD", true]);
+        expect(says()).toEqual(["Not enough USD", "", true]);
         await press("#go");
         expect([placed.mock.calls.length, await has(2)]).toEqual([0, usd]);
         // Brought under what she has: nothing is said against it and the button is to press. Pressed, the order leaves.
         await type(field("amount"), "0.01");
-        expect(says()).toEqual(["", false]);
+        expect(says()).toEqual(["Buy BTC", "", false]);
         await press("#go");
         await until(() => field("amount").value === "");
         expect([placed.mock.calls.length, (await has(2)) < usd]).toEqual([1, true]);
         // A SALE of one of BTC's smallest units more than she has: the token paid with is BTC.
         await press(".sides .s");
         await type(field("amount"), fieldText(btc + 1n, 8));
-        expect([go.textContent, ...says()]).toEqual(["Sell BTC", "Not enough BTC", true]);
+        expect(says()).toEqual(["Not enough BTC", "", true]);
         await type(field("amount"), fieldText(btc / 2n, 8));
-        expect(says()).toEqual(["", false]);
+        expect(says()).toEqual(["Sell BTC", "", false]);
     });
-    it("a market order ticked All or nothing for more than is offered inside its worst price: the button is off and says how much there is, with no press; nothing offered inside it is said so; not ticked, the part that is there is bought", async () => {
+    it("a market order ticked All or nothing for more than is offered inside its worst price: the button is off and its words say how much there is, with no press; nothing offered inside it is said so; not ticked, the part that is there is bought", async () => {
         const doc = await page("");
         const { parsePrice } = await import("./lib/price");
         const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
@@ -601,60 +619,65 @@ describe("the page", () => {
         const there = (await first(ask({ market: 1, mode: "SPOT", side: "BUY", amount: 30_000_000n, limit: parsePrice("64010", 8, 4, "BUY")!, kind: "STANDARD", expires: null, auto: true }, 0n))).base;
         expect([there > 0n, there < 30_000_000n]).toEqual([true, true]);
         // NOT TICKED: the part goes and the rest comes back. That is said, and the button is to press.
-        expect([doc.querySelector("#returned")?.textContent, ...says()]).toEqual([`${written(30_000_000n - there, 8)} BTC`, "", false]);
+        expect([doc.querySelector("#returned")?.textContent, ...says()]).toEqual([`${written(30_000_000n - there, 8)} BTC`, "Buy BTC", "", false]);
         // TICKED: all of it or nothing, and all of it is not there. How much is, is said.
         await press("#whole");
-        expect(says()).toEqual([`Only ${written(there, 8)} BTC available at that price`, true]);
+        expect(says()).toEqual([`Only ${written(there, 8)} BTC available`, "", true]);
         await press("#go");
         expect(taken.mock.calls.length).toBe(0);
         // NOTHING IS OFFERED INSIDE THE WORST PRICE (60,000: under the pool's price): said, ticked or not.
         await type(field("worst"), "60000");
-        expect(says()).toEqual(["Nothing to trade at this price", true]);
+        expect(says()).toEqual(["Nothing to trade at this price", "", true]);
         await press("#whole");
-        expect(says()).toEqual(["Nothing to trade at this price", true]);
+        expect(says()).toEqual(["Nothing to trade at this price", "", true]);
         // Not ticked, at 64,010 again: the part that is there is bought.
         await type(field("worst"), "64010");
-        expect(says()).toEqual(["", false]);
+        expect(says()).toEqual(["Buy BTC", "", false]);
         await press("#go");
         await until(() => field("amount").value === "");
         expect(taken.mock.calls.map((a) => [a[0], a[1], a[2], a[4]])).toEqual([[1, "BUY", 30_000_000n, 0n]]);
         expect(doc.querySelector("#toast")?.textContent).toBe(`Bought ${written(there, 8)} BTC`);
     });
-    it("a price that is none: the form says Enter a price (of a market order: Enter a worst price) and the button is off, with no press", async () => {
+    it("a price that is none: the button's words are Enter a price (of a market order: Enter a worst price) and it is off, with no press", async () => {
         const doc = await page("");
         const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
         const placed = vi.spyOn(mock, "place_limit"), taken = vi.spyOn(mock, "take"); // prettier-ignore
         const { field, press, says } = orderForm(doc);
         await type(field("amount"), "0.01");
-        expect(says()).toEqual(["", false]);
+        expect(says()).toEqual(["Buy BTC", "", false]);
         await type(field("price"), "0");
-        expect(says()).toEqual(["Enter a price", true]);
+        expect(says()).toEqual(["Enter a price", "", true]);
         await press("#go");
         await type(field("price"), "60000");
-        expect(says()).toEqual(["", false]);
+        expect(says()).toEqual(["Buy BTC", "", false]);
         await press(".types button:nth-child(2)");
-        expect(says()).toEqual(["", false]);
+        expect(says()).toEqual(["Buy BTC", "", false]);
         await type(field("worst"), "0");
-        expect(says()).toEqual(["Enter a worst price", true]);
+        expect(says()).toEqual(["Enter a worst price", "", true]);
         await press("#go");
         expect([placed.mock.calls.length, taken.mock.calls.length]).toEqual([0, 0]);
     });
-    it("a field that is empty says so itself: with no amount, or with no price, the button is off and nothing is said", async () => {
+    it("a field that is empty is asked for by the button: with no amount it is off and its words are Enter an amount, with no price Enter a price; nothing stands under it", async () => {
         const doc = await page("");
-        const { go, field, press, says } = orderForm(doc);
-        expect([go.textContent, field("amount").value, field("price").value !== "", ...says()]).toEqual(["Buy BTC", "", true, "", true]);
+        const { field, press, says } = orderForm(doc);
+        expect([field("amount").value, field("price").value !== "", ...says()]).toEqual(["", true, "Enter an amount", "", true]);
         await press("#go");
-        expect(says()).toEqual(["", true]);
+        expect(says()).toEqual(["Enter an amount", "", true]);
         await type(field("amount"), "0.01");
-        expect(says()).toEqual(["", false]);
+        expect(says()).toEqual(["Buy BTC", "", false]);
         // (An amount of nothing is no amount.)
         await type(field("amount"), "0.0");
-        expect(says()).toEqual(["", true]);
+        expect(says()).toEqual(["Enter an amount", "", true]);
         await type(field("amount"), "0.01");
         await type(field("price"), "");
-        expect(says()).toEqual(["", true]);
+        expect(says()).toEqual(["Enter a price", "", true]);
         await type(field("price"), "60000");
-        expect(says()).toEqual(["", false]);
+        expect(says()).toEqual(["Buy BTC", "", false]);
+        // (The other side's button the same, in its own words when it can be pressed.)
+        await press(".sides .s");
+        expect(says()).toEqual(["Sell BTC", "", false]);
+        await type(field("amount"), "");
+        expect(says()).toEqual(["Enter an amount", "", true]);
     });
     it("between two keys the grey and its words stay as the last reading left them: an amount over what she has, typed digit by digit, is never to press in between; they go with the side and with the amount emptied, and when the reading of an amount she has has come", async () => {
         const doc = await page("");
@@ -665,47 +688,51 @@ describe("the page", () => {
         await come();
         // THE FIRST DIGIT: no reading has come and none was before it. The button is to press (a press would wait for the reading).
         await type(field("amount"), "9");
-        expect([readings.waiting > 0, ...says()]).toEqual([true, "", false]);
+        expect([readings.waiting > 0, ...says()]).toEqual([true, "Buy BTC", "", false]);
         await come();
-        expect(says()).toEqual(["Not enough USD", true]);
+        expect(says()).toEqual(["Not enough USD", "", true]);
         // EACH DIGIT AFTER IT asks anew, and for a moment there is no reading: the button stays off, with the same words.
         for (const typed of ["90", "900", "9000", "90000", "900000"]) {
             await type(field("amount"), typed);
-            expect([typed, readings.waiting > 0, ...says()]).toEqual([typed, true, "Not enough USD", true]);
+            expect([typed, readings.waiting > 0, ...says()]).toEqual([typed, true, "Not enough USD", "", true]);
             await come();
-            expect([typed, ...says()]).toEqual([typed, "Not enough USD", true]);
+            expect([typed, ...says()]).toEqual([typed, "Not enough USD", "", true]);
         }
         // THE OTHER SIDE: what was said of the purchase is not said of the sale. Until its own reading has come, nothing is.
         await press(".sides .s");
-        expect([readings.waiting > 0, ...says()]).toEqual([true, "", false]);
+        expect([readings.waiting > 0, ...says()]).toEqual([true, "Sell BTC", "", false]);
         await come();
-        expect(says()).toEqual(["Not enough BTC", true]);
-        // THE AMOUNT EMPTIED: nothing is said, and nothing is kept for the amount typed next.
+        expect(says()).toEqual(["Not enough BTC", "", true]);
+        // THE AMOUNT EMPTIED: the button asks for one, and nothing is kept for the amount typed next.
         await type(field("amount"), "");
-        expect(says()).toEqual(["", true]);
+        expect(says()).toEqual(["Enter an amount", "", true]);
+        // (An amount of nothing is no amount: the button says so by itself, no reading is waited for.)
+        await type(field("amount"), "0.0");
+        expect([readings.waiting > 0, ...says()]).toEqual([true, "Enter an amount", "", true]);
         await type(field("amount"), "0.01");
-        expect([readings.waiting > 0, ...says()]).toEqual([true, "", false]);
+        expect([readings.waiting > 0, ...says()]).toEqual([true, "Sell BTC", "", false]);
         await come();
-        expect(says()).toEqual(["", false]);
+        expect(says()).toEqual(["Sell BTC", "", false]);
         // AN AMOUNT OVER, THEN ONE SHE HAS: the words go when the reading of that one has come, and the button is to press.
         await type(field("amount"), "900000");
         await come();
-        expect(says()).toEqual(["Not enough BTC", true]);
+        expect(says()).toEqual(["Not enough BTC", "", true]);
         await type(field("amount"), "0.02");
-        expect([readings.waiting > 0, ...says()]).toEqual([true, "Not enough BTC", true]);
+        expect([readings.waiting > 0, ...says()]).toEqual([true, "Not enough BTC", "", true]);
         await come();
-        expect(says()).toEqual(["", false]);
+        expect(says()).toEqual(["Sell BTC", "", false]);
     });
     it("the button of somebody it does not trade for is never off, and nothing is said of what they have: signed out it is Sign in, with nothing held Deposit; a minimum is said to them as to anybody", async () => {
         let doc = await page("show=signedout");
         const signIn = vi.spyOn((globalThis as unknown as { exMock: Dummy }).exMock, "sign_in");
         let form = orderForm(doc);
-        expect([form.go.textContent, ...form.says()]).toEqual(["Sign in", "", false]);
+        expect(form.says()).toEqual(["Sign in", "", false]);
         await type(form.field("price"), "63900.1234");
         await type(form.field("amount"), "900000");
-        expect([form.go.textContent, ...form.says()]).toEqual(["Sign in", "", false]);
+        expect(form.says()).toEqual(["Sign in", "", false]);
+        // (Its words are what it does for them; the minimum is said under it.)
         await type(form.field("amount"), "0.001");
-        expect([form.go.textContent, ...form.says()]).toEqual(["Sign in", "Minimum 0.001224 BTC at this price", false]);
+        expect(form.says()).toEqual(["Sign in", "Minimum 0.001224 BTC", false]);
         await form.press("#go");
         expect(signIn).toHaveBeenCalledTimes(1);
         await act(async () => root?.unmount());
@@ -715,10 +742,10 @@ describe("the page", () => {
         const { parsePrice } = await import("./lib/price");
         const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
         form = orderForm(doc);
-        expect([form.go.textContent, ...form.says()]).toEqual(["Deposit", "", false]);
+        expect(form.says()).toEqual(["Deposit", "", false]);
         await type(form.field("amount"), "1");
         const reading = await first(mock.quote({ market: 1, mode: "SPOT", side: "BUY", amount: 100_000_000n, limit: parsePrice(form.field("price").value, 8, 4, "BUY")!, kind: "STANDARD", expires: null, auto: true }, null));
-        expect([reading.refused, form.go.textContent, ...form.says()]).toEqual(["insufficient funds", "Deposit", "", false]);
+        expect([reading.refused, ...form.says()]).toEqual(["insufficient funds", "Deposit", "", false]);
         await form.press("#go");
         expect(doc.querySelector("#dlg h3")?.textContent).toBe("Deposit USD");
     });
@@ -933,19 +960,19 @@ describe("the page", () => {
         await until(() => !!doc.querySelector("#rests"));
         expect(said("#rests")).toMatch(/^0\.0000071\d+$/);
         // A BUY OF 3 PSI AT THE MARKET would pay 0.0000225 BTC: under the exchange's least (10,000 of BTC's smallest units, fee
-        // included). The form says that least, in BTC, while the amount is typed, and the button is off: nothing is sent.
+        // included). The button says that least, in BTC, while the amount is typed, and is off: nothing is sent.
         const before = (await first(mock.balances([3])))[0].spot;
         const go = doc.querySelector("#go") as HTMLButtonElement, sent = vi.spyOn(mock, "take"); // prettier-ignore
         await press(".types button:nth-child(2)");
         await type(doc.querySelector("#amount") as HTMLInputElement, "3");
-        await until(() => said("#msg") !== "");
-        expect([said("#msg"), go.disabled]).toEqual(["Minimum 0.0001 BTC", true]);
+        await until(() => go.disabled);
+        expect([said("#go"), said("#msg"), go.disabled]).toEqual(["Minimum 0.0001 BTC", "", true]);
         await press("#go");
-        expect([said("#msg"), sent.mock.calls.length, (await first(mock.balances([3])))[0].spot]).toEqual(["Minimum 0.0001 BTC", 0, before]);
+        expect([said("#go"), sent.mock.calls.length, (await first(mock.balances([3])))[0].spot]).toEqual(["Minimum 0.0001 BTC", 0, before]);
         // A BUY OF 30 PSI costs some 0.000226 BTC with its fee: what is left is read to the last place.
         await type(doc.querySelector("#amount") as HTMLInputElement, "30");
-        await until(() => /\d/.test(said("#est")));
-        expect([said("#est"), said("#msg")]).toEqual([expect.stringMatching(/^≈ 0\.000226\d* BTC$/), ""]);
+        await until(() => /\d/.test(said("#est")) && !go.disabled);
+        expect([said("#est"), said("#go"), said("#msg")]).toEqual([expect.stringMatching(/^≈ 0\.000226\d* BTC$/), "Buy PSI", ""]);
         await press("#go");
         await until(() => said("#toast").startsWith("Bought"));
         const after = (await first(mock.balances([3])))[0].spot;

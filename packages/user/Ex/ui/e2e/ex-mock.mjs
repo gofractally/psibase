@@ -119,32 +119,37 @@ function walker(page, narrow) {
         },
         toast: (text) => w.until(`toast "${text}"`, async () => (await w.count("#toast")) > 0 && (await w.text("#toast")).includes(text)),
         /**
-         * THE ORDER AS TYPED WOULD NOT GO: the form's button is off and `reason` stands under it, with no press. Both are
-         * in the window together, as the window stands (`scrolled`: after the person has scrolled down to the reason: a
-         * form made longer by an order's time is longer than a low window), and the button is drawn as one that cannot
-         * be pressed: not in the colour it has when it can. Answers the words.
+         * THE ORDER AS TYPED WOULD NOT GO: the form's button is off and `reason` is its own words, with no press; nothing
+         * stands under it. The button is in the window as the window stands (`scrolled`: after the person has scrolled
+         * down to it: a form made longer by an order's time is longer than a low window), its words are on one line
+         * and none of them cut off, and it is drawn as one that cannot be pressed: not in the colour it has when it
+         * can. Answers the words.
          */
         async refused(reason, { scrolled = false } = {}) {
             const says = typeof reason === "string" ? (text) => text === reason : (text) => reason.test(text);
-            await w.until(`the button off and under it: ${reason}`, async () => says(await w.text("#msg")) && (await page.isDisabled("#go")));
-            if (scrolled) await page.locator("#msg").scrollIntoViewIfNeeded();
+            await w.until(`the button off, saying: ${reason}`, async () => says(await w.text("#go")) && (await page.isDisabled("#go")));
+            if (scrolled) await page.locator("#go").scrollIntoViewIfNeeded();
             const r = await page.evaluate(() => {
                 const inside = (e) => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 && b.left >= -0.5 && b.top >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5; }; // prettier-ignore
-                const go = document.querySelector("#go"), msg = document.querySelector("#msg"); // prettier-ignore
+                const go = document.querySelector("#go"), words = document.createRange(), box = go.getBoundingClientRect(); // prettier-ignore
+                words.selectNodeContents(go);
+                const lines = new Set([...words.getClientRects()].map((q) => Math.round(q.top))).size, text = words.getBoundingClientRect(); // prettier-ignore
                 const off = getComputedStyle(go).backgroundColor, cursor = getComputedStyle(go).cursor; // prettier-ignore
                 // (the colour the same button has when it can be pressed: read, and nothing is drawn in between)
                 go.disabled = false;
                 const on = getComputedStyle(go).backgroundColor;
                 go.disabled = true;
-                return { go: inside(go), msg: inside(msg), on, off, cursor, under: msg.getBoundingClientRect().top >= go.getBoundingClientRect().bottom - 0.5 };
+                return { go: inside(go), lines, cut: text.left < box.left - 0.5 || text.right > box.right + 0.5 || text.top < box.top - 0.5 || text.bottom > box.bottom + 0.5, on, off, cursor, under: document.querySelector("#msg").textContent };
             });
-            ok(r.go && r.msg && r.under, `the button that is off and its reason are not in the window together, the reason under it (button ${r.go}, reason ${r.msg}, under ${r.under})`);
+            ok(r.go, "the button that is off and says why is not in the window");
+            ok(r.lines === 1 && !r.cut, `the off button's words are not on one line inside it: "${await w.text("#go")}" (${r.lines} lines${r.cut ? ", cut off" : ""})`);
+            ok(r.under === "", `the reason is said a second time under the button: "${r.under}"`);
             ok(r.off !== r.on && r.cursor === "not-allowed", `the button that is off is drawn as one to press (${r.off}; to press: ${r.on}; pointer ${r.cursor})`);
-            return w.text("#msg");
+            return w.text("#go");
         },
-        /** Nothing is said against the order as typed, and the form's button is to press. */
+        /** Nothing is said against the order as typed: the button is its side's (Buy ..., Sell ...) and to press, and nothing stands under it. */
         async goes(what) {
-            await w.until(`the button to press: ${what}`, async () => (await w.text("#msg")) === "" && !(await page.isDisabled("#go")));
+            await w.until(`the button to press: ${what}`, async () => /^(Buy|Sell) /.test(await w.text("#go")) && (await w.text("#msg")) === "" && !(await page.isDisabled("#go")));
         },
         /** Narrow: the section's tab is pressed first. */
         async section(name) {
@@ -277,8 +282,9 @@ async function stage1(context, narrow, scheme, tag) {
     await w.section("order");
     await w.type("#price", "63,900.12345678x9");
     ok((await w.value("#price")) === "63900.1234", `what was typed became "${await w.value("#price")}", not 63900.1234`);
-    // no amount yet: the empty field says it. The button is off and nothing is said.
-    ok((await w.value("#amount")) === "" && (await page.isDisabled("#go")) && (await w.text("#msg")) === "", `with no amount typed the button is to press, or the form says "${await w.text("#msg")}"`);
+    // no amount yet: the button asks for one, and is off
+    ok((await w.value("#amount")) === "", "an amount is typed already");
+    await w.refused("Enter an amount");
     // 63900.1234 USD a BTC is 6.39001234 quote atoms a base atom: back from it on the grid is 817 * 2^-7 = 6.3828125
     await w.until("rests at 63,828.125", async () => (await w.count("#rests")) > 0 && (await w.text("#rests")) === "63,828.125");
     await w.type("#amount", "0.01");
@@ -288,7 +294,7 @@ async function stage1(context, narrow, scheme, tag) {
     // the smallest order: one grid position at this price is ceil(10^8 / 817) = 122400 atoms. Under it the button is off,
     // and the minimum is said while the amount is typed
     await w.type("#amount", "0.001");
-    await w.refused("Minimum 0.001224 BTC at this price");
+    await w.refused("Minimum 0.001224 BTC");
     // more than the person has (25,000 USD): the button is off and says so, with no press ...
     await w.type("#amount", "900000");
     await w.refused("Not enough USD");
@@ -338,7 +344,7 @@ async function stage1(context, narrow, scheme, tag) {
     // ... and ticked "All or nothing" it cannot go: the button is off and says how much there is, with no press
     await w.press("#whole");
     ok(await page.isChecked("#whole"), "the tick did not take");
-    const only = await w.refused(/^Only [\d.]+ BTC available at that price$/);
+    const only = await w.refused(/^Only [\d.]+ BTC available$/);
     ok(Math.abs(num(only) + back - 0.3) < 1e-9, `"${only}", and ${back} of 0.3 would come back`);
     await w.press("#whole");
     await w.type("#worst", "64400");
@@ -529,7 +535,7 @@ async function states(context, narrow, tag) {
     await w.section("order");
     ok((await w.text("#go")) === "Sign in", "signed out, the form does not offer Sign in");
     await w.press("#go");
-    await w.until("signed in", async () => (await w.text("#go")) === "Buy BTC");
+    await w.until("signed in", async () => (await w.text("#go")) === "Enter an amount");
     await done(w, `${tag} signedout`);
 
     // nothing at the exchange yet
