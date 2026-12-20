@@ -11,6 +11,13 @@
 //   - a plugin's own call: never.
 // And what the pages are told meanwhile: `not live`, once.
 // (The socket's own rules, with the played socket alone: events-reconnect.test.ts.)
+//
+// And WHAT A PAGE IS TOLD OF THE HOST'S FIRST CONNECTION: nothing, until
+// something comes of it. The page was told `live` when its plugin started
+// (nothing was followed yet, so nothing was behind); the socket's first
+// `connecting` is not a `starting` for it, and the node's word that the
+// socket is subscribed is not a second `live`. (A follower that asks once
+// at each `live` asked twice at every load.)
 import { describe, expect, it } from "vitest";
 
 import type { HostCall } from "./broker";
@@ -236,5 +243,77 @@ describe("the host at a node that has no place for its event socket", () => {
         expect(wallet.states().slice(before)).toEqual(["live"]);
         expect(h.stamps.asked).toBe(1);
         expect(h.timers).toEqual([]);
+    });
+});
+
+describe("what a page is told of the host's first connection", () => {
+    const LOST = "stale: lost: the connection dropped (1006 )".trim();
+
+    it("at a load: `starting`, then `live`, ONCE. The plugin's first subscription makes the socket's first connection, and neither its `connecting` nor the node's word that it is subscribed is told the page again", async () => {
+        const h = made();
+        const wallet = h.page("tokens");
+        h.host.attach(wallet.channel);
+        await turns();
+        await h.subscribe("tokens");
+        h.connections[0].onopen({});
+        h.say(0, { type: "subscribed", block: 5 });
+        expect(wallet.states()).toEqual(["starting", "live"]);
+    });
+
+    it("at a load at a node that has no place: `starting`, `live`, and `not live` when the node closes; no `starting` between", async () => {
+        const h = made();
+        const wallet = await h.turnedAway();
+        expect(wallet.states()).toEqual(["starting", "live", NOT_LIVE]);
+    });
+
+    it("a first connection that DROPS is told (`stale`), and the one made after it is a connection made AGAIN: `starting`, then `live`", async () => {
+        const h = made();
+        const wallet = h.page("tokens");
+        h.host.attach(wallet.channel);
+        await turns();
+        await h.subscribe("tokens");
+        h.connections[0].onclose({ code: 1006 });
+        expect(wallet.states()).toEqual(["starting", "live", LOST]);
+        h.timers[0].run();
+        expect(wallet.states()).toEqual(["starting", "live", LOST, "starting"]);
+        await h.subscribe("tokens");
+        h.connections[1].onopen({});
+        h.say(1, { type: "subscribed", block: 5 });
+        expect(wallet.states()).toEqual(["starting", "live", LOST, "starting", "live"]);
+    });
+
+    it("a state of the same name with ANOTHER reason is a change, and is told: the node closes an attempt for another reason than the last", async () => {
+        const h = made();
+        const wallet = await h.turnedAway();
+        h.clock.now += NO_PLACE_FLOOR_MS;
+        h.host.call(wallet.channel, 1, "balance", "{}");
+        h.connections[1].onopen({});
+        h.connections[1].onclose({ code: 1013, reason: "going down" });
+        expect(wallet.states()).toEqual(["starting", "live", NOT_LIVE, "not live: no-place: the node is busy (going down): what is shown is not live"]);
+    });
+
+    it("a page that connects WHILE the first connection is under way, its app's plugin running, is told `starting`, `live`: it is not left `starting` for a `live` that is never said", async () => {
+        const h = made();
+        const wallet = h.page("tokens");
+        h.host.attach(wallet.channel);
+        await turns();
+        await h.subscribe("tokens");
+        const second = h.page("tokens");
+        h.host.attach(second.channel);
+        await turns();
+        expect(second.states()).toEqual(["starting", "live"]);
+        h.connections[0].onopen({});
+        h.say(0, { type: "subscribed", block: 5 });
+        expect(second.states()).toEqual(["starting", "live"]);
+        // And one that connects while a LATER connection is being made is `starting` until that one is subscribed.
+        h.connections[0].onclose({ code: 1006 });
+        h.timers[0].run();
+        const third = h.page("tokens");
+        h.host.attach(third.channel);
+        await turns();
+        expect(new Set(third.states())).toEqual(new Set(["starting"]));
+        h.connections[1].onopen({});
+        h.say(1, { type: "subscribed", block: 6 });
+        expect(third.states().at(-1)).toBe("live");
     });
 });
