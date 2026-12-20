@@ -8632,3 +8632,71 @@ WHAT THE STREAMS DO NOT HOLD, said plainly:
 - margin orders (the loan when the order is posted is this exchange's own), forced covers;
 - no tested vector is written from these streams: the `margin-*` vectors are this model's
   own, and the judge says the model is the tested model's arithmetic on streams of its kind.
+
+## 20 Dec, 17:32: MARGIN PART 2: THE PLAYS WITH FIGURES, ONE GAP FOR THE OWNER, AND WHAT OF THE TESTED MODEL DID NOT MAP
+
+All figures are the model's, printed by `tests/margin.rs::the_figures_of_the_plays` (an
+ignored test that asserts nothing; `cargo test --test margin -- --ignored --nocapture`). The
+pool is the tested model's first: 1,000,000,000 base and 150,000,000,000 quote atoms (150),
+fee 0.1%, tokens of 4 decimals, every parameter at its default.
+
+1. THE LARGEST WAITING ORDER 1,000 OF ONE TOKEN CAN BACK.
+   - 1,000 quote in the margin row (10,000,000 atoms): a waiting sale at 150.25 of at most
+     50,237 base atoms (5.0237 base, 754.81 quote at its price). One atom more: `under the
+     opening margin`.
+   - 1,000 base in the margin row (worth 150,000 quote): a waiting purchase at 149.75 of at
+     most 7,463,874 base atoms (746.39 base, 111,771.51 quote at its price). One atom more:
+     the same text.
+   So a waiting order is worth about three quarters of what backs it (75.5% and 74.5%), not
+   four fifths: under the 1.25 the tested test already asks the fee, the penalty and 5.5%
+   (1.057), which is 1 / (1.25 * 1.057) = 75.7%, and filing on steps 2% apart takes up to 2%
+   of that.
+2. A FULL STEP. One borrower, a waiting sale at 200, collateral worth `n` times the loan:
+   - 2 times: at most 182,241,197 base (18.2% of the pool's base), at step 572;
+   - 3 times: at most 329,810,295 base (33.0%), at step 612.
+   What refuses the next atom is `under the opening margin` both times, NOT `step full`: the
+   tested opening test reads the reserve less ALL that is owed, squared, so a loan of 18% of
+   the reserve needs collateral of 2 times its worth. A step's capacity is
+   `(m - 1) / (2 m)` of the reserve for collateral of `m` times the debt: 25% at 2, 33.3% at
+   3, 37.5% at 4. With the 1.25 the opening test is the lower of the two up to about 3 times,
+   so `step full` is met only by a step with collateral above 3 times its debt and debt above
+   a third of the reserve. (In the tested model, without the 1.25, the capacity binds from
+   about 2 times.) The debt limit is half the reserve.
+3. UNDER 1.25, REDUCING BY MARKET. Ann sells 10,000,000 borrowed base on the least
+   collateral that passes; ten minutes later a purchase of 20,000,000 lifts the price about
+   4% from where she sold. She owes 10,010,021 base with 2,033,148,514 quote of collateral.
+   A further margin sale of 1,000,000: `under the opening margin`. `toSpot` of 100,000,000
+   quote: `collateral in use`. A margin purchase of 200,000 base by market: accepted; she
+   owes 9,810,031 with 2,002,502,562 quote (199,990 paid back: the parts per million leave
+   10 atoms of base in her row). Held by
+   `under_the_opening_margin_one_can_only_reduce_by_market`, planted `MgOpeningAtOne`,
+   `MgOutUntested`, `MgRepayHeldToOpening`.
+
+A GAP, SENT TO THE COORDINATOR FOR THE OWNER (not mended, no rule made): `too many steps`
+WITH NO LEVEL TO PICK. The tested model allows 32 occupied steps a token and its borrower
+NAMES the level, so he can name an occupied one. Here the step follows from what the person
+holds and owes. Once the allowed steps are all occupied, a new loan or a move of collateral
+out is accepted only if it lands on an occupied step, a window about 2% wide. The play, with
+the cap set to 1 so that one borrower fills it: bea stands on step 554; dan, borrowing the
+same 10,000,000, is accepted with 1,025,000,000 to 1,073,000,000 quote of collateral beside
+his proceeds, and refused `too many steps` with 900,000,000 AND with 1,200,000,000: more
+collateral is refused. At the default of 32 this needs 32 different ratios among the
+borrowers of one token; ratios from the 1.25 up to 3 times span about 41 steps. Nothing a
+page has says which steps are occupied (no event carries a step's row). What the tested
+model does is kept: the cap, and the refusal.
+
+WHAT OF THE TESTED MODEL DID NOT MAP ONTO THE SEVEN POINTS, said plainly:
+- THE LEVEL IS NAMED there (`Borrow`, `SetLevel`) and implicit here. Consequences: the gap
+  above; the capacity's refusal there says "pick a higher one"; and there a person may lock
+  more than the step needs, while here what the row holds above the step's counted
+  collateral is simply not counted and is free to leave (a `toSpot` that does not lower the
+  step is tested by nothing).
+- THE PAYMENT'S PARTS PER MILLION are chosen by the person there; here they follow from what
+  the margin row holds (`floor(P * 10^6 / O)`), which leaves up to a millionth of the debt.
+- LENDING BY ORDER (the lend levels and the part of the line that reaches them), FORCED
+  COVERS (and the exact ratio a cover in part writes on a step), LEAVING WHILE LENT: not in
+  this part. The tested model's running totals (`cum_charged`, `cum_band`, `cum_equity`,
+  `cum_residual`) are not kept.
+- THE 1.25 is not in the tested model; `openMarginPpm` 1,000,000 gives its own test back.
+- A MARGIN ORDER'S LOAN WHEN POSTED is this exchange's own; the tested model has no margin
+  order.

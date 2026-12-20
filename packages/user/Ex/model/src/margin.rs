@@ -1158,6 +1158,11 @@ impl Run {
             let ref_d = line_reserve(&m, slow, d == m.quote, f);
             !line_ok(shares, sd, ratio, ref_d, m.k, m.fee_ppm, &pp)
         };
+        // PLANTED (MgRepayHeldToOpening): what borrows nothing and takes nothing out is
+        // held to the opening test too (under 1.25 nobody could then reduce by market).
+        if !loaned && !took_out && f.has(Fault::MgRepayHeldToOpening) && !opening() {
+            return no(text::UNDER_OPENING);
+        }
         if loaned {
             if !opening() {
                 return no(text::UNDER_OPENING);

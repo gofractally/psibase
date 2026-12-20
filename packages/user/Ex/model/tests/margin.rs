@@ -1010,3 +1010,139 @@ fn interest_charged_is_counted_in_a_shares_worth_at_entry() {
         )],
     );
 }
+
+// ----- under 1.25: only a market trade that borrows nothing and only repays ----------------
+
+/// Ann sells 10,000,000 borrowed base on the least collateral that passes at
+/// 1.25; ten minutes later another's purchase lifts the price about 4% from
+/// where she sold. What she owes and holds as collateral: before her
+/// reducing purchase, and after it.
+fn under_the_opening_margin(f: Faults) -> Result<[(u64, u64); 2], String> {
+    let mut w = World::new(f);
+    let (base, quote, fee) = w.dry(SELL, 10_000_000);
+    let (_, enough) = least_collateral(&w, base + fee, quote);
+    w.act("ann", to_margin(QUOTE, enough))?;
+    w.act("ann", take(1, SELL, 10_000_000))?;
+    w.now += 600;
+    w.act("cyd", take(0, BUY, 20_000_000))?;
+    w.no(
+        "under 1.25 nothing more is borrowed",
+        "ann",
+        take(1, SELL, 1_000_000),
+        text::UNDER_OPENING,
+    )?;
+    w.no(
+        "under 1.25 collateral does not leave",
+        "ann",
+        to_spot(QUOTE, 100_000_000),
+        text::IN_USE,
+    )?;
+    let before = (w.owed("ann"), w.held("ann", QUOTE));
+    w.ok(
+        "under 1.25 a market trade that only repays is accepted",
+        "ann",
+        take(1, BUY, 200_000),
+    )?;
+    Ok([before, (w.owed("ann"), w.held("ann", QUOTE))])
+}
+
+#[test]
+fn under_the_opening_margin_one_can_only_reduce_by_market() {
+    red(
+        "under 1.25",
+        |f| under_the_opening_margin(f).map(|_| ()),
+        &[
+            (Fault::MgOpeningAtOne, "under 1.25 nothing more is borrowed"),
+            (Fault::MgOutUntested, "under 1.25 collateral does not leave"),
+            (
+                Fault::MgRepayHeldToOpening,
+                "under 1.25 a market trade that only repays is accepted",
+            ),
+        ],
+    );
+}
+
+// ----- the figures of the report's plays (printed; nothing is asserted here) ---------------
+
+/// The largest `n` in `1..=most` that `ok` accepts (it accepts every smaller one).
+fn largest(most: u64, ok: impl Fn(u64) -> bool) -> u64 {
+    let (mut lo, mut hi) = (0, most);
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2;
+        if ok(mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+#[test]
+#[ignore = "prints the figures of the report's plays; it asserts nothing"]
+fn the_figures_of_the_plays() {
+    // 1. The largest waiting order 1,000 of one token can back (4 decimals: 10,000,000 atoms).
+    for (side, token, quarters, name) in [
+        (SELL, QUOTE, 601u64, "1,000 quote, a waiting sale at 150.25"),
+        (BUY, BASE, 599, "1,000 base, a waiting purchase at 149.75"),
+    ] {
+        let posts = |amount: u64| {
+            let mut w = World::new(Faults::NONE);
+            w.act("ann", to_margin(token, 10_000_000)).unwrap();
+            w.act("ann", order(side, amount, quarters))
+        };
+        let most = largest(1 << 40, |n| posts(n).is_ok());
+        println!(
+            "{name}: at most {most} base atoms ({} quote atoms at its price); one atom more: {:?}",
+            most as u128 * quarters as u128 / 4,
+            posts(most + 1).err()
+        );
+    }
+    // 2. A full step: a resting sale at 200 with collateral worth `times` the loan at 150.
+    for times in [2u64, 3] {
+        let posts = |amount: u64| {
+            let mut w = World::new(Faults::NONE);
+            w.act("ann", to_margin(QUOTE, amount * 150 * times))
+                .unwrap();
+            let done = w.act("ann", order(SELL, amount, 800));
+            done.map(|_| w.position("ann").unwrap().step)
+        };
+        let most = largest(600_000_000, |n| posts(n).is_ok());
+        println!(
+            "a step with collateral {times} times the loan: at most {most} base atoms of {X} in the pool, at step {:?}; one atom more: {:?}",
+            posts(most).ok(),
+            posts(most + 1).err()
+        );
+    }
+    // 2b. Too many steps: with one occupied step allowed, bea stands on a step; which
+    // collateral lets dan borrow the same 10,000,000 beside her (whole millions of quote).
+    let beside = |collateral: u64| {
+        let mut w = World::new(Faults::NONE);
+        w.act("bea", to_margin(QUOTE, 1_000_000_000)).unwrap();
+        w.act("bea", take(1, SELL, 10_000_000)).unwrap();
+        let bea = w.position("bea").unwrap().step;
+        w.params(|p| p.steps_max = 1);
+        w.now += 600;
+        w.act("dan", to_margin(QUOTE, collateral)).unwrap();
+        let done = w.act("dan", take(1, SELL, 10_000_000));
+        (bea, done.map(|_| w.position("dan").unwrap().step))
+    };
+    let accepted: Vec<u64> = (500..1_500u64)
+        .map(|i| i * 1_000_000)
+        .filter(|c| beside(*c).1.is_ok())
+        .collect();
+    println!(
+        "one occupied step allowed, bea on step {}: dan is accepted with collateral from {:?} to {:?} quote atoms beside the sale's proceeds; with 900,000,000: {:?}; with 1,200,000,000: {:?}",
+        beside(1_000_000_000).0,
+        accepted.first(),
+        accepted.last(),
+        beside(900_000_000).1,
+        beside(1_200_000_000).1
+    );
+    // 3. Under 1.25, reducing by market.
+    let [before, after] = under_the_opening_margin(Faults::NONE).unwrap();
+    println!(
+        "under 1.25: owed {} base with {} quote of collateral; after buying 200,000 base by market: owed {} with {}",
+        before.0, before.1, after.0, after.1
+    );
+}
