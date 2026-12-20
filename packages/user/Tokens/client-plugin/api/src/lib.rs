@@ -2835,6 +2835,25 @@ interface! {
         /// more), and how many transfers wait for the user. For the
         /// landing page's plugin acting for the landing page, nobody else.
         fn card() -> psibase_client_plugin::card::Card;
+        /// The wallet's badge (the convention of
+        /// `psibase_client_plugin::badge`). `count`: how many transfers
+        /// wait for the signed-in account to accept them (rows, whatever
+        /// their amounts; not what the account sent that waits for
+        /// another, not what a keeper holds for it). `notices`: one for
+        /// each of the newest of them, "bob sent you 2.5000 psi" and
+        /// "Waiting for you to accept"; its `id` is the transfer's number,
+        /// its `at` the seconds of the block it was sent in, its `path`
+        /// the wallet's Activity (`/history`), where what waits is listed.
+        /// A sender's memo is not in a notice.
+        ///
+        /// From what the plugin holds (the first page of what waits and
+        /// what the events brought since: where the service said there
+        /// are more, the count is of those), as of the block the tables
+        /// are at; before the wallet's first answer, and with nobody
+        /// signed in, it is empty. Never waits and asks nothing of the
+        /// node. For the wallet's own view; while the account signed in is
+        /// another than the one the wallet was read for it fails.
+        fn badge() -> psibase_client_plugin::badge::Badge;
         /// The user's balances by token number, each with its token's
         /// details. `page`: which rows (`first` + `after`, or `last` +
         /// `before`; at most 100). The first rows come from the plugin's
@@ -3844,6 +3863,13 @@ pub mod events {
             /// The liveness changed its state (news stopped, came back, the
             /// stream ended): the new line. Not sent for every block.
             fn liveness_changed(liveness: Liveness);
+            /// The wallet's badge is another now (`badge`: the whole new
+            /// value, as the method `badge` answers it): a transfer came
+            /// to wait for the user, or one that waited was accepted,
+            /// sent back, taken back or frozen. Said when the tables are
+            /// brought up to a block, before that block's `synced`, and
+            /// only when the value differs from what was last said.
+            fn badge_changed(badge: psibase_client_plugin::badge::Badge);
         }
     }
 }

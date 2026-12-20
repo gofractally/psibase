@@ -83,6 +83,8 @@ pub const CALLERS: &[(&str, Caller)] = &[
     // The landing page's plugin, for its own page (`card`'s own check
     // says which app).
     ("card", OtherApp),
+    // (The library's `badge::answer` holds it to the own view too.)
+    ("badge", OwnView),
     ("balances", OwnView),
     ("waiting", OwnView),
     ("held_for_me", OwnView),

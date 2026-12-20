@@ -15,6 +15,7 @@ use crate::api::{self, events, sync};
 use crate::logic::{self, WalletData};
 use crate::picture;
 use crate::plugin::{read_as_of, AsOf};
+use psibase_client_plugin::badge::{self, Badge};
 use psibase_client_plugin::{self as pcp, host, table, Batch, Notify, Page, Result, Signal, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
@@ -333,6 +334,14 @@ struct State {
     more: View,
     /// The view as rows, as the tables now hold it.
     shown: Option<WalletData>,
+    /// THE ACCOUNT THE VIEW WAS READ FOR: `host::user()` as it was when
+    /// the subscription that answered the view began. What the plugin
+    /// holds is that account's, whoever is signed in now.
+    reader: String,
+    /// The wallet's badge as the tables now have it, and whose it is
+    /// (`reader`): made with every step of the tables ([`publish`]).
+    /// `None` until the first.
+    badge: Option<(String, Badge)>,
     status: &'static str,
     reason: String,
     /// Announced whenever the tables have been brought up to a block.
@@ -555,6 +564,15 @@ pub fn shown() -> Option<WalletData> {
     STATE.with(|s| s.borrow().shown.clone())
 }
 
+/// THE WALLET'S BADGE AS THE TABLES NOW HAVE IT, and the account it is
+/// of. Before the wallet's first answer the plugin knows of nothing that
+/// waits: an empty badge, of whoever is signed in.
+pub fn badge() -> (String, Badge) {
+    STATE
+        .with(|s| s.borrow().badge.clone())
+        .unwrap_or_else(|| (host::user(), Badge::default()))
+}
+
 /// Every row the view holds, by token: its address as text and its
 /// amount as the token writes it. For the three figures of each token
 /// (`figures`); the rows are the first page of each of the user's lists,
@@ -741,10 +759,19 @@ async fn publish(block: u32) -> Result<()> {
     // asked of the host together and before any view is told of them: a
     // view calls a token by its issuer's spelling (`names::called`), and
     // so do the events below. (The rows keep the label as it is.)
+    // (With them, in the same call: the senders of the transfers the badge
+    // has a notice for, which names each.)
+    let for_me = crate::show::waiting_for(&new.user, &new.pending);
     crate::names::learn_of(
         tokens_changed
             .iter()
-            .filter_map(|token| crate::names::number_of(&token.info.issuer)),
+            .filter_map(|token| crate::names::number_of(&token.info.issuer))
+            .chain(
+                for_me
+                    .iter()
+                    .take(badge::NOTICES_MAX)
+                    .filter_map(|transfer| crate::names::number_of(&transfer.creditor)),
+            ),
     )
     .await?;
     let balances = |data: &WalletData| keyed(data.balances.iter().map(balance_row));
@@ -821,16 +848,30 @@ async fn publish(block: u32) -> Result<()> {
     for token_id in escrow_tokens {
         emit().escrow_changed(token_id);
     }
-    let synced = STATE.with(|s| {
+    // THE BADGE, from the rows just written: what waits for the user to
+    // accept. (What cannot be said in the badge's form is no badge: none
+    // is, a waiting transfer's number being its own.)
+    let now =
+        crate::show::badge(&for_me, |id| crate::show::name_of(&info(id))).unwrap_or_else(|error| {
+            pcp::log(&format!("the wallet's badge could not be made: {error}"));
+            Badge::default()
+        });
+    let (synced, of) = STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.shown = Some(new);
         s.status = sync::LIVE;
         s.reason.clear();
-        s.synced.clone()
+        s.badge = Some((s.reader.clone(), now.clone()));
+        (s.synced.clone(), s.reader.clone())
     });
     // (The tables and the view are whole now: an open live query that
     // was answered while they were being written is answered once more.)
     crate::live::settled();
+    // Said only where it is another than was last said, and only to the
+    // account it is of (`badge::say`); nobody signed in has none.
+    if !of.is_empty() {
+        badge::say(&of, &now);
+    }
     tell().synced(block);
     tell_liveness();
     synced.notify_all();
@@ -935,6 +976,7 @@ async fn follow(answered: &mut bool) -> Result<String> {
                         ..View::default()
                     };
                     s.view = Some(view);
+                    s.reader = user.clone();
                     s.memos = memos;
                     // (The list of the tokens the user issues is stale as
                     // of THIS answer: a read of it still owed for an

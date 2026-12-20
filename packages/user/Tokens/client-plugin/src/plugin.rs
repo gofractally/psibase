@@ -2560,6 +2560,14 @@ impl ApiHandler for Tokens {
         Ok(card)
     }
 
+    async fn badge(&self) -> Result<psibase_client_plugin::badge::Badge> {
+        // What the plugin holds, as it is: nothing is waited for and
+        // nothing is asked. To the wallet's own view, and only while the
+        // account it is of is the one signed in (`badge::answer`).
+        let (of, now) = state::badge();
+        psibase_client_plugin::badge::answer(&of, now)
+    }
+
     async fn balances(&self, page: Page) -> Result<Connection<api::BalanceLine>> {
         state::ready().await?;
         let block = state::block();
