@@ -32,7 +32,9 @@
 //! never in `sync`'s.
 
 use psibase_client_plugin::{interface, Connection, Page};
-use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+use psio::{GraphqlObject, JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+
+pub mod live;
 
 pub const SERVICE: &str = "chat";
 
@@ -113,7 +115,22 @@ pub mod state {
     pub const FAILED: &str = "failed";
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+// (The `///` lines of `Status` and `ConvLine` are published: each is its
+// type's or field's description in the plugin's query schema, [`live`].)
+
+/// Who is signed in, and how the account's chat identity stands on this device and on the chain.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
 pub struct Status {
     /// Who is signed in; empty: nobody.
     pub user: String,
@@ -139,22 +156,41 @@ pub struct Status {
     pub pending: u32,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+/// A conversation as a list shows it.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
 pub struct ConvLine {
+    /// The conversation's id: 32 hex digits.
     pub conv: String,
+    /// A group; false: a conversation of two.
     pub group: bool,
     /// The other account of a conversation of two; none for a group. THE
     /// USER'S OWN ACCOUNT: the conversation with oneself, "Notes to self".
     pub peer: Option<String>,
     /// A group's name; for a conversation of two, the other account's
-    /// name; for the conversation with oneself, [`NOTES_TITLE`].
+    /// name; for the conversation with oneself, "Notes to self".
     pub title: String,
+    /// The beginning of the conversation's last line; empty: it has none to show.
     pub last_text: String,
+    /// The time that line says, in milliseconds since 1970: what the lists are ordered by.
     pub last_at_ms: u64,
+    /// The account that line is of; none: no line yet.
     pub last_from: Option<String>,
+    /// The messages of others in it that the user has not read.
     pub unread: u32,
     /// From somebody the user has not accepted: shown under Requests.
     pub request: bool,
+    /// The keys of somebody in it changed, and the user has not acknowledged it.
     pub safety_changed: bool,
     /// The other account of a conversation of two is here: a verified
     /// direct channel to one of its devices is open, or the page said so
@@ -339,6 +375,12 @@ interface! {
 
         // ---- identity ----
         fn status() -> Status;
+        /// A LIVE QUERY: `query` is the bytes of a request prepared against
+        /// this plugin's published schema ([`live::SCHEMA`]); each item's
+        /// `answer` is the pql answer to it, from what the plugin holds,
+        /// and another item follows whenever that answer is another. It
+        /// asks nobody and does nothing. Only this app's own view opens one.
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
         /// Whether the account has no chat keys on the chain: a view that
         /// finds no seed file then makes a seed. (With a key row and no
         /// seed file, the seed is on another device or lost.)

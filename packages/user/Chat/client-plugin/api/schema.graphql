@@ -1,0 +1,128 @@
+scalar UInt64
+
+type Query {
+  """
+  Who is signed in, and how the account's chat identity stands on
+  this device and on the chain. Answered also before the seed is open.
+  """
+  status: Status!
+  """
+  The conversations the person accepted or began, the one whose last
+  line says the latest time first: `first` of them (at most 100; 30
+  where it is not given) after the place `after` (a cursor of this
+  list or of `requests`; not given: from the beginning). Fails with
+  `locked` while the account's seed is not open on this device.
+  """
+  conversations(first: Int, after: String): ConvLineConnection
+  """
+  The conversations of somebody the person has not accepted, in the
+  same order and by the same pages as `conversations`. One that is
+  accepted is in `conversations` from then on; one that is declined
+  is in neither. Fails with `locked` as `conversations` does.
+  """
+  requests(first: Int, after: String): ConvLineConnection
+  """
+  The accounts that knocked since the plugin started: each wants to
+  write to the person, who has no chat key yet. Answered also before
+  the seed is open.
+  """
+  knocks: [String!]!
+}
+
+"Who is signed in, and how the account's chat identity stands on this device and on the chain."
+type Status {
+  "Who is signed in; empty: nobody."
+  user: String!
+  "The plugin has the account's chat seed (`unlock`)."
+  unlocked: Boolean!
+  "The chain's key row for the account holds exactly the keys of that seed."
+  published: Boolean!
+  """
+  The chain has a key row for the account with OTHER keys than this
+  seed's (another seed was published). Nothing is published over it
+  except by `publish_keys`, which the user asks for.
+  """
+  mismatch: Boolean!
+  "The version of the chain's key row for the account; 0: it has none."
+  keyVersion: Int!
+  "This device's id; empty before the first `unlock`."
+  device: String!
+  """
+  How introductions travel: `provider` (the dock's introducer: no
+  transaction), `chain` (the page is not in the dock: the chain's
+  signal, a transaction each, THE FALLBACK), or `none` (the page has
+  not said yet).
+  """
+  introducer: String!
+  """
+  Work that waits for a transaction (mails to acknowledge, receipts
+  and messages to send): not 0 means `sync` has something to do.
+  """
+  pending: Int!
+}
+
+type ConvLineConnection {
+  edges: [ConvLineEdge!]!
+  pageInfo: PageInfo!
+  nodes: [ConvLine!]!
+}
+
+type ConvLineEdge {
+  node: ConvLine!
+  cursor: String!
+}
+
+"A conversation as a list shows it."
+type ConvLine {
+  "The conversation's id: 32 hex digits."
+  conv: String!
+  "A group; false: a conversation of two."
+  group: Boolean!
+  """
+  The other account of a conversation of two; none for a group. THE
+  USER'S OWN ACCOUNT: the conversation with oneself, "Notes to self".
+  """
+  peer: String
+  """
+  A group's name; for a conversation of two, the other account's
+  name; for the conversation with oneself, "Notes to self".
+  """
+  title: String!
+  "The beginning of the conversation's last line; empty: it has none to show."
+  lastText: String!
+  "The time that line says, in milliseconds since 1970: what the lists are ordered by."
+  lastAtMs: UInt64!
+  "The account that line is of; none: no line yet."
+  lastFrom: String
+  "The messages of others in it that the user has not read."
+  unread: Int!
+  "From somebody the user has not accepted: shown under Requests."
+  request: Boolean!
+  "The keys of somebody in it changed, and the user has not acknowledged it."
+  safetyChanged: Boolean!
+  """
+  The other account of a conversation of two is here: a verified
+  direct channel to one of its devices is open, or the page said so
+  lately (`presence`). Always false for a group.
+  """
+  online: Boolean!
+  """
+  A message of the user's is `waiting`: for its recipient's first
+  chat key, or for a direct channel.
+  """
+  waiting: Boolean!
+  """
+  A group's picture, where it has one and its bytes are on this
+  device: their SHA-256, 64 hex digits (`group_picture` gives the
+  bytes; a view keeps them by this). None: a view draws the generated
+  one. Always none for a request.
+  """
+  picture: String
+}
+
+type PageInfo {
+  hasPreviousPage: Boolean!
+  hasNextPage: Boolean!
+  startCursor: String
+  endCursor: String
+}

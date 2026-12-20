@@ -22,13 +22,14 @@ use chat_client_plugin::__dispatcher as plugin;
 pub use chat_client_plugin::api::{ConvInfo, ConvLine, MessageLine, OutAttachment, Person, Status};
 use chat_wire::events::{self, Event};
 use chat_wire::limits::*;
-use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, NEXT, OK, VIEWS};
+use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK, VIEWS};
 use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::host::{Action, Applied, Update};
+use psibase_client_plugin::live::Live;
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
 use psibase_client_plugin::{Connection, Page};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -403,6 +404,8 @@ pub struct Host {
     /// Transactions are held (not answered) until `release`.
     pub park: bool,
     parked: Vec<(u64, Vec<Action>)>,
+    /// The next transaction is not answered by the node, and the host says so (not the chain's no).
+    pub no_reply_next: bool,
     /// The call of the page that is being served; 0: none.
     serving: u64,
     /// What Contacts' plugin resolves: text -> account. None: the user has not let Chat look names up
@@ -423,6 +426,13 @@ pub struct Host {
     sleepers: Vec<(u64, u64)>,
     /// How many of `events` a test has taken (`take_events`).
     taken: usize,
+    /// THE LIVE QUERIES that are open (`open`), the items each was answered with and not yet taken
+    /// (`items`), and why one ended.
+    streams: BTreeSet<u64>,
+    items: BTreeMap<u64, Vec<Live>>,
+    pub ended: BTreeMap<u64, String>,
+    /// The node does not answer a subscription (it has no room): see `drop_subscription`.
+    hold_subscription: bool,
 }
 
 /// A sleep this long is a timer.
@@ -445,6 +455,7 @@ impl Host {
             sync_wanted: false,
             park: false,
             parked: Vec::new(),
+            no_reply_next: false,
             serving: 0,
             contacts: Some(BTreeMap::new()),
             contacts_asked: 0,
@@ -454,6 +465,10 @@ impl Host {
             next: 10,
             sleepers: Vec::new(),
             taken: 0,
+            streams: BTreeSet::new(),
+            items: BTreeMap::new(),
+            ended: BTreeMap::new(),
+            hold_subscription: false,
         };
         broker::login(plugin, user, "chat", CHAIN_ID);
         host.serve(None);
@@ -477,6 +492,10 @@ impl Host {
                 .unwrap()
                 .refused
                 .push((self.user.clone(), words.clone()));
+            return broker::reply(plugin, request, ERROR, psio::to_pssz(&words));
+        }
+        if std::mem::take(&mut self.no_reply_next) {
+            let words = "host: the node did not answer".to_string();
             return broker::reply(plugin, request, ERROR, psio::to_pssz(&words));
         }
         match self.chain.lock().unwrap().apply(&self.user, &actions) {
@@ -506,6 +525,16 @@ impl Host {
                 return reply;
             }
             for envelope in out {
+                if let Some(stream) = envelope.in_reply_to.filter(|of| self.streams.contains(of)) {
+                    if envelope.method == NEXT {
+                        let item = psio::from_pssz::<Live>(&envelope.body).unwrap();
+                        self.items.entry(stream).or_default().push(item);
+                    } else {
+                        let why = psio::from_pssz::<String>(&envelope.body).unwrap_or_default();
+                        self.ended.insert(stream, why);
+                    }
+                    continue;
+                }
                 if request.is_some() && envelope.in_reply_to == request {
                     reply = Some(envelope);
                     continue;
@@ -606,6 +635,9 @@ impl Host {
                     }
                     "subscribe" => {
                         self.subscription = Some(id);
+                        if self.hold_subscription {
+                            continue;
+                        }
                         broker::reply(
                             plugin,
                             id,
@@ -718,10 +750,83 @@ impl Host {
         self.finish(request)
     }
 
+    /// A LIVE QUERY of `from` (on a chain of requests `origin`'s view started) is opened: its number.
+    pub fn open(&mut self, origin: &str, from: &str, query: Vec<u8>) -> u64 {
+        self.next += 1;
+        let request = self.next;
+        self.streams.insert(request);
+        rt::deliver(
+            Envelope {
+                instance: rt::instance(),
+                request,
+                from: from.to_string(),
+                origin: Some(origin.to_string()),
+                method: "live".to_string(),
+                body: psio::to_pssz(&(query,)),
+                ..Envelope::default()
+            },
+            plugin,
+        );
+        self.serve(None);
+        request
+    }
+
+    /// The items the live query `request` was answered with since this was last asked.
+    pub fn items(&mut self, request: u64) -> Vec<Live> {
+        self.serve(None);
+        self.items.remove(&request).unwrap_or_default()
+    }
+
+    /// The asker lets go of the live query.
+    pub fn withdraw(&mut self, request: u64) {
+        rt::deliver(
+            Envelope {
+                instance: rt::instance(),
+                from: HOST.to_string(),
+                method: CANCEL.to_string(),
+                body: psio::to_pssz(&request),
+                ..Envelope::default()
+            },
+            plugin,
+        );
+        self.serve(None);
+    }
+
+    /// The node ends the subscription and does not answer the next one (it has no room) until
+    /// `resume_subscription`.
+    pub fn drop_subscription(&mut self) {
+        let subscription = self.subscription.take().expect("a subscription");
+        self.hold_subscription = true;
+        broker::reply(
+            plugin,
+            subscription,
+            ERROR,
+            psio::to_pssz(&"no-place: the node has no room".to_string()),
+        );
+        self.serve(None);
+    }
+
+    /// The node answers the subscription that waits.
+    pub fn resume_subscription(&mut self) {
+        self.hold_subscription = false;
+        let subscription = self.subscription.expect("a subscription that waits");
+        broker::reply(
+            plugin,
+            subscription,
+            NEXT,
+            psio::to_pssz(&Update {
+                block: 1,
+                answer: Some(Vec::new()),
+                events: Vec::new(),
+            }),
+        );
+        self.serve(None);
+    }
+
     /// The chain's events since the last delivery that this user may read, to the subscription. Whether any were sent.
     pub fn pump(&mut self) -> bool {
         self.timers();
-        let Some(subscription) = self.subscription else {
+        let Some(subscription) = self.subscription.filter(|_| !self.hold_subscription) else {
             return false;
         };
         let me = account(&self.user);
@@ -1097,5 +1202,47 @@ impl World {
 
     pub fn chain<R>(&self, read: impl FnOnce(&mut Chain) -> R) -> R {
         read(&mut self.chain.lock().unwrap())
+    }
+}
+
+// ------------------------------------------------------- a prepared query
+
+/// A query prepared against the schema the plugin publishes, as a view has it when it is built; here,
+/// with the compiler at hand.
+pub struct Prepared {
+    schema: psio::graphql::GqlSchema,
+    query: psio::graphql::Query,
+}
+
+impl Prepared {
+    pub fn new(text: &str) -> Prepared {
+        let schema = psio::graphql::GqlSchema::from_bytes(chat_client_plugin::api::live::SCHEMA)
+            .expect("the published schema");
+        let query = psio::graphql::Query::prepare(
+            &schema,
+            text,
+            None,
+            &psio::graphql::Variables::new(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        Prepared { schema, query }
+    }
+
+    /// The request's bytes, with these values of its parameters (JSON).
+    pub fn request(&self, values: &str) -> Vec<u8> {
+        let values = psio::graphql::variables_from_json(values).unwrap();
+        self.query.request(&self.schema, &values, None).unwrap()
+    }
+
+    /// What an answer says, as the GraphQL response it is.
+    pub fn read(&self, answer: &[u8]) -> serde_json::Value {
+        serde_json::from_str(
+            &self
+                .query
+                .response_json(&self.schema, None, answer)
+                .unwrap(),
+        )
+        .unwrap()
     }
 }

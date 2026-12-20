@@ -71,9 +71,9 @@ pub struct Core {
     pub user: String,
     pub me: Account,
     pub identity: Option<Rc<Identity>>,
-    /// The account whose seed is open here (`unlock`): what is held is
-    /// that account's, whoever is signed in.
-    pub owner: String,
+    /// The account whose seed is open here (`unlock`), by its number: what
+    /// is held is that account's, whoever is signed in. None: no seed is.
+    pub owned: Option<Account>,
     /// Raised at every `unlock`: a task of an earlier one stops.
     pub epoch: u64,
     /// The chain's key row for the user: version, enc, sign.
@@ -132,6 +132,9 @@ pub struct Core {
     /// it was last looked up (none: it has no such line). A conversation
     /// that changed since is not in it.
     pub noticed: BTreeMap<Id, Option<crate::badge::Line>>,
+    /// The two lists of conversations in their order, for a live query's
+    /// page ([`crate::query::Lists`]).
+    pub lists: crate::query::Lists,
 }
 
 thread_local! {
@@ -268,10 +271,19 @@ pub fn changed(conv: &Id) {
     emit().changed(hex(conv));
     // (Whatever a view reads again, the badge may be another for.)
     crate::badge::touched(conv);
+    // (And an open query's answer.)
+    crate::live::touched(conv);
 }
 
 pub fn status_changed() {
     emit().status();
+    crate::live::say();
+}
+
+/// The work that waits for a transaction now (`Core::pending`); none:
+/// there is no memory to ask (the thread is ending).
+pub(crate) fn waiting_now() -> Option<u32> {
+    CORE.try_with(|core| core.borrow().pending()).ok()
 }
 
 pub(crate) fn want_sync() {
@@ -291,6 +303,8 @@ pub struct Guard(());
 impl Drop for Guard {
     fn drop(&mut self) {
         let _ = BUSY.try_with(|busy| busy.set(false));
+        // (Whoever held it is done: what waits for a transaction may be another count.)
+        crate::live::settled();
         if let Ok(Some(waker)) = WAITING.try_with(|waiting| waiting.borrow_mut().pop_front()) {
             waker.wake();
         }
@@ -2588,6 +2602,7 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
             }
             if with(|core| core.knocks.insert(from)) {
                 emit().knock(name(from));
+                crate::live::say();
             }
             // An account that has a key says so, to the one instance that asked.
             let ready = with(|core| {
@@ -3282,6 +3297,8 @@ async fn refused(identity: &Identity, item: Item, why: &Error) -> Result<u32> {
                 core.pending_since = pcp::now_ms().max(1);
                 core.ack_tries <= ACK_TRIES
             });
+            // (Not under the lock: an open query is told the count here.)
+            crate::live::settled();
             if again {
                 emit().sync_wanted();
             }
@@ -3371,7 +3388,11 @@ pub async fn flush() -> Result<u32> {
 async fn put_back(identity: &Identity, items: Vec<Item>, why: &Error) -> Result<()> {
     for item in items {
         match item {
-            Item::Ack(ids) => with(|core| core.acks.extend(ids)),
+            Item::Ack(ids) => {
+                with(|core| core.acks.extend(ids));
+                // (Not under the lock: an open query is told the count here.)
+                crate::live::settled();
+            }
             // (An introduction is of the moment: it is not tried again.)
             Item::Signal(..) => {}
             // (What was read waits for the user's next word in its conversation again: a transaction
@@ -3571,7 +3592,7 @@ pub async fn unlock(seed: [u8; 32]) -> Result<()> {
     with(|core| {
         let (epoch, started) = (core.epoch + 1, core.started);
         *core = Core {
-            owner: user.clone(),
+            owned: Some(me),
             user,
             me,
             identity: Some(identity.clone()),
@@ -3711,6 +3732,8 @@ pub async fn on_event(body: &[u8]) -> Result<()> {
         Some(Event::Acked(acked)) if acked.account == me => {
             // Another device of the account acknowledged them.
             with(|core| core.acks.retain(|id| !acked.ids.contains(id)));
+            // (Not under the lock: an open query is told the count here.)
+            crate::live::settled();
         }
         // THE FALLBACK INTRODUCER: an introduction (or a part of one) as a signalling event.
         Some(Event::Signal(signal)) => direct::signal_in(signal.from, &signal.data).await?,
@@ -3732,12 +3755,15 @@ pub async fn follow() -> Result<()> {
                 pcp::spawn(catch_up());
             }
             heard = true;
+            crate::live::following(true);
             for body in &update.events {
                 if let Err(error) = on_event(body).await {
                     pcp::log(&format!("chat: an event was not applied: {error}"));
                 }
             }
         }
+        // (The subscription ended: until the next one answers, nothing of others arrives by itself.)
+        crate::live::following(false);
         first = false;
         if !heard {
             let _ = host::sleep(2_000).await;

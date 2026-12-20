@@ -9,6 +9,8 @@
 //! - [`carrier`]: which carrier takes a sealed message: the direct channels, or the chain's mailbox.
 //! - [`direct`]: the direct carrier: introductions, the verified data channels, what goes over them.
 //! - [`own`]: what two devices of one account hold, so that each asks the other for what it lacks.
+//! - [`query`]: the live schema, answered from what the engine holds in memory.
+//! - [`live`]: when an open live query is answered again.
 //! - Here: the interface's methods. Only this app's own view is answered, but for `card`.
 
 pub use chat_client_api as api;
@@ -18,7 +20,9 @@ pub mod badge;
 pub mod carrier;
 pub mod direct;
 pub mod engine;
+pub mod live;
 pub mod own;
+pub mod query;
 pub mod rand;
 pub mod store;
 
@@ -121,10 +125,10 @@ fn not_built<T>() -> Result<T> {
     Err(Error::new(api::NOT_BUILT))
 }
 
-async fn status_now() -> Result<api::Status> {
-    let user = host::user();
-    let mut status = with(|core| api::Status {
-        user: user.clone(),
+/// The status as memory has it (the device's id only where the seed is open).
+pub(crate) fn status_of(core: &engine::Core, user: &str) -> api::Status {
+    api::Status {
+        user: user.to_string(),
         unlocked: core.identity.is_some(),
         published: core.published(),
         mismatch: core.mismatch(),
@@ -136,7 +140,12 @@ async fn status_now() -> Result<api::Status> {
         },
         introducer: direct::introducer().to_string(),
         pending: core.pending(),
-    });
+    }
+}
+
+async fn status_now() -> Result<api::Status> {
+    let user = host::user();
+    let mut status = with(|core| status_of(core, &user));
     if !status.unlocked && !user.is_empty() {
         // The device's id is kept from the first unlock on.
         status.device = pcp::Table::<store::Device>::new()
@@ -219,7 +228,7 @@ pub(crate) fn title_of(me: Account, row: &ConvRow) -> String {
     }
 }
 
-fn conv_line(core: &engine::Core, row: &ConvRow) -> api::ConvLine {
+pub(crate) fn conv_line(core: &engine::Core, row: &ConvRow) -> api::ConvLine {
     api::ConvLine {
         conv: hex(&row.id),
         group: row.group,
@@ -550,6 +559,8 @@ impl ApiHandler for Chat {
         }
         // (The account may be another now: what the plugin knows of this one is its badge.)
         badge::look();
+        // (And what an open query says of it.)
+        live::say();
         Ok(())
     }
 
@@ -606,6 +617,11 @@ impl ApiHandler for Chat {
     async fn status(&self) -> Result<api::Status> {
         me()?;
         status_now().await
+    }
+
+    async fn live(&self, query: Vec<u8>) -> Result<pcp::live::Live> {
+        me()?;
+        live::serve(query).await
     }
 
     async fn make_seed_needed(&self) -> Result<bool> {
@@ -1547,6 +1563,7 @@ async fn group_op(conv: String, what: What) -> Result<()> {
 }
 
 psibase_client_plugin::export! {
+    contract: 2,
     interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [store::Device, store::Pin, store::Conv, store::Ops, store::Chunk, store::Loc, store::Env, store::Attach, store::State, store::Held, store::Outbox, store::Meta, store::Pic],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
