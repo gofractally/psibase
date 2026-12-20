@@ -2,9 +2,9 @@
 //! messages are delivered by hand (`rt::testing`) and what the plugin sends
 //! is read back.
 
-use ethbridge_client_plugin::__dispatcher as plugin;
-use ethbridge_client_plugin::api::{self, sync};
-use ethbridge_client_plugin::logic;
+use ethereum_client_plugin::__dispatcher as plugin;
+use ethereum_client_plugin::api::{self, sync};
+use ethereum_client_plugin::logic;
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, NEXT, OK, VIEWS};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::rt::testing as broker;
@@ -82,7 +82,7 @@ fn stamped(body: &str, block: u32) -> Vec<u8> {
 /// subscription's request and what the plugin sent on the answer.
 fn start(block: u32) -> (u64, Vec<Envelope>) {
     broker::reset();
-    ethbridge_client_plugin::forget_for_tests();
+    ethereum_client_plugin::forget_for_tests();
     broker::login(plugin, "alice", "eth", "c0ffee");
     // One subscription: the state's query. Nothing else is asked.
     let out = sent();
@@ -111,7 +111,7 @@ fn start(block: u32) -> (u64, Vec<Envelope>) {
 /// Nobody signed in: one read, no subscription.
 fn start_guest(block: u32) -> Vec<Envelope> {
     broker::reset();
-    ethbridge_client_plugin::forget_for_tests();
+    ethereum_client_plugin::forget_for_tests();
     broker::login(plugin, "", "eth", "c0ffee");
     let read = a_read(sent());
     assert!(
@@ -336,7 +336,7 @@ fn when_the_subscription_ends_it_says_stale_and_subscribes_again_at_once() {
 #[test]
 fn nobody_signed_in_reads_once_and_a_summary_before_the_answer_waits_for_it() {
     broker::reset();
-    ethbridge_client_plugin::forget_for_tests();
+    ethereum_client_plugin::forget_for_tests();
     broker::login(plugin, "", "eth", "c0ffee");
     let read = a_read(sent());
     // Asked before the node answered: not answered "nothing yet", and the node is not asked twice.

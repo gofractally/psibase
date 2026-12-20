@@ -7,7 +7,7 @@
 //! SHOWN (to, value, data, a ready command line) for the user's own
 //! Ethereum wallet: nothing here sends it.
 
-use ethbridge_client_api::{
+use ethereum_client_api::{
     self as api, events::ApiHandler as EventsHandler, Batch, Deposit, EthCall, Held, Summary,
     Withdrawal,
 };
@@ -1355,7 +1355,7 @@ mod tests {
 
     #[test]
     fn a_batch_says_what_it_waits_for_and_offers_the_step_that_is_due() {
-        let paid = ethbridge_client_api::Payment {
+        let paid = ethereum_client_api::Payment {
             address: "0xbb".into(),
             amount_text: "0.05000000 ETH".into(),
         };

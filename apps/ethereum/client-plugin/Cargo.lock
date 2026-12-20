@@ -47,7 +47,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ethbridge-client-api"
+name = "ethereum-client-api"
 version = "0.29.0"
 dependencies = [
  "psibase_client_plugin",
@@ -55,10 +55,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "ethbridge-client-plugin"
+name = "ethereum-client-plugin"
 version = "0.29.0"
 dependencies = [
- "ethbridge-client-api",
+ "ethereum-client-api",
  "ethrelay-core",
  "psibase_client_plugin",
  "psio",

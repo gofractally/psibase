@@ -1,5 +1,5 @@
 [package]
-name = "ethbridge-client-plugin"
+name = "ethereum-client-plugin"
 description = "The ETH bridge's client plugin (eth's /client-plugin.wasm): the bridge's state, the user's deposits and withdrawals, and the commands a user gives"
 version = "0.29.0"
 edition = "2021"
@@ -12,7 +12,7 @@ doctest = false
 [dependencies]
 psio = { path = "../../../external/psio/rust/psio" }
 psibase_client_plugin = { path = "../../../rust/psibase_client_plugin" }
-ethbridge-client-api = { path = "api" }
+ethereum-client-api = { path = "api" }
 # The wallet's client plugin adds the user's deposit into what the bridge
 # holds for them: a plugin adds only its own service's actions.
 tokens-client-api = { path = "../../../packages/user/Tokens/client-plugin/api" }

@@ -35,8 +35,8 @@ rmSync(unpacked, { recursive: true });
 
 const compressed = (from, to) =>
     writeFileSync(to, brotliCompressSync(readFileSync(from), { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_LGWIN]: 22 } }));
-compressed("client-plugin/target/wasm32-unknown-unknown/release/ethbridge_client_plugin.wasm", join(folder, "client", "client-plugin.wasm.br"));
-compressed("cli/target/wasm32-unknown-unknown/release/ethbridge_cli_view.wasm", join(folder, "cli", "cli.wasm.br"));
+compressed("client-plugin/target/wasm32-unknown-unknown/release/ethereum_client_plugin.wasm", join(folder, "client", "client-plugin.wasm.br"));
+compressed("cli/target/wasm32-unknown-unknown/release/ethereum_cli_view.wasm", join(folder, "cli", "cli.wasm.br"));
 
 // The page: plain files, no bundler. Its content policy is a file of the
 // site, written from psibase.json so that the two cannot disagree.

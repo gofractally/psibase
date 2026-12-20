@@ -25,9 +25,9 @@
 //! the relay's validator (`ethrelay+255`). The plugin is handed the proof; it has no source of one.
 //!
 //! It holds no Ethereum key and sends nothing to Ethereum: see
-//! `ethbridge_client_api::EthCall`.
+//! `ethereum_client_api::EthCall`.
 
-pub use ethbridge_client_api as api;
+pub use ethereum_client_api as api;
 pub mod logic;
 
 use api::{events, ApiHandler, Batch, Deposit, EthCall, Held, Receipt, Summary, Withdrawal};
