@@ -666,6 +666,9 @@ EQUIVALENT = [
 # 6,600,704. LV5: `cover` answers 2 where the model buys 24,919 atoms of the ask at the pool's price and answers 1.
 # LV4 (the accumulator set by hand): `cover` is `overflow`. LV6 (by hand): the taker's take is accepted. LV5s:
 # `cover-step-levels` step 11, 2 transfers for 8 (no bid taken).
+# LV2e, the tree at 1aba86b1ec: RED. `a_far_ask_says_no_shortfall`, the ask at the grid's top: the spot sale's
+# K1 says `coverShort` (1, 1, 63760): THE FALSE EVENT 19, her whole debt as the shortfall (the play with no ask
+# passes before it).
 RED_WITH_2F = ['Q%d' % i for i in range(1, 17)]
 RED_BEFORE_2F = ['W1', 'W2', 'W3', 'W4', 'O1', 'O2', 'O3', 'CR1', 'CR2', 'CR3', 'T1', 'T2', 'T4', 'T5']
 # `--todo`: the rest of 2f, then what of 2a and 2b never ran, then the 14 to run again.

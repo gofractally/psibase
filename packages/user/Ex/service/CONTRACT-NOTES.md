@@ -1551,15 +1551,17 @@ the margin limit; the provider leaves; one clock step leaves the pool at its bas
 - `a_takers_own_take_at_a_level_that_would_not_fit_is_overflow`: a market with nothing owed, an ask
   at 101, its accumulator set by hand: a take up to 101 is refused `overflow`, nothing moved.
 
-THE WHOLE SUITES at debdba3dd8 (the first machine, 19 Dec): `ex service` 321 passed in 343.0 s (the
-four of `far.rs` among them; 147 of 153 stage 2 vectors played, the same six model-only ones not),
+THE WHOLE SUITES at debdba3dd8 (the first machine, 19 Dec): `ex service` 321 passed in 343.0 s (four
+of `far.rs` among them; its fifth test came after and ran with the others of `far.rs`, 5 passed; 147 of 153 stage 2 vectors played, the same six model-only ones not),
 `ex upgrade` 1 passed in 55.1 s. The model's tool: 229 shared and 11 own vectors, 0 failed.
 
-PLANTED, each seen red on debdba3dd8 and put back (the list's `FAULTS_FAR`, 7 of 7):
+PLANTED, each seen red on debdba3dd8 and put back (the list's `FAULTS_FAR`: 7 of 7 there, and an eighth, LV2e, on
+1aba86b1ec):
 
 | the plant | the model's | red by |
 |---|---|---|
 | LV2: rulings A and B out, the whole reading before 19 Dec | LevelEndsCover | the play with the ask at the grid's top: `cover` is `nothing to cover` where the model makes two steps that sell nothing (the false shortfall's branch); the play with no ask passes |
+| LV2e: the same, under the sale sent by hand (on 1aba86b1ec) | LevelEndsCover | THE FALSE EVENT 19 ITSELF: with the ask at the top the sale's K1 says `coverShort` with 63,760, her whole debt; with no ask nothing is said |
 | LV1: ruling B out alone | CoverPaysAnyLevel | the play with the ask at 600,000: 11 atoms paid 6,600,704 where the model sends nothing; the plays with the ask at the top and at 10,000,000 PASS under it: ruling A's line alone holds them |
 | LV3: an unreached level ends the sale as out of collateral | none | the ask at the top: `nothing to cover` |
 | LV5, LV5s: ruling B too far (no ask, no bid is ever reached) | none | the reached level's play (`cover` answers 2 for 1); `cover-step-levels` step 11 |
