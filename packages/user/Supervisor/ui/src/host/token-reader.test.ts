@@ -1,11 +1,11 @@
 // The direct reader (token-reader.ts) against its rules: it answers what the
 // legacy path wrote, it writes nothing, and anything unexpected is no answer.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { LATER, NOW, SAFARI, stores, subtle, text, writer } from "./reader-test-stores";
 import vectors from "../../../../../../doc/consensus/vectors/account-names.json";
 import fixture from "./token-reader.fixture.json";
-import { readIdentity, tokenOf } from "./token-reader";
+import { type ReaderEnv, readIdentity, tokenOf } from "./token-reader";
 
 const CHAIN = "00000002FB957AC2042A1865BF8B492EBECBBEF8CF4927442928319D4203B57E";
 const KEY = Buffer.alloc(32, 7).toString("base64url");
@@ -250,6 +250,22 @@ describe("the direct reader fails closed", () => {
         await fails({ local: (await at("+1e12")).local, clientKey: KEY }, /no readable exp/);
         const { local } = await at(String(LATER));
         expect((await readIdentity("tokens", "alice", CHAIN, stores({ local, clientKey: KEY }).env)).ok).toBe(true);
+    });
+    it("given no clock (as in a browser) the reader goes by the browser's own: the same stored token is the answer before its exp and no answer after it", async () => {
+        const { local } = await made();
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            const read = (seconds: number) => {
+                const env: ReaderEnv = stores({ local, clientKey: KEY }).env;
+                delete env.now;
+                vi.setSystemTime(seconds * 1000);
+                return readIdentity("tokens", "alice", CHAIN, env);
+            };
+            expect(await read(LATER - 3600)).toEqual({ ok: true, identity: { user: "alice", token: jwt("alice") } });
+            expect(await why(read(LATER + 1))).toMatch(/has expired/);
+        } finally {
+            vi.useRealTimers();
+        }
     });
     it("nothing to read for (no app, nobody expected, no chain)", async () => {
         const { local } = await made();

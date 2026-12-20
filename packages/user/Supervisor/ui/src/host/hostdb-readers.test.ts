@@ -7,7 +7,7 @@
 // "nobody", never a user from before.
 // On bytemaster/head the source is localStorage and none of this applies:
 // the last block shows that path answers as it always did.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { type FakeHostDb, fakeHostDb } from "./hostdb-fake";
 import { type ReadRoute, nodeRows } from "./hostdb-rows";
@@ -345,6 +345,33 @@ describe("a page's start in one read (`readStart`)", () => {
                 env.rows = { kind: "node", read: (keys) => (++n === 2 && node.fail(faults[1]), rows.read(keys)) };
             }
             expect((await readStart(APP, faults.length === 1 ? "alice" : "bob", "", env)).ok, JSON.stringify(faults)).toBe(false);
+        }
+    });
+    it("THE TOKEN'S exp IS HELD TO THE CLOCK THE READER IS GIVEN: past it, or within the margin before it, is NO ANSWER, in one wave or in two; before the margin it is the answer", async () => {
+        /** The start read with the clock at `seconds` (the stored token's exp is LATER). */
+        const at = async (seconds: number, guess: string | undefined) => {
+            const { env } = await world(SIGNED_IN);
+            env.now = () => seconds * 1000;
+            return readStart(APP, guess, "", env);
+        };
+        expect(await unanswered(at(LATER + 1, "alice"))).toBe("the token has expired");
+        expect(await unanswered(at(LATER + 1, undefined))).toBe("the token has expired");
+        expect(await unanswered(at(LATER - 30, "alice"))).toBe("the token has expired");
+        expect(await at(LATER - 31, "alice")).toMatchObject({ ok: true, identity: { user: "alice", token: jwt("alice") }, waves: 1 });
+    });
+    it("given no clock the reader goes by the browser's own: the same stored token is the answer before its exp and NO ANSWER after it", async () => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            const at = async (seconds: number) => {
+                const { env } = await world(SIGNED_IN);
+                delete env.now;
+                vi.setSystemTime(seconds * 1000);
+                return readStart(APP, "alice", "", env);
+            };
+            expect(await at(LATER - 3600)).toMatchObject({ ok: true, identity: { user: "alice", token: jwt("alice") } });
+            expect(await unanswered(at(LATER + 1))).toBe("the token has expired");
+        } finally {
+            vi.useRealTimers();
         }
     });
 });
