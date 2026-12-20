@@ -135,6 +135,8 @@ fn planted(rng: &mut Rng) -> Model {
             y,
             fx,
             fy,
+            sx: 0,
+            sy: 0,
             t,
             k: x as u128 * y as u128,
             unclaimed: [0, 0],
@@ -230,7 +232,6 @@ fn planted(rng: &mut Rng) -> Model {
                 slow: slow_at(market.x, market.y),
                 dev: ex_model::clock::Deviation::at(market.x, market.y, TIME),
                 exit_due: [0, 0],
-                surcharge: [0, 0],
                 queue: Queue::default(),
             },
         );

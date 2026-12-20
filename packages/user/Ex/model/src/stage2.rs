@@ -106,11 +106,6 @@ pub struct Market2 {
     /// `EXITDUE`, base and quote: what slices have put aside and leavers have not claimed.
     pub exit_due: [u64; 2],
     pub queue: Queue,
-    /// THE SURCHARGE POT `[base, quote]`: what takes far from the average paid over the
-    /// market's fee. It stands beside the fee pots, in the pool's row as they do, and is
-    /// counted in a share's worth with them. (Declared with the clock row; the surcharge
-    /// that fills it is the next piece of part 1, and until then it holds nothing.)
-    pub surcharge: [u64; 2],
 }
 
 /// A person's request to leave a pool.
@@ -343,6 +338,8 @@ pub struct SliceLeg {
     pub waiting: u128,
     /// The pool the slice was taken from: `X`, `FX`, `Y`, `FY`, `T`.
     pub pool: (u64, u64, u64, u64, u64),
+    /// The surcharge pots it was taken from, base and quote.
+    pub surcharge: [u64; 2],
     /// Put aside for the generation; base, quote.
     pub pay: [u64; 2],
 }
@@ -363,6 +360,8 @@ pub struct More {
 #[derive(Default)]
 pub struct Scratch {
     pub(crate) stopped: u8,
+    /// The surcharge of the take's pool legs (the answer's `surcharge`).
+    pub(crate) surcharge: u64,
     pub(crate) take: Option<TakeMore>,
     pub(crate) pool_legs: Vec<PoolLeg>,
     pub(crate) slices: Vec<SliceLeg>,
@@ -452,7 +451,6 @@ impl Run {
                     dev,
                     exit_due: [0, 0],
                     queue: Queue::default(),
-                    surcharge: [0, 0],
                 };
                 self.m.s2.markets.insert(*id, m2);
                 self.x2.params.push(*id);
@@ -481,7 +479,7 @@ impl Run {
             (Action::Take { mode: 0, .. }, Answer::Take(_)) => {
                 self.x2.take = Some(TakeMore {
                     stopped: self.x2.stopped,
-                    surcharge: 0,
+                    surcharge: self.x2.surcharge,
                 });
             }
             _ => {}
@@ -521,6 +519,38 @@ impl Run {
         }
     }
 
+    /// The surcharge's bands for a pool leg of market `mk` that hands the pool base (`base_in`)
+    /// or quote: the fee alone, `fee_ppm`, while the protections are closed. (The stop is
+    /// [`Self::band2`]'s.)
+    pub(crate) fn schedule2(&self, mk: u32, base_in: bool, fee_ppm: u32) -> clock::Schedule {
+        let (Some(m2), true) = (self.m.s2.markets.get(&mk), self.is_open(bit::BAND)) else {
+            return clock::Schedule::flat(fee_ppm);
+        };
+        let f = self.f();
+        let m = &self.m.markets[&mk];
+        // PLANTED (BandsFromPool): measured from the pool's own price, not the average.
+        let slow = if f.has(Fault::BandsFromPool) {
+            clock::slow_at(m.x, m.y)
+        } else {
+            m2.slow
+        };
+        // PLANTED (CapOnSurchargeAlone): the cap bounds the surcharge, not fee and surcharge.
+        let cap = if f.has(Fault::CapOnSurchargeAlone) {
+            m2.params.surcharge_cap_ppm.saturating_add(fee_ppm)
+        } else {
+            m2.params.surcharge_cap_ppm
+        };
+        let one = m2.dev.one(m2.params.deviation_floor_ppm);
+        let mut sc = clock::schedule(m.k, slow, one, (fee_ppm, cap, 0), base_in);
+        if f.has(Fault::BandRateOfBandBefore) {
+            // PLANTED: every band pays the rate of the band before it.
+            for i in (1..sc.bands.len()).rev() {
+                sc.bands[i].1 = sc.bands[i - 1].1;
+            }
+        }
+        sc
+    }
+
     /// A pool leg was made.
     pub(crate) fn leg2(&mut self, mk: u32, buy: bool, x: u64, y: u64) {
         let m = &self.m.markets[&mk];
@@ -535,6 +565,7 @@ impl Run {
 
     /// Why the legs ended with base left (rule 9's `stopped`).
     pub(crate) fn stopped2(&mut self, l: &Legs) {
+        self.x2.surcharge = l.surcharge;
         self.x2.stopped = if l.left == 0 {
             0
         } else if l.capped {
@@ -706,16 +737,18 @@ impl Run {
             }
         }
         let pool = (m.x, m.fx, m.y, m.fy, m.t);
-        // `X`, `FX`, `Y`, `FY` that leave the pool's figures, and the shares.
-        let (mut out, mut retired, mut legs) = ([0u64; 4], 0u64, vec![]);
+        let surcharge = [m.sx, m.sy];
+        // `X`, `FX`, `Y`, `FY`, `SX`, `SY` that leave the pool's figures, and the shares.
+        let (mut out, mut retired, mut legs) = ([0u64; 6], 0u64, vec![]);
         for (i, (g, qr)) in live.iter().enumerate() {
             let k = parts[i];
             if k == 0 {
                 continue;
             }
+            // The surcharge pot's part with the fee pot's, each rounded by itself.
             let outs = [
-                (part(m.x, k, m.t), part(m.fx, k, m.t)),
-                (part(m.y, k, m.t), part(m.fy, k, m.t)),
+                (part(m.x, k, m.t), part(m.fx, k, m.t), part(m.sx, k, m.t)),
+                (part(m.y, k, m.t), part(m.fy, k, m.t), part(m.sy, k, m.t)),
             ];
             let gen = m2.queue.gens.get_mut(g).expect("generation");
             // What the slice states in `qacc`, and what it carries.
@@ -723,7 +756,11 @@ impl Run {
             let mut pays = [0u64; 2];
             let mut fits = true;
             for t in 0..2 {
-                let Some(pay) = outs[t].0.checked_add(outs[t].1) else {
+                let Some(pay) = outs[t]
+                    .0
+                    .checked_add(outs[t].1)
+                    .and_then(|p| p.checked_add(outs[t].2))
+                else {
                     fits = false;
                     continue;
                 };
@@ -770,6 +807,7 @@ impl Run {
                 qs: gen.qs,
                 waiting,
                 pool,
+                surcharge,
                 pay: pays,
             });
             gen.qr -= k;
@@ -781,6 +819,8 @@ impl Run {
                 out[1] + outs[0].1,
                 out[2] + outs[1].0,
                 out[3] + outs[1].1,
+                out[4] + outs[0].2,
+                out[5] + outs[1].2,
             ];
             retired += k;
         }
@@ -797,6 +837,8 @@ impl Run {
             m.fx -= out[1];
             m.y -= out[2];
             m.fy -= out[3];
+            m.sx -= out[4];
+            m.sy -= out[5];
             m.t -= retired;
             // The slice is an exit: the kept product is set again from the reserves as
             // they stand now (point 6, 2), as stage 1's `exitPool` does.
@@ -1341,6 +1383,20 @@ impl Run {
             .collect();
         keys.sort();
         keys.dedup();
+        // 9: the surcharge pot of every market where it moved.
+        // PLANTED (SurchargeEventNotSent): it is not said.
+        if !f.has(Fault::SurchargeEventNotSent) {
+            for (mk, m) in &self.m.markets {
+                let was = before.markets.get(mk).map_or((0, 0), |b| (b.sx, b.sy));
+                if (m.sx, m.sy) != was {
+                    events.push(Event2::SurchargeChanged {
+                        market: *mk,
+                        base: m.sx,
+                        quote: m.sy,
+                    });
+                }
+            }
+        }
         for key in keys {
             let gone = Exit {
                 g: was.exits.get(key).map_or(0, |e| e.g),

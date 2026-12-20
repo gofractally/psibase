@@ -141,6 +141,12 @@ faults! {
     AverageAfterTrade = "clock", "the average fed the price AFTER the block's first trade";
     BandOnLevelLegs = "band", "the band applied to level legs";
     LimitLegByBase = "band", "a buy leg the limit cuts pays for its base atoms alone: the quote reserve ends under the limit";
+    SurchargeToFeePot = "surcharge", "the surcharge of a pool leg booked to the fee pot: the surcharge pot stays empty";
+    BandRateOfBandBefore = "surcharge", "every band of the surcharge pays the rate of the band before it";
+    CapOnSurchargeAlone = "surcharge", "the cap bounds the surcharge alone, not the market's fee and the surcharge together";
+    BandsFromPool = "surcharge", "the surcharge's bands measured from the pool's own price instead of the average";
+    SurchargePotLeftOut = "surcharge", "a leaver is paid nothing of the surcharge pot";
+    SurchargeEventNotSent = "surcharge", "event 9 is not sent when the surcharge pot moved";
     ExitNoCarry = "exit-queue", "paying by whole shares with no carried fraction";
     EntrantMintedTwice = "exit-net", "the entrant's shares minted twice";
     BurnAtSlice = "exit-claim", "burning at the slice instead of at the claim";

@@ -122,6 +122,7 @@ pub fn all() -> Vec<(String, Value)> {
     out.extend(queue());
     out.extend(across());
     out.extend(proportion_entries());
+    out.extend(surcharge());
     out
 }
 
@@ -362,6 +363,84 @@ fn clock_and_band() -> Vec<(String, Value)> {
             .defaults(&[("speedPpm", 0)])
             .usual()
             .step("bob", take(1, BUY, 46_000_000, ANY_BUY, 0))
+            .done(),
+    );
+    out
+}
+
+// ----- part 1 (c): the surcharge by bands, its pot, event 9 -------------------------------
+
+fn surcharge() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    out.push(
+        s2("surcharge-buy", &["9b", "9", "C2"], "Part 1 (c), THE SURCHARGE BY BANDS, a buy. Far from the slow average a pool leg pays more than the market's fee. Within one deviation of the average (here the deviation is at its floor, 0.25% of the price) it pays the fee alone; beyond, the reserve of the token handed in is cut in bands, four to a deviation, each with its rate: the fee and a surcharge that doubles with every deviation further out, together at most `surchargeCapPpm` (30,000). A leg ends where its band ends and the next goes on at the next band's rate; each pays `ceil(part * rate / (1,000,000 - rate))` on top, of which `floor(that * feePpm / rate)` is the market's and goes to the fee pot, the rest to the surcharge pot. (1) Bob buys 4,000,000 base: the quote reserve goes from 100,000,000,000 to 100,401,606,426, through the fee's own stretch and nine bands with a surcharge (the first begins at 100,125,071,528); he pays 401,606,426 and 841,448 on top: 402,446 to the fee pot and 439,002 to the surcharge pot. The answer's `fee` is all of it, `surcharge` its part; event 9 says the pot, right after event 1. (2) In the same block 100,000 base more, from further out: 52,391 on top of 10,081,495, of it 42,258 surcharge. (3) A sell, toward the average: the fee alone (1,002 base on 1,000,000). (4) Ten minutes later the average has followed the pool and the deviation has grown: a buy of 1,000,000 pays the fee alone (100,825).", BAND)
+            .usual()
+            .step("bob", take(1, BUY, 4_000_000, ANY_BUY, 0))
+            .same()
+            .step("bob", take(1, BUY, 100_000, ANY_BUY, 0))
+            .same()
+            .step("bob", take(1, SELL, 1_000_000, ANY_SELL, 0))
+            .wait(600)
+            .step("bob", take(1, BUY, 1_000_000, ANY_BUY, 0))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-sell", &["9b", "9"], "Part 1 (c), the surcharge by bands, a sell: the same bands over the BASE reserve (the first with a surcharge begins at 1,001,250,715). (1) Bob sells 4,000,000 base: 8,341 base on top, 4,008 to the fee pot and 4,333 to the surcharge pot. (2) 100,000 more in the block: 506 on top, 406 of it surcharge. (3) A buy back, toward the average: the fee alone (99,384 quote).", BAND)
+            .usual()
+            .step("bob", take(1, SELL, 4_000_000, ANY_SELL, 0))
+            .same()
+            .step("bob", take(1, SELL, 100_000, ANY_SELL, 0))
+            .same()
+            .step("bob", take(1, BUY, 1_000_000, ANY_BUY, 0))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-cap", &["9b", "9", "6", "I14"], "Part 1 (c), the surcharge to its cap, an order on the way, and a limit order's pool leg. (1) Carol's ask of 2,000,000 at 101 rests. (2) Bob buys 40,000,000: the pool sells 24,688,797 base through every band (30,000 ppm, the cap, from the quote reserve 100,721,300,879 on) as far as the limit; carol's ask is filled on the way at the market's fee alone (an order's fill never pays a surcharge); 26,688,797 base in all for 2,733,376,354 quote and 61,505,212 on top, 58,710,335 of it surcharge; the rest of his amount is returned (`stopped` 3). (3) Dave's limit order sells 60,000,000 at 90 or better: its pool leg goes toward the average at the fee alone, then beyond it through the bands of the other side down to the lower limit: 49,959,842 base and 637,686 base on top, 587,094 of it surcharge (a limit order's answer has `fee` alone; event 9 says the pot); the remainder, which would cross, is returned.", BAND)
+            .usual()
+            .step("carol", post(1, SELL, 2_000_000, p(808)))
+            .step("bob", take(1, BUY, 40_000_000, ANY_BUY, 0))
+            .step("dave", limit(1, SELL, 60_000_000, p(720)))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-pot-shares", &["4", "4b", "4c"], "Part 1 (c), THE SURCHARGE POT IN A SHARE'S WORTH: every rule that reads or moves a fee pot for a share does the same to the surcharge pot, each pot rounded by itself. (1) Bob's buy of 10,000,000 base leaves 13,228,906 quote in the surcharge pot and 1,024,349 in the fee pot. (2) The read for 1,000,000 base answers 102,044,803 quote: 1,000,000 base buy 1,010,101 of the 1,000,000,000 shares, and those owe their part of the quote reserve (102,030,405), of the fee pot (1,035) and of the surcharge pot (13,363), each rounded up by itself. (3) Carol enters with 1,000,000 base in proportion: 1,010,101 shares; of her 102,044,803 quote 13,363 pay for her part of the surcharge pot (13,228,906 to 13,242,269; event 9). (4) Alice leaves with 500,000,000 of the 1,001,010,101 shares (the exit queue is not open in this market, she leaves at once): she is paid her part of the reserve, of the fee pot and of the surcharge pot, each rounded down by itself; the pot falls to 6,627,816.", BAND)
+            .usual()
+            .step("bob", take(1, BUY, 10_000_000, ANY_BUY, 0))
+            .same()
+            .step("erin", proportion(1, 1, 1_000_000))
+            .same()
+            .step("carol", enter_in(1, 1, 1_000_000, u64::MAX))
+            .same()
+            .step("alice", exit(1, 500_000_000, (0, 0)))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-pot-queue", &["18", "18s", "I12"], "Part 1 (c), the surcharge pot and the exit queue. (1) Bob's buy leaves 13,228,906 quote in the surcharge pot. (2) Alice asks to leave with half the pool's shares. (3) Ten minutes later a `poke`'s clock step retires 347,222 shares: the slice puts aside for her their part of the reserve, of the fee pot AND of the surcharge pot (13,228,906 to 13,224,313: 18s and I12 hold for it as for the fee pot). (4) Ten minutes later the next slice. (5) She claims what the two slices put aside.", BAND | QUEUE)
+            .usual()
+            .step("bob", take(1, BUY, 10_000_000, ANY_BUY, 0))
+            .step("alice", exit(1, 500_000_000, (0, 0)))
+            .wait(600)
+            .step("bob", poke(1))
+            .wait(600)
+            .step("bob", poke(1))
+            .same()
+            .step("alice", claim_exit(1))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-enter-conversion", &["4", "9b"], "Part 1 (c), the conversion of a one-sided entry is a pool leg like a take's: it pays the rate of each band it crosses. (1) Bob enters with 3,000,000,000 quote alone: the conversion buys 14,531,782 base for 1,474,606,866 quote, away from the average and through the bands: `fee` 28,619,416, the surcharge in it (the answer has no part for it; event 9 says the pot, which also holds what his new shares paid for their part of it). (2) Carol enters with 30,000,000 base alone: her conversion sells toward the average and pays the market's fee alone (14,899 base).", BAND)
+            .usual()
+            .step("bob", enter(1, 0, 3_000_000_000, 0))
+            .step("carol", enter(1, 30_000_000, 0, 0))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-fee-over-cap", &["9b", "P"], "THE PLAY, NOT A RULING (a question with the owner, 20 Dec): a market whose fee, 50,000 ppm, is OVER `surchargeCapPpm` (the default 30,000). The tested arithmetic is `min(fee + surcharge, cap)`, and it is kept exactly. (1) A buy from the average, AWAY from it, pays the cap: 3,095,880 on top of 100,100,101 quote (30,000 ppm of what bob hands over), all of it to the fee pot, none to the surcharge pot. (2) A sell back, TOWARD the average, pays the market's fee: 26,316 on top of 500,000 base (50,000 ppm). So in such a market trading away from the average is cheaper than trading toward it. If the answer is that a trade never pays less than the market's fee, (1) pays 5,268,427 and this vector changes with it.", BAND)
+            .people()
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 50_000))
+            .step("bob", take(1, BUY, 1_000_000, ANY_BUY, 0))
+            .same()
+            .step("bob", take(1, SELL, 500_000, ANY_SELL, 0))
             .done(),
     );
     out
@@ -830,7 +909,7 @@ fn timeless2(name: &str, gap: u32) -> (String, Value) {
         ("bob", claim(4)),
         ("bob", cancel(4)),
     ];
-    let mut v = s2(name, &["T0", "C1", "C2", "9", "4", "6", "7", "8", "19"], "timeless-2: the same sixteen steps as the other `timeless-2-…-apart` vector with a different gap between blocks (a second, five years), on a market with the band and the queue open, where nobody is leaving. Results, refusals, transfers and every event but C1's own (8) are the same in both; only the times and the average differ (tests/hand2.rs compares the two files as the model answers them). The trades are small enough to stay inside the band whether the average has followed the pool (five years) or not (a second).", BAND | QUEUE).people();
+    let mut v = s2(name, &["T0", "C1", "C2", "9", "4", "6", "7", "8", "19"], "timeless-2: the same sixteen steps as the other `timeless-2-…-apart` vector with a different gap between blocks (a second, five years), on a market with the band and the queue open, where nobody is leaving. Results, refusals, transfers and every event but C1's own (8) are the same in both; only the times and the average differ (tests/hand2.rs compares the two files as the model answers them). The trades are small enough to stay inside the limit whether the average has followed the pool (five years) or not (a second). The surcharge is priced from the clock's average and deviation, so with it the two would differ by C1's own doing: `surchargeCapPpm` is set to the market's fee here, which leaves no surcharge.", BAND | QUEUE).defaults(&[("surchargeCapPpm", 1_000)]).people();
     for (i, (who, s)) in steps.into_iter().enumerate() {
         if i > 0 {
             v = v.wait(gap);
@@ -942,7 +1021,7 @@ fn proportion_entries() -> Vec<(String, Value)> {
     );
     // (6): the bound of the band, for trade through the pool between a read and the entry.
     out.push(
-        s2("proportion-enter-band-edge", &["4c", "4b", "9b", "C2"], "Rule 4c under stage 2, AT THE BOUND OF THE LIMIT (the coordinator's point 6; the one case with a bound from the market's parameters): between a read and the entry in ONE BLOCK, other people's trade THROUGH THE POOL moves the pool's price by no more than `(1,000,000 + speedPpm) / (1,000,000 - speedPpm)` (the limit's two ends lie e^(speedPpm / 10^6) over and under the average, a ratio of e^(2 * speedPpm / 10^6) between them, which is under that fraction for every speed: at 50,000, 1.10517 under 1,050,000 / 950,000 = 1.10526), and the fee of that trade in the pot adds no more than `feePpm` of what was paid into the pool over the pool's row (under `feePpm` while less than the whole row is paid in between). ONE BLOCK: (1) alice sells base until the limit stops her (the pool at its lower limit); (2), (3) erin reads for 1,000,000 base and for 100,000,000 quote; (4) bob buys base until the limit stops him (the pool at its upper limit); (5) alice enters from BASE with `atMost` = the read's answer: `too much`; (6) with `atMost` = the read's answer times 1,050,000 / 950,000 times 1,001,000 / 1,000,000, rounded down, and one atom: accepted; what she pays is the pool's proportion as bob's one crossing left it (the two limits' ratio, 1.10516, and his fee in the pot, a twentieth of `feePpm`); (7) from QUOTE with `atMost` = the read's answer: the figure of base FELL: accepted. (The fees of trade through levels are bounded by the book alone.)", BAND)
+        s2("proportion-enter-band-edge", &["4c", "4b", "9b", "C2"], "Rule 4c under stage 2, AT THE BOUND OF THE LIMIT (the coordinator's point 6; the one case with a bound from the market's parameters): between a read and the entry in ONE BLOCK, other people's trade THROUGH THE POOL moves the pool's price by no more than `(1,000,000 + speedPpm) / (1,000,000 - speedPpm)` (the limit's two ends lie e^(speedPpm / 10^6) over and under the average, a ratio of e^(2 * speedPpm / 10^6) between them, which is under that fraction for every speed: at 50,000, 1.10517 under 1,050,000 / 950,000 = 1.10526), and what that trade pays on top, into the fee pot and the surcharge pot, adds no more than `surchargeCapPpm / (1,000,000 - surchargeCapPpm)` of what was paid into the pool over the pool's row (the most a pool leg pays is `surchargeCapPpm` of what the taker hands over, while the market's fee is not over it). ONE BLOCK: (1) alice sells base until the limit stops her (the pool at its lower limit); (2), (3) erin reads for 1,000,000 base and for 100,000,000 quote; (4) bob buys base until the limit stops him (the pool at its upper limit); (5) alice enters from BASE with `atMost` = the read's answer: `too much`; (6) with `atMost` = the read's answer times 1,050,000 / 950,000 times 1,000,000 / 970,000, rounded down, and one atom: accepted; what she pays is the pool's proportion as bob's one crossing left it (the two limits' ratio, 1.10516, and what he paid on top, in the two pots); (7) from QUOTE with `atMost` = the read's answer: the figure of base FELL: accepted. (The fees of trade through levels are bounded by the book alone.)", BAND)
             .usual()
             .step("alice", take(1, SELL, 500_000_000, ANY_SELL, 0))
             .same()
@@ -950,8 +1029,8 @@ fn proportion_entries() -> Vec<(String, Value)> {
                 let m = v.model();
                 let quote = m.in_proportion(1, 1, 1_000_000).expect("the read");
                 let base = m.in_proportion(1, 2, 100_000_000).expect("the read");
-                // The bound: (PPM + speed) / (PPM - speed) * (PPM + fee) / PPM, and the atom.
-                let most = (quote as u128 * 1_050_000 * 1_001_000 / (950_000u128 * 1_000_000)) as u64 + 1;
+                // The bound: (PPM + speed) / (PPM - speed) * PPM / (PPM - cap), and the atom.
+                let most = (quote as u128 * 1_050_000 * 1_000_000 / (950_000u128 * 970_000)) as u64 + 1;
                 vec![
                     ("erin", proportion(1, 1, 1_000_000)),
                     ("erin", proportion(1, 2, 100_000_000)),

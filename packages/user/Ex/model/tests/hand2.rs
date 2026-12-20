@@ -946,59 +946,62 @@ fn an_entry_in_proportion_nets_against_the_exit_queue() {
 
 /// Rule 4c under stage 2 (run 5, the coordinator's point 6), AT THE BOUND OF THE LIMIT. Vector
 /// `proportion-enter-band-edge`, one block: alice's sale leaves the pool at its lower limit
-/// (1,025,313,763 base, 97,531,120,335 quote, her fee of 25,340 in the base pot); the read
-/// says ceil(1,000,000 * 97,531,120,335 / 1,025,339,103) = 95,120,844 quote for 1,000,000
-/// base; bob's buy takes the pool to the upper limit (he pays 5,000,256,019 quote, which
-/// takes the reserve to 102,531,376,354 exactly, and the fee of 5,005,262 on top, into the
-/// quote pot: reserve and pot then hold 102,536,381,616, and 975,336,543 base). The figure is
-/// then ceil(1,000,000 * 102,536,381,616 / 975,336,543) = 105,129,232. The bound stated to a
-/// caller, the limit's two ends and the whole fee:
-/// floor(95,120,844 * 1,050,000 * 1,001,000 / (950,000 * 1,000,000)) + 1 = 105,238,698.
-/// What she pays is the cost of the whole shares her base buys:
-/// floor(1,000,000 * 1,000,000,000 / 975,336,543) = 1,025,287 shares, and
-/// ceil(1,025,287 * 102,536,381,616 / 1,000,000,000) = 105,129,220 quote.
+/// (1,025,313,763 base, 97,531,120,335 quote; of the 613,040 base she paid on top, 25,921 are
+/// in the fee pot and 587,119 in the surcharge pot); the read says
+/// ceil(1,000,000 * 97,531,120,335 / 1,025,926,803) = 95,066,354 quote for 1,000,000 base;
+/// bob's buy takes the pool to the upper limit (he pays 5,000,256,019 quote, which takes the
+/// reserve to 102,531,376,354 exactly, and 63,774,359 on top: 5,064,025 to the fee pot and
+/// 58,710,334 to the surcharge pot: the quote row then holds 102,595,150,713, the base row
+/// 975,924,243). The figure is then ceil(1,000,000 * 102,595,150,713 / 975,924,243) =
+/// 105,126,143. The bound stated to a caller, the limit's two ends and the most a pool leg
+/// pays on top: floor(95,066,354 * 1,050,000 * 1,000,000 / (950,000 * 970,000)) + 1 =
+/// 108,323,030. What she pays is the cost of the whole shares her base buys, each of the
+/// three figures of a token rounded up by itself: 1,024,668 shares.
 #[test]
 fn the_figure_rises_by_the_band_and_the_fee_in_a_block() {
     let name = "proportion-enter-band-edge";
     let v = run(name);
-    let ceil = |a: u128, b: u128, c: u128| (a * b).div_ceil(c) as u64;
-    let read = ceil(1_000_000, 97_531_120_335, 1_025_313_763 + 25_340);
-    assert_eq!(read, 95_120_844);
-    assert_eq!(num(result(&v, 2)), u128::from(read));
-    assert_eq!(num(&result(&v, 1)["stopped"]), 3);
+    let ceil = |a: u128, b: u128, c: u128| (a * b).div_ceil(c);
+    let read = ceil(1_000_000, 97_531_120_335, 1_025_313_763 + 25_921 + 587_119);
+    assert_eq!(read, 95_066_354);
+    assert_eq!(num(result(&v, 2)), read);
     assert_eq!(
+        ["fee", "surcharge", "stopped"].map(|k| num(&result(&v, 1)[k])),
+        [613_040, 587_119, 3]
+    );
+    assert_eq!(
+        ["quote", "fee", "surcharge", "stopped"].map(|k| num(&result(&v, 4)[k])),
         [
-            &result(&v, 4)["quote"],
-            &result(&v, 4)["fee"],
-            &result(&v, 4)["stopped"]
+            102_531_376_354 - 97_531_120_335,
+            5_064_025 + 58_710_334,
+            58_710_334,
+            3
         ]
-        .map(num),
-        [102_531_376_354 - 97_531_120_335, 5_005_262, 3]
     );
     assert_eq!(refused(&v, 5), "too much");
-    let most = (read as u128 * 1_050_000 * 1_001_000 / (950_000 * 1_000_000)) as u64 + 1;
-    assert_eq!(most, 105_238_698);
+    let most = read * 1_050_000 * 1_000_000 / (950_000 * 970_000) + 1;
+    assert_eq!(most, 108_323_030);
     assert_eq!(v["steps"][6]["args"]["atMost"], most.to_string());
-    let figure = ceil(
-        1_000_000,
-        102_531_376_354 + 5_005_262,
-        1_025_313_763 + 25_340 - 50_002_560,
-    );
-    assert_eq!(figure, 105_129_232);
-    let shares = 1_000_000u128 * 1_000_000_000 / 975_336_543;
+    // The rows after bob's buy: reserve, fee pot and surcharge pot of each token.
+    let base = [1_025_313_763 - 50_002_560, 25_921, 587_119u128];
+    let quote = [102_531_376_354, 5_064_025, 58_710_334u128];
+    let figure = ceil(1_000_000, quote.iter().sum(), base.iter().sum());
+    assert_eq!(figure, 105_126_143);
+    // The most shares 1,000,000 base pays for, and what they cost in quote.
+    let cost =
+        |of: [u128; 3], sh: u128| -> u128 { of.iter().map(|v| ceil(*v, sh, 1_000_000_000)).sum() };
+    let shares = 1_024_668;
+    assert!(cost(base, shares) <= 1_000_000 && cost(base, shares + 1) > 1_000_000);
     assert_eq!(num(&result(&v, 6)["shares"]), shares);
-    assert_eq!(
-        num(&result(&v, 6)["paidIn"]["quote"]),
-        (shares * 102_536_381_616).div_ceil(1_000_000_000)
-    );
-    assert_eq!(num(&result(&v, 6)["paidIn"]["quote"]), 105_129_220);
-    // The figure, to the atom, and under the limit's ratio with the fee of what bob paid.
+    assert_eq!(num(&result(&v, 6)["paidIn"]["quote"]), cost(quote, shares));
+    assert_eq!(cost(quote, shares), 105_125_969);
+    // The figure, to the atom, and under the bound.
     let m = at(name, 5, Faults::NONE);
     assert_eq!(
-        enter_in(&m, 1001, (1, 1_000_000, figure - 1)).map(|_| ()),
+        enter_in(&m, 1001, (1, 1_000_000, figure as u64 - 1)).map(|_| ()),
         Err("too much".to_string())
     );
-    assert!(enter_in(&m, 1001, (1, 1_000_000, figure)).is_ok());
+    assert!(enter_in(&m, 1001, (1, 1_000_000, figure as u64)).is_ok());
     assert!(figure < most);
     // PLANTED (BandTwice: the limit twice as far): bob's buy ends further and the bound is
     // not kept: the entry with `atMost` at the bound is `too much`.
@@ -1006,9 +1009,90 @@ fn the_figure_rises_by_the_band_and_the_fee_in_a_block() {
     let mut plain = wide.clone();
     plain.faults = Faults::NONE;
     assert_eq!(
-        enter_in(&plain, 1001, (1, 1_000_000, most)).map(|_| ()),
+        enter_in(&plain, 1001, (1, 1_000_000, most as u64)).map(|_| ()),
         Err("too much".to_string())
     );
+}
+
+/// Part 1 (c): A POOL LEG PAYS BAND BY BAND, the arithmetic done here. The bands are
+/// `clock::schedule`'s (tests/clock.rs pins them and the judge holds them to the tested
+/// model's). Each part of a leg inside a band pays ceil(part * rate / (10^6 - rate)) on top,
+/// of which floor(that * 1,000 / rate) is the market's; the rest is surcharge.
+#[test]
+fn a_pool_leg_pays_the_rate_of_each_band_it_crosses() {
+    use ex_model::clock::{schedule, slow_at};
+    let (x, y) = (1_000_000_000u64, 100_000_000_000u64);
+    let k = x as u128 * y as u128;
+    // What a leg pays on top that takes the reserve handed in from `from` to `to`:
+    // all of it, and the surcharge in it.
+    let on_top = |base_in: bool, from: u64, to: u64| {
+        let sc = schedule(k, slow_at(x, y), 15_490_000, (1_000, 30_000, 0), base_in);
+        let (mut fee, mut surcharge) = (0u128, 0u128);
+        for (i, (start, rate)) in sc.bands.iter().enumerate() {
+            let end = sc.bands.get(i + 1).map_or(u64::MAX, |b| b.0);
+            let (a, b) = ((*start).max(from), end.min(to));
+            if a < b {
+                let f = ((b - a) as u128 * *rate as u128).div_ceil(1_000_000 - *rate as u128);
+                fee += f;
+                surcharge += f - f * 1_000 / *rate as u128;
+            }
+        }
+        (fee, surcharge)
+    };
+    // A buy of 4,000,000 base leaves ceil(10^20 / 996,000,000) = 100,401,606,426 quote.
+    let y1 = k.div_ceil(996_000_000) as u64;
+    assert_eq!(y1, 100_401_606_426);
+    assert_eq!(on_top(false, y, y1), (841_448, 439_002));
+    let v = run("surcharge-buy");
+    assert_eq!(
+        ["quote", "fee", "surcharge"].map(|k| num(&result(&v, 1)[k])),
+        [(y1 - y) as u128, 841_448, 439_002]
+    );
+    // A sell of 4,000,000 base takes the base reserve to 1,004,000,000.
+    assert_eq!(on_top(true, x, 1_004_000_000), (8_341, 4_333));
+    let v = run("surcharge-sell");
+    assert_eq!(
+        ["fee", "surcharge"].map(|k| num(&result(&v, 1)[k])),
+        [8_341, 4_333]
+    );
+    // The pots after the buy: the market's part in the fee pot, the surcharge in its own.
+    let pots = |steps: usize, f: Fault| {
+        let m = at("surcharge-buy", steps, Faults::one(f));
+        (m.markets[&1].fy, m.markets[&1].sy)
+    };
+    let m = at("surcharge-buy", 2, Faults::NONE);
+    assert_eq!((m.markets[&1].fy, m.markets[&1].sy), (402_446, 439_002));
+    // PLANTED (SurchargeToFeePot): all of it in the fee pot.
+    assert_eq!(pots(2, Fault::SurchargeToFeePot), (841_448, 0));
+    // PLANTED (BandRateOfBandBefore): every band a rate too low.
+    assert_ne!(pots(2, Fault::BandRateOfBandBefore), (402_446, 439_002));
+    // The second buy of the block starts where the first left the pool, further out.
+    assert_eq!(at("surcharge-buy", 3, Faults::NONE).markets[&1].sy, 481_260);
+    // PLANTED (BandsFromPool): measured from the pool itself, no leg is ever away from
+    // its centre, and nothing pays a surcharge.
+    assert_eq!(pots(3, Fault::BandsFromPool).1, 0);
+    // PLANTED (CapOnSurchargeAlone): at the cap a leg pays the fee on top of it.
+    let capped = |f: Faults| at("surcharge-cap", 3, f).markets[&1].sy;
+    assert_eq!(capped(Faults::NONE), 58_710_335);
+    assert!(capped(Faults::one(Fault::CapOnSurchargeAlone)) > 58_710_335);
+    // PLANTED (SurchargePotLeftOut): a leaver is paid nothing of the pot, which stays whole.
+    let left = |f: Faults| at("surcharge-pot-shares", 5, f).markets[&1].sy;
+    assert_eq!(
+        left(Faults::NONE),
+        13_242_269 - 13_242_269 * 500_000_000 / 1_001_010_101
+    );
+    assert_eq!(left(Faults::NONE), 6_627_816);
+    assert_eq!(left(Faults::one(Fault::SurchargePotLeftOut)), 13_242_269);
+    // PLANTED (SurchargeEventNotSent): event 9 is missing where the pot moved.
+    let said = |f: Faults| {
+        vector::write(&file("surcharge-buy"), f).unwrap()["steps"][1]["expect"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == "surchargeChanged")
+    };
+    assert!(said(Faults::NONE));
+    assert!(!said(Faults::one(Fault::SurchargeEventNotSent)));
 }
 
 /// The state by hand of the two tests below: `proportion-enter-clock` as carol's first entry

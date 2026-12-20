@@ -259,7 +259,7 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
         }));
         queries.push(json!({
             "query": format!("public {{ market(id: {id}) {{ surchargePot {{ base quote }} }} }}"),
-            "answer": { "public": { "market": { "surchargePot": { "base": s(m2.surcharge[0]), "quote": s(m2.surcharge[1]) } } } }
+            "answer": { "public": { "market": { "surchargePot": { "base": s(mk.sx), "quote": s(mk.sy) } } } }
         }));
         let q = &m2.queue;
         let live: Vec<Value> = q.live().iter().map(|(g, _)| {
