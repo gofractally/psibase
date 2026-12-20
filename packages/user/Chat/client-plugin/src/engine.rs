@@ -303,11 +303,10 @@ pub(crate) fn emit() -> events::api::Proxy<Notify> {
     events::api::Proxy(Notify::views())
 }
 
+/// Something of a conversation is another than it was: the badge may be
+/// another for it, and an open query's answer.
 pub fn changed(conv: &Id) {
-    emit().changed(hex(conv));
-    // (Whatever a view reads again, the badge may be another for.)
     crate::badge::touched(conv);
-    // (And an open query's answer.)
     crate::live::touched(conv);
 }
 
@@ -2650,7 +2649,6 @@ pub async fn peer_in(
                 return Ok(());
             }
             if with(|core| core.knocks.insert((me, from))) {
-                emit().knock(name(from));
                 crate::live::say();
             }
             // An account that has a key says so, to the one instance that asked.

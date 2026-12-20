@@ -111,8 +111,6 @@ locked! {
     sync: |_s| ();
     refresh: |_s| ();
     conversations: |_s| (Page::first(5),);
-    conversation: |s| (s.conv.clone(),);
-    messages: |s| (s.conv.clone(), Page::last(5));
     attachment: |s| (s.conv.clone(), s.line.clone(), 0u32);
     send_text: |s| (s.conv.clone(), "Hi".to_string(), None::<String>, Vec::<OutAttachment>::new());
     react: |s| (s.conv.clone(), s.line.clone(), "+".to_string(), true);
@@ -208,17 +206,11 @@ fn a_knock_is_said_to_the_account_it_came_for_and_answered_with_nothing_of_the_o
         let query = field.request("{}");
         let request = me.on(move |host| host.open("chat", VIEW, query));
         me.done("peer_in", knock);
-        // It is said to her: by the call, and by the open query.
+        // It is said to her, by the open query.
         let said: Vec<Live> = me.on(move |host| host.items(request));
         assert_eq!(
-            (
-                me.call::<_, Vec<String>>("knocks", ()),
-                said.last().map(|item| field.read(&item.answer))
-            ),
-            (
-                vec![worded(CAROL)],
-                Some(json!({"data": {"knocks": [worded(CAROL)]}}))
-            )
+            said.last().map(|item| field.read(&item.answer)),
+            Some(json!({"data": {"knocks": [worded(CAROL)]}}))
         );
         // AND IT IS NOT ANSWERED: the keys that are open here are the first account's, and a welcome
         // signed with them would say that Dana has a chat key.
@@ -235,11 +227,8 @@ fn a_knock_is_said_to_the_account_it_came_for_and_answered_with_nothing_of_the_o
         me.on(move |host| host.sign_in(&owner));
         let said: Vec<Live> = me.on(move |host| host.items(request));
         assert_eq!(
-            (
-                me.call::<_, Vec<String>>("knocks", ()),
-                said.last().map(|item| field.read(&item.answer))
-            ),
-            (Vec::new(), Some(json!({"data": {"knocks": []}})))
+            said.last().map(|item| field.read(&item.answer)),
+            Some(json!({"data": {"knocks": []}}))
         );
     });
 }

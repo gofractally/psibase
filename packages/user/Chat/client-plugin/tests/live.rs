@@ -10,12 +10,11 @@
 
 mod common;
 
-use chat_client_api::{ConvInfo, ConvLine, MessageLine, PeerOut, Status};
+use chat_client_api::{ConvLine, PeerOut, Status};
 use common::{account, name, seed, Peer, Prepared, World, NO_ANSWER, VIEW};
 use psibase_client_plugin::host::Action;
 use psibase_client_plugin::live::Live;
 use psibase_client_plugin::store::Store;
-use psibase_client_plugin::{Connection, Page};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
@@ -829,57 +828,6 @@ fn an_item_says_whether_the_node_sends_the_services_events_now() {
 const INFO: &str = "conv group title admin members { account name nickname avatar online } request safetyChanged draft left picture direct";
 const MESSAGE: &str = "id from mine sentMs kind text replyTo replyPreview reactions { emoji by } attachments { index name mime size } state note";
 
-fn info_json(info: &ConvInfo) -> Value {
-    json!({
-        "conv": info.conv,
-        "group": info.group,
-        "title": info.title,
-        "admin": info.admin,
-        "members": info.members.iter().map(|member| json!({
-            "account": member.account,
-            "name": member.name,
-            "nickname": member.nickname,
-            "avatar": member.avatar,
-            "online": member.online,
-        })).collect::<Vec<_>>(),
-        "request": info.request,
-        "safetyChanged": info.safety_changed,
-        "draft": info.draft,
-        "left": info.left,
-        "picture": info.picture,
-        "direct": info.direct,
-    })
-}
-
-fn message_json(line: &MessageLine) -> Value {
-    json!({
-        "id": line.id,
-        "from": line.from,
-        "mine": line.mine,
-        "sentMs": line.sent_ms,
-        "kind": line.kind,
-        "text": line.text,
-        "replyTo": line.reply_to,
-        "replyPreview": line.reply_preview,
-        "reactions": line.reactions.iter().map(|reaction| json!({
-            "emoji": reaction.emoji,
-            "by": reaction.by,
-        })).collect::<Vec<_>>(),
-        "attachments": line.attachments.iter().map(|file| json!({
-            "index": file.index,
-            "name": file.name,
-            "mime": file.mime,
-            "size": file.size,
-        })).collect::<Vec<_>>(),
-        "state": line.state,
-        "note": line.note,
-    })
-}
-
-fn messages_json(lines: &[MessageLine]) -> Value {
-    Value::Array(lines.iter().map(message_json).collect())
-}
-
 /// A query of one conversation.
 fn info_of(conv: &str) -> String {
     format!("{{ conversation(conv: \"{conv}\") {{ {INFO} }} }}")
@@ -893,12 +841,13 @@ fn thread(conv: &str, arguments: &str) -> String {
     )
 }
 
-/// What a query of a conversation's lines says where they are `lines`, numbered from `first`.
-fn thread_json(lines: &[MessageLine], first: u32, above: bool, below: bool) -> Value {
+/// What a query of a conversation's lines says where they are `lines` (each as the query says a
+/// line), numbered from `first`.
+fn thread_json(lines: &[Value], first: u32, above: bool, below: bool) -> Value {
     let edges: Vec<Value> = lines
         .iter()
         .enumerate()
-        .map(|(at, line)| json!({"cursor": first + at as u32, "node": {"id": line.id}}))
+        .map(|(at, line)| json!({"cursor": first + at as u32, "node": {"id": line["id"]}}))
         .collect();
     let (start, end) = if lines.is_empty() {
         (Value::Null, Value::Null)
@@ -906,7 +855,7 @@ fn thread_json(lines: &[MessageLine], first: u32, above: bool, below: bool) -> V
         (json!(first), json!(first + lines.len() as u32 - 1))
     };
     json!({"data": {"messages": {
-        "nodes": messages_json(lines),
+        "nodes": lines,
         "edges": edges,
         "pageInfo": {"hasPreviousPage": above, "hasNextPage": below, "startCursor": start, "endCursor": end},
     }}})
@@ -927,30 +876,38 @@ fn a_conversation_is_answered_from_what_is_held_and_again_when_it_is_another() {
             ),
         );
         let (info, group) = (open(&me, &info_of(&with_bobby)), open(&me, &info_of(&club)));
-        let (of_two, of_group) = (info.said(&me), group.said(&me));
-        // Each as the call says it.
+        let (of_two, mut of_group) = (info.said(&me), group.said(&me));
+        // Of two: the other account, by whose name it is called (Profiles has said nothing of it).
+        let nobody_yet = |account: &str| json!({"account": account, "name": "", "nickname": "", "avatar": "", "online": false});
         assert_eq!(
+            of_two,
+            json!({"data": {"conversation": {
+                "conv": with_bobby, "group": false, "title": BOBBY, "admin": null,
+                "members": [nobody_yet(BOBBY)],
+                "request": false, "safetyChanged": false, "draft": "", "left": false, "picture": null, "direct": false,
+            }}})
+        );
+        // A group: its name, its admin, and its members, the user among them (in whatever order).
+        let members: BTreeSet<String> = of_group["data"]["conversation"]["members"]
+            .as_array_mut()
+            .map(std::mem::take)
+            .expect("the members")
+            .iter()
+            .map(Value::to_string)
+            .collect();
+        assert_eq!(
+            (members, of_group),
             (
-                &of_two["data"]["conversation"],
-                &of_group["data"]["conversation"]
-            ),
-            (
-                &info_json(&me.info(&with_bobby)),
-                &info_json(&me.info(&club))
+                [worded(user), BOBBY.to_string(), CAROL.to_string()]
+                    .iter()
+                    .map(|account| nobody_yet(account).to_string())
+                    .collect(),
+                json!({"data": {"conversation": {
+                    "conv": club, "group": true, "title": "Club", "admin": worded(user),
+                    "members": [],
+                    "request": false, "safetyChanged": false, "draft": "", "left": false, "picture": null, "direct": false,
+                }}})
             )
-        );
-        // Of two: the other account. A group: its members, the user among them, and its admin.
-        assert_eq!(
-            of_two["data"]["conversation"]["members"][0]["account"],
-            json!(BOBBY)
-        );
-        let members = of_group["data"]["conversation"]["members"]
-            .as_array()
-            .unwrap();
-        assert_eq!(members.len(), 3);
-        assert_eq!(
-            of_group["data"]["conversation"]["admin"],
-            json!(worded(user))
         );
 
         // What the person writes and has not sent is said.
@@ -1029,16 +986,37 @@ fn the_lines_are_pages_by_their_numbers() {
         let (me, _others) = me_and(&world, user, &[BOBBY]);
         let conv = me.open_dm(BOBBY);
         // (105 lines: four chunks, and more than a page holds.)
-        for n in 0..105 {
-            me.send(&conv, &format!("Line {n}"));
-        }
-        let all: Vec<MessageLine> = me
-            .call::<_, Connection<MessageLine>>("messages", (conv.clone(), Page::first(100)))
-            .edges
-            .into_iter()
-            .map(|edge| edge.node)
-            .chain(me.lines(&conv).into_iter().skip(95))
+        let began = me.clock();
+        let ids: Vec<String> = (0..105)
+            .map(|n| me.send(&conv, &format!("Line {n}")))
             .collect();
+        // ALL OF THEM, by the two pages that hold them: each is the line that was sent, in the order
+        // they were sent in, at a time of this device's clock that never goes back.
+        let page = |arguments: &str| {
+            open(&me, &thread(&conv, arguments)).said(&me)["data"]["messages"]["nodes"]
+                .as_array()
+                .expect("nodes")
+                .clone()
+        };
+        let all: Vec<Value> = [page(", last: 5, before: 5"), page(", last: 100")].concat();
+        let mut times = vec![began];
+        for (n, line) in all.iter().enumerate() {
+            times.push(line["sentMs"].as_u64().expect("a time"));
+            assert_eq!(
+                line,
+                &json!({
+                    "id": ids[n], "from": worded(user), "mine": true, "sentMs": times[n + 1],
+                    "kind": "text", "text": format!("Line {n}"), "replyTo": null, "replyPreview": null,
+                    "reactions": [], "attachments": [], "state": "sent", "note": "",
+                })
+            );
+        }
+        times.push(me.clock());
+        assert!(
+            all.len() == 105 && times.windows(2).all(|pair| pair[0] <= pair[1]),
+            "{} lines at {times:?}",
+            all.len()
+        );
 
         // No number: the thirty newest, the oldest of them first.
         let newest = open(&me, &thread(&conv, ""));
@@ -1066,15 +1044,13 @@ fn the_lines_are_pages_by_their_numbers() {
         assert_eq!(nowhere.said(&me), json!({"data": {"messages": null}}));
 
         // A line deleted for the person keeps its number and is not among the lines.
-        me.done("delete_for_me", (conv.clone(), all[1].id.clone()));
-        let mut left = all[..3].to_vec();
-        left.remove(1);
+        me.done("delete_for_me", (conv.clone(), ids[1].clone()));
         let (_, said) = oldest.last(&me);
         assert_eq!(
             said["data"]["messages"],
             json!({
-                "nodes": messages_json(&left),
-                "edges": [{"cursor": 0, "node": {"id": all[0].id}}, {"cursor": 2, "node": {"id": all[2].id}}],
+                "nodes": [all[0], all[2]],
+                "edges": [{"cursor": 0, "node": {"id": ids[0]}}, {"cursor": 2, "node": {"id": ids[2]}}],
                 "pageInfo": {"hasPreviousPage": false, "hasNextPage": true, "startCursor": 0, "endCursor": 2},
             })
         );
@@ -1097,17 +1073,20 @@ fn a_thread_says_a_line_on_its_way_and_then_that_the_chain_has_it() {
             (&says["data"]["messages"]["nodes"][0]["state"], item.pending),
             (&json!("sending"), true)
         );
-        // The chain has it: the line as the call says it now, and the item is not marked.
-        me.release(held).unwrap();
+        // The chain has it: the same line, sent, and the item is not marked.
+        let on_its_way = says["data"]["messages"]["nodes"][0].clone();
+        let id = me.release(held).unwrap();
         let (item, says) = lines.last(&me);
+        let mut sent = on_its_way.clone();
+        sent["state"] = json!("sent");
         assert_eq!(
+            (&says, &on_its_way["id"], &on_its_way["text"], item.pending),
             (
-                says == thread_json(&me.lines(&conv), 0, false, false),
-                &says["data"]["messages"]["nodes"][0]["state"],
-                item.pending
-            ),
-            (true, &json!("sent"), false),
-            "{says}"
+                &thread_json(&[sent], 0, false, false),
+                &json!(id),
+                &json!("Are you there?"),
+                false
+            )
         );
     });
 }
@@ -1180,7 +1159,24 @@ fn the_lines_fail_as_locked_and_another_account_that_opens_its_seed_reads_its_ow
         me.on(|host| host.sign_in(BOBBY));
         let _: Status = me.call("unlock", (seed(BOBBY),));
         world.settle(&[&me]);
-        let his: Vec<MessageLine> = me.lines(&conv);
+        // (His line of it: what the first account wrote, and not his own.)
+        let his = open(&me, &thread(&conv, "")).said(&me)["data"]["messages"]["nodes"].clone();
+        assert_eq!(
+            (
+                &his[0]["id"],
+                &his[0]["text"],
+                &his[0]["from"],
+                &his[0]["mine"],
+                his.as_array().map(Vec::len)
+            ),
+            (
+                &json!(id),
+                &json!("For Bobby"),
+                &json!(worded(user)),
+                &json!(false),
+                Some(1)
+            )
+        );
 
         // The first account again. It deletes the line for itself: its thread has no line.
         let owner = user.to_string();
@@ -1212,10 +1208,7 @@ fn the_lines_fail_as_locked_and_another_account_that_opens_its_seed_reads_its_ow
         // chunk, which this query read, has no line).
         let _: Status = me.call("unlock", (seed(BOBBY),));
         let (_, says) = lines.last(&me);
-        assert_eq!(
-            (&says["data"]["messages"]["nodes"], his.len()),
-            (&messages_json(&his), 1)
-        );
+        assert_eq!(says["data"]["messages"]["nodes"], his);
     });
 }
 

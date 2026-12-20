@@ -217,7 +217,6 @@ type In<A extends object, R> = { args: A; result: R };
 type OnConv = { conv: Hex };
 
 export type Methods = {
-    status: In<Record<string, never>, Status>;
     /** Whether the account has NO chat keys on the chain: a view that finds no seed file then makes a seed. (A key row and no seed file: the seed is on another device, or lost.) */
     make_seed_needed: In<Record<string, never>, boolean>;
     /** The account's 32-byte chat seed, which the view opened with the vault. Kept by the plugin in memory only. */
@@ -238,9 +237,8 @@ export type Methods = {
      */
     sync: In<Record<string, never>, number>;
 
+    /** Newest first. (Only ./rtc asks it, for whom to ask the dock about: the page's lists are live queries, ./reads.ts.) */
     conversations: In<{ page: Page }, Connection<ConvLine>>;
-    conversation: In<OnConv, ConvInfo>;
-    messages: In<OnConv & { page: Page }, Connection<MessageLine>>;
     /**
      * THE VIEW OPENED A CONVERSATION (a query starts nothing, so the view says it): what is held in it for the other
      * account's first chat key is looked at again, a direct channel to the people in it is wanted, and names that
@@ -307,8 +305,6 @@ export type Methods = {
      * `instance` of `from` (the dock's words). An envelope of Chat's message schema, or it is dropped.
      */
     peer_in: In<{ from: string; instance: string; bytes: Hex }, null>;
-    /** The accounts that knocked: "X wants to write to you", and nothing else (a knock has no content). */
-    knocks: In<Record<string, never>, string[]>;
     /** The knocks to send now: one for each account a message waits for because it has no chat key, once. */
     knocks_out: In<Record<string, never>, PeerOut[]>;
     /** The node took the knock for `to`: it is not sent again. */
@@ -320,18 +316,14 @@ export type Methods = {
 export type PeerOut = { to: string; instance: string; bytes: Hex };
 
 export type Events = {
-    /** Read that conversation's line and its thread again. An empty `conv`: the list of conversations. */
-    changed: { conv: Hex | "" };
     /** Work waits for a transaction: call `sync()`. */
     sync_wanted: Record<string, never>;
     typing: { conv: Hex; account: string; on: boolean };
-    /** What `status()` answers changed: ask again. */
+    /** How the account stands changed (what the query `status` says). */
     status: Record<string, never>;
     call: CallLine;
     /** Send this through `dock.peer`. */
     peer_send: PeerOut;
-    /** What `knocks()` answers changed. */
-    knock: { from: string };
     /** What `knocks_out()` answers changed. */
     knock_wanted: Record<string, never>;
 } & RtcEvents;

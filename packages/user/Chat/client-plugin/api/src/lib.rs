@@ -462,8 +462,8 @@ pub struct CallPeer {
 // every method that answers or changes what is held fails with `locked`
 // ([`live::LOCKED`]), as the queries do. `status` then says who is signed
 // in and how introductions travel, and no more; `card` is the card of a
-// device whose seed is not open; `knocks` are the account's own; `peer_in`
-// notes a knock at the account and takes nothing else. Where no seed is
+// device whose seed is not open; the query's `knocks` are the account's own;
+// `peer_in` notes a knock at the account and takes nothing else. Where no seed is
 // open, each method says what it always said.
 interface! {
     pub trait Api = "chat" {
@@ -545,10 +545,6 @@ interface! {
         // ---- conversations and messages ----
         /// Newest first.
         fn conversations(page: Page) -> Connection<ConvLine>;
-        fn conversation(conv: String) -> ConvInfo;
-        /// Oldest first: `last: n` is the newest page, and `before` its
-        /// start cursor the page above it.
-        fn messages(conv: String, page: Page) -> Connection<MessageLine>;
         /// Refused for a conversation that is still a request.
         fn attachment(conv: String, id: String, index: u32) -> Vec<u8>;
         /// The message's id. It is stored at once (`sending`); the call
@@ -642,10 +638,6 @@ interface! {
         /// sealed and signed; acted on only from the user's own account
         /// or one the user knows, after its signature verified).
         fn peer_in(from: String, instance: String, bytes: Vec<u8>);
-        /// The accounts that knocked at the account that is signed in: "X
-        /// wants to write to you" and nothing else (a knock has no
-        /// content). Kept until this plugin stops.
-        fn knocks() -> Vec<String>;
         /// The knocks to send now: one for each account a message is held
         /// for (it has no chat key) that was not knocked at yet. The page
         /// sends each through `dock.peer` and says `knock_sent`.
@@ -699,9 +691,6 @@ pub mod events {
     use super::*;
     interface! {
         pub trait Api = "chat.events" {
-            /// Read that conversation's line and its thread again. An
-            /// empty `conv`: the list of conversations.
-            fn changed(conv: String);
             /// What `status()` answers changed.
             fn status();
             /// What `badge()` answers is another value now: the whole of it.
@@ -711,8 +700,6 @@ pub mod events {
             /// Send this through `dock.peer` (`instance` empty: to every
             /// instance of `to`).
             fn peer_send(to: String, instance: String, bytes: Vec<u8>);
-            /// What `knocks()` answers changed: `from` knocked.
-            fn knock(from: String);
             /// What `knocks_out()` answers changed.
             fn knock_wanted();
 

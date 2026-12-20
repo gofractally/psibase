@@ -466,7 +466,6 @@ describe("a conversation", () => {
             { query: "conversation", conv: hex16(1) },
             { query: "messages", conv: hex16(1), last: THREAD_PAGE, before: null },
         ]);
-        expect([...plugin.made("conversation"), ...plugin.made("messages")]).toEqual([]);
         // Read: the list beside it has no count for bob any more.
         expect(find("unread", row(1)!)).toBeNull();
         expect(all("day").map((d) => text(d))).toEqual(["Yesterday", "Today"]);
@@ -574,7 +573,7 @@ describe("a conversation", () => {
         const plugin = talking();
         await show(plugin, `/c/${hex16(1)}`);
         const call = plugin.call.bind(plugin);
-        plugin.call = ((method: string, args: never) => (method === "send_text" ? Promise.reject(new Error("bob has no chat key.")) : call(method as "status", args))) as typeof plugin.call;
+        plugin.call = ((method: string, args: never) => (method === "send_text" ? Promise.reject(new Error("bob has no chat key.")) : call(method as "sync", args))) as typeof plugin.call;
         await type(composer(), "hello?");
         await press(find("send"));
         expect(text(find("composer-error"))).toBe("bob has no chat key.");
@@ -695,7 +694,6 @@ describe("a conversation", () => {
         expect(composer()!.value).toBe("from my phone, and more");
         // (It came with the answers of the conversation's open query: nothing was read for it.)
         expect(plugin.asked).toHaveLength(asked);
-        expect(plugin.made("conversation")).toEqual([]);
         // Typed back to what the plugin last said, and that not given yet either: still what is being written.
         await type(composer(), "something else");
         await say(() => {
@@ -1188,7 +1186,7 @@ describe("a request", () => {
         const call = plugin.call.bind(plugin);
         let answer = () => undefined as void;
         plugin.call = ((method: string, args: never) =>
-            method === "decline_request" ? call(method as "decline_request", args).then((result) => new Promise((done) => (answer = () => done(result)))) : call(method as "status", args)) as typeof plugin.call;
+            method === "decline_request" ? call(method as "decline_request", args).then((result) => new Promise((done) => (answer = () => done(result)))) : call(method as "sync", args)) as typeof plugin.call;
         await press(button("Delete", find("request-bar")!));
         expect(plugin.convs.some((c) => c.conv === hex16(8))).toBe(false);
         expect(find("conversation-missing")).toBeNull();
@@ -1856,7 +1854,7 @@ describe("the account's chat key", () => {
         plugin.call = ((method: string, args: never) =>
             method === "settings_write" && !allowed
                 ? (++asked, Promise.reject(new Error("needs-user: ipfs grant-chat: whether chat may keep files for you is yours to decide, in Files")))
-                : call(method as "status", args)) as typeof plugin.call;
+                : call(method as "sync", args)) as typeof plugin.call;
         await show(plugin);
         expect(text(find("gate-grant"))).toContain("whether chat may keep files for you is yours to decide, in Files");
         expect(text(find("gate-grant"))).not.toContain("needs-user");
@@ -2044,7 +2042,6 @@ describe("the account's chat key", () => {
         });
         expect(document.querySelector(".knocks")?.getAttribute("data-knocks")).toBe("bob carol");
         expect(plugin.asked).toEqual([{ query: "standing" }]);
-        expect(plugin.made("knocks")).toEqual([]);
     });
 });
 

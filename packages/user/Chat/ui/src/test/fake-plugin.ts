@@ -157,7 +157,7 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                 line.state = "sent";
                 line.note = "";
                 c.waiting = false;
-                this.emit("changed", { conv: c.conv });
+                this.told();
             }
         return this;
     }
@@ -421,10 +421,6 @@ export class FakePlugin implements ChatPlugin, ChatReads {
         const a = args as Record<string, never>;
         const answer = (): unknown => {
             switch (method as keyof Methods) {
-                case "status":
-                case "knocks":
-                    // (The page shows these by a live query, `standing`.)
-                    throw new Error(`${method}: the page asks this by a live query`);
                 case "make_seed_needed":
                     return this.chainSeed === null;
                 case "unlock":
@@ -432,7 +428,6 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                     this.seed = a.seed;
                     this.anothers = false;
                     this.emit("status", {});
-                    this.emit("changed", { conv: "" });
                     return this.statusNow();
                 case "publish_keys":
                     if (this.seed === null) throw new Error("Chat has no key to publish.");
@@ -453,7 +448,7 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                     if (!line) throw new Error("that message did not fail");
                     line.state = "sending";
                     line.note = "";
-                    this.emit("changed", { conv: a.conv });
+                    this.told();
                     return null;
                 }
                 case "settings_read":
@@ -466,10 +461,6 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                         this.convs.map((c) => this.lineOf(c)).sort((x, y) => Number(y.last_at_ms) - Number(x.last_at_ms)),
                         (args as Methods["conversations"]["args"]).page,
                     );
-                case "conversation":
-                case "messages":
-                    // (The page shows these by live queries of the same names.)
-                    throw new Error(`${method}: the page asks this by a live query`);
                 case "opened":
                     if (this.seed === null) throw new Error("locked");
                     this.conv(a.conv);
@@ -502,7 +493,7 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                         attachments: s.attachments.map((at, index) => ({ index, name: at.name, mime: at.mime, size: at.bytes.length / 2 })),
                         bytes: s.attachments.map((at) => at.bytes),
                     });
-                    this.emit("changed", { conv: c.conv });
+                    this.told();
                     return line.id;
                 }
                 case "react": {
@@ -515,13 +506,13 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                         if (!reaction.by.includes(this.me)) reaction.by.push(this.me);
                     } else if (reaction) reaction.by = reaction.by.filter((by) => by !== this.me);
                     line.reactions = line.reactions.filter((x) => x.by.length);
-                    this.emit("changed", { conv: r.conv });
+                    this.told();
                     return null;
                 }
                 case "delete_for_me": {
                     const c = this.conv(a.conv);
                     c.messages = c.messages.filter((m) => m.id !== a.id);
-                    this.emit("changed", { conv: c.conv });
+                    this.told();
                     return null;
                 }
                 case "mark_read": {
@@ -529,7 +520,7 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                     const to = Math.max(0, ...c.messages.map((m) => Number(m.sent_ms)));
                     if (to !== c.read_to) {
                         c.read_to = to;
-                        this.emit("changed", { conv: c.conv });
+                        this.told();
                     }
                     return null;
                 }
@@ -570,7 +561,7 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                         this.conv(hex16(n)).picture = { hash: pictureHash(g.picture.bytes), ...g.picture };
                         this.say(n, this.me, pictureHash(g.picture.bytes), (this.now += 1000), { kind: "group", note: "picture" });
                     }
-                    this.emit("changed", { conv: hex16(n) });
+                    this.told();
                     return hex16(n);
                 }
                 case "add_members": {
@@ -579,7 +570,7 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                     if (c.members.length + g.members.length > 32) throw new Error("A group has at most 32 members.");
                     c.members.push(...g.members);
                     this.say(Number.parseInt(g.conv, 16), this.me, g.members.join(" "), (this.now += 1000), { kind: "group", note: "added" });
-                    this.emit("changed", { conv: c.conv });
+                    this.told();
                     return null;
                 }
                 case "remove_members": {
@@ -588,14 +579,14 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                     if (c.admin !== this.me) throw new Error("Only the group's admin can remove a member.");
                     c.members = c.members.filter((m) => !g.members.includes(m));
                     this.say(Number.parseInt(g.conv, 16), this.me, g.members.join(" "), (this.now += 1000), { kind: "group", note: "removed" });
-                    this.emit("changed", { conv: c.conv });
+                    this.told();
                     return null;
                 }
                 case "rename_group": {
                     const c = this.conv(a.conv);
                     c.title = a.name;
                     this.say(Number.parseInt(a.conv, 16), this.me, a.name, (this.now += 1000), { kind: "group", note: "renamed" });
-                    this.emit("changed", { conv: c.conv });
+                    this.told();
                     return null;
                 }
                 case "set_group_picture": {
@@ -605,7 +596,7 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                     if (g.bytes.length / 2 > 8192) throw new Error("a group's picture is 1 to 8192 bytes: the view makes it small before it is set");
                     c.picture = { hash: pictureHash(g.bytes), mime: g.mime, bytes: g.bytes };
                     this.say(Number.parseInt(g.conv, 16), this.me, c.picture.hash, (this.now += 1000), { kind: "group", note: "picture" });
-                    this.emit("changed", { conv: c.conv });
+                    this.told();
                     return null;
                 }
                 case "remove_group_picture": {
@@ -613,7 +604,7 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                     if (c.picture) {
                         c.picture = null;
                         this.say(Number.parseInt(a.conv, 16), this.me, "", (this.now += 1000), { kind: "group", note: "picture" });
-                        this.emit("changed", { conv: c.conv });
+                        this.told();
                     }
                     return null;
                 }
@@ -625,19 +616,19 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                 }
                 case "leave_group":
                     this.convs = this.convs.filter((c) => c.conv !== a.conv);
-                    this.emit("changed", { conv: a.conv });
+                    this.told();
                     return null;
                 case "accept_request":
                     this.conv(a.conv).request = false;
-                    this.emit("changed", { conv: a.conv });
+                    this.told();
                     return null;
                 case "decline_request":
                     this.convs = this.convs.filter((c) => c.conv !== a.conv);
-                    this.emit("changed", { conv: a.conv });
+                    this.told();
                     return null;
                 case "acknowledge_safety":
                     this.conv(a.conv).safety_changed = false;
-                    this.emit("changed", { conv: a.conv });
+                    this.told();
                     return null;
                 case "people":
                 case "people_in_contacts": {

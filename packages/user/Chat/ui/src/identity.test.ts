@@ -24,7 +24,6 @@ const pluginOf = (chain: string | null, more: { user?: string; held?: string | n
     };
     const call = async (method: string, args: { seed?: string }) => {
         state.calls.push(method);
-        if (method === "status") throw new Error("how the account stands is not asked for by a call");
         if (method === "make_seed_needed") return state.chain === null;
         if (method === "unlock") state.held = args.seed!;
         if (method === "publish_keys" && more.publishes !== false) {
@@ -229,21 +228,21 @@ describe("the seed's file (openSettings over the vault and the plugin's file)", 
         plugin.call = ((method: string, args: never) =>
             method === "settings_write"
                 ? Promise.reject(Object.assign(new Error("needs-user: ipfs 7: Let Chat keep up to 64 KB in your files?"), { needs: { app: "ipfs", hop: "h7" } }))
-                : call(method as "status", args)) as typeof plugin.call;
+                : call(method as "sync", args)) as typeof plugin.call;
         await expect(vaultSeedStore(plugin, vault, "alice").save(SEED_B)).rejects.toMatchObject({ locked: false, grant: { sentence: "Let Chat keep up to 64 KB in your files?", hop: "h7" } });
         // IN THE DOCK the dock showed Files' question and the person put it off: the same refusal, with no hop
         // (seen on the scratch chain). It is the same screen, not "Chat could not start".
         plugin.call = ((method: string, args: never) =>
             method === "settings_write"
                 ? Promise.reject(new Error("needs-user: ipfs grant-chat: whether chat may keep files for you is yours to decide, in Files"))
-                : call(method as "status", args)) as typeof plugin.call;
+                : call(method as "sync", args)) as typeof plugin.call;
         const store = vaultSeedStore(plugin, vault, "alice");
         await expect(store.save(SEED_B)).rejects.toMatchObject({ locked: false, grant: { sentence: "whether chat may keep files for you is yours to decide, in Files", hop: "" } });
         plugin.chainSeed = null;
         plugin.keyVersion = 0;
         expect(await bootstrap(plugin, UNOPENED, store, { setup: true }, () => new Uint8Array(32).fill(7))).toEqual({ kind: "grant", grant: { sentence: "whether chat may keep files for you is yours to decide, in Files", hop: "" } });
         // Any other failure of the write is still said as it is.
-        plugin.call = ((method: string, args: never) => (method === "settings_write" ? Promise.reject(new Error("no fuel")) : call(method as "status", args))) as typeof plugin.call;
+        plugin.call = ((method: string, args: never) => (method === "settings_write" ? Promise.reject(new Error("no fuel")) : call(method as "sync", args))) as typeof plugin.call;
         await expect(vaultSeedStore(plugin, vault, "alice").save(SEED_B)).rejects.toMatchObject({ locked: false, grant: undefined });
     });
 

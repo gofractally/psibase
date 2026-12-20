@@ -390,9 +390,9 @@ fn others_of(id: &Id, row: &ConvRow) -> Vec<Account> {
     }
 }
 
-/// A CONVERSATION IS OPENED (the call `conversation`, and the intent
-/// `opened`): the work that starts, and what Profiles says of its members.
-async fn open_conv(id: &Id, row: &ConvRow) -> BTreeMap<String, (String, String)> {
+/// A CONVERSATION IS OPENED (the intent `opened`): the work that starts.
+/// What Profiles says of its members is kept, and the open queries say it.
+async fn open_conv(id: &Id, row: &ConvRow) {
     // What waits in it for the other account's first chat key is looked at again.
     if engine::holds(id) {
         if let Err(error) = engine::recheck_held().await {
@@ -408,10 +408,10 @@ async fn open_conv(id: &Id, row: &ConvRow) -> BTreeMap<String, (String, String)>
     }
     let members = with(|core| members_of(core, id, row));
     // (Opening a conversation raises no question of Profiles: the members have their names once it answered the list's read.)
-    profiles(&members, false).await
+    profiles(&members, false).await;
 }
 
-/// WHAT `conversation` ANSWERS, from what is held and from nothing else.
+/// WHAT THE QUERY `conversation` ANSWERS, from what is held and from nothing else.
 /// `said`: an account's name and picture as Profiles says them.
 pub(crate) fn conv_info(
     conv: String,
@@ -860,88 +860,6 @@ impl ApiHandler for Chat {
                 .collect::<Vec<_>>()
         });
         page_of(all, &page)
-    }
-
-    async fn conversation(&self, conv: String) -> Result<api::ConvInfo> {
-        me()?;
-        mine()?;
-        identity()?;
-        let (id, row) = conv_row(&conv)?;
-        let said = open_conv(&id, &row).await;
-        Ok(conv_info(conv, &id, &row, |account| {
-            said.get(account).cloned().unwrap_or_default()
-        }))
-    }
-
-    async fn messages(&self, conv: String, page: Page) -> Result<Connection<api::MessageLine>> {
-        me()?;
-        mine()?;
-        let identity = identity()?;
-        let (id, row) = conv_row(&conv)?;
-        let (size, forward) = page.size()?;
-        let (size, total) = (size as u32, row.count);
-        // A cursor is a message's number in the conversation.
-        let at = |cursor: &Option<String>| {
-            cursor
-                .as_ref()
-                .map(|cursor| {
-                    cursor
-                        .parse::<u32>()
-                        .ok()
-                        .filter(|seq| *seq < total)
-                        .ok_or_else(|| Error::new("not a cursor of this list"))
-                })
-                .transpose()
-        };
-        let (start, end) = if forward {
-            let start = at(&page.after)?.map_or(0, |seq| seq + 1);
-            (start, start.saturating_add(size).min(total))
-        } else {
-            let end = at(&page.before)?.unwrap_or(total);
-            (end.saturating_sub(size), end)
-        };
-        let user = with(|core| core.me);
-        let mut edges = Vec::new();
-        let mut chunk = (u32::MAX, store::ChunkRow::default());
-        for seq in start..end {
-            if chunk.0 != seq / CHUNK {
-                chunk = (
-                    seq / CHUNK,
-                    engine::read_chunk(&identity, &id, seq / CHUNK).await?,
-                );
-            }
-            // (What was deleted for me keeps its number and is not a line.)
-            if let Some(msg) = chunk
-                .1
-                .messages
-                .get((seq % CHUNK) as usize)
-                .filter(|msg| !msg.deleted)
-            {
-                edges.push(Edge {
-                    node: message_line(msg.clone(), engine::time_of(&id, msg), user, row.request),
-                    cursor: seq.to_string(),
-                });
-            }
-        }
-        let page_info = PageInfo {
-            has_next_page: end < total,
-            has_previous_page: start > 0,
-            start_cursor: if start < end {
-                start.to_string()
-            } else {
-                String::new()
-            },
-            end_cursor: if start < end {
-                (end - 1).to_string()
-            } else {
-                String::new()
-            },
-        };
-        Ok(Connection {
-            edges,
-            page_info,
-            block: 0,
-        })
     }
 
     async fn attachment(&self, conv: String, id: String, index: u32) -> Result<Vec<u8>> {
@@ -1589,10 +1507,6 @@ impl ApiHandler for Chat {
         // (Where another account's seed is open, a knock at this account is noted and no more.)
         let own = mine().is_ok();
         engine::peer_in(own, account(&user)?, account(&from)?, &instance, &bytes).await
-    }
-    async fn knocks(&self) -> Result<Vec<String>> {
-        me()?;
-        Ok(engine::knocks_of_me())
     }
     async fn knocks_out(&self) -> Result<Vec<api::PeerOut>> {
         me()?;
