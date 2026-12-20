@@ -1065,6 +1065,21 @@ set_tests_properties(rust-node-at-least-block PROPERTIES
     TIMEOUT 700
 )
 
+# The Tokens live view (programs/psinode/tests/test_tokens_live.py, the C++
+# node's test too): a wallet's picture kept by events alone. It installs
+# Tokens from the build's packages, which it finds by PSINODE_RS_PREFIX.
+# About two and a half minutes.
+add_test(
+    NAME rust-node-tokens-live
+    COMMAND ${rust_node_python_test} --test test_tokens_live --time-limit 600
+)
+set_tests_properties(rust-node-tokens-live PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 700
+)
+
 # What a reply is stamped with, and a transaction pushed again byte for
 # byte: answered from the record of its application, in the block it is in
 # (gofractally/psibase#2368, #2419; programs/psinode/tests/test_block_stamp.py,
