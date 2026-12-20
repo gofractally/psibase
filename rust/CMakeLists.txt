@@ -540,6 +540,8 @@ endfunction()
 add_client_plugin_tests(KeyRoots key-roots-client-plugin)
 add_client_plugin_tests(Roles roles-client-plugin)
 add_client_plugin_tests(AppStore appstore-client-plugin)
+add_client_plugin_tests(AuthSig auth-sig-client-plugin)
+add_client_plugin_tests(Bridge bridge-client-plugin)
 add_client_plugin_tests(Chat chat-client-plugin)
 add_client_plugin_tests(Favor favor-client-plugin)
 add_client_plugin_tests(Forum forum-client-plugin)
@@ -573,9 +575,6 @@ if(RUST_HOST_TRIPLE)
     )
     set_tests_properties(VirtualServer-cli-view-tests XAdmin-wasm-tests PROPERTIES TIMEOUT 1800)
 endif()
-# NOT YET: auth-sig-client-plugin (AuthSig) and bridge-client-plugin (Bridge), held off when the long account
-# names turned ONE test of each red (a name's length the test took for too long); their entries are a change
-# of their own. (Hosts' and Mailbox's, off for the same reason, were mended and are on above.)
 
 # The terminal views' own tests (each view with a played client and plugin), in one invocation.
 # NOT bridge-cli-view: one red test, gofractally/psibase#2733 (tests/screen.rs:757, the address of the bridge's page).
