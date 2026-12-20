@@ -196,7 +196,7 @@ describe("kept apart: whether anything is left to take up (the short path)", () 
     ] as const;
     const note = (account: unknown, at: unknown = AT) => JSON.stringify({ account, at });
     const vault = (accounts: unknown, at: unknown = AT, partition: unknown = true) => ({ partition, accounts, at });
-    type Given = { mark: string | null | Error; read: SessionRead | Error; held: unknown; again?: boolean; dock?: boolean; device?: string; out?: boolean };
+    type Given = { mark: string | null | Error; read: SessionRead | Error; held: unknown; again?: boolean; dock?: boolean; device?: string; out?: boolean; noApp?: boolean };
     const taken = async (given: Given) => {
         const legacy: unknown[][] = [];
         const vaultAsked: string[] = [];
@@ -205,7 +205,7 @@ describe("kept apart: whether anything is left to take up (the short path)", () 
             async (...args) => void legacy.push(args),
             ORIGIN,
             given.again ?? false,
-            "tokens",
+            given.noApp ? undefined : "tokens",
             () => given.device,
             async () => {
                 if (given.read instanceof Error) throw given.read;
@@ -325,5 +325,16 @@ describe("kept apart: whether anything is left to take up (the short path)", () 
 
     it.each(PEOPLE)("WHERE THE KEY STORE'S RECORD IS BEHIND THE SIGN-IN PAGES' ($kind name) the legacy path is told so, as before, though the mark and the vault's frame agree with the key store", async (who) => {
         expect(await taken({ mark: note(who.name), read: sealed(who.name), held: vault([who.name]), device: who.other })).toMatchObject({ legacy: [[ORIGIN, false, true]], vaultAsked: [] });
+    });
+
+    it.each(PEOPLE)("A NOTE SOMEBODY ELSE WROTE DECIDES NOTHING BY ITSELF ($kind name): it cannot name the account. One that agrees with the vault's frame on ANOTHER account than the key store's, one that names the key store's account while the vault's frame names another, one that names a moment of its own: the legacy path", async (who) => {
+        expect((await taken({ mark: note(who.other), read: sealed(who.name), held: vault([who.other]) })).legacy).toEqual(LEGACY);
+        expect((await taken({ mark: note(who.name), read: sealed(who.name), held: vault([who.other]) })).legacy).toEqual(LEGACY);
+        expect((await taken({ mark: note(who.name, AT + 86_400_000), read: sealed(who.name), held: vault([who.name]) })).legacy).toEqual(LEGACY);
+        expect((await taken({ mark: note(who.name, Number.MAX_SAFE_INTEGER), read: sealed(who.name), held: vault([who.name]) })).legacy).toEqual(LEGACY);
+    });
+
+    it.each(PEOPLE)("AN ORIGIN THAT IS NO APP'S (a page of another network; $kind name): nothing is looked at, neither the note nor the vault's frame, though everything would agree for the wallet; the legacy path is told as before", async (who) => {
+        expect(await taken({ mark: note(who.name), read: sealed(who.name), held: vault([who.name]), noApp: true })).toEqual({ legacy: LEGACY, vaultAsked: [], marksRead: 0 });
     });
 });

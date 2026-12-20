@@ -77,15 +77,17 @@ afterEach(() => {
     Object.defineProperty(window.location, "ancestorOrigins", { configurable: true, value: undefined });
 });
 
-/** A page of `app` opens its channel and asks who is signed in; resolves with the frame's answer, which it gives only once the taking up is over. */
-const load = async (app: string, more: object = {}) => {
+/** A page at `origin` opens its channel and asks who is signed in; resolves with the frame's answer, which it gives only once the taking up is over (and never, to a page it does not answer). */
+const loadAt = (origin: string, more: object = {}) => {
     const page = pageWindow();
-    const post = (request: object) => frame.handle({ data: { type: CLIENT_PLUGIN_REQUEST, channel: "c", ...request }, origin: originOf(app), source: page.window } as unknown as MessageEvent);
+    const post = (request: object) => frame.handle({ data: { type: CLIENT_PLUGIN_REQUEST, channel: "c", ...request }, origin, source: page.window } as unknown as MessageEvent);
     post({ action: "open" });
     const answer = page.session(1);
     post({ action: "session", id: 1, ...more });
     return answer;
 };
+/** The same, for a page of `app` at its own address on this network. */
+const load = (app: string, more: object = {}) => loadAt(originOf(app), more);
 /** Everything names `account` for `app`: the key store, the frame's note, the vault's frame. */
 const agreed = (app: string, account: string) => {
     sealed.set(app, account);
@@ -148,5 +150,17 @@ describe("a page's load at a frame kept apart (frame.ts `takeUp`)", () => {
         expect(legacy).toEqual([]);
         expect(await frame.reread("notes")).toBe(true);
         expect(legacy).toEqual([[originOf("notes"), true, false]]);
+    });
+
+    it("A PAGE THAT IS NOT OF THIS NETWORK, though its address begins with an app's name (another network's, this network's name inside another's, another scheme): nothing is taken up for it and nothing is asked for it, though everything agrees for the app it names; it is never answered", async () => {
+        agreed("ledger", "alice");
+        const answered: string[] = [];
+        for (const foreign of ["https://ledger.evil.example:8443", `https://ledger.${NETWORK}.evil.example`, `http://ledger.${NETWORK}`]) void loadAt(foreign).then(() => answered.push(foreign));
+        // (A page of this network, loaded after them, is answered: whatever the frame did for the others it has done by now.)
+        agreed("clock", "alice");
+        expect(await load("clock")).toMatchObject({ user: "alice" });
+        expect(vaultAsked).toEqual(["clock"]);
+        expect(legacy).toEqual([]);
+        expect(answered).toEqual([]);
     });
 });
