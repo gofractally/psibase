@@ -3591,6 +3591,8 @@ dependencies = [
 name = "nft-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "event-wire",
+ "nft",
  "nft-client-api",
  "psibase",
  "psibase_client_plugin",

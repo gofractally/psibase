@@ -1,17 +1,84 @@
 //! The nft service's client plugin: `nft`'s `/client/client-plugin.wasm`.
 //!
-//! It adds the nft service's two user actions to a transaction it is
-//! handed, and lists what is on offer. It keeps nothing.
+//! FOR ITS OWN APP'S VIEW it is the store: it holds the signed-in
+//! account's picture of the service (`picture`: what the account owns,
+//! the offers to it and by it, its setting), started from one
+//! subscription's answer and kept current by the service's events, and
+//! answers live queries from it (`live`, the schema of `query`). What the
+//! user does there is an intent: one transaction of one action of the
+//! service, opened and submitted here, shown at once as not yet confirmed.
+//!
+//! FOR ANOTHER APP'S PLUGIN it adds the nft service's two user actions to
+//! a transaction it is handed (`accept`, `offer`).
+//!
+//! WHO MAY CALL EACH METHOD
+//!
+//! | method                                   | this app's own view | another app's plugin | anybody else |
+//! |------------------------------------------|---------------------|----------------------|--------------|
+//! | `live`                                   | yes                 | no                   | no           |
+//! | `mint`, `give`, `take`, `take_back`,     | yes                 | no                   | no           |
+//! | `burn`, `set_auto_accept`                |                     |                      |              |
+//! | `offers`                                 | yes                 | no                   | no           |
+//! | `accept`, `offer`                        | no                  | yes                  | no           |
+//!
+//! "This app's own view": the request began in a view of this app and is
+//! sent by a view.
 
 pub use nft_client_api as api;
 
+pub mod events;
+pub mod node;
+pub mod picture;
+pub mod query;
+
 use api::{ApiHandler, Offer};
+use picture::Change;
 use psibase::services::nft::Wrapper as Service;
 use psibase::{AccountNumber, Memo, ServiceWrapper};
-use psibase_client_plugin::{envelope, host, Connection, Edge, Error, Page, PageInfo, Result};
+use psibase_client_plugin::{
+    self as pcp, envelope, host, live::Live, Connection, Edge, Error, Page, PageInfo, Result,
+};
 use serde::Deserialize;
 
 struct Nft;
+
+/// Whether the request began in a view of this app and is sent by a view.
+fn own_view() -> bool {
+    host::origin() == host::service() && envelope::is_view(&host::sender())
+}
+
+fn own_view_only() -> Result<()> {
+    if !own_view() {
+        return Err(Error::new(api::live::NOT_YOURS));
+    }
+    Ok(())
+}
+
+/// AN INTENT OF THIS APP'S OWN VIEW: `action`, one action of the service,
+/// in ONE transaction that this plugin opens and submits. The
+/// transaction's id. `change`, what the action does, shows in every open
+/// live query at once, marked as not yet confirmed; it is taken off again
+/// when the chain has said what became of it (the service's event of it,
+/// folded into the picture), or when the chain refused it.
+///
+/// `method` is the action's name as the service declares it; its
+/// arguments are packed by the service's own mirror (`Service::pack()`).
+async fn act(change: Change, method: &str, action: psibase::Action) -> Result<String> {
+    debug_assert_eq!(psibase::MethodNumber::from(method), action.method);
+    let mut transaction = host::transaction();
+    transaction.add(method, action.rawData.to_vec());
+    let change = picture::begin(change);
+    match transaction.submit().await {
+        Ok(applied) => {
+            picture::confirm(change, applied.block.clone());
+            Ok(applied.id)
+        }
+        Err(error) => {
+            picture::drop_change(change);
+            Err(error)
+        }
+    }
+}
 
 fn from_a_plugin() -> Result<String> {
     let sender = host::sender();
@@ -242,9 +309,122 @@ impl ApiHandler for Nft {
             .add(action.method.to_string(), action.rawData.to_vec())
             .await
     }
+
+    async fn live(&self, query: Vec<u8>) -> Result<Live> {
+        // What an account has is the account's alone: for this app's own
+        // view (as `offers`), and nobody else is answered anything.
+        if !own_view() {
+            return Err(Error::new(
+                "a live query is opened by the nft app's own view",
+            ));
+        }
+        // (Withdrawn: this task is dropped where it waits, and the reader with it.)
+        let reader = picture::Reader::open();
+        let changed = picture::changed();
+        pcp::live::serve(&changed, || evaluate(&query, &reader)).await
+    }
+
+    async fn mint(&self) -> Result<String> {
+        own_view_only()?;
+        signed_in()?;
+        act(Change::Mint, "mint", Service::pack().mint(None)).await
+    }
+
+    async fn give(&self, id: u32, to: String, memo_text: String) -> Result<String> {
+        own_view_only()?;
+        let user = signed_in()?;
+        let to_account = AccountNumber::from_exact(&to)
+            .ok()
+            .filter(|to| to.value != 0)
+            .ok_or_else(|| Error::new(format!("{to} is not an account")))?;
+        // (The service is the judge; this says the plain mistake before a
+        // transaction is made.)
+        if to_account.value == pcp::rt::user_number().value {
+            return Err(Error::new(format!(
+                "{user} is you: an NFT is offered to another account"
+            )));
+        }
+        act(
+            Change::Give {
+                nft: id,
+                to: to_account.value,
+            },
+            "credit",
+            Service::pack().credit(id, to_account, memo(memo_text)?),
+        )
+        .await
+    }
+
+    async fn take(&self, id: u32, memo_text: String) -> Result<String> {
+        own_view_only()?;
+        signed_in()?;
+        act(
+            Change::Take { nft: id },
+            "debit",
+            Service::pack().debit(id, memo(memo_text)?),
+        )
+        .await
+    }
+
+    async fn take_back(&self, id: u32, memo_text: String) -> Result<String> {
+        own_view_only()?;
+        signed_in()?;
+        act(
+            Change::TakeBack { nft: id },
+            "uncredit",
+            Service::pack().uncredit(id, memo(memo_text)?),
+        )
+        .await
+    }
+
+    async fn burn(&self, id: u32) -> Result<String> {
+        own_view_only()?;
+        signed_in()?;
+        act(Change::Burn { nft: id }, "burn", Service::pack().burn(id)).await
+    }
+
+    async fn set_auto_accept(&self, setting: Option<bool>) -> Result<String> {
+        own_view_only()?;
+        signed_in()?;
+        act(
+            Change::AutoAccept(setting),
+            "setAutoDebit",
+            Service::pack().setAutoDebit(setting),
+        )
+        .await
+    }
+}
+
+/// One answer of a live query: the query run over what is held, after the
+/// account's NFTs were read if the query selects them and they are not
+/// held yet. A query that was just opened while the service's events are
+/// not followed has them read again first.
+async fn evaluate(query: &[u8], reader: &picture::Reader) -> Result<Live> {
+    let user = host::user();
+    let mut navigated = reader.just_opened();
+    // (The second round has what the first noted; the bound is for a
+    // picture that is let go of while it is read.)
+    for _ in 0..4 {
+        let root = query::Root::new(user.clone());
+        let answer =
+            psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+        if root.selected.get() && picture::to_read(navigated) {
+            picture::ready(navigated).await?;
+            navigated = false;
+            continue;
+        }
+        return Ok(Live {
+            block: picture::as_of(),
+            pending: root.pending.get(),
+            followed: picture::followed(),
+            answer,
+        });
+    }
+    Err(Error::new("what the query selects could not be read"))
 }
 
 psibase_client_plugin::export! {
+    contract: 2,
     interfaces: [api::api::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move {

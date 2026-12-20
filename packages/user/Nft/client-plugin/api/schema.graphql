@@ -1,0 +1,70 @@
+type Query {
+  """
+  The signed-in account's NFTs: what it owns, what is on offer to it
+  and by it, and its setting. Only the nft app's own view may select
+  it (nobody else is answered a live query by this plugin); it fails
+  with `not-signed-in` if nobody is signed in.
+  """
+  mine: Mine
+}
+
+"""
+The signed-in account's NFTs: what it owns, what is on offer to it and
+by it, and its setting. Only the nft app's own view may select it.
+"""
+type Mine {
+  "The account's name."
+  account: String!
+  """
+  The NFTs the account owns, in ascending order of their ids,
+  including those it has on offer to another account.
+  """
+  owned: [Held!]!
+  """
+  The NFTs other accounts offered to the account, which wait for it
+  to accept them, in ascending order of their ids.
+  """
+  incoming: [Offer!]!
+  """
+  The NFTs the account offered to other accounts that have not been
+  accepted yet, in ascending order of their ids.
+  """
+  outgoing: [Offer!]!
+  """
+  The account's stored choice about accepting offers at once: true,
+  false, or null if it has stored none and the service's default
+  applies (accept at once for a person's account, not for a service).
+  """
+  autoAccept: Boolean
+  """
+  Whether the account has more NFTs or offers than are listed here:
+  at most 1000 NFTs, and 1000 offers each way, are read when the
+  lists are first filled.
+  """
+  more: Boolean!
+}
+
+"An NFT the account owns. Only the nft app's own view may select it."
+type Held {
+  "The NFT's id."
+  id: Int!
+  "The account that made the NFT; empty while that is not yet known."
+  issuer: String!
+  "The account the NFT is on offer to; empty if it is not on offer."
+  offeredTo: String!
+}
+
+"""
+An NFT on offer: its owner offered it to an account that has not yet
+accepted it. Only the nft app's own view may select it.
+"""
+type Offer {
+  "The NFT's id."
+  id: Int!
+  "The account that made the NFT; empty while that is not yet known."
+  issuer: String!
+  "The account that offers it: its owner."
+  from: String!
+  "The account it is offered to."
+  to: String!
+}
