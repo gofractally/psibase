@@ -2,14 +2,15 @@
 // ever sent back to be fixed. The preview under the fields says what the
 // order would do now: what fills, where the rest rests (the grid price back
 // from what was typed), what is returned. Refusals are the service's own,
-// shown in a person's words.
+// shown in a person's words: an order that would be refused now is said so
+// under the button, which is off for as long, before any press.
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { Balance, Level, MarginBalance, Market, Mode, OrderInput, OrderKind, Price, Quote, Ratio, Side } from "../hooks";
 import { clean, fieldText, parseAmount, pct, stamp, typedStamp, typedTime } from "../lib/num";
 import { quoteCeil, quoteFloor, withinReach } from "../lib/price";
 import { first } from "../lib/history";
-import { useLive } from "../lib/use";
+import { useKept, useLive } from "../lib/use";
 import { type Pending, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, stopWords, tokenLabel, usePage, words } from "../view";
 
 type OrderType = "limit" | "market" | "stop";
@@ -100,7 +101,8 @@ export function OrderForm(props: {
 
     // ---- what was typed, as the plugin reads it
     const amount = parseAmount(amountText, px.bp);
-    const parsed = useLive(`pp:${market.id}:${side}:${price}`, type !== "market" && price ? () => hooks.parse_price(market.id, side, price) : null) ?? null;
+    // (A reading of a price: undefined while the plugin has not answered; null: it answered that this is no price.)
+    const parsed = useLive(`pp:${market.id}:${side}:${price}`, type !== "market" && price ? () => hooks.parse_price(market.id, side, price) : null);
     // a market order's worst price: from what is offered now, unless the person typed one
     const autoWorst = useMemo(() => {
         const ref = bestNumber(buy ? "SELL" : "BUY") || px.last;
@@ -109,13 +111,16 @@ export function OrderForm(props: {
     }, [book, buy, px.last, settings.tolerance]);
     // (a field the person has emptied stays empty for them to type in; until they have, the order goes by the price worked out)
     const worstShown = worstTyped ? worst : autoWorst, worstText = worstShown || autoWorst; // prettier-ignore
-    const worstParsed = useLive(`pw:${market.id}:${side}:${worstText}`, type === "market" && worstText ? () => hooks.parse_price(market.id, side, worstText) : null) ?? null;
+    const worstParsed = useLive(`pw:${market.id}:${side}:${worstText}`, type === "market" && worstText ? () => hooks.parse_price(market.id, side, worstText) : null);
 
     const limit: Ratio | null = type === "market" ? (worstParsed?.limit ?? null) : (parsed?.limit ?? null);
     const expiry = () => expiryTime(expires, expAt, hooks.now());
     const order: OrderInput | null = limit && type !== "stop" ? { market: market.id, mode, side, amount, limit, kind: type === "market" ? "STANDARD" : kind, expires: null, auto: true } : null;
     const atLeast = type === "market" ? (whole ? amount : 0n) : null;
     const q = useLive(`q:${key(order)}:${atLeast}`, order ? () => hooks.quote(order, atLeast) : null);
+    // (A reading that refuses says why, and not what the order would have done. How much there is inside the worst price,
+    // where the whole of the order is not there, is the reading of the same order filled as far as it goes.)
+    const part = useLive(`qp:${key(order)}`, order && q?.refused === "filled too little" ? () => hooks.quote(order, 0n) : null);
     const mq = useLive(`mq:${key(order)}:${atLeast}`, order && features.stage2 && (mg || kind === "LEND") ? () => hooks.margin_quote(order, atLeast) : null);
 
     // A worst price typed past what one order reaches is set back to it.
@@ -175,12 +180,30 @@ export function OrderForm(props: {
     const sum = q ? (buy ? q.quote + q.fee + restsQuote : q.quote + restsQuote) : 0n;
     // WHAT IS TOO SMALL. A limit order is held by the minimum of its price (one grid position). A market order (a take) is
     // held by the exchange's least ALONE: what it hands over, its fee with it, in the token it pays with. Either is said
-    // with its figure while the amount is typed, and a press sends nothing.
+    // with its figure while the amount is typed.
     const taking = type === "market" && !mg;
-    const under = !taking && !!q && amount > 0n && q.minimum > 0n && amount < q.minimum;
-    const minimumText = under && q ? `Minimum ${px.base(q.minimum)} ${base} at this price` : "";
-    const leastText = (does: Quote) => `Minimum ${buy ? px.quote(does.least_take) + " " + quote : px.base(does.least_take) + " " + base}`;
-    const smallText = taking && amount > 0n && q?.refused === "order too small" ? leastText(q) : "";
+    const underMinimum = (does: Quote) => !taking && amount > 0n && does.minimum > 0n && amount < does.minimum;
+    const under = !!q && underMinimum(q);
+    const tooSmall = (does: Quote): string | null => {
+        if (underMinimum(does)) return `Minimum ${px.base(does.minimum)} ${base} at this price`;
+        if (taking && amount > 0n && does.refused === "order too small") return `Minimum ${buy ? px.quote(does.least_take) + " " + quote : px.base(does.least_take) + " " + base}`;
+        return null;
+    };
+    /**
+     * WHY THE ORDER AS TYPED WOULD NOT GO NOW, in a person's words; null: it would go. `does`: the plugin's reading of
+     * the order; `fits`: its reading of the same order filled as far as it goes, read where the whole of it is refused.
+     * THE ONE PLACE THESE WORDS ARE MADE: the form says them under its button, which is off while they hold, and a
+     * press made before the reading had come says the same.
+     */
+    const whyNot = (does: Quote, fits: Quote | null): string | null => {
+        const small = tooSmall(does);
+        if (small || !does.refused) return small;
+        if (does.refused === "insufficient funds") return `Not enough ${buy ? quote : base}`;
+        if (does.refused !== "filled too little") return words(does.refused);
+        // (what is there to take: nothing, where that reading is itself refused for anything but what the person has)
+        const there = fits && (!fits.refused || fits.refused === "insufficient funds") ? fits.base : 0n;
+        return there > 0n ? `Only ${px.base(there)} ${base} available at that price` : words("nothing done");
+    };
 
     const full = type === "limit" && props.orderCount >= MAX_ORDERS;
     let goText = (buy ? "Buy " : "Sell ") + base, goClass = buy ? "" : "s", action: "trade" | "signin" | "deposit" | "transfer" = "trade"; // prettier-ignore
@@ -190,15 +213,34 @@ export function OrderForm(props: {
     else if (full) goText = "Order limit reached";
 
     /**
+     * THE BUTTON IS OFF WHILE THE ORDER AS TYPED WOULD NOT GO, and the reason stands under it: nobody presses to be told.
+     * A field that is empty says so itself: the button is off and nothing is said. A price that is none is said.
+     * Otherwise it is what the plugin's reading of the order says (`whyNot`).
+     *
+     * NO FLASH BETWEEN TWO KEYS. Each key typed asks a new reading, and for a moment there is none: through that moment
+     * what the reading before it left stands, the grey and its words. It is dropped with the market, the side, the
+     * order's type and kind, the account and the person, and when the amount is emptied. Where nothing is kept and no
+     * reading has come the button can be pressed, and the press waits for the reading (`place`).
+     */
+    const priceText = type === "market" ? worstText : price, noPrice = type === "market" ? "Enter a worst price" : "Enter a price"; // prettier-ignore
+    const empty = amount === 0n || !priceText;
+    const read = type === "market" ? worstParsed : parsed;
+    // (undefined: a reading has not come. A stop has a price to be read and no reading of what it would do.)
+    const says = read === undefined ? undefined : read === null ? noPrice : type === "stop" ? null : !q || (q.refused === "filled too little" && !part) ? undefined : whyNot(q, part ?? null);
+    const verdict = useKept(`${page.user}:${market.id}:${mode}:${side}:${type}:${kind}:${amount === 0n}`, says);
+    const trade = action === "trade";
+    const why = trade && !empty ? (verdict ?? null) : null;
+
+    /**
      * THE PRESS GOES BY WHAT IS TYPED. What the form shows of it is the plugin's reading (the price as the fraction it
      * is; what the order would do now). Where a reading has not arrived when the button is pressed, the press asks
-     * for it and waits for the answer: an order leaves, or the word under the button says why not. Never nothing.
-     * Resolves to the words of why not, or null.
+     * for it and waits for the answer: an order leaves, or the word under the button says why not (`whyNot`: the words
+     * the form says by itself once that reading is there). Never nothing. Resolves to the words of why not, or null.
      */
-    const place = async (text: string, noPrice: string): Promise<string | null> => {
-        const read = (type === "market" ? worstParsed : parsed) ?? (await first(hooks.parse_price(market.id, side, text)));
-        if (!read) return noPrice;
-        const limit = read.limit;
+    const place = async (text: string): Promise<string | null> => {
+        const priced = read ?? (await first(hooks.parse_price(market.id, side, text)));
+        if (!priced) return noPrice;
+        const limit = priced.limit;
         if (type === "stop") {
             // a stop sells or buys once the price passes its trigger; its worst price is the trigger moved by the person's tolerance
             const worstPrice: Ratio = buy ? { quote: limit.quote * BigInt(1_000_000 + settings.tolerance), base: limit.base * 1_000_000n } : { quote: limit.quote * BigInt(1_000_000 - settings.tolerance), base: limit.base * 1_000_000n };
@@ -210,9 +252,9 @@ export function OrderForm(props: {
         // (the order shown is this same one whenever its price had been read: then what it would do is on the form already)
         const sent: OrderInput = order ?? { market: market.id, mode, side, amount, limit, kind: type === "market" ? "STANDARD" : kind, expires: null, auto: true };
         const does = (order && q) || (await first(hooks.quote(sent, atLeast)));
-        if (!taking && does.minimum > 0n && amount < does.minimum) return `Minimum ${px.base(does.minimum)} ${base} at this price`;
-        if (taking && does.refused === "order too small") return leastText(does);
-        if (does.refused) return does.refused === "insufficient funds" ? `Not enough ${buy ? quote : base}` : does.refused === "filled too little" ? `Not filled: ${px.base(does.base)} ${base} available at that price` : words(does.refused);
+        const fits = does.refused === "filled too little" ? (order && part) || (await first(hooks.quote(sent, 0n))) : null;
+        const no = whyNot(does, fits);
+        if (no) return no;
         const rests = does.rests > 0n && does.rests_at ? { price: does.rests_at, base: does.rests } : null;
         const pendingKey = nextKey.current++;
         if (rests) props.onPending({ key: pendingKey, market: market.id, side, ...rests }, pendingKey);
@@ -229,12 +271,11 @@ export function OrderForm(props: {
         if (action === "signin") return hooks.sign_in();
         if (action === "deposit") return page.open({ kind: "fund", what: "deposit", token: market.quote.id });
         if (action === "transfer") return page.open({ kind: "transfer", token: market.quote.id });
-        if (!amount) return setMsg("Enter an amount");
-        const text = type === "market" ? worstText : price, noPrice = type === "market" ? "Enter a worst price" : "Enter a price"; // prettier-ignore
-        if (!text) return setMsg(noPrice);
+        // (The button is off while a field is empty: no press comes here with one.)
+        if (empty) return;
         setMsg("");
         setBusy(true);
-        const refused = await place(text, noPrice);
+        const refused = await place(priceText);
         setBusy(false);
         if (refused) setMsg(refused);
     };
@@ -350,8 +391,9 @@ export function OrderForm(props: {
                     </>
                 )}
             </div>
-            <button id="go" className={goClass} disabled={busy || (action === "trade" && full)} onClick={() => void submit()}>{goText}</button>
-            <div id="msg" role="status">{msg || minimumText || smallText}</div>
+            <button id="go" className={goClass} disabled={busy || (trade && (full || empty || why !== null))} onClick={() => void submit()}>{goText}</button>
+            {/* (To somebody the button does not trade for, signed out or with nothing held, the minimums are said and nothing of what they have.) */}
+            <div id="msg" role="status">{trade ? (why ?? msg) : msg || (q && tooSmall(q)) || ""}</div>
         </section>
     ); // prettier-ignore
 }

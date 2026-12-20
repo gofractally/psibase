@@ -211,7 +211,11 @@ export type Quote = {
     least_take: Quantity;
     /** How far one order can reach now on the side taken; null: fewer levels hold orders than one order may cross. */
     reach: Price | null;
-    /** The refusal the action would give now, or null. */
+    /**
+     * The refusal the action would give now, or null. (A reading that refuses for anything but what the person has
+     * says why and NOT what the order would have done: the plugin's has no figures then. The form reads the same
+     * order filled as far as it goes for how much there is.)
+     */
     refused: string | null;
 };
 export type PoolEntry = {

@@ -34,6 +34,19 @@ export function useLive<T>(key: string, open: (() => Live<T>) | null): T | undef
     return asks && state && state.key === key ? state.value : undefined;
 }
 
+/**
+ * What `value` last was under `scope`, kept through the moments it is not known (undefined): what is asked anew at
+ * every key typed has no answer for a moment, and what the answer before it said stands until the new one comes.
+ * Under another scope nothing is kept.
+ */
+export function useKept<T>(scope: string, value: T | undefined): T | undefined {
+    const [kept, setKept] = useState({ scope, value });
+    const now = kept.scope !== scope || (value !== undefined && !Object.is(value, kept.value)) ? { scope, value } : kept;
+    // (Set while drawing: React draws this view again at once, before anything of this pass is shown.)
+    if (now !== kept) setKept(now);
+    return now.value;
+}
+
 /** The size of a box, kept as it changes. */
 export function useSize(ref: RefObject<HTMLElement | null>): { w: number; h: number } {
     const [size, setSize] = useState({ w: 0, h: 0 });
