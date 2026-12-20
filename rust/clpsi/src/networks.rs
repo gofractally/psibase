@@ -19,7 +19,7 @@
 use crate::config::{write_private, Home, Session};
 use anyhow::{anyhow, bail, Result};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A session of this home: the home's own, or one beside it.
 #[derive(Debug, Clone)]
@@ -85,11 +85,34 @@ fn file(home: &Home, address: &str) -> PathBuf {
         .join(format!("{}.json", address.replace(':', "_")))
 }
 
+/// A SIDE SESSION WHOSE USER IS NOT AN ACCOUNT'S NAME IS NOT USED, as the
+/// home's own is not ([`Session::read`]): its file `path` is removed, as
+/// `clpsi logout --network` removes it. What is to be said of that; it is
+/// said once, since the file is gone. None: the session is one to use.
+fn dropped(path: &Path, session: &Session) -> Option<String> {
+    if !session.names_no_account() {
+        return None;
+    }
+    let _ = std::fs::remove_file(path);
+    Some(format!(
+        "signed out of {}: {}",
+        session.api.as_deref().map(address_of).unwrap_or_default(),
+        crate::config::NAMED_BY_NUMBER
+    ))
+}
+
 /// The session beside the home's own for the network at `address`.
 pub fn side(home: &Home, address: &str) -> Option<Session> {
-    let session: Session =
-        serde_json::from_slice(&std::fs::read(file(home, address)).ok()?).ok()?;
-    (session.api.as_deref().map(address_of).as_deref() == Some(address)).then_some(session)
+    let path = file(home, address);
+    let session: Session = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+    if session.api.as_deref().map(address_of).as_deref() != Some(address) {
+        return None;
+    }
+    if let Some(said) = dropped(&path, &session) {
+        eprintln!("{said}");
+        return None;
+    }
+    Some(session)
 }
 
 pub fn save_side(home: &Home, address: &str, session: &Session) -> Result<()> {
@@ -132,6 +155,10 @@ pub fn signed_in(home: &Home) -> Vec<Place> {
             if entry.path() == file(home, &address)
                 && !places.iter().any(|place: &Place| place.address == address)
             {
+                if let Some(said) = dropped(&entry.path(), &session) {
+                    eprintln!("{said}");
+                    continue;
+                }
                 sides.push(Place {
                     address,
                     session,
@@ -274,6 +301,66 @@ mod tests {
         assert!(name_at("bob@closed").is_err());
         assert!(name_at("bob@10.0.0.1").is_err());
         assert!(name_at("bob@closed.localhost/x").is_err());
+    }
+
+    #[test]
+    fn a_side_session_that_names_its_account_by_number_is_removed_and_one_by_name_stays() {
+        // tkbznonku's number's text, as `clpsi login '#lahl5g6q6hxia' --key k1 --network ...` kept it.
+        let home = home("side-by-number");
+        let (by_number, by_name) = ("closed.localhost:8843", "third.example");
+        save_side(
+            &home,
+            by_number,
+            &session("https://closed.localhost:8843", "#lahl5g6q6hxia"),
+        )
+        .unwrap();
+        save_side(
+            &home,
+            by_name,
+            &session("https://third.example", "tkbznonku"),
+        )
+        .unwrap();
+        // What is said of each, when it is met:
+        let kept = |address: &str| {
+            let path = file(&home, address);
+            serde_json::from_slice::<Session>(&std::fs::read(&path).unwrap()).unwrap()
+        };
+        assert_eq!(dropped(&file(&home, by_name), &kept(by_name)), None);
+        assert!(file(&home, by_name).exists());
+        assert_eq!(
+            dropped(&file(&home, by_number), &kept(by_number)).as_deref(),
+            Some("signed out of closed.localhost:8843: the kept session named its account by number; sign in with the account's name")
+        );
+        assert!(!file(&home, by_number).exists(), "the file is still there");
+        // And met by the two readers themselves:
+        save_side(
+            &home,
+            by_number,
+            &session("https://closed.localhost:8843", "#lahl5g6q6hxia"),
+        )
+        .unwrap();
+        let places = signed_in(&home);
+        let named: Vec<(&str, &str)> = places
+            .iter()
+            .map(|place| (place.address.as_str(), place.user()))
+            .collect();
+        assert_eq!(named, [("third.example", "tkbznonku")]);
+        assert!(!file(&home, by_number).exists(), "the file is still there");
+        save_side(
+            &home,
+            by_number,
+            &session("https://closed.localhost:8843", "#lahl5g6q6hxia"),
+        )
+        .unwrap();
+        assert!(side(&home, by_number).is_none());
+        assert!(!file(&home, by_number).exists(), "the file is still there");
+        assert_eq!(
+            side(&home, by_name)
+                .and_then(|session| session.user)
+                .as_deref(),
+            Some("tkbznonku")
+        );
+        let _ = std::fs::remove_dir_all(&home.0);
     }
 
     #[test]
