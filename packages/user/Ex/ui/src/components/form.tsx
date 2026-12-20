@@ -5,7 +5,7 @@
 // shown in a person's words.
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { Balance, Level, MarginBalance, Market, Mode, OrderInput, OrderKind, Price, Ratio, Side } from "../hooks";
+import type { Balance, Level, MarginBalance, Market, Mode, OrderInput, OrderKind, Price, Quote, Ratio, Side } from "../hooks";
 import { clean, fieldText, parseAmount, pct, stamp, typedStamp, typedTime } from "../lib/num";
 import { quoteCeil, quoteFloor, withinReach } from "../lib/price";
 import { first } from "../lib/history";
@@ -173,10 +173,14 @@ export function OrderForm(props: {
     const feeText = q && q.fee > 0n ? (buy ? px.quote(q.fee, px.qp) + " " + quote : px.base(q.fee, px.bp) + " " + base) : null;
     const restsQuote = q?.rests_at && q.rests > 0n ? (buy ? quoteCeil(q.rests, q.rests_at) : quoteFloor(q.rests, q.rests_at)) : 0n;
     const sum = q ? (buy ? q.quote + q.fee + restsQuote : q.quote + restsQuote) : 0n;
-    const under = !!q && amount > 0n && q.minimum > 0n && amount < q.minimum;
+    // WHAT IS TOO SMALL. A limit order is held by the minimum of its price (one grid position). A market order (a take) is
+    // held by the exchange's least ALONE: what it hands over, its fee with it, in the token it pays with. Either is said
+    // with its figure while the amount is typed, and a press sends nothing.
+    const taking = type === "market" && !mg;
+    const under = !taking && !!q && amount > 0n && q.minimum > 0n && amount < q.minimum;
     const minimumText = under && q ? `Minimum ${px.base(q.minimum)} ${base} at this price` : "";
-    // A market order that would hand over less than the exchange's least: said while it is typed; a press sends nothing.
-    const smallText = !under && type === "market" && amount > 0n && q?.refused === "order too small" ? words(q.refused) : "";
+    const leastText = (does: Quote) => `Minimum ${buy ? px.quote(does.least_take) + " " + quote : px.base(does.least_take) + " " + base}`;
+    const smallText = taking && amount > 0n && q?.refused === "order too small" ? leastText(q) : "";
 
     const full = type === "limit" && props.orderCount >= MAX_ORDERS;
     let goText = (buy ? "Buy " : "Sell ") + base, goClass = buy ? "" : "s", action: "trade" | "signin" | "deposit" | "transfer" = "trade"; // prettier-ignore
@@ -206,7 +210,8 @@ export function OrderForm(props: {
         // (the order shown is this same one whenever its price had been read: then what it would do is on the form already)
         const sent: OrderInput = order ?? { market: market.id, mode, side, amount, limit, kind: type === "market" ? "STANDARD" : kind, expires: null, auto: true };
         const does = (order && q) || (await first(hooks.quote(sent, atLeast)));
-        if (does.minimum > 0n && amount < does.minimum) return `Minimum ${px.base(does.minimum)} ${base} at this price`;
+        if (!taking && does.minimum > 0n && amount < does.minimum) return `Minimum ${px.base(does.minimum)} ${base} at this price`;
+        if (taking && does.refused === "order too small") return leastText(does);
         if (does.refused) return does.refused === "insufficient funds" ? `Not enough ${buy ? quote : base}` : does.refused === "filled too little" ? `Not filled: ${px.base(does.base)} ${base} available at that price` : words(does.refused);
         const rests = does.rests > 0n && does.rests_at ? { price: does.rests_at, base: does.rests } : null;
         const pendingKey = nextKey.current++;

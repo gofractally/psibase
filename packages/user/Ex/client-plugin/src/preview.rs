@@ -220,6 +220,12 @@ pub fn quote(
     let mut out = Quote {
         reach: reach(open, side).map(live_price),
         minimum: back.map_or(0, |g| math::min_base(g, bp).min(u64::MAX as u128) as u64),
+        // (What a take hands over is of the token it pays with: a buy the quote token, a sell the base.)
+        least_take: math::least_take(
+            open.min_take,
+            if side == math::BUY { open.qp } else { bp },
+            Faults::NONE,
+        ),
         ..Quote::default()
     };
     let action = match at_least {

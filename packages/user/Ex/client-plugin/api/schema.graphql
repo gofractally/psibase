@@ -381,6 +381,15 @@ type Quote {
   minimum: UInt64!
   reach: Price
   refused: String
+  """
+  The least a MARKET order on this side must hand over, its fee
+  with it, in atoms of the token it pays with (BUY: the quote
+  token; SELL: the base token): the service's figure, held to
+  one whole token of that token. One that would hand over less
+  is refused `order too small`. A limit order is not held by it
+  (it has `minimum`).
+  """
+  leastTake: UInt64!
 }
 
 "What entering a pool would do now."

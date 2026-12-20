@@ -77,6 +77,47 @@ describe("the page", () => {
         expect(doc.querySelector("#msg")?.textContent).toBe("");
         expect(doc.querySelector("#est")?.textContent).toBe("638.2813 USD");
     });
+    it("a market order is held by the exchange's least alone, and the form says that figure: what a limit order's minimum would refuse is sold; under the least, the minimum of the token paid with is said and nothing is sent", async () => {
+        const doc = await page("");
+        const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
+        const until = async (done: () => boolean) => {
+            for (let i = 0; i < 300 && !done(); i++) await act(async () => new Promise((r) => setTimeout(r, 10)));
+        };
+        const press = (selector: string) => act(async () => (doc.querySelector(selector) as HTMLButtonElement).click());
+        const said = (selector: string) => doc.querySelector(selector)?.textContent ?? "";
+        const amount = doc.querySelector("#amount") as HTMLInputElement, btc = async () => (await first(mock.balances([3])))[0].spot; // prettier-ignore
+        // 0.0005 BTC: A LIMIT ORDER of it is under the minimum of its price (one grid position, some 0.0015 BTC), and the form says that minimum.
+        await press(".sides .s");
+        await type(amount, "0.0005");
+        await until(() => said("#msg") !== "");
+        expect(said("#msg")).toMatch(/^Minimum 0\.001\d+ BTC at this price$/);
+        // AT THE MARKET the exchange takes it (it hands over more than 0.0001 BTC): the form says nothing against it, and it is sold.
+        await press(".types button:nth-child(2)");
+        await until(() => /\d/.test(said("#est")));
+        expect(said("#msg")).toBe("");
+        const before = await btc();
+        await press("#go");
+        await until(() => said("#toast").startsWith("Sold") || said("#msg") !== "");
+        expect([said("#msg"), said("#toast")]).toEqual(["", "Sold 0.0005 BTC"]);
+        const paid = before - (await btc()); // (the amount and its fee)
+        expect([paid > 50_000n, paid < 50_100n]).toEqual([true, true]);
+        // 0.00005 BTC and its fee are under the least, 10,000 of BTC's smallest units: the figure is said while it is typed, and a press sends nothing.
+        await type(amount, "0.00005");
+        await until(() => said("#msg") !== "");
+        expect(said("#msg")).toBe("Minimum 0.0001 BTC");
+        const held = await btc();
+        await press("#go");
+        await until(() => !(doc.querySelector("#go") as HTMLButtonElement).disabled);
+        expect([said("#msg"), said("#toast").startsWith("Sold 0.00005"), await btc()]).toEqual(["Minimum 0.0001 BTC", false, held]);
+        // A PURCHASE PAYS IN USD: its least is one dollar (10,000 of USD's smallest units), said in USD.
+        await press(".sides .b");
+        await type(amount, "0.00001");
+        await until(() => said("#msg") !== "");
+        expect(said("#msg")).toBe("Minimum 1 USD");
+        await type(amount, "0.00002");
+        await until(() => /\d/.test(said("#est")));
+        expect([said("#msg"), /^≈ 1\.\d+ USD$/.test(said("#est"))]).toEqual(["", true]);
+    });
     it("an order with a time says the app cancels it then, in the contract's words; the person withdraws that on the open order and the row asks", async () => {
         const doc = await page("");
         const when = (id: string) => doc.querySelector(`#acct [data-expires="${id}"]`) as HTMLButtonElement;
@@ -630,15 +671,15 @@ describe("the page", () => {
         await until(() => !!doc.querySelector("#rests"));
         expect(said("#rests")).toMatch(/^0\.0000071\d+$/);
         // A BUY OF 3 PSI AT THE MARKET would pay 0.0000225 BTC: under the exchange's least (10,000 of BTC's smallest units, fee
-        // included). The form says so while the amount is typed, and a press sends nothing.
+        // included). The form says that least, in BTC, while the amount is typed, and a press sends nothing.
         const before = (await first(mock.balances([3])))[0].spot;
         await press(".types button:nth-child(2)");
         await type(doc.querySelector("#amount") as HTMLInputElement, "3");
         await until(() => said("#msg") !== "");
-        expect(said("#msg")).toBe("Amount too small");
+        expect(said("#msg")).toBe("Minimum 0.0001 BTC");
         await press("#go");
         await until(() => !(doc.querySelector("#go") as HTMLButtonElement).disabled);
-        expect([said("#msg"), said("#toast").startsWith("Bought"), (await first(mock.balances([3])))[0].spot]).toEqual(["Amount too small", false, before]);
+        expect([said("#msg"), said("#toast").startsWith("Bought"), (await first(mock.balances([3])))[0].spot]).toEqual(["Minimum 0.0001 BTC", false, before]);
         // A BUY OF 30 PSI costs some 0.000226 BTC with its fee: what is left is read to the last place.
         await type(doc.querySelector("#amount") as HTMLInputElement, "30");
         await until(() => /\d/.test(said("#est")));

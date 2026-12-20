@@ -199,8 +199,14 @@ export type Quote = {
     rests: Quantity;
     /** Base atoms not traded and not resting. */
     returned: Quantity;
-    /** The smallest order at rests_at (or at the limit rounded back), base atoms. */
+    /** The smallest LIMIT order at rests_at (or at the limit rounded back), base atoms. A market order is not held by it. */
     minimum: Quantity;
+    /**
+     * The least a MARKET order on this side must hand over, its fee with it, in atoms of the token it pays with (BUY:
+     * the quote token; SELL: the base token): the exchange's figure, held to one whole token. One that would hand over
+     * less is refused `order too small`. A limit order is not held by it.
+     */
+    least_take: Quantity;
     /** How far one order can reach now on the side taken; null: fewer levels hold orders than one order may cross. */
     reach: Price | null;
     /** The refusal the action would give now, or null. */

@@ -246,6 +246,20 @@ describe("a market order", () => {
         expect((await d.take(1, "BUY", 2_000n, buy(1n).limit, 0n)).state).toBe("APPLIED");
         expect(usd.spot - (await spot(d, USD)).spot).toBe(enough.quote + enough.fee);
     });
+    it("is told the least it must hand over on its side, in the token it pays with: the exchange's figure, held to one whole token", async () => {
+        const sell = (amount: bigint) => limit("SELL", "60000", amount), buy = limit("BUY", "70000", 50_000n); // prettier-ignore
+        const least = async (d: Dummy, order: OrderInput) => (await now(d.quote(order, 0n))).least_take;
+        // The figure the exchange begins with: 10,000 atoms of BTC for a sale; of USD (4 places) that is one whole dollar.
+        expect([await least(dummy(), sell(50_000n)), await least(dummy(), buy)]).toEqual([10_000n, 10_000n]);
+        // A larger figure: a sale is held to it in BTC (8 places); a purchase to one whole dollar and no more.
+        const d = dummy({ minTake: 1_000_000n });
+        expect([await least(d, sell(50_000n)), await least(d, buy)]).toEqual([1_000_000n, 10_000n]);
+        // (The refusal goes by the figure that is said, and what is refused says it too.)
+        const under = await now(d.quote(sell(990_000n), 0n)), enough = await now(d.quote(sell(1_000_000n), 0n)); // prettier-ignore
+        expect([under.refused, under.least_take, enough.refused]).toEqual(["order too small", 1_000_000n, null]);
+        // No figure at all is one atom.
+        expect(await least(dummy({ minTake: 0n }), sell(50_000n))).toBe(1n);
+    });
     it("says how far one order reaches now", async () => {
         const d = dummy(), q = await now(d.quote(limit("BUY", "70000", 1_000_000n), 0n)), asks = (await now(d.book(1))).filter((l) => l.side === "SELL"); // prettier-ignore
         expect(asks.length).toBeGreaterThanOrEqual(32);

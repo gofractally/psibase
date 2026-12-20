@@ -37,7 +37,7 @@ psio_pql_macros::pql_query! {
 psio_pql_macros::pql_query! {
     pub mod quote,
     schema = "../client-plugin/api/schema.bin",
-    query = "query($market: Int!, $side: String!, $amount: UInt64!, $limitQuote: UInt64!, $limitBase: UInt64!, $kind: String, $atLeast: UInt64) { quote(market: $market, side: $side, amount: $amount, limitQuote: $limitQuote, limitBase: $limitBase, kind: $kind, atLeast: $atLeast) { base quote fee restsAt { m x } rests returned minimum refused } }",
+    query = "query($market: Int!, $side: String!, $amount: UInt64!, $limitQuote: UInt64!, $limitBase: UInt64!, $kind: String, $atLeast: UInt64) { quote(market: $market, side: $side, amount: $amount, limitQuote: $limitQuote, limitBase: $limitBase, kind: $kind, atLeast: $atLeast) { base quote fee restsAt { m x } rests returned minimum leastTake refused } }",
 }
 
 psio_pql_macros::pql_query! {

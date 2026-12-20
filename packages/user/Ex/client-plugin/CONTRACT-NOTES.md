@@ -1130,3 +1130,121 @@ alone, each red and put back: the product never set by an event (step
 != 50118197699059`); set by every event (step 0, after the first trade);
 taken from the reserves at the load, in the plugin and in the mock's
 answer (the page's fixture: the previews move).
+
+## 14. The least take is said; a market order is held by it alone (2026-12-20)
+
+The coordinator's two answers to the report of the least take (service
+`05290ce545`; `service/CONTRACT-NOTES.md`, "(b) The least take"). Both are
+of the plugin's answer, the page and the terminal: no rule of the service
+changed, and nothing of `service/` but one sentence of its notes. The
+QUERY service (`ex+1`) says the same figure in its own `quote`, so that the
+two quotes still say the same of every field (point 3 below).
+
+1. THE FIGURE IS SAID. `Quote` has one more field, at its end:
+   `least_take` (`leastTake` in the published schema): the least a MARKET
+   order on that side must hand over, its fee with it, in atoms of the
+   token it pays with (a buy: the quote token; a sell: the base token).
+   It is the service's `min(max(1, minTake), 10^precision)`, worked out by
+   the model's own function (`ex_model::math::least_take`) from the two
+   figures the open market's picture keeps (`Open.min_take`, kept by
+   `configChanged`; `Open.qp`). It is of the market and the side, so every
+   quote with a side says it, a limit order's too (which is not held by
+   it). A quote refused for another reason says it as well; `bad side` and
+   `no market` say 0.
+2. A MARKET ORDER IS HELD BY THE LEAST TAKE ALONE. `Quote.minimum` (N5, one
+   grid position at the price) is the LIMIT order's. The form held a
+   market order to it as well, at its worst price, which the service never
+   did: on a base token of 8 places that minimum is some 0.001 to 0.002 of
+   a token where the service takes 0.0001. Now:
+   - the page (`ui/src/components/form.tsx`): a take (`type === "market"`
+     on the Spot account) is refused by the form exactly where the quote
+     says `order too small`, in the words "Minimum 0.0001 BTC" (a sell;
+     the base token) or "Minimum 1 USD" (a buy; the quote token), while
+     the amount is typed and on a press, which sends nothing. A limit
+     order keeps "Minimum 0.001224 BTC at this price". (A market order on
+     the Margin account goes as a limit order, plugin.schema's `take` has
+     no mode, and stays held as one. Stage 2 is not open.)
+   - the terminal (`cli-view/src/model.rs`, `refused_words`): the same
+     words, in the form's line and on Enter. Before this the terminal said
+     "Amount too small" for either kind and never said the limit order's
+     minimum, which it had read all along; it says that one now too
+     ("Minimum 0.002 issuer.#1 at this price").
+   - the dummy hooks say the same figure (`hooks-dummy.ts`; the option
+     `minTake`), and refuse by the figure they say.
+
+3. THE SERVICE'S OWN READ SAYS IT TOO. `ex+1`'s `quote` has the same field
+   at its end (`leastTake`, a number; `query-service/src/lib.rs`: the
+   service's `math::least_take` of the configuration's figure and the
+   precision of the token the side pays with). The join compares the
+   plugin's quote with the service's, field by field, by the page's own
+   query text (`tests/src/join/fold.rs`,
+   `the_services_quote_and_the_plugins_own_say_the_same`): with the field
+   in the page's query and not in the service's answer that test was red
+   (the first run of the suites for this commit). Now the figure the
+   plugin says is held against the service's on the tester's chain, for
+   twelve orders.
+
+WHAT THE FIGURE IS NOT: the least AMOUNT to type. It is of what is handed
+over, and the fee is on top of the amount: a sale of 0.0000997 BTC at a fee
+of 0.3 % hands over 0.0001 and is taken. And it is measured by the FILL: an
+amount over the figure that fills only in part (its worst price, the level
+limit) can still be under it, and is then said the same words.
+
+FILES WRITTEN AGAIN by their own tests (`PSIO_WRITE_FIXTURES=1`):
+`api/schema.bin`, `api/schema.graphql` (the field and its description),
+`ui/src/queries/answers.fixture.json` (the quote's request and answer).
+The schema test first, then the page's: the page's queries are prepared
+against the file the first one writes.
+
+TESTS. `tests/intents.rs`,
+`a_take_under_the_chains_least_is_refused_as_it_is_typed_and_the_figure_follows_its_event`:
+the figure at the chain's own (1), then 10,000 by the event for a sale
+(base, four places) and 100 for a purchase (quote, two places: one whole
+token). `cli-view/tests/screen.rs`,
+`an_amount_too_small_is_said_with_what_is_enough_and_is_not_sent`: a
+market sale, a market purchase and a limit order, each said with its
+figure and none asked of the plugin; then the limit order of an amount the
+market would not take is placed, and a market sale of one whole token is
+taken. The page: `app.test.tsx` (0.0005 BTC: a limit order says its
+minimum, the market order is sold; 0.00005 BTC: "Minimum 0.0001 BTC", a
+press sends nothing; a purchase under a dollar: "Minimum 1 USD"; the
+two-token test: "Minimum 0.0001 BTC" for 3 PSI), `hooks-dummy.test.ts`
+(the figure by side, by the option, held to one whole token, and at no
+figure one atom), `hooks-live.test.ts` (the page reads both figures of the
+plugin's answer as whole numbers of atoms). The service's side, on the
+tester: `direct::the_least_take_is_the_configurations_held_to_one_whole_token`
+(the read's `leastTake`: 10,000 for a sell and 100 for a buy on tokens of 8
+and 2 places; 50 and 50 once `ex` sets 50) and the join's comparison.
+
+RED FIRST: the page's new test, before the form changed, at the market
+sale of 0.0005 BTC: `expected 'Minimum 0.001227 BTC at this price' to be
+''`.
+
+PLANTED in the implementation alone, each run by itself, each put back
+byte for byte, each red (26):
+- the query service (2): the other token's precision (the direct test: a
+  sell says 100 and a buy 10,000; and the join: the two quotes part); the
+  default where the configuration says otherwise (10,000 and 100 where 50
+  and 50 are set).
+- the plugin's preview (3): the other token's precision (a sale says 100,
+  not 10,000); the default where the chain says otherwise (10,000, not 1);
+  the figure not held to one whole token (a purchase says 10,000, not 100).
+- the terminal (8): a sale read with the quote's places; a purchase read
+  with the base's; the two tokens' names crossed; a purchase said with no
+  figure; a market order said the limit order's minimum; the figure not
+  kept from the answer; the limit order's minimum not said; a too-small
+  order sent all the same.
+- the form (8): a market order held by the limit order's minimum (the
+  form as it was); held by it only while typed; only on the press; the
+  figure read with the other token's places ("Minimum 1 BTC"); the other
+  side's token named; the press saying no figure; the typed line saying no
+  figure; a limit order said the least take.
+- the dummy (3): the other token's precision; the default where the option
+  says otherwise; not held to one whole token.
+- the page's reading of the plugin (2): the figure read as a small number
+  (not a whole number of atoms of any size); the page's query not asking
+  it.
+
+NOT RUN for this: any walk, in a browser or on a chain (the walks come at
+the end of point 6; the mock walk has no market order under either
+minimum). The page shown to people (`ui/mock-dist`) is not built again.

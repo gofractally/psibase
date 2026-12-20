@@ -544,12 +544,14 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     type Plan = { q: Quote; t: TakenOf<Lv> | null; g: Price | null; mq: MarginQuote };
     function plan(order: OrderInput, atLeast: Quantity | null): Plan {
         const m = markets.get(order.market);
-        const q: Quote = { base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: order.amount, minimum: 0n, reach: null, refused: null };
+        const q: Quote = { base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: order.amount, minimum: 0n, least_take: 0n, reach: null, refused: null };
         const mq: MarginQuote = { earning: null, borrowed: null, ratio_after: null, line: null, refused: null };
         if (!m) return { q: { ...q, refused: "no market" }, t: null, g: null, mq };
         const bp = tok(m.base).precision, buy = order.side === "BUY", book = buy ? m.asks : m.bids, mg = order.mode === "MARGIN"; // prettier-ignore
         const pool = { base: m.X, quote: m.Y, k: m.K };
         q.reach = reach(book, MAX_LEVELS);
+        // (the least a market order hands over, the fee with it, in the token it pays with)
+        q.least_take = leastTake(minTake, tok(buy ? m.quote : m.base).precision);
         let t: TakenOf<Lv> | null = null;
         const refuse = (text: string) => void (q.refused ??= text);
         if (mg && !stage2) refuse("margin not open");
@@ -566,8 +568,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             Object.assign(q, { base: t.base, quote: t.quote, fee: t.fee, levels: t.levels, returned: t.left });
             if (order.amount > 0n && t.base < atLeast) refuse("filled too little");
             else if (order.amount > 0n && t.base === 0n) refuse("nothing done");
-            // (what it hands over, the fee with it, in the token it pays with)
-            else if (order.amount > 0n && (buy ? t.quote : t.base) + t.fee < leastTake(minTake, tok(buy ? m.quote : m.base).precision)) refuse("order too small");
+            else if (order.amount > 0n && (buy ? t.quote : t.base) + t.fee < q.least_take) refuse("order too small");
         } else {
             if (order.expires !== null && order.expires <= now()) refuse("expired");
             if (order.amount > 0n && tooSmall(order.amount, g, bp)) refuse("order too small");

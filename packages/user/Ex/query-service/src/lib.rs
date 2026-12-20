@@ -442,6 +442,10 @@ mod service {
         minimum: u64,
         reach: Option<Price>,
         refused: Option<String>,
+        /// The least a market order on this side must hand over, its fee
+        /// with it, in atoms of the token it pays with (actions.md rule 9:
+        /// the configuration's figure, held to one whole token).
+        least_take: u64,
     }
 
     #[derive(SimpleObject)]
@@ -988,6 +992,7 @@ mod service {
             let mut out = Quote {
                 reach: reach_of(o.market, o.side),
                 minimum: back.map_or(0, |g| math::minb(bp, g)),
+                least_take: math::least_take(config().min_take, if buy { act.m.qp } else { bp }),
                 ..Default::default()
             };
             // What the order takes from the spot row: the trade and what rests.

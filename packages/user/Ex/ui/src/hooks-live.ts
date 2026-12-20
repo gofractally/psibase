@@ -57,7 +57,7 @@ const orderArg = (o: H.OrderInput): Methods["place_limit"]["args"]["order"] => (
 }); // prettier-ignore
 
 const NOT_OPEN = "margin not open";
-const NO_QUOTE: H.Quote = { base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, reach: null, refused: null };
+const NO_QUOTE: H.Quote = { base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, least_take: 0n, reach: null, refused: null };
 const notOpen = (): Promise<H.Receipt> => Promise.resolve({ state: "REFUSED", id: null, refused: NOT_OPEN });
 /** A stage 2 query on a network without stage 2: answered once, with what an account without margin has. */
 const fixed =

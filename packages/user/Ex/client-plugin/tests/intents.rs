@@ -1168,6 +1168,10 @@ fn the_interface_has_no_method_that_reads() {
 /// with `order too small`. What the form is told as the amount is typed is that same word, by the chain's OWN
 /// figure: the one the configuration's query answered, and the one its event says once `ex` changes it (no
 /// read). BASE has four places and QUOTE two; the fee is 0.3%: a sell of 9,970 hands over 9,970 + 30.
+///
+/// THE FIGURE IS SAID with every quote (`leastTake`), for a view to say what is enough: of the token the
+/// side pays with (a sell: base, 10,000 atoms; a buy: quote, one whole token of two places, 100 atoms), by
+/// the chain's figure and not the default.
 #[test]
 fn a_take_under_the_chains_least_is_refused_as_it_is_typed_and_the_figure_follows_its_event() {
     let text = std::fs::read_to_string(concat!(
@@ -1200,12 +1204,14 @@ fn a_take_under_the_chains_least_is_refused_as_it_is_typed_and_the_figure_follow
         (None, 9_969, 30),
         "{q}"
     );
+    assert_eq!(number(&q["leastTake"]), 1, "the chain's figure: {q}");
     // `ex` sets the service's default. The quote that is open is answered again, by the event alone.
     host.act("ex", Action::SetMinTake { n: 10_000 }).unwrap();
     host.reads.clear();
     host.block();
     let q = newest(&mut host, small);
     assert_eq!(q["refused"].as_str(), Some("order too small"), "{q}");
+    assert_eq!(number(&q["leastTake"]), 10_000, "a sale pays in base: {q}");
     assert!(
         host.reads.is_empty(),
         "the figure is the event's: {:?}",
@@ -1225,6 +1231,11 @@ fn a_take_under_the_chains_least_is_refused_as_it_is_typed_and_the_figure_follow
     let under = host.watch(asked("BUY", 40, (1_000, 1)));
     let q = newest(&mut host, under);
     assert_eq!(q["refused"].as_str(), Some("order too small"), "{q}");
+    assert_eq!(
+        number(&q["leastTake"]),
+        100,
+        "a purchase pays in quote: {q}"
+    );
     host.unwatch(under);
     let over = host.watch(asked("BUY", 60, (1_000, 1)));
     let q = newest(&mut host, over);

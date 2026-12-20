@@ -193,6 +193,25 @@ fn the_least_take_is_the_configurations_held_to_one_whole_token(chain: Chain) ->
         } })
     };
     assert_eq!(says(&b), said(10_000));
+    // The read of an order says the least itself (`leastTake`), of the token
+    // its side pays with: a sell in base (8 places: the figure), a buy in
+    // quote (2 places: one whole token).
+    let least = |b: &Bench, side: &str| {
+        let order = format!(
+            "{{ market: {market}, side: {side}, amount: 1, limit: {{ quote: 1, base: 1 }} }}"
+        );
+        super::queries::ask(
+            &b.chain,
+            None,
+            &format!("{{ public {{ quote(order: {order}, atLeast: 0) {{ leastTake }} }} }}"),
+        )
+        .unwrap()["public"]["quote"]["leastTake"]
+            .clone()
+    };
+    assert_eq!(
+        (least(&b, "SELL"), least(&b, "BUY")),
+        (serde_json::json!(10_000), serde_json::json!(100))
+    );
     let (any_buy, any_sell) = (ratio(u64::MAX, 1), ratio(1, u64::MAX));
     let too_small = Some("order too small");
     // A buy of 97 costs 98 and a fee of 1: 99 quote atoms, under one whole
@@ -242,6 +261,10 @@ fn the_least_take_is_the_configurations_held_to_one_whole_token(chain: Chain) ->
     assert_eq!(b.set_min_take(bob, 1).refused.as_deref(), Some("not owner"));
     b.set_min_take(EX, 50).ok();
     assert_eq!(says(&b), said(50));
+    assert_eq!(
+        (least(&b, "SELL"), least(&b, "BUY")),
+        (serde_json::json!(50), serde_json::json!(50))
+    );
     assert_eq!(
         b.take(bob, market, 0, 0, 48, any_buy, 0).refused.as_deref(),
         too_small

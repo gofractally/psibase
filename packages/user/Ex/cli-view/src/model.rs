@@ -329,7 +329,10 @@ pub struct Quoted {
     pub rests_at: Option<P>,
     pub rests: u64,
     pub returned: u64,
+    /// The smallest limit order at its price, base atoms.
     pub minimum: u64,
+    /// The least a market order on this side hands over, atoms of the token it pays with.
+    pub least_take: u64,
     pub refused: Option<String>,
 }
 
@@ -981,6 +984,7 @@ impl Model {
                     rests: q.rests,
                     returned: q.returned,
                     minimum: q.minimum,
+                    least_take: q.least_take,
                     refused: q.refused,
                 });
             }),
@@ -1298,12 +1302,7 @@ impl Model {
                 }
                 .to_string(),
             ),
-            (
-                _,
-                Some(Quoted {
-                    refused: Some(why), ..
-                }),
-            ) => Some(words(why)),
+            (_, Some(q)) => refused_words(self, m, q),
             _ => None,
         };
         if let Some(why) = refused {
@@ -1996,6 +1995,33 @@ fn market_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     out.push("  p   Pool".into());
 }
 
+/// Why the order in the form is refused, in a person's words (the page's, components/form.tsx); none: it is
+/// not. An amount that is too small is said with WHAT IS ENOUGH: a limit order's minimum at its price (one
+/// grid position, in base); a market order's least, which is of what it hands over with its fee, in the
+/// token it pays with (a sell: base; a buy: quote).
+fn refused_words(model: &Model, m: &OpenMarket, q: &Quoted) -> Option<String> {
+    let why = q.refused.as_deref()?;
+    let (f, px) = (&model.order, Px::of(&m.row));
+    Some(match (why, f.market, f.sell) {
+        ("order too small", true, true) => format!(
+            "Minimum {} {}",
+            amount(q.least_take, px.bp, px.bp),
+            model.token_label(&m.row.base)
+        ),
+        ("order too small", true, false) => format!(
+            "Minimum {} {}",
+            amount(q.least_take, px.qp, px.qp),
+            model.token_label(&m.row.quote)
+        ),
+        ("order too small", false, _) if q.minimum > 0 => format!(
+            "Minimum {} {} at this price",
+            amount(q.minimum, px.bp, px.bp),
+            model.token_label(&m.row.base)
+        ),
+        _ => words(why),
+    })
+}
+
 fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     let px = Px::of(&m.row);
     let (base, quote) = (
@@ -2081,8 +2107,8 @@ fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
                 amount(q.returned, px.bp, px.bp)
             ));
         }
-        if let Some(why) = &q.refused {
-            out.push(format!("  {}", words(why)));
+        if let Some(why) = refused_words(model, m, q) {
+            out.push(format!("  {why}"));
         }
     }
     out.push(String::new());

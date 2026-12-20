@@ -1078,9 +1078,10 @@ whose amount its own comment says is not set) and why it is a figure of the conf
   "Amount too small" (the words `order too small` already had); a press sends nothing and says
   the same. The dummy hooks refuse such a take by the same rule (`lib/price.ts` `leastTake`;
   the figure is the dummy's option `minTake`, 10,000 unless a test sets it). The terminal says
-  "Amount too small" where it says a refusal. NOT BUILT: the least as a figure on the page
-  ("Minimum 0.0001 BTC"): the plugin's `Quote` has no such figure; it would be one more field
-  of it. Said to the coordinator with this commit.
+  "Amount too small" where it says a refusal. (BUILT IN THE NEXT COMMIT, by the coordinator's
+  answer: the figure is said, "Minimum 0.0001 BTC", by one more field of the plugin's `Quote`,
+  and a market order is held by this least alone on the page and the terminal. See
+  `client-plugin/CONTRACT-NOTES.md`, section 14. Nothing of `service/` changed for it.)
 - **Tests.** `math::tests::the_least_take_is_the_figure_held_to_one_whole_token`;
   `direct::the_least_take_is_the_configurations_held_to_one_whole_token` (on a chain: 8 and 2
   decimals; the query's `minTake` and both precisions; a buy one atom under one whole quote

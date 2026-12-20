@@ -173,6 +173,9 @@ describe("each query of the contract is one prepared live query, and its answer 
     it("a preview: where it rests is a grid price, the typed price an exact fraction", () => {
         const quote = answered("quote", opens.quote() as H.Live<H.Quote>).value;
         expect([typeof quote.rests, typeof quote.at_most, typeof quote.levels, quote.refused]).toEqual(["bigint", "bigint", "number", null]);
+        // (The two figures the form says, whole numbers of atoms: a limit order's minimum and a market order's least.)
+        const figures = cases.quote.data.quote as { minimum: number; leastTake: number };
+        expect([quote.minimum, quote.least_take, figures.minimum > 0 && figures.leastTake > 0]).toEqual([big(figures.minimum), big(figures.leastTake), true]);
         expect(Object.keys(quote.rests_at!).sort()).toEqual(["m", "x"]);
         const parsed = answered("parse-price", hooks.parse_price(1, "SELL", "205.5")).value!;
         expect(parsed.limit.quote * 1000n).toBe(parsed.limit.base * 2055n);
@@ -291,7 +294,7 @@ describe("a live query", () => {
         for (const query of host.opened) query.onItem({ block: 9, pending: false, followed: true, answer: new Uint8Array([2]) });
         expect(quotes.length).toBe(1);
         expect(quotes[0].refused?.length).toBeGreaterThan(0);
-        expect({ ...quotes[0], refused: null }).toEqual({ base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, reach: null, refused: null });
+        expect({ ...quotes[0], refused: null }).toEqual({ base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, least_take: 0n, reach: null, refused: null });
         expect(prices).toEqual([null]);
         // (And the plugin's own answers are what they were.)
         host.opened[0].onItem({ block: 9, pending: false, followed: true, answer: bytes(cases.quote.answer) });

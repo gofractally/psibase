@@ -980,7 +980,7 @@ fn the_services_quote_and_the_plugins_own_say_the_same(chain: Chain) -> Result<(
         ("BUY", 1, 150, 100, "STANDARD", None),
     ];
     const FIELDS: &str =
-        "base quote fee atMost levels restsAt { m x } rests returned minimum reach { m x } refused";
+        "base quote fee atMost levels restsAt { m x } rests returned minimum leastTake reach { m x } refused";
     let mut differences = Vec::new();
     for (side, amount, quote, base, kind, at_least) in orders {
         let least = at_least

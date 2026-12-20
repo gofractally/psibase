@@ -310,6 +310,13 @@ shape! {
         pub minimum: u64,
         pub reach: Option<Price>,
         pub refused: Option<String>,
+        /// The least a MARKET order on this side must hand over, its fee
+        /// with it, in atoms of the token it pays with (BUY: the quote
+        /// token; SELL: the base token): the service's figure, held to
+        /// one whole token of that token. One that would hand over less
+        /// is refused `order too small`. A limit order is not held by it
+        /// (it has `minimum`).
+        pub least_take: u64,
     }
 }
 

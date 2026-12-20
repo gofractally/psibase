@@ -424,6 +424,74 @@ fn what_the_preview_refuses_is_said_in_the_pages_words_and_not_sent() {
     assert_eq!(open.model.message, "Order placed");
 }
 
+/// AN AMOUNT THAT IS TOO SMALL IS SAID WITH WHAT IS ENOUGH, in the page's words, and is not sent. A market
+/// order is held by the exchange's least ALONE: what it hands over with its fee, in the token it pays with,
+/// held to one whole token (the base has four places: 10,000 atoms; the quote two: 100). A limit order is
+/// held by the minimum of its price, in base, and not by that least.
+#[test]
+fn an_amount_too_small_is_said_with_what_is_enough_and_is_not_sent() {
+    let mut open = Open::new();
+    // (This host's chain starts with the figure at one atom: `ex` sets the service's own default.)
+    open.host
+        .act("ex", Action::SetMinTake { n: 10_000 })
+        .unwrap();
+    open.block();
+    // A market sale of half a token of the base.
+    open.keys("Enter s t").typed("0.5").press("Tab").typed("15");
+    assert!(
+        open.text().contains("\n  Minimum 1 issuer.#1\n"),
+        "{}",
+        open.text()
+    );
+    open.press("Enter");
+    assert_eq!(open.model.message, "Minimum 1 issuer.#1");
+    // A market purchase that would pay 0.80 of the quote: under one whole token of it.
+    open.keys("Esc b t")
+        .typed("0.004")
+        .press("Tab")
+        .typed("1000");
+    assert!(
+        open.text().contains("\n  Minimum 1 issuer.#2\n"),
+        "{}",
+        open.text()
+    );
+    open.press("Enter");
+    assert_eq!(open.model.message, "Minimum 1 issuer.#2");
+    // A LIMIT order under the minimum of its price (at 100.00 one grid position is 0.002) says that minimum.
+    open.keys("Esc b").typed("0.0005").press("Tab").typed("100");
+    assert!(
+        open.text()
+            .contains("\n  Minimum 0.002 issuer.#1 at this price\n"),
+        "{}",
+        open.text()
+    );
+    open.press("Enter");
+    assert_eq!(open.model.message, "Minimum 0.002 issuer.#1 at this price");
+    assert_eq!(
+        (open.asked, open.sent().len()),
+        (0, 0),
+        "what is too small is not asked of the plugin at all"
+    );
+    // The limit order is not held by the least of a market order: the 0.004 that could not be bought at the
+    // market (it would pay 0.40) is placed at 100.00.
+    open.keys("Esc b")
+        .typed("0.004")
+        .press("Tab")
+        .typed("100")
+        .press("Enter");
+    assert_eq!(
+        (open.sent(), open.model.message.as_str()),
+        (vec!["placeLimit".to_string()], "Order placed")
+    );
+    // And a market sale that hands over one whole token with its fee is taken.
+    open.keys("Esc s t")
+        .typed("1")
+        .press("Tab")
+        .typed("15")
+        .press("Enter");
+    assert_eq!(open.sent(), ["placeLimit", "take"]);
+}
+
 #[test]
 fn an_open_order_is_cancelled_and_what_it_earned_is_collected_from_the_orders_tab() {
     let mut open = Open::new();
