@@ -68,9 +68,10 @@
 //   #signed-missed-asked   one was, and an app's page reads the record: Home's question stands over the notice
 //   #host-ask, #role-approve, #role-layer, #role-refused (each also with -long): what the dock itself asks a person
 //                          to approve, as pictures (approvals-mock.ts)
-//   #question, #question-bar, #question-reasons (the second also with -long): an app's page asks for another app's
-//                          answer, Home's window with that app's page, and how each way the question ends is said to
-//                          the page that asked (question-mock.ts)
+//   #question, #question-bar, #question-reasons, #question-blocked (the second and the last also with -long): an
+//                          app's page asks for another app's answer, Home's window with that app's page, how each
+//                          way the question ends is said to the page that asked, and Home's line over a blocked app
+//                          (question-mock.ts)
 import { approvalsState } from "./approvals-mock";
 import { namedApp } from "./arrive";
 import { mountBackground } from "./background";
@@ -821,3 +822,5 @@ settingsUi.mount($("settings"));
 draw();
 toState();
 document.documentElement.dataset.ready = "1";
+// (Heard after the press was acted on, as Home's page hears it: a press elsewhere takes Home's line over a blocked app away. question-mock.ts.)
+document.addEventListener("click", (event) => asks.pressed(event));

@@ -10,7 +10,7 @@
 // offer's two presses is the filled one. A person who walks to a press with Tab presses it as any button is pressed.
 //
 // What the dock's page and the mock both draw: this file is given the elements and names no document of its own.
-import { blockWords } from "./arrive";
+import { blockWords, blockedWords } from "./arrive";
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
 
@@ -49,4 +49,14 @@ export const offerBar = (el: El, asker: { app: string; name: string }, narrow: b
         el("button", { class: "press quiet", type: "button", "data-do": "block-yes" }, words.block),
         el("button", { class: "press quiet", type: "button", "data-do": "block-no" }, words.no),
     ];
+};
+
+/**
+ * THE DOCK'S ONE LINE OVER A BLOCKED APP THAT ASKED (arrive.ts `blockedWords`), as the bar says it: quiet, the dock's
+ * own sentence and the press that lets the app ask again (`asks-allow`, the press of the row in Settings). Nothing the
+ * app said is in it.
+ */
+export const blockedLine = (el: El, asker: { app: string; name: string }, narrow: boolean): Node[] => {
+    const words = blockedWords(asker, narrow);
+    return [el("span", { class: "grow", id: "blocked-said", role: "status" }, words.said), el("button", { class: "press quiet", type: "button", "data-do": "asks-allow", "data-app": asker.app }, words.allow)];
 };

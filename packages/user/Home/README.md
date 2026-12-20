@@ -177,7 +177,16 @@ Each with the alternative that was not taken.
    (`question-window.ts`); the title and the close stay in sight and
    pressable. Neither of its presses is the filled one, drawing it moves no
    focus, and Escape with the offer up is "Not now": the question stays. Blocked, A's requests are answered at
-   once as undecided and nothing is shown; what A has up comes down. The
+   once as undecided and no question is shown; what A has up comes down.
+   A BLOCKED APP IS NOT SILENT: the first time since the dock's page
+   loaded that a blocked app in front asks, the dock's bar says so in one
+   quiet line ("@A is blocked from making requests.") with "Allow again",
+   the press of its row in Settings. Once for an app, never at every
+   request. The line goes at "Allow again", at a press elsewhere in the
+   dock's own page, and when A leaves the front; a press inside A's own
+   page is not the dock's to see, so A's next request stands for it where
+   it is not "again at once" (`question-ends.ts`). Nothing A said is in
+   the line. The
    block is one of the account's settings (`asks`, read through the one
    filter at every request, so "Allow again" in Settings holds from the next
    request with nothing loaded again), and it goes when A leaves the

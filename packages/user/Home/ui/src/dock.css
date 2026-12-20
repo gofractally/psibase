@@ -346,6 +346,8 @@ body[data-width="narrow"] #ask .ask-x { width: 44px; height: 44px; }
 body[data-width="narrow"] #ask > #bar { width: 100%; border-left: 0; border-right: 0; }
 /* (The offer to block an app that asked again at once: the dock's own sentence, and two presses of which neither is the filled one.) */
 #bar #block-offer b { font-weight: 600; }
+/* (The dock's one line over a blocked app that asked: quiet, and its press is not the filled one.) */
+#bar #blocked-said { color: var(--soft); }
 /* What allowing means, in the dock's question about a host for an app's files: a line of its own under the question, in sight. */
 #bar #host-means { display: block; margin-top: 6px; color: var(--soft); font-size: 12.5px; line-height: 1.4; }
 /* (A phone has no room for the question beside its answers: the question on rows of its own, the two answers under it, side by side.) */

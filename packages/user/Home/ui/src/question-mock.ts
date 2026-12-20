@@ -14,12 +14,15 @@
 //   #question-bar-long   the same, long
 //   #question-reasons    the page of the app that asks lists, for each of the four ways a question ends with nothing
 //                        decided, the word it is handed
+//   #question-blocked    the account blocked the app that asks, and it has asked nothing since the page loaded: its
+//                        first press brings the dock's one line over it, with "Allow again"
+//   #question-blocked-long  the same, long
 import type { Undecided } from "@psibase/common-lib/messaging";
 
 import { askingWords } from "./arrive";
 import { type Question, questionEnds } from "./question-ends";
 import "./question-mock.css";
-import { coverStage, offerBar, placeBar } from "./question-window";
+import { blockedLine, coverStage, offerBar, placeBar } from "./question-window";
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
 
@@ -211,11 +214,13 @@ export const questionMock = (m: QuestionMockDeps) => {
     return {
         /** The state the fragment names; one that names none of this file's: what was up of them is gone. */
         state(hash: string) {
-            const [, word, long] = /^#question(-bar|-reasons)?(-long)?$/.exec(hash) ?? [];
+            const [, word, long] = /^#question(-bar|-reasons|-blocked)?(-long)?$/.exec(hash) ?? [];
             const stage = $("stage");
             if (up && stage) coverStage(stage, false, m.free);
             for (const one of made) one.remove();
             made = [];
+            // (As a page loaded anew: nothing was said of any app yet.)
+            rule.forget();
             up = undefined;
             asks = undefined;
             calls = [];
@@ -241,6 +246,8 @@ export const questionMock = (m: QuestionMockDeps) => {
             m.frame(asker)?.querySelector("#mock-asker")?.remove();
             m.show(asker);
             seenFront = m.front();
+            // (The account's own word, from its settings: the app that asks is blocked.)
+            if (word === "-blocked") asks = { [asker]: false };
             if (word === "-bar") {
                 // (Its question, closed by the person, and its next one at once: Home's own two seconds are not over.)
                 call();
@@ -265,7 +272,8 @@ export const questionMock = (m: QuestionMockDeps) => {
             const said = rule.bar();
             // (Drawn again only when it says something else: a press on its way in it is not cut off.)
             const is = said ? `${said.kind} ${said.askerApp} ${narrow}` : "";
-            if (is !== barIs) bar.replaceChildren(...(said?.kind === "offer" ? offerBar(el, { app: said.askerApp, name: m.nameOf(said.askerApp) }, narrow) : []));
+            const named = said ? { app: said.askerApp, name: m.nameOf(said.askerApp) } : undefined;
+            if (is !== barIs) bar.replaceChildren(...(!said || !named ? [] : said.kind === "offer" ? offerBar(el, named, narrow) : said.kind === "blocked" ? blockedLine(el, named, narrow) : []));
             barIs = is;
             bar.hidden = !said;
             placeBar(bar, ask, stage, !ask.hidden && !bar.hidden);
@@ -276,12 +284,25 @@ export const questionMock = (m: QuestionMockDeps) => {
         click(target: Element): boolean {
             if (!on) return false;
             if (target.closest("#mock-withdraw")) return call(), true;
-            const pressed = target.closest<HTMLElement>("#ask [data-do], #bar [data-do]")?.dataset.do;
+            const press = target.closest<HTMLElement>("#ask [data-do], #bar [data-do]");
+            const pressed = press?.dataset.do;
             if (pressed === "ask-close") rule.closed();
             else if (pressed === "block-yes") rule.block();
             else if (pressed === "block-no") rule.notNow();
+            else if (pressed === "asks-allow" && press?.dataset.app) rule.allow(press.dataset.app);
             else return false;
             return true;
+        },
+        /**
+         * A press anywhere in the page, heard after it was acted on: one that is not in the dock's bar takes the line
+         * over a blocked app away. NOT ONE INSIDE AN APP'S OWN PAGE: on a network that page is another site's in a
+         * frame, and its presses are not the dock's to see (here it is a stand-in in this document).
+         */
+        pressed(event: MouseEvent) {
+            const bar = $("bar");
+            const path = event.composedPath();
+            if (!on || !bar || path.includes(bar) || path.some((node) => node instanceof Element && node.classList.contains("mock-frame"))) return;
+            rule.pressedElsewhere();
         },
         /** A key in the page: true where it was this file's (Escape: the bar's offer first, then the window). */
         key(event: KeyboardEvent): boolean {

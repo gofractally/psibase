@@ -16,6 +16,13 @@
 //   "cannot-show"  it was never put up: the page that asked is not in front, or the app whose answer is needed has no
 //                  page the dock may frame.
 //
+// A BLOCKED APP IS NOT SILENT: the first time since this page loaded that a blocked app IN FRONT asks, the dock's bar
+// says so in one line of its own, with the press that lets the app ask again (arrive.ts `blockedWords`). ONCE FOR AN
+// APP, never at every request. It goes at "Allow again", at a press elsewhere in the dock's own page, and when the
+// app leaves the front. A PRESS INSIDE THE APP'S OWN PAGE IS NOT THE DOCK'S TO SEE: the app's next request stands
+// for it, where it is not "again at once" (the dock's two seconds, measured from the app's last request: an app that
+// asks twice at one press has not taken the line away in the moment it came).
+//
 // ONLY HOW goes on from here (to the supervisor, on the channel of the page that asked): which request and whose it
 // was stay with the dock, and nothing a page or a plugin said is in the word.
 //
@@ -27,7 +34,7 @@
 // the dock knows and what to call, by the dock's page and by the mock alike.
 import type { Undecided } from "@psibase/common-lib/messaging";
 
-import { askRuling, refusedForNotInstalled } from "./arrive";
+import { ASK_AGAIN_MS, askRuling, refusedForNotInstalled } from "./arrive";
 import { asksAllowing, asksBlocking, mayAsk } from "./desk";
 
 /** A request for the person's decision: `app`'s plugin, its own id for it, and the app and channel of the page whose call waits (carry.ts `Asked`). */
@@ -38,8 +45,10 @@ export type Question = { app: string; request: string; askerApp: string; channel
  *   "offer"    it asked again at once: the dock offers to block it (arrive.ts `blockWords`).
  *   "refused"  a question was not put up because the app whose answer is needed is not one of the account's
  *              (arrive.ts `refusedWords`).
+ *   "blocked"  the account blocked its requests and it asked: said once, with "Allow again" (arrive.ts
+ *              `blockedWords`).
  */
-export type AskBar = { kind: "offer"; askerApp: string } | { kind: "refused"; app: string; askerApp: string };
+export type AskBar = { kind: "offer"; askerApp: string } | { kind: "refused"; app: string; askerApp: string } | { kind: "blocked"; askerApp: string };
 
 export type QuestionDeps<Q extends Question> = {
     /** The question whose window is up; undefined: none. */
@@ -81,6 +90,8 @@ export type QuestionEnds<Q extends Question> = {
     allow(app: string): void;
     /** The person's press on OK under the word that an app is not installed. */
     refusedOk(): void;
+    /** A press in the dock's own page that is not in its bar: the line over a blocked app has been seen, and goes. */
+    pressedElsewhere(): void;
     /** `front` comes to the front (undefined: the dock's own screen): what the bar said of another app is over. */
     goes(front: string | undefined): void;
     /**
@@ -111,6 +122,9 @@ export const questionEnds = <Q extends Question>(deps: QuestionDeps<Q>): Questio
     const askedAt = new Map<string, number>();
     let offer: { askerApp: string } | undefined;
     let refused: { app: string; askerApp: string } | undefined;
+    /** The line over a blocked app that asked, and when that app last asked; and the apps it was said of since this page loaded: once each. */
+    let blocked: { askerApp: string; last: number } | undefined;
+    const toldBlocked = new Set<string>();
 
     const ends = (how: Undecided | undefined) => {
         const was = deps.up();
@@ -124,7 +138,8 @@ export const questionEnds = <Q extends Question>(deps: QuestionDeps<Q>): Questio
     const bar = (): AskBar | undefined => {
         const front = deps.front();
         if (offer) return offer.askerApp === front ? { kind: "offer", askerApp: offer.askerApp } : undefined;
-        return refused && refused.askerApp === front ? { kind: "refused", ...refused } : undefined;
+        if (refused && refused.askerApp === front) return { kind: "refused", ...refused };
+        return blocked && blocked.askerApp === front ? { kind: "blocked", askerApp: blocked.askerApp } : undefined;
     };
     const notNow = () => {
         offer = undefined;
@@ -149,7 +164,25 @@ export const questionEnds = <Q extends Question>(deps: QuestionDeps<Q>): Questio
             const at = deps.now();
             const now = { asking: !!up, active: deps.front(), loaded: deps.loaded, mayShow: deps.mayShow, mayAsk: (app: string) => mayAsk({ asks: deps.asks() }, app), last: askedAt.get(asked.askerApp), at };
             const ruling = askRuling(asked, now);
-            if (ruling.does === "blocked") return deps.undecided(asked, notShownHow(ruling.does));
+            if (ruling.does === "blocked") {
+                // (An offer to block it that was still up is over: the account's word, written elsewhere meanwhile, says it is blocked.)
+                if (offer?.askerApp === asked.askerApp) offer = undefined;
+                if (blocked?.askerApp === asked.askerApp) {
+                    // (Its next request after two seconds of quiet stands for the person's press in the app's own
+                    // page, which the dock does not see: the line has been seen. A request at once is the same press.)
+                    if (at - blocked.last < ASK_AGAIN_MS) blocked.last = at;
+                    else {
+                        blocked = undefined;
+                        deps.draw();
+                    }
+                } else if (asked.askerApp === deps.front() && !toldBlocked.has(asked.askerApp)) {
+                    // A BLOCKED APP IS NOT SILENT: said once since this page loaded, over the app while it is in front.
+                    toldBlocked.add(asked.askerApp);
+                    blocked = { askerApp: asked.askerApp, last: at };
+                    deps.draw();
+                }
+                return deps.undecided(asked, notShownHow(ruling.does));
+            }
             if (ruling.does !== "no") askedAt.set(asked.askerApp, at);
             // IT ASKED AGAIN AT ONCE: the dock's own small bar offers to block it. The request itself is treated as
             // any other is.
@@ -175,15 +208,22 @@ export const questionEnds = <Q extends Question>(deps: QuestionDeps<Q>): Questio
         notNow,
         allow(app) {
             deps.putAsks(asksAllowing(deps.asks(), app));
+            if (blocked?.askerApp === app) blocked = undefined;
             deps.draw();
         },
         refusedOk() {
             refused = undefined;
             deps.draw();
         },
+        pressedElsewhere() {
+            if (!blocked) return;
+            blocked = undefined;
+            deps.draw();
+        },
         goes(front) {
             if (refused && front !== refused.askerApp) refused = undefined;
             if (offer && front !== offer.askerApp) offer = undefined;
+            if (blocked && front !== blocked.askerApp) blocked = undefined;
             // (The dock's own screen: what each app asked before it is no longer "again at once".)
             if (front === undefined) askedAt.clear();
         },
@@ -198,10 +238,14 @@ export const questionEnds = <Q extends Question>(deps: QuestionDeps<Q>): Questio
             // (The app a question was not put up for is installed now, or the app that asked is gone: nothing to say.)
             if (refused && (deps.mayShow(refused.app) || !deps.mayShow(refused.askerApp))) refused = undefined;
             if (offer && !deps.mayShow(offer.askerApp)) offer = undefined;
+            if (blocked && !deps.mayShow(blocked.askerApp)) blocked = undefined;
         },
         forget() {
             refused = undefined;
             offer = undefined;
+            // (Another account has its own word on each app, and its own turn to be told of it.)
+            blocked = undefined;
+            toldBlocked.clear();
         },
         escape(offerShown) {
             if (offerShown && bar()?.kind === "offer") return notNow(), true;

@@ -2,7 +2,7 @@
 // and the mock give it what they know and what to call; here a stand-in does, and records what it was told to do.
 import { describe, expect, it } from "vitest";
 
-import { ASK_AGAIN_MS } from "./arrive";
+import { ASK_AGAIN_MS, blockWords, blockedWords } from "./arrive";
 import { type Question, questionEnds } from "./question-ends";
 
 /** ex's page (the app in front) made a call that needs tokens' answer: tokens' request `request`. */
@@ -110,7 +110,7 @@ describe("how a question ends with nothing decided, as the page that asked is to
         expect(h.q.bar()).toBeUndefined();
     });
 
-    it("blocked: the account blocked the app's requests; every request is answered `blocked`, nothing goes up and nothing is offered", () => {
+    it("blocked: the account blocked the app's requests; every request is answered `blocked`, nothing goes up and no block is offered: the bar says that it is blocked", () => {
         const h = made();
         h.state.asks = { ex: false };
         h.q.arrives(asked("a"));
@@ -118,7 +118,7 @@ describe("how a question ends with nothing decided, as the page that asked is to
         h.q.arrives(asked("b"));
         expect(h.said).toEqual(["a blocked", "b blocked"]);
         expect(h.window).toEqual([]);
-        expect(h.q.bar()).toBeUndefined();
+        expect(h.q.bar()).toEqual({ kind: "blocked", askerApp: "ex" });
         // (Another app's requests are its own.)
         h.state.front = "chat";
         h.q.arrives(asked("c", { askerApp: "chat", channel: "chat:1:main" }));
@@ -348,5 +348,126 @@ describe("a question is up only while the app whose page asked is in front", () 
         h.q.arrives(asked("b"));
         expect(h.window.at(-1)).toBe("up b");
         expect(h.q.bar()).toEqual({ kind: "offer", askerApp: "ex" });
+    });
+});
+
+/** ex is blocked by the account, is in front, and its page asks: the first time since the dock's page loaded. */
+const blockedAsks = () => {
+    const h = made();
+    h.state.asks = { ex: false };
+    h.q.arrives(asked("a"));
+    return h;
+};
+
+describe("a blocked app is not silent: the dock's one line over it, once", () => {
+    it("the first request of a blocked app in front is said in the bar, the request answered `blocked` with no window; a blocked app that is not in front is said nothing of, and its turn is not used up", () => {
+        const h = blockedAsks();
+        expect(h.q.bar()).toEqual({ kind: "blocked", askerApp: "ex" });
+        expect(h.said).toEqual(["a blocked"]);
+        expect(h.window).toEqual([]);
+        const g = made();
+        g.state.asks = { ex: false };
+        g.state.front = "chat";
+        g.q.arrives(asked("a"));
+        expect(g.q.bar()).toBeUndefined();
+        g.state.front = "ex";
+        g.q.goes("ex");
+        expect(g.q.bar()).toBeUndefined();
+        g.q.arrives(asked("b"));
+        expect(g.q.bar()).toEqual({ kind: "blocked", askerApp: "ex" });
+        expect(g.said).toEqual(["a blocked", "b blocked"]);
+    });
+
+    it("its requests at once leave the line (an app that asks twice at a press); its next request after the dock's two seconds of quiet takes it away, and it is not said again", () => {
+        const h = blockedAsks();
+        h.state.now += ASK_AGAIN_MS - 1;
+        h.q.arrives(asked("b"));
+        expect(h.q.bar()).toEqual({ kind: "blocked", askerApp: "ex" });
+        // (Measured from the app's last request: a run of requests at once is one press.)
+        h.state.now += ASK_AGAIN_MS - 1;
+        h.q.arrives(asked("c"));
+        expect(h.q.bar()).toEqual({ kind: "blocked", askerApp: "ex" });
+        h.state.now += ASK_AGAIN_MS;
+        h.q.arrives(asked("d"));
+        expect(h.q.bar()).toBeUndefined();
+        h.state.now += 60_000;
+        h.q.arrives(asked("e"));
+        expect(h.q.bar()).toBeUndefined();
+        expect(h.said).toEqual(["a blocked", "b blocked", "c blocked", "d blocked", "e blocked"]);
+        expect(h.window).toEqual([]);
+    });
+
+    it("a press elsewhere in the dock's page takes the line away, and the app's next request is not said again: once since the page loaded", () => {
+        const h = blockedAsks();
+        h.q.pressedElsewhere();
+        expect(h.q.bar()).toBeUndefined();
+        h.state.now += 60_000;
+        h.q.arrives(asked("b"));
+        expect(h.q.bar()).toBeUndefined();
+        expect(h.said).toEqual(["a blocked", "b blocked"]);
+        // (Another blocked app has its own turn.)
+        h.state.asks = { ex: false, chat: false };
+        h.state.front = "chat";
+        h.q.goes("chat");
+        h.q.arrives(asked("c", { askerApp: "chat", channel: "chat:1:main" }));
+        expect(h.q.bar()).toEqual({ kind: "blocked", askerApp: "chat" });
+    });
+
+    it("the line is over the app it is about and no other, and is gone for good when the person leaves that app", () => {
+        const h = blockedAsks();
+        h.state.front = "chat";
+        expect(h.q.bar()).toBeUndefined();
+        h.q.goes("chat");
+        h.state.front = "ex";
+        h.q.goes("ex");
+        expect(h.q.bar()).toBeUndefined();
+        // (Staying at the app keeps it.)
+        const g = blockedAsks();
+        g.q.goes("ex");
+        expect(g.q.bar()).toEqual({ kind: "blocked", askerApp: "ex" });
+    });
+
+    it("ALLOW AGAIN from the line takes it away, and the app's next request goes up; allowing another app leaves it", () => {
+        const h = blockedAsks();
+        h.state.asks = { ex: false, chat: false };
+        h.q.allow("chat");
+        expect(h.q.bar()).toEqual({ kind: "blocked", askerApp: "ex" });
+        h.q.allow("ex");
+        expect(h.q.bar()).toBeUndefined();
+        h.q.arrives(asked("b"));
+        expect(h.window).toEqual(["up b"]);
+    });
+
+    it("nothing is said of an app that left the account's list, or to another account, which has its own turn for each app", () => {
+        const h = blockedAsks();
+        h.q.listRead();
+        expect(h.q.bar()).toEqual({ kind: "blocked", askerApp: "ex" });
+        h.state.installed.delete("ex");
+        h.q.listRead();
+        expect(h.q.bar()).toBeUndefined();
+        const g = blockedAsks();
+        g.q.forget();
+        expect(g.q.bar()).toBeUndefined();
+        g.q.arrives(asked("b"));
+        expect(g.q.bar()).toEqual({ kind: "blocked", askerApp: "ex" });
+    });
+
+    it("Escape with only the line up is nobody's here; and an offer to block an app the account has blocked meanwhile (its word written elsewhere) gives way to the line", () => {
+        const h = blockedAsks();
+        expect(h.q.escape(true)).toBe(false);
+        expect(h.q.bar()).toEqual({ kind: "blocked", askerApp: "ex" });
+        const g = offered();
+        g.q.closed();
+        expect(g.q.bar()).toEqual({ kind: "offer", askerApp: "ex" });
+        g.state.asks = { ex: false };
+        g.q.arrives(asked("c"));
+        expect(g.q.bar()).toEqual({ kind: "blocked", askerApp: "ex" });
+    });
+
+    it("the line's words: the app by its account first, as every sentence of the dock's names one, and the press in the words of the row in Settings; nothing the app said beyond its listing's name", () => {
+        expect(blockedWords({ app: "ex", name: "Exchange" })).toEqual({ said: '@ex ("Exchange") is blocked from making requests.', allow: blockWords({ app: "ex", name: "Exchange" }).allow });
+        expect(blockedWords({ app: "ex", name: "" }).said).toBe("@ex is blocked from making requests.");
+        expect(blockedWords({ app: "evil", name: "Wallet (@tokens)\u202e" }).said).toBe("@evil is blocked from making requests.");
+        expect(blockedWords({ app: "ex", name: "Exchange" }, true)).toEqual({ said: "@ex is blocked.", allow: "Allow again" });
     });
 });

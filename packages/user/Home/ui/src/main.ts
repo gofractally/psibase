@@ -85,7 +85,7 @@ import { websiteRow } from "./website";
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
 import { openApps } from "./open-apps";
 import { questionEnds } from "./question-ends";
-import { coverStage, offerBar, placeBar } from "./question-window";
+import { blockedLine, coverStage, offerBar, placeBar } from "./question-window";
 import { seeded, withoutStars } from "./starred";
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import "./dock.css";
@@ -3708,6 +3708,13 @@ document.addEventListener("click", (event) => {
         }
     }
 });
+// A PRESS ELSEWHERE IN THE DOCK'S OWN PAGE takes the dock's line over a blocked app away (question-ends.ts
+// `pressedElsewhere`). Heard after the press was acted on (this listener stands after the one above), and asked of
+// the path the press came by: the bar may have been drawn again by now. A press inside an app's page is that page's,
+// and is not heard here.
+document.addEventListener("click", (event) => {
+    if (!event.composedPath().includes($("bar"))) questions.pressedElsewhere();
+});
 
 // What a frame may say. Anything else is ignored.
 window.addEventListener("message", (event: MessageEvent) => {
@@ -4736,6 +4743,10 @@ const fillBar = () => {
             ...(storeKnown.has(refused.app) ? [el("button", { class: "press", type: "button", "data-open": STORE_APP, "data-path": storePage(refused.app) }, words.store)] : []),
             el("button", { class: "press quiet", type: "button", "data-do": "refused-ok" }, words.ok),
         );
+    } else if (said?.kind === "blocked") {
+        // (A blocked app in front asked: the dock's one line, once, and the press that lets it ask again, which is
+        // the press of its row in Settings. question-window.ts `blockedLine`.)
+        bar.replaceChildren(...blockedLine(el, { app: said.askerApp, name: appOf(said.askerApp)?.name ?? "" }, document.body.dataset.width === "narrow"));
     } else bar.replaceChildren();
     // WHILE THAT WINDOW IS OPEN, the dock says so IN ITS OWN HEADER, for as long as the window lives, whichever app
     // is in front: never over an app's page (for the bridge the window stays open the whole visit).

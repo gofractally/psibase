@@ -6,7 +6,8 @@
 //   asker.ask(t)       the asking page's own press that makes a call which needs another app's answer
 //   asker.answers(t)   what each of its calls was answered, in order, AS THE PAGE SHOWS IT: the word it was handed
 //                      ("closed", "busy", "blocked", "cannot-show"), or null while the call is held
-//   asker.app          the app whose page asks, and asker.other: an app with an icon on the home screen that is not open
+//   asker.app          the app whose page asks (asker.long: the one that asks in the states with long words), and
+//                      asker.other: an app with an icon on the home screen that is not open
 //   asker.front(t)     the app in front, as the runner says it of the page (null: one of Home's own screens)
 // Here: the dummy-hooks page's stand-in (src/question-mock.ts), run by approvals-mock.mjs. Home itself on a chain has
 // the same window and bar by the same ids; its asking page is an app's own.
@@ -61,6 +62,7 @@ export const mockAsker = {
     ask: (t) => pressOn(t, "#mock-withdraw", "the asking page's Withdraw"),
     answers: (t) => t.page.evaluate(() => [...document.querySelectorAll("#mock-calls li")].map((line) => line.dataset.undecided || null)),
     app: "exchange",
+    long: "tool-library-cooperative",
     other: "chat",
     front: (t) => t.page.evaluate(() => JSON.parse(document.documentElement.dataset.open).front),
 };
@@ -166,6 +168,59 @@ const leaves = (asker) => async (t) => {
     check((await windowUp(page)) && again.length === back.length + 1 && again.at(-1) === null && !(await barUp(page)), "a new press asks again: its question comes up, its call held, and the bar offers nothing", again);
 };
 
+/** The bar is shown and has come to rest (it comes down from under Home's header): it is looked at where it stays. */
+const barDown = (page) => until(page, () => !document.getElementById("bar").hidden && document.getElementById("bar").getAnimations().length === 0);
+/** Home's line over a blocked app that asked, as it is drawn: its words, its press, and whether both are in sight. */
+const lineNow = async (page) => ({ said: await sight(page, "#blocked-said"), allow: await sight(page, '#bar [data-do="asks-allow"]') });
+/** The asking page's press, and its call answered (not held): what its calls were answered. */
+const asksAndIsAnswered = async (t, asker) => {
+    const before = (await asker.answers(t)).length;
+    await asker.ask(t);
+    await comes(async () => (await asker.answers(t)).length > before && (await asker.answers(t)).at(-1) !== null);
+    return asker.answers(t);
+};
+
+/**
+ * A BLOCKED APP IS NOT SILENT: its first request since the page loaded is answered `blocked` with no window, and
+ * Home says so in one line of its own over the app, with "Allow again" (not the filled press). A press elsewhere in
+ * Home's page takes the line away, and the app's next request is not said again.
+ */
+const blockedOnce = (asker) => async (t) => {
+    const { page, check } = t;
+    const first = await asksAndIsAnswered(t, asker);
+    await barDown(page);
+    const line = await lineNow(page);
+    const narrow = page.viewportSize().width <= 700;
+    const words = narrow ? new RegExp(`^@${asker.app} is blocked\\.$`) : new RegExp(`^@${asker.app}( \\("[^"]+"\\))? is blocked from making requests\\.$`);
+    check(JSON.stringify(first) === '["blocked"]' && !(await windowUp(page)), "a blocked app's request is answered `blocked` at once, and no window comes up", first);
+    check(clear(line.said) && words.test(line.said.text), "Home says in one line of its own that the app is blocked, naming it by its account first, in sight", line.said?.text);
+    check(clear(line.allow) && line.allow.text === "Allow again" && line.allow.ground === NONE, `the line has the press "Allow again", in sight, and it is not the filled one`, { text: line.allow?.text, ground: line.allow?.ground });
+    // (A press elsewhere in Home's own page: the bar's network button, and again to put its panel away.)
+    await panelDown(t);
+    await until(page, () => document.getElementById("bar").hidden);
+    check(!(await barUp(page)), "a press elsewhere in Home's page takes the line away");
+    await pressOn(t, "#net", "the bar's network button, to put its panel away");
+    await until(page, () => !document.getElementById("panel-net").classList.contains("open"));
+    const second = await asksAndIsAnswered(t, asker);
+    check(JSON.stringify(second) === '["blocked","blocked"]' && !(await barUp(page)) && !(await windowUp(page)), "the app's next request is answered `blocked` and is not said again: once since the page loaded", second);
+};
+
+/** "ALLOW AGAIN" ON THE LINE: the line goes, and the app's next request brings the owning app's page up in Home's window. */
+const allowsAgain = (asker) => async (t) => {
+    const { page, check } = t;
+    const first = await asksAndIsAnswered(t, asker);
+    await barDown(page);
+    const line = await lineNow(page);
+    check(clear(line.said) && clear(line.allow) && line.said.text.startsWith(`@${asker.long}`), "with the longest account there is the line and its press are whole in the window", { said: line.said?.text, at: line.said && [line.said.left, line.said.right], allow: line.allow && [line.allow.left, line.allow.right] });
+    await pressOn(t, '#bar [data-do="asks-allow"]', `the line's "Allow again"`);
+    await until(page, () => document.getElementById("bar").hidden);
+    check(!(await barUp(page)), `"Allow again" takes the line away`);
+    await asker.ask(t);
+    await comesUp(page);
+    const next = await asker.answers(t);
+    check((await windowUp(page)) && next.length === first.length + 1 && next.at(-1) === null, "allowed again, the app's next request brings the owning app's page up in Home's window, its call held", next);
+};
+
 /** THE FOUR WAYS, as the asking page lists what it is handed for each. */
 const lists = () => async (t) => {
     const { page, check } = t;
@@ -186,4 +241,6 @@ export const questionParts = (asker = mockAsker) => [
     ["a first question", "#question", asksFirst(asker)],
     ["a question, and the person goes to the home screen", "#question", leaves(asker)],
     ["how a question ended, as the page is handed it", "#question-reasons", lists()],
+    ["a blocked app asks", "#question-blocked", blockedOnce(asker)],
+    ["a blocked app asks, long words, and Allow again", "#question-blocked-long", allowsAgain(asker)],
 ];
