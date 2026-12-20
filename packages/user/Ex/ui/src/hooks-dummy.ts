@@ -21,7 +21,7 @@ import { enter, fee as feeOf, poolEntry } from "./lib/pool";
 import { baseFloor, compare, gridRatio, minimumBase, parsePrice, quoteCeil, quoteFloor, rank, reach, restsAt, samePrice, step, stopReached, tooSmall } from "./lib/price";
 import { type TakenOf, take } from "./lib/take";
 
-export type Show = "" | "empty" | "signedout" | "busy" | "position" | "risk" | "expiring" | "unread" | "nowallet";
+export type Show = "" | "empty" | "signedout" | "busy" | "position" | "risk" | "expiring" | "unread" | "nowallet" | "waiting";
 /** What the node says where the history cannot be read (`show=unread`): shown behind Details, read by nothing. */
 export const UNREAD_WORDS = "the node refused the query (500)";
 export type DummyOptions = {
@@ -214,7 +214,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const asked = { history: [] as string[] };
     let reads = show !== "nowallet";
     /** Nothing at the exchange, no order, no history. */
-    const bare = show === "empty" || none;
+    const bare = show === "empty" || show === "waiting" || none;
 
     const get = (map: Map<TokenId, bigint>, id: TokenId) => map.get(id) ?? 0n;
     const add = (map: Map<TokenId, bigint>, id: TokenId, v: bigint) => {
@@ -797,6 +797,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         history(market, what, order, last, before) {
             if (before !== null) asked.history.push(`${market}:${before}:${last}`);
             if (show === "unread") return open<Entry[] | Unread>(["SESSION"], () => ({ unread: UNREAD_WORDS }));
+            // (`show=waiting`: the first answer is still out. Nothing is said, and nothing ever comes.)
+            if (show === "waiting") return () => () => undefined;
             return open<Entry[]>(["HISTORY", "SESSION"], () =>
                 user ? entries.filter((e) => (market === null || e.market === market) && (!what || what.includes(e.what)) && (order === null || e.order === order) && (before === null || e.seq < before)).slice(0, Math.min(last, 100)).map((e) => ({ ...e, final: e.time <= finalTime() })) : [],
             ); // prettier-ignore

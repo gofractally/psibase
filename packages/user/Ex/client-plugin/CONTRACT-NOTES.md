@@ -376,6 +376,20 @@ THE TWO VIEWS OF IT (the page, `ui/src/components/account.tsx`,
   (`historyState.behind`, or `failed` while lines are held). The words of
   whoever failed a read are behind the page's Details; the terminal has
   no place for them.
+- WAITING IS NOT "NONE": while the first answer is still out neither view
+  says a word of the history: no "No history yet", no mark, no press.
+- THE TERMINAL SAYS THE PAGE'S FIGURES. What rests of an order is said in
+  the base whichever side (a bid's row holds quote: what that buys at its
+  price, rounded down, the page's `baseFloor`): on the Orders screen, in
+  the history's first group, and for a bid level of the order book.
+- THE TERMINAL'S LISTS FIT THE TERMINAL (`table`, `Model::cols`): every
+  column is as wide as its widest cell, and where the rows are still
+  wider than the terminal WHOLE columns give way, the least needed first,
+  in the page's own order where it is narrow. Orders: Expires (its words
+  then stand under the order's row), then Side. The first group: Side,
+  Price. The lines: Price, Market, Time. Balances: In wallet, In orders.
+  Markets: Volume, Today. No cell is cut; what an order still has and
+  what it paid never give way.
 
 `historyState { behind failed }` is answered from what the last read
 said: it asks for nothing and does not count as a view of the history.

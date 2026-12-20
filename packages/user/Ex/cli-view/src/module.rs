@@ -180,7 +180,10 @@ impl ViewHandler for View {
                 None => *screen = Some(Screen::new(cols, rows)),
             }
         });
-        with(|m| m.signed_in(&host::user()));
+        with(|m| {
+            m.cols = cols;
+            m.signed_in(&host::user())
+        });
         watch();
         redraw();
         Ok(())

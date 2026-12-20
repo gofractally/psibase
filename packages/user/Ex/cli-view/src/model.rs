@@ -558,6 +558,9 @@ pub struct Model {
     pub done: &'static str,
     /// The device's clock, seconds, as the terminal said it with the last key: an order's time is counted from it.
     pub now: u32,
+    /// The terminal's width in cells (0: not said). A list wider than it lets its lesser columns give way
+    /// ([`table`]).
+    pub cols: u16,
 }
 
 /// An answer's data. A FIELD THAT FAILED is null in it and its words are in `$failed`: what the other
@@ -585,7 +588,9 @@ macro_rules! data {
 }
 
 /// What still rests of an order and what of it is ready to collect, as the Orders screen and the history
-/// say them. (A bid's remaining is quote, an ask's base; what is to collect is the other.)
+/// say them: THE PAGE'S FIGURES. What rests is said in the base whichever side (a bid's row holds quote: what
+/// that buys at the order's price, rounded down, the page's `baseFloor`); what is to collect is what the order
+/// gets, the quote of a sell and the base of a buy.
 fn order_figures(model: &Model, m: &MarketRow, o: &OrderRow) -> (String, String) {
     let px = Px::of(m);
     let figure = |atoms: u64, places: u32, token: &Token| {
@@ -602,7 +607,7 @@ fn order_figures(model: &Model, m: &MarketRow, o: &OrderRow) -> (String, String)
         )
     } else {
         (
-            figure(o.remaining, px.qp, &m.quote),
+            figure(base_floor(o.remaining, o.price), px.bp, &m.base),
             figure(o.claimable, px.bp, &m.base),
         )
     }
@@ -1017,6 +1022,7 @@ impl Model {
                 screen: self.screen,
                 open: self.open,
                 market: self.market.take(),
+                cols: self.cols,
                 ..Model::default()
             };
             if matches!(self.screen, Screen::Order | Screen::Pool | Screen::Fund) {
@@ -1493,6 +1499,73 @@ fn at_price(base: u64, p: P, up: bool) -> u64 {
     u64::try_from(quote).unwrap_or(u64::MAX)
 }
 
+/// `quote` atoms at a grid price, in base atoms, rounded down (the page's `baseFloor`).
+fn base_floor(quote: u64, p: P) -> u64 {
+    let (quote, m) = (quote as u128, p.0 as u128);
+    let base = match p.1 {
+        _ if m == 0 => 0,
+        x if x >= 64 => 0,
+        x if x >= 0 => quote / (m << x),
+        x if x <= -64 => u128::MAX,
+        x => (quote << -x) / m,
+    };
+    u64::try_from(base).unwrap_or(u64::MAX)
+}
+
+/// A column of a list: its head, whether it is read from the right (a figure), and its turn to give way in a
+/// terminal too narrow for the list (0: never; of the others the highest first).
+struct Column(&'static str, bool, u8);
+
+/// A LIST IN A TERMINAL `cols` WIDE (0: not said, nothing gives way). Every column is as wide as its widest
+/// cell: no cell is cut and none pushes its row out of line. Where the rows are still wider than the terminal,
+/// WHOLE columns give way, the least needed first (the page's own order where it is narrow), and only as many
+/// as it takes: an amount is never cut in the middle. The first line is the head, then one line a row behind
+/// its mark; and which columns are shown.
+fn table(cols: u16, columns: &[Column], rows: &[(&str, Vec<String>)]) -> (Vec<String>, Vec<bool>) {
+    let widths: Vec<usize> = columns
+        .iter()
+        .enumerate()
+        .map(|(at, column)| {
+            let cells = rows.iter().map(|(_, cells)| cells[at].chars().count());
+            cells.chain([column.0.chars().count()]).max().unwrap_or(0)
+        })
+        .collect();
+    let mut shown = vec![true; columns.len()];
+    let width = |shown: &[bool]| {
+        let kept = widths.iter().zip(shown).filter(|(_, shown)| **shown);
+        kept.map(|(wide, _)| wide + 2).sum::<usize>()
+    };
+    while cols != 0 && width(&shown) > cols as usize {
+        let lesser = (0..columns.len()).filter(|at| shown[*at] && columns[*at].2 > 0);
+        match lesser.max_by_key(|at| columns[*at].2) {
+            Some(gives_way) => shown[gives_way] = false,
+            None => break,
+        }
+    }
+    let line = |mark: &str, cells: &mut dyn Iterator<Item = &str>| {
+        let mut text = mark.to_string();
+        for (at, cell) in cells.enumerate().filter(|(at, _)| shown[*at]) {
+            let wide = widths[at];
+            text += &match columns[at].1 {
+                true => format!(
+                    "{}{cell:>wide$}",
+                    if text.len() == mark.len() { " " } else { "  " }
+                ),
+                false => format!(
+                    "{}{cell:<wide$}",
+                    if text.len() == mark.len() { " " } else { "  " }
+                ),
+            };
+        }
+        text.trim_end().to_string()
+    };
+    let head = line(" ", &mut columns.iter().map(|column| column.0));
+    let rows = rows
+        .iter()
+        .map(|(mark, cells)| line(mark, &mut cells.iter().map(String::as_str)));
+    ([head].into_iter().chain(rows).collect(), shown)
+}
+
 fn field(label: &str, text: &str, unit: &str, front: bool) -> String {
     format!(
         "{} {label:<12} {}{} {unit}",
@@ -1532,10 +1605,7 @@ pub fn lines(model: &Model) -> Vec<String> {
     let mark = |at: usize| if at == model.chosen { "›" } else { " " };
     match model.screen {
         Screen::Markets => {
-            out.push(format!(
-                "  {:<22} {:>14} {:>9} {:>18}",
-                "Market", "Price", "Today", "Volume"
-            ));
+            let mut rows = Vec::new();
             for (at, m) in model.markets.iter().enumerate() {
                 let px = Px::of(m);
                 let price = m
@@ -1554,15 +1624,15 @@ pub fn lines(model: &Model) -> Vec<String> {
                     .day
                     .map(|d| format!("{} {}", amount(d.0, px.bp, 2), model.token_label(&m.base)))
                     .unwrap_or_else(|| "—".into());
-                out.push(format!(
-                    "{} {:<22} {:>14} {:>9} {:>18}",
-                    mark(at),
-                    model.pair(m),
-                    price,
-                    today,
-                    volume
-                ));
+                rows.push((mark(at), vec![model.pair(m), price, today, volume]));
             }
+            let columns = [
+                Column("Market", false, 0),
+                Column("Price", true, 0),
+                Column("Today", true, 1),
+                Column("Volume", true, 2),
+            ];
+            out.extend(table(model.cols, &columns, &rows).0);
         }
         Screen::Orders => {
             if model.user == 0 {
@@ -1570,12 +1640,9 @@ pub fn lines(model: &Model) -> Vec<String> {
             } else if model.orders.is_empty() && model.mine_known {
                 out.push("  No open orders".into());
             }
-            if !model.orders.is_empty() {
-                out.push(format!(
-                    "  {:<18} {:<5} {:>12} {:>16} {:>16}  {}",
-                    "Market", "Side", "Price", "Amount left", "To collect", "Expires"
-                ));
-            }
+            // (An order's time: the last column, and the first to give way. Its words are then said under the
+            // order's row, where the second line of an order the app cancels by itself stands in any case.)
+            let (mut rows, mut times) = (Vec::new(), Vec::new());
             for (at, o) in model.orders.iter().enumerate() {
                 let Some(m) = model.row(o.market) else {
                     continue;
@@ -1585,18 +1652,36 @@ pub fn lines(model: &Model) -> Vec<String> {
                 let (ends, limit) = o
                     .expires
                     .map_or(("—".to_string(), None), |at| expiry_words(&o.auto, at));
-                out.push(format!(
-                    "{} {:<18} {:<5} {:>12} {:>16} {:>16}  {}",
-                    mark(at),
+                let cells = vec![
                     model.pair(m),
-                    side_word(&o.side),
+                    side_word(&o.side).to_string(),
                     px.grid(o.price),
                     left,
                     collect,
-                    ends
-                ));
-                if let Some(limit) = limit {
-                    out.push(format!("    {limit}"));
+                    ends.clone(),
+                ];
+                rows.push((mark(at), cells));
+                times.push((o.expires.map(|_| ends), limit));
+            }
+            let columns = [
+                Column("Market", false, 0),
+                Column("Side", false, 1),
+                Column("Price", true, 0),
+                Column("Amount left", true, 0),
+                Column("To collect", true, 0),
+                Column("Expires", false, 2),
+            ];
+            if !rows.is_empty() {
+                let (listed, shown) = table(model.cols, &columns, &rows);
+                let mut listed = listed.into_iter();
+                out.extend(listed.next());
+                for (row, (ends, limit)) in listed.zip(times) {
+                    out.push(row);
+                    let under = [ends.filter(|_| !shown[5]), limit.map(str::to_string)];
+                    let under: Vec<String> = under.into_iter().flatten().collect();
+                    if !under.is_empty() {
+                        out.push(format!("    {}", under.join(" ")));
+                    }
                 }
             }
             // (The question in the place of the keys: while it is asked, Enter is its own and nothing else acts.)
@@ -1632,26 +1717,30 @@ pub fn lines(model: &Model) -> Vec<String> {
             if model.user == 0 {
                 out.push("  Sign in".into());
             } else {
-                out.push(format!(
-                    "  {:<20} {:>16} {:>16} {:>16} {:>16}",
-                    "Token", "Available", "In orders", "To collect", "In wallet"
-                ));
+                let mut rows = Vec::new();
                 for (at, b) in model.balances.iter().enumerate() {
                     let p = b.token.precision;
                     let wallet = b
                         .wallet
                         .map(|w| amount(w, p, p))
                         .unwrap_or_else(|| "—".into());
-                    out.push(format!(
-                        "{} {:<20} {:>16} {:>16} {:>16} {:>16}",
-                        mark(at),
+                    let cells = vec![
                         model.token_label(&b.token),
                         amount(b.spot, p, p),
                         amount(b.in_orders, p, p),
                         amount(b.claimable, p, p),
-                        wallet
-                    ));
+                        wallet,
+                    ];
+                    rows.push((mark(at), cells));
                 }
+                let columns = [
+                    Column("Token", false, 0),
+                    Column("Available", true, 0),
+                    Column("In orders", true, 1),
+                    Column("To collect", true, 0),
+                    Column("In wallet", true, 2),
+                ];
+                out.extend(table(model.cols, &columns, &rows).0);
                 if !model.balances.is_empty() {
                     out.push(String::new());
                     out.push("  d   Deposit".into());
@@ -1708,35 +1797,35 @@ pub fn lines(model: &Model) -> Vec<String> {
                 out.push("  No history yet".into());
             }
             if !resting.is_empty() {
-                out.push(format!(
-                    "  {:<26} {:<5} {:>12} {:>20} {:>20}",
-                    "Open order", "Side", "Price", "Amount left", "To collect"
-                ));
+                let mut rows = Vec::new();
                 for (m, o) in &resting {
                     let (left, collect) = order_figures(model, m, o);
-                    out.push(format!(
-                        "  {:<26} {:<5} {:>12} {:>20} {:>20}",
+                    let cells = vec![
                         format!("{} #{}", model.pair(m), o.id),
-                        side_word(&o.side),
+                        side_word(&o.side).to_string(),
                         Px::of(m).grid(o.price),
                         left,
                         if o.claimable > 0 {
                             collect
                         } else {
                             "—".into()
-                        }
-                    ));
+                        },
+                    ];
+                    rows.push((" ", cells));
                 }
+                let columns = [
+                    Column("Open order", false, 0),
+                    Column("Side", false, 2),
+                    Column("Price", true, 1),
+                    Column("Amount left", true, 0),
+                    Column("To collect", true, 0),
+                ];
+                out.extend(table(model.cols, &columns, &rows).0);
                 if !model.history.is_empty() {
                     out.push(String::new());
                 }
             }
-            if !model.history.is_empty() {
-                out.push(format!(
-                    "  {:<12} {:<26} {:<18} {:>20} {:>14}",
-                    "Time", "What", "Market", "Amount", "Price"
-                ));
-            }
+            let mut rows = Vec::new();
             for e in &model.history {
                 let token = model.token(e.token);
                 let market = e.market.and_then(|id| model.row(id));
@@ -1764,17 +1853,25 @@ pub fn lines(model: &Model) -> Vec<String> {
                     .zip(e.avg)
                     .map(|(m, avg)| Px::of(m).text(avg))
                     .unwrap_or_else(|| "—".into());
-                out.push(format!(
-                    "  {:<12} {:<26} {:<18} {:>20} {:>14}",
-                    short_stamp(e.time),
-                    line_word(e),
-                    pair,
-                    signed.next().unwrap_or_default(),
-                    price
+                let first = signed.next().unwrap_or_default();
+                rows.push((
+                    " ",
+                    vec![short_stamp(e.time), line_word(e), pair, first, price],
                 ));
                 for more in signed {
-                    out.push(format!("  {:<12} {:<26} {:<18} {:>20}", "", "", "", more));
+                    let empty = String::new;
+                    rows.push((" ", vec![empty(), empty(), empty(), more, empty()]));
                 }
+            }
+            let columns = [
+                Column("Time", false, 1),
+                Column("What", false, 0),
+                Column("Market", false, 2),
+                Column("Amount", true, 0),
+                Column("Price", true, 3),
+            ];
+            if !rows.is_empty() {
+                out.extend(table(model.cols, &columns, &rows).0);
             }
         }
         Screen::Market | Screen::Order | Screen::Pool => match model.shown() {
@@ -1846,7 +1943,8 @@ fn market_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     out.push(top);
     out.push(String::new());
     out.push(format!("  Order book {:>14} {:>18}", "Price", "Amount"));
-    // Sellers above (the best nearest the middle), buyers below; an ask's remaining is base, a bid's quote.
+    // Sellers above (the best nearest the middle), buyers below. THE PAGE'S UNIT, the base, on both sides: an
+    // ask's remaining is base; a bid's is quote, said as what it buys at its price (the page's `levelBase`).
     let asks: Vec<&(String, P, u64)> = m
         .book
         .iter()
@@ -1872,7 +1970,7 @@ fn market_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
         out.push(format!(
             "             {:>14} {:>18}",
             px.grid(l.1),
-            format!("{} {quote}", amount(l.2, px.qp, px.qp))
+            format!("{} {base}", amount(base_floor(l.2, l.1), px.bp, px.bp))
         ));
     }
     if m.book.is_empty() {

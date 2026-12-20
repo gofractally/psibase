@@ -496,6 +496,12 @@ describe("the page", () => {
         expect(doc.querySelector("#acct .empty")?.textContent).toBe("No history yet");
         expect(doc.querySelector("#unread")).toBeNull();
         expect(doc.querySelector("#detailtext")?.textContent).not.toContain("history could not be read");
+        await act(async () => root?.unmount());
+        // WAITING IS NOT "NONE": while the first answer is still out the panel says nothing. No words, no mark, no press.
+        doc = await page("show=waiting&atab=history");
+        expect(doc.querySelector("#atabs [data-atab=history]")?.getAttribute("aria-pressed")).toBe("true");
+        expect([doc.querySelector("#acct .empty")?.textContent, doc.querySelector("#acct")?.textContent]).toEqual(["", ""]);
+        expect([doc.querySelector("#unread"), doc.querySelector("#notlive"), doc.querySelector("#reread"), doc.querySelector("#hlines"), doc.querySelector("#hresting")]).toEqual([null, null, null, null, null]);
     });
     it("a network with no market yet says so, with the one thing to do: a new market signed in, Sign in otherwise", async () => {
         let doc = await page("markets=none");

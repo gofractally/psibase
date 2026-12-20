@@ -208,6 +208,18 @@ fn cells(line: &str) -> Vec<&str> {
     line.split_whitespace().collect()
 }
 
+/// The page's `baseFloor` (ui/src/lib/price.ts): `quote` atoms at the grid price `m * 2^x`, in base atoms,
+/// rounded down. What a bid's row holds is quote; both views say it in the base.
+fn base_floor(quote: u64, (m, x): (u32, i32)) -> u64 {
+    let (quote, m) = (quote as u128, m as u128);
+    let base = if x >= 0 {
+        quote / (m << x)
+    } else {
+        (quote << -x) / m
+    };
+    base as u64
+}
+
 #[test]
 fn the_markets_and_one_market_with_its_book_its_tape_and_its_last_price_follow_the_chain_by_themselves(
 ) {
@@ -266,7 +278,8 @@ fn the_markets_and_one_market_with_its_book_its_tape_and_its_last_price_follow_t
             .starts_with(&format!("  Price {shown} issuer.#2")),
         "{text}"
     );
-    // The seller's level: 5 of the base; the buyer's: 3 * 190.00 of the quote.
+    // The seller's level: 5 of the base. The buyer's holds 3 * 190.00 of the quote, and is said in THE PAGE'S
+    // UNIT, the base: what that buys at the level's price.
     let sellers = lines(&open.model)
         .iter()
         .position(|l| l.trim() == "Sellers")
@@ -291,9 +304,14 @@ fn the_markets_and_one_market_with_its_book_its_tape_and_its_last_price_follow_t
         .unwrap()
         .r;
     assert!(bid > 569_00 && bid < 570_00);
+    let level = open.model.market.as_ref().unwrap().book.iter();
+    let level = level.clone().find(|l| l.0 == "BUY").unwrap().clone();
+    assert_eq!(level.2, bid, "the level's row is the chain's");
+    let buys = base_floor(bid, level.1);
+    assert!((2_9999..=3_0000).contains(&buys), "{buys}");
     assert_eq!(
         cells(&lines(&open.model)[buyers + 1])[1..],
-        [&model::amount(bid, 2, 4)[..], "issuer.#2"]
+        [&model::amount(buys, 4, 4)[..], "issuer.#1"]
     );
     let trade = cells(&open.line("  Buy "))
         .into_iter()
@@ -1112,6 +1130,39 @@ fn the_history_begins_with_her_resting_orders_and_a_payout_is_a_line_that_names_
     // each token, which names no order. No order rests, so the group is gone.
     open.host.act("bob", take(1, 0, 1_0000, 1_000, 1)).unwrap();
     her_order(&mut open, "BUY", 2_0000, 204);
+    // A BUY ORDER'S ROW, before anything sold into it: what rests is said in the base, as the page says it (its
+    // row holds quote: what that buys at the order's price), here and on the Orders screen; nothing to collect.
+    open.block();
+    let bid = open.model.orders.iter().find(|o| o.side == "BUY");
+    let bid = bid.expect("her buy order").clone();
+    let rests = base_floor(bid.remaining, bid.price);
+    assert!((1_9999..=2_0000).contains(&rests), "{rests} of {bid:?}");
+    let row = resting_row(&open, bid.id);
+    assert_eq!(
+        cells(&row)[2..],
+        [
+            "Buy",
+            cells(&row)[3],
+            &model::amount(rests, 4, 4)[..],
+            "issuer.#1",
+            "—"
+        ],
+        "{}",
+        open.text()
+    );
+    open.press("2");
+    let row = open.line("Buy ");
+    assert_eq!(
+        cells(&row)[3..7],
+        [
+            &model::amount(rests, 4, 4)[..],
+            "issuer.#1",
+            "0",
+            "issuer.#1"
+        ],
+        "{row}"
+    );
+    open.press("4");
     open.host.act("bob", take(1, 1, 6_0000, 1, 1_000)).unwrap();
     open.block();
     let paid = |side: &str| {
@@ -1128,7 +1179,7 @@ fn the_history_begins_with_her_resting_orders_and_a_payout_is_a_line_that_names_
         model::amount(paid("BUY"), 4, 4),
         model::amount(paid("SELL"), 2, 2),
     );
-    // (A buy order's row: what rests of it is of the quote, what is to collect of the base.)
+    // (A buy order's row: what rests of it and what is to collect are both of the base.)
     let bid = open
         .model
         .orders
@@ -1142,8 +1193,8 @@ fn the_history_begins_with_her_resting_orders_and_a_payout_is_a_line_that_names_
         [&row[2..3], &row[4..]].concat(),
         [
             "Buy",
-            &model::amount(bid.remaining, 2, 2)[..],
-            "issuer.#2",
+            &model::amount(base_floor(bid.remaining, bid.price), 4, 4)[..],
+            "issuer.#1",
             &base[..],
             "issuer.#1"
         ],
@@ -1592,15 +1643,21 @@ fn two_tokens_far_apart_in_places_and_in_worth_are_read_to_their_last_digit() {
     );
     open.press("Esc");
     assert_eq!(open.model.screen, Screen::Market);
+    // (The book says it in the base, as the page does: what the quote held buys at the level's price, to the
+    // base's last place. It was held rounded up, so that is the 30 typed or an atom over.)
+    let level = open.model.market.as_ref().unwrap().book[0].clone();
+    assert_eq!((level.0.as_str(), level.2), ("BUY", held));
+    let buys = base_floor(held, level.1);
+    assert!((300_000..=300_001).contains(&buys), "{buys}");
     let bid = open
         .text()
         .lines()
-        .find(|l| l.contains("issuer.#2") && l.contains("0.0000098"))
+        .find(|l| l.contains("issuer.#1") && l.contains("0.0000098"))
         .map(str::to_string)
         .unwrap_or_else(|| open.text());
     assert_eq!(
         cells(&bid)[1..],
-        [&model::amount(held, 8, 8)[..], "issuer.#2"],
+        [&model::amount(buys, 4, 4)[..], "issuer.#1"],
         "{}",
         open.text()
     );
@@ -2009,6 +2066,225 @@ fn the_words_are_the_pages() {
         );
     }
     let _ = state::APPLIED;
+}
+
+/// The scenario of the width tests: alice with a line of every kind the history has here, an order that the app
+/// cancels at its time with proceeds to collect, and a buy order.
+fn a_full_view() -> Open {
+    let mut open = Open::new();
+    // Orders of both sides traded into and cancelled in one: the line with both tokens' sums.
+    her_order(&mut open, "SELL", 4_0000, 205);
+    open.host.act("bob", take(1, 0, 14_0000, 1_000, 1)).unwrap();
+    open.host.act("bob", take(1, 0, 1_0000, 1_000, 1)).unwrap();
+    her_order(&mut open, "BUY", 2_0000, 204);
+    open.host.act("bob", take(1, 1, 6_0000, 1, 1_000)).unwrap();
+    open.block();
+    open.host.intent("cancel_all", psio::to_pssz(&(1u32,)));
+    open.block();
+    // A trade of her own; then the two that rest, one of them with a time and the permission.
+    open.host
+        .act("alice", take(1, 0, 1_0000, 1_000, 1))
+        .unwrap();
+    let ends = open.host.chain.time + 3_600;
+    open.host.intent(
+        "place_limit",
+        psio::to_pssz(&(api::OrderInput {
+            market: 1,
+            mode: "SPOT".into(),
+            side: "SELL".into(),
+            amount: 1_234_5678,
+            limit: api::RatioInput {
+                quote: 230,
+                base: 100,
+            },
+            kind: "STANDARD".into(),
+            expires: Some(ends),
+            auto: true,
+        },)),
+    );
+    open.host.act("bob", take(1, 0, 80_0000, 1_000, 1)).unwrap();
+    her_order(&mut open, "BUY", 2_0000, 150);
+    open.block();
+    open
+}
+
+/// The cells of a list's line: its columns stand two spaces apart or more, and a cell holds single spaces at
+/// the most.
+fn columns(line: &str) -> Vec<String> {
+    let cells = line.split("  ").map(str::trim);
+    cells.filter(|c| !c.is_empty()).map(String::from).collect()
+}
+
+/// The list whose head begins with `first` (or, where that column gave way, with the name after the `|`), as
+/// the screen shown draws it in a terminal `cols` wide: its head and its rows. (Not the words said UNDER an
+/// order's row, which are no row of the list: four spaces in.)
+fn list(open: &mut Open, cols: u16, first: &str) -> Vec<String> {
+    open.model.cols = cols;
+    let shown = lines(&open.model);
+    let heads: Vec<String> = first.split('|').map(|h| format!("  {h}")).collect();
+    let at = shown
+        .iter()
+        .position(|l| heads.iter().any(|h| l.starts_with(h)));
+    let at = at.unwrap_or_else(|| panic!("no list of {first}:\n{}", shown.join("\n")));
+    let rows = shown[at..].iter().take_while(|l| !l.is_empty());
+    rows.filter(|l| !l.starts_with("    ") || l.starts_with("     "))
+        .cloned()
+        .collect()
+}
+
+/// THE LIST IS DRAWN AT EVERY WIDTH from its own down to 20 columns: the columns named `lesser` give way in
+/// that order, whole, each exactly when the list no longer fits with it, and no other column ever does; no
+/// cell that stays is cut.
+fn gives_way(open: &mut Open, first: &str, lesser: &[&str]) {
+    let wide = list(open, 0, first);
+    let heads = columns(&wide[0]);
+    let widest = wide.iter().map(|l| l.chars().count()).max().unwrap();
+    let (mut gone, mut before) = (0, widest);
+    for cols in (20..=widest as u16 + 1).rev() {
+        let at = list(open, cols, first);
+        let width = at.iter().map(|l| l.chars().count()).max().unwrap();
+        let head = columns(&at[0]);
+        let n = heads.len() - head.len();
+        assert!(n <= lesser.len(), "{first} at {cols}: {head:?}");
+        let kept = |h: &&String| !lesser[..n].contains(&h.as_str());
+        let kept: Vec<String> = heads.iter().filter(kept).cloned().collect();
+        assert_eq!(head, kept, "{first} at {cols}: not the least needed first");
+        // ONLY WHEN IT TAKES IT, AND ONLY AS MANY: the list fits, or nothing lesser is left to give way; and a
+        // column gives way at the first width the list did not fit with it.
+        assert!(
+            width <= cols as usize || n == lesser.len(),
+            "{first} at {cols}: {width} wide with lesser columns left"
+        );
+        if n != gone {
+            assert_eq!(
+                (n, before),
+                (gone + 1, cols as usize + 1),
+                "{first} at {cols}"
+            );
+        }
+        (gone, before) = (n, width);
+        // NO CELL IS CUT: a row's cells are whole cells of the same row drawn wide, in their order; and a row
+        // that has every cell lost exactly the cells of the columns that gave way.
+        assert_eq!(at.len(), wide.len(), "{first} at {cols}");
+        for (row, was) in at.iter().zip(&wide).skip(1) {
+            let (row, was) = (columns(row), columns(was));
+            let mut rest = was.iter();
+            for cell in &row {
+                assert!(
+                    rest.any(|w| w == cell),
+                    "{first} at {cols}: {cell:?} of {was:?}"
+                );
+            }
+            if was.len() == heads.len() {
+                let whole = was.iter().zip(&heads);
+                let whole = whole.filter(|(_, h)| !lesser[..n].contains(&h.as_str()));
+                let whole: Vec<String> = whole.map(|(cell, _)| cell.clone()).collect();
+                assert_eq!(row, whole, "{first} at {cols}");
+            }
+        }
+    }
+    assert_eq!(
+        gone,
+        lesser.len(),
+        "{first}: never so narrow that all gave way"
+    );
+    open.model.cols = 0;
+}
+
+/// A TERMINAL OF 80 COLUMNS (and any other width). A list's columns are as wide as their widest cell; where
+/// its rows are still wider than the terminal, WHOLE columns give way, the least needed first, in the page's
+/// own order where it is narrow. An amount and an order's number are never cut in the middle; the columns
+/// that hold what an order still has and what it paid never give way.
+#[test]
+fn in_a_narrow_terminal_whole_lesser_columns_give_way_and_no_amount_is_cut() {
+    let mut open = a_full_view();
+    let ends = open.model.orders.iter().find_map(|o| o.expires).unwrap();
+    // THE RULE, list by list, at every width.
+    open.press("1");
+    gives_way(&mut open, "Market", &["Volume", "Today"]);
+    open.press("2");
+    gives_way(&mut open, "Market", &["Expires", "Side"]);
+    open.press("3");
+    gives_way(&mut open, "Token", &["In wallet", "In orders"]);
+    open.press("4");
+    gives_way(&mut open, "Open order", &["Side", "Price"]);
+    gives_way(&mut open, "Time|What", &["Price", "Market", "Time"]);
+
+    // AT 80 COLUMNS, with names as long as these (a pair of 19 letters), no line of a list screen is wider
+    // than the terminal, and this is what gave way:
+    open.model.cols = 80;
+    let mut heads = Vec::new();
+    for key in ["1", "2", "3", "4"] {
+        open.press(key);
+        for line in lines(&open.model) {
+            assert!(line.chars().count() <= 80, "{key}: {line:?}");
+        }
+        let first = ["Market", "Market", "Token", "Open order"][key.parse::<usize>().unwrap() - 1];
+        heads.push(columns(&list(&mut open, 80, first)[0]).join(" | "));
+    }
+    heads.push(columns(&list(&mut open, 80, "Time|What")[0]).join(" | "));
+    assert_eq!(
+        heads,
+        [
+            "Market | Price | Today | Volume",
+            // (An order's time is said under its row instead: below.)
+            "Market | Side | Price | Amount left | To collect",
+            "Token | Available | In orders | To collect | In wallet",
+            "Open order | Side | Price | Amount left | To collect",
+            // (The average price of a trade.)
+            "Time | What | Market | Amount",
+        ]
+    );
+    // AN ORDER'S TIME IS NOT LOST with its column: its words stand under the order's row, before the words
+    // of what the app does by itself, which stand there at any width.
+    open.press("2");
+    let shown = lines(&open.model);
+    let row = shown.iter().position(|l| l.contains("Sell")).unwrap();
+    let under = format!("cancels at {} {}", stamp(ends), model::WHILE_ANY_DEVICE);
+    assert_eq!(shown[row + 1], format!("    {under}"), "{}", open.text());
+    assert!(!open.line("Buy ").contains("—"), "{}", open.line("Buy "));
+    assert!(
+        !shown[row + 3].starts_with("    "),
+        "an order with no time has nothing under it"
+    );
+    // (Wide enough, the time is in its column and only the app's own words are under the row.)
+    open.model.cols = 0;
+    let shown = lines(&open.model);
+    assert!(
+        shown[row].ends_with(&format!("cancels at {}", stamp(ends))),
+        "{}",
+        shown[row]
+    );
+    assert_eq!(shown[row + 1], format!("    {}", model::WHILE_ANY_DEVICE));
+
+    // THE WIDTH IS THE TERMINAL'S, not the person's: another account signed in draws in the same width.
+    open.model.cols = 80;
+    open.model.signed_in("bob");
+    assert_eq!(open.model.cols, 80);
+}
+
+/// WAITING IS NOT "NONE". While the history's first answer is still out, the screen says nothing of it: no
+/// "No history yet", no mark, no key to press. The words come with the answer.
+#[test]
+fn a_history_whose_first_answer_is_still_out_says_nothing_of_it() {
+    let mut open = Open::new();
+    open.host.hold = vec!["read", "read_at"];
+    open.press("4");
+    assert_eq!(open.model.screen, Screen::History);
+    assert!(open.host.held_out() > 0, "the history's read is out");
+    let shown = lines(&open.model);
+    assert_eq!(shown.len(), 2, "the tabs and nothing under them: {shown:?}");
+    for words in [
+        "No history yet",
+        model::NOT_LIVE,
+        model::NOT_AVAILABLE,
+        "Refresh",
+    ] {
+        assert!(!open.text().contains(words), "{words}: {}", open.text());
+    }
+    open.host.answer_held();
+    open.sync();
+    assert_eq!(lines(&open.model)[2], "  No history yet", "{}", open.text());
 }
 
 /// AN ACCOUNT IS A NUMBER (long account names, gofractally/psibase#2608): a
