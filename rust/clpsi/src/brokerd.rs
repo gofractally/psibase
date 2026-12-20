@@ -2192,8 +2192,9 @@ mod tests {
         crate::driver::tests::OwnHome,
         PathBuf,
     ) {
-        use crate::driver::tests::{a_driver_at, another_process_writes_the_session};
-        let (mut driver, _plugin, home) = a_driver_at(dir.clone(), true, "alice", "shop");
+        use crate::driver::tests::{a_driver_in, another_process_writes_the_session};
+        let (mut driver, _plugin, home) =
+            a_driver_in(dir.clone(), true, "alice", "shop", Default::default());
         // (Nobody listens yet: the writer tells nobody, and is not held.)
         another_process_writes_the_session(&home, Some("alice"));
         driver.note_session();

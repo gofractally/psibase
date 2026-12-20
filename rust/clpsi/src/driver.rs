@@ -5563,16 +5563,17 @@ pub(crate) mod tests {
     ) -> (Driver, Fake, OwnHome) {
         let dir =
             std::env::temp_dir().join(format!("clpsi-driver-test-{}-{name}", std::process::id()));
-        a_driver_at(dir, outside, user, app)
+        a_driver_in(dir, outside, user, app, sites)
     }
 
     /// The same on the home `dir` (for a test that binds a socket in it:
     /// a socket's path has a small bound, and the test gives a short one).
-    pub(crate) fn a_driver_at(
+    pub(crate) fn a_driver_in(
         dir: PathBuf,
         outside: bool,
         user: &str,
         app: &str,
+        sites: Sites,
     ) -> (Driver, Fake, OwnHome) {
         std::fs::create_dir_all(&dir).unwrap();
         let home = Home(dir.clone());
