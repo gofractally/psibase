@@ -689,7 +689,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         }
         if (request.action === "undecided") {
             // THE DOCK'S WORD, on a channel this frame made as the dock's (the origin was the dock's): no other page's.
-            if (page.channel.shell === DOCK_APP && !page.channel.terminal) page.host?.undecided(page.channel, request.app, request.request);
+            // (`how`: how the question ended, one of the dock's four words or absent: what else is no request.)
+            if (page.channel.shell === DOCK_APP && !page.channel.terminal) page.host?.undecided(page.channel, request.app, request.request, request.how);
             return;
         }
         if (request.action === "seal" || request.action === "unseal") {
