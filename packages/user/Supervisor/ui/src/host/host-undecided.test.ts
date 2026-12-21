@@ -52,7 +52,8 @@ const made = () => {
 /** shop's page in the dock made the call 1 (the broker's request 5), and tokens' question `ID` is shown over it. */
 const asked = () => {
     const h = made();
-    const shop = h.page("shop", { shell: "home" });
+    // (`page`: a page of shop that the dock carries, by its frame's word. Only a page has another page put over it.)
+    const shop = h.page("shop", { shell: "home", page: true });
     h.inner.open.set(5, { channel: shop.channel, id: 1 });
     h.call("present", ACROSS, presentation(ID));
     return { h, shop };
