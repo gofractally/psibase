@@ -1,0 +1,34 @@
+/*
+ * Navigation between the accounts list and an account's page. The router runs
+ * the change inside a view transition, so the page cross-fades and the avatar
+ * (named `account-avatar` for the duration) slides and grows into place.
+ * Browsers without view transitions just navigate.
+ */
+
+::view-transition-old(root),
+::view-transition-new(root) {
+    animation-duration: 180ms;
+    animation-timing-function: ease-out;
+}
+
+::view-transition-group(account-avatar) {
+    animation-duration: 300ms;
+    animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* The default morph cross-fades the two images. They are the same picture. */
+::view-transition-old(account-avatar),
+::view-transition-new(account-avatar) {
+    height: 100%;
+    width: 100%;
+    object-fit: cover;
+    border-radius: 9999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    ::view-transition-group(*),
+    ::view-transition-old(*),
+    ::view-transition-new(*) {
+        animation: none !important;
+    }
+}
