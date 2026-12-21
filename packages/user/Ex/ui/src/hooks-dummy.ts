@@ -39,9 +39,10 @@ export const UNREAD_WORDS = "the node refused the query (500)";
  * a forced cover starts). "short": 0.1 BTC borrowed and sold, 9,600 USD held (1.50x). "waiting": 0.05 BTC held and a
  * buy order of 2,500 borrowed USD waiting. "stops": the long, with a stop loss and a take profit set. "covered": a
  * long of which SOME was sold by a forced cover to repay some of its loan (one line of the history), as it now is.
+ * "both": the long, its account holding BOTH tokens: 0.10004623 BTC, and 0.4623 USD that a purchase left over.
  */
-export type MarginShow = "none" | "empty" | "small" | "long" | "edge" | "risk" | "short" | "waiting" | "stops" | "covered";
-export const MARGIN_SHOWS: MarginShow[] = ["none", "empty", "small", "long", "edge", "risk", "short", "waiting", "stops", "covered"];
+export type MarginShow = "none" | "empty" | "small" | "long" | "edge" | "risk" | "short" | "waiting" | "stops" | "covered" | "both";
+export const MARGIN_SHOWS: MarginShow[] = ["none", "empty", "small", "long", "edge", "risk", "short", "waiting", "stops", "covered", "both"];
 export type DummyOptions = {
     show?: Show;
     /** Turns `stage2` on with it. */
@@ -519,7 +520,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             borrowed.set(2, usd(cover.owed));
             Object.assign(record, { size: cover.left, entry: 66400 });
         } else {
-            margin.set(3, btc(0.1));
+            margin.set(3, btc(marginShow === "both" ? 0.10004623 : 0.1));
+            if (marginShow === "both") margin.set(2, usd(0.4623));
             borrowed.set(2, usd(marginShow === "edge" ? 5250 : marginShow === "risk" ? 5900 : 4000));
             Object.assign(record, { size: 0.1, entry: marginShow === "edge" ? 66900 : marginShow === "risk" ? 68500 : 62500 });
             if (marginShow === "stops") {

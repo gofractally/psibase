@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history,sheet,coin,orders (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin,orders,position (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -31,6 +31,9 @@
 //     press on a token), by what is visible and by what is painted at the coin's corner;
 //   - "orders": IN OPEN ORDERS A FIGURE AND ITS TOKEN ARE ONE LINE TOO (what is left, what a press collects, the
 //     loan under a margin order), with short and with long names, the table no wider than its pane;
+//   - "position": A POSITION'S ROW IS WHOLE WITHIN ITS PANE, with collateral of one token and of both, with short and
+//     with long names: no cell's figures run out of the cell, nothing reaches outside the row, a figure is on one
+//     line with its token, and a token is its coin and its short name;
 //   - the strip is the same one row in Margin as in Spot;
 //   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
 //     is open, each form leads to the other, and a market whose margin is not open offers no switch;
@@ -422,6 +425,60 @@ for (const engine of ENGINES) {
                 ok(read.amounts > 2 && read.split.length === 0, `Open orders, ${state}: a figure and its token are not on one line`, read.split.slice(0, 4));
                 ok(read.out.length === 0 && read.tables.every((t) => t <= read.pane) && read.scrolls <= 0, `Open orders, ${state}: an amount is outside the pane, or the table is wider than it`, { out: read.out.slice(0, 4), tables: read.tables, pane: read.pane, scrolls: read.scrolls });
                 if (!narrow && state !== "a margin order that waits") ok(read.collect > 0, `Open orders, ${state}: the walk's premise, an order with something to collect`, read);
+                await page.close();
+            }
+        }
+        // ---- "position": A POSITION'S ROW IS WHOLE WITHIN ITS PANE. Its cells are of a few widths and its figures of
+        // many: collateral may be of both tokens, each with eight places and a name as long as names are shown. No
+        // cell's figures run out of the cell (into the next one, or past the pane's edge, where they would be cut);
+        // nothing of the row reaches outside the row; a figure is on one line with its token; a token is its coin and
+        // its short name (never its handle written out, and so never a pool's "ex.#n"), and a name that is short is
+        // not cut. (The premise: the collateral is of as many tokens as the state says.) On a wide page also at 1101
+        // wide, the narrowest window of three columns, where the pane and so the cells are at their least.
+        if (part("position") && !keptOnly) {
+            for (const [state, query, tokens, long] of [["a long", "margin=long&atab=positions", 1, false], ["both tokens held", "margin=both&atab=positions", 2, false], ["both tokens held, long names", "margin=both&tokens=long&atab=positions", 2, true], ["a short", "margin=short&atab=positions", 1, false], ["a short, long names", "margin=short&tokens=long&atab=positions", 1, true], ["an order that waits", "margin=waiting&atab=positions", 1, false]]) {
+                const page = await fresh(query, { tab: "account" });
+                await page.waitForSelector("#positions .pos [data-coll]");
+                await page.evaluate(() => document.fonts.ready.then(() => true));
+                for (const across of narrow ? [width] : [width, 1101]) {
+                    if (across !== width) await page.setViewportSize({ width: across, height });
+                    const at = across === width ? state : `${state}, ${across} wide`;
+                    const read = await page.evaluate(() => {
+                        const pane = document.querySelector("#acct"), row = document.querySelector("#positions .pos"), box = row.getBoundingClientRect(), pad = getComputedStyle(row); // prettier-ignore
+                        const left = box.left + parseFloat(pad.paddingLeft), right = box.right - parseFloat(pad.paddingRight);
+                        const boxes = (node) => { const r = document.createRange(); r.selectNodeContents(node); return [...r.getClientRects()].filter((b) => b.width > 0); }; // prettier-ignore
+                        const mid = (b) => (b.top + b.bottom) / 2, says = (e) => (e.textContent ?? "").trim().slice(0, 40);
+                        const split = [], outside = [], over = [], bare = [], cut = [];
+                        let amounts = 0;
+                        for (const tok of row.querySelectorAll(".tok")) {
+                            const t = tok.getBoundingClientRect(), name = tok.querySelector(":scope > .nm");
+                            if (!t.width) continue;
+                            if (tok.classList.contains("full") || !tok.querySelector(":scope > .coin")?.getBoundingClientRect().width || !name?.textContent || /#\d/.test(tok.textContent)) bare.push(says(tok));
+                            else if (name.classList.contains("short") && name.scrollWidth > name.clientWidth) cut.push(says(tok));
+                            let before = tok.previousSibling;
+                            while (before && !(before.nodeType === 3 && /\d/.test(before.textContent))) before = before.nodeType === 3 ? before.previousSibling : null;
+                            if (!before) continue;
+                            amounts++;
+                            const f = boxes(before);
+                            if (f.length !== 1 || Math.abs(mid(f[0]) - mid(t)) > 6 || f[0].right > t.left + 1) split.push(before.textContent + " " + tok.textContent);
+                        }
+                        for (const e of row.querySelectorAll("*")) {
+                            const b = e.getBoundingClientRect();
+                            if (b.width > 0 && (b.right > right + 0.5 || b.left < left - 0.5) && !e.querySelector("*")) outside.push(`${e.tagName.toLowerCase()}.${e.className}: ${says(e)}`);
+                        }
+                        for (const cell of row.querySelectorAll(".pgrid .stat")) {
+                            const c = cell.getBoundingClientRect();
+                            if (boxes(cell).some((b) => b.right > c.right + 0.5 || b.left < c.left - 0.5)) over.push(says(cell));
+                        }
+                        const held = [...row.querySelectorAll("[data-coll] .of")];
+                        return { split, outside, over, bare, cut, amounts, held: held.length, heldTokens: held.filter((of) => of.querySelector(".tok > .coin") && of.querySelector(".tok > .nm")).length, text: row.textContent.includes("ex.#"), scrolls: pane.scrollWidth - pane.clientWidth, cells: row.querySelectorAll(".pgrid .stat").length };
+                    });
+                    ok(read.cells > 2 && read.held === tokens && read.heldTokens === tokens, `the position's row, ${at}: the walk's premise, collateral of ${tokens} token(s), each with its coin and its name`, read);
+                    ok(read.over.length === 0, `the position's row, ${at}: a cell's figures run out of the cell`, read.over);
+                    ok(read.outside.length === 0 && read.scrolls <= 0, `the position's row, ${at}: something reaches outside the row, or the pane scrolls sideways`, { outside: read.outside.slice(0, 4), scrolls: read.scrolls });
+                    ok(read.amounts > 2 && read.split.length === 0, `the position's row, ${at}: a figure and its token are not on one line`, read.split.slice(0, 4));
+                    ok(read.bare.length === 0 && !read.text && (long || read.cut.length === 0), `the position's row, ${at}: a token is not its coin and its short name, or a short name is cut`, { bare: read.bare, cut: read.cut, handle: read.text });
+                }
                 await page.close();
             }
         }
