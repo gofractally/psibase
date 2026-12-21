@@ -7,8 +7,20 @@
 //! for every write). So: how many rows a table has, and roughly how long
 //! each is. Not whose they are, not what they are about.
 //!
-//! Nothing is found by range: a row is reached by its own key ([`get`]),
-//! and a table that is needed whole is read whole ([`scan`]).
+//! A ROW'S OWN KEY IS SEALED IN THE ROW, before what the row holds: `u16
+//! LE of the key's length | the key | what the row holds` is what is
+//! sealed. The device still sees the 16 bytes and no more. So a row that
+//! was read without its key being known (a page of the table) says which
+//! row it is, and it is taken only as the row of the place it was answered
+//! under: a row whose own key is not the one that place is made from is
+//! not a row ([`opened`]).
+//!
+//! Nothing is found by range. A row is reached by its own key ([`get`]:
+//! one ask of the host a row). A table that is needed whole is read whole,
+//! a page of the host's at a time ([`all`]: each row with its own key, one
+//! ask of the host for every [`PAGE`] rows; [`scan`]: the same without the
+//! keys). Whoever needs many rows at a start reads the table once with
+//! [`all`] and looks them up in memory.
 //!
 //! A plugin declares its tables with [`sealed_table!`]:
 //!
@@ -22,12 +34,12 @@
 //! ```
 
 use crate::rand;
-use crate::seal::{kept_under, open_row, seal_row};
+use crate::seal::{kept_under, open_row, seal_row, MAX_OWN, MAX_PLAIN};
 use crate::Secret;
 use psibase_client_plugin::{Error, Page, Result, Row, Table};
 
-/// The rows one page of a scan or a wipe asks the host for.
-const PAGE: u32 = 100;
+/// The rows one page of a read of the whole table, or of a wipe, asks the host for.
+pub const PAGE: u32 = 100;
 
 /// A table of sealed rows.
 pub trait Sealed: Row<Key = Vec<u8>> {
@@ -70,6 +82,29 @@ fn not_opening(table: &str) -> Error {
     ))
 }
 
+/// What is sealed as a row: its own key, then what it holds.
+fn with_key(own: &[u8], plain: &[u8]) -> Vec<u8> {
+    let mut sealed = Vec::with_capacity(2 + own.len() + plain.len());
+    sealed.extend_from_slice(&(own.len() as u16).to_le_bytes());
+    sealed.extend_from_slice(own);
+    sealed.extend_from_slice(plain);
+    sealed
+}
+
+/// A row the host answered under `key`, opened: its own key and what it
+/// holds. None: it does not open under this secret at that place, or it is
+/// not the row of that place (its own key is not the one `key` is made
+/// from: whatever sealed it, it was not [`put`] there).
+fn opened<T: Sealed>(secret: &Secret, key: &[u8], value: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let sealed = open_row(secret.bytes(), T::NAME, key, value).ok()?;
+    let length = u16::from_le_bytes(sealed.get(..2)?.try_into().ok()?) as usize;
+    let own = sealed.get(2..2 + length)?;
+    if kept_under(secret.bytes(), T::NAME, own)[..] != *key {
+        return None;
+    }
+    Some((own.to_vec(), sealed[2 + length..].to_vec()))
+}
+
 /// The row with this key of its own, opened. None: there is none. A row
 /// that does not open (changed on the device) is a failure, not an absence.
 pub async fn get<T: Sealed>(secret: &Secret, own: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -78,17 +113,23 @@ pub async fn get<T: Sealed>(secret: &Secret, own: &[u8]) -> Result<Option<Vec<u8
         return Ok(None);
     };
     let (_, value) = row.parts();
-    open_row(secret.bytes(), T::NAME, &key, &value)
-        .map(Some)
-        .map_err(|_| not_opening(T::NAME))
+    // (The row of this place: its own key is the one the place is made from.)
+    opened::<T>(secret, &key, &value)
+        .map(|(_, plain)| Some(plain))
+        .ok_or_else(|| not_opening(T::NAME))
 }
 
-/// Seals `plain` as the row with this key of its own (a row that was there is replaced).
+/// Seals `plain` as the row with this key of its own (a row that was there
+/// is replaced). The key is at most [`MAX_OWN`] bytes and `plain` at most
+/// [`MAX_PLAIN`]: more of either fails, and nothing is written.
 pub async fn put<T: Sealed>(secret: &Secret, own: &[u8], plain: &[u8]) -> Result<()> {
+    if own.len() > MAX_OWN || plain.len() > MAX_PLAIN {
+        return Err(not_written(T::NAME));
+    }
     let key = kept_under(secret.bytes(), T::NAME, own).to_vec();
     let nonce = rand::bytes::<12>()?;
-    let value =
-        seal_row(secret.bytes(), T::NAME, &key, plain, &nonce).map_err(|_| not_written(T::NAME))?;
+    let value = seal_row(secret.bytes(), T::NAME, &key, &with_key(own, plain), &nonce)
+        .map_err(|_| not_written(T::NAME))?;
     Table::<T>::new().put(&T::make(key, value)).await
 }
 
@@ -98,18 +139,24 @@ pub async fn erase<T: Sealed>(secret: &Secret, own: &[u8]) -> Result<()> {
         .await
 }
 
-/// Every row of the table that opens under this secret, a bounded page at
-/// a time, in no order that means anything. (A row that does not open,
-/// what an interrupted start-over left, is passed over.)
-pub async fn scan<T: Sealed>(secret: &Secret) -> Result<Vec<Vec<u8>>> {
+/// EVERY ROW OF THE TABLE, EACH WITH ITS OWN KEY (the key, then what the
+/// row holds), read a page of the host's at a time: one ask of the host
+/// for every [`PAGE`] rows, where [`get`] is one ask a row. In no order
+/// that means anything.
+///
+/// A ROW THAT IS NOT ONE ENDS NOTHING BUT ITSELF: what does not open under
+/// this secret (changed on the device; what an interrupted start-over
+/// left) and what is not the row of the place it was answered under is
+/// passed over, and every other row is answered.
+pub async fn all<T: Sealed>(secret: &Secret) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     let mut rows = Vec::new();
     let mut page = Page::first(PAGE);
     loop {
         let read = Table::<T>::new().range(page).await?;
         for edge in read.edges {
             let (key, value) = edge.node.parts();
-            if let Ok(plain) = open_row(secret.bytes(), T::NAME, &key, &value) {
-                rows.push(plain);
+            if let Some(row) = opened::<T>(secret, &key, &value) {
+                rows.push(row);
             }
         }
         if !read.page_info.has_next_page {
@@ -117,6 +164,16 @@ pub async fn scan<T: Sealed>(secret: &Secret) -> Result<Vec<Vec<u8>>> {
         }
         page = Page::after(PAGE, read.page_info.end_cursor);
     }
+}
+
+/// What every row of the table holds, without the rows' keys: [`all`]'s
+/// rows, read the same way.
+pub async fn scan<T: Sealed>(secret: &Secret) -> Result<Vec<Vec<u8>>> {
+    Ok(all::<T>(secret)
+        .await?
+        .into_iter()
+        .map(|(_, plain)| plain)
+        .collect())
 }
 
 /// Empties the table: every row, whatever it was sealed under. (What

@@ -18,6 +18,11 @@
 //!     after the last full one. Its CONTENT ID is asked first, which costs
 //!     no fetch: the same id as kept, or no such part where none is kept,
 //!     and nothing is fetched at all ([`unchanged`]).
+//!   - where that id is another, [`read`] fetches that part, AND READS ON:
+//!     for as long as the part it fetched is full it fetches the one after
+//!     it, a fetch a part, until one is not full or there is none. What was
+//!     added since may be more than one part, and no id is asked for on
+//!     the way.
 //!
 //! No host and no key here: where a part is kept, what its content id is
 //! and how it is sealed is the [`Store`]'s.

@@ -4,7 +4,7 @@
 //! of a domain text, of the order of what is hashed, of the key
 //! derivation or of the cipher changes them.
 
-use device_store::seal::{kept_under, open_row, seal_row, SealError, MAX_PLAIN};
+use device_store::seal::{kept_under, open_row, seal_row, SealError, MAX_SEALED};
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -101,10 +101,10 @@ fn an_empty_row_and_the_largest_row_are_sealed_and_one_byte_more_is_not() {
         open_row(&secret(), TABLE, &kept, &empty).unwrap(),
         [] as [u8; 0]
     );
-    let most = vec![7u8; MAX_PLAIN];
+    let most = vec![7u8; MAX_SEALED];
     let sealed = seal_row(&secret(), TABLE, &kept, &most, &NONCE).unwrap();
     assert_eq!(open_row(&secret(), TABLE, &kept, &sealed).unwrap(), most);
-    let over = vec![7u8; MAX_PLAIN + 1];
+    let over = vec![7u8; MAX_SEALED + 1];
     assert_eq!(
         seal_row(&secret(), TABLE, &kept, &over, &NONCE),
         Err(SealError::TooLarge)

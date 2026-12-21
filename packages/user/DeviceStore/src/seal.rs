@@ -15,6 +15,10 @@
 //! place it was written for: moved to another table or another key, or
 //! changed in one bit, it does not open.
 //!
+//! WHAT THE PLAIN BYTES ARE is not this module's: [`crate::rows`] seals a
+//! row's own key with what the row holds, and the bound here has room for
+//! both ([`MAX_SEALED`]).
+//!
 //! WHAT A ROW IS KEPT UNDER ([`kept_under`]): the first 16 bytes of
 //! `SHA-256("psibase device-store/1/rowkey" | the store secret | u32 LE of
 //! the table name's length | the name | the row's own key)`. Without the
@@ -30,8 +34,13 @@ const DOMAIN_PLACE: &[u8] = b"psibase device-store/1/place";
 const DOMAIN_ROW: &[u8] = b"psibase device-store/1/row";
 const DOMAIN_KEPT: &[u8] = b"psibase device-store/1/rowkey";
 
-/// The most one row holds, before sealing.
+/// The most one row holds.
 pub const MAX_PLAIN: usize = 1024 * 1024;
+/// The most a row's own key is.
+pub const MAX_OWN: usize = 1024;
+/// The most that is sealed as one row: what the row holds and, before it,
+/// its own key and the two bytes of that key's length ([`crate::rows`]).
+pub const MAX_SEALED: usize = 2 + MAX_OWN + MAX_PLAIN;
 /// What sealing adds: the nonce and the tag.
 pub const OVERHEAD: usize = 12 + 16;
 /// The bytes a row is kept under.
@@ -39,7 +48,7 @@ pub const KEPT_UNDER: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SealError {
-    /// More than [`MAX_PLAIN`] bytes, or a table name too long to say.
+    /// More than [`MAX_SEALED`] bytes, or a table name too long to say.
     TooLarge,
     /// Not a sealed row, or not the row of this table and key under this secret.
     Tampered,
@@ -74,7 +83,7 @@ pub fn seal_row(
     plain: &[u8],
     nonce: &[u8; 12],
 ) -> Result<Vec<u8>, SealError> {
-    if plain.len() > MAX_PLAIN {
+    if plain.len() > MAX_SEALED {
         return Err(SealError::TooLarge);
     }
     let (digest, row_key) = place(secret, table, key)?;
@@ -101,7 +110,7 @@ pub fn open_row(
     key: &[u8],
     row: &[u8],
 ) -> Result<Vec<u8>, SealError> {
-    if row.len() < OVERHEAD || row.len() > MAX_PLAIN + OVERHEAD {
+    if row.len() < OVERHEAD || row.len() > MAX_SEALED + OVERHEAD {
         return Err(SealError::Tampered);
     }
     let (nonce, sealed) = row.split_at(12);
