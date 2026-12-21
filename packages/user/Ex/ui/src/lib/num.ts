@@ -7,12 +7,56 @@ export const pow10 = (n: number): bigint => 10n ** BigInt(n);
 
 /** What was typed becomes a number as it is typed: digits and one point, at most `decimals` after it. Nothing to fix by hand. */
 export function clean(text: string, decimals: number): string {
-    let s = text.replace(/,/g, "").replace(/[^0-9.]/g, "");
+    return cleanAt(text, decimals, 0)[0];
+}
+/**
+ * `clean`, and where a caret that stood at `caret` in `text` stands in what it leaves: after as many of the figure's
+ * own characters (digits, the point) as stood before it. What is taken out before the caret takes it along; the 0 put
+ * before a leading point pushes it on.
+ */
+export function cleanAt(text: string, decimals: number, caret: number): [string, number] {
+    const own = (t: string) => t.replace(/[^0-9.]/g, "");
+    let s = own(text), at = own(text.slice(0, caret)).length; // prettier-ignore
     const i = s.indexOf(".");
-    if (i >= 0) s = s.slice(0, i + 1) + s.slice(i + 1).replace(/\./g, "").slice(0, decimals);
-    if (s.startsWith(".")) s = "0" + s;
-    s = s.replace(/^0+(?=\d)/, "");
-    return decimals === 0 ? s.replace(".", "") : s;
+    if (i >= 0) {
+        // (one point: a later one goes; then the places past `decimals`)
+        const later = (s.slice(i + 1, Math.max(at, i + 1)).match(/\./g) ?? []).length;
+        s = s.slice(0, i + 1) + s.slice(i + 1).replace(/\./g, "").slice(0, decimals);
+        at = Math.min(at - later, s.length);
+    }
+    if (s.startsWith(".")) { s = "0" + s; at++; } // prettier-ignore
+    const zeros = (/^0+(?=\d)/.exec(s) ?? [""])[0].length;
+    s = s.slice(zeros);
+    at = Math.max(0, at - zeros);
+    if (decimals === 0 && s.includes(".")) { if (s.indexOf(".") < at) at--; s = s.replace(".", ""); } // prettier-ignore
+    return [s, at];
+}
+/** A figure as its field shows it while it is typed: the whole part grouped by three with ",", the point and the places as typed. */
+export const grouped = (plain: string): string => {
+    const dot = plain.indexOf("."), whole = dot < 0 ? plain : plain.slice(0, dot); // prettier-ignore
+    return whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (dot < 0 ? "" : plain.slice(dot));
+};
+/**
+ * A KEY IN A FIGURE'S FIELD. `shown`: what the field showed, grouped; `raw` and `caret`: what it holds after the key
+ * and where its caret then is; `deleted`: the key took something out, backward (Backspace) or forward (Delete).
+ * Says the plain number the field now has (`clean`: to the unit's places), its grouped text, and where the caret
+ * stands in that text: after the same digit as before, whatever commas came or went. A KEY THAT TOOK OUT ONLY A COMMA
+ * TAKES THE DIGIT BESIDE IT: the one before it going backward, the one after it going forward. Wide digits (an input
+ * method's, a paste's) are the digits they say.
+ */
+export function typedFigure(shown: string, raw: string, caret: number, decimals: number, deleted: "back" | "forward" | null): { plain: string; text: string; caret: number } {
+    const own = (t: string) => t.replace(/[^0-9.]/g, "");
+    let left = raw.slice(0, caret).normalize("NFKC"), right = raw.slice(caret).normalize("NFKC"); // prettier-ignore
+    if (deleted && raw.length < shown.length && own(left + right) === own(shown)) {
+        if (deleted === "back") left = left.replace(/[0-9.]([^0-9.]*)$/, "$1");
+        else right = right.replace(/^([^0-9.]*)[0-9.]/, "$1");
+    }
+    const [plain, at] = cleanAt(left + right, decimals, left.length);
+    const text = grouped(plain);
+    // (the caret: after `at` of the figure's own characters, with the commas that stand before them)
+    let seen = 0, to = 0; // prettier-ignore
+    while (to < text.length && seen < at) if (text[to++] !== ",") seen++;
+    return { plain, text, caret: to };
 }
 
 /** Typed text (already clean) as atoms; digits past the token's precision are dropped. */

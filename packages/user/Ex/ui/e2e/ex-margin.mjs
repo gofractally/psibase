@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,transfer (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,figure,transfer (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -770,6 +770,111 @@ for (const engine of ENGINES) {
                 ok(Object.entries(short.heights).every(([name, v]) => v < tall.heights[name] && v >= 28), "the margin form in a short window (756): a press area is no lower than in a tall one, or is lower than 28 px", short.heights);
             }
         }
+        // ---- "figure": A FIELD A FIGURE IS TYPED IN WRITES ITS OWN THOUSANDS COMMAS. 100000 typed key by key reads
+        // 100,000, the caret after each digit; a key in the middle leaves the caret at its digit whatever commas come
+        // or go; Backspace just after a comma takes the digit before it, Delete just before one the digit after it.
+        // What the form writes into a field (the total of a price and an amount) is grouped the same. WHAT IS SENT IS
+        // THE NUMBER: an order typed at 10,000 rests at that price, of the amount typed. Every such field of the margin form
+        // and of its sheets is this one field; the field of a time is not.
+        if (part("figure") && !keptOnly) {
+            /** What a field shows, its caret marked "|". */
+            const shows = (page, selector) => page.evaluate((s) => { const e = document.querySelector(s); return e.value.slice(0, e.selectionStart) + "|" + e.value.slice(e.selectionStart); }, selector); // prettier-ignore
+            /** A field is pressed, emptied and typed into, key by key; said: what it shows after each key. */
+            const keys = async (page, selector, text) => {
+                await tap(page, selector);
+                await page.locator(selector).fill("");
+                const seen = [];
+                for (const k of text) { await page.keyboard.type(k); seen.push(await shows(page, selector)); } // prettier-ignore
+                return seen;
+            };
+            const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+            // (an account that holds 1,000 USD and owes nothing)
+            let page = await fresh("margin=none&type=limit&side=buy");
+            const typed = await keys(page, "#price", "100000");
+            ok(same(typed, ["1|", "10|", "100|", "1,000|", "10,000|", "100,000|"]), "a price typed key by key: 100000 does not read 100,000 with the caret after each digit", typed);
+            // (three to the left: the caret stands just after the comma)
+            for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowLeft");
+            const moved = [await shows(page, "#price")];
+            await page.keyboard.press("Backspace");
+            moved.push(await shows(page, "#price"));
+            await page.keyboard.type("5");
+            moved.push(await shows(page, "#price"));
+            await page.keyboard.press("Delete");
+            moved.push(await shows(page, "#price"));
+            ok(same(moved, ["100,|000", "10|,000", "105|,000", "10,5|00"]), "a price's keys in its middle: Backspace after the comma, a digit, Delete before the comma do not leave the number and the caret as they should", moved);
+            // (a paste with commas and a unit: the number it says; a second point and a letter typed: not taken)
+            await page.locator("#price").fill("1,234,567.5 USD");
+            const pasted = [await page.inputValue("#price")];
+            await page.keyboard.type(".x7");
+            pasted.push(await shows(page, "#price"));
+            ok(same(pasted, ["1,234,567.5", "1,234,567.57|"]), "a price pasted with commas and a unit, then a second point, a letter and a digit typed: not the number they say", pasted);
+            // (what the form writes: the total of the price and the amount)
+            await keys(page, "#price", "100000");
+            await keys(page, "#amount", "0.05");
+            await page.waitForFunction(() => document.querySelector("#total").value !== "");
+            const total = await page.inputValue("#total");
+            ok(total === "5,000", "the total the form writes of 0.05 at 100,000 does not read 5,000", total);
+            const made = await keys(page, "#total", "2500");
+            await page.waitForFunction(() => document.querySelector("#amount").value === "0.025").catch(() => null);
+            ok(made.at(-1) === "2,500|" && (await page.inputValue("#amount")) === "0.025", "a total typed as 2500 does not read 2,500, or the amount is not what it buys at the price", [made, await page.inputValue("#amount")]);
+            // WHAT IS SENT: the order rests at the price typed, of the amount typed (a purchase the account pays whole: 500 USD)
+            const low = await keys(page, "#price", "10000");
+            await keys(page, "#amount", "0.05");
+            await page.waitForFunction(() => !document.querySelector("#go").disabled).catch(() => null);
+            await tap(page, "#go");
+            await page.waitForFunction(() => !!document.querySelector("#toast")).catch(() => null);
+            const sent = await page.evaluate(async () => {
+                const first = (live) => new Promise((said) => { const stop = live((v) => { said(v); queueMicrotask(() => stop()); }); }); // prettier-ignore
+                const mine = (await first(globalThis.exMock.orders(1))).filter((o) => o.mode === "MARGIN" && o.side === "BUY");
+                return { toast: document.querySelector("#toast")?.textContent ?? null, orders: mine.map((o) => ({ price: o.price.m * 2 ** o.price.x, remaining: Number(o.remaining) })) };
+            });
+            // (the mock's two tokens: a BTC of 8 places against a USD of 4: 10,000 USD a BTC is one quote atom a base atom, a
+            // price of the grid, where the order rests; it offers what it pays, 500 USD)
+            ok(low.at(-1) === "10,000|" && sent.toast === "Order placed" && sent.orders.length === 1 && sent.orders[0].price === 1 && sent.orders[0].remaining === 5_000_000, "the order sent of 0.05 at 10,000: it does not rest at that price, of that amount", { low, ...sent });
+            await page.close();
+            // ---- every other field of the margin form and its sheets
+            page = await fresh("margin=long&type=market");
+            await tap(page, "#adv");
+            await page.waitForSelector("#worst");
+            await page.locator("#worst").fill("1234567");
+            const worst = [await page.inputValue("#worst")];
+            await page.close();
+            page = await fresh("margin=long&type=stop");
+            await page.waitForSelector("#worst");
+            await page.locator("#worst").fill("1234567");
+            worst.push(await page.inputValue("#worst"));
+            ok(same(worst, ["1,234,567", "1,234,567"]), "a worst price, of a market order and of a stop: 1234567 does not read 1,234,567", worst);
+            await page.close();
+            page = await fresh("margin=long&atab=positions", { tab: "account" });
+            await tap(page, ".pos [data-stops]");
+            await page.waitForSelector("#dlg #st-tp");
+            await page.locator("#st-sl").fill("1234567");
+            await page.locator("#st-tp").fill("7654321");
+            const stops = [await page.inputValue("#st-sl"), await page.inputValue("#st-tp")];
+            ok(same(stops, ["1,234,567", "7,654,321"]), "the two prices of Stop / take profit do not write their commas", stops);
+            await page.close();
+            // (a transfer's amount, of a token of 4 places: a field whose number no form reads over again. What is pasted with
+            // a unit and more places is the number it says, to the token's places; a second point and a digit past them, typed
+            // at its end, are not taken)
+            page = await fresh("margin=long&sheet=transfer&token=2");
+            await page.waitForSelector("#dlg #mv-amt");
+            await page.locator("#mv-amt").fill("1,234.567891 USD");
+            const amount = [await page.inputValue("#mv-amt")];
+            await page.evaluate(() => { const e = document.querySelector("#mv-amt"); e.focus(); e.setSelectionRange(e.value.length, e.value.length); }); // prettier-ignore
+            await page.keyboard.type(".5");
+            amount.push(await shows(page, "#mv-amt"));
+            ok(same(amount, ["1,234.5678", "1,234.5678|"]), "a transfer's amount pasted with a unit and more places than its token has, then a second point and a digit typed: not the number they say, to the token's places", amount);
+            await page.close();
+            // (the time an order ends at is no figure: digits with the page's own marks, and no comma)
+            page = await fresh("margin=long&type=limit");
+            await tap(page, "#adv");
+            await page.selectOption("#expires", "custom");
+            await page.waitForSelector("#expat");
+            await page.locator("#expat").fill("202612251230");
+            const time = await page.inputValue("#expat");
+            ok(time === "2026-12-25 12:30", "the field of a time is not left as it was (a comma, or other marks than its own)", time);
+            await page.close();
+        }
         // ---- "transfer": ONE TRANSFER DIALOG OF A MARGIN ACCOUNT, whatever opens it: the form's button where the account
         // has nothing ("Add funds"), "Transfer" in the order-type row, a position's "Add collateral" and "Withdraw", Balances'
         // "Transfer", and the mock's address. Its title and its button say "Transfer" and what was done "Transferred";
@@ -936,7 +1041,7 @@ for (const engine of ENGINES) {
                 before = await holds(page);
                 await tap(page, "#dlg #ok");
                 (toast = await said(page)), (after = await holds(page));
-                ok(at.typed === "1000" && same(at.rows, [MARGIN, { choice: ["Wallet*", "Spot"] }]) && toast === "Transferred" && before.quote === 1000 && after.quote === 0 && after.wallet === before.wallet + 1000 && after.spot === before.spot, `the transfer, ${scheme}, out to the wallet: Max does not fill all the account has, or it did not go from the account to the wallet`, { typed: at.typed, rows: at.rows, toast, before, after });
+                ok(at.typed === "1,000" && same(at.rows, [MARGIN, { choice: ["Wallet*", "Spot"] }]) && toast === "Transferred" && before.quote === 1000 && after.quote === 0 && after.wallet === before.wallet + 1000 && after.spot === before.spot, `the transfer, ${scheme}, out to the wallet: Max does not fill all the account has, or it did not go from the account to the wallet`, { typed: at.typed, rows: at.rows, toast, before, after });
                 await page.close();
 
                 // ---- a position's two presses; and the same by the mock's address
@@ -1520,7 +1625,7 @@ for (const engine of ENGINES) {
             ok((await page.isDisabled("#go")) && /more collateral needed$/.test(why), "a refused order's button is not off with its reason", why);
             await press(page, "#o-most");
             await page.waitForTimeout(400);
-            ok(Number(await page.inputValue("#amount")) > 0 && !(await page.isDisabled("#go")), "the offered most does not pass", [await page.inputValue("#amount"), (await page.textContent("#go")).trim()]);
+            ok(num(await page.inputValue("#amount")) > 0 && !(await page.isDisabled("#go")), "the offered most does not pass", [await page.inputValue("#amount"), (await page.textContent("#go")).trim()]);
             await inView(page, "after the offered press");
             await page.close();
             // no amount passes, for the smallest order at that price is too large: no press is offered, and the button says so
