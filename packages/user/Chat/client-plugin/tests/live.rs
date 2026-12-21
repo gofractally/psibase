@@ -10,10 +10,11 @@
 
 mod common;
 
+use chat_client_api::live::TOO_MUCH;
 use chat_client_api::{ConvInfo, ConvLine, MessageLine, PeerOut, Status};
 use common::{account, name, seed, Peer, Prepared, World, NO_ANSWER, VIEW};
 use psibase_client_plugin::host::Action;
-use psibase_client_plugin::live::Live;
+use psibase_client_plugin::live::{Live, MAX_ITEM_BYTES};
 use psibase_client_plugin::store::Store;
 use psibase_client_plugin::{Connection, Page};
 use serde_json::{json, Value};
@@ -2020,6 +2021,364 @@ fn an_answer_asks_only_for_the_accounts_it_says() {
                 names_asked(&me).len()
             ),
             (&json!(true), asked.len())
+        );
+    });
+}
+
+// ------------------------------------------------- what one item carries
+
+/// A conversation with `with` in which the person wrote a hundred lines: the oldest of `oldest` bytes,
+/// each of the others of `other` (a text is at most 8000).
+fn a_hundred_lines(me: &Peer, with: &str, oldest: usize, other: usize) -> String {
+    let conv = me.open_dm(with);
+    me.send(&conv, &"o".repeat(oldest));
+    for _ in 1..100 {
+        me.send(&conv, &"x".repeat(other));
+    }
+    conv
+}
+
+/// The fields `m<n>` of a query: the newest `n` lines of `conv`, for each `n` of `lasts`.
+fn newest_of(conv: &str, lasts: std::ops::RangeInclusive<usize>) -> String {
+    lasts
+        .map(|n| format!("m{n}: messages(conv: \"{conv}\", last: {n}) {{ nodes {{ text }} }} "))
+        .collect()
+}
+
+/// The fields of an answer that failed, and why, in the answer's order.
+fn failures(said: &Value) -> Vec<(String, String)> {
+    said["errors"]
+        .as_array()
+        .map(|errors| {
+            errors
+                .iter()
+                .map(|error| {
+                    (
+                        error["path"][0].as_str().expect("a field").to_string(),
+                        error["message"].as_str().expect("a reason").to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// These fields, each failed as too much.
+fn too_much(fields: &[&str]) -> Vec<(String, String)> {
+    fields
+        .iter()
+        .map(|field| (field.to_string(), TOO_MUCH.to_string()))
+        .collect()
+}
+
+/// How long the text of each line of the field `name` is. None: the field is null.
+fn lengths(said: &Value, name: &str) -> Option<Vec<usize>> {
+    said["data"][name]["nodes"].as_array().map(|nodes| {
+        nodes
+            .iter()
+            .map(|node| node["text"].as_str().expect("a text").len())
+            .collect()
+    })
+}
+
+#[test]
+fn an_answer_that_is_more_than_one_item_carries_fails_its_largest_fields_and_the_rest_is_whole() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[BOBBY, CAROL]);
+        // TWO CONVERSATIONS OF A HUNDRED LINES OF 8000 BYTES, the most a text is. Of the one with bobby:
+        // its newest 87 lines, its newest 88, and so on to 99, each a field (1209 lines), and its fifty
+        // OLDEST lines (`half`: the 99 before the fiftieth, which are fifty). Of the one with carol: all
+        // hundred (`big`), which is THE LARGEST FIELD and stands after the place where the answer is
+        // already more than an item carries; and her fifty oldest and her newest (`hers`, `latest`),
+        // which differ from bobby's `half` and `newest` in the conversation and in nothing else. 1410
+        // lines, 11.3 MB, where an item carries 8 MiB. And five fields that are small.
+        let with_bobby = a_hundred_lines(&me, BOBBY, 8000, 8000);
+        let with_carol = a_hundred_lines(&me, CAROL, 8000, 8000);
+        let query = open(
+            &me,
+            &format!(
+                "{{ status {{ unlocked }} {} big: messages(conv: \"{with_carol}\", last: 100) {{ nodes {{ text }} }} \
+                 half: messages(conv: \"{with_bobby}\", last: 99, before: 50) {{ nodes {{ text }} }} \
+                 hers: messages(conv: \"{with_carol}\", last: 99, before: 50) {{ nodes {{ text }} }} \
+                 latest: messages(conv: \"{with_carol}\", last: 1) {{ nodes {{ text }} }} \
+                 conversations {{ nodes {{ conv }} }} about: conversation(conv: \"{with_bobby}\") {{ conv }} \
+                 newest: messages(conv: \"{with_bobby}\", last: 1) {{ edges {{ cursor }} }} knocks }}",
+                newest_of(&with_bobby, 87..=99)
+            ),
+        );
+        let said = query.said(&me);
+        // THE LARGEST FIELD FAILS, in words a view can show, THEN THE NEXT LARGEST, UNTIL WHAT IS LEFT
+        // FITS, and no field more than that: `big` (100 lines), then the newest 99, 98 and 97. With the
+        // newest 97 still in it the answer would be 8.9 MB; without, 8.1 MB.
+        assert_eq!(failures(&said), too_much(&["m97", "m98", "m99", "big"]));
+        // THE OTHERS ARE ANSWERED, AND WHOLE: no line is left out of them and none is cut.
+        let fields: Vec<Option<Vec<usize>>> = (87..=99)
+            .map(|n| lengths(&said, &format!("m{n}")))
+            .collect();
+        let whole: Vec<Option<Vec<usize>>> =
+            (87..=99).map(|n| (n < 97).then(|| vec![8000; n])).collect();
+        assert_eq!(fields, whole);
+        assert_eq!(
+            (
+                lengths(&said, "big"),
+                lengths(&said, "half"),
+                lengths(&said, "hers"),
+                lengths(&said, "latest"),
+                &said["data"]["status"]["unlocked"],
+                convs_of(&said["data"]["conversations"]).len(),
+                &said["data"]["about"]["conv"],
+                &said["data"]["newest"]["edges"],
+                &said["data"]["knocks"],
+            ),
+            (
+                None,
+                Some(vec![8000; 50]),
+                Some(vec![8000; 50]),
+                Some(vec![8000]),
+                &json!(true),
+                2,
+                &json!(with_bobby),
+                &json!([{"cursor": 99}]),
+                &json!([]),
+            )
+        );
+        // THE QUERY STAYS OPEN, and is answered again when one of its conversations changes: the same
+        // fields are too much, and the others say the new line.
+        assert_eq!(query.ended(&me), None);
+        me.send(&with_bobby, "One more");
+        let (_, said) = query.last(&me);
+        assert_eq!(
+            (
+                failures(&said),
+                lengths(&said, "m96"),
+                &said["data"]["newest"]["edges"],
+                query.ended(&me)
+            ),
+            (
+                too_much(&["m97", "m98", "m99", "big"]),
+                Some([vec![8000; 95], vec![8]].concat()),
+                &json!([{"cursor": 100}]),
+                None
+            )
+        );
+        // AND WHEN THE CHANGE IS IN THE CONVERSATION WHOSE FIELDS STAND AFTER THAT PLACE (carol's: what
+        // was read of it is let go of, and the answer is more than an item carries before any field of
+        // hers is come to): her lines are read again BEFORE the fields are measured, so `big` is still
+        // the largest and still the first to fail, and no line of bobby's fails in its place.
+        me.send(&with_carol, "And one");
+        let (_, said) = query.last(&me);
+        assert_eq!(
+            (
+                failures(&said),
+                lengths(&said, "latest"),
+                lengths(&said, "hers"),
+                lengths(&said, "m96"),
+                query.ended(&me)
+            ),
+            (
+                too_much(&["m97", "m98", "m99", "big"]),
+                Some(vec![7]),
+                Some(vec![8000; 50]),
+                Some([vec![8000; 95], vec![8]].concat()),
+                None
+            )
+        );
+    });
+}
+
+#[test]
+fn an_answer_that_fills_an_item_to_its_last_byte_is_sent_whole_and_one_byte_more_fails_the_field() {
+    both(|user| {
+        // The newest 89 lines of a conversation of a hundred, its newest 90, and so on to all hundred,
+        // each a field, and a field that is small. THE OLDEST LINE IS IN THE LARGEST FIELD ALONE. What
+        // comes back: how many bytes the one item is that a query opened then is answered with, what it
+        // says, and how the query ended, if it did. (Each size is a scene of its own.)
+        let item_of = |oldest: usize, other: usize| {
+            let world = World::new();
+            let (me, _others) = me_and(&world, user, &[BOBBY]);
+            let conv = a_hundred_lines(&me, BOBBY, oldest, other);
+            let query = open(
+                &me,
+                &format!("{{ status {{ unlocked }} {} }}", newest_of(&conv, 89..=100)),
+            );
+            let item = query.item(&me);
+            let said = query.query.read(&item.answer);
+            (psio::to_pssz(&item).len(), said, query.ended(&me))
+        };
+        // How often the lines that are not the oldest are in the answer, all of them together once.
+        let times: usize = (89..=100).sum::<usize>() - 1;
+        // WELL UNDER what an item carries. What is left of the item, the other lines take in equal
+        // shares and the oldest line the rest (an answer is a byte longer for each byte of a text).
+        let (size, _, _) = item_of(4000, 7000);
+        let left = MAX_ITEM_BYTES - size;
+        let (oldest, other) = (4000 + left % times, 7000 + left / times);
+        // FILLED TO ITS LAST BYTE, THE ITEM IS SENT, and every line in it is whole.
+        let (size, said, ended) = item_of(oldest, other);
+        assert_eq!(
+            (
+                size,
+                failures(&said),
+                lengths(&said, "m100"),
+                lengths(&said, "m89"),
+                ended
+            ),
+            (
+                MAX_ITEM_BYTES,
+                too_much(&[]),
+                Some([vec![oldest], vec![other; 99]].concat()),
+                Some(vec![other; 89]),
+                None
+            )
+        );
+        // ONE BYTE MORE, AND THE LARGEST FIELD FAILS: no item is sent cut, the query does not end, and
+        // the fields beside it are answered whole.
+        let (_, said, ended) = item_of(oldest + 1, other);
+        assert_eq!(
+            (
+                failures(&said),
+                lengths(&said, "m100"),
+                lengths(&said, "m99"),
+                &said["data"]["status"]["unlocked"],
+                ended
+            ),
+            (
+                too_much(&["m100"]),
+                None,
+                Some(vec![other; 99]),
+                &json!(true),
+                None
+            )
+        );
+    });
+}
+
+#[test]
+fn a_list_and_a_conversations_card_that_are_too_much_fail_as_lines_do() {
+    both(|user| {
+        let world = World::new();
+        let me = world.member(user);
+        // A HUNDRED CONVERSATIONS. A query may select a field many times over under other names (255 of
+        // them is the most a reader takes in one record): a page of all hundred with each row's id 255
+        // times is 816,000 bytes and more, and a conversation with its draft 255 times is 255 drafts.
+        let mut convs = Vec::new();
+        for n in 0..100 {
+            let who = format!("writer-{}", 1000 + n);
+            world.account(&who);
+            convs.push(me.open_dm(&who));
+        }
+        let ids: String = (0..255).map(|n| format!("c{n}: conv ")).collect();
+        let drafts: String = (0..255).map(|n| format!("d{n}: draft ")).collect();
+        let cards = |of: &[String]| -> String {
+            of.iter()
+                .enumerate()
+                .map(|(n, conv)| format!("a{n}: conversation(conv: \"{conv}\") {{ {drafts} }} "))
+                .collect()
+        };
+        // How long each of a card's 255 drafts is. None: the card is null.
+        let card = |said: &Value, name: &str| -> Option<Vec<usize>> {
+            said["data"][name].as_object().map(|drafts| {
+                drafts
+                    .values()
+                    .map(|draft| draft.as_str().expect("a draft").len())
+                    .collect()
+            })
+        };
+
+        // THE LIST IS THE LARGEST FIELD. Eleven conversations have a draft of 2900 bytes: each one's card
+        // is 750,000 bytes at most, all eleven 8.1 MB, and with the list the answer is 8.9 MB and more.
+        // The list fails, and every card beside it is whole.
+        // Beside it: the same list by one row (`few`) and from the second row on (`next`), and the
+        // other list by a hundred rows too: each is a field of its own, and none of them fails with it.
+        for conv in &convs[10..21] {
+            me.done("set_draft", (conv.clone(), "d".repeat(2900)));
+        }
+        let first = open(
+            &me,
+            "{ conversations(first: 1) { pageInfo { endCursor } } }",
+        )
+        .said(&me)["data"]["conversations"]["pageInfo"]["endCursor"]
+            .as_str()
+            .expect("the first row's place")
+            .to_string();
+        let query = open(
+            &me,
+            &format!(
+                "{{ conversations(first: 100) {{ nodes {{ {ids} }} }} {} \
+                 few: conversations(first: 1) {{ nodes {{ conv }} }} \
+                 next: conversations(first: 100, after: \"{first}\") {{ nodes {{ conv }} }} \
+                 requests(first: 100) {{ nodes {{ conv }} }} status {{ unlocked }} }}",
+                cards(&convs[10..21])
+            ),
+        );
+        let said = query.said(&me);
+        assert_eq!(
+            (
+                convs_of(&said["data"]["few"]).len(),
+                convs_of(&said["data"]["next"]).len()
+            ),
+            (1, 99)
+        );
+        assert_eq!(
+            (
+                failures(&said),
+                &said["data"]["conversations"],
+                (0..11)
+                    .map(|n| card(&said, &format!("a{n}")))
+                    .collect::<Vec<_>>(),
+                &said["data"]["requests"]["nodes"],
+                &said["data"]["status"]["unlocked"],
+                query.ended(&me)
+            ),
+            (
+                too_much(&["conversations"]),
+                &Value::Null,
+                vec![Some(vec![2900; 255]); 11],
+                &json!([]),
+                &json!(true),
+                None
+            )
+        );
+
+        // THE CARDS ARE THE LARGEST FIELDS. Six conversations have drafts of 8000, 7600, 7200, 6800,
+        // 6400 and 6000 bytes: their cards are 10.7 MB together. The largest fails, then the next (with it
+        // the answer would still be 8.6 MB and more), and the four others and the list, every row of it,
+        // are answered.
+        let sizes = [8000, 7600, 7200, 6800, 6400, 6000];
+        for (conv, size) in convs.iter().zip(sizes) {
+            me.done("set_draft", (conv.clone(), "d".repeat(size)));
+        }
+        let query = open(
+            &me,
+            &format!(
+                "{{ {} conversations(first: 100) {{ nodes {{ conv }} }} }}",
+                cards(&convs[..6])
+            ),
+        );
+        let said = query.said(&me);
+        let mut listed = convs_of(&said["data"]["conversations"]);
+        listed.sort();
+        let mut all = convs.clone();
+        all.sort();
+        assert_eq!(
+            (
+                failures(&said),
+                (0..6)
+                    .map(|n| card(&said, &format!("a{n}")))
+                    .collect::<Vec<_>>(),
+                listed,
+                query.ended(&me)
+            ),
+            (
+                too_much(&["a0", "a1"]),
+                sizes
+                    .iter()
+                    .enumerate()
+                    .map(|(n, size)| (n >= 2).then(|| vec![*size; 255]))
+                    .collect::<Vec<_>>(),
+                all,
+                None
+            )
         );
     });
 }

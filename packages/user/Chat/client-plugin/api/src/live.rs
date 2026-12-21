@@ -70,6 +70,16 @@
 //! that is on its way to the chain (`sending`); `followed`: the node sends
 //! this plugin the service's events now, so what others send arrives by
 //! itself.
+//!
+//! AN ANSWER THAT IS TOO LARGE. One item carries at most
+//! `psibase_client_plugin::live::MAX_ITEM_BYTES` (8 MiB). Where a query's
+//! answer would not fit, the field whose answer is the largest fails with
+//! [`TOO_MUCH`], and then the next largest, until what is left fits. A
+//! field is answered whole or it is that failure: nothing is ever cut,
+//! the other fields are answered, and the query stays open. The two
+//! lists, `conversation` and `messages` can fail so (a page is at most
+//! [`MAX_PAGE`] rows, so it takes a query of many of them); `status` and
+//! `knocks` cannot.
 
 use psio::{PsszPack, PsszUnpack, ToPsszSchema};
 
@@ -85,6 +95,10 @@ pub const DEFAULT_PAGE: usize = 30;
 /// How every field but `status` fails while the seed of the signed-in
 /// account is not open on this device: the word the calls fail with.
 pub const LOCKED: &str = crate::LOCKED;
+
+/// How a field fails where the query's answer is more than one item
+/// carries with it. The words are for a person.
+pub const TOO_MUCH: &str = "too much to show";
 
 /// How a query ENDS when the plugin cannot complete its answer: the answer
 /// still lacked what the plugin had already read for it. It is a fault of
