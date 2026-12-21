@@ -701,16 +701,16 @@ fn tampered_context_ciphertext_and_action_substitutions_are_atomic() {
     // Another payer, payee, unit, amount, total: each a value that is
     // good in itself.
     let mut variants = vec![
-        at(9, &D.value.to_le_bytes()),
-        at(17, &B.value.to_le_bytes()),
-        at(25, &BTC.0.to_le_bytes()),
-        at(27, &(2 * S).to_le_bytes()),
-        at(35, &S.to_le_bytes()),
+        at(8, &D.value.to_le_bytes()),
+        at(16, &B.value.to_le_bytes()),
+        at(24, &BTC.0.to_le_bytes()),
+        at(26, &(2 * S).to_le_bytes()),
+        at(34, &S.to_le_bytes()),
     ];
-    // One bit of each field of the context (version, epoch, payer, payee,
-    // unit, amount, total, expiry, whether there is a request, its hash,
-    // the reference's length, the reference), of the nonce and of the tag.
-    for offset in [0, 1, 9, 17, 25, 27, 35, 43, 51, 52, 84, 85, nonce, tag] {
+    // One bit of each field of the context (epoch, payer, payee, unit,
+    // amount, total, expiry, whether there is a request, its hash, the
+    // reference's length, the reference), of the nonce and of the tag.
+    for offset in [0, 8, 16, 24, 26, 34, 42, 50, 51, 83, 84, nonce, tag] {
         variants.push(flipped(offset));
     }
     for slot in 0..crypto::SLOTS {

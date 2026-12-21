@@ -23,7 +23,6 @@ fn sample() -> (Envelope, Vec<Line>) {
     let c = account!("carol");
     let lines = vec![line(1, a, b), line(2, b, c)];
     let context = Context {
-        version: crypto::VERSION,
         epoch: 1,
         payer: a.value,
         payee: c.value,

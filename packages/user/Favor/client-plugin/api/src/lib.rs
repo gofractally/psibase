@@ -202,9 +202,9 @@ pub struct Quote {
     pub expires_at: u32,
     /// What makes this record one record: sending it twice records once.
     pub reference: String,
-    /// Opaque: the sealed way, as its bytes (541 of them). A view only
+    /// Opaque: the sealed way, as its bytes (540 of them). A view only
     /// hands it back.
-    #[psio(max = 541)]
+    #[psio(max = 540)]
     pub encoded_route: Vec<u8>,
 }
 
@@ -394,11 +394,11 @@ mod tests {
         assert_eq!(psio::from_ijson::<Tie>(&text).unwrap(), wide);
         // A sealed way is bytes on the wire, never text.
         let quote = Quote {
-            encoded_route: vec![7; 541],
+            encoded_route: vec![7; 540],
             ..Default::default()
         };
         let packed = psio::to_pssz(&quote);
         assert_eq!(psio::from_pssz::<Quote>(&packed).unwrap(), quote);
-        assert!(packed.windows(541).any(|bytes| bytes == [7; 541]));
+        assert!(packed.windows(540).any(|bytes| bytes == [7; 540]));
     }
 }

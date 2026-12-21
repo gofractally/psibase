@@ -60,7 +60,7 @@ import xml.etree.ElementTree as ElementTree
 #   engine's figure is not a different reading of that list. It is CLDR's
 #   habit of writing a currency whose small coins are out of use with no
 #   fraction: how a price is DISPLAYED somewhere, which changes from one
-#   engine's version to the next, and not what the currency is counted in.
+#   release of an engine to the next, and not what the currency is counted in.
 # - An amount on the chain is a whole number of the unit's smallest steps,
 #   and the places say what a step is. To give HUF no places where it has
 #   two is to make every amount of HUF that was ever recorded a hundred

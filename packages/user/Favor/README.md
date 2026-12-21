@@ -110,8 +110,8 @@ disagree in 19 of the 157 ISO units, and ISO IS KEPT IN EACH: 0 places where
 ISO has 2 (`AFN`, `ALL`, `COP`, `HUF`, `IDR`, `IRR`, `KPW`, `LAK`, `LBP`,
 `MGA`, `MMK`, `PKR`, `SOS`, `SYP`, `YER`), 0 where ISO has 3 (`IQD`), and
 three it does not know (`VED`, `XAU`, `XAG`). A refresh of the table must not
-"fix" them: the engine's figure is a habit of display that changes with its
-version, and a unit's places are what every amount already recorded in it
+"fix" them: the engine's figure is a habit of display that changes from one
+release of the engine to the next, and a unit's places are what every amount already recorded in it
 means (the reasons are written out in `core/units/generate.py`). So a page
 writes an amount with the table's places, never with the engine's default
 for the currency.
@@ -149,10 +149,10 @@ is not one of Favor's built-in units", and an amount above
 Every string and list an action takes has a bound in its type, and a longer
 one is refused where the arguments are read, before the action runs: a
 reference (`reference`, `nonce`) 64 bytes, a note (`memo`) 256, a request's
-name (`hash`) 64, a sealed way (`encoded_route`) 541, the key 32. What the
+name (`hash`) 64, a sealed way (`encoded_route`) 540, the key 32. What the
 service's own tables hold is trusted as it stands.
 
-`encoded_route` is BYTES: the envelope a quote gave, 541 of them whatever the
+`encoded_route` is BYTES: the envelope a quote gave, 540 of them whatever the
 way is (see "Finding a way").
 
 The tables are keyed by the unit (`Line`: by unit and the two accounts, and
@@ -330,7 +330,7 @@ used; the chain never has it.
 }
 ```
 
-`encoded_route` is the sealed way: 541 bytes, in the form the host gives a
+`encoded_route` is the sealed way: 540 bytes, in the form the host gives a
 page bytes. It is opaque to a view.
 
 `reference` is 8 to 64 letters, digits and `-`, or empty for the plugin to
@@ -476,7 +476,7 @@ Neighbours are read lazily from the account-and-unit indexes; a search
 looks at no more than 20,000 directed ties and 50,000 work labels and
 otherwise answers that no way was found.
 
-A quote holds the whole way in a sealed envelope: 541 bytes of one fixed
+A quote holds the whole way in a sealed envelope: 540 bytes of one fixed
 layout (`service/src/crypto.rs`), whatever the way is. First what it says of
 the favor, as numbers (the two accounts, the unit's code, the amount and the
 total in the unit's steps, when it runs out, the reference, a request's

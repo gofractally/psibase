@@ -634,7 +634,7 @@ mod tests {
         assert_eq!(api::INVITE_UNIT, favor::INVITE_UNIT.0);
         assert_eq!(api::MAX_AMOUNT, favor::routing::MAX_AMOUNT);
         assert_eq!(api::MAX_PLACES, units::MAX_PLACES);
-        assert_eq!(favor::crypto::ENVELOPE, 541);
+        assert_eq!(favor::crypto::ENVELOPE, 540);
         for row in units::UNITS {
             assert_eq!(unit(row.unit.0).unwrap(), row);
             // The largest amount of every unit is shown without loss:

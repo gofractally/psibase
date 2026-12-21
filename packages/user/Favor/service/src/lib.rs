@@ -170,7 +170,6 @@ pub fn quote(
     })
     .map_err(|_| INVALID)?;
     let context = Context {
-        version: crypto::VERSION,
         epoch: key.epoch,
         payer: payer.value,
         payee: payee.value,

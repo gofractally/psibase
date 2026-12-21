@@ -9,19 +9,20 @@
 //! is the payer's own word.
 //!
 //! ```text
-//!   0  version (1)          51  has a request (1: 0 or 1)
-//!   1  epoch (8)            52  the request's hash (32; zeros with none)
-//!   9  payer (8)            84  the reference's length (1: 8 to 64)
-//!  17  payee (8)            85  the reference (64, zeros after it)
-//!  25  unit (2)            149  nonce (24)
-//!  27  amount (8)          173  seven layers (48 each)
-//!  35  total (8)           509  tag (32)
-//!  43  expires at (8)      541  the end
+//!   0  epoch (8)            51  the request's hash (32; zeros with none)
+//!   8  payer (8)            83  the reference's length (1: 8 to 64)
+//!  16  payee (8)            84  the reference (64, zeros after it)
+//!  24  unit (2)            148  nonce (24)
+//!  26  amount (8)          172  seven layers (48 each)
+//!  34  total (8)           508  tag (32)
+//!  42  expires at (8)      540  the end
+//!  50  has a request (1: 0 or 1)
 //! ```
 //!
-//! Numbers are little-endian. Whatever is not exactly this is refused:
-//! another length, another version, a flag that is neither 0 nor 1, a byte
-//! that is not zero where zeros belong.
+//! Numbers are little-endian. This is the one layout there is: nothing in
+//! an envelope says which layout it has. Whatever is not exactly this is
+//! refused: another length, a flag that is neither 0 nor 1, a byte that is
+//! not zero where zeros belong.
 use chacha20poly1305::{
     aead::{Aead, Payload},
     KeyInit, XChaCha20Poly1305, XNonce,
@@ -31,8 +32,6 @@ use sha2::{Digest, Sha256};
 
 pub const INVALID: &str = "Payment unavailable; request a fresh preview";
 pub const SLOTS: usize = 7;
-/// The envelope's form: 1 was text.
-pub const VERSION: u8 = 2;
 /// The bounds of a reference, in bytes.
 pub const MIN_REFERENCE: usize = 8;
 pub const MAX_REFERENCE: usize = 64;
@@ -43,7 +42,7 @@ pub const NONCE: usize = 24;
 pub const LAYER: usize = 48;
 pub const TAG: usize = 32;
 /// The public part, in bytes.
-pub const CONTEXT: usize = 85 + MAX_REFERENCE;
+pub const CONTEXT: usize = 84 + MAX_REFERENCE;
 /// An envelope, in bytes: every one has exactly this many.
 pub const ENVELOPE: usize = CONTEXT + NONCE + SLOTS * LAYER + TAG;
 /// The randomness one envelope is sealed with: its nonce, and a layer's
@@ -53,7 +52,6 @@ pub const RANDOM: usize = NONCE + SLOTS * LAYER;
 /// What an envelope says in the open: what `pay` is checked against.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Context {
-    pub version: u8,
     pub epoch: u64,
     /// The two accounts, as their numbers.
     pub payer: u64,
@@ -73,59 +71,54 @@ impl Context {
     /// The public part as its bytes; none where it has no such form.
     pub fn bytes(&self) -> Result<[u8; CONTEXT], &'static str> {
         let reference = self.reference.as_bytes();
-        if self.version != VERSION
-            || !(MIN_REFERENCE..=MAX_REFERENCE).contains(&reference.len())
-            || reference.contains(&0)
-        {
+        if !(MIN_REFERENCE..=MAX_REFERENCE).contains(&reference.len()) || reference.contains(&0) {
             return Err(INVALID);
         }
         let mut out = [0_u8; CONTEXT];
-        out[0] = self.version;
-        out[1..9].copy_from_slice(&self.epoch.to_le_bytes());
-        out[9..17].copy_from_slice(&self.payer.to_le_bytes());
-        out[17..25].copy_from_slice(&self.payee.to_le_bytes());
-        out[25..27].copy_from_slice(&self.unit.to_le_bytes());
-        out[27..35].copy_from_slice(&self.amount.to_le_bytes());
-        out[35..43].copy_from_slice(&self.total.to_le_bytes());
-        out[43..51].copy_from_slice(&self.expires_at.to_le_bytes());
+        out[0..8].copy_from_slice(&self.epoch.to_le_bytes());
+        out[8..16].copy_from_slice(&self.payer.to_le_bytes());
+        out[16..24].copy_from_slice(&self.payee.to_le_bytes());
+        out[24..26].copy_from_slice(&self.unit.to_le_bytes());
+        out[26..34].copy_from_slice(&self.amount.to_le_bytes());
+        out[34..42].copy_from_slice(&self.total.to_le_bytes());
+        out[42..50].copy_from_slice(&self.expires_at.to_le_bytes());
         if let Some(hash) = &self.request {
-            out[51] = 1;
-            out[52..84].copy_from_slice(hash);
+            out[50] = 1;
+            out[51..83].copy_from_slice(hash);
         }
-        out[84] = reference.len() as u8;
-        out[85..85 + reference.len()].copy_from_slice(reference);
+        out[83] = reference.len() as u8;
+        out[84..84 + reference.len()].copy_from_slice(reference);
         Ok(out)
     }
     /// Reads exactly what [`Context::bytes`] writes, and nothing else.
     pub fn read(bytes: &[u8]) -> Result<Self, &'static str> {
-        if bytes.len() != CONTEXT || bytes[0] != VERSION || bytes[51] > 1 {
+        if bytes.len() != CONTEXT || bytes[50] > 1 {
             return Err(INVALID);
         }
         let number = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
-        let request = if bytes[51] == 1 {
-            Some(bytes[52..84].try_into().unwrap())
-        } else if bytes[52..84].iter().any(|&b| b != 0) {
+        let request = if bytes[50] == 1 {
+            Some(bytes[51..83].try_into().unwrap())
+        } else if bytes[51..83].iter().any(|&b| b != 0) {
             return Err(INVALID);
         } else {
             None
         };
-        let length = bytes[84] as usize;
+        let length = bytes[83] as usize;
         if !(MIN_REFERENCE..=MAX_REFERENCE).contains(&length)
-            || bytes[85..85 + length].contains(&0)
-            || bytes[85 + length..].iter().any(|&b| b != 0)
+            || bytes[84..84 + length].contains(&0)
+            || bytes[84 + length..].iter().any(|&b| b != 0)
         {
             return Err(INVALID);
         }
         Ok(Self {
-            version: bytes[0],
-            epoch: number(1),
-            payer: number(9),
-            payee: number(17),
-            unit: u16::from_le_bytes([bytes[25], bytes[26]]),
-            amount: number(27),
-            total: number(35),
-            expires_at: number(43) as i64,
-            reference: std::str::from_utf8(&bytes[85..85 + length])
+            epoch: number(0),
+            payer: number(8),
+            payee: number(16),
+            unit: u16::from_le_bytes([bytes[24], bytes[25]]),
+            amount: number(26),
+            total: number(34),
+            expires_at: number(42) as i64,
+            reference: std::str::from_utf8(&bytes[84..84 + length])
                 .map_err(|_| INVALID)?
                 .to_string(),
             request,
@@ -196,7 +189,7 @@ fn key(
         return Err(INVALID);
     }
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret).map_err(|_| INVALID)?;
-    mac.update(b"psibase:favor:route:v2\0");
+    mac.update(b"psibase:favor:route\0");
     mac.update(&context.bytes()?);
     mac.update(&current.to_le_bytes());
     mac.update(&[index as u8]);
@@ -243,7 +236,7 @@ impl Envelope {
                         XNonce::from_slice(&n),
                         Payload {
                             msg: &bytes,
-                            aad: b"favor-route-hop-v2",
+                            aad: b"favor-route-hop",
                         },
                     )
                     .map_err(|_| INVALID)?;
@@ -289,7 +282,7 @@ impl Envelope {
             return Err(INVALID);
         }
         let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret).map_err(|_| INVALID)?;
-        mac.update(b"psibase:favor:envelope:v2\0");
+        mac.update(b"psibase:favor:envelope\0");
         mac.update(&self.context.bytes()?);
         mac.update(&self.nonce);
         for layer in &self.layers {
@@ -312,7 +305,7 @@ impl Envelope {
                 XNonce::from_slice(&n),
                 Payload {
                     msg: self.layers.get(index).ok_or(INVALID)?,
-                    aad: b"favor-route-hop-v2",
+                    aad: b"favor-route-hop",
                 },
             )
             .map_err(|_| INVALID)?;
@@ -335,7 +328,6 @@ mod tests {
     const CAROL: u64 = 3;
     fn context() -> Context {
         Context {
-            version: VERSION,
             epoch: 1,
             payer: ALICE,
             payee: CAROL,
@@ -387,13 +379,15 @@ mod tests {
     }
     #[test]
     fn an_envelope_is_bytes_of_one_length_with_the_unit_and_whole_numbers() {
-        assert_eq!((CONTEXT, ENVELOPE, RANDOM), (149, 541, 360));
+        assert_eq!((CONTEXT, ENVELOPE, RANDOM), (148, 540, 360));
         let bytes = sample();
         assert_eq!(bytes.len(), ENVELOPE);
-        assert_eq!(bytes[0], VERSION);
-        assert_eq!(bytes[25..27], 840u16.to_le_bytes());
-        assert_eq!(bytes[27..35], 100u64.to_le_bytes());
-        assert_eq!(bytes[35..43], 101u64.to_le_bytes());
+        // It begins with what it says of the favor: no byte before that
+        // says which layout this is, there being one.
+        assert_eq!(bytes[0..8], 1u64.to_le_bytes());
+        assert_eq!(bytes[24..26], 840u16.to_le_bytes());
+        assert_eq!(bytes[26..34], 100u64.to_le_bytes());
+        assert_eq!(bytes[34..42], 101u64.to_le_bytes());
         // With a request, and with the longest reference and the largest
         // numbers: the same length, and read back as written.
         let full = Context {
@@ -520,17 +514,16 @@ mod tests {
         long.push(0);
         assert!(Envelope::parse(&long).is_err());
         assert!(Envelope::parse(&vec![0; ENVELOPE]).is_err());
-        // Another version; a flag that is neither 0 nor 1; a hash with no
-        // request; a reference too short, too long, with a zero in it, or
-        // with something after it.
+        // A flag that is neither 0 nor 1; a hash with no request; a
+        // reference too short, too long, with a zero in it, or with
+        // something after it.
         for (at, value) in [
-            (0, 1),
-            (51, 2),
-            (52, 1),
-            (84, 7),
-            (84, 65),
-            (85, 0),
-            (85 + 16, 1),
+            (50, 2),
+            (51, 1),
+            (83, 7),
+            (83, 65),
+            (84, 0),
+            (84 + 16, 1),
             (CONTEXT - 1, 1),
         ] {
             let mut bad = good.clone();
@@ -551,12 +544,6 @@ mod tests {
             };
             assert!(Envelope::seal(&[42; 32], bad, &[(ALICE, hop)], &[1; RANDOM]).is_err());
         }
-        assert!(Context {
-            version: 1,
-            ..context()
-        }
-        .bytes()
-        .is_err());
         assert!(unhex("0g").is_err());
         assert!(unhex("a").is_err());
         assert!(unhex(&"00".repeat(HASH + 1)).is_err());

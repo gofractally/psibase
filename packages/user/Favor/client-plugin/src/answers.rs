@@ -579,7 +579,7 @@ mod tests {
 
     #[test]
     fn a_quote_is_read_with_its_sealed_way_as_bytes() {
-        let route: Vec<u8> = (0..541u32).map(|n| (n % 251) as u8).collect();
+        let route: Vec<u8> = (0..540u32).map(|n| (n % 251) as u8).collect();
         let answer = format!(
             r#"{{"data":{{"quote":{{"payee":"bob","unit":1000,"amount":100000,"fee":"1000","total":101000,"expiresAt":99,"reference":"ref-00000001","encodedRoute":{}}}}}}}"#,
             serde_json::to_string(&route).unwrap()
