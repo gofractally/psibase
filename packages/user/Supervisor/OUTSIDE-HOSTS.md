@@ -97,19 +97,34 @@ would have stopped being what confines that.
 
 The path of a request: host (in the SharedWorker, or in the frame) checks rules 1 to 3
 → the `/host.html` frame of the page that asked (`remote.ts`, message `outside`; never
-another frame) → its one hidden child `/outside.html` (`host/outside-client.ts`) →
-`fetch` with `credentials: "omit"`, `redirect: "manual"`, `referrerPolicy:
-"no-referrer"`, `cache: "no-store"` (`host/outside.ts`).
+another frame) → its one hidden child `/outside.html` (`host/outside-client.ts`), on
+a port the child made → `fetch` with `credentials: "omit"`, `redirect: "manual"`,
+`referrerPolicy: "no-referrer"`, `cache: "no-store"` (`host/outside.ts`).
+
+**The two frames speak over a port of the child's making.** As its script first runs,
+`/outside.html` makes a `MessageChannel` and hands one end to its parent's window, for
+its own origin, in the one window message it ever posts (`host/outside.ts`,
+`serveOutside`). `/host.html` takes a port only from its own child frame, of its own
+origin (`host/outside-client.ts`), and that is the one message whose source it looks
+at. Every request and every answer after that is on the port. Not from window to
+window, because an engine was seen to get that wrong (Playwright's WebKit 27.2): a
+`postMessage` to a window of the same origin, called in tail position of strict code
+from a promise reaction or a timer, arrived with the RECEIVING window itself as its
+source. The child answered exactly so, its parent dropped the answer by its check of
+the source, and the plugin was told "did not answer in time". A message on a port has
+no source to be wrong about, and the child's one window message is a statement of its
+script's first run, where the source was seen to be right.
 
 **`/outside.html` trusts nobody's word that a host is allowed**: it reads the user's
 list itself and refuses what is not on it (`outsideIfAllowed`). It answers only its
-parent, only a parent of its own origin.
+parent, only a parent of its own origin: its port is handed to that window and to no
+other, and where it is not framed to nobody.
 
 ### The trust, as it now is
 
 `/outside.html` can connect to any `https://` host and to nothing else new, and the
 only code that runs there is the supervisor's own: the check of the user's list and
-the request (its own script of about forty lines, the chunk `outside-page`, and the
+the request (its own entry, which is one call, the chunk `outside-page`, and the
 build's 6 KB `page-shared`; no plugin, no broker, no legacy supervisor, no key store,
 no wasm, no worker, no frame, no script of another origin; checked on the built
 package). To every outside host the browser adds `Origin` (the network the user came
