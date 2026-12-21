@@ -167,9 +167,177 @@ fn far(name: &str, price: u64, note: &str) -> (String, Value) {
         .done()
 }
 
+// ----- the cover streams -----------------------------------------------------------
+//
+// ONE DEFINITION, TWO READERS. The judge (`judge/judge.rs`) runs each stream through this
+// model and the tested model side by side and compares them after every step; `ex-vec gen`
+// writes each stream as the vector `cover-stream-<name>`. The judge also holds that this
+// model driven by a vector's own steps ends where its run of the stream left it.
+
+/// One step of a stream. People are numbers into `STREAM_PEOPLE`; a token is 0 (base) or
+/// 1 (quote).
+#[derive(Clone, Copy, Debug)]
+pub enum StreamOp {
+    /// Seconds pass with no action.
+    Wait(u32),
+    Poke(usize),
+    /// Who, the token, atoms: spot row to margin row.
+    Put(usize, usize, u64),
+    /// Margin row to spot row.
+    Out(usize, usize, u64),
+    /// A margin take: who, base atoms.
+    Buy(usize, u64),
+    Sell(usize, u64),
+    /// A plain take: who, a purchase, base atoms.
+    Take(usize, bool, u64),
+    /// A resting ask of no margin: who, the price's `m` (quote a base times 4), base atoms.
+    Ask(usize, u64, u64),
+    /// The least cover, atoms (`coverMin`; the tested model's `min_order`).
+    LeastCover(u32),
+    /// The maintenance margin, parts per million, by `setParams`, which covers first what
+    /// it makes due (in the tested model the figure is set and a poke follows).
+    Line(u32),
+}
+
+pub const STREAM_PEOPLE: [&str; 5] = ["lp", "maker", "taker", "lender", "other"];
+/// What each person holds of each token as a stream begins.
+pub const STREAM_RICH: u64 = 1 << 38;
+/// The pool as a stream begins, base and quote, at a fee of 0.1%.
+pub const STREAM_POOL: (u64, u64) = (1_000_000_000, 150_000_000_000);
+pub const STREAM_MONTH: u32 = 30 * 86_400;
+const MAKER: usize = 1;
+const TAKER: usize = 2;
+const LENDER: usize = 3;
+const OTHER: usize = 4;
+
+/// The price moves a fifth of a percent a block and the average follows before the next
+/// (a larger step would meet the surcharge, which the judge's comparison of a take does
+/// not read).
+fn drift(stream: &mut Vec<StreamOp>, buy: bool, blocks: usize) {
+    for _ in 0..blocks {
+        stream.extend([
+            StreamOp::Take(OTHER, buy, 1_000_000),
+            StreamOp::Wait(3_000),
+            StreamOp::Poke(MAKER),
+        ]);
+    }
+}
+
+/// The streams: name, what it shows, the steps.
+pub fn cover_streams() -> Vec<(&'static str, &'static str, Vec<StreamOp>)> {
+    use StreamOp::*;
+    let short = [Put(TAKER, 1, 6_000_000), Sell(TAKER, 500_000)];
+    let long = [Put(MAKER, 0, 40_500), Buy(MAKER, 500_000)];
+    let mut rising = short.to_vec();
+    drift(&mut rising, true, 24);
+    let mut falling = vec![Put(TAKER, 0, 40_500), Buy(TAKER, 500_000)];
+    drift(&mut falling, false, 24);
+    let mut interest = short.to_vec();
+    for _ in 0..18 {
+        interest.extend([Wait(STREAM_MONTH), Poke(MAKER)]);
+    }
+    let mut loan = short.to_vec();
+    drift(&mut loan, true, 16);
+    loan.extend([
+        Take(OTHER, true, 1_000_000),
+        Wait(3_000),
+        Take(OTHER, true, 1_000_000),
+        Wait(3_000),
+        Poke(OTHER),
+        Put(MAKER, 1, 30_000_000),
+        Sell(MAKER, 1_000_000),
+    ]);
+    let mut crossing = vec![short[0], LeastCover(4_000_000_000), short[1]];
+    crossing.extend(long);
+    crossing.push(Line(100_000));
+    let mut orders = short.to_vec();
+    orders.push(Ask(LENDER, 608, 5_000_000));
+    drift(&mut orders, true, 9);
+    let mut quiet = short.to_vec();
+    quiet.extend(long);
+    quiet.extend([Wait(2 * 365 * 86_400), Poke(OTHER)]);
+    vec![
+        ("rising", "Base is owed and the price rises a fifth of a percent a block. The one group comes to its line by the average's move and is covered IN PART, block after block, each cover made inside the gap at its first second, for the least that brings the group back; the last ones are raised to the least cover (10,000 atoms and the rounding).", rising),
+        ("falling", "Quote is owed and the price falls a fifth of a percent a block: the same of the other token.", falling),
+        ("interest", "No price move. Base is owed, somebody pokes once a month, and the rate falls month by month; after about a year interest alone brings the group to its line INSIDE a gap, and the cover is made at that second (event 13's `time`), not at the gap's start or end.", interest),
+        ("loan", "A cover in the same action as a plain take (no poke before it), and a cover made BEFORE another person's loan that would have brought the group, left at its line, past it (cause 2; her answer says `covers`).", loan),
+        ("crossing", "WHOLE COVERS OF BOTH TOKENS IN ONE ACTION, WITH THE CROSSING. The least cover is set above both debts, so neither can be covered in part (at the default only groups owing 10,000 atoms or less are covered whole). One owes base, one owes quote. The maintenance margin is raised: both are past their lines at once and are covered first, whole: the quote owed is paid by the other's collateral at the pool's price before them and bought from nobody, with no fee; the rest of the base owed is bought from the pool; each row keeps what its cover and charge left.", crossing),
+        ("orders", "A COVER THAT BUYS FROM A RESTING ORDER. Base is owed and the price rises into an ask at 152: the take that reaches it leaves the pool at the ask's price, and the cover that falls due next buys from the ask and nothing from the pool (`fromPool` 0). The maker claims after every action and is paid what the cover bought from him.", orders),
+        ("quiet", "A QUIET MARKET. One owes base, one owes quote, and for two years nobody trades or pokes. The first action after it makes every cover of the gap: each group at the second interest brought it to its line (three events 13 with cause 0 and their own `time`), each for the least that holds to the gap's end, with interest running at the rate that stood when the gap began.", quiet),
+    ]
+}
+
+/// A stream as a vector's steps, in the world the judge runs it in: the five people with
+/// `STREAM_RICH` of each token, the pool of `STREAM_POOL`, every part open, the opening
+/// margin at the line's own figure (so that a position can stand near its line), all at
+/// second 1. Steps with no wait between them are one block.
+fn stream_vector(name: &str, note: &str, stream: &[StreamOp]) -> (String, Value) {
+    let rules: &[&str] = if name == "crossing" {
+        &["CV1", "CV2", "CV3", "CV4"]
+    } else {
+        &["CV1", "CV2", "CV3"]
+    };
+    let note = format!("{note} (ONE OF THE COVER STREAMS: the judge runs these same steps through this model and the tested model and compares them after every step; the opening margin is set to the line's own figure so that a loan can stand near its line.)");
+    let mut v = s2(&format!("cover-stream-{name}"), rules, &note, M)
+        .token(1, 4)
+        .token(2, 4);
+    v.clock = 1;
+    for who in STREAM_PEOPLE {
+        v = v.fund(who, 1, STREAM_RICH).fund(who, 2, STREAM_RICH);
+    }
+    let mut fields = vec![("openMarginPpm", 1_000_000u64)];
+    v = v
+        .step("lp", create(1, 2, STREAM_POOL.0, STREAM_POOL.1, 1000))
+        .same()
+        .step("ex", set_params(1, &fields))
+        .same()
+        .step("lp", poke(1))
+        .same();
+    // The orders resting: their makers claim after every action, as the judge does.
+    let mut orders: Vec<(usize, u64)> = vec![];
+    for op in stream {
+        let (who, step) = match *op {
+            StreamOp::Wait(secs) => {
+                v.clock += secs;
+                continue;
+            }
+            StreamOp::Poke(who) => (STREAM_PEOPLE[who], poke(1)),
+            StreamOp::Put(who, token, amount) => {
+                (STREAM_PEOPLE[who], mv("toMargin", [1, 2][token], amount))
+            }
+            StreamOp::Out(who, token, amount) => {
+                (STREAM_PEOPLE[who], mv("toSpot", [1, 2][token], amount))
+            }
+            StreamOp::Buy(who, base) => (STREAM_PEOPLE[who], buy_m(base)),
+            StreamOp::Sell(who, base) => (STREAM_PEOPLE[who], sell_m(base)),
+            StreamOp::Take(who, true, base) => (STREAM_PEOPLE[who], take(1, BUY, base, ANY_BUY, 0)),
+            StreamOp::Take(who, false, base) => {
+                (STREAM_PEOPLE[who], take(1, SELL, base, ANY_SELL, 0))
+            }
+            StreamOp::Ask(who, m, base) => {
+                orders.push((who, orders.len() as u64 + 1));
+                (STREAM_PEOPLE[who], order(1, 0, SELL, base, (m, 4), 1))
+            }
+            StreamOp::LeastCover(atoms) => {
+                fields.push(("coverMin", atoms as u64));
+                ("ex", set_params(1, &fields))
+            }
+            StreamOp::Line(ppm) => {
+                fields.push(("maintMarginPpm", ppm as u64));
+                ("ex", set_params(1, &fields))
+            }
+        };
+        v = v.step(who, step).same();
+        for (maker, number) in &orders {
+            v = v.step(STREAM_PEOPLE[*maker], claim(*number)).same();
+        }
+    }
+    v.done()
+}
+
 /// Forced covers (margin, part 3). The rule names: CV1 when a cover is made, CV2 how much
 /// (the least part, and the exact collateral a unit written on the step), CV3 the charge,
-/// CV5 filing meets a written ratio.
+/// CV4 the whole cover and the crossing, CV5 filing meets a written ratio.
 fn covers() -> Vec<(String, Value)> {
     let act = |s: &Step| crate::vector::action(s.0, &s.1).expect("an action");
     let position =
@@ -230,6 +398,9 @@ fn covers() -> Vec<(String, Value)> {
             })
             .done(),
     );
+    for (name, note, stream) in cover_streams() {
+        out.push(stream_vector(name, note, &stream));
+    }
     out
 }
 

@@ -416,8 +416,9 @@ pub const RULES2: &[&str] = &[
     // one position, the implicit loan, filing, the 1.25, orders, interest and the rate.
     "MG1", "MG2", "MG3", "MG4", "MG5", "MG6", "MG7",
     // Margin, part 3, forced covers: when a cover is made, how much (the least part and
-    // the exact collateral a unit written), the charge, filing meets a written ratio.
-    "CV1", "CV2", "CV3", "CV5",
+    // the exact collateral a unit written), the charge, the whole cover and the crossing,
+    // filing meets a written ratio.
+    "CV1", "CV2", "CV3", "CV4", "CV5",
 ];
 
 /// Every refusal of an action of these sub-stages, as (action, text): each

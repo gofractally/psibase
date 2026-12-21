@@ -9670,3 +9670,50 @@ owed that buys from resting bids. A COVER THE MARKET CANNOT SUPPLY: no play fell
 this work (the pool supplies any amount under its reserve at a rising price, and a token's
 debt is at most half its reserve, so what fails first there is the group's collateral: the
 alarm `fault: cover short`, not this one).
+
+## 20 Dec, 19:59: MARGIN PART 3: THE COVER STREAMS AS VECTORS (one definition for the judge and for `ex-vec gen`)
+
+ONE DEFINITION. The seven streams the judge compares with T (rising, falling, interest, loan,
+crossing, orders, quiet) are written once, in the crate: `scenarios2::cover_streams()`, a list
+of `StreamOp` (wait, poke, put in or take out collateral, margin buy or sell, a spot take, a
+resting ask, the least cover, the maintenance margin). The judge runs them through both
+models; `ex-vec gen` writes each as `vectors/stage2/cover-stream-<name>.vec.json`, the usual
+stage 2 form and nothing added to it. The tested form (`vectors/tested`) is not extended.
+
+WHAT A FILE HOLDS. Tokens 1 and 2 of precision 4; five people (lp, maker, taker, lender,
+other) each with 2^38 atoms of both; the market made by lp with 1,000,000,000 base and
+150,000,000,000 quote at 0.1%; `setParams` with `openMarginPpm` 1,000,000 (the opening
+margin at the line's own figure, so that a loan can stand near its line: the judge's
+setting); a poke; all in second 1. Then the stream's own steps in the stream's own seconds
+(only a wait moves the clock; steps of one second are one block). The two settings a stream
+changes, both in crossing, are `setParams` by the exchange's own account with every field
+the stream has set so far: `coverMin` and `maintMarginPpm`. After every action each resting
+order's maker claims, as the judge does; a claim with nothing to collect is in the file as
+the refusal `nothing done` (16 of them in orders, no other refusal in the seven). Each
+step's `expect` is this model's whole answer: the transfers, the events (13 with its cause,
+15, 11, 10 with `ratio`, the pool's, 8), the result; `final` the rows and the queries.
+Sizes: crossing 9 steps in 1 second, quiet 8 in 2, interest 23 in 19, loan 42 in 19, orders
+43 in 10, rising and falling 53 in 25 each.
+Rule names: CV1, CV2, CV3 in all; CV4 (the whole cover and the crossing) in crossing, now
+in `RULES2` (`ex-vec coverage` asks for it).
+
+THE FILES ARE HELD TO THE FAULTS. Seventeen planted faults of the covers have the family
+`cover-stream` now, so `ex-vec faults` fails if no file of the family turns red under one:
+`CvAlwaysWhole`, `CvRatioNotWritten`, `CvRatioNoHair`, `CvChargeDropped`,
+`CvChargeDoubled`, `CvDueSkipped`, `CvAfterAction`, `CvAtPoolPrice`, `CvAverageStays`,
+`CvGapIgnored`, `CvCollateralStays`, `CvNoCross`, `CvFeeOnCrossed`, `CvSurplusTaken`,
+`CvFillsUnpaid`, `CvChargeNotBooked`, `CvDustNotBooked`. Two stay with the crate's tests
+(nothing a vector's steps can show): `CvNoDefaultSilent` (the check itself) and `CvLineOff`
+(a read no stream makes).
+
+THE FILES ARE THE JUDGE'S STREAMS (`judge/judge.rs`,
+`the_cover_vectors_are_the_streams_the_judge_compares`). This model, set up as the file says
+and driven by the file's own steps (each accepted or refused as the file expects), ends
+where the judge's run of the same stream against T left this model: the market, its clock
+and parameters, the whole margin book, every person's spot and margin rows. So what the
+service is built against is what was compared with T, step for step. Each of the six
+comparisons seen red, with a fault planted in the model the file drives: the steps
+(`CvFillsUnpaid`, orders: the maker's claim is `insufficient funds`), the market
+(`CvChargeNotBooked`, rising), the clock and parameters (`CvAverageStays`, interest), the
+margin book (`CvRatioNoHair`, rising), a margin row (`CvCollateralStays`, falling), a spot
+row (`CvAtPoolPrice`, rising).

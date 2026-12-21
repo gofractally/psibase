@@ -1052,27 +1052,9 @@ fn leaving_the_pool_agrees_up_to_the_last_collect() {
 //   action is accepted by both. NOT in the streams: refused actions, margin orders (the loan
 //   when the order is posted is this exchange's own), forced covers.
 
-#[derive(Clone, Copy, Debug)]
-enum MOp {
-    Wait(u32),
-    Poke(usize),
-    /// Who, the token (0 base, 1 quote), atoms: spot row to margin row.
-    Put(usize, usize, u64),
-    /// Margin row to spot row.
-    Out(usize, usize, u64),
-    /// A margin take: who, base atoms.
-    Buy(usize, u64),
-    Sell(usize, u64),
-    /// A plain take: who, a purchase, base atoms.
-    Take(usize, bool, u64),
-    /// A resting ask of no margin: who, the price's `m` (quote a base times 4), base atoms.
-    Ask(usize, u64, u64),
-    /// COVERS: the least cover, atoms (ours `coverMin`, the tested model's `min_order`).
-    LeastCover(u32),
-    /// COVERS: the maintenance margin, parts per million, set in both; here by `setParams`,
-    /// which covers first what it makes due; there the figure is set and a poke follows.
-    Line(u32),
-}
+/// A step of a margin stream: the model crate's own (`scenarios2::StreamOp`), so that the
+/// cover streams the judge compares are the ones `ex-vec gen` writes as vectors.
+use ex_model::scenarios2::StreamOp as MOp;
 
 impl Both {
     /// Both models as a margin stream begins: ours with bit 1 open too, and its clock
@@ -1445,6 +1427,11 @@ impl Both {
 /// A stream with forced covers through both. `Ok`: the covers made, with the step that
 /// made each. `Err`: the first difference, with its step.
 fn judge_covers(stream: &[MOp], faults: Faults) -> Result<Vec<(usize, Made)>, String> {
+    run_covers(stream, faults).map(|(made, _)| made)
+}
+
+/// The same, with both models as the stream left them.
+fn run_covers(stream: &[MOp], faults: Faults) -> Result<(Vec<(usize, Made)>, Both), String> {
     let mut b = Both::covers(faults);
     let mut charged = true;
     let mut all = vec![];
@@ -1482,119 +1469,17 @@ fn judge_covers(stream: &[MOp], faults: Faults) -> Result<Vec<(usize, Made)>, St
         all.extend(b.made[0].drain(..).map(|made| (i, made)));
         b.made[1].clear();
     }
-    Ok(all)
+    Ok((all, b))
 }
 
-/// The price moves a fifth of a percent a block and the average follows before the next
-/// (a larger step would meet the tested model's surcharge, which this comparison of a take
-/// does not read).
-fn drift(stream: &mut Vec<MOp>, buy: bool, blocks: usize) {
-    for _ in 0..blocks {
-        stream.extend([
-            MOp::Take(OTHER, buy, 1_000_000),
-            MOp::Wait(3_000),
-            MOp::Poke(MAKER),
-        ]);
-    }
-}
-
-/// Owing base while the price rises: the group comes to its line by the average's move, is
-/// covered in part, and again in part, block after block, as the price goes on.
-fn rising_stream() -> Vec<MOp> {
-    let mut stream = vec![MOp::Put(TAKER, 1, 6_000_000), MOp::Sell(TAKER, 500_000)];
-    drift(&mut stream, true, 24);
-    stream
-}
-
-/// Owing quote while the price falls.
-fn falling_stream() -> Vec<MOp> {
-    let mut stream = vec![MOp::Put(TAKER, 0, 40_500), MOp::Buy(TAKER, 500_000)];
-    drift(&mut stream, false, 24);
-    stream
-}
-
-/// No price move at all: interest alone brings the group to its line, inside a month's gap,
-/// and it is covered at that second.
-fn interest_stream() -> Vec<MOp> {
-    let mut stream = vec![MOp::Put(TAKER, 1, 6_000_000), MOp::Sell(TAKER, 500_000)];
-    for _ in 0..INTEREST_MONTHS {
-        stream.extend([MOp::Wait(MONTH), MOp::Poke(MAKER)]);
-    }
-    stream
-}
-const MONTH: u32 = 30 * 86_400;
-const INTEREST_MONTHS: usize = 18;
-
-/// The cover comes in the same action as a take (no poke before it), and then another's
-/// loan brings the group, left at its line, past it: the cover is made before that loan.
-fn loan_stream() -> Vec<MOp> {
-    let mut stream = vec![MOp::Put(TAKER, 1, 6_000_000), MOp::Sell(TAKER, 500_000)];
-    drift(&mut stream, true, 16);
-    stream.extend([
-        MOp::Take(OTHER, true, 1_000_000),
-        MOp::Wait(3_000),
-        MOp::Take(OTHER, true, 1_000_000),
-        MOp::Wait(3_000),
-        MOp::Poke(OTHER),
-        MOp::Put(MAKER, 1, 30_000_000),
-        MOp::Sell(MAKER, 1_000_000),
-    ]);
-    stream
-}
-
-/// WHOLE COVERS OF BOTH TOKENS IN ONE ROUND, WITH THE CROSSING. The least cover is set above
-/// both debts, so neither can be covered in part; one owes base, one owes quote, each near
-/// its line; the maintenance margin is raised and both are past their lines at once.
-fn crossing_stream() -> Vec<MOp> {
-    vec![
-        MOp::Put(TAKER, 1, 6_000_000),
-        MOp::LeastCover(4_000_000_000),
-        MOp::Sell(TAKER, 500_000),
-        MOp::Put(MAKER, 0, 40_500),
-        MOp::Buy(MAKER, 500_000),
-        MOp::Line(100_000),
-    ]
-}
-
-/// A QUIET MARKET: one owes base, one owes quote, nobody trades or pokes for two years.
-/// Interest alone brings each group to its line inside that one gap, at its own second, and
-/// the first action after it makes every cover of the gap.
-fn quiet_stream() -> Vec<MOp> {
-    vec![
-        MOp::Put(TAKER, 1, 6_000_000),
-        MOp::Sell(TAKER, 500_000),
-        MOp::Put(MAKER, 0, 40_500),
-        MOp::Buy(MAKER, 500_000),
-        MOp::Wait(2 * 365 * 86_400),
-        MOp::Poke(OTHER),
-    ]
-}
-
-/// A COVER THAT BUYS FROM A RESTING ORDER. Base is owed and the price rises into an ask: the
-/// take that reaches it leaves the pool at the ask's price, and the cover that falls due
-/// next buys from the ask, which is the better price.
-fn orders_stream() -> Vec<MOp> {
-    let mut stream = vec![
-        MOp::Put(TAKER, 1, 6_000_000),
-        MOp::Sell(TAKER, 500_000),
-        MOp::Ask(LENDER, 608, 5_000_000),
-    ];
-    drift(&mut stream, true, 9);
-    stream
-}
-const LENDER: usize = 3;
-
+/// THE COVER STREAMS, defined once in the model crate (`scenarios2::cover_streams`).
 fn cover_streams() -> Vec<(&'static str, Vec<MOp>)> {
-    vec![
-        ("orders", orders_stream()),
-        ("rising", rising_stream()),
-        ("falling", falling_stream()),
-        ("interest", interest_stream()),
-        ("loan", loan_stream()),
-        ("crossing", crossing_stream()),
-        ("quiet", quiet_stream()),
-    ]
+    ex_model::scenarios2::cover_streams()
+        .into_iter()
+        .map(|(name, _, stream)| (name, stream))
+        .collect()
 }
+const MONTH: u32 = ex_model::scenarios2::STREAM_MONTH;
 
 #[test]
 fn cover_streams_agree_with_the_tested_model() {
@@ -1688,6 +1573,141 @@ fn cover_faults_are_seen() {
         let e = judge_covers(stream, Faults::one(fault))
             .expect_err(&format!("{} is not seen in {name}", fault.name()));
         assert!(e.contains(says), "{}: seen, but as: {e}", fault.name());
+    }
+}
+
+/// This model set up as a stage 2 vector says and driven by the vector's own steps, each
+/// accepted or refused as the file expects.
+fn driven(v: &Value, faults: Faults) -> Result<Model, String> {
+    let mut m = ex_model::vector::setup(v)?;
+    m.faults = faults;
+    let (mut block, mut block_time) = (0u32, None);
+    for (i, step) in v["steps"].as_array().ok_or("steps")?.iter().enumerate() {
+        let time = step["time"].as_u64().ok_or("time")? as u32;
+        if block_time != Some(time) {
+            block += 1;
+            block_time = Some(time);
+        }
+        m.at_block(block);
+        let action = step["action"].as_str().ok_or("action")?;
+        let act = ex_model::vector::action(action, &step["args"])?;
+        let refused = step["expect"]["refused"].as_str();
+        match (
+            m.step(time, step["sender"].as_str().ok_or("sender")?, &act),
+            refused,
+        ) {
+            (Ok((next, _)), None) => m = next,
+            (Err(t), Some(text)) if t == text => {}
+            (Ok(_), Some(text)) => {
+                return Err(format!(
+                    "step {i} ({action}) is accepted; the file says `{text}`"
+                ))
+            }
+            (Err(t), _) => {
+                return Err(format!(
+                    "step {i} ({action}): `{t}`; the file says {refused:?}"
+                ))
+            }
+        }
+    }
+    Ok(m)
+}
+
+/// Everything in which this model, driven by the vector of a stream, does not end where the
+/// judge's run of that stream left this model: each line begins with what differs.
+fn vector_ends_elsewhere(name: &str, stream: &[MOp], faults: Faults) -> Vec<String> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../vectors/stage2");
+    let file = dir.join(format!("cover-stream-{name}.vec.json"));
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) => return vec![format!("no vector file: {e}")],
+    };
+    let v: Value = serde_json::from_str(&text).expect("the file is JSON");
+    let there = match driven(&v, faults) {
+        Ok(m) => m,
+        Err(e) => return vec![format!("the steps: {e}")],
+    };
+    let (_, b) = run_covers(stream, Faults::NONE)
+        .unwrap_or_else(|e| panic!("{name}: the two differ at {e}"));
+    let here = &b.ours;
+    let mut differ = Vec::new();
+    if here.markets[&MK] != there.markets[&MK] {
+        differ.push(format!(
+            "the market: the judge's {:?}, the vector's {:?}",
+            here.markets[&MK], there.markets[&MK]
+        ));
+    }
+    if here.s2.markets[&MK] != there.s2.markets[&MK] {
+        differ.push(format!(
+            "the market's clock and parameters: the judge's {:?}, the vector's {:?}",
+            here.s2.markets[&MK], there.s2.markets[&MK]
+        ));
+    }
+    if here.s2.margin != there.s2.margin {
+        differ.push(format!(
+            "the margin book: the judge's {:?}, the vector's {:?}",
+            here.s2.margin, there.s2.margin
+        ));
+    }
+    for who in PEOPLE {
+        for (token, of) in [(BASE, "base"), (QUOTE, "quote")] {
+            for (row, kind) in [
+                (Address::spot(who), "spot"),
+                (Address::margin(who, MK), "margin"),
+            ] {
+                let (a, b) = (
+                    here.ledger.balance(&row, token),
+                    there.ledger.balance(&row, token),
+                );
+                if a != b {
+                    differ.push(format!(
+                        "{who}'s {kind} {of}: the judge's {a}, the vector's {b}"
+                    ));
+                }
+            }
+        }
+    }
+    differ
+}
+
+/// THE COVER VECTORS ARE THE STREAMS THE JUDGE COMPARES. `ex-vec gen` writes
+/// `stage2/cover-stream-<name>` from the same definitions (`scenarios2::cover_streams`).
+/// This model, set up as the file says and driven by the file's own steps, ends where the
+/// judge's run of the stream against the tested model left this model: the market, its clock
+/// and parameters, the whole margin book, every person's spot and margin rows. (That a
+/// file's `expect` is what this model answers is `ex-vec check`'s.) And each comparison is
+/// seen red: with a fault planted in the model the file drives, that thing ends elsewhere.
+#[test]
+fn the_cover_vectors_are_the_streams_the_judge_compares() {
+    let streams = cover_streams();
+    for (name, stream) in &streams {
+        let differ = vector_ends_elsewhere(name, stream, Faults::NONE);
+        assert!(differ.is_empty(), "{name}: {}", differ.join("\n"));
+    }
+    for (name, fault, says) in [
+        ("rising", Fault::CvChargeNotBooked, "the market:"),
+        (
+            "interest",
+            Fault::CvAverageStays,
+            "the market's clock and parameters:",
+        ),
+        ("rising", Fault::CvRatioNoHair, "the margin book:"),
+        ("falling", Fault::CvCollateralStays, "taker's margin base:"),
+        (
+            "orders",
+            Fault::CvFillsUnpaid,
+            "the steps: step 38 (claim): `insufficient funds`",
+        ),
+        ("rising", Fault::CvAtPoolPrice, "other's spot quote:"),
+    ] {
+        let stream = &streams.iter().find(|s| s.0 == name).expect("a stream").1;
+        let differ = vector_ends_elsewhere(name, stream, Faults::one(fault));
+        let short: Vec<&str> = differ.iter().map(|d| &d[..d.len().min(60)]).collect();
+        assert!(
+            differ.iter().any(|d| d.starts_with(says)),
+            "{} in {name}: not seen as `{says}` but as {short:#?}",
+            fault.name()
+        );
     }
 }
 
