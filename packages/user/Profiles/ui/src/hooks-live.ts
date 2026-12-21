@@ -5,6 +5,7 @@
 import { type ClientPluginState, account } from "@psibase/common-lib";
 
 import type { ProfilesHooks, Session } from "./hooks";
+import { pictureAddress } from "./picture-address";
 import { choosePicture } from "./picture-file";
 import { plugin, retry, watchDecisions, watchMine } from "./plugin-live";
 
@@ -42,8 +43,7 @@ export const hooks: ProfilesHooks = {
 
     onPresent: (handler) => plugin.onPresent((asked) => handler(asked.request)),
 
-    // (The picture's address does not change when the picture does: the block it changed in makes it another address to the browser.)
-    pictureSrc: (picture, pictureBlock) => (pictureBlock ? `${picture}?v=${pictureBlock}` : picture),
+    pictureSrc: pictureAddress,
     /** This node: the network's root origin as this page is served (`profiles.<root>` less its first label). */
     thisNode: () => `${window.location.protocol}//${window.location.host.slice(window.location.host.indexOf(".") + 1)}`,
     links: { home: () => account.links.home() },

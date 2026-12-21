@@ -11,6 +11,10 @@
 //   2. B adds Mail, sees A's letter in the inbox (who, subject, first line), opens it: the text is the text.
 //   3. B presses Reply, writes, presses Send (B's own once-only question of Files). OPENING SIGNED NOTHING: from the
 //      press on the letter to the reply's page no transaction is pushed and no passkey is asked for.
+//      THE FILE OF THE LETTERS FOR AN ACCOUNT, IN THE WRITER'S FILES, IS NAMED BY THAT ACCOUNT'S OWN TEXT, the text of
+//      its number (gofractally/psibase#2843): B's letters for A are in B's files at apps/mail/to/<A>, and in the
+//      hashed run <A> is `#` and thirteen characters, not the name as it was typed (the readable run cannot tell the
+//      two apart: there they are one text). Read from what B's browser asked the file store, which the walk keeps.
 //   4. A sees the reply and opens it.
 //   5. C, a third account, asks the file store for exactly what B's browser asked it for to read the letter: what
 //      comes back does not hold the letter's words. And nothing any browser sent or was sent held them.
@@ -45,8 +49,9 @@ import { createRequire } from "node:module";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 
+import { atRest, press as pressByTheLibrary, reds } from "../../../system/MultiAuth/ui/e2e/press.mjs";
 import { firstContact } from "../../Supervisor/ui/e2e/first-contact.mjs";
-import { hashedName, kindOf, readableName } from "../../Tokens/ui/e2e/names.mjs";
+import { hashedName, kindOf, numberText, readableName } from "../../Tokens/ui/e2e/names.mjs";
 import { softPasskeys } from "../../Vault/e2e/soft-passkey.mjs";
 
 const port = process.argv[2];
@@ -91,7 +96,7 @@ const SECRETS = [SUBJECT, BODY.split("\n")[0], BODY.split("\n")[1], REPLY];
 
 let failed = 0,
     passed = 0;
-const reds = [];
+// (The reds are kept in the walks' library's list, `reds`: what its press says of a panel's row is among this walk's.)
 const check = (ok, what) => {
     if (!ok) throw new Error(what);
 };
@@ -235,17 +240,19 @@ const person = async (label, name) => {
 };
 
 // ------------------------------------------------------------------ looking, then pressing where it is drawn
-/** Where a thing is once it has stopped moving (a panel that drops down from under the bar is measured where it comes to rest): the same box on two frames in a row, 3 s at the most. */
-const atRest = async (page, loc) => {
-    let box = await loc.boundingBox();
-    for (const end = Date.now() + 3000; Date.now() < end; ) {
-        await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
-        const next = await loc.boundingBox();
-        const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
-        box = next;
-        if (still) break;
-    }
-    return box;
+// (WHERE A THING IS ONCE IT HAS STOPPED MOVING, `atRest`, is the walks' library's (MultiAuth ui/e2e/press.mjs): a panel
+// that drops down from under the bar is drawn at its closed place for its first frames, and two looks that agree
+// there are not rest.)
+/**
+ * A ROW OF ONE OF HOME'S PANELS is pressed by the library's own press: once its panel is at rest, where the row is
+ * drawn then, and a row the dock drew anew under the look is found again. What it says as a RED is among this
+ * walk's, and the press is counted as the person's.
+ */
+const pressRow = async (p, loc, what) => {
+    const counted = { tag: `${tag.slice(0, -1)} ${p.label}]`, presses: 0 };
+    const label = await pressByTheLibrary(counted, p.page, p.page, loc.first(), what);
+    p.presses += counted.presses;
+    return label;
 };
 /** A press on what is drawn in the window (`loc`: of the page or of a frame of it). Not in the window without scrolling: a RED. */
 const press = async (p, loc, what) => {
@@ -352,7 +359,7 @@ const homeScreen = async (p) => {
     if (await page.locator("#store-screen:not([hidden]) #store-back").isVisible().catch(() => false)) await press(p, page.locator("#store-back"), 'the store\'s list: "‹ Home"');
     else {
         if (!(await page.locator("#panel-net.open").count())) await press(p, page.locator("#net"), "Home's bar: the network's button");
-        await press(p, page.locator('#panel-net.open [data-do="desktop"]:visible'), 'the network\'s panel: "Home"');
+        await pressRow(p, page.locator('#panel-net.open [data-do="desktop"]:visible'), 'the network\'s panel: "Home"');
     }
     await until("Home's home screen did not come to the front", () => homeScreenUp(page));
 };
@@ -495,8 +502,9 @@ await step("B adds Mail from the App Store's list on Home's home screen and open
     // (B first: an account takes letters once it has made a transaction of its own, which publishes its keys; the App Store's add is B's.)
     const got = await openMail(B);
     mailB = got.frame;
-    const empty = words(await mailB.locator(".list .empty").first().innerText({ timeout: T }));
-    check(/No letters yet\./.test(empty), `the empty inbox says "${empty}"`);
+    // (Waited for, as a person waits: while the letters are being opened the same place says "Opening your letters…".)
+    let empty = "";
+    await until("the empty inbox", async () => /No letters yet\./.test((empty = words(await mailB.locator(".list .empty").first().innerText({ timeout: T })))), T).catch(() => check(false, `the empty inbox says "${empty}"`));
     await shot(B, "b-empty");
     return `the store's row: "${got.row.slice(0, 120)}"; "${empty}"`;
 });
@@ -532,6 +540,33 @@ await step(`B presses Reply (OPENING THE LETTER SIGNED NOTHING: from the press o
     // (Held to here, where the next page the person asked for is drawn, and not after a wait of a fixed length.)
     check(B.pushed.length === atOpening.pushed && promptsOf(B).length === atOpening.prompts && B.questions.length === atOpening.questions && !(await B.page.locator("#ask:not([hidden])").first().isVisible().catch(() => false)), `opening a letter pushed ${B.pushed.length - atOpening.pushed} transaction(s), asked for the passkey ${promptsOf(B).length - atOpening.prompts} time(s), or raised a question`);
     return writeAndSend(B, mailB, { to: A.name, body: REPLY });
+});
+await step(`the file that holds B's letters FOR ${A.name}, in B's own files, is named by A's own text: apps/mail/to/${numberText(A.name)}`, async () => {
+    // WHAT B'S BROWSER ASKED THE FILE STORE (already kept, for step 5): every place under Mail's folder `to/` that a
+    // request names, in its address or in what it sends, with the account whose files the request says it is in.
+    const places = new Map();
+    for (const ask of B.fileAsks) {
+        let address = ask.url;
+        try {
+            address = decodeURIComponent(ask.url);
+        } catch {
+            // As it is.
+        }
+        const text = `${address}\n${ask.body?.toString("latin1") ?? ""}`;
+        const accounts = [...text.matchAll(/account:\s*\\?"([^"\\]*)/g)];
+        for (const m of text.matchAll(/apps\/mail\/to\/([^"\\/\s?&]+)/g)) {
+            const of = accounts.findLast((a) => a.index < m.index)?.[1] ?? "(no account said)";
+            places.set(`${of} ${m[1]}`, { of, name: m[1] });
+        }
+    }
+    const all = [...places.values()];
+    const seen = all.map((x) => `to/${x.name} in ${x.of}'s files`).join("; ") || "none";
+    // (B is readable: the store is asked for B's files by B's name.)
+    const own = all.filter((x) => x.of === B.name).map((x) => x.name);
+    check(own.length > 0, `B's browser asked the file store for no file under apps/mail/to/ in B's own files; it asked for: ${seen}`);
+    const want = numberText(A.name);
+    check(own.every((name) => name === want), `THE FILE OF B'S LETTERS FOR ${A.name} IS NAMED ${[...new Set(own)].map((name) => `to/${name}`).join(" and ")}: looked for to/${want}, the text of the account's number (${kindOf(A.name)}); B's browser asked for: ${seen}`);
+    return `to/${want}${want === A.name ? " (a readable account: the text of its number is its name, so this run cannot tell the two apart)" : ` (${A.name} is hashed: the text of its number, not the name as typed)`}; B's browser asked the file store for: ${seen}`;
 });
 await step("A sees the reply in the inbox and reads it", async () => {
     if ((await viewOf(mailA)) !== "list") await press(A, mailA.getByRole("button", { name: "Back", exact: true }), "Mail: Back");

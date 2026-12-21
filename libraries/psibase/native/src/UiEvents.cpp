@@ -174,6 +174,25 @@ namespace psibase
       }
    }
 
+   namespace
+   {
+      // The type a subscriber is sent for an event that is well formed:
+      // its one event bit, the bit of the kind it was emitted with, and,
+      // of whatever else the service wrote in the top byte, the notify
+      // mark where the privacy rule keeps it (UiEvent.hpp, eventKeptMark:
+      // a UI event whose audience is named readers, and no other).
+      std::uint64_t deliveredType(const psio::pssz_view<UiEvent>& event, EventKind kind)
+      {
+         const std::uint64_t written  = event.body()->type();
+         auto                audience = event.audience();
+         bool                named    = false;
+         if (auto readers = audience.template get_if<EventReaders>())
+            named = true;
+         return (written & eventTypeBits) | eventKindBit(kind) |
+                eventKeptMark(written, kind, named);
+      }
+   }  // namespace
+
    bool copyRun(const EventStream&          stream,
                 const UiStreamRun&          run,
                 std::uint64_t               expires,
@@ -208,13 +227,13 @@ namespace psibase
             return false;
          std::span<char> bytes{scratch.data() + at + streamRecordHeader,
                                size - streamRecordHeader - pad};
-         // Who emitted it and its kind, into this copy
-         auto type = psio::pssz_view<UiEvent>{std::span<const char>{bytes}}.body()->type() &
-                     eventTypeBits;
+         // Who emitted it, its kind and what is kept of its mark, into
+         // this copy
+         auto type = deliveredType(psio::pssz_view<UiEvent>{std::span<const char>{bytes}}, kind);
          psio::mutable_view<UiEvent, psio::pssz> writable{bytes};
          auto                                    mine = writable.template get<1>().get();
          if (!mine.template get<0>().set(AccountNumber{caller}) ||
-             !mine.template get<1>().set(type | eventKindBit(kind)))
+             !mine.template get<1>().set(type))
             return false;
          auto body = psio::pssz_view<UiEvent>{std::span<const char>{bytes}}.body().bytes();
          sizes.push_back(static_cast<std::uint32_t>(body.size()));
@@ -401,7 +420,7 @@ namespace psibase
          auto bit = event->body()->type() & eventTypeBits;
          if (!std::has_single_bit(bit) || static_cast<std::uint32_t>(r.kind) >= numEventKinds)
             return false;
-         type = bit | eventKindBit(r.kind);
+         type = deliveredType(*event, r.kind);
          return true;
       }
    }  // namespace
@@ -611,15 +630,15 @@ namespace psibase
       auto event = psio::validated_pssz_view<UiEvent>(std::span<const char>{out});
       if (!event)
          return false;
-      auto type = event->body()->type() & eventTypeBits;
-      if (!std::has_single_bit(type) || static_cast<std::uint32_t>(record.kind) >= numEventKinds)
+      auto bit = event->body()->type() & eventTypeBits;
+      if (!std::has_single_bit(bit) || static_cast<std::uint32_t>(record.kind) >= numEventKinds)
          return false;
-      caller = AccountNumber{record.service};
-      kind   = record.kind;
+      caller          = AccountNumber{record.service};
+      kind            = record.kind;
+      const auto type = deliveredType(*event, kind);
       psio::mutable_view<UiEvent, psio::pssz> writable{std::span<char>{out}};
       auto                                    body = writable.template get<1>().get();
-      return body.template get<0>().set(caller) &&
-             body.template get<1>().set(type | eventKindBit(kind));
+      return body.template get<0>().set(caller) && body.template get<1>().set(type);
    }
 
    std::size_t UiEventDispatcher::prune()

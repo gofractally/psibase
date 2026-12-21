@@ -194,10 +194,15 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
             const end = Date.now() + 60000;
             for (;;) {
                 const frame = frameOf(other.page, "tokens");
-                const held = frame?.locator(`main [data-testid="token-row"][data-token="${chain.tokenId}"] [data-testid="token-held-for-you"]`);
-                const text = held && (await held.innerText().catch(() => ""));
-                const figure = text && /([\d,]+\.\d{4})/.exec(text)?.[1];
-                if (figure) return { frame, held: Number(figure.replace(/,/g, "")) };
+                const row = frame?.locator(`main [data-testid="token-row"][data-token="${chain.tokenId}"]`);
+                if (row && (await row.isVisible().catch(() => false))) {
+                    // (The wallet's list has a line only for what is not zero, gofractally/psibase#2848: a row drawn
+                    // with no "Held for you" line says that none is held.)
+                    const held = row.locator('[data-testid="token-held-for-you"]');
+                    if ((await held.count().catch(() => 1)) === 0) return { frame, held: 0 };
+                    const figure = /([\d,]+\.\d{4})/.exec(await held.innerText().catch(() => ""))?.[1];
+                    if (figure) return { frame, held: Number(figure.replace(/,/g, "")) };
+                }
                 if (Date.now() > end) throw new Error(`${otherName}'s wallet did not come up`);
                 await other.page.waitForTimeout(300);
             }

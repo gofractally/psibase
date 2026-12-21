@@ -9,16 +9,96 @@
 // When what a subscription delivered can no longer be trusted to be
 // complete, the subscription is ENDED with the reason (a kind and a
 // sentence), and whoever made it asks again. A plugin may ask again at once:
-// the wait before the node is asked again is kept here, for every plugin
-// together, and a subscription asked for meanwhile goes with the next
-// connection.
+// when the node is asked again is kept here, for every plugin together, and
+// a subscription asked for meanwhile goes with the next connection.
 //   - the connection dropped (the node closes one that reads too slowly
 //     with 1008): connect again, with a growing pause;
 //   - the node is at its limit of subscribers (it answers the query, then
 //     closes with 1013): the answer stands as a snapshot, the state is "not
-//     live", and the next attempt waits 30 to 60 s;
+//     live", and NO APP DATA IS ASKED AGAIN BECAUSE TIME PASSED: see below;
 //   - the chain switched forks (`EventsReset`), or the node no longer keeps
 //     the blocks since the answer (`EventsGap`): the socket stays.
+//
+// A NODE THAT HAS NO PLACE IS NOT ASKED ITS QUERIES AGAIN BECAUSE TIME
+// PASSED. It said it is full; every subscription asked once more on a timer
+// would be a poll of it. Two things happen instead.
+//
+// 1. A PROBE, on a timer (the owner, 2026-12-20: "bare probe that reads no
+//    app data"). 30 to 60 s after the node said it has no place (spread, so
+//    that those it turned away do not come back together) a BARE connection
+//    is made: it says who it is and asks for the block's subscription, and
+//    nothing else. Only when the node says that connection is subscribed
+//    (`EventsSubscribed`) is everything that is subscribed to asked on it,
+//    and the state is "live". A probe the node has no place for (1013), or
+//    that is lost on the way, asked nothing: nothing is ended, nobody is
+//    told, the state stays "not live", and the next probe is scheduled.
+//
+// 2. A PERSON'S MOMENT, on no timer. Then the node IS asked, on a new
+//    connection and with everything subscribed to at its opening, so that
+//    what the person looks at is read again (a refresh on action or
+//    navigation in place of live updates): a person is there for the answer.
+//   - AT ONCE, for what has nothing to show yet: a page connected
+//     (`moment(true)`: whoever holds this socket says so), or a query is
+//     subscribed to that the node was not asked since it said it has no
+//     place (`subscribe`). A view a person opens is not left empty.
+//   - AT A MOMENT THAT ONLY ASKS AGAIN (`moment()`: a page called, or its
+//     window came to the front) what the node was asked: not sooner than
+//     `NO_PLACE_FLOOR_MS` after the node last closed a connection that had
+//     asked. That floor is a BOUND on what such moments cause, not a wait
+//     that ends in anything: a moment inside it is dropped, and when it is
+//     over nothing happens until the next moment. (A probe's end does not
+//     move it: a probe asked nothing.)
+//   - NEVER for a subscription that asks again WHAT THE NODE WAS ASKED
+//     since it said it has no place: on the connection it closed saying so
+//     (whether the query was still subscribed to at the close or had been
+//     let go of) and on every one made since. A plugin subscribes again at
+//     once when its subscription ends, answered or not; and for an app whose
+//     query the service refused, the host passes the plugin's next one on at
+//     a moment of that app (host.ts `due`: on no timer). Either is HELD for
+//     the next connection that asks. So a node that closes at once is not
+//     asked at once, round and round, and nobody's timer asks it its queries.
+//     THE LOSS: a query the node was asked in that time, that was let go of
+//     and is wanted again, gets nothing new until that next connection (a
+//     moment after the floor, a page that connects, another query, a probe
+//     the node keeps); its plugin shows what it holds.
+// One connection is under way at a time. A moment that comes while a probe
+// is under way TAKES THE PROBE'S CONNECTION OVER: what is subscribed to is
+// asked on it then (or when it opens), and from there it is a moment's
+// connection like any other. No second socket is opened at a node that is
+// short of them.
+//
+// THE TIMERS, and what each asks:
+//   - after a DROPPED connection (any close but 1013, or one that could not
+//     be made): the next one, after a pause that grows to 10 s. A connection
+//     that was lost is being made again; it is no poll of a node that said
+//     no.
+//   - after a close for HAVING NO PLACE: the probe, 30 to 60 s on, and the
+//     next after each probe that came to nothing. THIS IS THE ONE TIMER THAT
+//     ASKS A NODE THAT SAID NO, by the owner's word; what it asks is whether
+//     there is a place, and no app data.
+//   - for a connection opened ahead (`prepare`): it is closed if nothing
+//     took it within `PREPARED_MS`. It runs once and asks nothing.
+//
+// THE STATE that is told (`SocketState`):
+//   "connecting"  a connection is being made, or is made and the node has
+//                 not said yet that it is subscribed;
+//   "live"        THE NODE SAID THIS SOCKET IS SUBSCRIBED (`EventsSubscribed`,
+//                 its answer to the block's subscription, which every
+//                 connection asks first): events follow. An answer to a
+//                 query does not say so: a node at its limit answers too,
+//                 and then closes. A connection on which no query was
+//                 asked (the head alone) is live the same way: the block's
+//                 subscription is one, and a socket the node subscribed
+//                 stays subscribed for the queries asked on it later;
+//   "stale"       the connection dropped: it is made again after the pause;
+//   "not live"    the node closed it for having no place (1013). It stays
+//                 so, through every probe and every attempt a moment
+//                 makes, until the node says a connection is subscribed
+//                 ("live") or a moment's connection drops ("stale"): an
+//                 attempt is not a change of state, and nobody is told of
+//                 one ("connecting" is not said, and "not live" is not said
+//                 again for the same reason).
+import { fullWaitMs } from "../node-full";
 import { failure } from "./failure";
 import { BLOCK_EVENT_BIT, type Codec, KIND_UI } from "./codec";
 
@@ -49,6 +129,9 @@ export type EventSocketDeps = {
     /** The user's token as it is now; none: the socket reads as nobody. */
     token(): string | undefined;
     setTimeout: (run: () => void, ms: number) => unknown;
+    /** The host's clock, in ms. Read at a moment, to hold the floor (`NO_PLACE_FLOOR_MS`); nothing is scheduled by it. */
+    now(): number;
+    /** In [0, 1): spreads the probes of a node that has no place over 30 to 60 s (../node-full.ts). None: `Math.random`. */
     random?: () => number;
 };
 
@@ -68,10 +151,23 @@ export type EventSocketHandlers = {
 /** Where a query that is not GraphQL text is POSTed on the service's host, and as what (door.ts). */
 export type QueryDoor = { target: string; contentType: string };
 type Wanted = { service: string; query: string | Uint8Array; door?: QueryDoor; sent: boolean };
+/** Whether two subscriptions ask the node the same thing: the same door, and the same text or the same bytes. */
+const sameQuery = (a: Wanted, b: Wanted): boolean => {
+    if (a.door?.target !== b.door?.target || a.door?.contentType !== b.door?.contentType) return false;
+    const [x, y] = [a.query, b.query];
+    if (typeof x === "string" || typeof y === "string") return x === y;
+    return x.length === y.length && x.every((byte, i) => byte === y[i]);
+};
 
 const BLOCK_SUB = 0;
 /** How long a connection opened ahead (`prepare`) is kept for a subscription that has not come. */
 export const PREPARED_MS = 10_000;
+/**
+ * The least time between the node's close of a connection that had asked, for having no place (1013), and a
+ * connection that a person's moment makes only to ask the same again (`moment`). A bound, not a timer: nothing is
+ * scheduled for it, and nothing happens when it is over.
+ */
+export const NO_PLACE_FLOOR_MS = 30_000;
 const TRANSACT = "transact";
 
 export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers) => {
@@ -83,6 +179,34 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
     let failures = 0;
     let stopped = false;
     let started = false;
+    /**
+     * THE NODE'S LAST WORD WAS THAT IT HAS NO PLACE (1013): when it said so to a connection that had asked, by the
+     * host's clock, and the reason that was told. Set from that close until a connection is subscribed or a
+     * moment's connection drops; while it is set the state is "not live", and a connection is made by the probe's
+     * timer (bare), at a moment (`moment`) or for a query the node was not asked in that time (`subscribe`).
+     */
+    let noPlace: { at: number; reason: string } | undefined;
+    /**
+     * THE CONNECTION UNDER WAY IS A PROBE: bare. Nothing but who this is and the block's subscription is sent on it
+     * until the node says it is subscribed (then everything wanted is asked, and it is a connection like any
+     * other) or a moment takes it over (`takeOver`). While it is set nothing is asked on the connection. Set for
+     * each connection as it is made (`connect`), and read only while there is one.
+     */
+    let probing = false;
+    /** Counts the probes scheduled: a timer that is not the last one scheduled does nothing. */
+    let probes = 0;
+    /**
+     * WHAT THE NODE WAS ASKED AND DID NOT KEEP, by service (the last query a service): every query sent on a
+     * connection the node had not said is subscribed, and whatever a close for having no place ended (sent or not,
+     * and also on a connection it had kept till then). Emptied when the node says a connection is subscribed and
+     * when one drops: it is of the time the node has no place, and read only then (`noPlace`). A subscription that
+     * asks one of these again is HELD for the next connection that asks. It is what a plugin does at once when its
+     * subscription ends (it was answered, and the answer stands as a snapshot; or the node closed before it
+     * answered, and would again), and what the host passes on at a moment for an app whose query the service refused
+     * (host.ts `due`: let go of BEFORE the node's close, so no close ended it). One for anything else has
+     * nothing to show yet, and is asked at once (`subscribe`).
+     */
+    const asked = new Map<string, Wanted>();
 
     const sendQuery = (sub: number, want: Wanted) => {
         socket!.send(
@@ -93,6 +217,8 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             }),
         );
         want.sent = true;
+        // (On a connection the node keeps, what is asked is followed: only what the close ends is of the record.)
+        if (!live) asked.set(want.service, want);
     };
 
     // Every subscription ends with `reason`. The list is emptied BEFORE anybody is told: whoever is told
@@ -104,19 +230,50 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         for (const sub of ending) on.ended(sub, reason);
     };
 
+    // THE NEXT PROBE of a node that has no place: one bare connection, 30 to 60 s on. Each one scheduled takes the
+    // place of the one before (the spacing counts from the node's last no), and it is made only if the node's last
+    // word is still that, and nothing is under way (a connection under way schedules the next when it ends so).
+    // (After `stop` nothing connects: `connect` sees to that.)
+    const scheduleProbe = () => {
+        const mine = ++probes;
+        deps.setTimeout(
+            () => {
+                if (mine === probes && noPlace && !socket) connect(true);
+            },
+            fullWaitMs((deps.random ?? Math.random)()),
+        );
+    };
+
     const lost = (reason: string, notLive: boolean) => {
         if (stopped) return;
+        const probe = probing;
         socket = undefined;
         open = false;
         live = false;
+        // A PROBE CAME TO NOTHING (the node has no place still, or the probe was lost on the way). It asked nothing:
+        // nothing is ended, nobody is told, the floor is where it was, and the next one is scheduled.
+        if (probe) return scheduleProbe();
+        if (notLive) {
+            // THE NODE HAS NO PLACE. No app data is asked again because time passed: the next connection that asks
+            // is a moment's, or a new query's; the timer's is a bare probe (see the top). It is no failure of the
+            // connection either: it does not lengthen the pause after a drop. And a state is told when it changes:
+            // an attempt that ended as the one before tells nobody anything.
+            // (Noted BEFORE the subscriptions are ended: whoever is told may subscribe again in the same turn.)
+            const told = noPlace?.reason === reason;
+            noPlace = { at: deps.now(), reason };
+            for (const want of wanted.values()) asked.set(want.service, want);
+            endAll(reason);
+            if (!told) on.state({ status: "not live", reason });
+            scheduleProbe();
+            return;
+        }
+        // A LOST CONNECTION is made again, after a pause that grows: that is no poll of a node that said no.
+        noPlace = undefined;
+        asked.clear();
         endAll(reason);
         failures += 1;
-        const random = (deps.random ?? Math.random)();
-        const pause = notLive
-            ? 30_000 + Math.floor(random * 30_000)
-            : Math.min(10_000, 500 * 2 ** Math.min(failures, 5));
-        on.state(notLive ? { status: "not live", reason } : { status: "stale", reason });
-        deps.setTimeout(connect, pause);
+        on.state({ status: "stale", reason });
+        deps.setTimeout(connect, Math.min(10_000, 500 * 2 ** Math.min(failures, 5)));
     };
 
     const received = (data: ArrayBuffer) => {
@@ -139,13 +296,21 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             mine?.close();
             return;
         }
-        if (!live) {
-            live = true;
-            failures = 0;
-            on.state({ status: "live" });
-        }
         switch (message.type) {
             case "subscribed":
+                // THE NODE'S WORD THAT THIS SOCKET IS SUBSCRIBED: its answer to the block's subscription, which is
+                // the first thing asked on every connection (`opened`). Only now is the state "live". A socket the
+                // node has no place for is told nothing of the kind: its queries are answered (`result`, below) and
+                // it is closed with 1013, so an answer says nothing of whether events will follow.
+                if (!live) {
+                    live = true;
+                    failures = 0;
+                    noPlace = undefined;
+                    asked.clear();
+                    // (A PROBE FOUND A PLACE: what is subscribed to is asked now, as at the opening of any other.)
+                    if (probing) takeOver();
+                    on.state({ status: "live" });
+                }
                 return;
             case "result":
                 if (wanted.has(message.sub)) on.answer(message.sub, message.block, message.status, message.body);
@@ -181,9 +346,19 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         return true;
     };
 
-    function connect() {
+    // A MOMENT, OR THE NODE'S WORD THAT IT IS SUBSCRIBED, ENDS A PROBE'S SILENCE: the connection under way is a
+    // connection like any other from here. What is subscribed to is asked on it now, or when it opens (`opened`).
+    const takeOver = () => {
+        probing = false;
+        if (open) for (const [sub, want] of wanted) sendQuery(sub, want);
+    };
+
+    /** `probe`: a bare connection (see the top); made only where the node's last word is that it has no place. */
+    function connect(probe = false) {
         if (stopped) return;
-        on.state({ status: "connecting" });
+        // (An attempt at a node that said it has no place is no change of state: "not live" until it is subscribed or drops.)
+        if (!noPlace) on.state({ status: "connecting" });
+        probing = probe;
         const ready = prepared;
         prepared = undefined;
         let mine: SocketLike;
@@ -204,7 +379,8 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
                     subscribe: [{ service: transact, mask: BLOCK_EVENT_BIT, kinds: KIND_UI }],
                 }),
             );
-            for (const [sub, want] of wanted) sendQuery(sub, want);
+            // (A probe asks nothing more until the node says it is subscribed.)
+            if (!probing) for (const [sub, want] of wanted) sendQuery(sub, want);
         };
         mine.onopen = opened;
         mine.onmessage = (event) => {
@@ -243,7 +419,17 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             if (!started) {
                 started = true;
                 connect();
-            } else if (open) sendQuery(sub, want);
+            } else if (open && !probing) sendQuery(sub, want);
+            // THE NODE SAID IT HAS NO PLACE, and this is not a query it was asked in that time: whoever asks has
+            // nothing to show for it. Asked at once, whatever the floor: on a new connection, or on the probe's if
+            // one is under way. (One it was asked is held, and a probe stays bare for it: see the top. Where a
+            // connection that asks is under way and not open yet, there is nothing to take over: it goes at the opening.)
+            else if (noPlace) {
+                const before = asked.get(service);
+                if (before && sameQuery(before, want)) return;
+                if (socket) takeOver();
+                else connect();
+            }
         },
         unsubscribe(sub: number) {
             const want = wanted.get(sub);
@@ -309,11 +495,32 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             } catch {
                 /* already gone */
             }
+            // (A PROBE that said the old token is let go like one that came to nothing: it asked nothing, so nothing
+            // is ended, and the next one says the new token.)
+            if (probing) return lost(failure("lost", why), false);
             socket = undefined;
             open = false;
             live = false;
             endAll(failure("lost", why));
-            connect();
+            // (Whoever was told may have asked something new in the same turn, which at a node with no place connects by itself.)
+            if (!socket) connect();
+        },
+        /**
+         * A PERSON'S MOMENT, said by whoever holds this socket (host.ts). Where the node's last word was that it
+         * has no place, it is asked again NOW, with everything that is subscribed to: on a new connection, or on
+         * the probe's if one is under way; never while a connection that asks is under way. `page`: a page
+         * connected, and has nothing to show yet: at once. Otherwise
+         * (a page called its plugin, opened a live query on it, or came to the front) it would only ask again what
+         * the node was asked: not within `NO_PLACE_FLOOR_MS` of that word. Nothing is scheduled for a moment:
+         * one inside the floor is dropped. Anywhere else (never connected, connecting, live, a drop's retry waiting)
+         * a moment does nothing. (A clock that was set back does not hold the floor: the moment connects.)
+         */
+        moment(page = false) {
+            if (!noPlace || (socket && !probing)) return;
+            const since = deps.now() - noPlace.at;
+            if (!page && since >= 0 && since < NO_PLACE_FLOOR_MS) return;
+            if (socket) takeOver();
+            else connect();
         },
         stop() {
             stopped = true;

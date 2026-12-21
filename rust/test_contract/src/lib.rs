@@ -48,6 +48,36 @@ mod service {
         .emit(&[from, to]);
     }
 
+    /// The notify mark (gofractally/psibase#2853), where it is allowed and
+    /// where it is not, as five events of the move in this order: to `to`
+    /// with the mark of step `soon` (`emit_ui_event_notify`); to everybody
+    /// with the same mark written in; to `to` with the how-soon bits and
+    /// no notify bit; to `to` with the spare bit; and, as a HISTORY event
+    /// to `to`, with the mark. (The C++ test service's `notify` emits the
+    /// same five.)
+    #[action]
+    fn moved_notify(token_id: u32, from: AccountNumber, to: AccountNumber, amount: u64, soon: u8) {
+        let event = crate::ui::ExampleUi::Transferred {
+            token_id,
+            from,
+            to,
+            amount,
+            memo: None,
+        };
+        let bit = 1u64 << event.ui_event_bit();
+        let data = event.into_data();
+        emit_ui_event_notify(bit, &[to], &data, soon);
+        let mark = ui_event_mark(soon);
+        let raw = |kind: u32, readers: Option<&[AccountNumber]>, written: u64| {
+            let packed = pack_history_event(readers, written, &data);
+            unsafe { native_raw::emitEvent(kind, packed.as_ptr(), packed.len() as u32) }
+        };
+        raw(0, None, bit | mark);
+        raw(0, Some(&[to]), bit | (mark & UI_EVENT_SOON_BITS));
+        raw(0, Some(&[to]), bit | (1 << 59));
+        raw(1, Some(&[to]), bit | mark);
+    }
+
     /// Tells everybody that the service is paused.
     #[action]
     fn pause() {
@@ -322,6 +352,68 @@ fn ui_events_declared_once(chain: psibase::Chain) -> Result<(), psibase::Error> 
             .collect::<Vec<_>>(),
         vec![(0, "Paused"), (3, "Transferred")]
     );
+    Ok(())
+}
+
+/// The notify mark (gofractally/psibase#2853), from a service on a chain:
+/// the node keeps it on a UI event with named readers and nowhere else.
+/// (The C++ test of the same name, `test_emitted_events.cpp`, expects the
+/// same types of the same five events.)
+#[psibase::test_case(packages("test_contract"))]
+fn the_notify_mark_is_kept_only_on_a_ui_event_with_named_readers(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::*;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    Wrapper::push(&chain)
+        .moved_notify(7, alice, bob, 5, 4)
+        .get()?;
+    // A step there is not is refused by the SDK before anything is
+    // emitted (the C++ test service is held to the same words).
+    for soon in [16, 255] {
+        Wrapper::push(&chain)
+            .moved_notify(7, alice, bob, 5, soon)
+            .match_error("a UI event's how-soon step is 0 to 15")?;
+    }
+    chain.start_block();
+    let events: Vec<(u32, UnpackedEvent)> = chain
+        .take_events()
+        .iter()
+        .filter(|e| e.service == SERVICE)
+        .map(|e| (e.kind, unpack_event(&e.event).expect("an event")))
+        .collect();
+    assert_eq!(events.len(), 5, "{events:?}");
+    let (ui, history) = (UI_EVENT_KIND_BIT, 1u64 << 57);
+    let bit = 1u64 << 3;
+    // On a UI event with named readers: kept, with its how-soon bits
+    assert_eq!(events[0].0, 0);
+    assert_eq!(events[0].1.readers, Some(vec![bob]));
+    assert_eq!(events[0].1.r#type, bit | ui | ui_event_mark(4));
+    assert_eq!(events[0].1.r#type, bit | ui | (1 << 58) | (4 << 60));
+    assert_eq!(ui_event_soon(events[0].1.r#type), Some(4));
+    // (and it decodes as the event it is)
+    assert_eq!(
+        crate::ui::ExampleUi::decode(events[0].1.r#type, &events[0].1.data),
+        Some(crate::ui::ExampleUi::Transferred {
+            token_id: 7,
+            from: alice,
+            to: bob,
+            amount: 5,
+            memo: None
+        })
+    );
+    // On a public UI event: dropped
+    assert_eq!(events[1].1.readers, None);
+    assert_eq!(events[1].1.r#type, bit | ui);
+    // The how-soon bits without the notify bit: dropped
+    assert_eq!(events[2].1.r#type, bit | ui);
+    // The spare bit: dropped
+    assert_eq!(events[3].1.r#type, bit | ui);
+    // On a history event, named readers or not: dropped
+    assert_eq!(events[4].0, 1);
+    assert_eq!(events[4].1.readers, Some(vec![bob]));
+    assert_eq!(events[4].1.r#type, bit | history);
+    assert_eq!(ui_event_soon(events[4].1.r#type), None);
     Ok(())
 }
 

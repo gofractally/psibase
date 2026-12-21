@@ -9,11 +9,12 @@
 // ends in Home at /?welcome=<inviter>&invite=<id>, with the first page of
 // the itinerary in front (main.ts, "the welcome"). The walk's three
 // accounts leave it the three ways there are: "Not now" on each page, the
-// bar's Home, and an app opened from the bar; and it holds that no welcome
+// bar's Home, and an app the person opens themselves (the bar's Home, then
+// the app's icon on the home screen); and it holds that no welcome
 // comes up for an account that did not come by its own invite.
 //
-// THE DOCK IS THE ONE BAR: an app is opened by its row in the network's
-// panel (`#net`, `#panel-net`) or its icon on the landing page's home screen (`#track .slot`),
+// THE DOCK IS THE ONE BAR: an app is opened by its icon on the landing page's home screen
+// (`#track .slot`); one that is open already, also by its row in the network's panel (`#net`, `#panel-net`);
 // the account's panel is `#me` / `#panel-me`. An app in the account's dock
 // opens as the account at once: no round per app, no note to press.
 //
@@ -291,15 +292,16 @@ const inviteRecord = (tab, id, who, other) =>
     );
 
 /**
- * THE PERSON'S PRESS ON AN APP IN THE BAR: the network's button (the bar's first), and the app's row in what drops
- * down: among the favourites, or under "All apps".
+ * THE PERSON BRINGS AN APP TO THE FRONT: the network's button (the bar's first), and in what drops down the app's row
+ * among the open apps; an app that is not open, by "Home" there and its icon on the home screen.
  */
 const pressApp = async (tab, app) => {
     await tab.click("#net");
     await tab.waitForSelector("#panel-net.open", { timeout: T });
     const row = tab.locator(`#panel-net.open [data-open="${app}"]:visible`).first();
-    if (!(await row.isVisible().catch(() => false))) await tab.locator('#panel-net.open [data-do="net-all"]:visible').first().click();
-    await row.click({ timeout: T });
+    if (await row.isVisible().catch(() => false)) return void (await row.click({ timeout: T }));
+    await tab.locator('#panel-net.open [data-do="desktop"]:visible').first().click({ timeout: T });
+    await tab.locator(`#track .slot[data-key="${app}"] .launch`).click({ timeout: T });
 };
 /** The bar's Home: the network's button, then Home. */
 const pressHome = async (tab) => {
@@ -2098,7 +2100,8 @@ await step(p, `back to ${A}, who comes by the accounts page and NOT from an invi
 
 // THE OTHER ORDER, by somebody else in a browser of their own: the walk above opens the Wallet first and the Terminal
 // after it; here the Terminal is the first app the account opens, and the Wallet the second. AND THE THIRD WAY OUT OF
-// A WELCOME: this account opens an app from the bar while the welcome's first page is in front.
+// A WELCOME: this account opens an app themselves while the welcome's first page is in front (`pressApp`: the bar's
+// Home, then the app's icon on the home screen; the network's panel lists only the apps that are open).
 const B = `dl${rand()}`;
 await step(p, `somebody else (${B}), in the welcome, opens the Terminal from the bar FIRST: the welcome is over and its page gone, the terminal is ${B}'s; the Wallet opens beside it second, and back at the terminal it is still ${B}'s`, async () => {
     const q = await person();
