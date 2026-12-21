@@ -2,7 +2,8 @@
 //
 // The dock asks a person things in its own page, with buttons of its own: whether an app may keep files at a host,
 // whether a page of another network may be opened, whether an app that asks over and over is to be blocked, whether
-// what an app sends in a role is to be signed, that a role was left. A press takes a moment to make: the person
+// what an app sends in a role is to be signed, that a role was left, who to go on as, and a link to a tab of its
+// own at an address somebody else chose. A press takes a moment to make: the person
 // aims, and it lands a little later, on whatever stands there THEN. A question that comes up under a press on its
 // way, or whose buttons move (the bar was drawn again with longer words, the window was turned, a sheet changed
 // its size), must not be answered by a press that was meant for something else.
@@ -22,7 +23,9 @@
 //     (dock.css: paler, the plain pointer; no word, nothing moves, nothing changes its size). It is NOT `disabled`:
 //     a disabled button that had the keys loses them, and a hold takes the keys from nothing.
 //   - A PRESS ON A HELD ANSWER IS STOPPED WHERE IT IS HEARD FIRST (the element's own `click`, captured): however
-//     it was made, by the pointer, a finger, Enter or Space; nobody after hears of it. The place is looked at AT
+//     it was made, by the pointer, a finger, Enter or Space; nobody after hears of it. SO IS ONE MADE WITH ANOTHER
+//     BUTTON OF THE POINTER (`auxclick`: the middle one follows a link, to a tab of its own, and no `click` is
+//     heard of it). The place is looked at AT
 //     THE PRESS ITSELF (a move and a press can come in the same instant). And such a press takes the keys from
 //     nothing (`mousedown`, which is what moves them to what was pressed): what is typed elsewhere goes on. NOR
 //     DOES ONE THAT LANDS BESIDE THE ANSWERS WHILE THEY ARE HELD, on the element's own ground: it was aimed at an
@@ -77,7 +80,7 @@ export type AnswerEvent = {
     preventDefault(): void;
     stopPropagation(): void;
 };
-type Heard = "click" | "mousedown" | "keydown" | "animationend" | "animationcancel" | "transitionend" | "transitioncancel";
+type Heard = "click" | "auxclick" | "mousedown" | "keydown" | "animationend" | "animationcancel" | "transitionend" | "transitioncancel";
 /** The element a question is drawn in. */
 export type AnswerRoot = {
     querySelectorAll(selector: string): Iterable<AnswerControl>;
@@ -160,6 +163,7 @@ export const answerHold = (at: {
     /** What is heard in the element, BEFORE anything in it hears it (captured). */
     const hears: [Heard, (event: AnswerEvent) => void][] = [
         ["click", click],
+        ["auxclick", click],
         ["mousedown", down],
         ["keydown", key],
         ["animationend", ended],

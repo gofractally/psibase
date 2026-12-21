@@ -182,6 +182,21 @@ describe("a question of the dock's own: when its answers take a press", () => {
         expect(at.press(at.no)).toBe("stopped");
     });
 
+    it("a press made with another button of the pointer (the middle one follows a link) is held as any press is: stopped on a held answer; the browser's on the close, and on an answer that has stood", () => {
+        const at = bar();
+        at.hold.drew("host 1");
+        const other = (target: unknown) => {
+            const event = at.fire("auxclick", target);
+            return { stopped: event.stopped, prevented: event.prevented };
+        };
+        expect([other(at.yes), other(at.close)]).toEqual([
+            { stopped: true, prevented: true },
+            { stopped: false, prevented: false },
+        ]);
+        at.pass(STANDING_MS);
+        expect(other(at.yes)).toEqual({ stopped: false, prevented: false });
+    });
+
     it("the close, by which nothing is decided, is never marked and never held", () => {
         const at = bar();
         at.hold.drew("host 1");
@@ -490,7 +505,7 @@ describe("a question of the dock's own: when its answers take a press", () => {
     it("an element that is done with hears nothing, watches nothing and holds nothing from there on", () => {
         const at = bar();
         at.hold.drew("host 1");
-        expect(at.heard.map((one) => `${one.type}${one.capture ? ", captured" : ""}`).sort()).toEqual(["animationcancel, captured", "animationend, captured", "click, captured", "keydown, captured", "mousedown, captured", "transitioncancel, captured", "transitionend, captured"]);
+        expect(at.heard.map((one) => `${one.type}${one.capture ? ", captured" : ""}`).sort()).toEqual(["animationcancel, captured", "animationend, captured", "auxclick, captured", "click, captured", "keydown, captured", "mousedown, captured", "transitioncancel, captured", "transitionend, captured"]);
         at.hold.end();
         expect([at.heard.length, at.due.length, at.heardOfWindow.length]).toEqual([0, 0, 0]);
         // (And a question that is said to be drawn in it afterwards is nobody's: no watch is made that nothing would stop a press for.)

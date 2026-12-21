@@ -92,7 +92,7 @@ import { answerParts } from "./answer-parts";
 import { ASK_HOLD_MS } from "./ask-hold";
 import { type AskHold, holdAsk } from "./ask-hold-frame";
 import "./roles.css";
-import { BLOCK_NO, BLOCK_YES, HOST_NO, HOST_YES, OUTSIDE_NO, OUTSIDE_OPEN, ROLE_APPROVE_ID, type RoleRefusal, approvalBody, approveAnswer, blockOffer, roleLeftNotice, hostQuestion, layerWords, notAsked, outsideQuestion, partedQuestion, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
+import { BLOCK_NO, BLOCK_YES, HOST_NO, HOST_YES, OUTSIDE_NO, OUTSIDE_OPEN, ROLE_APPROVE_ID, STRAY_OPEN_ID, type RoleRefusal, approvalBody, approveAnswer, blockOffer, roleLeftNotice, hostQuestion, layerWords, notAsked, opensOutside, outsideQuestion, partedQuestion, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
@@ -1721,6 +1721,14 @@ const leaveStore = () => {
     draw();
 };
 
+/**
+ * THE DOCK'S ONE LINK TO AN ACCOUNT'S OWN ADDRESS (the landing page's line; approvals.ts `opensOutside`; issue 2945)
+ * is followed by no press, no Enter and no other button of the pointer until it has stood where it is for the pages'
+ * own moment (answer-hold.ts; common-lib `STANDING_MS`), counted from its drawing and from every move of it. The
+ * line takes the keys from nothing and gives them to nothing. Its "Try again" asks again and answers nothing: it is
+ * not held.
+ */
+const leadAnswers = answerHold({ within: $("lead"), keys: () => document.activeElement, nowhere: document.body, parts: answerParts(() => [$("lead")]) });
 const drawDesktop = () => {
     // AN ADDRESS THAT NAMES AN ACCOUNT THAT IS NOT ONE OF THE APPS HERE: the person is told where the link leads, and
     // one press opens that exact address in a tab of its own, on the press. Its site is not shown in this page and
@@ -1740,7 +1748,15 @@ const drawDesktop = () => {
                     [el("a", { id: "stray-open", class: "press", href: `${originOf(stray.app, here)}${stray.path}`, target: "_blank", rel: "noopener noreferrer" }, words.press)]
                   : [el("button", { id: "stray-again", class: "press", type: "button", "data-do": "stray-again", ...(words.busy ? { disabled: "" } : {}) }, words.press)]),
         );
-    } else $("lead").replaceChildren();
+        // (THE LINK ANSWERS: it opens a tab outside the dock, at an address somebody else may have chosen, and its line
+        // comes up at their bidding. Marked as an answer, and held until it has stood where it is. `leadAnswers`)
+        const opens = document.getElementById(STRAY_OPEN_ID);
+        if (opens) opensOutside(opens);
+        leadAnswers.drew(opens ? `stray ${stray.app} ${stray.path}` : undefined);
+    } else {
+        $("lead").replaceChildren();
+        leadAnswers.drew();
+    }
     drawLauncher();
     drawStore();
     $("launcher-root").hidden = !launcherUp();

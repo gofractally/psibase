@@ -19,6 +19,10 @@
 //                    its answer; the keys are on the notice's card until its first hold ends, then on "OK")
 //   #apart-note      this browser is entered as one account and this page as another: the dock's note over the
 //                    stage (live: both "Continue as …" and "Sign out" are its answers; it has no close)
+//   #stray-line      an address named an account that is not an app: the landing page's line, with the dock's one
+//                    link to an account's own address (live: the link is its answer, and the line stays when it
+//                    is followed. THE LINK LEADS TO A BLANK PAGE here: nothing is asked of any host. The home
+//                    screen is left under the line here; the dock's page shows the line alone)
 //   #role-layer      a send in a role: the page of the account's own sign-in service is up
 //   #role-refused    a send in a role that the account's service refused, with the reason it gave
 //   #page-ask        another app's own page in the dock's sheet. NOT A PICTURE: the sheet and the frame are kept by
@@ -28,8 +32,8 @@
 import { STANDING_MS } from "../../../CommonApi/common/packages/common-lib/src/standing";
 import { answerHold } from "./answer-hold";
 import { answerParts } from "./answer-parts";
-import { ROLE_APPROVE_ID, approvalBody, approveAnswer, blockOffer, hostQuestion, layerWords, outsideQuestion, partedQuestion, refusalSaid, refusedBy, roleLeftNotice } from "./approvals";
-import { askingWords, blockWords, namedApp, outsideWords } from "./arrive";
+import { ROLE_APPROVE_ID, STRAY_OPEN_ID, approvalBody, approveAnswer, blockOffer, hostQuestion, layerWords, opensOutside, outsideQuestion, partedQuestion, refusalSaid, refusedBy, roleLeftNotice } from "./approvals";
+import { askingWords, blockWords, namedApp, outsideWords, strayWords } from "./arrive";
 import { ASK_HOLD_MS } from "./ask-hold";
 import { partedNote } from "./desk";
 import { type HoldClock, holdAsk } from "./ask-hold-frame";
@@ -139,7 +143,7 @@ let askedUp: (() => void) | undefined;
  *
  * `window.answerPlay` IS HOW A WALK PLAYS IT AND READS IT:
  *   got           what the page's own listener heard pressed, in order (`data-do`; "continue-1", "continue-2" for
- *                 the note's `data-continue` presses): a held press is not among them
+ *                 the note's `data-continue` presses; a link's name in the page): a held press is not among them
  *   clock         the clock of the hold: the page's own time until `stop`; from then it stands but for `pass`
  *   ms            how long this question's answers must have stood
  *   ask()         the question comes up anew, as when it is asked again: ANOTHER question, drawn where this one is
@@ -159,6 +163,8 @@ const played = (how: {
     keys?: { from: unknown; to(): HTMLElement | null };
     /** The boxes whose size moves the answers (answer-parts.ts): none said, the element itself. */
     sizes?: () => (Element | null)[];
+    /** An answer does not take the question down (a link, which the browser follows by itself): none said, it does. */
+    stays?: boolean;
 }): (() => void) => {
     const clock = playedClock();
     const hold = answerHold({ within: how.within, keys: () => document.activeElement, nowhere: document.body, parts: { ...answerParts(how.sizes ?? (() => [how.within]), clock.now), setTimer: (run, ms) => clock.later(run, ms), clearTimer: (timer) => clock.never(timer) } });
@@ -173,10 +179,12 @@ const played = (how: {
         hold.drew(up ? `question ${asked}` : undefined, { ...(how.ms === undefined ? {} : { ms: how.ms }), ...(how.keys ? { keys: how.keys } : {}) });
     };
     const heard = (event: MouseEvent) => {
-        const on = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-do], [data-continue]") : null;
+        const on = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-do], [data-continue], a[href]") : null;
         if (!on || !how.within.contains(on)) return;
-        // (A "Continue as …" is named by its place among them: the account it names is a sample, long or short.)
-        got.push(on.dataset.do ?? `continue-${[...how.within.querySelectorAll("[data-continue]")].indexOf(on) + 1}`);
+        // (A "Continue as …" is named by its place among them: the account it names is a sample, long or short. A link, by its name in the page.)
+        got.push(on.dataset.do ?? (on.dataset.continue === undefined ? on.id : `continue-${[...how.within.querySelectorAll("[data-continue]")].indexOf(on) + 1}`));
+        // (A link's line stays: the browser follows the link, and the dock's page does nothing at that press.)
+        if (how.stays) return;
         up = false;
         draw();
     };
@@ -217,7 +225,8 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
     document.getElementById("ask")?.remove();
     document.getElementById("role-left")?.remove();
     document.getElementById("note")?.remove();
-    const [, word, long] = /^#(host-ask|outside-ask|block-offer|apart-note|role-left|role-approve|role-layer|role-refused|page-ask|page-ask-live)(-long)?$/.exec(hash) ?? [];
+    document.getElementById("lead")?.remove();
+    const [, word, long] = /^#(host-ask|outside-ask|block-offer|apart-note|stray-line|role-left|role-approve|role-layer|role-refused|page-ask|page-ask-live)(-long)?$/.exec(hash) ?? [];
     if (!word) return;
     const asker = long ? LONG_APP : SHORT_APP;
     if (word === "page-ask" || word === "page-ask-live") {
@@ -332,6 +341,22 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
             draw(up, wide) {
                 note.replaceChildren(...(up ? partedQuestion(el, partedNote(wide ? "a-very-long-acct1" : "alice", wide ? "another-long-acct2" : "bob")) : []));
                 note.hidden = !up;
+            },
+        });
+        return;
+    }
+    if (word === "stray-line") {
+        // (As main.ts `drawDesktop`: the line is the landing page's first, and its link is marked as the dock's page marks it.)
+        const lead = el("p", { id: "lead" });
+        document.getElementById("desktop")?.prepend(lead);
+        answersUp = played({
+            within: lead,
+            long: !!long,
+            stays: true,
+            draw(up, wide) {
+                const account = wide ? "a-rather-long-acct-1" : "coffee1";
+                const words = strayWords(account, `${account}.${wide ? "a-rather-long-name-of-a-network.example.org" : "psibase.example"}`, "page");
+                lead.replaceChildren(...(up ? [el("span", { id: "stray" }, words.line), opensOutside(el("a", { id: STRAY_OPEN_ID, class: "press", href: "about:blank", target: "_blank", rel: "noopener noreferrer" }, words.press ?? ""))] : []));
             },
         });
         return;

@@ -18,7 +18,8 @@
 // WHAT ANSWERS A QUESTION IS MARKED AS AN ANSWER (answer-hold.ts `ANSWERS`), by the builder that makes it: allowing,
 // refusing so that it is kept, opening another network's page or declining to, blocking an app, signing what is
 // sent in a role, the OK after which a person's sends go out as themselves again, and choosing who to continue as
-// (or signing out) where this browser and this page are entered as two accounts. Such a control takes no press
+// (or signing out) where this browser and this page are entered as two accounts, and following the dock's one link
+// to an account's own address. Such a control takes no press
 // until it has stood where it is for the moment, and it is that file, not a builder, that holds it and marks it
 // held. A close by which nothing is decided is not marked: it is never held.
 //
@@ -156,6 +157,21 @@ export const partedQuestion = (el: El, words: { said: string; hint: string; pres
     el("p", { class: "hint" }, words.hint),
     el("div", { class: "row" }, ...words.presses.map((press, i) => el("button", { class: `press${i ? " quiet" : ""}`, "data-continue": press.account, [ANSWERS]: "" }, press.label)), el("button", { class: "press quiet", "data-do": "sign-out", [ANSWERS]: "" }, "Sign out")),
 ];
+
+// ---------------------------------------------------------------------
+// AN ADDRESS THAT NAMES AN ACCOUNT THAT IS NOT AN APP
+
+/** The name in the page of the dock's one link to an account's own address (main.ts `drawDesktop`). */
+export const STRAY_OPEN_ID = "stray-open";
+/**
+ * THAT LINK IS AN ANSWER: it opens a tab of its own, outside the dock, at an address that an app's page or whoever
+ * sent the person a link chose, and its line comes up at their bidding. `link`, marked as one. (The link itself is
+ * made where its address is made, by the page; this marks it, as a builder here marks what it makes.)
+ */
+export const opensOutside = <T extends { setAttribute(name: string, value: string): void }>(link: T): T => {
+    link.setAttribute(ANSWERS, "");
+    return link;
+};
 
 // ---------------------------------------------------------------------
 // A SEND IN A ROLE: A LAYER'S OWN PAGE

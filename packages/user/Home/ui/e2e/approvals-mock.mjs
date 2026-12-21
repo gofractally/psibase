@@ -228,6 +228,8 @@ const QUESTIONS = {
         typed: "#find",
         long: true,
     },
+    // (`stays`: an answer does not take it down. `follows`: its answer is a link, which the browser itself follows, to a tab of its own.)
+    stray: { what: "the line about an account's own address", within: "#lead", answers: { "stray-open": "#stray-open" }, primary: "stray-open", ms: 1000, typed: "#find", long: true, stays: true, follows: true },
     left: { what: "the notice that a role was left", within: "#role-left", answers: { "role-left-ok": "#role-left-ok" }, primary: "role-left-ok", ms: 1000, keys: { from: "the notice", at: "#role-left .card", ground: "#role-left-words" }, long: true },
 };
 /** The question that is up (src/approvals-mock.ts `played`), and the ways this walk plays it and reads it. */
@@ -297,6 +299,19 @@ const answering = (page, touch, q) => {
                 return !!on && !!aimed && (on === aimed || aimed.contains(on));
             });
         },
+        /**
+         * The tabs the browser opened beside this page since this was last asked: how many, and each is shut. (A
+         * tab is opened a little after the press that opens it: wait for the one that is to come, `opening`, first.)
+         */
+        async tabs() {
+            const more = page.context().pages().filter((one) => one !== page);
+            for (const one of more) await one.close();
+            return more.length;
+        },
+        /** Whether the browser opens a tab from here on, within a bound: asked for BEFORE the press that is to open it. */
+        opening: (bound = 3000) => page.context().waitForEvent("page", { timeout: bound }).then(() => true, () => false),
+        /** A press with the pointer's middle button, at the middle of what was looked at. */
+        otherButton: (seen) => page.mouse.click(seen.box[0] + seen.box[2] / 2, seen.box[1] + seen.box[3] / 2, { button: "middle" }),
         /** What has the keys. */
         keys: () =>
             page.evaluate(() => {
@@ -354,6 +369,17 @@ const asked = (kind) => async ({ page, check, touch, picture }) => {
     let made = await tapEach();
     let got = await play.got();
     check(made && got.length === 0 && (await up()), `${finger} on each answer while it is held: nothing is answered, and the question stays`, got);
+    if (q.follows) {
+        // (A LINK. A pointer has a middle button, which follows one to a tab of its own: pressed while the link is held, too.)
+        const early = play.opening(1500);
+        if (!touch) await play.otherButton(first[q.primary]);
+        // (THE ONE WAIT OF THIS WALK THAT RUNS TO ITS BOUND WHEN ALL IS WELL: that the browser opens NO tab has no
+        // moment of its own to wait for. And it cannot be left to a count further on. Seen on 21 Dec 2026 with
+        // Playwright's WebKit 27.2, on a build in which the middle button was not held: a tab is told of some 120 ms
+        // after the press that opens it, and of a held middle press and a press that was taken 40 ms later ONE tab
+        // was told of, not two. So what a held press opened is waited for here, before anything else is pressed.)
+        check(!(await early) && (await play.tabs()) === 0, `the browser followed the held link at none of those presses: it opened no tab${touch ? "" : ", at the pointer's middle button either"}`);
+    }
     check((await play.keys()) === keysWere, `those presses took the keys from nothing: ${keysWere} had them and has them`, await play.keys());
     if (q.typed) {
         await page.keyboard.type("c");
@@ -374,11 +400,28 @@ const asked = (kind) => async ({ page, check, touch, picture }) => {
     await play.pass(1);
     const whole = await looks();
     await picture("free");
-    check(free(whole) && all(whole, (one) => one.through === 1 && one.pointer === "pointer"), `once they have stood for the moment (${q.ms} ms) the answers carry no mark and are drawn whole`, whole);
+    // (A LINK'S POINTER IS THE BROWSER'S OWN: Playwright's WebKit 27.2 computes `auto` for one, and shows the hand over it.)
+    const hand = (one) => one.pointer === "pointer" || (!!q.follows && one.pointer === "auto");
+    check(free(whole) && all(whole, (one) => one.through === 1 && hand(one)), `once they have stood for the moment (${q.ms} ms) the answers carry no mark and are drawn whole`, whole);
     check(names.every((name) => sameBox(first[name], whole[name])), "held or free, an answer has the same place and the same size: nothing moved, and no word came or went", { first, whole });
+    const opening = q.follows ? play.opening() : undefined;
     made = await tap(q.primary);
     got = await play.got();
-    check(made && got.join() === q.primary && !(await up()), `${finger} on ${q.primary}, once it has stood: the dock's page hears that press, and the question is taken down`, got);
+    check(made && got.join() === q.primary && (await up()) === !!q.stays, `${finger} on ${q.primary}, once it has stood: the dock's page hears that press, and the question ${q.stays ? "stays (the browser follows the link)" : "is taken down"}`, got);
+    if (q.follows) {
+        // (WHAT THE BROWSER ITSELF DID WITH THE LINK, from the question's coming up to here.)
+        const came = await opening;
+        const tabs = await play.tabs();
+        check(came && tabs === 1, "the browser followed the link at that press: one tab was opened", { came, tabs });
+        if (!touch) {
+            await play.ask();
+            await play.pass(q.ms);
+            const other = play.opening();
+            await play.otherButton(await play.look(q.answers[q.primary]));
+            const followed = await other;
+            check(followed && (await play.tabs()) === 1, "the pointer's middle button on the link, once it has stood: the browser follows it, to a tab of its own");
+        }
+    }
 
     // ---- ITS CLOSES, by which nothing is decided: never held ----
     for (const close of q.closes ?? []) {
@@ -1114,6 +1157,7 @@ try {
         ["the question about a page of another network, answered", "#outside-ask", "outside"],
         ["the offer to block an app, answered", "#block-offer", "block"],
         ["the note that this browser and this page are entered as two accounts, answered", "#apart-note", "apart"],
+        ["the line about an account's own address, its link followed", "#stray-line", "stray"],
         ["a send in a role, the dock's sheet, answered", "#role-approve", "role"],
         ["the notice that a role was left, answered", "#role-left", "left"],
     ]) {

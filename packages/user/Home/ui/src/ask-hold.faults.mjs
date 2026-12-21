@@ -211,6 +211,7 @@ const ANSWER_FAULTS = [
     ["a held press is kept from its doing and still told to who hears after", A_CLICK, A_CLICK.replace("\n        event.stopPropagation();", "")],
     ["a held press is not told on, and its doing is not kept from", A_CLICK, A_CLICK.replace("\n        event.preventDefault();", "")],
     ["the close is held as an answer is", A_CLICK, A_CLICK.replace("!answer(event.target) || ", "")],
+    ["a press made with another button of the pointer is not held: the middle one follows a held link", '        ["auxclick", click],\n', ""],
     ["a press that begins on a held answer takes the keys", `        ${A_DOWN}\n`, ""],
     ["a press that begins on an answer that has stood is kept from the keys too", A_DOWN, "if (!own) event.preventDefault();"],
     ["a press that begins on anything in the element is kept from the keys while the answers are held, on its close too", A_DOWN, "if (!takes()) event.preventDefault();"],

@@ -186,6 +186,10 @@ const FAULTS = [
     // ---- this browser and this page are entered as two accounts: the note's presses, each an answer ----
     { name: `a "Continue as" of the note about two accounts is not marked as an answer`, file: MADE, find: `"data-continue": press.account, [ANSWERS]: ""`, put: `"data-continue": press.account` },
     { name: `"Sign out" of the note about two accounts is not marked as an answer`, file: MADE, find: `"data-do": "sign-out", [ANSWERS]: ""`, put: `"data-do": "sign-out"` },
+    // ---- an address that names an account that is not an app: the dock's one link to an account's own address ----
+    { name: "the dock's link to an account's own address is not marked as an answer", file: MADE, find: `    link.setAttribute(ANSWERS, "");\n`, put: "" },
+    { name: "a held press is not told on, and what the browser itself does with it is not kept from: a held link is followed", file: ANSWER, find: A_CLICK, put: A_CLICK.replace("\n        event.preventDefault();", "") },
+    { name: "a press made with another button of the pointer is not held: the middle one follows a held link", file: ANSWER, find: `        ["auxclick", click],\n`, put: "" },
     // ---- a role that was left: the notice's one answer ----
     { name: `"OK" of the notice that a role was left is not marked as an answer`, file: MADE, find: `"data-do": "role-left-ok", id: "role-left-ok", [ANSWERS]: ""`, put: `"data-do": "role-left-ok", id: "role-left-ok"` },
     { name: "the notice's card, the dock's own place for the keys, cannot have them", file: MADE, find: `el("div", { class: "card", tabindex: "-1" }`, put: `el("div", { class: "card" }` },
