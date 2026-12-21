@@ -22,6 +22,10 @@ ethbridge = { path = "../service" }
 # of its fact, computed by the same code. (A witness is checked on the
 # chain, by the validator, not here.)
 ethrelay-core = { path = "../../eth-relay/core" }
+# The bridge's own rules for reading the vault's events: a step that
+# registers a coin is held to be the vault's `Registered` event by the very
+# code the service reads it with, before anything is sent.
+ethbridge-core = { path = "../core" }
 # The relay's client plugin is ASKED to attach a proof to this plugin's
 # transaction (its `attach`): the evidence is for the relay's validator,
 # which a host takes from the relay's own plugin and from no other.

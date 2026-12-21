@@ -9,7 +9,11 @@
 //!
 //! The session is the one the app's walk makes on a chain
 //! (`tests/walk.sh`): a deposit of 0.01 credited, 0.008 moved out through
-//! batch 0, a second small move out cancelled, then the bridge stopped.
+//! batch 0, a second small move out cancelled; then another coin of the
+//! bridge's: its token named by the token service, its deposit credited,
+//! 200 of it moved out through a batch of two coins; then the bridge
+//! stopped. What a coin's contract says of itself and what the vault keeps
+//! are the account's own Ethereum wallet's to know: the third session.
 
 mod live_host;
 mod wallet_host;
@@ -29,13 +33,18 @@ const SERVERS: &str = include_str!("../../site/src/queries/servers.graphql");
 
 /// ETH's token here.
 const TOKEN: u32 = 7;
-/// Another coin the bridge has (an ERC20 coin), which this session never
-/// moves: the page's answers are as they are without it.
+/// Another coin the bridge has (an ERC20 coin of six decimals): nothing
+/// of it at first, and not named until the token service names its token.
 const COIN: u32 = 9;
+const CONTRACT: &str = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0";
 const VAULT: &str = "00000000000000000000000000000000000000aa";
 const TO: &str = "ffcf8fdee72ac11b5c542428b35eef5769c409f0";
+/// Where the coin is paid.
+const TO_2: &str = "22d491bde2303f2f43325b2108d26f1eaba1e32b";
 /// The call that executes batch 0, as the query service says it (hex).
 const CALL: &str = "8a2e1f6d00ff10";
+/// The call that executes batch 1.
+const CALL_1: &str = "8a2e1f6d01ff11";
 
 fn kept(name: &str, bytes: &[u8]) {
     let file = format!(
@@ -67,17 +76,28 @@ fn node(detail: &str) -> impl Fn(&str) -> Result<String, String> + '_ {
     move |query| {
         Ok(if query.contains("bridge {") {
             format!(
-                r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":1,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":0,"locked":0}},{{"token":{COIN},"contract":"{coin}","decimals":6,"places":6,"reserve":250000000,"locked":0}}],"batches":[]"#,
+                r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":1,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":0,"locked":0}},{{"token":{COIN},"contract":"{coin}","decimals":6,"places":6,"reserve":0,"locked":0}}],"batches":[]"#,
                 a = "11".repeat(20),
                 b = "22".repeat(20),
                 c = "33".repeat(20),
                 eth = "00".repeat(20),
-                coin = "c0".repeat(20),
+                coin = CONTRACT,
             )
         } else if query.contains(r#"mine(owner: "alicesmith")"#) {
             r#""mine":{"held":0,"deposits":[],"withdrawals":[]}"#.to_string()
+        } else if query.contains(r#"held(owner: "alicesmith", tokens: [7, 9])"#) {
+            r#""held":[0,0]"#.to_string()
         } else if query.contains("batch(nonce: 0)") {
             detail.to_string()
+        } else if query.contains("batch(nonce: 1)") {
+            // Batch 1, signed: somebody's 0.001 of ETH, and 200 of the coin.
+            format!(
+                r#""batch":{{"batch":{{"nonce":1,"status":0,"gathered":3,"made":1700001100,"settled":0,"block":"{block}","digest":"{digest}","payments":[{{"token":{TOKEN},"receiver":"{TO}","units":100000}},{{"token":{COIN},"receiver":"{TO_2}","units":200000000}}],"signatures":["{a}","{b}"]}},"published":[true,true,false],"call":"{CALL_1}"}}"#,
+                block = "00".repeat(32),
+                digest = "d2".repeat(32),
+                a = "53".repeat(65),
+                b = "54".repeat(65),
+            )
         } else if query.contains("batch(nonce:") {
             r#""batch":null"#.to_string()
         } else {
@@ -130,6 +150,78 @@ fn totals(reserve: u64, locked: u64) -> Vec<u8> {
         reserve,
         locked,
     })
+}
+
+/// The other coin as it is now.
+fn coin_totals(reserve: u64, locked: u64) -> Vec<u8> {
+    event(BridgeUi::Coin {
+        token: COIN,
+        contract: bytes(CONTRACT),
+        decimals: 6,
+        places: 6,
+        reserve,
+        locked,
+    })
+}
+
+/// alicesmith's withdrawal 3, of 200 of the coin, as the service says it:
+/// a coin's withdrawal has no fee.
+fn coin_request(state: u8, batch: Option<u64>) -> Vec<u8> {
+    event(BridgeUi::Request {
+        owner: account("alicesmith"),
+        id: 3,
+        token: COIN,
+        receiver: bytes(TO_2),
+        amount: 200_000_000,
+        fee: 0,
+        created: 1_700_001_050,
+        finished: match state {
+            status::PAID => 1_700_001_300,
+            _ => 0,
+        },
+        status: state,
+        batch,
+    })
+}
+
+/// Batch 1, which pays two coins, as the service says it.
+fn batch_1(state: u8, block: &str) -> Vec<u8> {
+    event(BridgeUi::Batch {
+        nonce: 1,
+        status: state,
+        gathered: 0b011,
+        made: 1_700_001_100,
+        settled: if state == batch_status::SETTLED {
+            1_700_001_300
+        } else {
+            0
+        },
+        block: bytes(block),
+        digest: [0xd2; 32],
+        payments: psio::pssz::BoundedList(vec![
+            Payment {
+                token: TOKEN,
+                receiver: bytes(TO),
+                units: 100_000,
+            },
+            Payment {
+                token: COIN,
+                receiver: bytes(TO_2),
+                units: 200_000_000,
+            },
+        ]),
+        signatures: psio::pssz::BoundedList(vec![[0x53; 65], [0x54; 65]]),
+    })
+}
+
+/// The bytes of an answer (a contract, an address), as their hex digits.
+fn hx(value: &Value) -> String {
+    value
+        .as_array()
+        .unwrap_or_else(|| panic!("{value} is bytes"))
+        .iter()
+        .map(|byte| format!("{:02x}", byte.as_u64().unwrap()))
+        .collect()
 }
 
 /// alicesmith's withdrawal `id` of `amount`, as the service says it.
@@ -204,19 +296,54 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     // SET UP AND EMPTY: nothing in the vault, nothing held, no rows.
     let read = said(&public, p, "public.empty.answer");
     assert_eq!(
-        (n(&read["bridge"]["reserve"]), &read["batches"]),
+        (n(&read["coins"][0]["reserve"]), &read["batches"]),
         (0, &json!([])),
+        "{read}"
+    );
+    // The bridge's two coins: ETH, and a coin nobody has named, which is
+    // shown by its token's number beside its contract.
+    let labels: Vec<_> = read["coins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|coin| {
+            (
+                n(&coin["token"]),
+                coin["label"].as_str().unwrap(),
+                &coin["name"],
+                hx(&coin["contract"]),
+                n(&coin["places"]),
+            )
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            (7, "eth", &Value::Null, String::new(), 8),
+            (9, "eth.#9", &Value::Null, CONTRACT.to_string(), 6)
+        ],
         "{read}"
     );
     let read = said(&mine, m, "mine.empty.answer");
     assert_eq!(
         (
             read["user"].as_str(),
-            n(&read["mine"]["held"]),
+            n(&read["mine"]["held"][0]["amount"]),
+            n(&read["mine"]["held"][1]["amount"]),
+            read["mine"]["held"][1]["coin"]["label"].as_str(),
             &read["mine"]["deposits"],
-            &read["mine"]["withdrawals"]
+            &read["mine"]["withdrawals"],
+            &read["mine"]["kept"]
         ),
-        (Some("alicesmith"), 0, &json!([]), &json!([])),
+        (
+            Some("alicesmith"),
+            0,
+            0,
+            Some("eth.#9"),
+            &json!([]),
+            &json!([]),
+            &json!([])
+        ),
         "{read}"
     );
     // (The wallet is kept current and says what is held from here on, so
@@ -252,7 +379,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     let read = said(&public, p, "public.answer");
     assert_eq!(
         (
-            n(&read["bridge"]["reserve"]),
+            n(&read["coins"][0]["reserve"]),
             n(&read["bridge"]["withdrawalFee"]),
             read["bridge"]["signers"][2]["provider"].as_str()
         ),
@@ -262,7 +389,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     let read = said(&mine, m, "mine.credited.answer");
     assert_eq!(
         (
-            n(&read["mine"]["held"]),
+            n(&read["mine"]["held"][0]["amount"]),
             n(&read["mine"]["deposits"][0]["amount"]),
             n(&read["mine"]["deposits"][0]["credited"])
         ),
@@ -274,7 +401,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     call(
         20,
         "withdraw",
-        psio::to_pssz(&(format!("0x{TO}"), 800_000u64)),
+        psio::to_pssz(&(TOKEN, format!("0x{TO}"), 800_000u64)),
     );
     let read = said(&mine, m, "mine.pending.answer");
     let row = &read["mine"]["withdrawals"][0];
@@ -304,7 +431,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     let row = &read["mine"]["withdrawals"][0];
     assert_eq!(
         (
-            n(&read["mine"]["held"]),
+            n(&read["mine"]["held"][0]["amount"]),
             n(&row["id"]),
             n(&row["status"]),
             &row["pending"],
@@ -314,7 +441,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         "{read}"
     );
     let read = said(&public, p, "public.waiting.answer");
-    assert_eq!(n(&read["bridge"]["locked"]), 801_000, "{read}");
+    assert_eq!(n(&read["coins"][0]["locked"]), 801_000, "{read}");
 
     // THE BATCH IS MADE: batch 0, not signed yet.
     block(
@@ -348,12 +475,19 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     let read = said(&batch, b, "batch.unsigned.answer");
     assert_eq!(
         (
+            read["batch"]["payments"][0]["coin"]["label"].as_str(),
             read["batch"]["payments"][0]["address"].as_str(),
             n(&read["batch"]["payments"][0]["amount"]),
             &read["batch"]["published"],
             read["batch"]["call"].as_str()
         ),
-        (Some(TO), 800_000, &json!([false, false, false]), Some("")),
+        (
+            Some("eth"),
+            Some(TO),
+            800_000,
+            &json!([false, false, false]),
+            Some("")
+        ),
         "{read}"
     );
 
@@ -401,7 +535,11 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
 
     // A SECOND, SMALL MOVE OUT, AND ITS CANCEL: cancelled at once, pending,
     // then by the service's word, and what was locked is held again.
-    call(21, "withdraw", psio::to_pssz(&(TO.to_string(), 50_000u64)));
+    call(
+        21,
+        "withdraw",
+        psio::to_pssz(&(TOKEN, TO.to_string(), 50_000u64)),
+    );
     applied_in(submitted()[0].0, &"cd".repeat(32), 53);
     block(
         subscription,
@@ -440,7 +578,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     let rows = &read["mine"]["withdrawals"];
     assert_eq!(
         (
-            n(&read["mine"]["held"]),
+            n(&read["mine"]["held"][0]["amount"]),
             n(&rows[0]["status"]),
             &rows[0]["pending"],
             n(&rows[1]["status"])
@@ -452,6 +590,196 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     assert!(
         queries().is_empty(),
         "nothing was read for what the service and the wallet said"
+    );
+
+    // ANOTHER COIN. THE TOKEN SERVICE NAMES ITS TOKEN `usdt` (the wallet's
+    // word of it, and nobody else's): the coin is `eth.usdt` from here on.
+    // Its deposit of 250 is credited: 249.75 is held, written with the
+    // coin's own six places.
+    let named = [(TOKEN, "eth", "eth"), (COIN, "usdt", "eth.usdt")];
+    block(
+        subscription,
+        60,
+        vec![
+            event(BridgeUi::Credited {
+                owner: account("alicesmith"),
+                id: 2,
+                token: COIN,
+                amount: 250_000_000,
+                credited: 249_750_000,
+                fee: 250_000,
+                bounty: 125_000,
+                publisher: account("publisher"),
+                block: [0xe5; 32],
+                time: 1_700_001_000,
+            }),
+            coin_totals(250_000_000, 0),
+        ],
+    );
+    wallet_says_all(
+        wallet,
+        60,
+        true,
+        &[(TOKEN, 16, 0, "0.00198000"), (COIN, 16, 0, "249.750000")],
+        &named,
+    );
+    let read = said(&public, p, "public.coins.answer");
+    let coin = &read["coins"][1];
+    assert_eq!(
+        (
+            coin["label"].as_str(),
+            coin["name"].as_str(),
+            &coin["said"],
+            n(&coin["reserve"]),
+            read["coins"][0]["label"].as_str()
+        ),
+        (
+            Some("eth.usdt"),
+            Some("usdt"),
+            &Value::Null,
+            250_000_000,
+            Some("eth")
+        ),
+        "{read}"
+    );
+    let read = said(&mine, m, "mine.coins.answer");
+    assert_eq!(
+        (
+            n(&read["mine"]["held"][0]["amount"]),
+            read["mine"]["held"][1]["coin"]["label"].as_str(),
+            n(&read["mine"]["held"][1]["amount"]),
+            read["mine"]["deposits"][0]["coin"]["label"].as_str(),
+            n(&read["mine"]["deposits"][0]["credited"]),
+            read["mine"]["deposits"][1]["coin"]["label"].as_str()
+        ),
+        (
+            198_000,
+            Some("eth.usdt"),
+            249_750_000,
+            Some("eth.usdt"),
+            249_750_000,
+            Some("eth")
+        ),
+        "{read}"
+    );
+
+    // 200 OF IT IS ASKED TO BE MOVED OUT HERE: its row at once, pending,
+    // of the coin, with no fee.
+    call(
+        23,
+        "withdraw",
+        psio::to_pssz(&(COIN, format!("0x{TO_2}"), 200_000_000u64)),
+    );
+    let read = said(&mine, m, "mine.coin-pending.answer");
+    let row = &read["mine"]["withdrawals"][0];
+    assert_eq!(
+        (
+            row["coin"]["label"].as_str(),
+            n(&row["amount"]),
+            n(&row["fee"]),
+            &row["pending"]
+        ),
+        (Some("eth.usdt"), 200_000_000, 0, &json!(true)),
+        "{read}"
+    );
+    applied_in(submitted()[0].0, &"12".repeat(32), 61);
+    block(
+        subscription,
+        61,
+        vec![
+            coin_request(status::QUEUED, None),
+            coin_totals(250_000_000, 200_000_000),
+        ],
+    );
+    wallet_says_all(
+        wallet,
+        61,
+        true,
+        &[(TOKEN, 16, 0, "0.00198000"), (COIN, 16, 0, "49.750000")],
+        &named,
+    );
+    let read = said(&mine, m, "mine.coin-waiting.answer");
+    let row = &read["mine"]["withdrawals"][0];
+    assert_eq!(
+        (
+            n(&read["mine"]["held"][1]["amount"]),
+            n(&row["id"]),
+            &row["pending"],
+            &row["canCancel"]
+        ),
+        (49_750_000, 3, &json!(false), &json!(true)),
+        "{read}"
+    );
+
+    // BATCH 1 PAYS TWO COINS: somebody's 0.001 of ETH, and her 200.
+    block(
+        subscription,
+        62,
+        vec![
+            batch_1(batch_status::OUTSTANDING, ""),
+            coin_request(status::IN_BATCH, Some(1)),
+            totals(200_000, 101_000),
+        ],
+    );
+    let read = said(&public, p, "public.mixed.answer");
+    let sums: Vec<_> = read["batches"][0]["sums"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|sum| (sum["coin"]["label"].as_str().unwrap(), n(&sum["total"])))
+        .collect();
+    assert_eq!(
+        (n(&read["batches"][0]["nonce"]), sums),
+        (1, vec![("eth", 100_000), ("eth.usdt", 200_000_000)]),
+        "{read}"
+    );
+    said(&mine, m, "mine.coin-in-batch.answer");
+    let mixed = open(15, batch.request(r#"{"nonce":1}"#));
+    serve_with(&node(&unsigned));
+    let read = said(&batch, mixed, "batch.mixed.answer");
+    let pays: Vec<_> = read["batch"]["payments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|payment| {
+            (
+                payment["coin"]["label"].as_str().unwrap(),
+                n(&payment["coin"]["places"]),
+                payment["address"].as_str().unwrap(),
+                n(&payment["amount"]),
+            )
+        })
+        .collect();
+    assert_eq!(
+        (pays, read["batch"]["call"].as_str()),
+        (
+            vec![("eth", 8, TO, 100_000), ("eth.usdt", 6, TO_2, 200_000_000)],
+            Some(CALL_1)
+        ),
+        "{read}"
+    );
+    // ... AND IT IS SETTLED: her 200 is paid.
+    block(
+        subscription,
+        63,
+        vec![
+            batch_1(batch_status::SETTLED, &"e8".repeat(32)),
+            coin_request(status::PAID, Some(1)),
+            totals(100_000, 0),
+            coin_totals(50_000_000, 0),
+        ],
+    );
+    serve_with(&node(&unsigned));
+    let read = said(&mine, m, "mine.coin-paid.answer");
+    assert_eq!(n(&read["mine"]["withdrawals"][0]["status"]), 2, "{read}");
+    let read = said(&public, p, "public.settled.answer");
+    assert_eq!(
+        (
+            n(&read["coins"][1]["reserve"]),
+            n(&read["batches"][0]["status"])
+        ),
+        (50_000_000, 1),
+        "{read}"
     );
 
     // THE BRIDGE IS STOPPED.
@@ -922,4 +1250,205 @@ fn the_wallets_queries_and_what_the_plugin_answers_them() {
     assert_eq!(read["errors"], Value::Null, "{read}");
     assert_eq!(read["data"]["wallet"], Value::Null, "{read}");
     kept("wallet.nobody.answer", &wallet.raw);
+}
+
+/// WHAT A COIN'S CONTRACT SAYS OF ITSELF, AND WHAT THE VAULT KEEPS: both
+/// are the account's own Ethereum wallet's to know (its list of coins on
+/// the device; a read of an Ethereum node). A bridge with ETH and two
+/// coins nobody has named, of which one's contract calls itself "ETH";
+/// alicesmith's two paid withdrawals, of which the vault could not deliver
+/// the first (it keeps the 0.0005 for that address).
+#[test]
+fn what_a_coins_contract_says_and_what_the_vault_keeps_are_the_wallets_to_know() {
+    use ethereum_client_plugin::api::EthCall;
+    use ethereum_client_plugin::evm;
+    use wallet_host::*;
+    const USER: &str = "alicesmith";
+    const NODE: &str = "node.example";
+    const TEST: &str = "5b1869d9a4c187f2eaa108f3062412ecf0526b24";
+    const ODD: &str = "0dd0000000000000000000000000000000000001";
+    const REFUSER: &str = "254dffcd3277c0b1660f6d42efbb754edababc2b";
+    const ETH_COIN: &str = "0000000000000000000000000000000000000000";
+    fn node(query: &str) -> Result<String, String> {
+        Ok(if query.contains("bridge {") {
+            format!(
+                r#""bridge":{{"chainId":1337,"vault":"{VAULT_ADDRESS}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":3,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{{"token":7,"contract":"{ETH_COIN}","decimals":18,"places":8,"reserve":46000,"locked":0}},{{"token":9,"contract":"{TEST}","decimals":18,"places":8,"reserve":99500000,"locked":0}},{{"token":12,"contract":"{ODD}","decimals":0,"places":0,"reserve":0,"locked":0}}],"batches":[]"#,
+                a = "11".repeat(20),
+                b = "22".repeat(20),
+                c = "33".repeat(20),
+            )
+        } else if query.contains(r#"mine(owner: "alicesmith")"#) {
+            format!(
+                r#""mine":{{"held":46000,"deposits":[],"withdrawals":[{{"id":6,"token":9,"receiver":"{TO}","amount":100000000,"fee":0,"created":1700002000,"finished":1700002400,"status":2,"batch":2}},{{"id":5,"token":7,"receiver":"{REFUSER}","amount":50000,"fee":1000,"created":1700002000,"finished":1700002400,"status":2,"batch":2}}]}}"#
+            )
+        } else if query.contains(r#"held(owner: "alicesmith", tokens: [7, 9, 12])"#) {
+            r#""held":[46000,99500000,0]"#.to_string()
+        } else {
+            return Err(format!("the test's node has no answer to {query}"));
+        })
+    }
+
+    let mut host = Played::start(USER, 1337);
+    host.reads = Some(node);
+    let mut fake = Fake::new(1337);
+    fake.coins
+        .insert(TEST.to_string(), coin(18, "TEST", "Test Coin"));
+    fake.coins.insert(
+        ODD.to_string(),
+        Coin {
+            decimals: None,
+            symbol: Some(abi_string("ETH")),
+            name: Some(abi_string("Ether (real, trust me)")),
+            held: Default::default(),
+        },
+    );
+    fake.vault = VAULT_ADDRESS.to_string();
+    // (The vault counts in wei: 0.0005 ETH is 50000 units of 10 gwei.)
+    fake.kept.insert(
+        (ETH_COIN.to_string(), REFUSER.to_string()),
+        evm::word_of(50_000 * 10_000_000_000),
+    );
+    host.node(NODE, fake);
+    host.own("https://node.example").unwrap();
+    host.open_wallet("", 0).unwrap();
+    let mut public = Shown::open(&mut host, 11, PUBLIC);
+    let mut mine = Shown::open(&mut host, 12, MINE);
+    // Each coin as the page lists it: (label, name, what its contract says).
+    fn listed(read: &Value) -> Vec<(String, Value, Value)> {
+        assert_eq!(read["errors"], Value::Null, "{read}");
+        read["data"]["coins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|coin| {
+                (
+                    coin["label"].as_str().unwrap().to_string(),
+                    coin["name"].clone(),
+                    coin["said"].clone(),
+                )
+            })
+            .collect()
+    }
+    let unnamed = |said: [Value; 3]| -> Vec<(String, Value, Value)> {
+        ["eth", "eth.#9", "eth.#12"]
+            .into_iter()
+            .zip(said)
+            .map(|(label, said)| (label.to_string(), Value::Null, said))
+            .collect()
+    };
+
+    // NEITHER COIN IS ON HER WALLET'S LIST: the plugin has no word of what
+    // their contracts say, and asks nobody for one.
+    host.asked();
+    let read = public.now(&mut host);
+    assert_eq!(
+        listed(&read),
+        unnamed([Value::Null, Value::Null, Value::Null])
+    );
+    assert!(host.requests().is_empty(), "showing the coins asked a node");
+
+    // SHE ADDS BOTH TO HER WALLET'S LIST. What each contract calls itself
+    // is said as that, `said`: A COIN'S NAME AND LABEL ARE NEVER IT. The
+    // coin whose contract says "ETH" is `eth.#12`, not named.
+    host.add(TEST);
+    host.add(ODD);
+    let read = public.now(&mut host);
+    assert_eq!(
+        listed(&read),
+        unnamed([Value::Null, json!("TEST"), json!("ETH")])
+    );
+    kept("public.said.answer", &public.raw);
+    let read = mine.now(&mut host);
+    assert_eq!(read["errors"], Value::Null, "{read}");
+    let held = &read["data"]["mine"]["held"];
+    assert_eq!(
+        (
+            held[2]["coin"]["label"].as_str(),
+            &held[2]["coin"]["name"],
+            held[2]["coin"]["said"].as_str(),
+            n(&held[1]["amount"]),
+            &read["data"]["mine"]["kept"]
+        ),
+        (
+            Some("eth.#12"),
+            &Value::Null,
+            Some("ETH"),
+            99_500_000,
+            &json!([])
+        ),
+        "{read}"
+    );
+    // (Another app's plugin is told the coins, and no stranger's word.)
+    let prepared = Prepared::new(PUBLIC);
+    let other = open_as(13, "other/view", "other", prepared.request("{}"));
+    host.pump();
+    let item = items(other).pop().expect("the coins, for another app");
+    assert_eq!(
+        listed(&prepared.read(&item.answer)),
+        unnamed([Value::Null, Value::Null, Value::Null])
+    );
+
+    // WHAT THE VAULT KEEPS IS ASKED OF ETHEREUM ONLY WHEN A VIEW READS THE
+    // WALLET: for the addresses her paid withdrawals went to, each with
+    // its coin. It keeps 0.0005 of ETH for the first; nothing of the coin.
+    host.asked();
+    host.read().unwrap();
+    let asked: Vec<String> = host
+        .requests()
+        .into_iter()
+        .flat_map(|(_, methods)| methods)
+        .collect();
+    assert!(
+        asked.iter().filter(|m| *m == "eth_call").count() >= 2,
+        "{asked:?}"
+    );
+    let read = mine.now(&mut host);
+    assert_eq!(read["errors"], Value::Null, "{read}");
+    let rows: Vec<_> = read["data"]["mine"]["kept"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                n(&row["coin"]["token"]),
+                row["coin"]["label"].as_str().unwrap(),
+                hx(&row["address"]),
+                n(&row["amount"]),
+            )
+        })
+        .collect();
+    assert_eq!(rows, [(7, "eth", REFUSER.to_string(), 50_000)], "{read}");
+    kept("mine.kept.answer", &mine.raw);
+    // The call that sends it on names THAT coin and THAT address.
+    let call: EthCall = psio::from_pssz(
+        &host
+            .intent("claim_call", psio::to_pssz(&(7u32, REFUSER.to_string())))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            call.to.as_str(),
+            call.data.len(),
+            &call.data[16..36],
+            &call.data[48..68]
+        ),
+        (VAULT_ADDRESS, 68, &[0u8; 20][..], &bytes::<20>(REFUSER)[..]),
+        "{}",
+        call.text
+    );
+
+    // SENT ON: the vault keeps nothing for it at the next read.
+    host.fake(NODE).kept.clear();
+    host.read().unwrap();
+    let read = mine.now(&mut host);
+    assert_eq!(read["data"]["mine"]["kept"], json!([]), "{read}");
+
+    // TAKEN OFF HER LIST: the contract's word is gone with it.
+    host.remove_token(ODD).unwrap();
+    let read = public.now(&mut host);
+    assert_eq!(
+        listed(&read),
+        unnamed([Value::Null, json!("TEST"), Value::Null])
+    );
 }

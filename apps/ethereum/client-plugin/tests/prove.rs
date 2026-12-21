@@ -237,7 +237,7 @@ fn a_proof_is_one_transaction_of_the_bridges_action_with_the_evidence_the_relays
     let ids: Vec<String> =
         psio::from_pssz(&out.iter().find(|e| e.in_reply_to == Some(11)).unwrap().body).unwrap();
     assert_eq!(ids, ["ab".repeat(32)]);
-    let said = &logic::proofs(&step("deposit", Some(BLOCK), None, None)).unwrap()[0].text;
+    let said = &logic::proofs(&step("deposit", Some(BLOCK), None, None), None).unwrap()[0].text;
     assert!(
         said.starts_with("Deposit proof published (a proof of ")
             && said.ends_with("bytes, checked by ethrelay+255)"),
@@ -344,7 +344,7 @@ fn a_proof_is_one_transaction_of_the_bridges_action_with_the_evidence_the_relays
     let ids: Vec<String> =
         psio::from_pssz(&out.iter().find(|e| e.in_reply_to == Some(14)).unwrap().body).unwrap();
     assert_eq!(ids, ["cd".repeat(32)]);
-    let said = &logic::proofs(&step("deposit_update", None, None, None)).unwrap()[0].text;
+    let said = &logic::proofs(&step("deposit_update", None, None, None), None).unwrap()[0].text;
     assert!(
         said.starts_with("Ethereum finality published: slot "),
         "{said}"
@@ -560,7 +560,8 @@ fn a_proof_sources_answer_is_published_a_step_at_a_time_each_after_the_one_befor
     )
     .unwrap();
     assert_eq!(ids, [format!("{:064x}", 47), format!("{:064x}", 48)]);
-    let said = &logic::proofs(&step("completed", Some(BLOCK), Some(0), None)).unwrap()[0].text;
+    let said =
+        &logic::proofs(&step("completed", Some(BLOCK), Some(0), None), None).unwrap()[0].text;
     assert!(
         said.starts_with("Batch 0's execution on Ethereum published"),
         "{said}"
@@ -667,4 +668,164 @@ fn a_proof_that_is_not_a_clients_to_publish_is_refused_before_anything_is_sent()
     assert!(sent()
         .iter()
         .all(|e| !e.method.starts_with("submit") && !e.method.starts_with("tx_")));
+}
+
+/// What the node answers a read of the bridge: one bound to `vault` (hex
+/// digits; none: a bridge that is not set up).
+fn bridge_says(vault: Option<&str>) -> Vec<u8> {
+    let members = match vault {
+        None => r#""bridge":null,"coins":[],"batches":[]"#.to_string(),
+        Some(vault) => format!(
+            r#""bridge":{{"chainId":1337,"vault":"{vault}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":3,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{{"token":7,"contract":"{eth}","decimals":18,"places":8,"reserve":0,"locked":0}}],"batches":[]"#,
+            a = "11".repeat(20),
+            b = "22".repeat(20),
+            c = "33".repeat(20),
+            eth = "00".repeat(20),
+        ),
+    };
+    psio::to_pssz(&psibase_client_plugin::stamp::Stamped {
+        body: format!(r#"{{"data":{{{members}}}}}"#).into_bytes(),
+        block: Some(Stamp {
+            number: 41,
+            id: String::new(),
+        }),
+    })
+}
+
+/// `prove` asked with `steps` by this app's own view, where the plugin
+/// holds nothing of the bridge: it reads the bridge once (a step may be a
+/// coin's registration, which is held to the vault), and is answered
+/// `bridge`. Answers the request.
+fn prove_reading(request: u64, steps: String, bridge: Vec<u8>) {
+    broker::request(plugin, VIEW, request, "prove", psio::to_pssz(&(steps,)));
+    let read = next("read");
+    let asked = psio::from_pssz::<args::read>(&read.body).unwrap();
+    assert!(
+        String::from_utf8(asked.request.body)
+            .unwrap()
+            .contains("bridge {"),
+        "the bridge is what is read"
+    );
+    broker::reply(plugin, read.request, OK, bridge);
+}
+
+/// The call's refusal, with nothing else sent.
+fn refused_unsent(request: u64, why: &str) {
+    let out = sent();
+    let reply = out
+        .iter()
+        .find(|e| e.in_reply_to == Some(request))
+        .expect("a reply");
+    assert_eq!(reply.method, ERROR, "{out:?}");
+    let words = psio::from_pssz::<String>(&reply.body).unwrap();
+    assert!(words.contains(why), "{words}");
+    assert!(
+        out.iter().all(|e| !e.method.starts_with("tx_")
+            && !e.method.starts_with("submit")
+            && e.method != "attach"),
+        "nothing is sent for it: {out:?}"
+    );
+}
+
+/// THE VAULT'S REGISTRATION OF A COIN is published as the service's
+/// `register`, which makes the coin's token: a receipt's step whose event
+/// is `Registered`. Anybody can deploy a contract that emits that very
+/// event, so the step is published ONLY WHERE THE EVENT IS THE VAULT'S
+/// OWN, by the vault the bridge is bound to.
+///
+/// The faults this catches: a registration published as a deposit (the
+/// service refuses it, and the coin never has a token); a `register`
+/// published for an event of another contract than the vault (the
+/// transaction would be sent and paid for to be refused on the chain),
+/// or with the vault taken from the step itself.
+#[test]
+fn a_coins_registration_is_published_as_register_only_where_the_event_is_the_vaults_own() {
+    start("alicesmith");
+    let vault = fixture()["evm"]["vault"].as_str().unwrap().to_string();
+    let registered = step("registered_coin", Some(BLOCK), None, None);
+    assert!(logic::may_register(&registered));
+    assert!(!logic::may_register(&step(
+        "deposit_update",
+        None,
+        None,
+        None
+    )));
+
+    // THE VAULT'S OWN EVENT: one transaction of `register`, with the
+    // evidence the relay's plugin attaches.
+    prove_reading(31, registered.clone(), bridge_says(Some(&vault)));
+    let sent_step = step_sent(81);
+    assert_eq!(sent_step.method, "register");
+    let (block, fact_json): (String, String) = psio::from_pssz(&sent_step.data).unwrap();
+    assert_eq!(block, BLOCK);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&fact_json).unwrap(),
+        fixture()["proofs"]["registered_coin"]["fact"]
+    );
+    assert_eq!(sent_step.fact, fact_json);
+    assert_eq!(sent_step.claim, claim_of("registered_coin"));
+    broker::reply(
+        plugin,
+        sent_step.submit.request,
+        OK,
+        psio::to_pssz(&host::Applied {
+            id: "cd".repeat(32),
+            block: Some(Stamp {
+                number: 46,
+                id: String::new(),
+            }),
+        }),
+    );
+    let out = sent();
+    let ids: Vec<String> =
+        psio::from_pssz(&out.iter().find(|e| e.in_reply_to == Some(31)).unwrap().body).unwrap();
+    assert_eq!(ids, ["cd".repeat(32)]);
+    let vault_bytes: [u8; 20] = logic::bytes_of(&vault).unwrap().try_into().unwrap();
+    let coin = fixture()["evm"]["coins"][0]["contract"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let said = &logic::proofs(&registered, Some(&vault_bytes)).unwrap()[0].text;
+    assert!(
+        said.starts_with(&format!(
+            "The vault's registration of the coin at 0x{coin} published (a proof of "
+        )),
+        "{said}"
+    );
+    // The other coin's, and both in one call: a step each, in order.
+    let both = format!(
+        "[{},{}]",
+        step("registered_tether", Some(BLOCK), None, None),
+        step("deposit_coin", Some(BLOCK), None, None)
+    );
+    let proofs = logic::proofs(&both, Some(&vault_bytes)).unwrap();
+    assert_eq!(
+        proofs.iter().map(|p| p.method).collect::<Vec<_>>(),
+        ["register", "deposit"],
+        "a deposit of a coin is a deposit still"
+    );
+
+    // THE SAME EVENT OF ANOTHER CONTRACT: refused before anything is sent.
+    let mut forged: serde_json::Value = serde_json::from_str(&registered).unwrap();
+    forged["fact"]["fact"]["address"] = serde_json::json!("c0".repeat(20));
+    assert!(logic::may_register(&forged.to_string()));
+    prove_reading(32, forged.to_string(), bridge_says(Some(&vault)));
+    refused_unsent(32, "not the vault's registration of a coin");
+    // (And among other steps: none of them is sent.)
+    let among = format!("[{},{}]", step("deposit", Some(BLOCK), None, None), forged);
+    prove_reading(33, among, bridge_says(Some(&vault)));
+    refused_unsent(
+        33,
+        "step 2 of 2: this is not the vault's registration of a coin",
+    );
+    // THE VAULT IS THE ONE THE BRIDGE IS BOUND TO, not one the step names:
+    // the true event of that vault is nothing to a bridge of another.
+    prove_reading(34, registered.clone(), bridge_says(Some(&"ab".repeat(20))));
+    refused_unsent(34, "not the vault's registration of a coin");
+    // A bridge that is not set up has no vault to hold it to.
+    prove_reading(35, registered.clone(), bridge_says(None));
+    refused_unsent(35, "the bridge is not set up here");
+    // (With no vault given, the rule itself refuses too.)
+    assert!(logic::proofs(&registered, None).is_err());
+    assert!(logic::proofs(&forged.to_string(), Some(&vault_bytes)).is_err());
 }
