@@ -128,11 +128,11 @@ The sandbox has no network, so Nix supplies what CMake would download, through t
 - psio, psitri, ucc and psizam are fetched at the commits `cmake/PsibaseDependencies.cmake` declares, and simdjson at the release psio pins; each is passed as `-DFETCHCONTENT_SOURCE_DIR_<NAME>` and linked into `external/<name>` for Cargo workspaces and `external/psio/js`.
 - The WASI SDK is the flake's `wasi-sdk`, passed as `WASI_SDK_PREFIX`.
 - `.#cargo-vendor` — crates for every `Cargo.lock` in the tree, fetched by the checksums in the lockfiles; crates from git are fetched at the commits the lockfiles name. It needs no hash, and a new or changed `Cargo.lock` is picked up on its own.
-- `.#yarn-cache` — packages for `yarn.lock`, including the Linux x64 and arm64 optional packages so one hash covers both architectures.
+- `.#yarn-cache` — packages for `yarn.lock`, including optional packages for Linux x64 and arm64 (glibc). Nix verifies each npm archive independently and Yarn applies its built-in patches offline.
 - `external/psio/js` — `pkgs.importNpmLock.buildNodeModules` reads `package-lock.json` directly, so no manual hash is needed.
 - Submodules come from the flake's `self` (`self.submodules = true`, requiring Nix 2.27+), so run `git submodule update --init --recursive` first.
 
-`yarn-cache` is a fixed-output derivation. After changing `yarn.lock`, set its `outputHash` to `lib.fakeHash`, build `.#yarn-cache`, and paste in the reported hash.
+For ordinary dependency changes, `nix build .#yarn-cache` reads checksums directly from `yarn.lock`. Yarn omits checksums for platform-specific optional packages. If you change those packages, run `nix run .#update-yarn-hashes` from the repo root. This downloads the supported optional packages from npm; review and commit the generated `nix/yarn-optional.json` changes alongside `yarn.lock`. There is no whole-cache hash to update.
 
 `launch-nix.sh` runs the node from the store path `result` points at when it starts and prints a boot command for the same path. Like `launch.sh`, it deletes `db/` before starting.
 

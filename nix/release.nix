@@ -205,30 +205,8 @@ let
       replace-with = "vendored-git"
     '') gitSources);
 
-  yarnCache = stdenv.mkDerivation {
-    pname = "psibase-yarn-cache";
-    version = yarnBerry.version;
-    inherit src;
-    nativeBuildInputs = [ yarnBerry nodejs24 pkgs.cacert pkgs.git ];
-    outputHashAlgo = "sha256";
-    outputHashMode = "recursive";
-    outputHash = "sha256-5AFeyAUJ55YXJfd1kaiJuj8gg49DuyLm2tbdvWWtOB0=";
-    dontConfigure = true;
-    dontFixup = true;
-    buildPhase = ''
-      export HOME=$TMPDIR/home
-      mkdir -p "$HOME"
-      export YARN_CACHE_FOLDER=$out
-      export YARN_ENABLE_GLOBAL_CACHE=false
-      export YARN_ENABLE_TELEMETRY=0
-      # Yarn only caches optional packages that match the current CPU. Fetch
-      # both Linux architectures so one outputHash is valid on either.
-      yarn config set supportedArchitectures --json \
-        '{"os":["linux"],"cpu":["x64","arm64"],"libc":["glibc"]}'
-      yarn install --immutable --mode=skip-build
-    '';
-    dontInstall = true;
-  };
+  yarn = import ./yarn-cache.nix { inherit pkgs src yarnBerry nodejs24; };
+  yarnCache = yarn.cache;
 
   psibase = stdenv.mkDerivation {
     pname = "psibase";
@@ -382,5 +360,6 @@ in
     wasm-deps = wasmDeps;
     cargo-vendor = cargoVendor;
     yarn-cache = yarnCache;
+    update-yarn-hashes = yarn.update;
   };
 }
