@@ -64,24 +64,35 @@ pub enum Step {
     },
 }
 
-/// A payment an app asked the person for, as the wallet keeps it on record
-/// (the real plugin's `Asked` row of a payment).
+/// A request for payment an app asked the person with, as the wallet keeps
+/// it on record (the real plugin's `Asked` row of a payment): ONE record
+/// and one id, whether it has one line (`request_payment`) or several
+/// (`request_payments`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AskedPayment {
     /// 32 hex digits, as the real plugin's ids are.
     pub id: String,
     /// `tokens_client_api::decision`: waiting, allowed or declined.
     pub status: String,
-    pub token: u32,
-    /// What was asked: the SAME request, asked again, finds this record
-    /// (where to return is no part of what is paid).
-    pub amount: String,
-    pub from: Address,
-    pub to: Address,
-    pub memo: String,
+    /// What was asked, in its order: the SAME request, asked again, finds
+    /// this record (equal lines in equal order; where to return is no part
+    /// of what is paid).
+    pub lines: Vec<AskedLine>,
     pub standing: Option<wallet::Limits>,
     /// The device's clock (s) when it was asked: it runs out `PAYMENT_WITHIN` later.
     pub asked_at: u64,
+}
+
+/// One payment of a request on the wallet's record: the amount as units
+/// of its token, the two places as the ledger's addresses, the memo as
+/// written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AskedLine {
+    pub token: u32,
+    pub amount: u64,
+    pub from: Address,
+    pub to: Address,
+    pub memo: String,
 }
 
 /// A standing permission the person gave on a payment request: for one
@@ -119,8 +130,15 @@ pub struct Wallet {
     pub standing: Vec<Standing>,
     /// Every call, by method.
     pub calls: Vec<String>,
-    /// Every payment the wallet added to a transaction of the app's.
+    /// Every payment asked alone (`request_payment`) that the wallet added to a transaction of the app's.
     pub payments: Vec<wallet::api::args::request_payment>,
+    /// Every list of payments asked of it (`request_payments`), as it was asked, whatever the wallet
+    /// answered.
+    pub lists: Vec<wallet::api::args::request_payments>,
+    /// The places the wallet SAYS a token has, where a test has it say other than the chain's. (No token
+    /// of the service has more than 8. What the exchange keeps of a payment's bounds does not lean on
+    /// that: it is held against what the wallet says.)
+    pub places_said: BTreeMap<u32, u8>,
     /// The live queries of `heldBy` open on it: by request, the query and the answer sent last.
     pub lives: BTreeMap<u64, (Vec<u8>, Vec<u8>)>,
     /// Every live query of `heldBy` opened on it, by the tokens it named.
@@ -669,6 +687,223 @@ fn refused(words: impl Into<String>) -> (&'static str, Vec<u8>) {
     (ERROR, psio::to_pssz(&words.into()))
 }
 
+/// ONE LINE OF A PAYMENT REQUEST, CHECKED as the real plugin checks it
+/// (`line_asked`): its refusal in the wallet's words, or the line as it is
+/// recorded and how its amount is said to the person ("1000.0000
+/// issuer.#1").
+fn line_asked(
+    chain: &MockEx,
+    places_said: &BTreeMap<u32, u8>,
+    user: &str,
+    a: &wallet::Payment,
+    standing: bool,
+) -> Result<(AskedLine, String), String> {
+    // AN ADDRESS AN APP GIVES NAMES ITS ACCOUNTS BY SPELLING: the `#` text of a number is refused
+    // (the real plugin's `place_name`: a hash literal is not a spelling a user can approve).
+    if [
+        &a.from.trustee,
+        &a.from.beneficiary,
+        &a.to.trustee,
+        &a.to.beneficiary,
+    ]
+    .iter()
+    .any(|name| name.starts_with('#'))
+    {
+        return Err("Use the account's full name.".into());
+    }
+    let Some(facts) = chain.tokens.token(&chain.model.ledger, a.token) else {
+        return Err("no token".into());
+    };
+    let amount = units(
+        &a.amount,
+        places_said
+            .get(&a.token)
+            .copied()
+            .unwrap_or(facts.precision),
+    );
+    // The person's own balance where the app names no source.
+    let me = Address::wallet(user);
+    let from = if a.from == wallet::Address::default() {
+        me.clone()
+    } else {
+        model_address(&a.from, user)
+    };
+    if from.beneficiary != user {
+        return Err("a payment is of the user's own tokens: its source is the user's balance, or what somebody holds for the user".into());
+    }
+    if a.to.trustee.is_empty() || a.to.beneficiary.is_empty() {
+        return Err("not an address".into());
+    }
+    let to = model_address(&a.to, user);
+    if from == to {
+        return Err("from an address to itself is no payment".into());
+    }
+    // Out of what an app holds for the person: only the app that holds it, only home, each time asked.
+    if from.trustee != user && from.kind >= 16 {
+        if from.trustee != "ex" {
+            return Err(format!("ex may ask to take your tokens out of what it holds for you, not out of what {} holds for you", from.trustee));
+        }
+        if to != me {
+            return Err("out of what ex holds for you, it may ask only to bring your tokens into your own balance".into());
+        }
+        if standing {
+            return Err("a standing permission to bring your tokens home is not given yet: each time is asked".into());
+        }
+    }
+    let said = format!("{} {}", a.amount, facts.label);
+    Ok((
+        AskedLine {
+            token: a.token,
+            amount,
+            from,
+            to,
+            memo: a.memo.clone(),
+        },
+        said,
+    ))
+}
+
+fn back_on_the_askers_origin(back: &str) -> Result<(), String> {
+    let on_it = back.is_empty()
+        || (back.starts_with('/')
+            && !back.starts_with("//")
+            && back.len() <= wallet::MAX_BACK
+            && !back.chars().any(|c| c.is_control() || c == '\\'));
+    match on_it {
+        true => Ok(()),
+        false => Err(format!("where to return is a path on ex's own pages (it begins with one /), at most {} characters", wallet::MAX_BACK)),
+    }
+}
+
+/// THE ONE DECISION ABOUT THE PAYMENTS AN APP ASKS FOR, as the real plugin
+/// makes it (`payments_asked`), whether they were asked alone or as a
+/// list: all the lines, or none.
+///
+/// 1. This very request, decided since it was asked: an approval covers
+///    exactly what was recorded, once, and every line's transfer is added
+///    in the order given; a decline is heard once.
+/// 2. Standing permissions that cover EVERY line (each from the person's
+///    own balance, each against what the lines before it left of the same
+///    permission): each is counted and the transfers are added. One that
+///    covers only some lines answers for none.
+/// 3. Otherwise the person decides, in the wallet's own view: ONE record,
+///    one id, and the call fails `needs-user` with it.
+fn payments_asked(
+    wallet_state: &mut Wallet,
+    user: &str,
+    txs: &mut BTreeMap<u64, Vec<Step>>,
+    tx: u64,
+    lines: Vec<(AskedLine, String)>,
+    standing: Option<wallet::Limits>,
+    alone: Option<wallet::api::args::request_payment>,
+) -> (&'static str, Vec<u8>) {
+    use wallet::decision::{ALLOWED, DECLINED, WAITING};
+    let now = psibase_client_plugin::now_ms() / 1000;
+    let me = Address::wallet(user);
+    let said: Vec<&str> = lines.iter().map(|(_, said)| said.as_str()).collect();
+    let said = match said.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => said.concat(),
+    };
+    let lines: Vec<AskedLine> = lines.into_iter().map(|(line, _)| line).collect();
+    let mut alone = alone;
+    // (The payments are added by the wallet, to the transaction the app opened: all of a request's at once.)
+    let mut pay = |wallet_state: &mut Wallet| {
+        txs.get_mut(&tx)
+            .expect("the transaction the app opened")
+            .extend(lines.iter().map(|l| Step::Pay {
+                token: l.token,
+                from: l.from.clone(),
+                to: l.to.clone(),
+                amount: l.amount,
+                memo: l.memo.clone(),
+            }));
+        wallet_state.payments.extend(alone.take());
+        (OK, psio::to_pssz(&true))
+    };
+    // (The host that shows the wallet's view delivers the call once more after the decision.)
+    for _ in 0..2 {
+        // 1. This very request, decided since it was asked: an approval covers exactly what was recorded, once.
+        wallet_state
+            .asked
+            .retain(|r| now.saturating_sub(r.asked_at) <= wallet::PAYMENT_WITHIN);
+        let same = |r: &AskedPayment| r.lines == lines && r.standing == standing;
+        let mut waiting_id = None;
+        if let Some(at) = wallet_state.asked.iter().position(same) {
+            match wallet_state.asked[at].status.as_str() {
+                ALLOWED => {
+                    // Used up BEFORE the actions are added.
+                    wallet_state.asked.remove(at);
+                    return pay(wallet_state);
+                }
+                DECLINED => {
+                    // No, for this request only: heard once.
+                    wallet_state.asked.remove(at);
+                    return (OK, psio::to_pssz(&false));
+                }
+                _ => waiting_id = Some(wallet_state.asked[at].id.clone()),
+            }
+        }
+        // 2. Standing permissions for each line's token and destination, from the person's own balance: every
+        //    line, each against what the lines before it left of the same permission, or none.
+        let mut left: Vec<u64> = wallet_state.standing.iter().map(|p| p.left).collect();
+        let covered = lines.iter().all(|line| {
+            line.from == me
+                && wallet_state
+                    .standing
+                    .iter()
+                    .position(|p| p.token == line.token && p.to == line.to)
+                    .is_some_and(|at| {
+                        let fits = line.amount <= wallet_state.standing[at].each
+                            && line.amount <= left[at];
+                        if fits {
+                            left[at] -= line.amount;
+                        }
+                        fits
+                    })
+        });
+        if covered {
+            for (permission, left) in wallet_state.standing.iter_mut().zip(left) {
+                permission.left = left;
+            }
+            wallet_state
+                .asked
+                .retain(|r| Some(&r.id) != waiting_id.as_ref());
+            return pay(wallet_state);
+        }
+        // 3. The person decides, in the wallet's own view.
+        let id = match waiting_id {
+            Some(id) => id,
+            None => {
+                if wallet_state.waiting().len() >= wallet::MAX_WAITING {
+                    return refused(format!("ex has {} requests waiting for {user} in the wallet already: no more are taken until those are decided or run out", wallet::MAX_WAITING));
+                }
+                wallet_state.ids += 1;
+                let id = format!("{:032x}", wallet_state.ids);
+                wallet_state.asked.push(AskedPayment {
+                    id: id.clone(),
+                    status: WAITING.to_string(),
+                    lines: lines.clone(),
+                    standing: standing.clone(),
+                    asked_at: now,
+                });
+                id
+            }
+        };
+        if !wallet_state.approve {
+            return (
+                ERROR,
+                failure(
+                    "needs-user",
+                    &format!("tokens {id}: Wallet needs your OK: @ex wants to move {said}."),
+                ),
+            );
+        }
+        wallet_state.decide(&id, true);
+    }
+    unreachable!("an approval is found by the request it was given for")
+}
+
 /// What the wallet's plugin (`tokens`) answers the exchange's plugin's
 /// CALLS, as the real one does: the token's facts and the lines of the
 /// person's own balances from `chain`'s ledger; a payment as the real `request_payment`
@@ -687,7 +922,6 @@ pub fn wallet_answer(
     envelope: &Envelope,
 ) -> (&'static str, Vec<u8>) {
     use wallet::api::args as w;
-    use wallet::decision::{ALLOWED, DECLINED, WAITING};
     wallet_state.calls.push(envelope.method.clone());
     let user = user.to_string();
     match envelope.method.as_str() {
@@ -695,7 +929,7 @@ pub fn wallet_answer(
             let a: w::token = psio::from_pssz(&envelope.body).unwrap();
             let info = chain.tokens.token(&chain.model.ledger, a.id).map(|facts| wallet::TokenInfo {
                 id: a.id,
-                precision: facts.precision,
+                precision: wallet_state.places_said.get(&a.id).copied().unwrap_or(facts.precision),
                 label: facts.label,
                 unrecallable: facts.listable,
                 unfreezable: facts.listable,
@@ -740,97 +974,48 @@ pub fn wallet_answer(
         "my_permission" => (OK, psio::to_pssz(&None::<wallet::StandingPermission>)),
         "request_payment" => {
             let a: w::request_payment = psio::from_pssz(&envelope.body).unwrap();
-            // AN ADDRESS AN APP GIVES NAMES ITS ACCOUNTS BY SPELLING: the `#` text of a number is refused
-            // (the real plugin's `place_name`: a hash literal is not a spelling a user can approve).
-            if [&a.from.trustee, &a.from.beneficiary, &a.to.trustee, &a.to.beneficiary].iter().any(|name| name.starts_with('#')) {
-                return refused("Use the account's full name.");
-            }
-            let now = psibase_client_plugin::now_ms() / 1000;
-            let Some(facts) = chain.tokens.token(&chain.model.ledger, a.token) else { return refused("no token") };
-            let amount = units(&a.amount, facts.precision);
-            // The person's own balance where the app names no source.
-            let me = Address::wallet(&user);
-            let from = if a.from == wallet::Address::default() { me.clone() } else { model_address(&a.from, &user) };
-            if from.beneficiary != user {
-                return refused("a payment is of the user's own tokens: its source is the user's balance, or what somebody holds for the user");
-            }
-            if a.to.trustee.is_empty() || a.to.beneficiary.is_empty() {
-                return refused("not an address");
-            }
-            let to = model_address(&a.to, &user);
-            if from == to {
-                return refused("from an address to itself is no payment");
-            }
-            // Out of what an app holds for the person: only the app that holds it, only home, each time asked.
-            if from.trustee != user && from.kind >= 16 {
-                if from.trustee != "ex" {
-                    return refused(format!("ex may ask to take your tokens out of what it holds for you, not out of what {} holds for you", from.trustee));
-                }
-                if to != me {
-                    return refused("out of what ex holds for you, it may ask only to bring your tokens into your own balance");
-                }
-                if a.standing.is_some() {
-                    return refused("a standing permission to bring your tokens home is not given yet: each time is asked");
-                }
-            }
-            let on_the_askers_origin = a.back.is_empty() || (a.back.starts_with('/') && !a.back.starts_with("//") && a.back.len() <= wallet::MAX_BACK && !a.back.chars().any(|c| c.is_control() || c == '\\'));
-            if !on_the_askers_origin {
-                return refused(format!("where to return is a path on ex's own pages (it begins with one /), at most {} characters", wallet::MAX_BACK));
-            }
-            // (The payment is added by the wallet, to the transaction the app opened.)
-            let mut pay = |wallet_state: &mut Wallet, a: w::request_payment| {
-                txs.get_mut(&a.tx).expect("the transaction the app opened").push(Step::Pay { token: a.token, from: from.clone(), to: to.clone(), amount, memo: a.memo.clone() });
-                wallet_state.payments.push(a);
-                (OK, psio::to_pssz(&true))
+            let line = wallet::Payment { token: a.token, amount: a.amount.clone(), from: a.from.clone(), to: a.to.clone(), memo: a.memo.clone() };
+            let line = match line_asked(chain, &wallet_state.places_said, &user, &line, a.standing.is_some()) {
+                Ok(line) => line,
+                Err(why) => return refused(why),
             };
-            // (The host that shows the wallet's view delivers the call once more after the decision.)
-            for _ in 0..2 {
-                // 1. This very request, decided since it was asked: an approval covers exactly what was recorded, once.
-                wallet_state.asked.retain(|r| now.saturating_sub(r.asked_at) <= wallet::PAYMENT_WITHIN);
-                let same = |r: &AskedPayment| r.token == a.token && r.amount == a.amount && r.from == from && r.to == to && r.memo == a.memo && r.standing == a.standing;
-                let mut waiting_id = None;
-                if let Some(at) = wallet_state.asked.iter().position(same) {
-                    match wallet_state.asked[at].status.as_str() {
-                        ALLOWED => {
-                            // Used up BEFORE the action is added.
-                            wallet_state.asked.remove(at);
-                            return pay(wallet_state, a);
-                        }
-                        DECLINED => {
-                            // No, for this request only: heard once.
-                            wallet_state.asked.remove(at);
-                            return (OK, psio::to_pssz(&false));
-                        }
-                        _ => waiting_id = Some(wallet_state.asked[at].id.clone()),
-                    }
-                }
-                // 2. A standing permission for this token and destination, from the person's own balance.
-                if from == me {
-                    if let Some(permission) = wallet_state.standing.iter_mut().find(|p| p.token == a.token && p.to == to).filter(|p| amount <= p.each && amount <= p.left) {
-                        permission.left -= amount;
-                        wallet_state.asked.retain(|r| Some(&r.id) != waiting_id.as_ref());
-                        return pay(wallet_state, a);
-                    }
-                }
-                // 3. The person decides, in the wallet's own view.
-                let id = match waiting_id {
-                    Some(id) => id,
-                    None => {
-                        if wallet_state.waiting().len() >= wallet::MAX_WAITING {
-                            return refused(format!("ex has {} requests waiting for {user} in the wallet already: no more are taken until those are decided or run out", wallet::MAX_WAITING));
-                        }
-                        wallet_state.ids += 1;
-                        let id = format!("{:032x}", wallet_state.ids);
-                        wallet_state.asked.push(AskedPayment { id: id.clone(), status: WAITING.to_string(), token: a.token, amount: a.amount.clone(), from: from.clone(), to: to.clone(), memo: a.memo.clone(), standing: a.standing.clone(), asked_at: now });
-                        id
-                    }
-                };
-                if !wallet_state.approve {
-                    return (ERROR, failure("needs-user", &format!("tokens {id}: Wallet needs your OK: @ex wants to move {} {}.", a.amount, facts.label)));
-                }
-                wallet_state.decide(&id, true);
+            if let Err(why) = back_on_the_askers_origin(&a.back) {
+                return refused(why);
             }
-            unreachable!("an approval is found by the request it was given for")
+            let (tx, standing) = (a.tx, a.standing.clone());
+            payments_asked(wallet_state, &user, txs, tx, vec![line], standing, Some(a))
+        }
+        // SEVERAL PAYMENTS, ONE QUESTION: one decision for the whole list, one record and one id, and on a
+        // yes every line's transfer added in the order given. Refused whole: what does not unpack (a memo
+        // or an amount over `Payment`'s bounds, in the packing's words, which name no line), no line, more
+        // than `MAX_PAYMENTS`, a line one payment's rules refuse (by its place, from 1), one movement twice.
+        "request_payments" => {
+            let a: w::request_payments = match psio::from_pssz(&envelope.body) {
+                Ok(a) => a,
+                Err(e) => return refused(format!("request_payments: bad arguments: {e}")),
+            };
+            wallet_state.lists.push(w::request_payments { tx: a.tx, payments: a.payments.clone(), back: a.back.clone() });
+            if a.payments.is_empty() {
+                return refused("a list of payments names at least one");
+            }
+            if a.payments.len() > wallet::MAX_PAYMENTS {
+                return refused(format!("a list of payments names at most {}: this one has {}", wallet::MAX_PAYMENTS, a.payments.len()));
+            }
+            let mut lines: Vec<(AskedLine, String)> = Vec::new();
+            for (at, payment) in a.payments.iter().enumerate() {
+                let line = match line_asked(chain, &wallet_state.places_said, &user, payment, false) {
+                    Ok(line) => line,
+                    Err(why) => return refused(format!("payment {}: {why}", at + 1)),
+                };
+                if let Some(same) = lines.iter().position(|(had, _)| (had.token, &had.from, &had.to) == (line.0.token, &line.0.from, &line.0.to)) {
+                    return refused(format!("payment {} moves the same token between the same two addresses as payment {}: one line for one movement", at + 1, same + 1));
+                }
+                lines.push(line);
+            }
+            if let Err(why) = back_on_the_askers_origin(&a.back) {
+                return refused(why);
+            }
+            payments_asked(wallet_state, &user, txs, a.tx, lines, None, None)
         }
         other => panic!("the plugin asked the wallet for {other}"),
     }

@@ -2513,8 +2513,59 @@ enum Step {
         from: wallet::Address,
         to: wallet::Address,
         memo: &'static str,
+        /// Asked beside the payment where it is its transaction's ONE
+        /// payment. A list cannot ask for one (the wallet's rule), and no
+        /// list of this plugin's does.
         standing: bool,
     },
+}
+
+/// The most bytes of a payment's memo: the wallet's bound on a line of a
+/// list ([`wallet::Payment`]'s `memo`), which is the token service's on a
+/// transfer's memo.
+pub const MEMO_BYTES: usize = 80;
+/// The most bytes of a payment's amount as text: the wallet's bound on a
+/// line of a list ([`wallet::Payment`]'s `amount`). (A token has at most 8
+/// places, the token service's limit, so the longest amount there is has
+/// 21: twenty digits and the point.)
+pub const AMOUNT_BYTES: usize = 40;
+
+/// A PAYMENT AS THE LINE THE WALLET IS ASKED WITH: `units` of `token`,
+/// written with the token's `places`, from `from` to `to`, with `memo`.
+///
+/// THE TWO BOUNDS OF A LINE ARE KEPT HERE, before the wallet is asked. The
+/// wallet unpacks a list before any of its code runs, and a memo or an
+/// amount text over its bound fails there in the packing's words, which
+/// name no line. Refused here, the words say which token's payment and
+/// what of it is too long.
+pub fn payment_line(
+    token: u32,
+    units: u64,
+    places: u8,
+    from: wallet::Address,
+    to: wallet::Address,
+    memo: &str,
+) -> std::result::Result<wallet::Payment, String> {
+    let amount = decimal(units, places);
+    if amount.len() > AMOUNT_BYTES {
+        return Err(format!(
+            "the payment of token {token} cannot be asked of the wallet: its amount is {} bytes as text ({places} places), and a payment's is at most {AMOUNT_BYTES}",
+            amount.len()
+        ));
+    }
+    if memo.len() > MEMO_BYTES {
+        return Err(format!(
+            "the payment of token {token} cannot be asked of the wallet: its memo is {} bytes, and a payment's is at most {MEMO_BYTES}",
+            memo.len()
+        ));
+    }
+    Ok(wallet::Payment {
+        token,
+        amount,
+        from,
+        to,
+        memo: memo.to_string(),
+    })
 }
 
 /// A deposit into the person's exchange balance: `ex.open(token)`, then
@@ -2534,11 +2585,25 @@ fn pays_in(token: u32, amount: u64, user: &str, standing: bool) -> [Step; 2] {
     ]
 }
 
-/// ONE transaction this plugin opened, its steps in their order: the
-/// plugin's own actions, and the person's own transfers, each asked of the
-/// wallet's plugin into it (a deposit, a withdrawal, the first liquidity of
-/// a market). A transfer the person declines, or the wallet refuses, ends
-/// it: nothing was sent, and nothing of it is.
+/// ONE transaction this plugin opened: the plugin's own actions, and the
+/// person's own transfers, asked of the wallet's plugin into it (a
+/// deposit, a withdrawal, the first liquidity of a market).
+///
+/// THE WALLET IS ASKED ONCE, WHATEVER THE TRANSACTION PAYS. Its ONE
+/// payment is asked with `request_payment` (which alone can ask for a
+/// standing permission beside it). MORE THAN ONE are asked together, in
+/// the steps' own order, with `request_payments`: one question to the
+/// person for all of them, one answer, and the wallet adds every transfer
+/// in one call or none. There is no other way: a list is never asked a
+/// payment at a time.
+///
+/// So the transaction is, in this order: the plugin's actions that stand
+/// before a transfer (each token's `open`: the row a transfer pays into),
+/// the transfers, the plugin's actions after the last of them (the
+/// market's making).
+///
+/// A payment the person declines, or the wallet refuses, ends it: nothing
+/// was sent, and nothing of it is.
 async fn through_wallet(steps: Vec<Step>) -> Result<Receipt> {
     // (How each token writes an amount is asked before anything is opened.)
     let mut places = BTreeMap::new();
@@ -2547,11 +2612,14 @@ async fn through_wallet(steps: Vec<Step>) -> Result<Receipt> {
             places.insert(*token, token_meta(*token).await?.precision);
         }
     }
-    let w = world();
-    let tx = host::open_transaction().await?;
-    for step in steps {
+    // The lines the wallet is asked with, each held to a line's bounds before anything is opened; and the
+    // plugin's own actions before the last of them, and after it.
+    let last = steps.iter().rposition(|s| matches!(s, Step::Pay { .. }));
+    let (mut before, mut lines, mut after) = (Vec::new(), Vec::new(), Vec::new());
+    for (at, step) in steps.into_iter().enumerate() {
         match step {
-            Step::Act((method, data)) => tx.add(method, data).await?,
+            Step::Act(act) if last.is_some_and(|last| at < last) => before.push(act),
+            Step::Act(act) => after.push(act),
             Step::Pay {
                 token,
                 amount,
@@ -2559,38 +2627,58 @@ async fn through_wallet(steps: Vec<Step>) -> Result<Receipt> {
                 to,
                 memo,
                 standing,
-            } => {
-                let amount = decimal(amount, places[&token]);
-                let limits = standing.then(|| wallet::Limits {
-                    each: amount.clone(),
-                    total: amount.clone(),
-                    days: 1,
-                });
-                match tokens_plugin()
-                    .request_payment(
-                        tx.handle(),
-                        token,
-                        amount,
-                        from,
-                        to,
-                        memo.to_string(),
-                        limits,
-                        "/".to_string(),
-                    )
-                    .await
-                {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        tx.drop().await?;
-                        return Ok(Receipt::refused("declined"));
-                    }
-                    Err(error) => {
-                        tx.drop().await?;
-                        return wallet_said(error);
-                    }
-                }
-            }
+            } => match payment_line(token, amount, places[&token], from, to, memo) {
+                Ok(line) => lines.push((line, standing)),
+                Err(why) => return Ok(Receipt::refused(why)),
+            },
         }
+    }
+    let w = world();
+    let tx = host::open_transaction().await?;
+    for (method, data) in before {
+        tx.add(method, data).await?;
+    }
+    let back = "/".to_string();
+    let allowed = match <[(wallet::Payment, bool); 1]>::try_from(lines) {
+        Ok([(line, standing)]) => {
+            let limits = standing.then(|| wallet::Limits {
+                each: line.amount.clone(),
+                total: line.amount.clone(),
+                days: 1,
+            });
+            tokens_plugin()
+                .request_payment(
+                    tx.handle(),
+                    line.token,
+                    line.amount,
+                    line.from,
+                    line.to,
+                    line.memo,
+                    limits,
+                    back,
+                )
+                .await
+        }
+        Err(lines) => {
+            let lines = lines.into_iter().map(|(line, _)| line).collect();
+            tokens_plugin()
+                .request_payments(tx.handle(), lines, back)
+                .await
+        }
+    };
+    match allowed {
+        Ok(true) => {}
+        Ok(false) => {
+            tx.drop().await?;
+            return Ok(Receipt::refused("declined"));
+        }
+        Err(error) => {
+            tx.drop().await?;
+            return wallet_said(error);
+        }
+    }
+    for (method, data) in after {
+        tx.add(method, data).await?;
     }
     w.borrow_mut().pending += 1;
     announce();
@@ -2742,6 +2830,9 @@ impl ApiHandler for Ex {
         // What the exchange balance holds is the wallet's word (`heldBy`): asked for here where no view has
         // it held yet; where the wallet cannot say it, it is taken as nothing, and the whole amount is paid
         // in. (Two tokens the same: the service's refusal, and nobody is asked to pay for it first.)
+        // WHERE BOTH LACK, THE WALLET IS ASKED ONCE FOR THE TWO (`through_wallet`), the base's payment first:
+        // the list is these arguments and what the exchange balance holds, and nothing else, so the same
+        // press asked again is the same list.
         let mut steps = Vec::new();
         if base != quote {
             for token in [base, quote] {

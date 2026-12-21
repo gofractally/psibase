@@ -568,7 +568,8 @@ ANOTHER APP (`wallet_answer`, from `Tokens/client-plugin/src/plugin.rs`):
 record (`needs-user: tokens <id>: Wallet needs your OK: ...`), the same
 request allowed covers it once, declined says so once, a standing
 permission by (token, destination) from the person's own balance only, at
-most 8 waiting, 15 minutes; `my_permission` (the `pay` permission only);
+most 8 waiting, 15 minutes; `request_payments` the same for a list (18);
+`my_permission` (the `pay` permission only);
 and its live query's `heldBy` behind a stand-in root that holds the
 wallet's own field signature (a wallet that moves or changes `heldBy` is
 answered "other definitions" and the tests are red).
@@ -841,15 +842,16 @@ The walk types a price and an amount and presses at once.
   then what the wallet lists; what there is of one is both together.
 - ONE TRANSACTION. `create_market` asks first what the exchange holds of
   each token (`Want::Held`), and for what that lacks adds `ex.open` and
-  the wallet's transfer (`request_payment`), base then quote, before
-  `createMarket`: nothing is paid in that the market does not take, and
-  a market the exchange balance covers asks the wallet nothing.
-- WHAT THE WALLET LACKS: ONE APPROVAL FOR SEVERAL PAYMENTS. It approves
-  one payment a call, so a first market is the read grant and TWO of the
-  wallet's pages. In a host that does not hold the call (no view shown
-  over ours) the first approval is used up by the call that ends at the
-  second payment, and is asked again (`tests/intents.rs`, the declined
-  market). The service lacks nothing: `open` takes any token.
+  the wallet's transfer, base then quote, before `createMarket`: nothing
+  is paid in that the market does not take, and a market the exchange
+  balance covers asks the wallet nothing.
+- ONE QUESTION FOR THE TWO PAYMENTS (since 2026-12-21; section 18). When
+  this was built the wallet approved one payment a call, so a first
+  market was the read grant and TWO of the wallet's pages, and in a host
+  that does not hold the call the first approval was used up by the call
+  that ended at the second payment. The wallet now takes a list
+  (`request_payments`), and a market that lacks both tokens asks it once.
+  The service lacks nothing: `open` takes any token.
 
 TWO TOKENS OF DIFFERENT PLACES AND WORTH (a token of 4 places priced in
 one of 8 that is worth 100,000 of it: prices near 0.00001). The plugin and
@@ -911,7 +913,9 @@ Approve twice. One transaction, no passkey. THE TWO APPROVALS FOLLOW EACH
 OTHER AT ONCE, and Home's rule for an app that asks again within two
 seconds puts up its bar, "Block @ex ("Exchange") from making requests?",
 over the top of the page: Not now is one press more. One approval for the
-two payments (the wallet's to offer) would leave no second request.
+two payments (the wallet's to offer) would leave no second request. (THE
+EXCHANGE ASKS ONCE SINCE 2026-12-21: section 18. What is said here is the
+walk of 2026-12-18; there has been none on a node since.)
 
 WHAT IS LEFT IN THE WALLET was the figure of before in some runs after a
 NEW MARKET paid in from the wallet (two of five, then two of eight). The
@@ -1407,3 +1411,117 @@ byte what it was).
   render: the test keeps every render).
 - NOT TESTED in a browser by itself: the node walk's step that met it
   reads the sheet at once after it opens, and is the check there.
+
+## 18. One question to the wallet for the two payments of a market (2026-12-21)
+
+- WHY. A market whose first liquidity came from the wallet in both
+  tokens asked the wallet twice, one payment after the other; the second
+  question, coming at once after the first, is where Home offers to
+  block the app (10.1). The wallet now takes a list
+  (`tokens_client_api`, `request_payments(tx, payments, back)`: one
+  question to the person for all its lines, one answer, every line's
+  transfer added to the transaction in the order given, or none).
+- THE RULE (`src/lib.rs`, `through_wallet`). A transaction of this
+  plugin's asks the wallet ONCE, whatever it pays: its ONE payment by
+  `request_payment` (which alone can ask for a standing permission
+  beside it: a deposit's), MORE THAN ONE by `request_payments`, every
+  payment in the steps' own order. There is no third way: a list is
+  never asked a payment at a time, and nothing falls back from the list
+  to single questions.
+- THE TRANSACTION'S ORDER. The plugin's actions that stand before a
+  transfer (each token's `ex.open`: the row the transfer pays into; the
+  chain refuses a transfer into a row that is not open, `NotOpen`) are
+  added before the one call; then the wallet adds the transfers; then
+  the plugin's actions after the last transfer (`createMarket`). For a
+  market that lacks both: `open(base)`, `open(quote)`, the base's
+  transfer, the quote's, `createMarket`. (Before: open, transfer, open,
+  transfer, `createMarket`.)
+- WHICH PRESSES ASKED TWICE: `create_market` alone, where both tokens
+  lack. Read, not guessed: the wallet's plugin is asked for a payment in
+  `through_wallet` and nowhere else, and its callers are `deposit` and
+  `withdraw` (one payment each) and `create_market`. `request_read` is
+  the read grant, no payment. Every other intent that sends
+  (`place_limit`, `take`, `cancel`, `cancel_all`, `claim`, `enter_pool`,
+  `exit_pool`, and what the plugin sends by itself) sends the exchange's
+  own actions (`submit`) and asks the wallet nothing. The margin intents
+  are not built in this tree: whoever builds them looks again.
+- THE SAME LIST WHEN ASKED AGAIN. The wallet keeps one request for a
+  list and finds it by equal lines in equal order. The list is the
+  press's arguments and what the exchange balance holds of each token,
+  base first, and nothing else (no clock, no counter), so the same press
+  with the same figures held is the same list byte for byte.
+- THE TWO BOUNDS OF A LINE ARE THE EXCHANGE'S TO KEEP BEFORE THE CALL
+  (`payment_line`, `MEMO_BYTES` = 80, `AMOUNT_BYTES` = 40: the bounds of
+  the wallet's declared `Payment`). The wallet unpacks a list before any
+  of its code runs, so a memo or an amount text over its bound fails
+  there in the packing's words, which name no line. Refused here, before
+  a transaction is opened and before the wallet is asked, the words say
+  which token's payment and what of it is too long. Every line is built
+  by that one function, a single payment's too. THE LONGEST AMOUNT THERE
+  IS has 21 bytes (the most units, 18446744073709551615, at the 8 places
+  that are the most the token service gives a token:
+  `Tokens/core/src/lib.rs`, `MAX_PRECISION`, held at `create`), so no
+  payment of a real token meets the amount's bound; the exchange does
+  not lean on that, the places being what the wallet says. This plugin's
+  memos are "deposit" and "withdraw".
+- WHAT THE PAGE SHOWS is what it showed for one payment: declined is the
+  receipt "declined"; the wallet's `needs-user` ends the intent's call in
+  that failure as the wallet said it, with the wallet's id of its ONE
+  request for the list; any other refusal of the wallet's is the
+  receipt's words. In each the transaction is dropped. The page's dummy
+  hooks play no wallet (what is asked is taken as allowed) and no text of
+  the page speaks of two questions: nothing of `ui/` changed.
+- THE PLAYED WALLET (`tests/common/mod.rs`, `wallet_answer`) answers
+  `request_payments` as the real one does
+  (`Tokens/client-plugin/src/plugin.rs`, `request_payments` and
+  `payments_asked`): refused whole when it does not unpack
+  (`request_payments: bad arguments: ...`), names no line or more than
+  8, a line one payment's rules refuse ("payment <k>: ..."), or one
+  movement twice; ONE record and one id for the list, found again by
+  equal lines in equal order; allowed, every line's transfer in order;
+  standing permissions answer only when they cover every line. A list
+  cannot ask for a standing permission.
+- THE TESTS (`tests/intents.rs`; each for a person signed in by a name
+  that reads as written and by one whose number does not give it back,
+  the wallet's addresses compared by their accounts' numbers), each red
+  under a planted fault of the plugin's with the interface as it is:
+  - `a_market_that_lacks_both_tokens_asks_the_wallet_once_for_the_two_and_is_one_transaction`
+    and `the_first_market_is_one_transaction_...`: red when the list is
+    asked a payment at a time; its lines quote first; the two `open`s
+    not in their order; a row opened after its transfer; the market made
+    before the transfers; no place to return to; the person named by the
+    `#` text of their number (red for the hashed name alone).
+  - `a_first_market_whose_payments_are_declined_moves_nothing_...`: red
+    when the wallet's `needs-user` is made a refusal or loses the
+    wallet's id; when its failure leaves the transaction open; when the
+    person's no is taken as a yes; when a declined transaction is left
+    open.
+  - `a_market_asked_again_asks_the_same_list_byte_for_byte_...`: red
+    when every second asking is another list.
+  - `a_market_that_lacks_one_token_asks_for_that_payment_alone_and_one_that_lacks_none_asks_nobody`:
+    red when one payment is asked as a list of one; when what the
+    exchange balance holds is not counted; when a market that lacks
+    nothing still goes to the wallet.
+  - `the_wallets_refusal_of_a_list_is_the_receipts_words_...`: red when
+    the wallet's refusal ends the call in a failure, or leaves the
+    transaction open.
+  - `a_payments_memo_over_the_wallets_bound_...`: red when a memo at the
+    bound is refused; the bound is 81; it counts letters, not bytes; it
+    is not kept. `a_payments_amount_text_over_the_wallets_bound_...`: red
+    when the bound is 20 or 41, refuses an amount at it, or is not kept.
+    (The wallet's own bound is read from its declared `Payment` through
+    the library in both: a line of that many bytes unpacks, one more
+    does not.)
+- NOT TESTED, NOT RUN: a node and a browser. The wallet's own page for a
+  list, and whether Home still offers to block after one question, are
+  not seen here. `ui/e2e/ex-walk.mjs` still expects the two pages of
+  before at its first market (`asked.length === 2`, one "Move ..."
+  sentence a page) and fails there until it is walked again and follows.
+  The chain tests under psitest (`tests/src/join`), which play the same
+  wallet, were not run with this. The memo's bound is held on
+  `payment_line` alone: no intent of this plugin can give a memo of its
+  own. What the played wallet does not reproduce of a line: the real
+  one's refusals, in its words, of an amount that is not one of the
+  token's (`units_of`) and of a memo (`memo`). The played one takes any
+  memo that unpacks, and stops the test at an amount that is not written
+  with the token's places.

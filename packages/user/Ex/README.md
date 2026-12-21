@@ -151,10 +151,11 @@ the token service's words).
   them (`walletTokens`: the wallet's own list, one call, under the read
   grant), what there is of a token is both together, and what the
   exchange balance lacks is paid in from the wallet in the SAME
-  transaction as the market (`create_market`: `ex.open` and the wallet's
-  transfer for each token that lacks, then `createMarket`). The wallet
-  approves one payment a call, so a market that needs both tokens from
-  the wallet is two of its pages (CONTRACT-NOTES 10).
+  transaction as the market (`create_market`: `ex.open` for each token
+  that lacks, the wallet's transfer for each, then `createMarket`). A
+  market that needs both tokens from the wallet asks the wallet ONCE for
+  the two (`request_payments`: one page of the wallet's, one answer);
+  one that needs one asks for that one (CONTRACT-NOTES 10 and 18).
 - PLACES. An amount is written with its own token's places, to the last;
   a price with as many as leave four digits that say something (a market
   of a token with 4 places priced in one with 8 that is worth 100,000 of
@@ -227,10 +228,11 @@ the token service's words).
   met: `client-plugin/CONTRACT-NOTES.md` 9 and 10). The terminal view's
   furthest walk is still its model, key by key, on a psitest chain
   (`tests/src/join/walk.rs`), where nothing is signed.
-- ONE APPROVAL FOR THE TWO PAYMENTS OF A NEW MARKET: the wallet has none
-  (CONTRACT-NOTES 10). The two approvals follow each other at once, and
-  Home then offers to block the app ("Block @ex from making requests?"):
-  a press of Not now more.
+- THE ONE QUESTION FOR THE TWO PAYMENTS OF A NEW MARKET, ON A NODE: the
+  plugin asks the wallet once for the two (CONTRACT-NOTES 18), held by
+  the plugin's tests against the wallet as it is played there. It is not
+  walked on a node or in a browser yet, and `ui/e2e/ex-walk.mjs` still
+  expects the two pages of before at its first market.
 - WHICH TOKENS THE WALLET LISTS (`walletTokens`, the New market sheet) is
   still a call, not a live answer: the wallet has no live list. It is
   read when a view opens it, when the wallet's live answer says a figure
