@@ -1,12 +1,17 @@
-//! Favor's built-in units: what a tie is counted in.
+//! Favor's built-in units, and how an amount of one is typed and written.
+//!
+//! This crate is the ONE place a unit has a name. The service, the query
+//! service, the client plugin, its interface and the terminal view all
+//! depend on it; it depends on nothing of the chain, and its tests need
+//! none.
 //!
 //! A UNIT is a number ([`Unit`], 16 bits) and one row of the table below:
 //! its letters, its name, and its PLACES, the number of decimal places its
 //! smallest step is of it. An amount is always a whole number of a unit's
 //! smallest steps (cents of `USD`, yen of `JPY`, satoshis of `BTC`); the
-//! places are how a view writes that number for a person, and nothing in
-//! this service ever looks at them. No unit and no amount is read from
-//! text anywhere in this crate.
+//! places are how that number is written for a person ([`shown`]) and how
+//! what a person typed becomes that number ([`typed`]). Nothing on the
+//! chain ever looks at them: the service links only the codes ([`CODES`]).
 //!
 //! THE SET. The ISO 4217 currencies in circulation, gold and silver (ISO
 //! 4217's `XAU` and `XAG`: one troy ounce), and four that ISO 4217 does
@@ -18,12 +23,15 @@
 //! and up, which ISO 4217's three digits never reach. A code is never
 //! given to another unit and never changed.
 //!
+//! THE PLACES. A currency's are ISO 4217's minor unit, as published, also
+//! where a JavaScript engine's `Intl` says otherwise (`units/generate.py`
+//! lists where, and why ISO is kept). `PSI` has the token's own 4.
+//!
 //! THE TABLE is in ONE place, `units_table.rs`, generated from ISO's
-//! published list (`service/units/generate.py`, with a snapshot of the
-//! list beside it). This service links only the codes ([`CODES`]); the
-//! query service and the client plugin take the letters, names and places
-//! from the same table ([`UNITS`]), and the views take them from the
-//! plugin.
+//! published list (`units/generate.py`, with a snapshot of the list
+//! beside it). The service takes the codes from it; the query service and
+//! the client plugin the letters, names and places ([`UNITS`]); a view is
+//! given them by the plugin.
 
 /// A unit's code: a row of [`UNITS`].
 ///
@@ -113,6 +121,57 @@ pub fn row(unit: Unit) -> Option<&'static UnitRow> {
         .binary_search_by_key(&unit, |row| row.unit)
         .ok()
         .map(|at| &UNITS[at])
+}
+
+/// An amount as a person reads it: `amount` smallest steps of a unit that
+/// has `places` decimal places. A whole number of the unit is written
+/// without a fraction (`200`), anything else with all of the unit's
+/// places (`1.50`, `0.00100000`): exact, and never rounded. The unit's
+/// letters are not part of it.
+pub fn shown(amount: u64, places: u8) -> String {
+    let places = places.min(MAX_PLACES);
+    let step = 10u64.pow(u32::from(places));
+    let (whole, part) = (amount / step, amount % step);
+    if part == 0 {
+        whole.to_string()
+    } else {
+        format!("{whole}.{part:0width$}", width = usize::from(places))
+    }
+}
+
+/// The amount a person typed, as a whole number of the smallest steps of
+/// a unit that has `places` decimal places: digits, and after a point at
+/// most that many more (`1.5` of a unit of 2 places is 150; a unit of no
+/// places takes no point). Exact: no floating-point number is made, and
+/// nothing is rounded. None: it is not an amount of that unit, or it is
+/// more than a 64-bit number holds.
+///
+/// This is the one place typed words become an amount: a view calls it
+/// with the places of the unit the person named, and every call after
+/// that carries the number.
+pub fn typed(text: &str, places: u8) -> Option<u64> {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let (whole, part) = match text.trim().split_once('.') {
+        Some((whole, part)) => (whole.to_string(), part),
+        None => (text.trim().to_string(), ""),
+    };
+    let places = usize::from(places.min(MAX_PLACES));
+    let pointed = text.contains('.');
+    if !digits(&whole) || (pointed && !digits(part)) || part.len() > places {
+        return None;
+    }
+    // The fraction, filled with zeros to the unit's places: "5" of two is 50.
+    let fraction = format!("{part:0<places$}");
+    let steps = if places == 0 {
+        0
+    } else {
+        fraction.parse::<u64>().ok()?
+    };
+    whole
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(10u64.pow(places as u32))?
+        .checked_add(steps)
 }
 
 #[cfg(test)]
@@ -225,5 +284,96 @@ mod tests {
     fn a_units_wire_form_is_its_number() {
         assert_eq!(psio::to_pssz(&USD), 840u16.to_le_bytes());
         assert_eq!(psio::from_pssz::<Unit>(&[0xEA, 0x03]).unwrap(), PSI);
+    }
+
+    #[test]
+    fn an_amount_is_shown_with_its_units_places_and_never_rounded() {
+        // No places (JPY), two (USD), three (KWD), four (an ounce of
+        // gold), eight (BTC), nine (ETH): the smallest step of each.
+        assert_eq!(shown(1, 0), "1");
+        assert_eq!(shown(1, 2), "0.01");
+        assert_eq!(shown(1, 3), "0.001");
+        assert_eq!(shown(1, 4), "0.0001");
+        assert_eq!(shown(1, 8), "0.00000001");
+        assert_eq!(shown(1, 9), "0.000000001");
+        // A whole number of the unit has no fraction; anything else has
+        // all of the unit's places.
+        assert_eq!(shown(0, 2), "0");
+        assert_eq!(shown(20_000, 2), "200");
+        assert_eq!(shown(150, 2), "1.50");
+        assert_eq!(shown(1_500, 3), "1.500");
+        assert_eq!(shown(20_000_000_000, 8), "200");
+        assert_eq!(shown(100_000, 8), "0.00100000");
+        assert_eq!(shown(12_345, 0), "12345");
+    }
+
+    #[test]
+    fn a_typed_amount_is_the_whole_number_of_the_units_steps() {
+        assert_eq!(typed("100", 2), Some(10_000));
+        assert_eq!(typed("1.5", 2), Some(150));
+        assert_eq!(typed("1.50", 2), Some(150));
+        assert_eq!(typed(" 0.01 ", 2), Some(1));
+        assert_eq!(typed("0", 2), Some(0));
+        assert_eq!(typed("007", 0), Some(7));
+        assert_eq!(typed("0.001", 3), Some(1));
+        assert_eq!(typed("0.00000001", 8), Some(1));
+        assert_eq!(typed("0.1", 8), Some(10_000_000));
+        // A sum a floating-point number does not hold: every digit is kept.
+        assert_eq!(typed("0.1", 9), Some(100_000_000));
+        assert_eq!(
+            typed("90071992.54740993", 8),
+            Some(9_007_199_254_740_993),
+            "2^53 + 1"
+        );
+        assert_eq!(typed("18446744073709551615", 0), Some(u64::MAX));
+        for (not, places) in [
+            ("", 2),
+            (".", 2),
+            (".5", 2),
+            ("1.", 2),
+            ("1.505", 2),
+            ("1.5", 0),
+            ("-1", 2),
+            ("+1", 2),
+            ("1e2", 2),
+            ("1,5", 2),
+            ("1 5", 2),
+            ("1.5.0", 2),
+            ("١", 0),
+            ("0x10", 0),
+            ("18446744073709551616", 0),
+            ("184467440737095516.16", 2),
+            ("NaN", 2),
+        ] {
+            assert_eq!(typed(not, places), None, "{not:?} of {places} places");
+        }
+    }
+
+    /// What is written is what is read back: for every number of places,
+    /// the largest amount and those about it.
+    #[test]
+    fn what_is_shown_of_an_amount_is_typed_back_as_the_same_amount() {
+        for places in 0..=MAX_PLACES {
+            let step = 10u64.pow(u32::from(places));
+            for amount in [
+                0,
+                1,
+                step - 1,
+                step,
+                step + 1,
+                // The most a page's number holds exactly, and past it.
+                (1 << 53) - 1,
+                1 << 53,
+                (1 << 53) + 1,
+                u64::MAX - 1,
+                u64::MAX,
+            ] {
+                assert_eq!(
+                    typed(&shown(amount, places), places),
+                    Some(amount),
+                    "{amount} of {places} places"
+                );
+            }
+        }
     }
 }

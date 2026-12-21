@@ -76,15 +76,27 @@ number holds every amount that can be given or recorded exactly. (Only what
 CAN FLOW across a tie both of whose sides extend very much can be more, at
 most twice that; psio writes such a number for a page as its digits.)
 
-The table is ONE file, `service/src/units_table.rs`, and everything takes
-the units from it: the service is built with its codes (and carries no
-name), the query service and the client plugin with all of it, and a view
-gets it from the plugin (`units`). It is GENERATED from the list ISO's
-maintenance agency publishes, kept here as it was fetched:
+### The crate of the units (`favor-core`, `core/`)
+
+The unit's type, the table and the rule for an amount a person typed are in
+ONE crate, `favor-core`, which has no dependency on the chain and whose
+tests need none. Every other crate of the package depends on it:
+
+| Crate | What it takes from `favor-core` |
+| --- | --- |
+| the service (`favor`) | `Unit`, and whether a number is a unit's code (`known`): it is built with the codes and carries no name |
+| the query service (`r-favor`) | all of the table, for `units` |
+| the client plugin | all of the table, for `units()`, and a unit's row for its sentences |
+| the plugin's interface (`favor-client-api`) | how an amount is written (`shown`), the most places a unit has, `PSI`'s code |
+| the terminal view | what a person typed as an amount, made a whole number (`typed`); the units themselves it is given by the plugin |
+
+The table is ONE file, `core/src/units_table.rs`. It is GENERATED from the
+list ISO's maintenance agency publishes, kept beside the generator as it was
+fetched:
 
 ```sh
-python3 -I service/units/generate.py service/units/iso4217/list-one.xml service/src/units_table.rs
-node service/units/intl-check.mjs service/src/units_table.rs   # against a JavaScript engine's Intl
+python3 -I core/units/generate.py core/units/iso4217/list-one.xml core/src/units_table.rs
+node core/units/intl-check.mjs core/src/units_table.rs   # against a JavaScript engine's Intl
 ```
 
 Of that list the funds codes (`BOV`, `CHE`, `CHW`, `CLF`, `COU`, `MXV`,
@@ -94,11 +106,15 @@ test code and "no currency") are left out; the generator prints which, and
 why.
 
 ISO's places are the table's. A JavaScript engine's own (`Intl`, from CLDR)
-differ for 16 of the currencies (0 where ISO has 2: `AFN`, `ALL`, `COP`,
-`HUF`, `IDR`, `IRR`, `KPW`, `LAK`, `LBP`, `MGA`, `MMK`, `PKR`, `SOS`, `SYP`,
-`YER`; 0 where ISO has 3: `IQD`), and it does not know `VED`, `XAU` or
-`XAG`. So a page writes an amount with the table's places, never with the
-engine's default for the currency.
+disagree in 19 of the 157 ISO units, and ISO IS KEPT IN EACH: 0 places where
+ISO has 2 (`AFN`, `ALL`, `COP`, `HUF`, `IDR`, `IRR`, `KPW`, `LAK`, `LBP`,
+`MGA`, `MMK`, `PKR`, `SOS`, `SYP`, `YER`), 0 where ISO has 3 (`IQD`), and
+three it does not know (`VED`, `XAU`, `XAG`). A refresh of the table must not
+"fix" them: the engine's figure is a habit of display that changes with its
+version, and a unit's places are what every amount already recorded in it
+means (the reasons are written out in `core/units/generate.py`). So a page
+writes an amount with the table's places, never with the engine's default
+for the currency.
 
 `PSI` has 8 places because that is the scale the invite service passes an
 invite's favor in (the token itself has 4): 200 PSI is 20,000,000,000.
@@ -197,8 +213,9 @@ with (no node is asked):
 [{"code": 840, "letters": "USD", "name": "US Dollar", "places": 2}, {"code": 1003, "letters": "HOUR", "name": "hour", "places": 2}]
 ```
 
-A view writes an amount with its unit's `places` and `letters` (`shown` of
-the interface crate: 150 of `USD` is `1.50`, 20000 is `200`), and turns what
+A view writes an amount with its unit's `places` and `letters` (`shown`, which
+the interface crate hands on from `favor-core`: 150 of `USD` is `1.50`, 20000
+is `200`), and turns what
 a person typed into a code and a whole number itself, before any call: the
 plugin takes numbers only. A code that is not in the list is refused with
 "That is not one of Favor's units."
@@ -385,7 +402,8 @@ view reads once. A form's fields are THE ONE PLACE WHERE TYPED WORDS BECOME A
 UNIT AND AN AMOUNT: the unit by its letters (`USD`, in either case), the
 amount as digits with at most the unit's places after a point (`1.5` of
 `USD` is 150 steps; `JPY` takes no point). It is exact: no floating-point
-number is made and nothing is rounded (`typed` in `cli-view/src/lib.rs`).
+number is made and nothing is rounded (`typed` of `favor-core`: the rule is
+there, and the view calls it).
 What is not a unit, or not an amount of it, is said before anything is
 asked of the plugin.
 
@@ -537,6 +555,7 @@ PSIBASE_DATADIR=/path/to/share/psibase CARGO_PSIBASE_PSITEST=/path/to/psitest \
   bash packages/user/Favor/test/contract.sh
 
 # native
+cargo test -p favor-core
 cargo test -p favor --lib
 cargo test -p r-favor -p favor-client-plugin -p favor-client-api
 cargo test -p favor-cli-view

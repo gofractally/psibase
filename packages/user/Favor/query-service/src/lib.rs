@@ -19,7 +19,7 @@
 //!   them), `settings`;
 //! - history: `history` (what was recorded, by number), `requests`.
 //!
-//! A UNIT is its code (a number: `favor::units`) and an AMOUNT is a whole
+//! A UNIT is its code (a number: `favor_core`) and an AMOUNT is a whole
 //! number of the unit's smallest steps, in every field and every argument:
 //! nothing here writes an amount as text or reads one from text. `units`
 //! lists the built-in units (code, letters, name, places) for whoever
@@ -38,9 +38,7 @@ pub mod words;
 mod service {
     use crate::pages::{self, connection, merged, nothing, slice, taken};
     use crate::words::{figures, told};
-    use favor::{
-        now, units, Line, Lines, Preferences, Receipt, Receipts, Requests, RouteKeys, Unit,
-    };
+    use favor::{now, Line, Lines, Preferences, Receipt, Receipts, Requests, RouteKeys, Unit};
     use psibase::services::http_server;
     use psibase::*;
     use psio::graphql::Connection;
@@ -246,7 +244,7 @@ mod service {
         /// The built-in units, by code: the same for everybody, and
         /// about nobody (it is answered signed in or not).
         fn units(&self) -> Vec<UnitInfo> {
-            units::UNITS
+            favor_core::UNITS
                 .iter()
                 .map(|row| UnitInfo {
                     code: row.unit.0,

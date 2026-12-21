@@ -44,14 +44,15 @@ pub const SERVICE: &str = "favor";
 
 /// The unit an invite's favor is recorded in (`PSI`, by its code): where
 /// a newcomer's first tie is, and what a view opens on.
-pub const INVITE_UNIT: u16 = 1002;
+pub const INVITE_UNIT: u16 = favor_core::PSI.0;
 
 /// The most an amount that is given or recorded may be, in a unit's
 /// smallest steps: the same for every unit, and below 2^53.
 pub const MAX_AMOUNT: u64 = 9_000_000_000_000_000;
 
-/// The most places a unit has.
-pub const MAX_PLACES: u8 = 9;
+/// How an amount is written for a person, and the most places a unit
+/// has: `favor_core`'s, which is where a unit's places are.
+pub use favor_core::{shown, MAX_PLACES};
 
 /// One of the built-in units: what a tie is counted in.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -69,22 +70,6 @@ pub struct Unit {
     /// (an amount of 150 is 1.50), 0 for `JPY`, 8 for `BTC`. At most
     /// [`MAX_PLACES`].
     pub places: u8,
-}
-
-/// An amount as a person reads it: `amount` smallest steps of a unit that
-/// has `places` decimal places. A whole number of the unit is written
-/// without a fraction (`200`), anything else with all of the unit's
-/// places (`1.50`, `0.00100000`): exact, and never rounded. The unit's
-/// letters are not part of it.
-pub fn shown(amount: u64, places: u8) -> String {
-    let places = places.min(MAX_PLACES);
-    let step = 10u64.pow(u32::from(places));
-    let (whole, part) = (amount / step, amount % step);
-    if part == 0 {
-        whole.to_string()
-    } else {
-        format!("{whole}.{part:0width$}", width = usize::from(places))
-    }
 }
 
 /// You and one other person, in one unit.
@@ -353,27 +338,6 @@ pub mod events {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_amount_is_shown_with_its_units_places_and_never_rounded() {
-        // No places (JPY), two (USD), three (KWD), four (an ounce of
-        // gold), eight (BTC), nine (ETH): the smallest step of each.
-        assert_eq!(shown(1, 0), "1");
-        assert_eq!(shown(1, 2), "0.01");
-        assert_eq!(shown(1, 3), "0.001");
-        assert_eq!(shown(1, 4), "0.0001");
-        assert_eq!(shown(1, 8), "0.00000001");
-        assert_eq!(shown(1, 9), "0.000000001");
-        // A whole number of the unit has no fraction; anything else has
-        // all of the unit's places.
-        assert_eq!(shown(0, 2), "0");
-        assert_eq!(shown(20_000, 2), "200");
-        assert_eq!(shown(150, 2), "1.50");
-        assert_eq!(shown(1_500, 3), "1.500");
-        assert_eq!(shown(20_000_000_000, 8), "200");
-        assert_eq!(shown(100_000, 8), "0.00100000");
-        assert_eq!(shown(12_345, 0), "12345");
-    }
 
     #[test]
     fn the_largest_amount_is_exact_in_a_page_and_shown_without_loss() {

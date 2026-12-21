@@ -1,11 +1,10 @@
 pub mod crypto;
 pub mod routing;
 pub mod tables;
-pub mod units;
 use crypto::{Context, Envelope, Hop, INVALID};
+pub use favor_core::Unit;
 use psibase::{AccountNumber, ServiceWrapper, Table};
 pub use tables::tables::*;
-pub use units::Unit;
 
 /// The invite service: the one sender of `invite_favor`.
 pub const INVITE_SERVICE: AccountNumber = psibase::account!("invite");
@@ -16,7 +15,7 @@ pub const INVITE_SERVICE: AccountNumber = psibase::account!("invite");
 /// places here because that is what the invite service sends (its
 /// `favorDecimals`: the token's own amount, which has 4 places, scaled up
 /// to 8): the number it sends means what it always meant.
-pub const INVITE_UNIT: Unit = units::PSI;
+pub const INVITE_UNIT: Unit = favor_core::PSI;
 /// The note on the two receipts of an invite's favor. RESERVED: `pay`
 /// refuses it, so a receipt that carries it (kind "sent" for the newcomer,
 /// "received" for the inviter) is an invite's and nothing else's. That is
@@ -107,8 +106,8 @@ pub fn quote(
     request_secret: Option<&str>,
     random: &[u8; crypto::RANDOM],
 ) -> Result<(Context, Vec<u8>), &'static str> {
-    if !units::known(unit) {
-        return Err(units::UNKNOWN);
+    if !favor_core::known(unit) {
+        return Err(favor_core::UNKNOWN);
     }
     if !valid_reference(reference) {
         return Err(INVALID);
@@ -326,7 +325,7 @@ pub mod service {
     }
     /// A unit an action was given: one of the built-in units.
     fn check_unit(unit: Unit) {
-        assert!(units::known(unit), "{}", units::UNKNOWN);
+        assert!(favor_core::known(unit), "{}", favor_core::UNKNOWN);
     }
     fn next_id(key: u8) -> u64 {
         let table = Counters::read_write();

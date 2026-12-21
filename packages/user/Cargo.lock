@@ -1800,6 +1800,7 @@ version = "0.29.0"
 dependencies = [
  "chacha20poly1305",
  "favor-client-api",
+ "favor-core",
  "hmac",
  "p256",
  "pem",
@@ -1817,6 +1818,7 @@ name = "favor-cli-view"
 version = "0.29.0"
 dependencies = [
  "favor-client-api",
+ "favor-core",
  "psibase_client_plugin",
  "psio",
  "ratatui",
@@ -1826,6 +1828,7 @@ dependencies = [
 name = "favor-client-api"
 version = "0.29.0"
 dependencies = [
+ "favor-core",
  "psibase_client_plugin",
  "psio",
 ]
@@ -1836,12 +1839,20 @@ version = "0.29.0"
 dependencies = [
  "favor",
  "favor-client-api",
+ "favor-core",
  "profiles-client-api",
  "psibase",
  "psibase_client_plugin",
  "psio",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "favor-core"
+version = "0.29.0"
+dependencies = [
+ "psio",
 ]
 
 [[package]]
@@ -4722,6 +4733,7 @@ name = "r-favor"
 version = "0.29.0"
 dependencies = [
  "favor",
+ "favor-core",
  "psibase",
  "psibase_service",
  "psio",

@@ -1866,7 +1866,7 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
     // these are in PSI, to be read.
     const P: u64 = 100_000_000;
     // The invite's favor lands in the unit PSI, by its code.
-    assert_eq!((INVITE_UNIT, units::PSI), (Unit(1002), Unit(1002)));
+    assert_eq!((INVITE_UNIT, favor_core::PSI), (Unit(1002), Unit(1002)));
     assert_eq!(
         w.line(INVITER, newcomer).map(|line| line.unit),
         Some(Unit(1002))

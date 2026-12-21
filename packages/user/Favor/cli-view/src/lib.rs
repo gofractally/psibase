@@ -16,8 +16,9 @@
 //! person reads and types them, so it is the one place where the two are
 //! words: an amount is written with its unit's places and letters
 //! ([`Units::say`]), and what a person typed in a form's field becomes a
-//! unit ([`Units::named`]) and an amount ([`typed`]) before anything is
-//! asked, exactly and without a floating-point number. The units are the
+//! unit ([`Units::named`]) and an amount (`favor_core::typed`, the one
+//! rule for it) before anything is asked, exactly and without a
+//! floating-point number. The units are the
 //! plugin's list ([`api::Api::units`]), read once.
 
 use favor_client_api as api;
@@ -233,41 +234,10 @@ impl Units {
     }
 }
 
-/// The amount a person typed, as a whole number of the smallest steps of
-/// a unit that has `places` decimal places: digits, and after a point at
-/// most that many more (`1.5` of a unit of 2 places is 150; a unit of no
-/// places takes no point). Exact: no floating-point number is made, and
-/// nothing is rounded. None: it is not an amount of that unit, or it is
-/// more than a 64-bit number holds.
-pub fn typed(text: &str, places: u8) -> Option<u64> {
-    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    let (whole, part) = match text.trim().split_once('.') {
-        Some((whole, part)) => (whole.to_string(), part),
-        None => (text.trim().to_string(), ""),
-    };
-    let places = usize::from(places.min(api::MAX_PLACES));
-    let pointed = text.contains('.');
-    if !digits(&whole) || (pointed && !digits(part)) || part.len() > places {
-        return None;
-    }
-    // The fraction, filled with zeros to the unit's places: "5" of two is 50.
-    let fraction = format!("{part:0<places$}");
-    let steps = if places == 0 {
-        0
-    } else {
-        fraction.parse::<u64>().ok()?
-    };
-    whole
-        .parse::<u64>()
-        .ok()?
-        .checked_mul(10u64.pow(places as u32))?
-        .checked_add(steps)
-}
-
 /// The amount typed in a form, of the unit typed there: the number the
 /// plugin takes, or the sentence that says what an amount of it is.
 fn amount_of(text: &str, unit: &api::Unit) -> std::result::Result<u64, String> {
-    match typed(text, unit.places) {
+    match favor_core::typed(text, unit.places) {
         Some(amount) if amount <= api::MAX_AMOUNT => Ok(amount),
         Some(_) => Err("That is more than Favor records as one amount.".to_string()),
         None if unit.places == 0 => Err(format!(
@@ -1173,74 +1143,6 @@ mod tests {
         assert_eq!(units.named("Btc").map(|unit| unit.code), Some(1000));
         for not in ["", "US", "USDX", "840", "US D", "dollar"] {
             assert!(units.named(not).is_none(), "{not:?}");
-        }
-    }
-
-    #[test]
-    fn a_typed_amount_is_the_whole_number_of_the_units_steps() {
-        assert_eq!(typed("100", 2), Some(10_000));
-        assert_eq!(typed("1.5", 2), Some(150));
-        assert_eq!(typed("1.50", 2), Some(150));
-        assert_eq!(typed(" 0.01 ", 2), Some(1));
-        assert_eq!(typed("0", 2), Some(0));
-        assert_eq!(typed("007", 0), Some(7));
-        assert_eq!(typed("0.001", 3), Some(1));
-        assert_eq!(typed("0.00000001", 8), Some(1));
-        assert_eq!(typed("0.1", 8), Some(10_000_000));
-        // A sum a floating-point number does not hold: every digit is kept.
-        assert_eq!(typed("0.1", 9), Some(100_000_000));
-        assert_eq!(
-            typed("90071992.54740993", 8),
-            Some(9_007_199_254_740_993),
-            "2^53 + 1"
-        );
-        assert_eq!(typed("18446744073709551615", 0), Some(u64::MAX));
-        for (not, places) in [
-            ("", 2),
-            (".", 2),
-            (".5", 2),
-            ("1.", 2),
-            ("1.505", 2),
-            ("1.5", 0),
-            ("-1", 2),
-            ("+1", 2),
-            ("1e2", 2),
-            ("1,5", 2),
-            ("1 5", 2),
-            ("1.5.0", 2),
-            ("١", 0),
-            ("0x10", 0),
-            ("18446744073709551616", 0),
-            ("184467440737095516.16", 2),
-            ("NaN", 2),
-        ] {
-            assert_eq!(typed(not, places), None, "{not:?} of {places} places");
-        }
-    }
-
-    /// What is written is what is read back: for every number of places,
-    /// the largest amount and those about it.
-    #[test]
-    fn what_is_shown_of_an_amount_is_typed_back_as_the_same_amount() {
-        for places in 0..=api::MAX_PLACES {
-            let step = 10u64.pow(u32::from(places));
-            for amount in [
-                0,
-                1,
-                step - 1,
-                step,
-                step + 1,
-                api::MAX_AMOUNT - 1,
-                api::MAX_AMOUNT,
-                2 * api::MAX_AMOUNT,
-                u64::MAX,
-            ] {
-                assert_eq!(
-                    typed(&api::shown(amount, places), places),
-                    Some(amount),
-                    "{amount} of {places} places"
-                );
-            }
         }
     }
 

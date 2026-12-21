@@ -534,8 +534,8 @@ fn line_settings_are_bilateral_isolated_and_validate_inputs() {
     );
     // A unit is one of the built-in ones, by its code: no other number is one.
     for code in [0, 1, 839, 841, 999, 1004, u16::MAX] {
-        assert!(!units::known(Unit(code)), "{code}");
-        f.reject(vec![set(B, Unit(code), S, 0)], units::UNKNOWN);
+        assert!(!favor_core::known(Unit(code)), "{code}");
+        f.reject(vec![set(B, Unit(code), S, 0)], favor_core::UNKNOWN);
     }
     // An amount is a whole number by its type: there is no text to refuse.
     // What is refused is more than the most an amount may be.
@@ -576,8 +576,8 @@ fn line_settings_are_bilateral_isolated_and_validate_inputs() {
     assert_eq!(f.row(A, B, USD).revision, 2);
     // The first and the last of the table, and the least there is of one.
     f.ok(vec![
-        set(B, Unit(units::CODES[0]), 0, 0),
-        set(B, Unit(*units::CODES.last().unwrap()), 1, 0),
+        set(B, Unit(favor_core::CODES[0]), 0, 0),
+        set(B, Unit(*favor_core::CODES.last().unwrap()), 1, 0),
     ]);
 }
 
@@ -862,7 +862,7 @@ fn request_validation_owner_authorization_and_receiving_settings() {
     }
     f.reject(
         vec![create(&"ab".repeat(32), NO_UNIT, S, expiry, None)],
-        units::UNKNOWN,
+        favor_core::UNKNOWN,
     );
     f.reject(
         vec![create(
@@ -1102,7 +1102,7 @@ fn a_favor_returned_is_recorded_only_by_the_one_it_was_returned_to() {
     );
     f.reject(
         vec![settle(A, B, NO_UNIT, S, "bad-unit-0001")],
-        units::UNKNOWN,
+        favor_core::UNKNOWN,
     );
     let q = f.preview(A, B, 5 * S, "favor-pay-01", None);
     f.ok(vec![q.action(A)]);
@@ -2788,13 +2788,13 @@ fn the_built_in_units_are_listed_from_the_one_table() {
     let f = Fixture::new();
     let listed = f.query(None, "{units{code letters name places}}");
     assert!(listed.get("errors").is_none(), "{listed}");
-    let table: Vec<Value> = units::UNITS
+    let table: Vec<Value> = favor_core::UNITS
         .iter()
         .map(|row| {
             json!({"code": row.unit.0, "letters": row.letters, "name": row.name, "places": row.places})
         })
         .collect();
-    assert_eq!(table.len(), units::CODES.len());
+    assert_eq!(table.len(), favor_core::CODES.len());
     assert_eq!(listed["data"]["units"], Value::Array(table));
     let of = |code: u16| {
         listed["data"]["units"]
@@ -2846,11 +2846,15 @@ fn a_unit_that_is_not_built_in_is_refused_by_every_action_and_by_a_quote() {
             ),
             Wrapper::pack_from(B).settle(A, unit, S, text("no-such-unit-1")),
         ] {
-            f.reject(vec![action], units::UNKNOWN);
+            f.reject(vec![action], favor_core::UNKNOWN);
         }
         let before = f.snapshot();
         let asked = f.preview_result(A, B, unit, S, "no-such-unit-2", None);
-        assert_eq!(asked["errors"][0]["message"], units::UNKNOWN, "{asked}");
+        assert_eq!(
+            asked["errors"][0]["message"],
+            favor_core::UNKNOWN,
+            "{asked}"
+        );
         assert!(before == f.snapshot());
         // There is no tie in it, and there never is one.
         assert!(f.tie(A, B, unit).is_null());
@@ -2873,8 +2877,8 @@ fn the_smallest_step_of_a_unit_goes_in_and_comes_out_as_it_is() {
         assert!(result.get("errors").is_none(), "{result}");
         serde_json::from_value(result["data"]["quote"].clone()).unwrap()
     };
-    for (unit, places) in [(units::JPY, 0), (USD, 2), (KWD, 3), (BTC, 8)] {
-        assert_eq!(units::row(unit).unwrap().places, places);
+    for (unit, places) in [(favor_core::JPY, 0), (USD, 2), (KWD, 3), (BTC, 8)] {
+        assert_eq!(favor_core::row(unit).unwrap().places, places);
         let code = unit.0;
         // B extends A the most there is less one step; A extends B one step.
         let most = routing::MAX_AMOUNT - 1;
@@ -2977,7 +2981,7 @@ fn a_favor_by_way_of_somebody_in_one_unit_touches_no_tie_in_another() {
     // In USD: A to C by way of B only (B keeps one in a hundred).
     f.network();
     // In EUR, BTC and gold: the same three, and A and C directly as well.
-    let others = [units::EUR, BTC, units::XAU];
+    let others = [favor_core::EUR, BTC, favor_core::XAU];
     for unit in others {
         f.ok(vec![
             Wrapper::pack_from(B).set_line(A, unit, 100 * S, 0, true),
@@ -3028,19 +3032,19 @@ fn a_favor_by_way_of_somebody_in_one_unit_touches_no_tie_in_another() {
     // And the other way about: a favor in EUR (directly, which is the
     // cheapest way there) moves nothing in USD and nothing in BTC or gold.
     let usd_after = ties(&f, true);
-    let result = f.preview_result(A, C, units::EUR, 50 * S, "in-euro-only-1", None);
+    let result = f.preview_result(A, C, favor_core::EUR, 50 * S, "in-euro-only-1", None);
     let q: Preview = serde_json::from_value(result["data"]["quote"].clone()).unwrap();
-    assert_eq!((q.unit, q.total, q.fee), (units::EUR.0, 50 * S, 0));
+    assert_eq!((q.unit, q.total, q.fee), (favor_core::EUR.0, 50 * S, 0));
     f.ok(vec![q.action(A)]);
     assert!(usd_after == ties(&f, true));
-    assert_eq!(f.row(A, C, units::EUR).balance.unsigned_abs(), 50 * S);
-    for unit in [BTC, units::XAU] {
+    assert_eq!(f.row(A, C, favor_core::EUR).balance.unsigned_abs(), 50 * S);
+    for unit in [BTC, favor_core::XAU] {
         for (x, y) in [(A, B), (B, C), (A, C)] {
             assert_eq!(f.row(x, y, unit).balance, 0);
         }
     }
-    assert_eq!(f.row(A, B, units::EUR).balance, 0);
-    assert_eq!(f.row(B, C, units::EUR).balance, 0);
+    assert_eq!(f.row(A, B, favor_core::EUR).balance, 0);
+    assert_eq!(f.row(B, C, favor_core::EUR).balance, 0);
 }
 
 /// The hour is a built-in unit of two places (a hundredth of an hour): a
@@ -3048,7 +3052,7 @@ fn a_favor_by_way_of_somebody_in_one_unit_touches_no_tie_in_another() {
 #[test]
 fn a_favor_in_hours_is_recorded_and_returned_like_any_other() {
     let f = Fixture::new();
-    let hour = units::row(HOUR).unwrap();
+    let hour = favor_core::row(HOUR).unwrap();
     assert_eq!(
         (HOUR, hour.letters, hour.name, hour.places),
         (Unit(1003), "HOUR", "hour", 2)

@@ -9,9 +9,9 @@
 //!
 //! A unit is its code and an amount a whole number of the unit's smallest
 //! steps, in every call and every record ([`api`]): nothing here reads
-//! either from words. The built-in units are the service crate's one
-//! table (`favor::units`), which this plugin is built with and offers its
-//! views ([`ApiHandler::units`]).
+//! either from words. The built-in units are the one table of
+//! `favor_core`, which this plugin is built with and offers its views
+//! ([`ApiHandler::units`]).
 //!
 //! It keeps one thing on the device: the secret of each request made here,
 //! so that it can be shown again while the request can be used. Everything
@@ -22,8 +22,8 @@ pub use favor_client_api as api;
 pub mod answers;
 
 use api::{events, ApiHandler, Done, Entry, Made, Person, Quote, Request, Settings, Tie};
-use favor::units::{self, UnitRow};
 use favor::Wrapper as Service;
+use favor_core::{self as units, UnitRow};
 use psibase::{AccountNumber, ServiceWrapper};
 use psibase_client_plugin::{
     envelope, host, kind, table, Connection, Error, Notify, Page, Remote, Result, Table,
@@ -162,7 +162,7 @@ fn account(name: &str) -> Result<AccountNumber> {
 
 /// The unit of this code: a row of the one table.
 fn unit(code: u16) -> Result<&'static UnitRow> {
-    units::row(favor::Unit(code)).ok_or_else(|| Error::new(words::NO_SUCH_UNIT))
+    units::row(units::Unit(code)).ok_or_else(|| Error::new(words::NO_SUCH_UNIT))
 }
 
 /// An amount as the service takes it: a whole number of the unit's

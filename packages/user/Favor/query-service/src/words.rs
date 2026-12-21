@@ -156,7 +156,7 @@ mod tests {
     fn line(low_limit: u64, high_limit: u64, balance: i64) -> Line {
         Line {
             id: 1,
-            unit: favor::units::PSI,
+            unit: favor_core::PSI,
             low: account!("alice"),
             high: account!("bob"),
             low_limit,
@@ -291,7 +291,7 @@ mod tests {
             owner: account!("me"),
             id: 1,
             kind: kind.into(),
-            unit: favor::units::USD,
+            unit: favor_core::USD,
             incoming: name(incoming),
             outgoing: name(outgoing),
             received,

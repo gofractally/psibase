@@ -3,11 +3,15 @@
 // and the number of places. It changes nothing: the table is ISO's, and
 // this prints where the engine disagrees, for a person to read.
 //
-//   node packages/user/Favor/service/units/intl-check.mjs \
-//       packages/user/Favor/service/src/units_table.rs
+//   node packages/user/Favor/core/units/intl-check.mjs \
+//       packages/user/Favor/core/src/units_table.rs
 //
 // A page formats with `Intl`, so each line this prints is a unit a page
 // must format with the table's places and not with the engine's default.
+//
+// The disagreements that are known and KEPT AS ISO HAS THEM are listed in
+// `generate.py`, with the reasons. This script fixes nothing and nothing
+// it prints is a reason to change a row.
 
 import { readFileSync } from "node:fs";
 

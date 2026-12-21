@@ -1,6 +1,6 @@
 #[psibase::service_tables]
 pub mod tables {
-    use crate::units::Unit;
+    use favor_core::Unit;
     use psibase::AccountNumber;
 
     #[table(name = "Lines", index = 0)]

@@ -1,10 +1,10 @@
 use super::*;
 use psibase::account;
 fn line(id: u64, a: AccountNumber, b: AccountNumber) -> Line {
-    let (_, low, high) = pair_key(units::USD, a, b);
+    let (_, low, high) = pair_key(favor_core::USD, a, b);
     Line {
         id,
-        unit: units::USD,
+        unit: favor_core::USD,
         low,
         high,
         low_limit: 1000,
@@ -27,7 +27,7 @@ fn sample() -> (Envelope, Vec<Line>) {
         epoch: 1,
         payer: a.value,
         payee: c.value,
-        unit: units::USD.0,
+        unit: favor_core::USD.0,
         amount: 100,
         total: 101,
         expires_at: 123,
@@ -111,10 +111,10 @@ fn current_fees_are_verified_even_with_same_revision() {
 fn unit_substitution_rejected() {
     // A way sealed in one unit is never applied to a tie in another.
     let (e, mut lines) = sample();
-    lines[1].unit = units::BTC;
+    lines[1].unit = favor_core::BTC;
     assert!(validate(&e, &lines).is_err());
     let (e, mut lines) = sample();
-    lines[0].unit = units::EUR;
+    lines[0].unit = favor_core::EUR;
     assert!(validate(&e, &lines).is_err());
 }
 #[test]
