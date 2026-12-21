@@ -37,6 +37,30 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     do_PUT = do_DELETE = do_PATCH = do_POST
 
 
+class Server(http.server.ThreadingHTTPServer):
+    """Each connection shakes hands in its own thread.
+
+    Made where connections are accepted (a listening socket that is itself
+    wrapped), one connection that is slow to shake hands holds up every
+    other one: headless Chromium then gave up on a file of the page
+    (style.css, net::ERR_TOO_MANY_RETRIES) in most loads, and the page was
+    drawn with no style.
+    """
+
+    tls = None
+
+    def finish_request(self, request, client_address):
+        try:
+            secure = self.tls.wrap_socket(request, server_side=True)
+        except OSError:
+            # (Dropped before its handshake was done: nothing was asked.)
+            return
+        try:
+            super().finish_request(secure, client_address)
+        finally:
+            self.shutdown_request(secure)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--dir", required=True, help="the directory to serve")
@@ -49,8 +73,8 @@ def main():
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(args.cert, args.key)
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), functools.partial(Handler, directory=args.dir))
-    server.socket = context.wrap_socket(server.socket, server_side=True)
+    server = Server(("127.0.0.1", args.port), functools.partial(Handler, directory=args.dir))
+    server.tls = context
     print(f"https://teams.localhost:{args.port}/  (serving {args.dir}; Ctrl-C stops)", flush=True)
     try:
         server.serve_forever()

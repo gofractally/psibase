@@ -33,7 +33,7 @@ const setup = () => {
             },
             token: () => "the-token",
             setTimeout: (run, ms) => timers.push({ run, ms }),
-            random: () => 0,
+            now: () => 0,
         },
         { state: (s) => states.push(s), head: () => undefined, answer: () => undefined, events: () => undefined, ended: (_sub, reason) => ended.push(reason) },
     );

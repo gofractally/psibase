@@ -78,6 +78,8 @@ const ms = (time: number | string): number => Number(time);
  */
 export const listTime = (time: number | string, now: number, locale?: string, zone?: string): string => {
     const at = new Date(ms(time));
+    // (A letter's time is its writer's word: one that is no time at all is shown as none, and breaks nothing.)
+    if (Number.isNaN(at.getTime())) return "";
     const today = new Date(now);
     const day = (d: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
     if (day(at) === day(today)) return new Intl.DateTimeFormat(locale, { timeZone: zone, hour: "numeric", minute: "2-digit" }).format(at);
@@ -87,4 +89,4 @@ export const listTime = (time: number | string, now: number, locale?: string, zo
 
 /** A time on a letter's own page: the whole of it. */
 export const fullTime = (time: number | string, locale?: string, zone?: string): string =>
-    new Intl.DateTimeFormat(locale, { timeZone: zone, dateStyle: "medium", timeStyle: "short" }).format(new Date(ms(time)));
+    Number.isNaN(new Date(ms(time)).getTime()) ? "" : new Intl.DateTimeFormat(locale, { timeZone: zone, dateStyle: "medium", timeStyle: "short" }).format(new Date(ms(time)));

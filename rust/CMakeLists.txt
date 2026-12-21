@@ -169,6 +169,32 @@ add_test(
 )
 set_tests_properties(t-page-queries-example-test rs-test-page-queries-example PROPERTIES TIMEOUT 600)
 
+# The build step that prepares the queries of a page of plain JavaScript files
+# (web-apps.cmake, psibase_plain_page_queries), on its own query
+# (tools/plain-page-queries-selftest). It needs the build (the targets
+# PlainPageQueriesSelftest and PlainPageQueriesSelftestDist: one writes
+# into the build directory, the other into a git-ignored dist directory of
+# the source tree). The test imports queries.js and pql-runtime.js from each
+# output directory as a page does, and is red when an export or a file is
+# missing, or when one of the three files names a module other than by a
+# relative path. plain-page-queries-out-rule: where the step may write, on
+# paths of this tree; no build is needed.
+if(ENTER_PAGE_TEST_NODE)
+    add_test(
+        NAME plain-page-queries-selftest
+        COMMAND ${ENTER_PAGE_TEST_NODE} ${CMAKE_SOURCE_DIR}/tools/plain-page-queries-selftest/selftest.mjs
+            ${CMAKE_BINARY_DIR}/plain-page-queries-selftest
+            ${CMAKE_SOURCE_DIR}/tools/plain-page-queries-selftest/dist
+    )
+    set_tests_properties(plain-page-queries-selftest PROPERTIES TIMEOUT 300)
+endif()
+add_test(
+    NAME plain-page-queries-out-rule
+    COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_SOURCE_DIR} -DBUILD_DIR=${CMAKE_BINARY_DIR}
+        -P ${CMAKE_SOURCE_DIR}/tools/plain-page-queries-selftest/out-rule.cmake
+)
+set_tests_properties(plain-page-queries-out-rule PROPERTIES TIMEOUT 300)
+
 # A package's bytes must not depend on when it was packed: a package is named
 # by the IPFS handle of its file, and the index states it
 # (gofractally/psibase#2563). The packer of the packages CMake makes
@@ -540,12 +566,16 @@ endfunction()
 add_client_plugin_tests(KeyRoots key-roots-client-plugin)
 add_client_plugin_tests(Roles roles-client-plugin)
 add_client_plugin_tests(AppStore appstore-client-plugin)
+add_client_plugin_tests(AuthSig auth-sig-client-plugin)
+add_client_plugin_tests(Bridge bridge-client-plugin)
 add_client_plugin_tests(Chat chat-client-plugin)
 add_client_plugin_tests(Favor favor-client-plugin)
 add_client_plugin_tests(Forum forum-client-plugin)
+add_client_plugin_tests(Hosts hosts-client-plugin)
 add_client_plugin_tests(Home home-client-plugin)
 add_client_plugin_tests(Invite invite-client-plugin)
 add_client_plugin_tests(Mail mail-client-plugin)
+add_client_plugin_tests(Mailbox mailbox-client-plugin)
 add_client_plugin_tests(Mining mining-client-plugin)
 add_client_plugin_tests(Nft nft-client-plugin)
 # psi's (packages/user/Psi): the plugin's live queries and intents with a played host and a played wallet, the
@@ -571,9 +601,6 @@ if(RUST_HOST_TRIPLE)
     )
     set_tests_properties(VirtualServer-cli-view-tests XAdmin-wasm-tests PROPERTIES TIMEOUT 1800)
 endif()
-# NOT YET: auth-sig-client-plugin (AuthSig), bridge-client-plugin (Bridge), hosts-client-plugin (Hosts) and
-# mailbox-client-plugin (Mailbox) each have ONE test that the long account names turned red (a name's
-# length the test took for too long). Their entries are added with the fix of those four tests.
 
 # The terminal views' own tests (each view with a played client and plugin), in one invocation.
 # NOT bridge-cli-view: one red test, gofractally/psibase#2733 (tests/screen.rs:757, the address of the bridge's page).
