@@ -107,7 +107,11 @@ const Menu = ({ line, pinned, may, onReply, onCopy, onErase, onPin, onRemove }: 
     /** What was pressed once and takes a second press: it cannot be taken back. */
     const [sure, setSure] = useState<"erase" | "remove" | null>(null);
     const box = useRef<HTMLDivElement>(null);
-    useEffect(() => box.current?.scrollIntoView?.({ block: "nearest" }), []);
+    // (Nothing is answered to React from here: a newer engine's `scrollIntoView` answers a promise, and what an
+    // effect answers is called when the menu goes.)
+    useEffect(() => {
+        box.current?.scrollIntoView?.({ block: "nearest" });
+    }, []);
     return (
         <div ref={box} className="menu" role="menu" aria-label="Message actions" data-testid="message-menu">
             {may.reply && (

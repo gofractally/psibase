@@ -123,6 +123,10 @@ export class MockRooms implements Rooms {
         this.talk(travel, travel.lines, roads, 40, now - 7 * HOUR, 62 * MINUTE);
         const rules = this.line(travel, travel.lines, person(0).account, "Read first: visa rules change often. Say where you are from and where you are going when you ask.", now - 6 * HOUR);
         travel.pinned = rules.id;
+        this.line(travel, travel.lines, person(7).account, "Thanks, that thread saved me a border run.", now - 350 * MINUTE);
+        const pass = this.line(travel, travel.lines, person(8).account, "Is the rail pass worth it for two weeks?", now - 340 * MINUTE);
+        this.line(travel, travel.lines, person(9).account, "From three long legs up, yes.", now - 330 * MINUTE, { reply: pass.id });
+        this.line(travel, travel.lines, person(10).account, "Noted. Booking tonight.", now - 320 * MINUTE);
         const train = this.line(travel, travel.lines, person(2).account, "Is the night train from Vienna to Venice worth it?", now - 5 * HOUR);
         this.line(travel, travel.lines, person(3).account, "Yes. Book the couchette, the seats are a long night.", now - 5 * HOUR + 4 * MINUTE, { reply: train.id });
         this.line(travel, travel.lines, person(4).account, "Lisbon in February: too rainy?", now - 3 * HOUR);

@@ -126,11 +126,18 @@ export const Broken = () => (
     </div>
 );
 
-/** What the side of the list shows when no conversation is open (a wide frame only). */
-export const Nothing = () => (
-    <div className="nothing" data-testid="nothing">
-        <MessageCircle aria-hidden />
-        <p>Choose a conversation, or start a new one.</p>
-        <p className="muted small">Messages are sealed on this device to the chat keys of the people in the conversation. No node can read them.</p>
-    </div>
-);
+/**
+ * What the side of the list shows when no conversation is open (a wide frame only). HOW MESSAGES ARE KEPT IS SAID
+ * ONLY WHERE IT IS TRUE OF EVERYTHING THE LIST HOLDS: a page whose list has public rooms says nothing of it here (a
+ * room's messages are read by whoever joins it; that a room is public is said by its picture).
+ */
+export const Nothing = () => {
+    const { rooms } = useChat();
+    return (
+        <div className="nothing" data-testid="nothing">
+            <MessageCircle aria-hidden />
+            <p>Choose a conversation, or start a new one.</p>
+            {!rooms && <p className="muted small">Messages are sealed on this device to the chat keys of the people in the conversation. No node can read them.</p>}
+        </div>
+    );
+};
