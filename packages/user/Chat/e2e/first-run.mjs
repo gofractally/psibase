@@ -1,7 +1,11 @@
-// first-run.mjs: THE FIRST RUN OF CHAT, as brand-new accounts, in a headless Chromium through the Home dock, against
-// the scratch chain (~/agents/app/forum-build/chat/notes/README.md; chain-up.sh).
+// first-run.mjs: THE FIRST RUN OF CHAT, as brand-new accounts, in Home, on a chain started as an operator starts one,
+// in Chromium or in Playwright's WebKit (chat-lib.mjs: the browser, the devices with a software passkey each, the
+// sign-up, an app added and opened, the end of a run).
 //
-//   /opt/homebrew/opt/node@22/bin/node packages/user/Chat/e2e/first-run.mjs
+//   PSIBASE_HOST=<host> PSIBASE_CA=<the directory that holds ca.pem> [HASHED_USER=1] [WALK_BROWSER=webkit]
+//       node packages/user/Chat/e2e/first-run.mjs <https-port>
+//
+// NEEDS: the Chat and Contacts packages installed; the host's sign-up open with three invitations.
 //
 // WHAT IT PROVES.
 //   - EVERY QUESTION a new account meets on the way to its first message is printed, in order: which app asks, its
@@ -14,15 +18,14 @@
 //     and Contacts asks nothing again in that session.
 //   - Profiles' question ("may Chat show names and pictures?") is not raised before the first message is sent.
 //
-// Three NEW accounts each run. PASS / FAIL lines; exit 1 on any FAIL.
-// Pictures: ~/agents/app/forum-build/chat/logs/first-run/.
-import fs from "node:fs";
+// Three NEW accounts each run (names with a digit; readable, or hashed with HASHED_USER=1: an account the page shows
+// is compared under either of its texts). PASS / FAIL lines; exit 1 on any FAIL, on a RED (a press on something
+// that is not in the window) and on a refused passkey prompt. Pictures: the run folder (chat-lib.mjs).
 import path from "node:path";
 
-import { launch, newDevice, signUp, openApp, appFrame, testName, until, sleep, originOf } from "/Users/dlarimer/agents/app/forum-build/chat/notes/e2e/chat-lib.mjs";
+import { appFrame, byAccount, finish, kindWords, launch, newDevice, openApp, originOf, press, runFolder, sheetOf, signUp, sleep, TAG, testName, textsOf, until } from "./chat-lib.mjs";
 
-const SHOTS = process.env.SHOTS ?? "/Users/dlarimer/agents/app/forum-build/chat/logs/first-run";
-fs.mkdirSync(SHOTS, { recursive: true });
+const SHOTS = runFolder("first-run");
 
 let failed = 0;
 const say = (ok, what, detail = "") => {
@@ -38,7 +41,6 @@ const hold = (ok, text) => {
 const devices = [];
 const shot = (d, name) => d.page.screenshot({ path: path.join(SHOTS, `${name}.png`) }).catch(() => undefined);
 const F = (d) => appFrame(d, "chat");
-const sheetOf = (d) => d.page.frames().find((f) => f.url().includes("/approve.html") && !f.isDetached());
 const step = async (what, fn) => {
     const t0 = Date.now();
     for (const d of devices) d.doing = what;
@@ -108,12 +110,12 @@ const watch = (d) => {
                     await shot(d, `asked-${d.label}-${d.asked.length}-${app}`);
                 }
                 if (!buttons.length) {
-                    await d.page.locator('#ask [data-do="ask-close"]').first().click({ timeout: 2000 });
+                    await press(d.page.locator('#ask [data-do="ask-close"]').first());
                     continue;
                 }
                 const answer = d.answers[app];
                 if (!answer) continue;
-                await sheet.locator("button:visible", { hasText: answer }).first().click({ timeout: 3000 });
+                await press(sheet.locator("button:visible", { hasText: answer }).first());
                 await until("the sheet to go", () => sheet.isDetached(), 4000, 100).catch(() => undefined);
             } catch {
                 // (The page went on meanwhile: looked at again.)
@@ -139,10 +141,26 @@ const printAsked = (d, from = 0) => {
     return d.asked.length;
 };
 
-/** Chat in the dock, at its list: through whatever the first open asks. */
+/**
+ * Chat in Home, at its list: through whatever the first open asks. THE FIRST USE'S ONE SCREEN ("Set up Chat") is a
+ * question of Chat's own: its one button is pressed once the walk has written the screen down (`watch`).
+ */
 const openChat = async (d, at = "/") => {
     await openApp(d, "chat", { path: at });
-    await until(`${d.account}'s Chat to show its list`, async () => ((await F(d)?.locator('[data-testid="shell"]').count().catch(() => 0)) ? true : undefined), 90000, 250);
+    await until(
+        `${d.account}'s Chat to show its list`,
+        async () => {
+            if (await F(d)?.locator('[data-testid="shell"]').count()) return true;
+            const setUp = F(d)?.locator('[data-testid="gate-setup"] button');
+            if (setUp && !d.setUp.has(F(d)) && d.asked.some((q) => q.id === "gate-setup") && (await setUp.isVisible())) {
+                d.setUp.add(F(d));
+                await press(setUp);
+            }
+            return undefined;
+        },
+        150000,
+        250,
+    );
     return F(d);
 };
 const wait = (what, fn, ms = 30000) => until(what, fn, ms, 200);
@@ -153,24 +171,25 @@ const quiet = async (d, app, ms, what) => {
     hold((app || !sheetOf(d)) && sheetsOf(d, app).length === before, `${what}: a sheet came up (${sheetOf(d)?.url() ?? sheetsOf(d, app).at(-1)?.id})`);
 };
 const filterBox = (d) => F(d).locator('[data-testid="people-filter"]');
-const person = (d, account) => F(d).locator(`[data-testid="person"][data-person="${account}"]`);
+const person = (d, account) => F(d).locator(byAccount("person", "data-person", account));
 const search = (d) => F(d).locator('[data-testid="contacts-search"]');
 const msg = (d, text) => F(d).locator('[data-testid="message"]', { hasText: text });
 const send = async (d, text) => {
     const box = F(d).locator('[data-testid="composer-text"]');
     await wait("the composer", () => box.isVisible());
-    await box.click();
+    await press(box);
     await box.pressSequentially(text, { delay: 5 });
     // (A phone's width: Enter makes a line, the button sends.)
-    await F(d).locator('[data-testid="send"]').click();
+    await press(F(d).locator('[data-testid="send"]'));
     await wait("the bubble to say Sent", async () => ["sent", "delivered", "read"].includes(await msg(d, text).first().getAttribute("data-state")), 40000);
 };
 
 // ------------------------------------------------------------------ the walk
 
-const [peer, allows, refuses] = [process.argv[2] ?? testName("frpeer"), process.argv[3] ?? testName("frallo"), process.argv[4] ?? testName("frnotn")];
+const [peer, allows, refuses] = [testName("p"), testName("a"), testName("n")];
 const nick = `pal${Math.random().toString(36).slice(2, 7)}`;
-console.log(`accounts: ${peer} (the one written to), ${allows} (answers Allow), ${refuses} (answers Not now)   chain: ${originOf("home")}   pictures: ${SHOTS}`);
+console.log(`${TAG} accounts: ${peer} (the one written to), ${allows} (answers Allow), ${refuses} (answers Not now)   chain: ${originOf("home")}`);
+console.log(`${TAG} ${kindWords(peer, allows, refuses)}`);
 const browser = await launch();
 const P = await device(browser, "peer");
 const A = await device(browser, "allows");
@@ -200,10 +219,10 @@ try {
     await step(`${allows} adds ${peer} to Contacts as "${nick}" (in the Contacts app)`, async () => {
         const c = await openApp(A, "contacts");
         await wait("Contacts' Add", () => c.locator('[data-testid="add"]').isVisible());
-        await c.locator('[data-testid="add"]').click();
+        await press(c.locator('[data-testid="add"]'));
         await c.locator('[data-testid="add-form"] #contact-who').fill(peer);
         await c.locator('[data-testid="add-form"] #contact-called').fill(nick);
-        await c.locator('[data-testid="add-form"] button[type="submit"]').click();
+        await press(c.locator('[data-testid="add-form"] button[type="submit"]'));
         await wait("the contact in the list", () => c.locator('[data-testid="contact-row"]').first().isVisible());
     });
 
@@ -222,7 +241,7 @@ try {
     });
     let question;
     await step(`${allows} presses it: Contacts' question comes up, with Allow and Not now`, async () => {
-        await search(A).click();
+        await press(search(A));
         question = await wait("Contacts' sheet", () => sheetsOf(A, "contacts").at(-1), 15000);
         hold(question.buttons.includes("Allow") && question.buttons.includes("Not now"), `its buttons: ${question.buttons.join(", ") || "none"}`);
         await shot(A, "allows-contacts-question");
@@ -235,7 +254,7 @@ try {
             const box = await sheet.locator("button:visible", { hasText: new RegExp(`^${button}$`) }).boundingBox();
             hold(box.height >= 44, `${button} is ${box.height} px high`);
         }
-        await sheet.locator("button:visible", { hasText: /^Allow$/ }).click();
+        await press(sheet.locator("button:visible", { hasText: /^Allow$/ }));
         await wait("the sheet to go", () => !sheetOf(A), 10000);
         await wait(`${peer} in the picker`, () => person(A, peer).isVisible(), 15000);
         return `the row says: ${flat(await person(A, peer).innerText())}`;
@@ -249,7 +268,7 @@ try {
         hold(sheetsOf(A, "contacts").length === 1, "Contacts asked again");
     });
     await step(`${allows} picks ${peer} and sends a first message: Sent`, async () => {
-        await person(A, peer).click();
+        await press(person(A, peer));
         await send(A, "hello from the one who allowed");
         A.atFirstMessage = A.asked.length;
     });
@@ -260,17 +279,17 @@ try {
     // ============================================================ Not now
     N.told = N.asked.length;
     await step(`${refuses}: "New message", types a name, presses "Search my contacts": Contacts' question, with Allow and Not now`, async () => {
-        await F(N).locator('[data-testid="nav-new"]').click();
+        await press(F(N).locator('[data-testid="nav-new"]'));
         await wait("the picker", () => filterBox(N).isVisible());
         await filterBox(N).pressSequentially("somebody", { delay: 30 });
         await quiet(N, undefined, 2500, "typing a name");
         await wait("the button", () => search(N).isVisible(), 5000);
-        await search(N).click();
+        await press(search(N));
         const q = await wait("Contacts' sheet", () => sheetsOf(N, "contacts").at(-1), 15000);
         hold(q.buttons.includes("Allow") && q.buttons.includes("Not now"), `its buttons: ${q.buttons.join(", ") || "none"}`);
     });
     await step(`${refuses} presses Contacts' own Not now: the sheet goes, and Chat says what that means`, async () => {
-        await sheetOf(N).locator("button:visible", { hasText: /^Not now$/ }).click();
+        await press(sheetOf(N).locator("button:visible", { hasText: /^Not now$/ }));
         await wait("the sheet to go", () => !sheetOf(N), 10000);
         const said = F(N).locator('[data-testid="contacts-refused"]');
         await wait("Chat's words", () => said.isVisible(), 10000);
@@ -287,14 +306,14 @@ try {
         hold(await person(N, peer).isEnabled(), `${peer} cannot be pressed`);
     });
     await step(`${refuses} picks ${peer} and sends a first message: Sent`, async () => {
-        await person(N, peer).click();
+        await press(person(N, peer));
         await send(N, "hello from the one who said not now");
         N.atFirstMessage = N.asked.length;
     });
     await step(`${refuses}: New message once more in the same session: Contacts asks nothing again`, async () => {
         // (A phone's width shows the conversation alone: back to the list first.)
-        await F(N).locator('[data-testid="back"]').click();
-        await F(N).locator('[data-testid="nav-new"]').click();
+        await press(F(N).locator('[data-testid="back"]'));
+        await press(F(N).locator('[data-testid="nav-new"]'));
         await wait("the picker", () => filterBox(N).isVisible());
         await filterBox(N).pressSequentially("another", { delay: 30 });
         // (Profiles' one question may come here: the sheet now lists somebody the account talks to. It is not Contacts'.)
@@ -316,7 +335,7 @@ try {
         const rows = F(P).locator('[data-testid="request-row"]');
         await wait("two requests", async () => (await rows.count()) === 2, 60000);
         const text = flat(await F(P).locator("body").innerText());
-        hold(text.includes(allows) && text.includes(refuses), `the page says: ${text.slice(0, 300)}`);
+        hold([allows, refuses].every((name) => textsOf(name).some((one) => text.includes(one))), `the page says: ${text.slice(0, 300)}`);
     });
     await sleep(1500);
     console.log(`WHAT ${peer} WAS ASKED, all of the walk (in order):`);
@@ -328,7 +347,5 @@ try {
         d.closed = true;
         await d.watching;
     }
-    await browser.close();
 }
-console.log(failed ? `${failed} FAILED` : "ALL PASSED");
-process.exit(failed ? 1 : 0);
+await finish(failed);
