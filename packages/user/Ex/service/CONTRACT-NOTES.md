@@ -1275,6 +1275,38 @@ same name have the rule's reasons and how its one corner was found.
   in the suites); any walk in a browser; gas (a claim in an open generation now sends one
   event more: measured with the rest at the final tip).
 
+### A remainder rests at its price, on both sides (2026-12-21)
+
+The model's section of the same name (`model/CONTRACT-NOTES.md`) says what was wrong, with the
+figures, and why the mend is this one. Here, what the service does.
+
+- `rules.rs`, `plan`: the one place that tests a resting order against the pool serves post only
+  and a remainder alike, so it is told which (`after_take`). Post only: the hand-over's test, as
+  it was. A REMAINDER: the pool is met only where the hand-over leaves room AND the take would
+  make a pool leg within the remainder's price on the reserves as they stand. The book test,
+  the level limit and the minimum are untouched.
+- `math.rs`: `buy_leg_within` (one base atom, not the pool's last, leaves the pool not dearer
+  than the price), `least_paid_sale` (the fewest base atoms a sell is paid anything for: up to
+  the base reserve `ceil(k / (Y - 1))`) and `sell_leg_within` (after that sale the pool is not
+  cheaper than the price). `buy_within` and `sell_within` stand on the same comparison, which
+  now takes a price of the grid as well as a typed Ratio (`price_sides`: `m * 2^x` over 1, or
+  `m` over `2^-x`; compared in 256 bits like every other).
+- THE COST: for an order that leaves a remainder, where the hand-over's test finds room, two
+  divisions and one comparison more at most; nothing is read or written besides.
+- TESTS: the vector `rest-pool-at-limit` through the driver (179 tests in the suite: that file's
+  and the one below are new), and `math::tests::a_pool_leg_within_a_price`, the model's own
+  typed figures and a price with a whole exponent, which the model's one form does not need.
+- PLANTED in the service's own code, each run alone (`tests/run.sh _pool_`) and put back, each
+  red:
+  - a sell's remainder by the hand-over alone (`rules.rs`): `rest-pool-at-limit` step 1, bob's
+    sale: `rested 0, returned 3490587` where 3,490,587 rested are stated;
+  - a buy's remainder by the hand-over alone (`rules.rs`): step 7, carol's purchase: `rested 0,
+    returned 247864875`;
+  - a sell's least leg taken to be one atom (`math.rs`): `a_pool_leg_within_a_price`,
+    `!sell_leg_within(x, y, k, bid)` at 65,536,000 : 660,002;
+  - a buy's leg judged by the pool as it stands (`math.rs`): the same test,
+    `!buy_leg_within(x, y, k, bid)` at 99,647,864,874 : 1,003,533,795.
+
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the
