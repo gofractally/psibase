@@ -35,7 +35,9 @@ query ($now: UInt64!) {
             bonds
             carried
             price
+            priceTiny
             yearly
+            yearlyAtLeast
             maturesAt
         }
         day
@@ -45,6 +47,7 @@ query ($now: UInt64!) {
             psi
             carried
             price
+            priceTiny
             endsAt
         }
     }

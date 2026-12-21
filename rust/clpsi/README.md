@@ -745,3 +745,13 @@ that was already on its way (within 0.7 s) does not count. On Enter the old sess
 with everything that was open in it (a transaction waiting for approval or for its key,
 a half-typed command) and the terminal goes on as what the home says; `--headless` ends
 there and prints the sentence. Tested by `wallet_test.py` C18 with two processes.
+
+No clpsi reads the session file on a clock to notice this. Whoever writes it (`clpsi login`,
+`clpsi logout`, a terminal's own process after a sign-in or a sign-out) tells the home's
+broker processes over their sockets, with a first record `session` that carries nothing;
+each reads the file itself, and its terminals show the notice at once, with no key pressed.
+A clpsi with a broker of its own (`--private`, nobody signed in, a second view) has no socket
+to be told on: it reads the file when its person next presses a key or the pointer, and shows
+the notice then, before that key goes anywhere. A broker process does the same at a
+terminal's key, for a word that did not reach it. And either reads the file where a
+transaction reaches the key: nothing is signed for a session that is over.

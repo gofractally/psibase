@@ -5,6 +5,7 @@ query ($now: UInt64!, $amount: UInt64!) {
     quoteBtc(at: $now, amount: $amount) {
         day
         price
+        priceTiny
         psi
     }
 }

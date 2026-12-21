@@ -272,7 +272,7 @@
   "service": "auth-multi",
   "what": "the emit site: every UI event of the service leaves here; the readers are the caller's argument",
   "path": "packages/system/MultiAuth/service/src/events.rs",
-  "line": 161,
+  "line": 163,
   "symbol": "pub fn emit(event: &Event, readers: &[Account])",
   "calls": "events::emit\\("
  },

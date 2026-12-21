@@ -42,6 +42,7 @@
 // evidence of that app is refused, and the reason is said), never a
 // shortened one. The chain's KEY VERIFIERS are never among them, whatever a
 // package lists.
+import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { KEY_VERIFIERS } from "./consent";
 
 /** The most services of an app's package(s) whose owners are read: more is a refusal with words, never a cut. */
@@ -89,8 +90,12 @@ export const allowedVerifiers = (app: string, owner: string | undefined, package
     return [...allowed].filter((account) => !keyVerifier(account)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 };
 
-/** A name that is put into a query's text: only what an account's name can be (the chain wrote it; it is checked all the same). */
-const plain = (name: unknown): name is string => typeof name === "string" && /^[a-z0-9+-]{1,20}$/.test(name);
+/**
+ * A name that is put into a query's text: only what an account's name can be (the chain wrote it; it is checked all
+ * the same). BY THE TREE'S ONE RULE, as its codec reads a name (packages/shared-ui/lib/account-codec.ts): 1 to 24
+ * characters, or that with a sub-account's number after a `+` (1 to 255). The text of a number (`#...`) is no name.
+ */
+const plain = (name: unknown): name is string => typeof name === "string" && !name.startsWith("#") && accountNumberFromString(name) !== 0n;
 
 /**
  * The list, read from the node now. `ask` posts one GraphQL query to a

@@ -11,7 +11,7 @@ use crate::node::Node;
 use crate::vaultd::VaultClient;
 use crate::views::{SeatId, Views};
 use anyhow::{anyhow, Result};
-use psibase::{AccountNumber, MethodNumber, Tapos, TimePointSec, Transaction};
+use psibase::{AccountNumber, MethodNumber, TimePointSec, Transaction};
 use psibase_broker::broker::{
     Asker, Broker, HostCall, Kind, Presentation, Submit, TxAction, DISMISS, PRESENT,
 };
@@ -170,6 +170,14 @@ fn out_of_fuel(error: &str) -> String {
     format!("{who} is out of fuel: the network bills every transaction, and nothing is left to pay for this one")
 }
 
+/// NO LIMIT OF THE CALLER'S, for [`Driver::step`] and what steps on it:
+/// the step ends when something came, or at a time somebody set (a
+/// deadline of the broker's, a wake a view or a screen asked for, the
+/// module check), and for nothing else. A loop somebody sits at waits
+/// like this: it has no clock of its own, and does not turn while
+/// nothing happens.
+pub const NO_LIMIT: Duration = Duration::MAX;
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -245,7 +253,23 @@ pub enum Msg {
         app: String,
         turn: u64,
     },
+    /// WHAT A BROWSER DELIVERED TO THE LISTENER OF A TERMINAL'S SIGN-IN
+    /// SCREEN, and the number of the hand-off it listened for. It comes
+    /// from the listener's thread ([`Driver::hand_over`]): the loop, which
+    /// waits on this channel, is woken by the delivery itself.
+    HandedOver {
+        seat: SeatId,
+        handoff: u64,
+        delivery: crate::handoff::Delivery,
+    },
 }
+
+/// THE WAKE OF THE CLIENT'S OWN SIGN-IN SCREEN on a terminal is kept under
+/// this name ([`Driver::wake`]). No app has it (an account's name has no
+/// space), and no view is told of it: as with the home screen's (the empty
+/// name), the driver's step ends when it is due, and the terminal looks at
+/// its screen.
+pub const SIGN_IN_WAKE: &str = "sign in";
 
 /// A plugin's `account_names` or `account_of` that waits for the node: the
 /// one request it made, and what its answer is made of when the node's
@@ -1054,7 +1078,7 @@ pub enum Answer {
 /// transaction it was about is forgotten whole, as one the plugin never
 /// submitted). And it LEAVES THE REQUEST ASKABLE: the same call, made
 /// again for a terminal that is there, is asked there.
-pub use psibase_client_plugin::{no_terminal, NO_TERMINAL};
+pub use psibase_client_plugin::no_terminal;
 
 struct Sub {
     call: u64,
@@ -1153,6 +1177,10 @@ pub struct Terminal {
     /// is, and its timer.
     wakes: HashMap<String, (u64, tokio::task::AbortHandle)>,
     wake_turn: u64,
+    /// What a browser delivered for this terminal's sign-in screen, with
+    /// the number of the hand-off it came for ([`Msg::HandedOver`]): until
+    /// the terminal takes it, at its next turn ([`Driver::handed_over`]).
+    handed: Vec<(u64, crate::handoff::Delivery)>,
     pub quit: bool,
     /// The user asked to be somebody else (`Some(None)`: nobody): the
     /// session ends and another begins. One user per broker.
@@ -1235,9 +1263,16 @@ pub struct Driver {
     /// The user's lock, held while this session lasts.
     broker_lock: Option<std::fs::File>,
     /// The home's session (who is signed in, with which token and key) as
-    /// it was when this session began, and when it was last looked at.
+    /// it was when this session began. None: this process does not look
+    /// at it (nobody sits at it), or it found it changed.
     session_seen: Option<(Option<String>, Option<String>, Option<String>)>,
-    session_looked: Instant,
+    /// ANOTHER PROCESS CHANGED THE HOME'S SESSION, as this one found when
+    /// it looked ([`Driver::look_at_session`]): what the home says now,
+    /// and how a terminal would go on, in words. It stays: nothing is
+    /// signed for a session that is over. And whether the terminals were
+    /// told of it ([`Driver::session_moved`]).
+    session_over: Option<(String, String)>,
+    session_over_said: bool,
     /// The last transaction of this session that was applied: its block
     /// where the node named it, and what this session reads from since.
     pub last_applied: Option<LastApplied>,
@@ -1363,6 +1398,15 @@ struct PluginWake {
     timer: tokio::task::AbortHandle,
 }
 
+/// How a transaction is refused that reached the key after another
+/// process changed the home's session (`what`: what the home says now).
+pub(crate) fn session_is_over(what: &str) -> String {
+    failure(
+        kind::HOST,
+        format!("{what}: nothing is signed for the session that is over"),
+    )
+}
+
 /// How a `background_ask` ends whose question was never answered.
 const ASK_ENDED: &str =
     "background_ask: the request this was asked in ended before the person answered";
@@ -1463,11 +1507,17 @@ impl Driver {
 
     /// WHOSE a host call is: the terminal whose view made the request at
     /// the root of it. In a broker process that is what [`Views`] kept for
-    /// the broker's number of that request; with a broker of its own the
-    /// one terminal, 0. None: nobody's (a plugin acted of its own accord,
-    /// on an event or a timer; or the terminal has left). What is nobody's
-    /// is never another terminal's: a question is declined, a view is not
-    /// brought to anybody's front, a locked key stays locked.
+    /// the broker's number of that request, and none where there is none
+    /// (a plugin acted of its own accord, on an event or a timer; or the
+    /// terminal has left). WITH A BROKER OF ITS OWN IT IS THE ONE TERMINAL,
+    /// 0, WHATEVER THE ROOT: there is no second record of the views'
+    /// requests, and `root` 0 is answered like any other. That is right
+    /// for the block a read is answered at (`floor`, `at_least_of`: one
+    /// person's `--at-least-block`, whichever plugin reads and why). WHO
+    /// ASKED is another matter, and what is put before a person or taken
+    /// from what a person gave goes by that: [`Driver::terminal_that_asked`]
+    /// (`view_that_asked`, `own_view_asking` and `outside` look at the
+    /// root themselves, first).
     fn whose(&self, root: u64) -> Option<SeatId> {
         match &self.views {
             Some(views) => views
@@ -1475,6 +1525,23 @@ impl Driver {
                 .filter(|seat| self.terminals.contains_key(seat)),
             None => self.terminals.contains_key(&0).then_some(0),
         }
+    }
+
+    /// THE TERMINAL THAT ASKED: the one whose view made the request, still
+    /// open, that a plugin's host call serves. NONE WHERE NO REQUEST IS
+    /// SERVED (`root` 0: the plugin acts of its own accord, on an event or
+    /// a timer, or answers another plugin that does), in a broker process
+    /// and with a broker of its own alike. What is nobody's is never put
+    /// before whoever happens to sit there: an app's view is not brought
+    /// to the front; a plugin's question is refused as the host's own
+    /// ([`no_terminal`]) and not answered by `--yes`, which is a person's
+    /// word for what THEY ask for; no chooser of files comes up, and the
+    /// files a person named on the command line are not handed over.
+    fn terminal_that_asked(&self, root: u64) -> Option<SeatId> {
+        if root == 0 {
+            return None;
+        }
+        self.whose(root)
     }
 
     /// THE VIEW A TRANSACTION IS SIGNED FOR: the terminal whose view's own
@@ -1898,20 +1965,28 @@ impl Driver {
         self.settle();
     }
 
-    /// Whether another process changed the home's session since this one
-    /// began (looked at once a second): what the home says now, and how
-    /// this terminal would go on, in words. Said once. Nothing ends here:
-    /// the terminal shows it and the user says when to go on.
-    pub fn session_moved(&mut self) -> Option<(String, String)> {
-        let seen = self.session_seen.as_ref()?;
-        if self.session_looked.elapsed() < Duration::from_secs(1) {
-            return None;
-        }
-        self.session_looked = Instant::now();
+    /// THE HOME'S SESSION FILE IS READ HERE, AND ON NO CLOCK: whoever
+    /// calls this knows of a reason to look.
+    ///
+    /// - A broker process was told that the file was written, by its
+    ///   writer, over the socket (`brokerd::kind::SESSION`).
+    /// - A terminal whose session runs in its own process (`--private`,
+    ///   nobody signed in, a second view) has no socket to be told on: it
+    ///   looks when a key or a press of the pointer arrives.
+    /// - A transaction is about to reach the key ([`Driver::push`]), in
+    ///   either.
+    ///
+    /// `true`: another process changed the home's session since this one
+    /// began. That is found once and stays ([`Driver::session_moved`]
+    /// tells the terminals); the file is not read again after it.
+    pub fn look_at_session(&mut self) -> bool {
+        let Some(seen) = self.session_seen.as_ref() else {
+            return self.session_over.is_some();
+        };
         let session = crate::config::Session::load(&self.home);
         let now = (session.user, session.token, session.key);
         if now == *seen {
-            return None;
+            return false;
         }
         let said = match (&now.0, &seen.0) {
             (None, _) => (
@@ -1934,7 +2009,23 @@ impl Driver {
             ),
         };
         self.session_seen = None;
-        Some(said)
+        self.session_over = Some(said);
+        true
+    }
+
+    /// Another process changed the home's session, as was found when the
+    /// file was looked at ([`Driver::look_at_session`]: this reads
+    /// nothing): what the home says now, and how a terminal would go on,
+    /// in words. Said once. Nothing ends here: the terminal shows it and
+    /// the user says when to go on.
+    pub fn session_moved(&mut self) -> Option<(String, String)> {
+        match (&self.session_over, self.session_over_said) {
+            (Some(said), false) => {
+                self.session_over_said = true;
+                Some(said.clone())
+            }
+            _ => None,
+        }
     }
 
     pub fn new(
@@ -1984,7 +2075,8 @@ impl Driver {
             second_view: false,
             broker_lock: None,
             session_seen: None,
-            session_looked: Instant::now(),
+            session_over: None,
+            session_over_said: false,
             last_applied: None,
             told_of: 0,
             sites_heard: HashMap::new(),
@@ -2119,6 +2211,39 @@ impl Driver {
             .insert(app.to_string(), (turn, timer.abort_handle()));
     }
 
+    /// Which wake `app`'s view (or one of the terminal's own screens) has
+    /// pending on the terminal `seat`; none: it has none.
+    pub fn wake_pending(&self, seat: SeatId, app: &str) -> Option<u64> {
+        let terminal = self.terminals.get(&seat)?;
+        terminal.wakes.get(app).map(|(turn, _)| *turn)
+    }
+
+    /// WHERE THE LISTENER OF `seat`'S SIGN-IN SCREEN HANDS WHAT THE BROWSER
+    /// DELIVERED ([`crate::signin::Hand`]): into this driver's own channel.
+    /// The loop waits on that channel, so the delivery itself wakes it; no
+    /// screen looks for one from time to time.
+    pub fn hand_over(&self, seat: SeatId) -> crate::signin::Hand {
+        let tx = self.tx.clone();
+        std::sync::Arc::new(move |handoff, delivery| {
+            let handed = Msg::HandedOver {
+                seat,
+                handoff,
+                delivery,
+            };
+            tx.send(handed).is_ok()
+        })
+    }
+
+    /// What was handed over for `seat`'s sign-in screen since it last
+    /// asked: its to take, or to drop (the tab of a delivery that is
+    /// dropped is told that nobody was signed in).
+    pub fn handed_over(&mut self, seat: SeatId) -> Vec<(u64, crate::handoff::Delivery)> {
+        match self.terminals.get_mut(&seat) {
+            Some(terminal) => std::mem::take(&mut terminal.handed),
+            None => Vec::new(),
+        }
+    }
+
     /// A message to `app`'s view on the terminal `seat`, from the host
     /// itself: a key, a press, its size, what to present.
     pub fn tell_view(&mut self, seat: SeatId, app: &str, method: &str, body: Vec<u8>) {
@@ -2218,7 +2343,10 @@ impl Driver {
     /// unlocked. The failure is the node's word, put plainly: there is no
     /// such account, or the key is not that account's.
     pub async fn try_sign_in(&mut self, account: &str, key: &str) -> Result<()> {
-        let user = AccountNumber::from_exact(account)
+        // An account's NAME, as at `clpsi login`: never a number's text.
+        let user = account
+            .parse::<psibase::AccountName>()
+            .map(|name| name.number())
             .map_err(|_| anyhow!("`{account}` is not an account name"))?;
         let mut node = self.node.clone();
         node.token = None;
@@ -2339,14 +2467,18 @@ impl Driver {
     pub async fn step(&mut self, limit: Duration) -> bool {
         self.settle();
         let now = self.now();
-        // (With a question open the next deadline is not known here: a
-        // wait moves with the question, an expiry does not. Every caller's
-        // `limit` is a second at most, and the clock is looked at then.)
-        let until_deadline = self
-            .broker
-            .next_deadline()
-            .filter(|_| !self.questions_open())
-            .map(|deadline| Duration::from_millis(deadline.saturating_sub(now) + 1));
+        // THE NEXT DEADLINE IS WAITED FOR, whatever limit the caller gave,
+        // and also while a question is open. A wait has no end then: it
+        // moves with the question (`tick`), so only what is HELD counts,
+        // which ends on real time. (When the question is answered the
+        // loop turns for that answer, and the next step counts the waits
+        // again.)
+        let next = match self.questions_open() {
+            true => self.broker.next_held_deadline(),
+            false => self.broker.next_deadline(),
+        };
+        let until_deadline =
+            next.map(|deadline| Duration::from_millis(deadline.saturating_sub(now) + 1));
         let wait = until_deadline.map_or(limit, |d| d.min(limit));
         let got = tokio::time::timeout(wait, self.rx.recv()).await;
         let handled = match got {
@@ -2397,8 +2529,20 @@ impl Driver {
                     }
                     due
                 });
-                if due && !app.is_empty() {
+                // (The terminal's own screens are told nothing: its step ends, and it looks.)
+                if due && !app.is_empty() && app != SIGN_IN_WAKE {
                     self.tell_view(seat, &app, term::TICK, psio::to_pssz(&()));
+                }
+            }
+            // For a terminal's sign-in screen: the terminal takes it when it acts, after this step.
+            // (A terminal that is gone: dropped, and the tab is told that nobody was signed in.)
+            Msg::HandedOver {
+                seat,
+                handoff,
+                delivery,
+            } => {
+                if let Some(terminal) = self.terminals.get_mut(&seat) {
+                    terminal.handed.push((handoff, delivery));
                 }
             }
             Msg::PluginWake { app, turn } => self.wake_due(&app, turn),
@@ -3117,8 +3261,10 @@ impl Driver {
                 let presentation: Presentation = psio::from_pssz(&call.body).map_err(bad)?;
                 // On the terminal whose view's request needs the decision,
                 // and on no other: the person at another terminal did not
-                // ask for anything.
-                let seat = self.whose(call.root).filter(|seat| {
+                // ask for anything. Nobody's (the plugin serves no request)
+                // is brought to nobody's front, with a broker of its own
+                // too: the request is on the plugin's record all the same.
+                let seat = self.terminal_that_asked(call.root).filter(|seat| {
                     self.terminals
                         .get(seat)
                         .map_or(false, |terminal| terminal.can_present)
@@ -3289,7 +3435,11 @@ impl Driver {
                 if a.question.choices.is_empty() {
                     return Err(anyhow!("a question has choices"));
                 }
-                let seat = self.whose(call.root);
+                // The person whose view's open request led to the question.
+                // Nobody's (the plugin serves no request) is asked of
+                // nobody, with a broker of its own too, and `--yes` is not
+                // an answer to it.
+                let seat = self.terminal_that_asked(call.root);
                 match &self.unattended_of(seat) {
                     // `--yes` is the user's word given beforehand: the
                     // first choice of a question is the one that agrees.
@@ -3514,7 +3664,11 @@ impl Driver {
                         "a chooser of files is shown only for a request the app's own view started"
                     ));
                 }
-                let seat = self.whose(call.root);
+                // (A plugin that serves no request has `origin` its own app
+                // all the same: the request is looked for here. Without one
+                // nobody is shown a chooser, and what a person named on the
+                // command line stays for the request they made.)
+                let seat = self.terminal_that_asked(call.root);
                 let pick = call.method == "pick_files";
                 let (kind, title) = if pick {
                     let a: args::pick_files = psio::from_pssz(&call.body).map_err(bad)?;
@@ -4597,6 +4751,17 @@ impl Driver {
         let Some((seat, app, actions, evidence, background)) = self.waiting.remove(&id) else {
             return;
         };
+        // THE HOME'S SESSION IS LOOKED AT HERE, where the key is reached,
+        // before anything is prepared or signed: another process may have
+        // signed this home out, or in as somebody else, and this one not
+        // know yet (a terminal with a broker of its own is told by nobody:
+        // it looks at a key, and here). NOTHING IS SIGNED FOR A SESSION
+        // THAT IS OVER, by the key of who was signed in; its terminals are
+        // told what the home says now, at their next turn.
+        if self.look_at_session() {
+            let (what, _) = self.session_over.clone().unwrap_or_default();
+            return self.broker.host_fail(id, &session_is_over(&what));
+        }
         // SENT IN THE BACKGROUND: what let it through is looked at again
         // here, where the key is reached (the chain's head may have been
         // fetched meanwhile): a view of the app is still open, and the
@@ -4721,6 +4886,7 @@ fn gone_with_the_terminal(passphrase: &mut Option<String>, kept: &mut crate::kee
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use psibase_client_plugin::NO_TERMINAL;
 
     #[test]
     fn a_subscriber_is_told_of_a_block_once() {
@@ -5357,6 +5523,61 @@ pub(crate) mod tests {
 
     /// The driver of alice's broker process with the plugin of `shop`,
     /// and its views. Nothing here reaches a node or a vault.
+    /// A FUTURE, AND HOW OFTEN IT WAS POLLED. Run as a task of its own
+    /// (`spawn_local`), it is polled when something wakes it and at no
+    /// other time: a loop that waits for what can come is not polled
+    /// while nothing happens, and one that wakes on a clock is.
+    pub(crate) struct Polled<F> {
+        inner: std::pin::Pin<Box<F>>,
+        polls: std::rc::Rc<std::cell::Cell<u64>>,
+    }
+
+    impl<F: std::future::Future> Polled<F> {
+        pub(crate) fn of(inner: F) -> (Self, std::rc::Rc<std::cell::Cell<u64>>) {
+            let polls = std::rc::Rc::new(std::cell::Cell::new(0));
+            let polled = Polled {
+                inner: Box::pin(inner),
+                polls: polls.clone(),
+            };
+            (polled, polls)
+        }
+    }
+
+    impl<F: std::future::Future> std::future::Future for Polled<F> {
+        type Output = F::Output;
+        fn poll(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<F::Output> {
+            self.polls.set(self.polls.get() + 1);
+            self.inner.as_mut().poll(cx)
+        }
+    }
+
+    /// Whether the task `polls` counts for CAME TO REST: for a second and
+    /// a half nothing woke it. (Time has to pass to see that nothing
+    /// happens in it. Looked for up to four times: what the task's start
+    /// left behind may wake it once more.)
+    pub(crate) async fn at_rest(polls: &std::rc::Rc<std::cell::Cell<u64>>) -> bool {
+        at_rest_within(polls, 4).await
+    }
+
+    /// The same, looked for `times` times at most: for a task that has
+    /// only so long before something is due to wake it.
+    pub(crate) async fn at_rest_within(
+        polls: &std::rc::Rc<std::cell::Cell<u64>>,
+        times: u32,
+    ) -> bool {
+        for _ in 0..times {
+            let before = polls.get();
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            if polls.get() == before {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(crate) fn a_driver(name: &str, outside: bool) -> (Driver, Fake, OwnHome) {
         a_driver_of(name, outside, "alice", "shop")
     }
@@ -5376,6 +5597,17 @@ pub(crate) mod tests {
     ) -> (Driver, Fake, OwnHome) {
         let dir =
             std::env::temp_dir().join(format!("clpsi-driver-test-{}-{name}", std::process::id()));
+        a_driver_at(dir, outside, user, app)
+    }
+
+    /// The same on the home `dir` (for a test that binds a socket in it:
+    /// a socket's path has a small bound, and the test gives a short one).
+    pub(crate) fn a_driver_at(
+        dir: PathBuf,
+        outside: bool,
+        user: &str,
+        app: &str,
+    ) -> (Driver, Fake, OwnHome) {
         std::fs::create_dir_all(&dir).unwrap();
         let home = Home(dir.clone());
         let api = "http://psibase.localhost:1/";
@@ -5478,6 +5710,22 @@ pub(crate) mod tests {
         psio::from_pssz::<String>(&replies[0].1).unwrap()
     }
 
+    /// The sign-in screen's question to the node is for an account's name,
+    /// as `clpsi login` is: tkbznonku's number's text is refused, and
+    /// neither the vault nor the node is asked.
+    #[tokio::test]
+    async fn the_trial_sign_in_is_for_an_accounts_name_and_not_for_a_numbers_text() {
+        let (mut driver, _plugin, _home) = a_driver("trial-name", false);
+        let refused = driver
+            .try_sign_in("#lahl5g6q6hxia", "k1")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            format!("{refused:#}"),
+            "`#lahl5g6q6hxia` is not an account name"
+        );
+    }
+
     #[test]
     fn a_question_is_asked_of_the_terminal_whose_view_asked_and_answered_only_there() {
         let (mut driver, plugin, _one, two, _home) = two_terminals("asked");
@@ -5509,6 +5757,28 @@ pub(crate) mod tests {
         assert!(
             as_error(why.clone()).is_no_terminal() && why.contains("nobody is here"),
             "{why}"
+        );
+    }
+
+    #[test]
+    fn a_view_no_terminals_view_asked_for_is_brought_to_nobodys_front() {
+        // A broker process, both terminals with a screen. The plugin of its own accord has its view presented:
+        // neither terminal is shown it, and the plugin is told that no view can be shown.
+        let (mut driver, plugin, one, _two, _home) = two_terminals("present-nobody");
+        driver.terminal(1).can_present = true;
+        driver.terminal(2).can_present = true;
+        let shown = |driver: &Driver| [1, 2].map(|seat| driver.term(seat).presentations.len());
+        the_plugin_presents(&mut driver, &plugin, None, "r1", 41);
+        assert_eq!(
+            (shown(&driver), answered(&plugin, 41)),
+            ([0, 0], not_shown("r1"))
+        );
+        // The same inside terminal 1's view's open request: shown there, and on no other.
+        let serving = the_view_asks(&mut driver, &plugin, &one, 1);
+        the_plugin_presents(&mut driver, &plugin, Some(serving), "r2", 42);
+        assert_eq!(
+            (shown(&driver), answered(&plugin, 42)),
+            ([1, 0], vec!["ok: []".to_string()])
         );
     }
 
@@ -5863,6 +6133,174 @@ pub(crate) mod tests {
             &(pay(),),
         );
         assert!(was_signed(&mut driver, &shop, 62));
+    }
+
+    /// The home's session file as ANOTHER PROCESS leaves it (`clpsi
+    /// login`, `clpsi logout` in another terminal): `user` signed in, with
+    /// a token and a key of their own, or nobody. Written as every writer
+    /// writes it (`Session::save`, which tells the home's broker
+    /// processes: here none runs unless the test started one).
+    pub(crate) fn another_process_writes_the_session(home: &OwnHome, user: Option<&str>) {
+        the_session_is_written(&Home(home.0.clone()), user)
+    }
+
+    /// The same, on a home by its path (for a writer on a thread of its own).
+    pub(crate) fn the_session_is_written(home: &Home, user: Option<&str>) {
+        crate::config::Session {
+            api: Some("http://psibase.localhost:1/".to_string()),
+            chain: Some("c0ffee".to_string()),
+            user: user.map(str::to_string),
+            token: user.map(|user| format!("the-token-of-{user}")),
+            key: user.map(str::to_string),
+            ..Default::default()
+        }
+        .save(home)
+        .unwrap();
+    }
+
+    /// THE HOME'S SESSION FILE IS READ WHEN SOMEBODY HAS A REASON TO LOOK
+    /// (`look_at_session`), AND NOT BY ITSELF. What it then says is found
+    /// once, told the terminals once, and stays.
+    ///
+    /// FAULTS CAUGHT: the file read by whoever asks what was found (as it
+    /// was, once a second); a file that says what it said taken for a
+    /// change; what was found said again and again; a session that is
+    /// over forgotten at the next look.
+    #[test]
+    fn the_homes_session_file_is_read_when_somebody_looks_and_what_it_says_then_is_told_once() {
+        let (mut driver, _plugin, home) = a_driver("session-look", false);
+        let said = |what: &str, how: &str| Some((what.to_string(), how.to_string()));
+        // NOBODY SITS AT THIS PROCESS (`clpsi call`): it noted no session, and a look reads nothing.
+        another_process_writes_the_session(&home, Some("alice"));
+        assert!(!driver.look_at_session());
+        another_process_writes_the_session(&home, None);
+        assert!(!driver.look_at_session());
+        assert_eq!(driver.session_moved(), None);
+        // SOMEBODY SITS AT IT, signed in as alice. The file says what it said: a look finds nothing.
+        another_process_writes_the_session(&home, Some("alice"));
+        driver.note_session();
+        assert!(!driver.look_at_session());
+        assert_eq!(driver.session_moved(), None);
+        // ANOTHER PROCESS SIGNS THE HOME OUT. Nobody looked yet: nothing is known here, and asking what
+        // was found reads nothing.
+        another_process_writes_the_session(&home, None);
+        assert_eq!(
+            driver.session_moved(),
+            None,
+            "the file was read with nobody looking"
+        );
+        // A LOOK finds it; the terminals are told once.
+        assert!(driver.look_at_session());
+        assert_eq!(
+            driver.session_moved(),
+            said(
+                "this home is now signed out (changed in another terminal)",
+                "signed out"
+            )
+        );
+        assert_eq!(driver.session_moved(), None, "said again");
+        // IT STAYS, whatever the file says later: the session this process began with is over.
+        another_process_writes_the_session(&home, Some("alice"));
+        assert!(driver.look_at_session());
+        assert_eq!(driver.session_moved(), None);
+
+        // What is found, by what the file says then. (A session noted anew each time.)
+        let mut found = |before: Option<&str>, key: Option<&str>, now: Option<&str>| {
+            another_process_writes_the_session(&home, before);
+            (driver.session_over, driver.session_over_said) = (None, false);
+            driver.note_session();
+            another_process_writes_the_session(&home, now);
+            if let Some(key) = key {
+                // (The same account, signed in again with another key of the vault.)
+                let home = Home(home.0.clone());
+                let mut session = crate::config::Session::load(&home);
+                session.key = Some(key.to_string());
+                session.save(&home).unwrap();
+            }
+            assert!(driver.look_at_session());
+            driver.session_moved()
+        };
+        assert_eq!(
+            found(Some("alice"), None, Some("bob")),
+            said(
+                "this home is now signed in as bob (changed in another terminal)",
+                "as bob"
+            )
+        );
+        assert_eq!(
+            found(None, None, Some("bob")),
+            said(
+                "this home is now signed in as bob (changed in another terminal)",
+                "as bob"
+            )
+        );
+        assert_eq!(
+            found(Some("alice"), Some("another"), Some("alice")),
+            said(
+                "alice signed in again on this home with another key (in another terminal)",
+                "as alice"
+            )
+        );
+    }
+
+    /// NOTHING IS SIGNED FOR A SESSION THAT ANOTHER PROCESS ENDED. A
+    /// terminal with a broker of its own is told of it by nobody; where
+    /// its transaction reaches the key, the home's session file is read
+    /// first, and the key of who WAS signed in is not used. Its terminal
+    /// is told what the home says now.
+    ///
+    /// FAULTS CAUGHT: no look where the key is reached; a look whose
+    /// finding the transaction goes on after; a session that is over
+    /// signing its next transaction.
+    #[tokio::test]
+    async fn a_transaction_that_reaches_the_key_after_another_process_signed_the_home_out_is_not_signed(
+    ) {
+        // `clpsi open --private`: one terminal, 0, whose view is the broker's member.
+        let (mut driver, shop, home) = a_driver("session-send", false);
+        driver.broker.set_fuel_app("");
+        another_process_writes_the_session(&home, Some("alice"));
+        driver.note_session();
+        alice_can_sign(&mut driver, &home);
+        let view = Fake::default();
+        driver.open_view(0, "shop", Box::new(view.clone()));
+        driver.settle();
+        let sends = |driver: &mut Driver, number: u64| {
+            let serving = a_view_asks(driver, &shop, &view, 0, "shop", number);
+            asks_host(
+                driver,
+                &shop,
+                "shop",
+                Some(serving),
+                number,
+                "submit",
+                &(pay(),),
+            );
+        };
+        // AS LONG AS THE HOME SAYS ALICE, her view's transaction is signed as ever.
+        sends(&mut driver, 62);
+        assert!(was_signed(&mut driver, &shop, 62));
+        assert_eq!(driver.session_moved(), None);
+        // ANOTHER PROCESS SIGNS THE HOME OUT. No key is pressed here. The view's next transaction is
+        // refused where it reaches the key, in the words of what the home says now.
+        another_process_writes_the_session(&home, None);
+        let over = "host: this home is now signed out (changed in another terminal): nothing is signed for the session that is over";
+        sends(&mut driver, 63);
+        assert_eq!(refusal(&shop, 63), over);
+        assert!(!was_signed(&mut driver, &shop, 63));
+        // Its terminal is told, at its next turn.
+        assert_eq!(
+            driver.session_moved(),
+            Some((
+                "this home is now signed out (changed in another terminal)".to_string(),
+                "signed out".to_string()
+            ))
+        );
+        // AND NO LATER ONE IS SIGNED, whatever the home says by then (alice signed in again elsewhere:
+        // that is another session, with another token).
+        another_process_writes_the_session(&home, Some("alice"));
+        sends(&mut driver, 64);
+        assert_eq!(refusal(&shop, 64), over);
+        assert!(!was_signed(&mut driver, &shop, 64));
     }
 
     #[tokio::test]
@@ -7636,6 +8074,57 @@ pub(crate) mod tests {
         assert!(failures(&one).is_empty() && driver.question(1).is_some());
     }
 
+    /// WITH A QUESTION OPEN, A STEP WAITS FOR THE NEXT DEADLINE THAT CAN
+    /// COME, whatever limit its caller gave. What a terminal was offered
+    /// ends on real time, and the step ends then. A WAIT has no end while
+    /// the question is open: no step ends for it.
+    ///
+    /// FAULTS CAUGHT: no deadline counted while a question is open (as it
+    /// was: the caller's limit, a second at most, stood in for it); a
+    /// wait's deadline counted with a question open (a wake for nothing,
+    /// again and again); what is held not counted.
+    #[tokio::test]
+    async fn with_a_question_open_a_step_ends_when_what_was_offered_ends_and_not_for_a_wait() {
+        use psibase_broker::broker::{PRESENTATION_TIMEOUT_MS, REQUEST_TIMEOUT_MS};
+        // A WAIT ALONE, and its terminal's question open. Were the wait timed, its time would be over
+        // in 200 ms. The step lasts as long as its caller said, and nothing is over.
+        let (mut driver, plugin, one, _two, _home) = two_terminals("f2-wait");
+        let waits = the_view_asks(&mut driver, &plugin, &one, 1);
+        the_plugin_asks(&mut driver, &plugin, Some(waits), 91);
+        assert!(driver.question(1).is_some());
+        driver.ahead_ms += REQUEST_TIMEOUT_MS - 200;
+        let (began, limit) = (Instant::now(), Duration::from_millis(700));
+        assert!(!driver.step(limit).await);
+        assert!(
+            began.elapsed() >= limit,
+            "the step ended for a wait that has no end, after {:?}",
+            began.elapsed()
+        );
+        assert!(failures(&one).is_empty() && driver.question(1).is_some());
+
+        // WHAT TERMINAL 1 WAS OFFERED ENDS IN 300 ms, while terminal 2 sits at a question (and its
+        // view's request waits). The step's caller gave it 6 s: it ends when the offer does, and
+        // the offer is over then. Terminal 2's wait is not.
+        let (mut driver, plugin, one, two, _home) = two_terminals("f2-offer");
+        driver.terminal(1).can_present = true;
+        let offered = the_view_asks(&mut driver, &plugin, &one, 1);
+        the_plugin_needs_a_decision(&mut driver, &plugin, offered, "r1", 81);
+        assert_eq!(driver.term(1).presentations.len(), 1);
+        let waits = the_view_asks(&mut driver, &plugin, &two, 2);
+        the_plugin_asks(&mut driver, &plugin, Some(waits), 82);
+        assert!(driver.question(2).is_some() && failures(&one).is_empty());
+        driver.ahead_ms += PRESENTATION_TIMEOUT_MS - 300;
+        let began = Instant::now();
+        assert!(!driver.step(Duration::from_secs(6)).await);
+        assert!(
+            began.elapsed() < Duration::from_secs(4),
+            "the step did not end when the offer did: it took {:?}",
+            began.elapsed()
+        );
+        assert_eq!(failures(&one), ["timed out"]);
+        assert!(driver.question(2).is_some() && failures(&two).is_empty());
+    }
+
     #[test]
     fn a_terminal_that_leaves_takes_its_questions_with_it_and_they_never_become_anothers() {
         let (mut driver, plugin, one, _two, _home) = two_terminals("left");
@@ -7754,15 +8243,249 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_clpsi_with_a_broker_of_its_own_has_one_terminal_and_everything_is_its() {
+    fn a_clpsi_with_a_broker_of_its_own_has_one_terminal_and_what_its_views_ask_for_is_its() {
         let (mut driver, plugin, _home) = a_driver("own", false);
         assert_eq!(driver.seats(), [0]);
-        // Whatever the root (a member view's request, or none): terminal 0.
-        assert_eq!((driver.whose(0), driver.whose(17)), (Some(0), Some(0)));
+        // The block a read is answered at is the one terminal's whatever the root (`whose`). WHO ASKED is
+        // the terminal for a member view's request (the broker's word for it), and nobody where no request
+        // is served.
+        let asked = |root| driver.terminal_that_asked(root);
+        assert_eq!(
+            ((driver.whose(0), driver.whose(17)), (asked(0), asked(17))),
+            ((Some(0), Some(0)), (None, Some(0)))
+        );
+        // A plugin's question of its own accord is nobody's: its one terminal is not asked.
         the_plugin_asks(&mut driver, &plugin, None, 81);
-        assert!(
-            driver.question(0).is_some(),
-            "asked on its one terminal, as before"
+        assert_eq!(
+            came_of(&mut driver, &plugin, 81),
+            (Vec::new(), nobody_is_here_to("be asked: Really?"))
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // With a broker of its own: what nobody asked for is shown to nobody
+
+    /// A clpsi with a broker of its own that a person sits at (a guest's, `clpsi open --private`): its one
+    /// terminal, 0, has a screen; `shop`'s plugin runs, and `shop`'s view is the broker's member.
+    fn at_its_own_screen(name: &str) -> (Driver, Fake, Fake, OwnHome) {
+        let (mut driver, plugin, home) = a_driver(name, false);
+        driver.terminal(0).can_present = true;
+        let view = Fake::default();
+        driver.open_view(0, "shop", Box::new(view.clone()));
+        driver.settle();
+        (driver, plugin, view, home)
+    }
+
+    /// Shop's plugin has its app's view presented for the decision `request` while it serves `serving` (None:
+    /// of its own accord), as its request `number`.
+    fn the_plugin_presents(
+        driver: &mut Driver,
+        plugin: &Fake,
+        serving: Option<u64>,
+        request: &str,
+        number: u64,
+    ) {
+        let arguments = ("request".to_string(), request.to_string());
+        asks_host(
+            driver, plugin, "shop", serving, number, "present", &arguments,
+        );
+    }
+
+    /// What came of the plugin's host call `number`, in words: WHAT IS BEFORE THE PERSON at terminal 0 (the
+    /// views brought to the front, the questions drawn), and what the plugin was answered at once. What is
+    /// before the person is taken down as it is read: the next call is judged alone.
+    fn came_of(driver: &mut Driver, plugin: &Fake, number: u64) -> (Vec<String>, Vec<String>) {
+        let terminal = driver.terminal(0);
+        let mut before: Vec<String> = terminal
+            .presentations
+            .drain(..)
+            .map(|shown| format!("{}'s view, for {}", shown.app, shown.request))
+            .collect();
+        before.extend(
+            terminal
+                .questions
+                .drain(..)
+                .map(|question| format!("the question {:?}", question.title)),
+        );
+        (before, answered(plugin, number))
+    }
+
+    /// What the plugin was answered to its request `number`, in words.
+    fn answered(plugin: &Fake, number: u64) -> Vec<String> {
+        plugin
+            .replies(number)
+            .into_iter()
+            .map(|(method, body)| match method == ERROR {
+                true => format!("refused: {}", psio::from_pssz::<String>(&body).unwrap()),
+                false => format!("{method}: {body:?}"),
+            })
+            .collect()
+    }
+
+    /// The host's own refusal, as [`came_of`] words it: nobody is there (`no_terminal`).
+    fn nobody_is_here_to(what: &str) -> Vec<String> {
+        vec![format!(
+            "refused: {}",
+            no_terminal(format!("nobody is here to {what}"))
+        )]
+    }
+
+    /// The same for shop's view that is not brought to the front for `request`.
+    fn not_shown(request: &str) -> Vec<String> {
+        let refusal =
+            psibase_client_plugin::Error::needs_user("shop", request, "no view can be shown now");
+        vec![format!("refused: {refusal}")]
+    }
+
+    #[test]
+    fn with_a_broker_of_its_own_what_no_view_asked_for_is_put_before_nobody() {
+        let (mut driver, plugin, _view, _home) = at_its_own_screen("own-nobody");
+        // Shop's plugin MERELY RUNS: it serves no request of the person's (an event, a timer, a task of its
+        // own). It has its view brought to the front, asks a question of its own wording, and asks for the
+        // chooser of files, to open and to keep.
+        let mut came = Vec::new();
+        the_plugin_presents(&mut driver, &plugin, None, "r1", 41);
+        came.push(("present", came_of(&mut driver, &plugin, 41)));
+        the_plugin_asks(&mut driver, &plugin, None, 42);
+        came.push(("ask", came_of(&mut driver, &plugin, 42)));
+        let (pick, save) = ((options(true),), ("report.pdf".to_string(),));
+        asks_host(&mut driver, &plugin, "shop", None, 43, "pick_files", &pick);
+        came.push(("pick_files", came_of(&mut driver, &plugin, 43)));
+        asks_host(&mut driver, &plugin, "shop", None, 44, "save_file", &save);
+        came.push(("save_file", came_of(&mut driver, &plugin, 44)));
+        // NOTHING IS PUT BEFORE THE PERSON, and each is answered the host's own refusal: exactly what a broker
+        // process answers (`what_no_terminals_view_asked_for_is_refused_and_put_before_nobody`).
+        let nothing = Vec::<String>::new;
+        assert_eq!(
+            came,
+            [
+                ("present", (nothing(), not_shown("r1"))),
+                ("ask", (nothing(), nobody_is_here_to("be asked: Really?"))),
+                (
+                    "pick_files",
+                    (
+                        nothing(),
+                        nobody_is_here_to("choose a file: name it on the command line")
+                    )
+                ),
+                (
+                    "save_file",
+                    (
+                        nothing(),
+                        nobody_is_here_to("say where to keep the file: name the place with -o")
+                    )
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn with_a_broker_of_its_own_a_plugin_asked_by_another_of_its_own_accord_puts_nothing_before_anybody(
+    ) {
+        // HOW IT IS REACHED WITHOUT THE PERSON OPENING THE APP: another app's plugin, in a task of its own (no
+        // view's request is behind it), asks shop's plugin something, as the landing page's plugin asks every
+        // listed app's for its card; shop's plugin, serving THAT, presents its view and asks its question.
+        let (mut driver, plugin, _view, _home) = at_its_own_screen("own-nobody-via");
+        let mall = a_mall(&mut driver);
+        mall.will_say(Envelope {
+            instance: mall.instance(),
+            request: 5,
+            to: "shop".to_string(),
+            method: "card".to_string(),
+            ..Envelope::default()
+        });
+        driver.broker.notify("mall", "poke", vec![]);
+        driver.settle();
+        let asked = plugin.got().last().unwrap().clone();
+        assert_eq!(
+            (asked.method.as_str(), asked.from.as_str()),
+            ("card", "mall")
+        );
+        let mut came = Vec::new();
+        the_plugin_presents(&mut driver, &plugin, Some(asked.request), "r1", 41);
+        came.push(("present", came_of(&mut driver, &plugin, 41)));
+        the_plugin_asks(&mut driver, &plugin, Some(asked.request), 42);
+        came.push(("ask", came_of(&mut driver, &plugin, 42)));
+        let nothing = Vec::<String>::new;
+        assert_eq!(
+            came,
+            [
+                ("present", (nothing(), not_shown("r1"))),
+                ("ask", (nothing(), nobody_is_here_to("be asked: Really?"))),
+            ]
+        );
+    }
+
+    #[test]
+    fn with_a_broker_of_its_own_what_its_view_asked_for_is_put_before_its_person() {
+        // THE CONTROL: the same four, made while the plugin serves a request the person's own view made and
+        // that is still open. Each is put before the person at the one terminal, as it always was.
+        let (mut driver, plugin, view, _home) = at_its_own_screen("own-asked");
+        let serving = Some(the_view_asks(&mut driver, &plugin, &view, 0));
+        let mut came = Vec::new();
+        the_plugin_presents(&mut driver, &plugin, serving, "r1", 51);
+        came.push(("present", came_of(&mut driver, &plugin, 51)));
+        the_plugin_asks(&mut driver, &plugin, serving, 52);
+        came.push(("ask", came_of(&mut driver, &plugin, 52)));
+        let (pick, save) = ((options(true),), ("report.pdf".to_string(),));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            serving,
+            53,
+            "pick_files",
+            &pick,
+        );
+        came.push(("pick_files", came_of(&mut driver, &plugin, 53)));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            serving,
+            54,
+            "save_file",
+            &save,
+        );
+        came.push(("save_file", came_of(&mut driver, &plugin, 54)));
+        // (The view is shown: the plugin is told. A question's answer is the person's: the plugin waits for it.)
+        let waits = Vec::<String>::new;
+        let before = |what: &str| vec![what.to_string()];
+        assert_eq!(
+            came,
+            [
+                ("present", (before("shop's view, for r1"), before("ok: []"))),
+                ("ask", (before("the question \"Really?\""), waits())),
+                (
+                    "pick_files",
+                    (before("the question \"add to @alice\""), waits())
+                ),
+                (
+                    "save_file",
+                    (before("the question \"where to keep a file\""), waits())
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn with_a_broker_of_its_own_yes_given_beforehand_answers_no_question_that_no_view_asked_for() {
+        // `clpsi open --yes --private`: the person's word, given beforehand, for what THEY ask for.
+        let (mut driver, plugin, view, _home) = at_its_own_screen("own-yes");
+        driver.terminal(0).unattended = Some(Unattended { approve: true });
+        // A plugin that merely runs asks a question of its own wording: `--yes` does not answer it.
+        the_plugin_asks(&mut driver, &plugin, None, 61);
+        assert_eq!(
+            came_of(&mut driver, &plugin, 61),
+            (Vec::new(), nobody_is_here_to("be asked: Really?")),
+            "nobody's question is not answered with the first choice"
+        );
+        // The same question inside the view's own open request: answered by `--yes`, as it always was.
+        let serving = the_view_asks(&mut driver, &plugin, &view, 0);
+        the_plugin_asks(&mut driver, &plugin, Some(serving), 62);
+        assert_eq!(
+            came_of(&mut driver, &plugin, 62),
+            (Vec::new(), vec!["ok: [0, 0, 0, 0]".to_string()])
         );
     }
 
@@ -8393,7 +9116,7 @@ pub(crate) mod tests {
             .unwrap()
             .request;
         // Mall's plugin asks the other two as it asked shop's.
-        let mut asked = |driver: &mut Driver, to: &str, plugin: &Fake, number: u64| -> u64 {
+        let asked = |driver: &mut Driver, to: &str, plugin: &Fake, number: u64| -> u64 {
             mall.will_say(Envelope {
                 instance: mall.instance(),
                 request: number,
@@ -9043,11 +9766,38 @@ pub(crate) mod tests {
         // `clpsi shop upload a.txt b.txt -o out/`
         driver.terminal(0).given_files = Some(vec![dir.join("a.txt"), dir.join("b.txt")]);
         driver.terminal(0).given_save = Some(dir.clone());
+        // THEY ARE NAMED FOR THE REQUEST THE COMMAND MAKES. A plugin that serves no request (a task of its
+        // own, while the command runs) and asks first is handed neither: both stay for the command's.
+        let (pick, save) = ((options(true),), ("x.pdf".to_string(),));
+        asks_host(&mut driver, &plugin, "shop", None, 18, "pick_files", &pick);
+        asks_host(&mut driver, &plugin, "shop", None, 19, "save_file", &save);
+        assert_eq!(
+            (
+                came_of(&mut driver, &plugin, 18).1,
+                came_of(&mut driver, &plugin, 19).1,
+                driver.term(0).given_files.is_some() && driver.term(0).given_save.is_some()
+            ),
+            (
+                nobody_is_here_to("choose a file: name it on the command line"),
+                nobody_is_here_to("say where to keep the file: name the place with -o"),
+                true
+            )
+        );
+        // The command's request, made as the app's view would (`crate::reflect::Plugin::call`).
+        driver.stand_in("shop");
+        driver.broker.request_as(
+            &psibase_client_plugin::envelope::view_address("shop"),
+            "shop",
+            "cmd_upload",
+            vec![],
+        );
+        driver.settle();
+        let serving = Some(plugin.got().last().unwrap().request);
         asks_host(
             &mut driver,
             &plugin,
             "shop",
-            None,
+            serving,
             20,
             "pick_files",
             &(options(true),),
@@ -9077,7 +9827,7 @@ pub(crate) mod tests {
             &mut driver,
             &plugin,
             "shop",
-            None,
+            serving,
             22,
             "pick_files",
             &(options(true),),
@@ -9088,7 +9838,7 @@ pub(crate) mod tests {
             &mut driver,
             &plugin,
             "shop",
-            None,
+            serving,
             23,
             "save_file",
             &("../../x/report.pdf".to_string(),),
@@ -9119,7 +9869,7 @@ pub(crate) mod tests {
             &mut driver,
             &plugin,
             "shop",
-            None,
+            serving,
             26,
             "pick_files",
             &(options(false),),

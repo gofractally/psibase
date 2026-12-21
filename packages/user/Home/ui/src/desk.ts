@@ -7,12 +7,14 @@
 //
 // WHAT IS KEPT, in this origin's local storage, PER ACCOUNT: which apps are
 // open, in the order they were opened, where each was (its last route), and
-// the account's favourite apps once it has edited them, and the welcome it
-// is in the middle of. An account never sees another's.
+// the welcome it is in the middle of. An account never sees another's. (What
+// a device kept of the stars of before is carried as it is: `favs`, below.)
 
 /** An account's name, and so a label of a host name: nothing else is made into an address. */
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { type Approved, cleanApproved } from "./hosts-core";
+import { keptLayout } from "./launcher-kept";
+import type { Layout } from "./launcher-layout";
 
 const ACCOUNT = appNamePattern;
 export const isApp = (name: unknown): name is string => typeof name === "string" && ACCOUNT.test(name) && !name.endsWith("-");
@@ -64,7 +66,7 @@ export const address = (app: string, path = "/") => `/@${app}${isRoute(path) ? p
 export const originOf = (app: string, where: { protocol: string; host: string }) =>
     `${where.protocol}//${app}.${where.host.slice(where.host.indexOf(".") + 1)}`;
 
-/** The most favourites that are kept. */
+/** The most stars that were kept (the stars of before: starred.ts). */
 export const MAX_FAVS = 24;
 
 export interface Desk {
@@ -73,8 +75,9 @@ export interface Desk {
     /** Where each was: its last route. */
     routes: Record<string, string>;
     /**
-     * The account's favourite apps, in the order it starred them, ONCE IT HAS EDITED THE LIST. Absent: it never has,
-     * and every app the network has is shown (`favouritesOf`). Kept on this device only, as the rest of the desk is.
+     * THE STARS OF BEFORE, where this device kept them before the account had settings (the network's panel listed
+     * "favourite" apps until 2026-12-20; it lists the open apps now, net-panel.ts). NOTHING READS THEM AND NOTHING
+     * CHANGES THEM any more: they are carried as they were kept, so that keeping the desk does not take them away.
      */
     favs?: string[];
     /** The welcome this account is in the middle of, if any (`Welcome`, below). */
@@ -252,6 +255,15 @@ export const welcomeOnStart = (pathname: string, search: string, who: string, ke
  */
 export const ownPagePaints = (known: { welcome: WelcomeKnown; storeSilent: boolean }): "ground" | "landing" => (known.welcome === "undecided" && !known.storeSilent ? "ground" : "landing");
 
+/**
+ * WHETHER THE STAGE STAYS PLAIN FOR AN APP THAT WAITS FOR THE STORE'S WORD (an address named it on a visit after the
+ * first: the store alone says whether it is still the account's). ONLY WHILE THE STORE HAS NEITHER ANSWERED NOR
+ * FAILED: a store that cannot be reached, or whose plugin could not start, never leaves the stage plain. The landing
+ * page is shown then, with the store's reason and "Try again" in the list's own place, and everything else of Home.
+ */
+export const waitsPlain = (known: { pending: boolean; appsRead: boolean; dockRead: boolean; storeFailed: boolean }): boolean =>
+    known.pending && known.appsRead && !known.dockRead && !known.storeFailed;
+
 /** The desk of `account`, made if there was none. */
 export const deskOf = (stored: Stored, account: string): Desk => (stored.desks[account] ??= fresh());
 
@@ -276,27 +288,6 @@ export const leftTheList = (desk: Desk, loaded: Iterable<string>, mayShow: (app:
     const gone = [...new Set([...loaded, ...desk.open, ...Object.keys(desk.routes)])].filter((app) => !mayShow(app));
     for (const app of gone) closed(desk, app);
     return gone;
-};
-
-/**
- * THE FAVOURITES THE NETWORK'S PANEL SHOWS, of the apps this network has (`installed`, in the dock's order): the
- * account's own list where it has edited one, less what is no longer installed; EVERY installed app until then, so
- * that a new account finds each app once without looking for it.
- */
-export const favouritesOf = (desk: Pick<Desk, "favs">, installed: readonly string[]): string[] =>
-    desk.favs === undefined ? [...installed] : desk.favs.filter((app) => installed.includes(app));
-
-/** Whether `app` is one of them. */
-export const isFavourite = (desk: Pick<Desk, "favs">, app: string): boolean => desk.favs === undefined || desk.favs.includes(app);
-
-/**
- * The star beside `app` was pressed: it leaves the list or joins its end. The first edit writes the list down as it
- * was shown (every installed app), so that taking one star away leaves the others.
- */
-export const toggleFavourite = (desk: Desk, app: string, installed: readonly string[]) => {
-    if (!isApp(app) || !installed.includes(app)) return;
-    const list = desk.favs ?? [...installed];
-    desk.favs = (list.includes(app) ? list.filter((a) => a !== app) : [...list, app]).slice(0, MAX_FAVS);
 };
 
 /**
@@ -422,8 +413,10 @@ export const partedNote = (who: string, device: string): { said: string; hint: s
 
 /**
  * WHAT THE DOCK KEEPS AS THE ACCOUNT'S SETTINGS (common-lib `settings.ts`: a sealed file of the user's own, with a
- * copy on the device): how things look, and the favourite apps. `favourites` absent: the account never edited the
- * list (`favouritesOf`).
+ * copy on the device): how things look, the home screen as the person arranged it, and what each app may do.
+ * `favourites`: THE STARS OF BEFORE (the apps the person starred, in the order they starred them; absent: they never
+ * edited that list). Read for one thing, the order of a home screen that was never arranged (starred.ts `seeded`),
+ * and written by nothing.
  */
 export interface HomeSettings {
     appearance: "dark" | "auto" | "light";
@@ -453,6 +446,13 @@ export interface HomeSettings {
      * (What the person ALLOWED is not here: it is a line of the supervisor's list, on this device.)
      */
     hostsRefused?: Approved;
+    /**
+     * THE HOME SCREEN AS THE PERSON ARRANGED IT (launcher-layout.ts): pages of apps and folders, in order; the same
+     * on every device of theirs. Absent: never arranged (every app on the first page, in the store's order). It is
+     * held to the apps the account has NOW each time it is shown (`reconcile`), and that is never written: only the
+     * person's own arranging is (main.ts `drawLauncher`, once when they are done).
+     */
+    launcher?: Layout;
 }
 /** Whether `app`'s page may bring up another app's approval page: the account's word; an app that is not named may. */
 export const mayAsk = (settings: Pick<HomeSettings, "asks"> | undefined, app: string): boolean => settings?.asks?.[app] ?? true;
@@ -502,6 +502,7 @@ export const cleanSettings = (values: Record<string, unknown>): Partial<HomeSett
     ...(cleanReach(values.media) ? { media: cleanReach(values.media) } : {}),
     ...(cleanReach(values.asks) ? { asks: cleanReach(values.asks) } : {}),
     ...(cleanApproved(values.hostsRefused, isApp) ? { hostsRefused: cleanApproved(values.hostsRefused, isApp) } : {}),
+    ...(keptLayout(values.launcher, isApp) ? { launcher: keptLayout(values.launcher, isApp) } : {}),
 });
 
 /**

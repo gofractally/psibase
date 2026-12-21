@@ -30,7 +30,11 @@ const FILE_ID: &str = "bafybeidxyp5rabiw4wmk6oz7tdprglbfkvpwbw3toyccyns5n2ohbihy
 
 struct Host {
     store: Store,
-    /// The file store: chunks by hash, nodes (their children), alice's top folder.
+    /// The file store: chunks by hash, nodes (their children), and the top
+    /// folder of ONE account: who is signed in, or alice where nobody is.
+    /// The account's number: the store finds an account by its number,
+    /// whichever text of it a query names (its name, or `#...`).
+    owner: u64,
     chunks: BTreeMap<Digest, Vec<u8>>,
     nodes: BTreeMap<Digest, Vec<Digest>>,
     files: BTreeMap<String, (String, u64)>,
@@ -99,10 +103,16 @@ fn arg(query: &str, name: &str) -> String {
     query[at..].split('"').next().unwrap().to_string()
 }
 
+/// An account's number.
+fn number(name: &str) -> u64 {
+    psibase::AccountNumber::from_exact(name).unwrap().value
+}
+
 impl Host {
     fn start(user: &str) -> Host {
         broker::reset();
         let mut host = Host {
+            owner: number(if user.is_empty() { "alice" } else { user }),
             store: Store::default(),
             chunks: BTreeMap::new(),
             nodes: BTreeMap::new(),
@@ -220,7 +230,10 @@ impl Host {
             format!(r#"{{"tiers":{}}}"#, serde_json::to_string(&tiers).unwrap())
         } else if query.contains("folder(") {
             let path = arg(query, "path");
-            if arg(query, "account") != "alice" || !self.folders.contains(&path) {
+            if psibase::AccountNumber::from_exact(&arg(query, "account")).map_or(0, |a| a.value)
+                != self.owner
+                || !self.folders.contains(&path)
+            {
                 r#"{"folder":null}"#.to_string()
             } else {
                 let prefix = if path == "/" {
@@ -1918,6 +1931,129 @@ fn the_commands_upload_list_publish_and_keep_and_say_what_they_did_in_lines() {
         )
         .unwrap_err()
         .contains("alice has no file /none.bin"));
+}
+
+// ------------------------------ an account whose name does not fit its number
+//
+// gofractally/psibase#2718 item 9. An account is a NUMBER. A name that does
+// not fit the number is hashed: the number's own text is `#` and 13
+// characters, and is never the name. The host signs the plugin in with the
+// NAME; a folder's account, made canonical, is the text of its NUMBER. Whose
+// a folder is, is therefore said by comparing numbers.
+
+/// The names of issue 2718's rule: one that is hashed, one that reads back.
+const HASHED: &str = "tkbznonku";
+const READABLE: &str = "tkaghnhqw";
+/// Another account whose name is hashed.
+const OTHER_HASHED: &str = "mhcfhrdpw";
+
+/// The text of an account's number: `#...` for a hashed one.
+fn written(name: &str) -> String {
+    psibase::AccountNumber::from_exact(name)
+        .unwrap()
+        .to_string()
+}
+
+/// What the tests below take of the three names, asked of the names coder.
+fn the_names_are_what_the_tests_take_them_for() {
+    for name in [HASHED, OTHER_HASHED] {
+        assert!(
+            written(name).starts_with('#') && written(name) != name,
+            "{name} is written {}",
+            written(name)
+        );
+    }
+    assert_eq!(written(READABLE), READABLE);
+    assert_ne!(number(HASHED), number(OTHER_HASHED));
+}
+
+/// THE FAULT THIS CATCHES (`open_folder`): whose a folder is decided by
+/// comparing the TEXT of the folder's account with the name signed in
+/// with. For an account whose name is hashed the two are different texts
+/// of one account, so its own folder, opened by its name (as an address
+/// of the page names it: `@tkbznonku/docs`), was shown as somebody
+/// else's: no "new folder", no upload, no rename, and nothing followed.
+#[test]
+fn an_accounts_own_folder_named_by_its_name_is_its_own_whether_or_not_the_name_is_hashed() {
+    the_names_are_what_the_tests_take_them_for();
+    for user in [READABLE, HASHED] {
+        let mut host = Host::start(user);
+        // Unnamed: the signed-in account's.
+        let unnamed: Opened = host.ok(
+            "open_folder",
+            psio::to_pssz(&(String::new(), "/".to_string())),
+        );
+        assert!(unnamed.found && unnamed.mine, "{user}: {unnamed:?}");
+        // Named by the name it signed in with, and by the text of its number.
+        for named in [user.to_string(), written(user)] {
+            let opened: Opened = host.ok(
+                "open_folder",
+                psio::to_pssz(&(named.clone(), "/".to_string())),
+            );
+            assert!(opened.found, "{user} opened as {named}: {opened:?}");
+            assert!(
+                opened.mine,
+                "{user} opened its own folder as {named}, and it is not its own: {opened:?}"
+            );
+        }
+        // Another account's is not, hashed or not.
+        for other in [OTHER_HASHED, "bob"] {
+            let opened: Opened = host.ok(
+                "open_folder",
+                psio::to_pssz(&(other.to_string(), "/".to_string())),
+            );
+            assert!(!opened.mine, "{user} opened {other}: {opened:?}");
+        }
+    }
+    // Nobody signed in: nothing is anybody's own.
+    let mut host = Host::start("");
+    let opened: Opened = host.ok(
+        "open_folder",
+        psio::to_pssz(&("alice".to_string(), "/".to_string())),
+    );
+    assert!(opened.found && !opened.mine);
+}
+
+/// THE FAULT THIS CATCHES (`begin_upload`, the same comparison): an upload
+/// into the account's own files, named by its name (`--to @tkbznonku`),
+/// refused with "you are signed in as tkbznonku: only your own files can
+/// be changed (@me)" where the name is hashed.
+#[test]
+fn an_upload_to_the_accounts_own_files_named_by_its_name_is_taken_whether_or_not_the_name_is_hashed(
+) {
+    the_names_are_what_the_tests_take_them_for();
+    for user in [READABLE, HASHED] {
+        for (handle, named) in [(1, user.to_string()), (2, written(user))] {
+            let mut host = Host::start(user);
+            host.user_chooses(&[(handle, "a.txt", b"aaaa")]);
+            let lines = host
+                .command("cmd_upload", psio::to_pssz(&(Some(format!("@{named}")),)))
+                .unwrap_or_else(|refusal| {
+                    panic!("{user} uploads to @{named}, its own files: {refusal}")
+                });
+            // (Worded by the name signed in with, whichever text named it.)
+            assert_eq!(
+                lines.first().map(String::as_str),
+                Some(format!("1 file, 4 B, to @{user}: reading").as_str()),
+                "{lines:?}"
+            );
+            assert!(
+                lines.contains(&"stored a.txt  4 B".to_string()),
+                "{lines:?}"
+            );
+            assert!(host.files.contains_key("/a.txt"));
+        }
+        // Somebody else's files are not the user's to change, hashed or not.
+        let mut host = Host::start(user);
+        host.user_chooses(&[(1, "a.txt", b"aaaa")]);
+        for other in [OTHER_HASHED, "bob"] {
+            let refusal = host
+                .command("cmd_upload", psio::to_pssz(&(Some(format!("@{other}/x")),)))
+                .unwrap_err();
+            assert!(refusal.contains("only your own files"), "{refusal}");
+        }
+        assert!(host.submitted.is_empty() && host.files.is_empty());
+    }
 }
 
 /// THE FAULT THIS CATCHES: an interface added to the plugin that brings a

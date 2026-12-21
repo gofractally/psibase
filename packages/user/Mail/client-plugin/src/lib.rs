@@ -14,7 +14,9 @@
 //!   accounts' file for this account from THEIR files, and has the vault
 //!   give the secret of each box (`host::app_decap`: the plugin never has a
 //!   key). A letter counts only if it says it is from the account whose
-//!   files it was in, and to this account.
+//!   files it was in, and to this account: compared as accounts, by number
+//!   ([`letters::is_for`]), since the service says a hashed sender by the
+//!   text of its number and the letter says it by name.
 //! - READ STATE is a table on the device. Opening signs nothing.
 //!
 //! EVERY CALL IS THIS APP'S OWN VIEW'S (the page, the terminal view): what
@@ -90,8 +92,9 @@ fn files() -> files::apps::api::Proxy<Remote> {
 
 /// `notify(to)`.
 pub fn notify_action(to: &str) -> Result<Vec<u8>> {
-    let to = letters::number_of(to).ok_or_else(|| Error::new("not an account's name"))?;
-    Ok(psio::to_pssz(&(to,)))
+    // (The receiver by its NUMBER, whichever way it was written.)
+    let to = letters::account(to).ok_or_else(|| Error::new("not an account's name"))?;
+    Ok(psio::to_pssz(&(to.value,)))
 }
 
 pub fn notices_query(after: &str) -> String {
@@ -124,6 +127,8 @@ fn data(answer: &str) -> Result<Value> {
 }
 
 /// One page of `notices`: who left one, and where the next page starts (None: that was the last).
+/// The service says an account by the text of its NUMBER: a name, or `#` and 13 characters for a
+/// hashed account ([`letters::account`] reads both).
 pub fn read_notices(answer: &str) -> Result<(Vec<String>, Option<String>)> {
     let data = data(answer)?;
     let page = &data["notices"];
@@ -133,7 +138,7 @@ pub fn read_notices(answer: &str) -> Result<(Vec<String>, Option<String>)> {
         .iter()
         .map(|name| {
             name.as_str()
-                .filter(|name| letters::number_of(name).is_some())
+                .filter(|name| letters::account(name).is_some())
                 .map(str::to_string)
                 .ok_or_else(|| bad("from is not an account's name"))
         })
@@ -145,7 +150,7 @@ pub fn read_notices(answer: &str) -> Result<(Vec<String>, Option<String>)> {
         true => Some(
             page["endCursor"]
                 .as_str()
-                .filter(|name| letters::number_of(name).is_some())
+                .filter(|name| letters::account(name).is_some())
                 .ok_or_else(|| bad("endCursor is not an account's name"))?
                 .to_string(),
         ),
@@ -216,11 +221,10 @@ impl ApiHandler for Mail {
         // WHO LEFT A NOTICE, and each one's file for this account, from THEIR files.
         let mut boxes: Vec<(String, Vec<u8>)> = Vec::new();
         let mut unopened = 0u32;
+        // (This account's file in each sender's files: named from its NUMBER, however the host writes it.)
+        let path = api::outbox_path(&user).ok_or_else(|| Error::new("not an account"))?;
         for from in senders().await? {
-            let Some(bytes) = files()
-                .app_read_of(from.clone(), api::outbox_path(&user))
-                .await?
-            else {
+            let Some(bytes) = files().app_read_of(from.clone(), path.clone()).await? else {
                 continue;
             };
             match psio::from_pssz::<Outbox>(&bytes) {
@@ -271,7 +275,12 @@ impl ApiHandler for Mail {
         };
         let mut boxes: Vec<(String, Vec<u8>)> = Vec::new();
         for entry in entries.into_iter().filter(|entry| entry.kind == "file") {
-            let Some(bytes) = files().app_read(api::outbox_path(&entry.name)).await? else {
+            // WHOSE FILE IT IS, from its name; a file no account's letters are in is not read.
+            let Some(to) = api::outbox_account(&entry.name) else {
+                continue;
+            };
+            let path = format!("{}/{}", api::OUT_FOLDER, entry.name);
+            let Some(bytes) = files().app_read(path).await? else {
                 continue;
             };
             if let Ok(outbox) = psio::from_pssz::<Outbox>(&bytes) {
@@ -279,7 +288,7 @@ impl ApiHandler for Mail {
                     outbox
                         .letters
                         .into_iter()
-                        .map(|sealed| (entry.name.clone(), sealed.own_box)),
+                        .map(|sealed| (to.clone(), sealed.own_box)),
                 );
             }
         }
@@ -359,7 +368,7 @@ impl ApiHandler for Mail {
             transaction.submit().await?;
         }
         // THE FILE for this receiver, with the letter added: one write.
-        let path = api::outbox_path(&to);
+        let path = api::outbox_path(&to).ok_or_else(|| Error::new("not an account's name"))?;
         let held = files().app_read(path.clone()).await?;
         let file = letters::added(held.as_deref(), sealed).map_err(Error::new)?;
         files().app_write(path, file).await?;

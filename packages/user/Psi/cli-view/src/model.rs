@@ -41,9 +41,14 @@ pub struct Pool {
     /// The bonds it sells, and how many of them rolled over into it.
     pub bonds: u64,
     pub carried: u64,
+    /// Psi a bond, rounded down; 0 with `price_tiny`: something, and
+    /// less than the smallest unit.
     pub price: u64,
-    /// What a bond earns a year at that price, in hundredths of a percent.
+    pub price_tiny: bool,
+    /// What a bond earns a year, in hundredths of a percent; with
+    /// `yearly_at_least`: the most the plugin says, and it earns that or more.
     pub yearly: Option<u64>,
+    pub yearly_at_least: bool,
     pub matures_at: u64,
 }
 
@@ -55,7 +60,10 @@ pub struct Today {
     /// The psi it sells, and how much of it rolled over into it.
     pub psi: u64,
     pub carried: u64,
+    /// Btc a psi, rounded down; 0 with `price_tiny`: something, and less
+    /// than the smallest unit.
     pub price: u64,
+    pub price_tiny: bool,
     pub ends_at: u64,
 }
 
@@ -81,6 +89,8 @@ pub struct Line {
 pub struct Public {
     pub token: u32,
     pub btc: u32,
+    /// The seconds from one closing to the next.
+    pub period: u64,
     pub precision: u8,
     pub btc_precision: u8,
     pub reserves: u64,
@@ -158,11 +168,18 @@ pub enum Quote {
         room: u64,
         fits: bool,
         price: u64,
+        price_tiny: bool,
         yearly: Option<u64>,
+        yearly_at_least: bool,
         bonds: u64,
     },
     /// Btc into this day's pool.
-    Psi { day: u32, price: u64, psi: u64 },
+    Psi {
+        day: u32,
+        price: u64,
+        price_tiny: bool,
+        psi: u64,
+    },
 }
 
 /// A line that can be pointed at: what a key then acts on.
@@ -217,6 +234,8 @@ pub enum Kind {
     Bold,
     Good,
     Bad,
+    /// What a person must not miss and is no fault: the test calendar.
+    Warn,
     /// An account's name: the one style kept for names.
     Name,
 }
@@ -345,6 +364,65 @@ pub fn left(now: u64, then: u64) -> String {
         3_600..=86_399 => format!("in {}h {:02}m", s / 3_600, s % 3_600 / 60),
         _ => format!("in {}d {}h", s / 86_400, s % 86_400 / 3_600),
     }
+}
+
+/// A price as it is said: one that is something and rounds to nothing
+/// in the token's places (`tiny`, the plugin's word) as less than the
+/// smallest unit, `<0.0001`, the way `share` says `<0.1%`.
+pub fn price_said(units: u64, tiny: bool, places: u8) -> String {
+    match tiny {
+        true => format!("<{}", amount(1, places)),
+        false => amount(units, places),
+    }
+}
+
+/// What a bond earns a year, as it is said: hundredths of a percent, and
+/// where the plugin says the figure is the most it says (`at_least`),
+/// that it is that or more: `≥` in a column, the words in a sentence.
+pub fn yearly_said(hundredths: u64, at_least: bool, words: bool) -> String {
+    format!(
+        "{}{}%",
+        match (at_least, words) {
+            (false, _) => "",
+            (true, false) => "≥",
+            (true, true) => "at least ",
+        },
+        amount(hundredths, 2)
+    )
+}
+
+/// The length of a lunar month in seconds: the calendar psi closes its
+/// bond pools by where a chain was started with no other (the service's
+/// `psi_core::PERIOD`).
+pub const MOON: u64 = 2_551_443;
+
+/// A length of time in words: `10 minutes`, `16.67 minutes`, `29.53 days`.
+pub fn length_of(seconds: u64) -> String {
+    let (per, unit) = match seconds {
+        0..=119 => (1, "second"),
+        120..=7_199 => (60, "minute"),
+        7_200..=172_799 => (3_600, "hour"),
+        _ => (86_400, "day"),
+    };
+    // To two places, without the zeros that say nothing.
+    let hundredths = (u128::from(seconds) * 100 + per / 2) / per;
+    let (whole, part) = (hundredths / 100, hundredths % 100);
+    let figure = match (part, part % 10) {
+        (0, _) => whole.to_string(),
+        (_, 0) => format!("{whole}.{}", part / 10),
+        _ => format!("{whole}.{part:02}"),
+    };
+    format!(
+        "{figure} {unit}{}",
+        if hundredths == 100 { "" } else { "s" }
+    )
+}
+
+/// What the screen says where the chain was started with a calendar
+/// that is not the moon's (a test chain that cannot wait a month); none
+/// on a network that closes at each full moon.
+pub fn test_calendar(period: u64) -> Option<String> {
+    (period != MOON).then(|| format!("Test calendar: a closing every {}", length_of(period)))
 }
 
 fn moons(term: u8) -> String {
@@ -512,7 +590,9 @@ impl Model {
                     room: q.room,
                     fits: q.fits,
                     price: q.price,
+                    price_tiny: q.price_tiny,
                     yearly: q.yearly,
+                    yearly_at_least: q.yearly_at_least,
                     bonds: q.bonds,
                 }),
                 _ => None,
@@ -521,6 +601,7 @@ impl Model {
                 Ok((_, _, Some(data), _)) => data.quote_btc.map(|q| Quote::Psi {
                     day: q.day,
                     price: q.price,
+                    price_tiny: q.price_tiny,
                     psi: q.psi,
                 }),
                 _ => None,
@@ -545,7 +626,9 @@ impl Model {
                 room,
                 fits,
                 price,
+                price_tiny,
                 yearly,
+                yearly_at_least,
                 bonds,
             } if *closing == open.closing => Some(match (*fits, *room) {
                 (false, 0) => ("The pool is full.".to_string(), false),
@@ -554,9 +637,12 @@ impl Model {
                     format!(
                         "As the pool stands: ≈ {} bonds at {} psi a bond{}.",
                         psi(*bonds),
-                        psi(*price),
+                        price_said(*price, *price_tiny, p.precision),
                         yearly
-                            .map(|hundredths| format!(", {}% a year", amount(hundredths, 2)))
+                            .map(|hundredths| format!(
+                                ", {} a year",
+                                yearly_said(hundredths, *yearly_at_least, true)
+                            ))
                             .unwrap_or_default()
                     ),
                     true,
@@ -565,12 +651,13 @@ impl Model {
             Quote::Psi {
                 day,
                 price,
+                price_tiny,
                 psi: buys,
             } if open.today.as_ref().is_some_and(|t| t.day == *day) => Some((
                 format!(
                     "As the pool stands: ≈ {} psi at {} btc a psi.",
                     psi(*buys),
-                    amount(*price, p.btc_precision)
+                    price_said(*price, *price_tiny, p.btc_precision)
                 ),
                 true,
             )),
@@ -612,6 +699,7 @@ impl Model {
                 self.public = Some(Public {
                     token: config.token,
                     btc: config.btc,
+                    period: u64::from(config.period),
                     precision: config.precision,
                     btc_precision: config.btc_precision,
                     reserves: totals.reserves,
@@ -629,7 +717,9 @@ impl Model {
                                 bonds: p.bonds,
                                 carried: p.carried,
                                 price: p.price,
+                                price_tiny: p.price_tiny,
                                 yearly: p.yearly,
+                                yearly_at_least: p.yearly_at_least,
                                 matures_at: p.matures_at,
                             })
                             .collect(),
@@ -639,6 +729,7 @@ impl Model {
                             psi: t.psi,
                             carried: t.carried,
                             price: t.price,
+                            price_tiny: t.price_tiny,
                             ends_at: t.ends_at,
                         }),
                     }),
@@ -883,14 +974,14 @@ impl Model {
                     .is_some_and(|b| self.now >= b.matures_at)
                 {
                     true => {
-                        "r redeem for psi   t take out to your balance (type an amount for less)"
+                        "r redeem for psi, to your balance   t take out to your balance (type an amount for less)"
                     }
                     false => "t take out to your balance (type an amount for less)",
                 }
             }
             Some(Target::Bid(closing, term)) => match self.bid(closing, term) {
                 Some(bid) if self.now >= bid.matures_at => {
-                    "r redeem for psi   c take the bonds as tokens"
+                    "r redeem for psi, to your balance   c take the bonds as tokens"
                 }
                 Some(bid) if self.now > bid.closes_at => "c take the bonds as tokens",
                 _ => "nothing to do until the pool closes",
@@ -1104,8 +1195,14 @@ impl Model {
             Ok(()) => Ok(match ask {
                 Ask::Bid { .. } | Ask::BidBtc { .. } => "Paid in.",
                 Ask::Claim { .. } => "The bonds are yours, as tokens held at psi.",
-                Ask::Redeem { .. } | Ask::RedeemBonds { .. } => "Redeemed for psi, held at psi.",
-                Ask::ClaimDay { .. } => "The day's psi is yours, held at psi.",
+                // (Into the person's own balance where their wallet lets it or
+                // they said yes there; otherwise held at psi. True of both.)
+                Ask::Redeem { .. } | Ask::RedeemBonds { .. } => {
+                    "Redeemed. The psi is in your balance, or held at psi if you said no."
+                }
+                Ask::ClaimDay { .. } => {
+                    "The day's psi is yours: in your balance, or held at psi if you said no."
+                }
                 Ask::PayLine { .. } => "The line was paid what it was due.",
                 Ask::TakeOut { .. } => "Moved to your balance.",
                 Ask::Leave => "",
@@ -1177,14 +1274,20 @@ pub fn lines(model: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
 
     if let Some(open) = &public.open {
         rows.push(row(Kind::Plain, ""));
-        rows.push(row(
+        let mut closes = row(
             Kind::Head,
             format!(
                 "Bond pools   close {} UTC, {}",
                 when(open.closes_at),
                 left(now, open.closes_at)
             ),
-        ));
+        );
+        // (A chain started with a calendar of its own: said where the closing is, so that "in 4m" beside a
+        // full moon a week away is not read as the network's.)
+        if let Some(words) = test_calendar(public.period) {
+            closes.parts.push((Kind::Warn, format!("   {words}")));
+        }
+        rows.push(closes);
         rows.push(row(
             Kind::Dim,
             format!(
@@ -1202,13 +1305,13 @@ pub fn lines(model: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
                     moons(pool.term),
                     psi(pool.bonds),
                     psi(pool.paid),
-                    match pool.price {
-                        0 => "-".to_string(),
-                        price => psi(price),
+                    match (pool.price, pool.price_tiny) {
+                        (0, false) => "-".to_string(),
+                        (price, tiny) => price_said(price, tiny, places),
                     },
                     match pool.yearly {
                         None => "-".to_string(),
-                        Some(hundredths) => format!("{}%", amount(hundredths, 2)),
+                        Some(hundredths) => yearly_said(hundredths, pool.yearly_at_least, false),
                     },
                     mine.map(psi).unwrap_or_default()
                 ))],
@@ -1259,8 +1362,11 @@ pub fn lines(model: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
                 },
                 btc(today.btc)
             );
-            if today.price != 0 {
-                text.push_str(&format!("   {} btc a psi", btc(today.price)));
+            if today.price != 0 || today.price_tiny {
+                text.push_str(&format!(
+                    "   {} btc a psi",
+                    price_said(today.price, today.price_tiny, btc_places)
+                ));
             }
             if let Some(mine) = mine {
                 text.push_str(&format!("   yours {}", btc(mine)));

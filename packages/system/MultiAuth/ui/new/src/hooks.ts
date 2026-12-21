@@ -65,8 +65,9 @@ export type NameRule = {
 export type Draft = { name: string; people: string[]; needed: number };
 
 /**
- * Something that waits for approval in a shared account: A NOTICE OF IT, and no more. What it would send is not
- * here: the account's own page shows that, as its service describes it, and takes the approval (`review`).
+ * Something that waits in a shared account, for approval or (approved) to be sent: A NOTICE OF IT, and no more.
+ * What it would send is not here: the account's own page shows that, as its service describes it, and takes the
+ * approval and the send (`review`).
  */
 export type Waiting = {
     id: number;
@@ -77,6 +78,10 @@ export type Waiting = {
     needed: number;
     /** The person can still approve it. */
     yours: boolean;
+    /** It has the approvals it needs: it waits to be sent. */
+    ready: boolean;
+    /** The person may send it: it is ready, and they are one who may propose or approve. */
+    sendable: boolean;
 };
 
 /** A shared account the person is in. */

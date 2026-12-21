@@ -302,7 +302,7 @@ impl<'a> Net<'a> {
     }
 
     /// Everything: the pages, the chain's events, each page's `sync`.
-    fn settle(&mut self, world: &World) {
+    fn settle(&mut self) {
         for _ in 0..200 {
             let mut any = self.step();
             for node in self.nodes.iter().filter(|node| node.open) {
@@ -593,14 +593,14 @@ fn a_message_over_a_channel_is_delivered_and_read_with_no_transaction_on_either_
 
     // NOT ONE TRANSACTION, by anybody, and nothing owed that would make one: no mail on the chain, no ack, no receipt.
     world.settle(&[&alice, &bob]);
-    net.settle(&world);
+    net.settle();
     assert_eq!(transactions(&world), before);
     assert_eq!(alice.status().pending + bob.status().pending, 0);
     assert!(world.chain(|chain| chain.mails.is_empty() && chain.refused.is_empty()));
     // Ten seconds later nothing falls back: everything was acknowledged.
     alice.wait(ACK_MS + 1);
     bob.wait(ACK_MS + 1);
-    net.settle(&world);
+    net.settle();
     assert_eq!(transactions(&world), before);
 }
 
@@ -629,7 +629,7 @@ fn with_no_ack_in_ten_seconds_the_same_envelope_goes_by_the_mailbox_and_a_copy_i
         "the timer itself asked for no transaction"
     );
     net.lose.clear();
-    net.settle(&world);
+    net.settle();
     assert_eq!(alice.applied().last().unwrap(), &["send"]);
     assert_ne!(alice.line(&conv, &id).state, "sending");
     // Bob drops the second copy by its id (and acknowledges the chain's row): one line.
@@ -646,7 +646,7 @@ fn with_no_ack_in_ten_seconds_the_same_envelope_goes_by_the_mailbox_and_a_copy_i
     let second = alice.send(&conv, "are you there");
     net.run();
     alice.wait(ACK_MS + 1);
-    net.settle(&world);
+    net.settle();
     assert_eq!(alice.line(&conv, &second).state, "sent");
     assert_eq!(world.chain(|chain| chain.inbox("bob").len()), 1);
     // He comes back and has it once.
@@ -887,7 +887,7 @@ fn where_there_is_no_introducer_the_chains_signal_introduces_and_each_step_is_a_
 
     // OPENING A CONVERSATION COSTS NOTHING: no hello is signalled for that.
     alice.info(&conv);
-    net.settle(&world);
+    net.settle();
     assert_eq!(
         (
             alice.transactions(),
@@ -900,7 +900,7 @@ fn where_there_is_no_introducer_the_chains_signal_introduces_and_each_step_is_a_
     // A message is sent: the hello rides in ITS transaction.
     let id = alice.send(&conv, "first, by the mailbox");
     assert_eq!(alice.applied().last().unwrap(), &["signal", "send"]);
-    net.settle(&world);
+    net.settle();
     assert_eq!((verified(&alice, "bob"), verified(&bob, "alice")), (1, 1));
     assert_eq!(channels(&alice)[0].via, "chain");
     assert_eq!(net.intro_blobs, [0, 0], "nothing went through the dock");
@@ -924,7 +924,7 @@ fn where_there_is_no_introducer_the_chains_signal_introduces_and_each_step_is_a_
     // From here on the channel carries: no transaction.
     let quiet = transactions(&world);
     let next = alice.send(&conv, "second, direct");
-    net.settle(&world);
+    net.settle();
     assert_eq!(
         (
             alice.line(&conv, &next).state.as_str(),

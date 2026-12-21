@@ -199,6 +199,11 @@ def copy_with_one_changed(source, directory, name, member, contents):
         json.dump(index, file)
     return result
 
+# test_staged_install: a package in the dependencies of none of the packages
+# the test boots (Minimal, Explorer, AuthSig), and its service's account.
+STAGED_PACKAGE = 'Base64'
+STAGED_ACCOUNT = 'base64'
+
 class TestPsibase(unittest.TestCase):
     @testutil.psinode_test
     def test_push(self, cluster):
@@ -804,19 +809,34 @@ class TestPsibase(unittest.TestCase):
         auth_sig.set_key('aaaaaaa123', key)
         a.wait(new_block())
 
-        a.run_psibase(['install', '-y'] + a.node_args() + ['Tokens', '--proposer', 'bbbbbbb123'])
+        # A package that the boot did not install, with a service account of
+        # its own. (It was Tokens, which Minimal brings with VirtualServer:
+        # nothing was proposed and the account was the boot's.)
+        self.staged_install(a, staged_tx, key, STAGED_PACKAGE, STAGED_ACCOUNT)
+
+    def staged_install(self, a, staged_tx, key, package, account):
+        exists = 'query { getAccount(accountName: "%s") { accountNum authService } }' % account
+        self.assertEqual(a.graphql('accounts', exists), {'getAccount': None})
+
+        a.run_psibase(['install', '-y'] + a.node_args() + [package, '--proposer', 'bbbbbbb123'])
         a.wait(new_block())
 
-        # This should be None because the transaction was only proposed
-        result = a.graphql('accounts', '''query { getAccount(accountName: "tokens") { accountNum authService } }''')
-        self.assertEqual(result, {'getAccount': None})
+        # The install was proposed: there is something to accept
+        staged = staged_tx.get_staged(proposer='bbbbbbb123')
+        self.assertTrue(staged, 'the install proposed nothing')
 
-        for tx in staged_tx.get_staged(proposer='bbbbbbb123'):
+        # Only proposed: the account is not there yet
+        self.assertEqual(a.graphql('accounts', exists), {'getAccount': None})
+
+        for tx in staged:
             staged_tx.accept('aaaaaaa123', tx, keys=[key])
 
         a.wait(new_block())
-        result = a.graphql('accounts', '''query { getAccount(accountName: "tokens") { accountNum authService } }''')
-        self.assertIsNotNone(result['getAccount'])
+        self.assertEqual(a.graphql('accounts', exists),
+                         {'getAccount': {'accountNum': account, 'authService': 'auth-delg'}})
+        # Its owner is the install's sender (root), not the one who proposed
+        owner = a.graphql('auth-delg', 'query { owner(account: "%s") { owner } }' % account)
+        self.assertEqual(owner, {'owner': {'owner': 'root'}})
 
     @testutil.psinode_test
     def test_boot_with_key(self, cluster):

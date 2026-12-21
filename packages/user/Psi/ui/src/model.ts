@@ -16,6 +16,7 @@ import type { PoolsData } from "./generated/pools.pql";
 import type { PublicData } from "./generated/public.pql";
 import type { QuoteData } from "./generated/quote.pql";
 import type { SupplyData } from "./generated/supply.pql";
+import { lengthOf } from "./format";
 import { type Answer, WAITING } from "./live";
 
 export type Config = NonNullable<PublicData["config"]>;
@@ -136,6 +137,18 @@ export const bidState = (bid: Pick<Bid, "closesAt" | "maturesAt">, now: number):
 
 /** The mean length of the moon's month, in seconds: what a moon is on a network that keeps the real calendar. */
 export const MOON = 2551443;
+/**
+ * WHAT IS SAID OF A CALENDAR THAT IS NOT THE MOON'S (a chain started with one of its own, which cannot wait a month:
+ * a closing every few minutes): the short sentence beside the badge "Test calendar", and what its "i" adds. Nothing
+ * on a network that closes at each full moon.
+ */
+export const testCalendar = (config: Pick<Config, "period" | "day">): { words: string; more: string } | undefined =>
+    config.period === MOON
+        ? undefined
+        : {
+              words: `a closing every ${lengthOf(config.period)}, not at the full moon`,
+              more: `A real network closes its bond pools at each full moon. This one was started with a calendar of its own, for testing.${config.day === 86400 ? "" : ` A day here is ${lengthOf(config.day)}.`}`,
+          };
 /** A full moon: 2026-12-24 01:28 UTC, the closing the real calendar counts from. */
 export const FULL_MOON = 1798075680;
 /**
@@ -199,9 +212,11 @@ export const DONE: Record<Ask["do"], string> = {
     bid: "Paid in.",
     bid_btc: "Paid in.",
     claim: "The bonds are yours, as tokens held at psi.",
-    redeem: "Redeemed for psi, held at psi.",
-    redeem_bonds: "Redeemed for psi, held at psi.",
-    claim_day: "The day's psi is yours, held at psi.",
+    // (What psi pays goes to the person's own balance where their Wallet lets it, or where they said yes when the
+    // Wallet asked; otherwise it is held at psi. The plugin's answer does not say which: the sentence is true of both.)
+    redeem: "Redeemed. The psi is in your balance, or held at psi if you said no.",
+    redeem_bonds: "Redeemed. The psi is in your balance, or held at psi if you said no.",
+    claim_day: "The day's psi is yours: in your balance, or held at psi if you said no.",
     pay_line: "The line was paid what it was due.",
     take_out: "Moved to your balance.",
     accept: "psi is accepted.",

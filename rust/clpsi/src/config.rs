@@ -90,17 +90,96 @@ pub struct Session {
 }
 
 impl Session {
+    /// The home's kept session.
+    ///
+    /// A SESSION WHOSE USER IS NOT AN ACCOUNT'S NAME IS NOBODY'S. A sign-in
+    /// takes an account's name and nothing else, and this file is one
+    /// anybody can write by hand: a user that is the text of an account's
+    /// number (`#...`) would make that one account two users on this
+    /// terminal, the name's and the number's. Such a session is read as
+    /// not signed in: no user, no token, no key; its network and its chain
+    /// as they are written. The file is left as it is, and nothing is said.
     pub fn load(home: &Home) -> Session {
-        fs::read(home.path("session.json"))
+        let mut session: Session = fs::read(home.path("session.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if session.names_no_account() {
+            session.user = None;
+            session.token = None;
+            session.key = None;
+        }
+        session
     }
 
+    /// Whether somebody is signed in under a text that is no account's name.
+    pub fn names_no_account(&self) -> bool {
+        self.user
+            .as_deref()
+            .is_some_and(|user| user.parse::<psibase::AccountName>().is_err())
+    }
+
+    /// Writes the home's session, AND TELLS THE HOME'S BROKER PROCESSES
+    /// THAT IT WAS WRITTEN ([`crate::brokerd::session_written`]). Every
+    /// writer of the file goes through here (`clpsi login`, `logout`, a
+    /// terminal's own process after a sign-in or a sign-out), so none
+    /// forgets to: the terminals of a broker process show a change made
+    /// elsewhere at once, and nobody reads this file on a clock.
     pub fn save(&self, home: &Home) -> Result<()> {
         write_private(
             &home.path("session.json"),
             &serde_json::to_vec_pretty(self)?,
-        )
+        )?;
+        crate::brokerd::session_written(home);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn home(name: &str) -> Home {
+        let dir =
+            std::env::temp_dir().join(format!("clpsi-config-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Home(dir)
+    }
+
+    /// A session.json as it is after a sign-in as `user`: what was loaded from it.
+    fn kept(home: &Home, user: &str) -> Session {
+        let bytes = format!(
+            r#"{{"api":"https://localhost:1","proxy":null,"ca":null,"chain":"c0ffee","user":"{user}","token":"a-token","key":"k1"}}"#
+        );
+        fs::write(home.path("session.json"), bytes).unwrap();
+        Session::load(home)
+    }
+
+    #[test]
+    fn a_kept_session_whose_user_is_no_accounts_name_is_read_as_not_signed_in() {
+        let home = home("by-number");
+        // By name: loaded as it is.
+        let session = kept(&home, "tkbznonku");
+        assert_eq!(
+            (
+                session.user.as_deref(),
+                session.token.as_deref(),
+                session.key.as_deref()
+            ),
+            (Some("tkbznonku"), Some("a-token"), Some("k1"))
+        );
+        // By the text of tkbznonku's number, written by hand: nobody, with
+        // no token and no key; the network and the chain as written.
+        let session = kept(&home, "#lahl5g6q6hxia");
+        assert_eq!(
+            (session.user, session.token, session.key),
+            (None, None, None)
+        );
+        assert_eq!(
+            (session.api.as_deref(), session.chain.as_deref()),
+            (Some("https://localhost:1"), Some("c0ffee"))
+        );
+        let _ = fs::remove_dir_all(&home.0);
     }
 }

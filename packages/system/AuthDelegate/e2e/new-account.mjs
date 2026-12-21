@@ -13,7 +13,7 @@
 //      auth-delg; auth-delg: its owner is the person)
 //   4  "Switch to it", ONE press, nothing signed: Home goes on AS THE ACCOUNT. Not a label: Home's own state names
 //      it, the bar says it, the page that asked is loaded anew (auth-delg's page acts for the person and is told
-//      the person, as the account's own auth service is), and AN APP OPENED THEN (Profile, from the network's panel)
+//      the person, as the account's own auth service is), and AN APP OPENED THEN (Profile, by its icon on Home's home screen)
 //      IS TOLD THE ACCOUNT by the network's library, which is what every app asks
 //   5  the account menu's "← Return to @<person>": Home is the person's again, and the app in front is loaded anew
 //      and told the person
@@ -31,7 +31,7 @@
 //   [ENGINE=webkit] [STOP=<step number>] node new-account.mjs
 import { ROOT } from "../../MultiAuth/ui/e2e/chain-lib.mjs";
 import {
-    ENGINE, T, accountMenu, check, closeBrowser, costs, counted, counts, frameOf, freeName, fromAccountMenu, fromNetworkPanel, homeState, inView, notes, onePrimary, person, plainWords, press, reads, red, reds, tally,
+    ENGINE, T, accountMenu, check, closeBrowser, costs, counted, counts, frameOf, freeName, fromAccountMenu, fromHomeScreen, homeState, inView, notes, onePrimary, person, plainWords, press, reads, red, reds, tally,
     refusedNames, shot, signUp, step, toldTo, type, until, words,
 } from "../../MultiAuth/ui/e2e/walk-lib.mjs"; // prettier-ignore
 
@@ -136,7 +136,7 @@ try {
             check((await one.page.locator("#role-left").count()) === 0, "Home says the role was left");
             // NOT A LABEL: an app the person opens now is told the ACCOUNT by the network's library, which is what
             // every app asks who is signed in.
-            const profile = await toldAs("profiles", OWNED, () => fromNetworkPanel(one, "profiles", 'the network\'s panel: "Profile"'));
+            const profile = await toldAs("profiles", OWNED, () => fromHomeScreen(one, "profiles", 'the home screen: "Profile"'));
             const cost = await costs(one, before, { pushes: 0 }, "Switch to it, and Profile opened");
             await shot(one, one.page, "4-switched");
             return `${cost}; Home: in use ${role.account}, path ${role.path.join(" › ")}; the bar: "${bar}"; auth-delg's page, loaded anew ${again} s after the press, is told ${await toldTo(frame)}; Profile is told ${await toldTo(profile)}`;
