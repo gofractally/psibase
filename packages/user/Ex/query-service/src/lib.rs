@@ -1215,7 +1215,10 @@ mod service {
 
         /// What an order would do now: the action's own rules, funds
         /// apart (nobody's funds are read here). With `atLeast`: a market
-        /// order (`take`); without: `placeLimit`.
+        /// order (`take`); without: `placeLimit`. A margin-mode order is
+        /// quoted as the trade itself, for somebody who has the funds: no
+        /// loan is said (nobody's is known here), and it is refused
+        /// `margin not open` only where margin is not open.
         async fn quote(&self, order: OrderInput, at_least: Option<u64>) -> Quote {
             let o = OrderIn {
                 market: order.market,
@@ -1244,6 +1247,12 @@ mod service {
             if let Err(e) = act.clock_step() {
                 return refused(e);
             }
+            // (The actions' own order: the clock step, then margin's refusal, then the argument checks.)
+            let margin = if o.mode != 0 {
+                act.margin_checks(o.mode)
+            } else {
+                Ok(())
+            };
             let bp = act.m.bp;
             let back = math::back(buy, o.limit);
             let mut out = Quote {
@@ -1266,7 +1275,8 @@ mod service {
                     }
                 };
             if let Some(at_least) = at_least {
-                let done = rules::take_checks(o.mode, o.side, o.amount, o.limit)
+                let done = margin
+                    .and_then(|_| rules::take_checks(0, o.side, o.amount, o.limit))
                     .and_then(|_| act.take(o.side, o.amount, o.limit, at_least));
                 match done {
                     Ok(t) => {
@@ -1281,7 +1291,9 @@ mod service {
                     Err(e) => out.refused = Some(e.to_string()),
                 }
             } else {
-                let done = rules::place_checks(&o).and_then(|_| act.place(&o));
+                let done = margin
+                    .and_then(|_| rules::place_checks(&OrderIn { mode: 0, ..o }))
+                    .and_then(|_| act.place(&o));
                 match done {
                     Ok(p) => {
                         out.base = p.base;

@@ -1166,6 +1166,58 @@ fn the_quote_of_a_limit_order_says_the_surcharge_the_order_then_pays(
     Ok(())
 }
 
+/// THE QUOTE OF A MARGIN-MODE ORDER (issue 3011). The query service's
+/// quote has no person: of an order in margin mode it says the trade
+/// itself, the figures it says of the same order in spot mode, and it is
+/// not refused where margin is open. Where margin is not open it is
+/// refused "margin not open", as the action is.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_quote_of_a_margin_mode_order_is_the_trade_itself_where_margin_is_open(
+    chain: Chain,
+) -> Result<(), Error> {
+    let (mut b, alice, _bob, base, quote) = world(chain);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    // (a market order; a limit order that trades at once and rests the remainder)
+    let orders = [
+        "side: BUY, amount: 40000000, limit: { quote: 1000, base: 1 }, kind: STANDARD }, atLeast: 0",
+        "side: SELL, amount: 40000000, limit: { quote: 1, base: 1000 }, kind: STANDARD }, atLeast: 0",
+        "side: BUY, amount: 40000000, limit: { quote: 840, base: 8 }, kind: STANDARD }",
+    ];
+    let ask = |b: &Bench, mode: &str, order: &str| {
+        let said = super::queries::ask(
+            &b.chain,
+            None,
+            &format!(
+                "{{ public {{ quote(order: {{ market: {market}, mode: {mode}, {order}) {{ base quote fee surcharge atMost levels rests returned restsAt {{ m x }} refused }} }} }}"
+            ),
+        )
+        .unwrap();
+        said["public"]["quote"].clone()
+    };
+    // MARGIN NOT OPEN: refused in the action's words.
+    for order in orders {
+        let q = ask(&b, "MARGIN", order);
+        assert_eq!(q["refused"], "margin not open", "{order}: {q}");
+    }
+    // MARGIN OPEN (and the band, so a surcharge is in the figures).
+    assert_eq!(b.set_open(EX, 3).refused, None);
+    for order in orders {
+        let (margin, spot) = (ask(&b, "MARGIN", order), ask(&b, "SPOT", order));
+        assert!(margin["refused"].is_null(), "{order}: {margin}");
+        assert!(
+            spot["refused"].is_null() && spot["base"].as_u64().unwrap() > 0,
+            "the spot quote trades: {order}: {spot}"
+        );
+        assert_eq!(
+            margin, spot,
+            "{order}: the margin-mode quote is not the trade the spot quote says"
+        );
+    }
+    Ok(())
+}
+
 #[psibase::test_case(packages("Tokens", "Ex"))]
 fn the_pool_does_not_lend_what_its_row_does_not_hold(chain: Chain) -> Result<(), Error> {
     let (mut b, alice, bob, base, quote) = world(chain);
