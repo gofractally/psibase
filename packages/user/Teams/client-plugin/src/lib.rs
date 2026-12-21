@@ -24,6 +24,13 @@
 //! conversation ([`Read`]). The plugin keeps it; a view says what the person
 //! is looking at (`mark_read`) and keeps nothing of it.
 //!
+//! ON THE DEVICE TOO, so that a start reads from the files only what
+//! changed: the stored bytes of the parts and pictures that were read
+//! ([`kept`]), sealed in the shared store. WHETHER A KEPT PART IS STILL
+//! WHAT ITS OWNER STORES is asked of Files without reading it: the id of
+//! a member's folder says that nothing under it changed, and where it is
+//! another the folder's list says which parts did ([`read_file`]).
+//!
 //! WHAT WAITS FOR THE PERSON, for the app's icon: [`badge`].
 //!
 //! HOW LONG A CONVERSATION KEEPS ITS MESSAGES is said in the conversation
@@ -44,8 +51,8 @@
 
 pub mod badge;
 pub mod fold;
+pub mod kept;
 pub mod live;
-pub mod parts;
 pub mod query;
 
 pub use teams_client_api as api;
@@ -54,10 +61,12 @@ use api::{
     events, ApiHandler, Channel, Found, History, Line, NewMessage, Person, Session, Team, TeamRef,
     Thread, Unread,
 };
+use device_store::parts::{self, Part};
+use device_store::Secret;
 use fold::{Entry, Stored, StoredChannel, StoredDirect, StoredPicture};
 use ipfs_client_api::apps as files;
+use kept::Id;
 use key_roots_client_api as keys;
-use parts::Part;
 use psibase_client_plugin::{
     self as pcp, envelope, host, kind, rt, table, Error, Notify, Remote, Result, Table,
 };
@@ -142,10 +151,15 @@ struct DirectPart {
 #[derive(Default)]
 struct Held {
     /// Each member's parts, and all of them as one (`fold::whole`).
-    parts: BTreeMap<String, Vec<Part<Stored>>>,
+    parts: BTreeMap<String, Vec<Part<Stored, Id>>>,
     files: BTreeMap<String, Stored>,
+    /// The id each member's folder of the team (`t/<team>`) had when
+    /// their parts were read: while the folder has it, nothing under it
+    /// changed. A member who is not here: it is not known (the person
+    /// stored something there since, or the member could not be read).
+    folders: BTreeMap<String, Id>,
     /// (whose file, to whom) -> its parts, and what they say.
-    direct_parts: BTreeMap<(String, String), Vec<Part<DirectPart>>>,
+    direct_parts: BTreeMap<(String, String), Vec<Part<DirectPart, Id>>>,
     direct: BTreeMap<(String, String), Vec<Entry>>,
     unread_from: Vec<String>,
     read: bool,
@@ -186,6 +200,9 @@ struct State {
     /// begun (`signed_in`). Nothing is kept here for another.
     of: String,
     own: Option<Own>,
+    /// The store on this device, once it is open ([`store`]): its secret,
+    /// here and nowhere else.
+    store: Option<Secret>,
     held: BTreeMap<String, Held>,
     names: BTreeMap<String, String>,
     /// The first read of every team, for the badge (`badge::started`).
@@ -257,6 +274,8 @@ enum Reading {
     Direct(String, String),
     /// Everything that is held of a team, again ([`read_again`]).
     Again(String),
+    /// The opening of the store on this device ([`store`]).
+    Store,
 }
 
 /// A read, and the account it is for.
@@ -382,6 +401,40 @@ async fn read_lack(of: &str, lack: &query::Lack) {
 
 fn files() -> files::api::Proxy<Remote> {
     files::api::Proxy(Remote::new(ipfs_client_api::SERVICE))
+}
+
+/// THE STORE ON THIS DEVICE, open: its secret, which the person's vault
+/// opens ONCE for an account and which is held from then on, in memory
+/// only. AT MOST ONE OPENING IS UNDER WAY ([`once`]): two at once could
+/// each start the store over and lose the other's rows.
+///
+/// None: it is not open and cannot be opened now (the vault is locked;
+/// or the plugin serves another app's request, for which the host opens
+/// nothing: `device_store::secret`). Then nothing is read from the device
+/// and nothing is kept there: everything is read from its owner's files,
+/// as on a device that keeps nothing.
+async fn store() -> Option<Secret> {
+    loop {
+        if let Some(secret) = STATE.with(|s| s.borrow().store.clone()) {
+            return Some(secret);
+        }
+        let of = held_of();
+        let opened = once(Reading::Store, || async {
+            let opened = device_store::secret::open(kept::STORE, kept::wipe).await?;
+            STATE.with(|s| {
+                let mut state = s.borrow_mut();
+                if state.of == of {
+                    state.store = Some(opened.secret);
+                }
+            });
+            Ok(true)
+        })
+        .await;
+        // (Opened for the account that was signed in then, and for no other.)
+        if opened.is_err() || held_of() != of {
+            return None;
+        }
+    }
 }
 fn directory() -> keys::api::Proxy<Remote> {
     keys::api::Proxy(Remote::new(keys::SERVICE))
@@ -612,41 +665,98 @@ async fn joined(team: &str) -> Result<Joined> {
 
 // ---- reading a team ----
 
-/// The parts of `account`'s file of the team, where they are kept.
+/// What a part of `account`'s file of the team says, from its stored
+/// bytes, and whether it is full. None: it does not open under the team's
+/// secret for its place, or is not in a form this version reads.
+fn open_part(
+    team: &Joined,
+    account: &str,
+    n: usize,
+    stored: &[u8],
+) -> Result<Option<(Stored, bool)>> {
+    let plain = open_with(
+        &secret_of(team)?,
+        &file_context(&team.id, account, n),
+        stored,
+    );
+    Ok(plain.and_then(|plain| {
+        psio::from_pssz::<Stored>(&plain).ok().map(|stored| {
+            let full = plain.len() >= parts::FULL || stored.v == fold::CLOSED;
+            (stored, full)
+        })
+    }))
+}
+
+/// The parts of `account`'s file of the team, where they are kept: the
+/// files `t/<team>/<n>` in the account's own files. What is fetched from
+/// there or stored there is kept on this device too, as it is stored.
 struct TeamFile<'a> {
     team: &'a Joined,
     account: &'a str,
+    /// The parts the folder has NOW, each with its id, where the folder
+    /// was listed: then an id costs no request, and a part that is not
+    /// listed is not asked for. None: not listed (a writer looks at the
+    /// one part it adds to, whose id is asked for by itself).
+    listed: Option<&'a BTreeMap<usize, Id>>,
+    /// The store on this device, where it is open.
+    device: Option<&'a Secret>,
+}
+impl TeamFile<'_> {
+    fn path(&self, n: usize) -> String {
+        format!("t/{}/{n}", self.team.id)
+    }
+    /// Keeps the stored bytes of part `n` on the device.
+    async fn keep(&self, n: usize, stored: &[u8]) {
+        if let (Some(device), Some(number)) = (self.device, fold::number(self.account)) {
+            kept::put_part(device, &self.team.id, number, n, stored).await;
+        }
+    }
+    /// Says on the device which parts are kept and what the folder's id
+    /// was when they were read (none: NOT KNOWN). After the parts it
+    /// speaks of.
+    async fn keep_file(&self, folder: Option<&Id>, parts: &[Part<Stored, Id>]) {
+        if let (Some(device), Some(number)) = (self.device, fold::number(self.account)) {
+            let ids = parts.iter().map(|part| part.id);
+            kept::put_file(device, &self.team.id, number, folder, ids).await;
+        }
+    }
 }
 impl parts::Store for TeamFile<'_> {
     type What = Stored;
-    async fn get(&self, n: usize) -> Result<Option<(Stored, bool)>> {
-        let path = format!("t/{}/{n}", self.team.id);
-        let sealed = if self.account == host::user() {
-            files().app_read(path).await?
+    type Id = Id;
+    async fn id(&self, n: usize) -> Result<Option<Id>> {
+        match self.listed {
+            Some(listed) => Ok(listed.get(&n).copied()),
+            None => {
+                files()
+                    .app_id_of(self.account.to_string(), self.path(n))
+                    .await
+            }
+        }
+    }
+    async fn get(&self, n: usize) -> Result<Option<(Stored, Id, bool)>> {
+        // (A part the folder's list does not have is not there: nothing is asked.)
+        if self.listed.is_some_and(|listed| !listed.contains_key(&n)) {
+            return Ok(None);
+        }
+        let stored = if self.account == host::user() {
+            files().app_read(self.path(n)).await?
         } else {
-            files().app_read_of(self.account.to_string(), path).await?
+            files()
+                .app_read_of(self.account.to_string(), self.path(n))
+                .await?
         };
-        let Some(sealed) = sealed else {
+        let Some(stored) = stored else {
             return Ok(None);
         };
         // A part that does not open under the team's secret is not a member's word: the file ends before it.
-        let plain = open_with(
-            &secret_of(self.team)?,
-            &file_context(&self.team.id, self.account, n),
-            &sealed,
-        );
-        Ok(plain
-            .and_then(|plain| {
-                psio::from_pssz::<Stored>(&plain).ok().map(|stored| {
-                    (
-                        plain.len() >= parts::FULL || stored.v == fold::CLOSED,
-                        stored,
-                    )
-                })
-            })
-            .map(|(full, stored)| (stored, full)))
+        let Some((what, full)) = open_part(self.team, self.account, n, &stored)? else {
+            return Ok(None);
+        };
+        self.keep(n, &stored).await;
+        Ok(Some((what, kept::id_of(&stored), full)))
     }
-    async fn put(&self, n: usize, what: &Stored) -> Result<bool> {
+    async fn put(&self, n: usize, what: &Stored) -> Result<(Id, bool)> {
         let plain = psio::to_pssz(what);
         let sealed = seal_with(
             &secret_of(self.team)?,
@@ -654,26 +764,175 @@ impl parts::Store for TeamFile<'_> {
             &file_context(&self.team.id, self.account, n),
             &plain,
         )?;
-        files()
-            .app_write(format!("t/{}/{n}", self.team.id), sealed)
-            .await?;
-        Ok(plain.len() >= parts::FULL || what.v == fold::CLOSED)
+        files().app_write(self.path(n), sealed.clone()).await?;
+        self.keep(n, &sealed).await;
+        Ok((
+            kept::id_of(&sealed),
+            plain.len() >= parts::FULL || what.v == fold::CLOSED,
+        ))
     }
 }
 
-/// `account`'s file of the team as it is now: the full parts already held are kept, the rest is read.
-async fn read_file(team: &Joined, account: &str) -> Result<Vec<Part<Stored>>> {
+/// What is held of `account`'s file of the team, with the id its folder
+/// had when that was read (none: not known): what the plugin holds in
+/// memory, or else, at a start, what the device keeps of it. A kept part
+/// that does not open ends it there.
+async fn held_file(
+    team: &Joined,
+    account: &str,
+    device: Option<&Secret>,
+) -> (Vec<Part<Stored, Id>>, Option<Id>) {
     let held = with_held(&team.id, |held| {
-        held.parts.get(account).cloned().unwrap_or_default()
+        held.parts
+            .get(account)
+            .map(|parts| (parts.clone(), held.folders.get(account).copied()))
     });
-    parts::read(&TeamFile { team, account }, &held).await
+    if let Some(held) = held {
+        return held;
+    }
+    let (Some(device), Some(number)) = (device, fold::number(account)) else {
+        return (Vec::new(), None);
+    };
+    let kept = kept::file(device, &team.id, number).await;
+    let mut parts = Vec::new();
+    for (n, (id, stored)) in kept.parts.into_iter().enumerate() {
+        match open_part(team, account, n, &stored) {
+            Ok(Some((what, full))) => parts.push(Part { what, id, full }),
+            _ => return (parts, None),
+        }
+    }
+    (parts, kept.folder)
 }
-fn whole(parts: &[Part<Stored>]) -> Stored {
+
+/// The pictures a member's parts name.
+fn pictures_in(parts: &[Part<Stored, Id>]) -> BTreeSet<String> {
+    parts
+        .iter()
+        .flat_map(|part| &part.what.entries)
+        .flat_map(|entry| &entry.pictures)
+        .map(|picture| picture.file.clone())
+        .collect()
+}
+
+/// The number a part's file is named by. None: the name is no part's.
+fn part_number(name: &str) -> Option<usize> {
+    name.parse::<usize>().ok().filter(|n| n.to_string() == name)
+}
+
+/// THE ID EACH OF THESE ACCOUNTS' FOLDER OF THE TEAM HAS NOW (`t/<team>`;
+/// none: the account has no such folder), in ONE request for all of them,
+/// which reads nothing (`app_ids_of`). Where that one request fails (Files
+/// refuses a call whole for one place it cannot take, and who a team's
+/// members are is its members' word), each is asked for by itself, so
+/// that one account's failure is that account's alone.
+async fn folders_now(team: &Joined, accounts: &[String]) -> Vec<Result<Option<Id>>> {
+    let path = format!("t/{}", team.id);
+    let mut now = Vec::with_capacity(accounts.len());
+    for some in accounts.chunks(files::MAX_PLACES) {
+        let places = some
+            .iter()
+            .map(|account| files::Place {
+                account: account.clone(),
+                path: path.clone(),
+            })
+            .collect();
+        match files().app_ids_of(places).await {
+            Ok(ids) if ids.len() == some.len() => now.extend(ids.into_iter().map(Ok)),
+            _ => {
+                for account in some {
+                    now.push(files().app_id_of(account.clone(), path.clone()).await);
+                }
+            }
+        }
+    }
+    now
+}
+
+/// `account`'s file of the team as it is now, with its folder's id:
+/// `held` is what is held of it ([`held_file`]), and `now` the id its
+/// folder has (just asked for; none: the account has no such folder).
+///
+/// ONE ID SAYS THAT NOTHING UNDER THE FOLDER CHANGED: where it is the id
+/// the folder had when what is held was read, nothing of the folder is
+/// listed or read. Where it is another, the folder is listed, which gives
+/// each part's id, and a part is fetched only where what is held of it is
+/// not what is listed:
+///
+///   - a held FULL part is kept while its id is the listed one, and
+///     fetched again where it is another (its owner stored it again with
+///     less in it, `free_space`); one that is not listed any more ends
+///     the file there;
+///   - the rest is `parts::read`'s: the part that was not full, where its
+///     id is another, and what follows it.
+///
+/// What a part that was fetched again does not name any more of its
+/// owner's pictures is kept on this device no longer.
+async fn read_file(
+    team: &Joined,
+    account: &str,
+    (mut held, folder): (Vec<Part<Stored, Id>>, Option<Id>),
+    now: Option<Id>,
+    device: Option<&Secret>,
+) -> Result<(Vec<Part<Stored, Id>>, Option<Id>)> {
+    let Some(now) = now else {
+        return Ok((Vec::new(), None));
+    };
+    if folder == Some(now) {
+        return Ok((held, folder));
+    }
+    let path = format!("t/{}", team.id);
+    let entries = if account == host::user() {
+        files().app_list(path).await?
+    } else {
+        files().app_list_of(account.to_string(), path).await?
+    };
+    let listed: BTreeMap<usize, Id> = entries
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| entry.kind == "file")
+        .filter_map(|entry| Some((part_number(&entry.name)?, entry.id)))
+        .collect();
+    let store = TeamFile {
+        team,
+        account,
+        listed: Some(&listed),
+        device,
+    };
+    let before = pictures_in(&held);
+    for n in 0..held.len() {
+        if !held[n].full {
+            break;
+        }
+        if listed.get(&n) == Some(&held[n].id) {
+            continue;
+        }
+        match parts::Store::get(&store, n).await? {
+            Some((what, id, full)) => held[n] = Part { what, id, full },
+            None => {
+                held.truncate(n);
+                break;
+            }
+        }
+    }
+    let parts = parts::read(&store, &held).await?;
+    if let (Some(device), Some(number)) = (device, fold::number(account)) {
+        let after = pictures_in(&parts);
+        for picture in before.difference(&after) {
+            kept::erase_picture(device, &team.id, number, picture).await;
+        }
+    }
+    // (After the parts it speaks of, each by its id: a part the device did not take is another than the one
+    // named here, and the folder's id is then not believed of it.)
+    store.keep_file(Some(&now), &parts).await;
+    Ok((parts, Some(now)))
+}
+fn whole(parts: &[Part<Stored, Id>]) -> Stored {
     fold::whole(parts.iter().map(|part| &part.what))
 }
 
-/// Reads every member's file of the team. Members a file names are read
-/// too, until no file names anybody new. The answer: whether what is held changed.
+/// Reads every member's file of the team: what changed of it since it was
+/// held or kept ([`read_file`]). Members a file names are read too, until
+/// no file names anybody new. The answer: whether what is held changed.
 ///
 /// AT MOST ONE READ OF A TEAM IS UNDER WAY: whoever asks meanwhile waits
 /// for it and has its answer ([`once`]).
@@ -683,9 +942,36 @@ async fn read_team(team: &Joined) -> Result<bool> {
 
 async fn read_team_now(team: &Joined) -> Result<bool> {
     let user = host::user();
+    let device = store().await;
     let mut known: BTreeSet<String> = team.members.iter().cloned().collect();
     known.insert(user.clone());
-    let mut read: BTreeMap<String, Vec<Part<Stored>>> = BTreeMap::new();
+    // WHAT IS HELD of each member's file, or kept on the device: it names the members there were when it was
+    // read, so that ONE request asks about every one of them.
+    let mut held: BTreeMap<String, (Vec<Part<Stored, Id>>, Option<Id>)> = BTreeMap::new();
+    loop {
+        let next: Vec<String> = known
+            .iter()
+            .filter(|a| !held.contains_key(*a))
+            .take(api::MAX_MEMBERS.saturating_sub(held.len()))
+            .cloned()
+            .collect();
+        if next.is_empty() {
+            break;
+        }
+        for account in next {
+            let file = held_file(team, &account, device.as_ref()).await;
+            known.extend(
+                file.0
+                    .iter()
+                    .flat_map(|part| &part.what.members)
+                    .filter(|m| is_account(m))
+                    .cloned(),
+            );
+            held.insert(account, file);
+        }
+    }
+    let mut read: BTreeMap<String, Vec<Part<Stored, Id>>> = BTreeMap::new();
+    let mut folders: BTreeMap<String, Id> = BTreeMap::new();
     let mut failed = Vec::new();
     loop {
         let next: Vec<String> = known
@@ -697,15 +983,30 @@ async fn read_team_now(team: &Joined) -> Result<bool> {
         if next.is_empty() || read.len() >= api::MAX_MEMBERS {
             break;
         }
-        for account in next {
-            match read_file(team, &account).await {
-                Ok(file) => {
+        // (One request says of every one of them whether anything changed.)
+        let now = folders_now(team, &next).await;
+        for (account, now) in next.into_iter().zip(now) {
+            let file = match now {
+                Ok(now) => {
+                    let held = match held.remove(&account) {
+                        Some(held) => held,
+                        None => held_file(team, &account, device.as_ref()).await,
+                    };
+                    read_file(team, &account, held, now, device.as_ref()).await
+                }
+                Err(why) => Err(why),
+            };
+            match file {
+                Ok((file, folder)) => {
                     known.extend(
                         file.iter()
                             .flat_map(|part| &part.what.members)
                             .filter(|m| is_account(m))
                             .cloned(),
                     );
+                    if let Some(folder) = folder {
+                        folders.insert(account.clone(), folder);
+                    }
                     read.insert(account, file);
                 }
                 Err(_) => failed.push(account),
@@ -717,6 +1018,9 @@ async fn read_team_now(team: &Joined) -> Result<bool> {
         for account in &failed {
             if let Some(before) = held.parts.get(account) {
                 read.insert(account.clone(), before.clone());
+                if let Some(folder) = held.folders.get(account) {
+                    folders.insert(account.clone(), *folder);
+                }
             }
         }
         let changed = held.parts != read || !held.read;
@@ -725,6 +1029,7 @@ async fn read_team_now(team: &Joined) -> Result<bool> {
             .map(|(account, parts)| (account.clone(), whole(parts)))
             .collect();
         held.parts = read;
+        held.folders = folders;
         held.unread_from = failed;
         held.read = true;
         changed
@@ -793,27 +1098,40 @@ fn members_of(team: &Joined) -> Vec<String> {
 async fn change(team: &Joined, f: impl FnOnce(&mut Stored) -> Result<()>) -> Result<()> {
     let user = host::user();
     room().await?;
-    let mine = read_file(team, &user).await?;
+    let device = store().await;
+    let store = TeamFile {
+        team,
+        account: &user,
+        listed: None,
+        device: device.as_ref(),
+    };
+    // (Of what is held only the one part that is added to is looked at: its id is asked for, and it is fetched
+    // only where that is another.)
+    let (held, _) = held_file(team, &user, device.as_ref()).await;
+    let mine = parts::read(&store, &held).await?;
+    let before = mine.len();
     let lines = lines_of(team);
-    let mine = parts::write(
-        &TeamFile {
-            team,
-            account: &user,
-        },
-        mine,
-        Stored::default(),
-        |part| {
-            // What is past its channel's limit is left out of the part that is stored anyway: no transaction of
-            // its own. (A message with pictures waits for the person's press, `free_space`, which takes the
-            // pictures out too.)
-            part.entries
-                .retain(|e| !(e.pictures.is_empty() && is_past(&lines, e)));
-            f(part)?;
-            part.v = 1;
-            Ok(())
-        },
-    )
+    // THE FOLDER'S ID IS NOT KNOWN FROM HERE ON: a storing answers none. What is held of it is dropped BEFORE
+    // the storing, so that what is held is never taken for what is stored because the folder has its old id
+    // again (a storing that the network undid). The device needs no word of it: its file's row names each
+    // kept part by its id, and the part that is stored here is another (`kept`).
+    held_mut(&user, &team.id, |held| held.folders.remove(&user));
+    let mine = parts::write(&store, mine, Stored::default(), |part| {
+        // What is past its channel's limit is left out of the part that is stored anyway: no transaction of
+        // its own. (A message with pictures waits for the person's press, `free_space`, which takes the
+        // pictures out too.)
+        part.entries
+            .retain(|e| !(e.pictures.is_empty() && is_past(&lines, e)));
+        f(part)?;
+        part.v = 1;
+        Ok(())
+    })
     .await?;
+    // ANOTHER PART BEGAN: the device is told that it is one of the kept ones, and that the folder's id is not
+    // known (the id the folder had before is never said of a part that was stored since).
+    if mine.len() != before {
+        store.keep_file(None, &mine).await;
+    }
     held_mut(&user, &team.id, |held| {
         held.files.insert(user.clone(), whole(&mine));
         held.parts.insert(user.clone(), mine);
@@ -903,7 +1221,16 @@ struct DirectFileOf<'a> {
 }
 impl parts::Store for DirectFileOf<'_> {
     type What = DirectPart;
-    async fn get(&self, n: usize) -> Result<Option<(DirectPart, bool)>> {
+    type Id = Id;
+    async fn id(&self, n: usize) -> Result<Option<Id>> {
+        files()
+            .app_id_of(
+                self.from.to_string(),
+                format!("d/{}/{}/{n}", self.team.id, self.to),
+            )
+            .await
+    }
+    async fn get(&self, n: usize) -> Result<Option<(DirectPart, Id, bool)>> {
         let (team, from, to) = (self.team, self.from, self.to);
         let user = host::user();
         let path = format!("d/{}/{to}/{n}", team.id);
@@ -947,10 +1274,11 @@ impl parts::Store for DirectFileOf<'_> {
                 v: stored.v,
                 entries: stored.entries,
             },
+            kept::id_of(&bytes),
             size >= parts::FULL || stored.v == fold::CLOSED,
         )))
     }
-    async fn put(&self, n: usize, what: &DirectPart) -> Result<bool> {
+    async fn put(&self, n: usize, what: &DirectPart) -> Result<(Id, bool)> {
         let plain = psio::to_pssz(&StoredDirect {
             v: what.v,
             entries: what.entries.clone(),
@@ -967,15 +1295,17 @@ impl parts::Store for DirectFileOf<'_> {
             for_me: what.for_me.clone(),
             body,
         });
+        let id = kept::id_of(&file);
         files()
             .app_write(format!("d/{}/{}/{n}", self.team.id, self.to), file)
             .await?;
-        Ok(plain.len() >= parts::FULL || what.v == fold::CLOSED)
+        Ok((id, plain.len() >= parts::FULL || what.v == fold::CLOSED))
     }
 }
 
-/// The file `from` keeps for `to` as it is now: the full parts already held are kept, the rest is read.
-async fn read_direct(team: &Joined, from: &str, to: &str) -> Result<Vec<Part<DirectPart>>> {
+/// The file `from` keeps for `to` as it is now: the full parts already held are kept; of the part that was not
+/// full the id is asked for, and it is read (and what follows it) only where that is another.
+async fn read_direct(team: &Joined, from: &str, to: &str) -> Result<Vec<Part<DirectPart, Id>>> {
     let held = with_held(&team.id, |held| {
         held.direct_parts
             .get(&(from.to_string(), to.to_string()))
@@ -984,7 +1314,7 @@ async fn read_direct(team: &Joined, from: &str, to: &str) -> Result<Vec<Part<Dir
     });
     parts::read(&DirectFileOf { team, from, to }, &held).await
 }
-fn said(parts: &[Part<DirectPart>]) -> Vec<Entry> {
+fn said(parts: &[Part<DirectPart, Id>]) -> Vec<Entry> {
     parts
         .iter()
         .flat_map(|part| part.what.entries.iter().cloned())
@@ -1508,8 +1838,14 @@ fn team_held(user: &str, joined: &Joined) -> Team {
         let files: Vec<(&str, &Stored)> = held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
         (fold::channels(&files), held.unread_from.clone())
     });
-    // Whoever the person has a direct file for, and whoever could have one for them: every other member.
-    let direct = members.iter().filter(|m| *m != user).cloned().collect();
+    // Whoever the person has a direct file for, and whoever could have one for them: every other member. (Who
+    // the person is among them is their account's NUMBER, under whatever text a file names it.)
+    let me = fold::number(user);
+    let direct = members
+        .iter()
+        .filter(|m| fold::number(m) != me)
+        .cloned()
+        .collect();
     Team {
         id: joined.id.clone(),
         name: joined.name.clone(),
@@ -1792,19 +2128,53 @@ impl ApiHandler for Teams {
         if !is_id(&file) || !is_account(&author) {
             return Err(Error::new("that is not a picture of this team"));
         }
+        let Ok(secret) = secret_of(&joined) else {
+            return Ok(None);
+        };
+        let context = picture_context(&team, &author, &file);
         let path = format!("f/{team}/{file}");
-        let sealed = if author == user {
+        let device = match fold::number(&author) {
+            Some(number) => store().await.map(|store| (store, number)),
+            None => None,
+        };
+        // WHAT THE DEVICE KEEPS OF IT is shown while it is what its owner still stores: the id of the stored
+        // file is asked for, which reads nothing.
+        let mut kept = false;
+        if let Some((store, number)) = &device {
+            if let Some(stored) = kept::picture(store, &team, *number, &file).await {
+                match files().app_id_of(author.clone(), path.clone()).await? {
+                    Some(id) if id == kept::id_of(&stored) => {
+                        return Ok(open_with(&secret, &context, &stored));
+                    }
+                    // Its owner took it out: it is kept no longer.
+                    None => {
+                        kept::erase_picture(store, &team, *number, &file).await;
+                        return Ok(None);
+                    }
+                    // Another file is stored there now: that one is read.
+                    Some(_) => kept = true,
+                }
+            }
+        }
+        let stored = if author == user {
             files().app_read(path).await?
         } else {
             files().app_read_of(author.clone(), path).await?
         };
-        Ok(sealed.and_then(|sealed| {
-            open_with(
-                &secret_of(&joined).ok()?,
-                &picture_context(&team, &author, &file),
-                &sealed,
-            )
-        }))
+        let picture = stored
+            .as_ref()
+            .and_then(|stored| open_with(&secret, &context, stored));
+        // (Kept only where it opens: nothing else is a picture of this team.)
+        if let Some((store, number)) = &device {
+            match (&stored, &picture) {
+                (Some(stored), Some(_)) => {
+                    kept::put_picture(store, &team, *number, &file, stored).await
+                }
+                _ if kept => kept::erase_picture(store, &team, *number, &file).await,
+                _ => {}
+            }
+        }
+        Ok(picture)
     }
 
     async fn history(&self, team: String, conversation: String) -> Result<History> {
@@ -1867,6 +2237,7 @@ impl ApiHandler for Teams {
         let joined = joined(&team).await?;
         folded(&joined, &conversation).await?;
         room().await?;
+        let device = store().await;
         let mut freed = 0usize;
         let mut pictures: Vec<String> = Vec::new();
         match conversation.strip_prefix('@') {
@@ -1887,10 +2258,14 @@ impl ApiHandler for Teams {
                     part.entries = stay;
                     // A part that was full stays closed, however little is left in it: nothing is ever added to it.
                     part.v = if mine[n].full { fold::CLOSED } else { 1 };
-                    let full = parts::Store::put(&store, n, &part).await?;
+                    let (id, full) = parts::Store::put(&store, n, &part).await?;
                     freed += gone.iter().map(|e| psio::to_pssz(e).len()).sum::<usize>();
                     pictures.extend(gone.into_iter().flat_map(|e| e.pictures).map(|p| p.file));
-                    mine[n] = Part { what: part, full };
+                    mine[n] = Part {
+                        what: part,
+                        id,
+                        full,
+                    };
                 }
                 held_mut(&user, &team, |held| {
                     held.direct
@@ -1904,8 +2279,13 @@ impl ApiHandler for Teams {
                 let store = TeamFile {
                     team: &joined,
                     account: &user,
+                    listed: None,
+                    device: device.as_ref(),
                 };
-                let mut mine = read_file(&joined, &user).await?;
+                let (held, _) = held_file(&joined, &user, device.as_ref()).await;
+                let mut mine = parts::read(&store, &held).await?;
+                // (The folder's id is not known from here on: as in `change`.)
+                held_mut(&user, &team, |held| held.folders.remove(&user));
                 for n in 0..mine.len() {
                     // The parts that hold something of THIS conversation past its limit; what they hold of
                     // other channels past theirs goes in the same storing.
@@ -1918,10 +2298,14 @@ impl ApiHandler for Teams {
                     let mut part = mine[n].what.clone();
                     part.entries = stay;
                     part.v = if mine[n].full { fold::CLOSED } else { 1 };
-                    let full = parts::Store::put(&store, n, &part).await?;
+                    let (id, full) = parts::Store::put(&store, n, &part).await?;
                     freed += gone.iter().map(|e| psio::to_pssz(e).len()).sum::<usize>();
                     pictures.extend(gone.into_iter().flat_map(|e| e.pictures).map(|p| p.file));
-                    mine[n] = Part { what: part, full };
+                    mine[n] = Part {
+                        what: part,
+                        id,
+                        full,
+                    };
                 }
                 held_mut(&user, &team, |held| {
                     held.files.insert(user.clone(), whole(&mine));
@@ -1934,6 +2318,10 @@ impl ApiHandler for Teams {
         for file in pictures {
             if is_id(&file) {
                 files().app_remove(format!("f/{team}/{file}")).await?;
+                // (And it is kept on this device no longer.)
+                if let (Some(device), Some(number)) = (device.as_ref(), fold::number(&user)) {
+                    kept::erase_picture(device, &team, number, &file).await;
+                }
             }
         }
         live::say();
@@ -2343,6 +2731,31 @@ psibase_client_plugin::export! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WHO THE PERSON IS AMONG A TEAM'S MEMBERS IS THEIR ACCOUNT'S NUMBER: the team's record names them
+    /// by their name, and they are not their own teammate whichever text of the account they are
+    /// asked for under.
+    #[test]
+    fn the_person_is_not_their_own_teammate_under_either_text_of_their_account() {
+        const NAME: &str = "alexandra-whitfield-4821";
+        let numbered = psibase_client_plugin::names::AccountNumber::from_text(NAME)
+            .unwrap()
+            .text();
+        assert!(numbered.starts_with('#'));
+        let joined = Joined {
+            id: "t".to_string(),
+            name: "Garden".to_string(),
+            members: vec![NAME.to_string(), "bobby-7302".to_string()],
+            ..Joined::default()
+        };
+        for user in [NAME, numbered.as_str()] {
+            assert_eq!(
+                team_held(user, &joined).direct,
+                ["bobby-7302"],
+                "asked for as {user}"
+            );
+        }
+    }
 
     #[test]
     fn what_is_sealed_with_a_team_s_secret_opens_only_with_it_and_for_its_place() {

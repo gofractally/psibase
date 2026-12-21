@@ -101,12 +101,27 @@ pub struct StoredDirect {
 pub type Files<'a> = [(&'a str, &'a [Entry])];
 
 /// The members of a team: its files' owners' invitations, from `known` on.
+///
+/// A MEMBER IS AN ACCOUNT, and an account is its NUMBER
+/// (gofractally/psibase#2718): named by two texts (its name, and the text
+/// of its number where the name is hashed) it is ONE member, and the
+/// members are in the order of their numbers. It is shown by its name
+/// where anything names it so (a member's files are kept under the name),
+/// else by the text it was named by. A text that names no account is no
+/// member.
 pub fn members(known: &[String], files: &[(&str, &Stored)]) -> Vec<String> {
-    let mut all: BTreeSet<String> = known.iter().cloned().collect();
-    for (_, file) in files {
-        all.extend(file.members.iter().cloned());
+    let mut all: BTreeMap<u64, &String> = BTreeMap::new();
+    let named = files.iter().flat_map(|(_, file)| &file.members);
+    for text in known.iter().chain(named) {
+        let Some(account) = number(text) else {
+            continue;
+        };
+        let shown = all.entry(account).or_insert(text);
+        if shown.starts_with('#') && !text.starts_with('#') {
+            *shown = text;
+        }
     }
-    all.into_iter().take(MAX_MEMBERS).collect()
+    all.into_values().take(MAX_MEMBERS).cloned().collect()
 }
 
 /// A team's channels: every channel any member made, the earliest of one id.

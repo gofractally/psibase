@@ -6089,6 +6089,7 @@ dependencies = [
 name = "teams-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "device-store",
  "ipfs-client-api",
  "key-roots-client-api",
  "profiles-client-api",

@@ -15,9 +15,24 @@
 //!
 //! THE WORLD is what every device reaches through its host: every account's
 //! folder of this app in Files, and the names Profiles holds.
+//!
+//! FILES is played as its interface for other apps says it
+//! (`ipfs_client_api::apps`, with the content ids of
+//! gofractally/psibase#2914): a file is at most 1,048,576 bytes; a file's
+//! id is of its bytes, a folder's of its entries (each with its name and
+//! its own id), so it is another whenever anything under it changed;
+//! `app_ids_of` answers at most 64 places in the order asked and refuses
+//! the whole call for one place that cannot be one. NO REAL FILES ANSWERS
+//! HERE.
+//!
+//! WHAT A DEVICE KEEPS for the plugin is kept for each account apart, as
+//! the hosts keep it. THE VAULT'S SEALING for an app (`app_seal`,
+//! `app_open`) is played as the shared store's own tests play it: for an
+//! account, a name and a key generation, and only for the app's own view.
 
 #![allow(dead_code)]
 
+use ipfs_client_api::apps::{AppEntry, Place, MAX_FILE, MAX_PLACES};
 use key_roots_client_api::{self as roots, key_kind, key_state, KeyOf};
 use psibase_app_keys as keys;
 use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK, VIEWS};
@@ -26,6 +41,7 @@ use psibase_client_plugin::host::{app_key, AppKey, DecapItem};
 use psibase_client_plugin::live::Live;
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
+use psibase_client_plugin::{failure, kind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
@@ -130,11 +146,124 @@ pub struct Shared {
     pub files: BTreeMap<(String, String), Vec<u8>>,
     /// What Profiles holds: account -> the name it shows.
     pub names: BTreeMap<String, String>,
-    /// What each device keeps for the plugin, by the device's name.
+    /// What each device keeps for the plugin, for each account apart:
+    /// by "<device>/<account>" ([`Shared::tables_of`]).
     pub devices: BTreeMap<String, Store>,
     /// What was asked of the world, in order: "read <account> <path>",
-    /// "write <account> <path>", "get <table>", "apply <table>".
+    /// "write <account> <path>", "list <account> <path>", "id <account>
+    /// <path>", "ids <account>:<path> <account>:<path>…" (ONE request),
+    /// "get <table>", "apply <table>", "range <table>".
     pub log: Vec<String>,
+    /// What the vaults were asked, in order: "decap <account>", "pub
+    /// <account>", "seal <account>", "open <account>".
+    pub vault: Vec<String>,
+    /// Every request made of Files: its method, the bytes asked with and
+    /// the bytes answered (none where it failed).
+    pub traffic: Vec<(String, usize, usize)>,
+    /// Each account's key generation in its vault: what was sealed for an
+    /// app under another generation opens no more.
+    pub generation: BTreeMap<String, u8>,
+    /// The accounts Files takes for none: a place of one refuses the call.
+    pub refused: BTreeSet<String>,
+}
+
+/// A content id: version 1, the codec, sha2-256, 32, the digest.
+fn cid(codec: u8, bytes: &[u8]) -> [u8; 36] {
+    let mut id = [0u8; 36];
+    id[..4].copy_from_slice(&[1, codec, 0x12, 0x20]);
+    id[4..].copy_from_slice(&keys::sha256(bytes));
+    id
+}
+
+impl Shared {
+    /// What the device named `device` keeps for the plugin for `user`.
+    pub fn tables_of(&mut self, device: &str, user: &str) -> &mut Store {
+        self.devices.entry(format!("{device}/{user}")).or_default()
+    }
+
+    /// A file is stored in `account`'s folder of this app (a plugin's
+    /// write, or a pen of the test's): at most [`MAX_FILE`] bytes.
+    pub fn store_file(&mut self, account: &str, path: &str, bytes: Vec<u8>) {
+        assert!(
+            bytes.len() <= MAX_FILE,
+            "{path}: Files holds no file of {} bytes",
+            bytes.len()
+        );
+        self.files
+            .insert((account.to_string(), path.to_string()), bytes);
+    }
+
+    /// The entries of the folder `path` of `account`'s folder of this
+    /// app (`""`: the folder itself). None: there is no such folder.
+    pub fn list_at(&self, account: &str, path: &str) -> Option<Vec<AppEntry>> {
+        let prefix = if path.is_empty() {
+            String::new()
+        } else {
+            format!("{path}/")
+        };
+        // name -> whether it is a file
+        let mut names: BTreeMap<&str, bool> = BTreeMap::new();
+        for (who, file) in self.files.keys() {
+            let Some(rest) = file.strip_prefix(&prefix).filter(|_| who == account) else {
+                continue;
+            };
+            match rest.split_once('/') {
+                Some((name, _)) => names.insert(name, false),
+                None => names.insert(rest, true),
+            };
+        }
+        if names.is_empty() {
+            return None;
+        }
+        Some(
+            names
+                .into_iter()
+                .map(|(name, file)| {
+                    let at = format!("{prefix}{name}");
+                    AppEntry {
+                        name: name.to_string(),
+                        kind: if file { "file" } else { "folder" }.to_string(),
+                        size: match file {
+                            true => self.files[&(account.to_string(), at.clone())].len() as u64,
+                            false => 0,
+                        },
+                        id: self.id_at(account, &at).expect("it is listed"),
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    /// The content id of what is at `path` of `account`'s folder of this
+    /// app: a file's is of its bytes; a folder's is of its entries, each
+    /// with its name and its own id. None: nothing is there.
+    pub fn id_at(&self, account: &str, path: &str) -> Option<[u8; 36]> {
+        if let Some(bytes) = self.files.get(&(account.to_string(), path.to_string())) {
+            return Some(cid(0x55, bytes));
+        }
+        let mut node = Vec::new();
+        for entry in self.list_at(account, path)? {
+            node.extend_from_slice(&(entry.name.len() as u32).to_le_bytes());
+            node.extend_from_slice(entry.name.as_bytes());
+            node.extend_from_slice(&entry.id);
+        }
+        Some(cid(0x70, &node))
+    }
+
+    /// Why Files refuses to be asked about these places, if it does: the
+    /// whole call, before anything is looked up.
+    fn refusal(&self, places: &[Place]) -> Option<String> {
+        if places.len() > MAX_PLACES {
+            return Some(format!(
+                "at most {MAX_PLACES} places in one question ({} asked)",
+                places.len()
+            ));
+        }
+        places.iter().enumerate().find_map(|(n, place)| {
+            (place.account.is_empty() || self.refused.contains(&place.account))
+                .then(|| format!("place {}: \"{}\" is not an account", n + 1, place.account))
+        })
+    }
 }
 
 /// A request of the plugin's that is held back: what it is answered was fixed when it was made.
@@ -169,6 +298,9 @@ pub struct Host {
     streams: BTreeSet<u64>,
     items: BTreeMap<u64, Vec<Live>>,
     pub ended: BTreeMap<u64, String>,
+    /// Who sent each request made of the plugin: the broker seals and opens an app's data only for a
+    /// request of the app's own view.
+    senders: BTreeMap<u64, String>,
 }
 
 impl Host {
@@ -193,6 +325,7 @@ impl Host {
             streams: BTreeSet::new(),
             items: BTreeMap::new(),
             ended: BTreeMap::new(),
+            senders: BTreeMap::new(),
         }
     }
 
@@ -228,6 +361,49 @@ impl Host {
                 quota: 16 * 1024 * 1024,
                 used: 0,
             }),
+            ("ipfs", "app_list") => {
+                let (path,): (String,) = psio::from_pssz(body).unwrap();
+                world.log.push(format!("list {user} {path}"));
+                psio::to_pssz(&world.list_at(&user, &path))
+            }
+            ("ipfs", "app_list_of") => {
+                let (account, path): (String, String) = psio::from_pssz(body).unwrap();
+                world.log.push(format!("list {account} {path}"));
+                if let Some(why) = world.refusal(&[Place {
+                    account: account.clone(),
+                    path: path.clone(),
+                }]) {
+                    return Err(why);
+                }
+                psio::to_pssz(&world.list_at(&account, &path))
+            }
+            ("ipfs", "app_ids_of") => {
+                let (places,): (Vec<Place>,) = psio::from_pssz(body).unwrap();
+                let asked: Vec<String> = places
+                    .iter()
+                    .map(|place| format!("{}:{}", place.account, place.path))
+                    .collect();
+                world.log.push(format!("ids {}", asked.join(" ")));
+                if let Some(why) = world.refusal(&places) {
+                    return Err(why);
+                }
+                let ids: Vec<Option<[u8; 36]>> = places
+                    .iter()
+                    .map(|place| world.id_at(&place.account, &place.path))
+                    .collect();
+                psio::to_pssz(&ids)
+            }
+            ("ipfs", "app_id_of") => {
+                let (account, path): (String, String) = psio::from_pssz(body).unwrap();
+                world.log.push(format!("id {account} {path}"));
+                if let Some(why) = world.refusal(&[Place {
+                    account: account.clone(),
+                    path: path.clone(),
+                }]) {
+                    return Err(why);
+                }
+                psio::to_pssz(&world.id_at(&account, &path))
+            }
             ("ipfs", "app_read") => {
                 let (path,): (String,) = psio::from_pssz(body).unwrap();
                 world.log.push(format!("read {user} {path}"));
@@ -241,7 +417,10 @@ impl Host {
             ("ipfs", "app_write") => {
                 let (path, bytes): (String, Vec<u8>) = psio::from_pssz(body).unwrap();
                 world.log.push(format!("write {user} {path}"));
-                world.files.insert((user, path), bytes);
+                if bytes.len() > MAX_FILE {
+                    return Err(format!("a file here is at most {MAX_FILE} bytes"));
+                }
+                world.store_file(&user, &path, bytes);
                 Vec::new()
             }
             ("ipfs", "app_remove") => {
@@ -271,6 +450,7 @@ impl Host {
                 if self.locked {
                     return locked();
                 }
+                world.vault.push(format!("pub {user}"));
                 let a: args::app_pub = psio::from_pssz(body).unwrap();
                 psio::to_pssz(&Vault::of(&user).own_key(&a.label).to_vec())
             }
@@ -278,21 +458,67 @@ impl Host {
                 if self.locked {
                     return locked();
                 }
+                world.vault.push(format!("decap {user}"));
                 let a: args::app_decap = psio::from_pssz(body).unwrap();
                 psio::to_pssz(&Vault::of(&user).decap(&a.key, &a.items))
+            }
+            (HOST, method @ ("app_seal" | "app_open")) => {
+                // The broker's rule: only for the app's own view, or a task of the plugin's own.
+                let asker = envelope
+                    .on_behalf_of
+                    .and_then(|request| self.senders.get(&request));
+                if asker.is_some_and(|from| from != VIEW) {
+                    world.vault.push(format!("refused {method}"));
+                    return Err(failure(
+                        kind::HOST,
+                        "an app's data is sealed and opened only for its own views",
+                    ));
+                }
+                if self.locked {
+                    return locked();
+                }
+                let generation = *world.generation.entry(user.clone()).or_default();
+                if method == "app_seal" {
+                    let a: args::app_seal = psio::from_pssz(body).unwrap();
+                    world.vault.push(format!("seal {user}"));
+                    let mut sealed = format!("{user}\n{}\n{generation}\n", a.name).into_bytes();
+                    sealed.extend(a.data.iter().map(|byte| byte ^ 0x5a));
+                    psio::to_pssz(&sealed)
+                } else {
+                    let a: args::app_open = psio::from_pssz(body).unwrap();
+                    world.vault.push(format!("open {user}"));
+                    let head = format!("{user}\n{}\n{generation}\n", a.name).into_bytes();
+                    match a.sealed.strip_prefix(&head[..]) {
+                        Some(rest) => {
+                            psio::to_pssz(&rest.iter().map(|byte| byte ^ 0x5a).collect::<Vec<u8>>())
+                        }
+                        None => {
+                            return Err(failure(
+                                kind::HOST,
+                                "it was not sealed for this app, this account and this name",
+                            ))
+                        }
+                    }
+                }
             }
             (HOST, "table_get") => {
                 let a: args::table_get = psio::from_pssz(body).unwrap();
                 world.log.push(format!("get {}", a.table));
-                let store = world.devices.entry(self.device.clone()).or_default();
+                let store = world.tables_of(&self.device, &user);
                 psio::to_pssz(&store.get(&a.table, &a.key))
+            }
+            (HOST, "table_range") => {
+                let a: args::table_range = psio::from_pssz(body).unwrap();
+                world.log.push(format!("range {}", a.table));
+                let store = world.tables_of(&self.device, &user);
+                psio::to_pssz(&store.range(&a.table, &a.page).unwrap())
             }
             (HOST, "table_apply") => {
                 let a: args::table_apply = psio::from_pssz(body).unwrap();
                 for write in &a.writes {
                     world.log.push(format!("apply {}", write.table));
                 }
-                let store = world.devices.entry(self.device.clone()).or_default();
+                let store = world.tables_of(&self.device, &user);
                 if let Some(meanwhile) = self.meanwhile.take() {
                     meanwhile(store);
                 }
@@ -339,6 +565,13 @@ impl Host {
                     continue;
                 }
                 let answer = self.answer(&envelope);
+                if envelope.to == "ipfs" {
+                    self.world.lock().unwrap().traffic.push((
+                        envelope.method.clone(),
+                        envelope.body.len(),
+                        answer.as_ref().map_or(0, Vec::len),
+                    ));
+                }
                 if self.park == Some((envelope.to.as_str(), envelope.method.as_str())) {
                     self.park = None;
                     self.parked.push((id, answer));
@@ -399,6 +632,7 @@ impl Host {
     pub fn begin_from(&mut self, origin: &str, from: &str, method: &str, body: Vec<u8>) -> u64 {
         self.next += 1;
         let request = self.next;
+        self.senders.insert(request, from.to_string());
         rt::deliver(
             Envelope {
                 instance: rt::instance(),
@@ -450,6 +684,7 @@ impl Host {
         self.next += 1;
         let request = self.next;
         self.streams.insert(request);
+        self.senders.insert(request, from.to_string());
         rt::deliver(
             Envelope {
                 instance: rt::instance(),
@@ -605,6 +840,13 @@ impl Peer {
     }
     pub fn unread(&self, team: &str) -> Vec<Unread> {
         self.call("unread", (team.to_string(),))
+    }
+    /// A picture of the team, as the page asks for it: its bytes, opened.
+    pub fn picture(&self, team: &str, author: &str, file: &str) -> Option<Vec<u8>> {
+        self.call(
+            "picture",
+            (team.to_string(), author.to_string(), file.to_string()),
+        )
     }
     pub fn mark_read(&self, team: &str, conversation: &str, line: &str) -> bool {
         self.call(
@@ -772,8 +1014,17 @@ impl World {
         })
     }
 
+    /// What the device named `device` keeps for the plugin for `user`: each table's rows, by their keys.
+    pub fn kept_on(
+        &self,
+        device: &str,
+        user: &str,
+    ) -> BTreeMap<String, BTreeMap<Vec<u8>, Vec<u8>>> {
+        self.shared(|world| world.tables_of(device, user).tables.clone())
+    }
+
     /// A team's secret, from `member`'s own record: opened with their vault, as their plugin does.
-    fn secret_of(&self, member: &str, team: &str) -> [u8; 32] {
+    pub fn secret_of(&self, member: &str, team: &str) -> [u8; 32] {
         const OWN: &[u8] = b"teams/1/own";
         let bytes =
             self.shared(|world| world.files[&(member.to_string(), "own".to_string())].clone());
@@ -795,9 +1046,20 @@ impl World {
     /// changed by `change` and stored again, sealed as their plugin seals it. For what no plugin of this app
     /// writes: a message with an id or a time of the writer's choosing, a channel called anything.
     pub fn rewrite(&self, member: &str, team: &str, change: impl FnOnce(&mut Stored)) {
+        self.rewrite_part(member, team, 0, change)
+    }
+
+    /// THE SAME PEN, for part `n` of the file.
+    pub fn rewrite_part(
+        &self,
+        member: &str,
+        team: &str,
+        n: usize,
+        change: impl FnOnce(&mut Stored),
+    ) {
         let secret = self.secret_of(member, team);
-        let place = (member.to_string(), format!("t/{team}/0"));
-        let context = format!("teams/1/file/{team}/{member}/0");
+        let place = (member.to_string(), format!("t/{team}/{n}"));
+        let context = format!("teams/1/file/{team}/{member}/{n}");
         let mut stored = match self.shared(|world| world.files.get(&place).cloned()) {
             Some(sealed) => {
                 let plain = teams_client_plugin::open_with(&secret, &context, &sealed).unwrap();
@@ -812,7 +1074,16 @@ impl World {
         let sealed =
             teams_client_plugin::seal_with(&secret, &[9u8; 32], &context, &psio::to_pssz(&stored))
                 .unwrap();
-        self.shared(|world| world.files.insert(place, sealed));
+        self.shared(|world| world.store_file(&place.0, &place.1, sealed));
+    }
+
+    /// THE SAME PEN, for a picture of `member`'s: these bytes are stored as the picture `file` of theirs,
+    /// sealed as their plugin seals a picture.
+    pub fn put_picture(&self, member: &str, team: &str, file: &str, bytes: &[u8]) {
+        let secret = self.secret_of(member, team);
+        let context = format!("teams/1/picture/{team}/{member}/{file}");
+        let sealed = teams_client_plugin::seal_with(&secret, &[8u8; 32], &context, bytes).unwrap();
+        self.shared(|world| world.store_file(member, &format!("f/{team}/{file}"), sealed));
     }
 
     /// THE SAME PEN, for what `from` wrote to `to` alone (the file's first part, which `from`'s plugin
@@ -847,7 +1118,7 @@ impl World {
         file.body =
             teams_client_plugin::seal_with(&secret, &[9u8; 32], &context, &psio::to_pssz(&stored))
                 .unwrap();
-        self.shared(|world| world.files.insert(place, psio::to_pssz(&file)));
+        self.shared(|world| world.store_file(&place.0, &place.1, psio::to_pssz(&file)));
     }
 }
 

@@ -1,0 +1,1268 @@
+//! WHAT TEAMS KEEPS ON THE DEVICE of what it read in the members' files
+//! (`kept`), and what a start asks Files for with it: the id of each
+//! member's folder first, the folder's list where that is another, and a
+//! part only where what is kept of it is not what its owner stores.
+//!
+//! The teammates here write with their own devices and their own keys.
+//! Where a test must write what no plugin of this app writes (forty full
+//! parts, a full part stored again with less in it, a member under the
+//! text of its number), a pen of the test's writes it into the teammate's
+//! file (`World::rewrite_part`).
+//!
+//! NO REAL FILES ANSWERS HERE: the kit plays its interface (`common`).
+
+mod common;
+use common::*;
+use psibase_client_plugin::envelope::HOST;
+use psibase_client_plugin::names::AccountNumber;
+use std::collections::BTreeSet;
+use teams_client_plugin::api::{NewMessage, NewPicture};
+use teams_client_plugin::fold::{CLOSED, DAY_MS};
+
+/// Who plays: the person whose page it is, and two teammates.
+struct Cast {
+    me: &'static str,
+    bobby: &'static str,
+    carol: &'static str,
+}
+
+/// EVERY TEST IS PLAYED TWICE. An account is compared by its NUMBER, never
+/// by its text: once the person signed in (and a teammate) has a name that
+/// IS its number's text, and once a name too long to be held in a number,
+/// whose number is made from it another way.
+const CASTS: [Cast; 2] = [
+    Cast {
+        me: "alice-4821",
+        bobby: "bobby-7302",
+        carol: "carol-5503",
+    },
+    Cast {
+        me: "alexandra-whitfield-4821",
+        bobby: "bartholomew-quince-7302",
+        carol: "carol-5503",
+    },
+];
+
+fn each(play: impl Fn(&Cast)) {
+    for cast in &CASTS {
+        eprintln!("played with {} signed in", cast.me);
+        play(cast);
+    }
+}
+
+/// A time `n` minutes after the devices' clocks begin.
+fn minute(n: u64) -> u64 {
+    START_MS + n * 60_000
+}
+
+/// The text of an account's NUMBER alone: the name itself where the name
+/// is its number's text, else `#` and thirteen characters.
+fn numbered(account: &str) -> String {
+    AccountNumber::from_text(account).unwrap().text()
+}
+
+/// The plugin is started again on the person's own device.
+fn again(world: &World, peer: Peer) -> Peer {
+    let user = peer.user.clone();
+    drop(peer);
+    world.device(&user)
+}
+
+struct Scene {
+    world: World,
+    me: Peer,
+    bobby: Peer,
+    team: String,
+}
+
+/// The person made the team "Garden" with a channel "plans" beside its
+/// first one ("general"); bobby and carol joined. The person's device runs,
+/// and bobby's.
+fn garden(cast: &Cast) -> Scene {
+    let world = World::new();
+    let me = world.device(cast.me);
+    let team = me.create_team("Garden");
+    me.create_channel(&team, "plans");
+    me.invite(&team, cast.bobby);
+    me.invite(&team, cast.carol);
+    let bobby = world.device(cast.bobby);
+    assert_eq!(bobby.join(cast.me), team);
+    let carol = world.device(cast.carol);
+    assert_eq!(carol.join(cast.me), team);
+    Scene {
+        world,
+        me,
+        bobby,
+        team,
+    }
+}
+
+/// A line that fills a part by itself: "<member>/<n>" and 8,200 bytes more.
+fn filling(member: &str, n: usize) -> String {
+    format!("{member}/{n} {}", "x".repeat(8200))
+}
+
+/// THE TEST'S PEN writes these parts of `member`'s file of the team, each
+/// FULL: one line in the team's first channel fills it.
+fn fill(world: &World, member: &str, team: &str, parts: std::ops::Range<usize>) {
+    for n in parts {
+        world.rewrite_part(member, team, n, |stored| {
+            stored.entries.push(entry(
+                &format!("{member}-{n}"),
+                "general",
+                minute(1) + n as u64,
+                &filling(member, n),
+                &[],
+            ));
+        });
+    }
+}
+
+/// What the team's first channel says, as the page's call answers it: the
+/// first word of each line ("<member>/<n>" of a line the pen wrote).
+fn said(peer: &Peer, team: &str) -> BTreeSet<String> {
+    peer.lines(team, "general")
+        .into_iter()
+        .filter_map(|line| line.text.split(' ').next().map(str::to_string))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// The first words of the lines the pen filled these parts of `member`'s file with.
+fn filled(member: &str, parts: std::ops::Range<usize>) -> BTreeSet<String> {
+    parts.map(|n| format!("{member}/{n}")).collect()
+}
+
+/// WHAT FILES WAS ASKED since the `from`th thing the world was asked, of
+/// what is under `under` ("t/": the members' files of a team and their
+/// folders; "f/": pictures), in order and with the team's id written T.
+fn asked_of(world: &World, from: usize, team: &str, under: &str) -> Vec<String> {
+    world
+        .asked_since(from)
+        .into_iter()
+        .filter(|what| {
+            ["ids ", "id ", "list ", "read ", "write "]
+                .iter()
+                .any(|kind| what.starts_with(kind))
+        })
+        .filter(|what| what.contains(&format!(" {under}")) || what.contains(&format!(":{under}")))
+        .map(|what| what.replace(team, "T"))
+        .collect()
+}
+
+/// The one question that asks for the id of each of these accounts' folder of the team.
+fn folders(accounts: &[&str]) -> String {
+    let places: Vec<String> = accounts
+        .iter()
+        .map(|account| format!("{account}:t/T"))
+        .collect();
+    format!("ids {}", places.join(" "))
+}
+
+/// What the vaults were asked since the `from`th thing they were asked.
+fn vault_since(world: &World, from: usize) -> Vec<String> {
+    world.shared(|world| world.vault[from..].to_vec())
+}
+
+/// What a start cost, for the report: the requests made of Files and their
+/// bytes, what the device was asked, and what the vault was.
+fn measure(label: &str, world: &World, log: usize, traffic: usize, vault: usize) {
+    world.shared(|world| {
+        let traffic = &world.traffic[traffic..];
+        let of = |method: &str| {
+            let these: Vec<_> = traffic.iter().filter(|t| t.0 == method).collect();
+            format!(
+                "{method} x{} ({} bytes asked, {} answered)",
+                these.len(),
+                these.iter().map(|t| t.1).sum::<usize>(),
+                these.iter().map(|t| t.2).sum::<usize>()
+            )
+        };
+        let log = &world.log[log..];
+        let count = |start: &str| log.iter().filter(|what| what.starts_with(start)).count();
+        eprintln!(
+            "MEASURE {label}: Files {} requests, {} bytes asked, {} bytes answered: {}; {}; {}; {}; {}. \
+             The device: get x{} (Kept x{}), apply x{}, range x{}. The vault: {:?}",
+            traffic.len(),
+            traffic.iter().map(|t| t.1).sum::<usize>(),
+            traffic.iter().map(|t| t.2).sum::<usize>(),
+            of("app_ids_of"),
+            of("app_id_of"),
+            of("app_list"),
+            of("app_list_of"),
+            format!("{}; {}", of("app_read"), of("app_read_of")),
+            count("get "),
+            count("get Kept"),
+            count("apply "),
+            count("range "),
+            &world.vault[vault..],
+        );
+    });
+}
+
+/// A picture and no words.
+fn a_picture() -> NewMessage {
+    NewMessage {
+        pictures: vec![NewPicture {
+            name: "gate.png".to_string(),
+            mime: "image/png".to_string(),
+            width: 4,
+            height: 3,
+            bytes: vec![1, 2, 3],
+        }],
+        ..NewMessage::default()
+    }
+}
+
+// --------------------------------------------------------------- a start
+
+/// THE MEASURE'S SCENE: three members, forty full parts each.
+#[test]
+fn a_start_asks_one_question_where_everything_is_kept_and_reads_only_what_changed() {
+    each(|cast| {
+        let Scene {
+            world, bobby, team, ..
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        for member in members {
+            fill(&world, member, &team, 0..40);
+        }
+        let everything: BTreeSet<String> = members
+            .iter()
+            .flat_map(|member| filled(member, 0..40))
+            .collect();
+        let marks = |world: &World| {
+            world.shared(|world| (world.log.len(), world.traffic.len(), world.vault.len()))
+        };
+
+        // NOTHING KEPT: a device of the person's that never ran this app. The person's own folder is
+        // asked about and read first (who the members are is in it), then the others' in one question;
+        // each folder is listed, and each part that is listed is read: none is asked for that is not.
+        let (log, traffic, vault) = marks(&world);
+        let phone = world.device_named(cast.me, "phone");
+        assert_eq!(said(&phone, &team), everything);
+        let mut nothing_kept = vec![folders(&[cast.me]), format!("list {} t/T", cast.me)];
+        nothing_kept.extend((0..40).map(|n| format!("read {} t/T/{n}", cast.me)));
+        nothing_kept.push(folders(&[cast.bobby, cast.carol]));
+        for member in [cast.bobby, cast.carol] {
+            nothing_kept.push(format!("list {member} t/T"));
+            nothing_kept.extend((0..40).map(|n| format!("read {member} t/T/{n}")));
+        }
+        assert_eq!(asked_of(&world, log, &team, "t/"), nothing_kept);
+        // (The person's own record is opened by their vault, and a store is made on the device.)
+        assert_eq!(
+            vault_since(&world, vault),
+            [format!("decap {}", cast.me), format!("seal {}", cast.me)]
+        );
+        measure("nothing kept", &world, log, traffic, vault);
+
+        // EVERYTHING KEPT, NOTHING CHANGED: the plugin is started again there. ONE QUESTION, which
+        // reads nothing: the three folders' ids. Nothing is listed and no part is read.
+        drop(phone);
+        let (log, traffic, vault) = marks(&world);
+        let phone = world.device_named(cast.me, "phone");
+        assert_eq!(said(&phone, &team), everything);
+        assert_eq!(asked_of(&world, log, &team, "t/"), [folders(&members)]);
+        // (ONE opening of the store by the vault, beside that of the person's own record.)
+        assert_eq!(
+            vault_since(&world, vault),
+            [format!("decap {}", cast.me), format!("open {}", cast.me)]
+        );
+        measure(
+            "everything kept, nothing changed",
+            &world,
+            log,
+            traffic,
+            vault,
+        );
+
+        // ONE NEW LINE: bobby writes while the person's plugin does not run (his forty parts are full:
+        // it begins the next). His folder alone is listed, and the one part that is new is read.
+        drop(phone);
+        bobby.write(minute(100), &team, "general", says("One-more"));
+        let (log, traffic, vault) = marks(&world);
+        let phone = world.device_named(cast.me, "phone");
+        let mut with_one_more = everything.clone();
+        with_one_more.insert("One-more".to_string());
+        assert_eq!(said(&phone, &team), with_one_more);
+        assert_eq!(
+            asked_of(&world, log, &team, "t/"),
+            [
+                folders(&members),
+                format!("list {} t/T", cast.bobby),
+                format!("read {} t/T/40", cast.bobby)
+            ]
+        );
+        measure("everything kept, one new line", &world, log, traffic, vault);
+    });
+}
+
+// ------------------------------------------- a kept part that changed
+
+#[test]
+fn a_full_part_its_owner_stored_again_is_read_again_and_no_other_part_is() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        fill(&world, cast.bobby, &team, 0..3);
+        me.refresh(&team);
+        assert_eq!(said(&me, &team), filled(cast.bobby, 0..3));
+
+        // BOBBY TOOK A LINE OUT OF A FULL PART (as `free_space` stores it again: closed, with less in it).
+        world.rewrite_part(cast.bobby, &team, 1, |stored| {
+            stored.entries.clear();
+            stored.v = CLOSED;
+        });
+        let asked = world.asked();
+        assert!(me.refresh(&team));
+        // His folder's id is another, its list says which part: THAT ONE is read again, and no other.
+        assert_eq!(
+            asked_of(&world, asked, &team, "t/"),
+            [
+                folders(&members),
+                format!("list {} t/T", cast.bobby),
+                format!("read {} t/T/1", cast.bobby)
+            ]
+        );
+        let without: BTreeSet<String> = [0, 2]
+            .iter()
+            .map(|n| format!("{}/{n}", cast.bobby))
+            .collect();
+        assert_eq!(said(&me, &team), without);
+
+        // THE DEVICE KEEPS THE PART AS IT IS NOW: started again, nothing is read, and the line is not back.
+        let asked = world.asked();
+        let me = again(&world, me);
+        assert_eq!(
+            (said(&me, &team), asked_of(&world, asked, &team, "t/")),
+            (without, vec![folders(&members)])
+        );
+    });
+}
+
+#[test]
+fn a_full_part_that_is_listed_no_more_ends_the_file_there() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        fill(&world, cast.bobby, &team, 0..3);
+        me.refresh(&team);
+        assert_eq!(said(&me, &team), filled(cast.bobby, 0..3));
+        // THE SECOND PART IS GONE from bobby's files; the third is still there, and still held here.
+        world.shared(|world| {
+            world
+                .files
+                .remove(&(cast.bobby.to_string(), format!("t/{team}/1")))
+        });
+        assert!(me.refresh(&team));
+        // A file is its parts 0, 1, 2… without a gap: it ends before the part that is not there.
+        assert_eq!(said(&me, &team), filled(cast.bobby, 0..1));
+    });
+}
+
+// ------------------------------------------- what the person stored
+
+#[test]
+fn what_the_person_stored_is_not_taken_for_stored_because_the_folder_has_its_old_id_again() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        // (The person's own folder was looked at: its id is held, and kept on the device.)
+        me.refresh(&team);
+        let place = (cast.me.to_string(), format!("t/{team}/0"));
+        let before = world.shared(|world| world.files[&place].clone());
+        me.write(minute(1), &team, "general", says("Written"));
+        assert_eq!(said(&me, &team), ["Written".to_string()].into());
+
+        // THE NETWORK UNDID THE STORING: the person's files are as they were before it.
+        world.shared(|world| world.store_file(&place.0, &place.1, before));
+        // Started again, the folder has the id it had when the device last looked at it. What the plugin
+        // stored since is NOT shown from the device for that: the folder is listed, and the part is read.
+        let asked = world.asked();
+        let me = again(&world, me);
+        assert_eq!(
+            (said(&me, &team), asked_of(&world, asked, &team, "t/")),
+            (
+                BTreeSet::new(),
+                vec![
+                    folders(&members),
+                    format!("list {} t/T", cast.me),
+                    format!("read {} t/T/0", cast.me)
+                ]
+            )
+        );
+    });
+}
+
+#[test]
+fn what_the_person_stored_is_not_held_for_stored_because_the_folder_has_its_old_id_again() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        me.refresh(&team);
+        let place = (cast.me.to_string(), format!("t/{team}/0"));
+        let before = world.shared(|world| world.files[&place].clone());
+        me.write(minute(1), &team, "general", says("Written"));
+        // THE NETWORK UNDID THE STORING, and the plugin runs on.
+        world.shared(|world| world.store_file(&place.0, &place.1, before));
+        // Looked at again, the folder has the id that was held before the storing. What the plugin
+        // holds since is NOT taken for stored: the folder is listed, and the part is read.
+        let asked = world.asked();
+        assert!(me.refresh(&team));
+        assert_eq!(
+            (said(&me, &team), asked_of(&world, asked, &team, "t/")),
+            (
+                BTreeSet::new(),
+                vec![
+                    folders(&members),
+                    format!("list {} t/T", cast.me),
+                    format!("read {} t/T/0", cast.me)
+                ]
+            )
+        );
+    });
+}
+
+#[test]
+fn what_the_person_freed_is_not_held_for_freed_because_the_folder_has_its_old_id_again() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        me.write(minute(1), &team, "plans", says("Old"));
+        me.set_history(minute(2), &team, "plans", 1);
+        me.refresh(&team);
+        let place = (cast.me.to_string(), format!("t/{team}/0"));
+        let before = world.shared(|world| world.files[&place].clone());
+        // Two days on the line is past the limit, and the person frees the space: the part is stored
+        // again without it.
+        me.clock(minute(2) + 2 * DAY_MS);
+        let _: String = me.call("free_space", (team.clone(), "plans".to_string()));
+        assert_ne!(world.shared(|world| world.files[&place].clone()), before);
+        // THE NETWORK UNDID THAT STORING: looked at again, the folder is listed and the part is read.
+        world.shared(|world| world.store_file(&place.0, &place.1, before));
+        let asked = world.asked();
+        me.refresh(&team);
+        assert_eq!(
+            asked_of(&world, asked, &team, "t/"),
+            [
+                folders(&members),
+                format!("list {} t/T", cast.me),
+                format!("read {} t/T/0", cast.me)
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_part_the_device_could_not_keep_is_read_again_at_the_next_start() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+            ..
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        bobby.write(minute(1), &team, "general", says("First"));
+        me.refresh(&team);
+        bobby.write(minute(2), &team, "general", says("Second"));
+        // THE DEVICE TAKES NO WRITE NOW. What is read is shown all the same: nothing fails for it.
+        me.on(|host| host.failing = Some((HOST, "table_apply")));
+        assert!(me.refresh(&team));
+        let both: BTreeSet<String> = ["First".to_string(), "Second".to_string()].into();
+        assert_eq!(said(&me, &team), both);
+        me.on(|host| host.failing = None);
+
+        // STARTED AGAIN: the device still keeps bobby's part as it was BEFORE his second line, and it
+        // does not say that it keeps the folder as it is now. So the folder is listed and the part read.
+        let asked = world.asked();
+        let me = again(&world, me);
+        assert_eq!(
+            (said(&me, &team), asked_of(&world, asked, &team, "t/")),
+            (
+                both,
+                vec![
+                    folders(&members),
+                    format!("list {} t/T", cast.bobby),
+                    format!("read {} t/T/0", cast.bobby)
+                ]
+            )
+        );
+    });
+}
+
+/// A WRITE THE DEVICE DID NOT TAKE IS NOT MADE GOOD BY A LATER ONE IT TOOK.
+#[test]
+fn a_part_the_device_did_not_take_is_not_vouched_for_by_a_later_look_that_it_kept() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+            ..
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        bobby.write(minute(1), &team, "general", says("First"));
+        me.refresh(&team);
+        // BOBBY'S PART GOT A SECOND LINE AND IS CLOSED (the test's pen: a full part), and it is read
+        // WHILE THE DEVICE TAKES NO WRITE: the device goes on keeping it as it was before.
+        world.rewrite_part(cast.bobby, &team, 0, |stored| {
+            stored
+                .entries
+                .push(entry("second", "general", minute(2), "Second", &[]));
+            stored.v = CLOSED;
+        });
+        me.on(|host| host.failing = Some((HOST, "table_apply")));
+        assert!(me.refresh(&team));
+        me.on(|host| host.failing = None);
+
+        // THE DEVICE TAKES WRITES AGAIN, and bobby's next part begins. The full part is held here as
+        // it is stored, so it is not read again; the new one is read and kept, and the device is told
+        // which parts go with the id the folder has now.
+        world.rewrite_part(cast.bobby, &team, 1, |stored| {
+            stored
+                .entries
+                .push(entry("third", "general", minute(3), "Third", &[]));
+        });
+        let asked = world.asked();
+        assert!(me.refresh(&team));
+        let all: BTreeSet<String> = ["First", "Second", "Third"].map(str::to_string).into();
+        assert_eq!(
+            (said(&me, &team), asked_of(&world, asked, &team, "t/")),
+            (
+                all.clone(),
+                vec![
+                    folders(&members),
+                    format!("list {} t/T", cast.bobby),
+                    format!("read {} t/T/1", cast.bobby)
+                ]
+            )
+        );
+
+        // STARTED AGAIN. The folder has the id the device kept last, and the first part on the device
+        // is still the one from before its second line. It is NOT shown for what bobby stores: it is
+        // not the part the device was told of, so the folder is listed and the part is read.
+        let asked = world.asked();
+        let me = again(&world, me);
+        assert_eq!(
+            (said(&me, &team), asked_of(&world, asked, &team, "t/")),
+            (
+                all,
+                vec![
+                    folders(&members),
+                    format!("list {} t/T", cast.bobby),
+                    format!("read {} t/T/0", cast.bobby),
+                    format!("read {} t/T/1", cast.bobby)
+                ]
+            )
+        );
+    });
+}
+
+/// A PART THE DEVICE NEVER TOOK IS NOT MADE GOOD BY A LATER ONE IT TOOK.
+#[test]
+fn a_part_the_device_never_took_ends_what_is_kept_there() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        fill(&world, cast.bobby, &team, 0..1);
+        me.refresh(&team);
+        // BOBBY'S SECOND PART IS READ WHILE THE DEVICE TAKES NO WRITE: it is not kept there.
+        fill(&world, cast.bobby, &team, 1..2);
+        me.on(|host| host.failing = Some((HOST, "table_apply")));
+        assert!(me.refresh(&team));
+        me.on(|host| host.failing = None);
+        // The device takes writes again, and his third part is read and kept.
+        fill(&world, cast.bobby, &team, 2..3);
+        let asked = world.asked();
+        assert!(me.refresh(&team));
+        assert_eq!(
+            (said(&me, &team), asked_of(&world, asked, &team, "t/")),
+            (
+                filled(cast.bobby, 0..3),
+                vec![
+                    folders(&members),
+                    format!("list {} t/T", cast.bobby),
+                    format!("read {} t/T/2", cast.bobby)
+                ]
+            )
+        );
+
+        // STARTED AGAIN. The folder has the id the device kept last, and the device has the first part
+        // and the third. What is kept ends before the part that is not there: the folder is listed, and
+        // what follows the first part is read.
+        let asked = world.asked();
+        let me = again(&world, me);
+        assert_eq!(
+            (said(&me, &team), asked_of(&world, asked, &team, "t/")),
+            (
+                filled(cast.bobby, 0..3),
+                vec![
+                    folders(&members),
+                    format!("list {} t/T", cast.bobby),
+                    format!("read {} t/T/1", cast.bobby),
+                    format!("read {} t/T/2", cast.bobby)
+                ]
+            )
+        );
+    });
+}
+
+#[test]
+fn a_writer_asks_for_the_id_of_the_part_it_adds_to_and_reads_it_only_where_that_is_another() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        me.write(minute(1), &team, "general", says("First"));
+        let (id, read, write) = (
+            format!("id {} t/T/0", cast.me),
+            format!("read {} t/T/0", cast.me),
+            format!("write {} t/T/0", cast.me),
+        );
+        // WRITTEN AGAIN: the id of the one part is asked for, which reads nothing. It is the held one.
+        let asked = world.asked();
+        me.write(minute(2), &team, "general", says("Second"));
+        assert_eq!(
+            asked_of(&world, asked, &team, "t/"),
+            [id.clone(), write.clone()]
+        );
+        // ANOTHER DEVICE OF THE PERSON'S WROTE MEANWHILE (the test's pen): the id is another, the part
+        // is read, and what was written there is not written over.
+        world.rewrite_part(cast.me, &team, 0, |stored| {
+            stored
+                .entries
+                .push(entry("elsewhere", "general", minute(3), "Elsewhere", &[]));
+        });
+        let asked = world.asked();
+        me.write(minute(4), &team, "general", says("Third"));
+        assert_eq!(asked_of(&world, asked, &team, "t/"), [id, read, write]);
+        let all: BTreeSet<String> = ["First", "Second", "Elsewhere", "Third"]
+            .map(str::to_string)
+            .into();
+        assert_eq!(said(&me, &team), all);
+    });
+}
+
+// ----------------------------------------------- a part the person began
+
+/// The person's own file of the team with its first part CLOSED (the
+/// test's pen), looked at and kept: what they write next begins a part.
+fn with_a_full_part_of_their_own(cast: &Cast) -> Scene {
+    let scene = garden(cast);
+    scene
+        .world
+        .rewrite_part(cast.me, &scene.team, 0, |stored| stored.v = CLOSED);
+    scene.me.refresh(&scene.team);
+    scene
+}
+
+#[test]
+fn a_part_the_person_began_is_kept_and_is_not_read_at_the_next_start() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = with_a_full_part_of_their_own(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        me.write(minute(1), &team, "general", says("Written"));
+        assert!(world.shared(|world| world
+            .files
+            .contains_key(&(cast.me.to_string(), format!("t/{team}/1")))));
+        // STARTED AGAIN: the person's folder is listed (a storing answered no id for it), and the device
+        // has both of its parts as they are listed. Nothing is read.
+        let asked = world.asked();
+        let me = again(&world, me);
+        assert_eq!(
+            (said(&me, &team), asked_of(&world, asked, &team, "t/")),
+            (
+                ["Written".to_string()].into(),
+                vec![folders(&members), format!("list {} t/T", cast.me)]
+            )
+        );
+    });
+}
+
+#[test]
+fn a_part_the_person_began_is_not_shown_once_the_network_undid_its_storing() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = with_a_full_part_of_their_own(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        me.write(minute(1), &team, "general", says("Written"));
+        // THE NETWORK UNDID THE STORING: the part that began is not in the person's files, and their
+        // folder has the id again that it had when the device last looked at it.
+        let place = (cast.me.to_string(), format!("t/{team}/1"));
+        assert!(world.shared(|world| world.files.remove(&place).is_some()));
+        // Started again, the part is NOT shown from the device for that: the folder is listed, and the
+        // part is not in the list.
+        let asked = world.asked();
+        let me = again(&world, me);
+        assert_eq!(
+            (said(&me, &team), asked_of(&world, asked, &team, "t/")),
+            (
+                BTreeSet::new(),
+                vec![folders(&members), format!("list {} t/T", cast.me)]
+            )
+        );
+    });
+}
+
+// ------------------------------------------------------------- pictures
+
+#[test]
+fn a_picture_is_read_once_and_shown_from_the_device_while_its_owner_stores_it() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+            ..
+        } = garden(cast);
+        let sent = bobby.write(minute(1), &team, "general", a_picture());
+        let file = sent.pictures[0].file.clone();
+        me.refresh(&team);
+        let (read, id) = (
+            format!("read {} f/T/{file}", cast.bobby),
+            format!("id {} f/T/{file}", cast.bobby),
+        );
+        // What the page is shown when it asks for the picture, and what Files is asked for it.
+        let shown = |me: &Peer| {
+            let asked = world.asked();
+            let picture = me.picture(&team, cast.bobby, &file);
+            (picture, asked_of(&world, asked, &team, "f/"))
+        };
+        // THE FIRST TIME it is read.
+        assert_eq!(shown(&me), (Some(vec![1, 2, 3]), vec![read.clone()]));
+        // FROM THEN ON it is shown from the device: its id is asked for, which reads nothing.
+        assert_eq!(shown(&me), (Some(vec![1, 2, 3]), vec![id.clone()]));
+        // (The plugin started again: the same.)
+        let me = again(&world, me);
+        assert_eq!(shown(&me), (Some(vec![1, 2, 3]), vec![id.clone()]));
+
+        // ANOTHER FILE IS STORED THERE NOW: that one is read, shown, and kept in place of the first.
+        world.put_picture(cast.bobby, &team, &file, &[4, 5, 6]);
+        assert_eq!(
+            shown(&me),
+            (Some(vec![4, 5, 6]), vec![id.clone(), read.clone()])
+        );
+        assert_eq!(shown(&me), (Some(vec![4, 5, 6]), vec![id.clone()]));
+
+        // ITS OWNER TOOK IT OUT: nothing is shown, and it is kept no longer (put back, it is read).
+        let place = (cast.bobby.to_string(), format!("f/{team}/{file}"));
+        world.shared(|world| world.files.remove(&place));
+        assert_eq!(shown(&me), (None, vec![id.clone()]));
+        world.put_picture(cast.bobby, &team, &file, &[4, 5, 6]);
+        assert_eq!(shown(&me), (Some(vec![4, 5, 6]), vec![read.clone()]));
+
+        // WHAT IS STORED THERE NOW IS NO PICTURE OF THIS TEAM (it does not open under the team's secret):
+        // nothing is shown, and what was kept in its place is kept no longer, so that the next time
+        // there is nothing to ask the id for.
+        world.shared(|world| world.store_file(&place.0, &place.1, vec![7u8; 64]));
+        assert_eq!(shown(&me), (None, vec![id, read.clone()]));
+        assert_eq!(shown(&me), (None, vec![read]));
+    });
+}
+
+// ------------------------------------------------- the store, opened once
+
+#[test]
+fn two_calls_that_need_the_store_at_a_start_have_it_opened_once() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+            ..
+        } = garden(cast);
+        let sent = bobby.write(minute(1), &team, "general", a_picture());
+        let file = sent.pictures[0].file.clone();
+        // (The store is made on the person's device.)
+        me.refresh(&team);
+        drop(me);
+
+        // STARTED AGAIN, and two calls need the store while the vault has not answered its opening yet:
+        // the page asks for a picture, and for the team to be read.
+        let vault = world.shared(|world| world.vault.len());
+        let me = world.device_with(cast.me, |host| host.park = Some((HOST, "app_open")));
+        let picture = psio::to_pssz(&(team.clone(), cast.bobby.to_string(), file));
+        let refresh = psio::to_pssz(&(team.clone(),));
+        let answered = me.on(move |host| {
+            let first = host.begin("picture", picture);
+            let second = host.begin("refresh", refresh);
+            // BOTH WAIT FOR THE ONE OPENING.
+            let waiting = (
+                host.answered(first).is_none(),
+                host.answered(second).is_none(),
+            );
+            host.release();
+            (
+                waiting,
+                host.answered(first).is_some_and(|answer| answer.is_ok()),
+                host.answered(second).is_some_and(|answer| answer.is_ok()),
+            )
+        });
+        assert_eq!(answered, ((true, true), true, true));
+        // The vault opened the store ONCE (beside the person's own record).
+        assert_eq!(
+            vault_since(&world, vault),
+            [format!("decap {}", cast.me), format!("open {}", cast.me)]
+        );
+    });
+}
+
+#[test]
+fn a_picture_whose_message_its_owner_took_out_is_kept_no_longer() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+            ..
+        } = garden(cast);
+        let sent = bobby.write(minute(1), &team, "general", a_picture());
+        let file = sent.pictures[0].file.clone();
+        me.refresh(&team);
+        assert_eq!(me.picture(&team, cast.bobby, &file), Some(vec![1, 2, 3]));
+        // BOBBY TOOK THE MESSAGE OUT OF HIS FILE, and its picture out of his files.
+        let place = (cast.bobby.to_string(), format!("f/{team}/{file}"));
+        let stored = world.shared(|world| world.files.remove(&place).unwrap());
+        world.rewrite(cast.bobby, &team, |stored| {
+            stored.entries.retain(|entry| entry.pictures.is_empty())
+        });
+        assert!(me.refresh(&team));
+        // NOTHING NAMES IT ANY MORE, and it is on this device no more: put back by the test's pen, it is
+        // READ, not shown from the device.
+        world.shared(|world| world.store_file(&place.0, &place.1, stored));
+        let asked = world.asked();
+        assert_eq!(me.picture(&team, cast.bobby, &file), Some(vec![1, 2, 3]));
+        assert_eq!(
+            asked_of(&world, asked, &team, "f/"),
+            [format!("read {} f/T/{file}", cast.bobby)]
+        );
+    });
+}
+
+#[test]
+fn a_picture_the_person_took_out_of_their_own_files_is_kept_no_longer() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let sent = me.write(minute(1), &team, "plans", a_picture());
+        let file = sent.pictures[0].file.clone();
+        assert_eq!(me.picture(&team, cast.me, &file), Some(vec![1, 2, 3]));
+        let place = (cast.me.to_string(), format!("f/{team}/{file}"));
+        let stored = world.shared(|world| world.files[&place].clone());
+        // Two days on, the message is past the limit; the person frees the space.
+        me.set_history(minute(2), &team, "plans", 1);
+        me.clock(minute(2) + 2 * DAY_MS);
+        let _: String = me.call("free_space", (team.clone(), "plans".to_string()));
+        assert!(world.shared(|world| !world.files.contains_key(&place)));
+        // IT IS ON THIS DEVICE NO MORE: put back by the test's pen, it is READ, not shown from the device.
+        world.shared(|world| world.store_file(&place.0, &place.1, stored));
+        let asked = world.asked();
+        assert_eq!(me.picture(&team, cast.me, &file), Some(vec![1, 2, 3]));
+        assert_eq!(
+            asked_of(&world, asked, &team, "f/"),
+            [format!("read {} f/T/{file}", cast.me)]
+        );
+    });
+}
+
+#[test]
+fn a_store_that_was_being_opened_when_another_account_signed_in_is_not_that_accounts() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+            ..
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        // (The store is made on the person's device.)
+        me.refresh(&team);
+        drop(me);
+        let vault = world.shared(|world| world.vault.len());
+        let me = world.device_with(cast.me, |host| host.park = Some((HOST, "app_open")));
+        let refresh = psio::to_pssz(&(team.clone(),));
+        let carol = cast.carol;
+        me.on(move |host| {
+            host.begin("refresh", refresh);
+            // CAROL SIGNS IN while the vault has not yet answered the opening of the person's store. A
+            // store of HER OWN is made for her; then the vault answers the opening that was the person's.
+            host.sign_in(carol);
+            host.release();
+        });
+        assert_eq!(
+            vault_since(&world, vault),
+            [
+                format!("decap {}", cast.me),
+                format!("open {}", cast.me),
+                format!("decap {}", cast.carol),
+                format!("seal {}", cast.carol)
+            ]
+        );
+        // WHAT SHE READS FROM HERE ON IS KEPT IN HER STORE, not in the one that was opened last: the
+        // plugin started again for her on this device, her vault opens her store and all of it is found.
+        bobby.write(minute(1), &team, "general", says("Morning"));
+        assert!(me.refresh(&team));
+        drop(me);
+        let asked = world.asked();
+        let hers = world.device_named(cast.carol, cast.me);
+        assert_eq!(
+            (said(&hers, &team), asked_of(&world, asked, &team, "t/")),
+            (["Morning".to_string()].into(), vec![folders(&members)])
+        );
+    });
+}
+
+#[test]
+fn a_store_that_cannot_be_opened_just_now_is_done_without_and_nothing_of_it_is_lost() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        fill(&world, cast.bobby, &team, 0..2);
+        me.refresh(&team);
+        let rows = |world: &World| world.kept_on(cast.me, cast.me)["Kept"].clone();
+        let before = rows(&world);
+
+        // STARTED AGAIN, AND THE STORE CANNOT BE OPENED JUST NOW: the host fails the vault's opening of
+        // it (the person's own record is opened as ever).
+        drop(me);
+        let asked = world.asked();
+        let me = world.device_with(cast.me, |host| host.failing = Some((HOST, "app_open")));
+        // NOTHING FAILS FOR IT: the team is read from the files, as on a device that keeps nothing…
+        assert_eq!(said(&me, &team), filled(cast.bobby, 0..2));
+        let reads = asked_of(&world, asked, &team, "t/")
+            .iter()
+            .filter(|what| what.starts_with("read "))
+            .count();
+        assert_eq!(reads, 3, "the person's one part and bobby's two");
+        // …AND NOTHING OF WHAT IS KEPT IS LOST: the store is not started over for it.
+        assert_eq!(rows(&world), before);
+
+        // The plugin started again, and the store opens: what is kept is found, and nothing is read.
+        let asked = world.asked();
+        let me = again(&world, me);
+        assert_eq!(
+            (said(&me, &team), asked_of(&world, asked, &team, "t/")),
+            (filled(cast.bobby, 0..2), vec![folders(&members)])
+        );
+    });
+}
+
+// ------------------------------------------------- whose what is kept is
+
+#[test]
+fn another_account_on_the_device_has_a_store_of_its_own_and_the_first_finds_theirs_again() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        fill(&world, cast.bobby, &team, 0..3);
+        me.refresh(&team);
+        let (first, second) = (cast.me, cast.carol);
+
+        // CAROL SIGNS IN ON THE PERSON'S DEVICE. Her vault makes a store of her own there; nothing of the
+        // person's opens for her, and bobby's parts are read from his files for her.
+        let (asked, vault) = (world.asked(), world.shared(|world| world.vault.len()));
+        me.on(move |host| host.sign_in(second));
+        assert_eq!(said(&me, &team), filled(cast.bobby, 0..3));
+        let reads = |asked: usize| {
+            asked_of(&world, asked, &team, "t/")
+                .iter()
+                .filter(|what| what.starts_with(&format!("read {} ", cast.bobby)))
+                .count()
+        };
+        assert_eq!(
+            (vault_since(&world, vault), reads(asked)),
+            (vec![format!("decap {second}"), format!("seal {second}")], 3)
+        );
+
+        // THE PERSON SIGNS IN AGAIN: their vault opens their store again (its secret went with the
+        // account), and what it keeps is found: one question, nothing read.
+        let (asked, vault) = (world.asked(), world.shared(|world| world.vault.len()));
+        me.on(move |host| host.sign_in(first));
+        assert_eq!(said(&me, &team), filled(cast.bobby, 0..3));
+        assert_eq!(
+            (
+                vault_since(&world, vault),
+                asked_of(&world, asked, &team, "t/")
+            ),
+            (
+                vec![format!("decap {first}"), format!("open {first}")],
+                vec![folders(&members)]
+            )
+        );
+    });
+}
+
+#[test]
+fn a_store_that_opens_no_more_is_started_over_and_nothing_of_it_is_left() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        fill(&world, cast.bobby, &team, 0..3);
+        me.refresh(&team);
+        let rows = |world: &World| -> BTreeSet<Vec<u8>> {
+            world.kept_on(cast.me, cast.me)["Kept"]
+                .keys()
+                .cloned()
+                .collect()
+        };
+        let before = rows(&world);
+        assert!(!before.is_empty());
+
+        // THE ACCOUNT'S KEY CHANGED: what its vault sealed for this app opens no more.
+        world.shared(|world| *world.generation.entry(cast.me.to_string()).or_default() += 1);
+        let vault = world.shared(|world| world.vault.len());
+        let me = again(&world, me);
+        // Everything is read from the files, as on a device that keeps nothing…
+        assert_eq!(said(&me, &team), filled(cast.bobby, 0..3));
+        assert_eq!(
+            vault_since(&world, vault),
+            [
+                format!("decap {}", cast.me),
+                format!("open {}", cast.me),
+                format!("seal {}", cast.me)
+            ]
+        );
+        // …and NO ROW OF THE OLD STORE IS LEFT on the device: what is there was kept since.
+        let after = rows(&world);
+        assert!(!after.is_empty());
+        assert_eq!(
+            before.intersection(&after).count(),
+            0,
+            "rows of the store that opens no more"
+        );
+    });
+}
+
+#[test]
+fn what_is_kept_says_nothing_in_the_clear() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+            ..
+        } = garden(cast);
+        let sent = bobby.write(minute(1), &team, "general", a_picture());
+        let file = sent.pictures[0].file.clone();
+        me.refresh(&team);
+        assert_eq!(me.picture(&team, cast.bobby, &file), Some(vec![1, 2, 3]));
+
+        // WHAT WHOEVER HAS THE DEVICE READS in the table of what is kept: not the team, not an account,
+        // not the picture's name, not the team's secret, and not a stretch of what is stored in the
+        // members' files (which anybody can read there: it would say whose files this account reads).
+        let secret = world.secret_of(cast.me, &team);
+        let (part, picture) = world.shared(|world| {
+            let stored = |path: String| world.files[&(cast.bobby.to_string(), path)][..48].to_vec();
+            (
+                stored(format!("t/{team}/0")),
+                stored(format!("f/{team}/{file}")),
+            )
+        });
+        let clear: [&[u8]; 8] = [
+            team.as_bytes(),
+            cast.me.as_bytes(),
+            cast.bobby.as_bytes(),
+            cast.carol.as_bytes(),
+            file.as_bytes(),
+            &secret,
+            &part,
+            &picture,
+        ];
+        let kept = &world.kept_on(cast.me, cast.me)["Kept"];
+        // (The person's part and bobby's, a row for each of the two files, and the picture.)
+        assert!(kept.len() >= 5, "{} rows", kept.len());
+        let within =
+            |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|window| window == needle);
+        for (key, value) in kept {
+            for (n, needle) in clear.iter().enumerate() {
+                assert!(
+                    !within(key, needle) && !within(value, needle),
+                    "a row says in the clear what it must not (the {n}th of them)"
+                );
+            }
+        }
+    });
+}
+
+// ------------------------------------------------ an account Files refuses
+
+#[test]
+fn one_account_that_files_refuses_is_that_accounts_failure_alone() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+            ..
+        } = garden(cast);
+        // CAROL'S FILE NAMES A MEMBER WHOSE NAME FILES TAKES FOR NO ACCOUNT'S (who a team's members are is
+        // its members' word; the test's pen writes it). Files refuses a question whole for one such place.
+        const ZED: &str = "zed-not-one";
+        world.rewrite(cast.carol, &team, |stored| {
+            stored.members.push(ZED.to_string())
+        });
+        world.shared(|world| world.refused.insert(ZED.to_string()));
+        me.refresh(&team);
+        assert_eq!(me.team(&team).unread_from, [ZED]);
+
+        // From here on that member is asked about with everybody else, and THE ONE QUESTION IS REFUSED.
+        // Each is then asked about alone: the others are read, and what bobby wrote meanwhile is found.
+        bobby.write(minute(1), &team, "general", says("Still-here"));
+        let asked = world.asked();
+        assert!(me.refresh(&team));
+        assert_eq!(said(&me, &team), ["Still-here".to_string()].into());
+        assert_eq!(me.team(&team).unread_from, [ZED]);
+        assert_eq!(
+            asked_of(&world, asked, &team, "t/"),
+            [
+                folders(&[cast.me, cast.bobby, cast.carol, ZED]),
+                format!("id {} t/T", cast.me),
+                format!("id {} t/T", cast.bobby),
+                format!("id {} t/T", cast.carol),
+                format!("id {ZED} t/T"),
+                format!("list {} t/T", cast.bobby),
+                format!("read {} t/T/0", cast.bobby)
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_member_who_could_not_be_asked_about_keeps_what_is_held_of_them() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+            ..
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        bobby.write(minute(1), &team, "general", says("Morning"));
+        me.refresh(&team);
+        // FILES TAKES BOBBY'S NAME FOR NO ACCOUNT'S JUST NOW (the test's pen says so).
+        world.shared(|world| world.refused.insert(cast.bobby.to_string()));
+        me.refresh(&team);
+        assert_eq!(me.team(&team).unread_from, [cast.bobby]);
+        // What was read of him is still shown…
+        assert_eq!(said(&me, &team), ["Morning".to_string()].into());
+        // …AND STILL HELD WITH HIS FOLDER'S ID: asked about again, the one question says that nothing
+        // changed, and nothing is listed.
+        world.shared(|world| world.refused.remove(cast.bobby));
+        let asked = world.asked();
+        me.refresh(&team);
+        assert_eq!(asked_of(&world, asked, &team, "t/"), [folders(&members)]);
+        assert!(me.team(&team).unread_from.is_empty());
+    });
+}
+
+// ------------------------------------------- what is no part of a file
+
+#[test]
+fn what_is_in_a_members_folder_and_is_no_part_is_not_read() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        fill(&world, cast.bobby, &team, 0..1);
+        me.refresh(&team);
+        // What Files is asked when the team is looked at again.
+        let look = || {
+            let asked = world.asked();
+            me.refresh(&team);
+            asked_of(&world, asked, &team, "t/")
+        };
+        let listed = vec![folders(&members), format!("list {} t/T", cast.bobby)];
+        // A FILE WHOSE NAME IS NOT A PART'S NUMBER AS IT IS WRITTEN ("01" is not part 1): the folder is
+        // listed for it (its id is another), and nothing is read.
+        let odd = (cast.bobby.to_string(), format!("t/{team}/01"));
+        world.shared(|world| world.store_file(&odd.0, &odd.1, vec![1, 2, 3]));
+        assert_eq!(look(), listed);
+        // A FOLDER NAMED AS THE NEXT PART IS: no part either.
+        world.shared(|world| {
+            world.files.remove(&odd);
+            world.store_file(&odd.0, &format!("t/{team}/1/x"), vec![1, 2, 3])
+        });
+        assert_eq!(look(), listed);
+        assert_eq!(said(&me, &team), filled(cast.bobby, 0..1));
+    });
+}
+
+// ------------------------------------------- accounts, by their numbers
+
+#[test]
+fn a_member_is_one_account_under_either_of_its_texts_and_members_are_in_the_order_of_their_numbers()
+{
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        // A fourth member whose name is a hashed one: it has two texts.
+        const ELEANOR: &str = "eleanor-longacre-99-1742";
+        assert!(numbered(ELEANOR).starts_with('#'));
+        // THE PERSON'S OWN FILE NAMES HER BY THE TEXT OF HER NUMBER, bobby's by her name; and bobby's
+        // names the person and carol by the texts of their numbers too. (No plugin of this app writes
+        // that text: the test's pen does.)
+        world.rewrite(cast.me, &team, |stored| {
+            stored.members.push(numbered(ELEANOR))
+        });
+        world.rewrite(cast.bobby, &team, |stored| {
+            stored.members.push(ELEANOR.to_string());
+            stored.members.push(numbered(cast.me));
+            stored.members.push(numbered(cast.carol));
+            // (And a text that names no account: it is no member.)
+            stored.members.push("NOT AN ACCOUNT".to_string());
+        });
+        me.refresh(&team);
+        let said = me.team(&team);
+        // EACH ACCOUNT ONCE, under its name, IN THE ORDER OF THE NUMBERS; and the person is not their
+        // own teammate under either text.
+        let mut members = vec![cast.me, cast.bobby, cast.carol, ELEANOR];
+        members.sort_by_key(|account| number(account));
+        let others: Vec<&str> = members
+            .iter()
+            .copied()
+            .filter(|account| *account != cast.me)
+            .collect();
+        assert_eq!(
+            (
+                said.people
+                    .iter()
+                    .map(|person| person.account.as_str())
+                    .collect::<Vec<_>>(),
+                said.direct.iter().map(String::as_str).collect::<Vec<_>>()
+            ),
+            (members, others)
+        );
+    });
+}

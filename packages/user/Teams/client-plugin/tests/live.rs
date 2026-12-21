@@ -488,8 +488,9 @@ fn every_field_answers_what_the_call_of_its_name_answers_and_nobody_is_asked_for
                 name: "Garden".to_string()
             }]
         );
+        // (The members are in the order of their accounts' numbers.)
         let mut people = [cast.me, cast.bobby, cast.carol];
-        people.sort();
+        people.sort_by_key(|account| number(account));
         let said = team_of(member(&data, "team"));
         assert_eq!(
             said.people,
@@ -772,29 +773,31 @@ fn an_answer_that_is_more_than_one_item_carries_fails_its_largest_fields_and_the
         let Scene {
             world, me, team, ..
         } = garden(cast);
-        // THREE LINES OF THREE MiB EACH, in bobby's file: a member's file is its owner's word, and no
-        // reader holds a teammate to what this app lets a person type. The test's pen writes them.
-        const BIG: usize = 3 << 20;
-        world.rewrite(cast.bobby, &team, |stored| {
-            for n in 1..=3 {
+        // TWELVE LINES OF A MILLION BYTES EACH, in bobby's file, EACH IN A PART OF ITS OWN: Files holds no
+        // file of more than 1,048,576 bytes, so no line is longer than that, and an answer past what an
+        // item carries comes of many parts. (A member's file is its owner's word, and no reader holds a
+        // teammate to what this app lets a person type: the test's pen writes them.)
+        const BIG: usize = 1_000_000;
+        for n in 1..=12 {
+            world.rewrite_part(cast.bobby, &team, n - 1, |stored| {
                 stored.entries.push(entry(
                     &format!("big-{n}"),
                     "general",
-                    minute(n),
+                    minute(n as u64),
                     &"x".repeat(BIG),
                     &[],
                 ));
-            }
-        });
+            });
+        }
         me.refresh(&team);
-        // All three lines twice (9 MiB each time), the newest two (6 MiB), and two fields that are small:
-        // 24 MiB, where an item carries 8.
+        // All twelve lines (12 MB), the newest five (5 MB), the newest nine (9 MB), and two fields that
+        // are small: 26 MB, where an item carries 8 MiB.
         let query = Prepared::new(
             "query($team: String!) { \
                teams { name } \
                whole: lines(team: $team, conversation: \"general\") { id text } \
-               two: lines(team: $team, conversation: \"general\", last: 2) { id text } \
-               three: lines(team: $team, conversation: \"general\", last: 3) { id text } \
+               five: lines(team: $team, conversation: \"general\", last: 5) { id text } \
+               nine: lines(team: $team, conversation: \"general\", last: 9) { id text } \
                newest: lines(team: $team, conversation: \"general\", last: 1) { id } \
              }",
         );
@@ -807,8 +810,8 @@ fn an_answer_that_is_more_than_one_item_carries_fails_its_largest_fields_and_the
             (
                 failed,
                 member(&data, "whole").is_null(),
-                member(&data, "three").is_null(),
-                list(&data, "two")
+                member(&data, "nine").is_null(),
+                list(&data, "five")
                     .iter()
                     .map(|line| (text(line, "id"), text(line, "text").len()))
                     .collect::<Vec<_>>(),
@@ -816,11 +819,13 @@ fn an_answer_that_is_more_than_one_item_carries_fails_its_largest_fields_and_the
                 each_text(&data, "teams", "name")
             ),
             (
-                failures(&[("whole", TOO_MUCH), ("three", TOO_MUCH)]),
+                failures(&[("whole", TOO_MUCH), ("nine", TOO_MUCH)]),
                 true,
                 true,
-                vec![("big-2".to_string(), BIG), ("big-3".to_string(), BIG)],
-                vec!["big-3".to_string()],
+                (8..=12)
+                    .map(|n| (format!("big-{n}"), BIG))
+                    .collect::<Vec<_>>(),
+                vec!["big-12".to_string()],
                 vec!["Garden".to_string()]
             )
         );
@@ -836,29 +841,39 @@ fn an_answer_that_fills_an_item_to_its_last_byte_is_sent_whole_and_one_byte_more
                lines(team: $team, conversation: \"general\") { text } \
              }",
         );
-        // A team in whose channel bobby wrote one line of `size` bytes (the test's pen writes it: a
-        // part of a file that is full is read once, so each size is a scene of its own). The answer:
-        // the one item a query opened then is answered with, and how the query ended, if it did.
+        // A team in whose channel bobby wrote eight lines of a million bytes each and a ninth of `size`
+        // bytes, EACH IN A PART OF ITS OWN (Files holds no file of more than 1,048,576 bytes; the test's
+        // pen writes them; each size is a scene of its own). The answer: the one item a query opened then
+        // is answered with, and how the query ended, if it did.
+        const BIG: usize = 1_000_000;
         let item_of = |size: usize| {
             let Scene {
                 world, me, team, ..
             } = garden(cast);
-            world.rewrite(cast.bobby, &team, |stored| {
-                stored
-                    .entries
-                    .push(entry("big", "general", minute(1), &"x".repeat(size), &[]));
-            });
+            for n in 0..9 {
+                let size = if n < 8 { BIG } else { size };
+                world.rewrite_part(cast.bobby, &team, n, |stored| {
+                    stored.entries.push(entry(
+                        &format!("big-{n}"),
+                        "general",
+                        minute(n as u64 + 1),
+                        &"x".repeat(size),
+                        &[],
+                    ));
+                });
+            }
             me.refresh(&team);
             let request = me.open(query.request(&of_team(&team)));
             let mut items = me.items(request);
             assert_eq!(items.len(), 1, "one item, and it is the answer");
             (items.remove(0), me.ended(request))
         };
-        // A little under what an item carries: what is left of the item is how much longer the text
-        // that fills it is (an answer is a byte longer for each byte of a text).
-        let under = MAX_ITEM_BYTES - 4096;
+        // A little under what an item carries: what is left of the item is how much longer the ninth
+        // text that fills it is (an answer is a byte longer for each byte of a text).
+        let under = MAX_ITEM_BYTES - 8 * BIG - 4096;
         let (item, _) = item_of(under);
         let full = under + (MAX_ITEM_BYTES - psio::to_pssz(&item).len());
+        let lines = |last: usize| [vec![BIG; 8], vec![last]].concat();
         // FILLED TO ITS LAST BYTE, THE ITEM IS SENT, and the line in it is whole.
         let (item, _) = item_of(full);
         let size = psio::to_pssz(&item).len();
@@ -872,7 +887,7 @@ fn an_answer_that_fills_an_item_to_its_last_byte_is_sent_whole_and_one_byte_more
                     .map(|line| text(line, "text").len())
                     .collect::<Vec<_>>()
             ),
-            (MAX_ITEM_BYTES, failures(&[]), vec![full])
+            (MAX_ITEM_BYTES, failures(&[]), lines(full))
         );
         // ONE BYTE MORE, AND THE FIELD FAILS: no item is sent cut, the query does not end, and the
         // field beside it is answered.
@@ -1054,7 +1069,7 @@ fn what_a_query_needs_and_the_plugin_does_not_hold_is_read_once_and_the_first_it
         // ONE ITEM, AND IT IS THE ANSWER: never a null first and the answer after it.
         let Answer { data, failed } = one(&me, &query, request);
         let mut people = vec![cast.me.to_string(), cast.bobby.to_string()];
-        people.sort();
+        people.sort_by_key(|account| number(account));
         assert_eq!(
             (
                 failed,
@@ -1577,7 +1592,7 @@ fn a_name_that_was_read_is_in_the_next_item() {
             cast.bobby.to_string(),
             cast.carol.to_string(),
         ];
-        people.sort();
+        people.sort_by_key(|account| number(account));
         assert_eq!(
             said(one(&me, &query, request)),
             (cast.me.to_string(), people.clone())

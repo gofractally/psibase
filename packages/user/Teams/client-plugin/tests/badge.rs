@@ -255,7 +255,7 @@ fn the_count_is_the_conversations_addressed_to_the_person_and_each_has_one_notic
         // to themselves".
         let since = world.asked_since(asked);
         assert_eq!(
-            since.iter().filter(|what| what.starts_with("get")).count(),
+            since.iter().filter(|what| *what == "get Read").count(),
             3,
             "{since:?}"
         );
@@ -571,17 +571,21 @@ fn the_badge_is_said_when_a_look_at_the_teammates_files_finds_it_another_and_onl
         let about_first = notice(&first, cast.bobby, "Are you there?", &team, &with_bobby);
         assert_eq!(raised(&me), [of(1, &[&about_first])]);
 
-        // Heard again, looked again: the value that was said is not said again. One look reads what bobby
-        // wrote to the person once.
+        // Heard again, looked again: the value that was said is not said again. One look asks ONCE whether
+        // what bobby wrote to the person is still what is held (its id), and reads none of it again.
         assert!(me.heard(cast.bobby));
         let asked = world.asked();
         me.refresh(&team);
         assert_eq!(raised(&me), []);
-        let from_bobby = format!("read {} d/{team}/{}/0", cast.bobby, cast.me);
+        let from_bobby = format!("{} d/{team}/{}/0", cast.bobby, cast.me);
         let since = world.asked_since(asked);
+        let count = |what: String| since.iter().filter(|asked| **asked == what).count();
         assert_eq!(
-            since.iter().filter(|what| **what == from_bobby).count(),
-            1,
+            (
+                count(format!("id {from_bobby}")),
+                count(format!("read {from_bobby}"))
+            ),
+            (1, 0),
             "{since:?}"
         );
 
@@ -1346,7 +1350,7 @@ fn two_pages_that_write_how_far_the_person_read_at_one_time_lose_neither() {
         // of its own here, and put on this one at the worst moment below).
         let elsewhere = world.device_named(cast.me, "elsewhere");
         assert!(elsewhere.mark_read(&team, "general", &c.id));
-        let theirs = world.shared(|world| world.devices["elsewhere"].tables.clone());
+        let theirs = world.shared(|world| world.tables_of("elsewhere", cast.me).tables.clone());
 
         // THIS PAGE has seen as far as bobby's message. It read what the device holds (nothing), and
         // BEFORE ITS WRITE IS APPLIED the other page's is: this page's write is refused, it reads again,
