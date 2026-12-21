@@ -89,7 +89,8 @@ table!(HistoryState, persistent, String, |row| row.key.clone());
 
 /// A page of closed records (older trades; candles and pool points before
 /// the open interval) as the node gave it: it never changes, so it is
-/// never read again. `key`: what was asked.
+/// never read again, unless it is no answer any more ([`closed_page`]).
+/// `key`: what was asked.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct ClosedPage {
     pub key: String,
@@ -1630,21 +1631,32 @@ fn closed_key(want: &Want) -> Option<String> {
     })
 }
 
-/// A page of closed records: from the device if it was ever read, else
-/// from the node, once, and then kept.
-async fn closed_page(want: &Want, text: String) -> Result<Vec<u8>> {
+/// A page of closed records, read by `rows`: from the device if it was
+/// ever read, else from the node, once, and then kept.
+///
+/// A PAGE KEPT ON THE DEVICE THAT IS NO ANSWER ANY MORE (it was kept under
+/// an earlier form of the read) is dropped and asked of the node again,
+/// ONCE. What the node then says is the answer: a page that can be read
+/// is kept in the other's place; one that cannot is the query's failure,
+/// and nothing is kept of it. Nothing is asked a second time here: the
+/// failure stands until the person or a navigation asks again.
+async fn closed_page<T>(
+    want: &Want,
+    text: String,
+    rows: fn(&[u8]) -> std::result::Result<T, String>,
+) -> Result<T> {
     let key = closed_key(want).expect("a page of closed records");
-    if let Some(page) = Table::<ClosedPage>::new().get(&key).await? {
-        return Ok(page.body);
+    let kept = Table::<ClosedPage>::new();
+    if let Some(page) = kept.get(&key).await? {
+        if let Ok(page) = rows(&page.body) {
+            return Ok(page);
+        }
+        kept.erase(&key).await?;
     }
     let (body, _) = read(text, 0).await?;
-    Table::<ClosedPage>::new()
-        .put(&ClosedPage {
-            key,
-            body: body.clone(),
-        })
-        .await?;
-    Ok(body)
+    let page = rows(&body).map_err(Error::new)?;
+    kept.put(&ClosedPage { key, body }).await?;
+    Ok(page)
 }
 
 /// The parts of the subscription that hold what is wanted. (The person's
@@ -1722,9 +1734,12 @@ async fn hold(want: &Want, user: u64) -> Result<()> {
             }
         }
         Want::Candles(market, interval, Some(before)) => {
-            let body =
-                closed_page(want, wire::candles_query(*market, *interval, Some(*before))).await?;
-            let rows = wire::candles(&body).map_err(Error::new)?;
+            let rows = closed_page(
+                want,
+                wire::candles_query(*market, *interval, Some(*before)),
+                wire::candles,
+            )
+            .await?;
             let mut w = w.borrow_mut();
             if rows.len() < 500 {
                 w.reached.candles.insert((*market, *interval));
@@ -1754,9 +1769,12 @@ async fn hold(want: &Want, user: u64) -> Result<()> {
             }
         }
         Want::Points(market, interval, Some(before)) => {
-            let body =
-                closed_page(want, wire::points_query(*market, *interval, Some(*before))).await?;
-            let rows = wire::points(&body).map_err(Error::new)?;
+            let rows = closed_page(
+                want,
+                wire::points_query(*market, *interval, Some(*before)),
+                wire::points,
+            )
+            .await?;
             let mut w = w.borrow_mut();
             if rows.len() < 500 {
                 w.reached.points.insert((*market, *interval));
@@ -1773,8 +1791,8 @@ async fn hold(want: &Want, user: u64) -> Result<()> {
             }
         }
         Want::Trades(market, before) => {
-            let body = closed_page(want, wire::trades_query(*market, *before)).await?;
-            let rows = wire::trades(&body).map_err(Error::new)?;
+            let rows =
+                closed_page(want, wire::trades_query(*market, *before), wire::trades).await?;
             let mut w = w.borrow_mut();
             if rows.len() < 100 {
                 w.reached.trades.insert(*market);
