@@ -82,6 +82,25 @@ pub mod tables {
         pub count: u32,
     }
 
+    /// An app a wake-up was charged to, and whether it was the quiet
+    /// app's one wake-up of the day.
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Charged {
+        pub app: AccountNumber,
+        pub quiet: bool,
+    }
+
     /// A DEVICE: one browser a person turned notifications on in.
     #[table(name = "DeviceTable", index = 1, db = "Subjective")]
     #[derive(
@@ -111,7 +130,9 @@ pub mod tables {
         pub bucket: Bucket,
         /// When to look at this device again; `u64::MAX`: nothing to do.
         pub look: u64,
-        /// Wake-ups that failed in a row.
+        /// Wake-ups in a row that a push service answered and did not
+        /// take, for what they are: so many (`tries`) give the device up.
+        /// A wake-up no push service answered is not one of them.
         pub failed: u32,
         pub last: Option<Shown>,
         /// When a wake-up for it was decided and counted, while what its
@@ -120,6 +141,15 @@ pub mod tables {
         /// It is not sent to before then: after a wake-up that did not
         /// leave or was not taken.
         pub hold: u64,
+        /// Wake-ups in a row that no push service answered: they never
+        /// left the node, or nothing came back. THE NODE'S FAILURE AND
+        /// NOT THE DEVICE'S: it counts toward nothing but how long the
+        /// device is left alone before the next, and the first answer
+        /// ends it.
+        pub unanswered: u32,
+        /// What the wake-up that is on its way was charged to, so that
+        /// it is given back if the wake-up never left.
+        pub charged: Vec<Charged>,
     }
     impl Device {
         #[secondary_key(1)]
@@ -449,6 +479,10 @@ pub mod tables {
         /// Times a server's published schema was read, to see whether it
         /// words notices.
         pub schema_reads: u64,
+        /// Wake-ups no push service answered: they never left the node,
+        /// or nothing came back. (Of `wakes`; counted against no device
+        /// and no app.)
+        pub not_left: u64,
     }
 
     /// The next notice's place in line, how many devices there are, and
@@ -712,9 +746,11 @@ pub mod service {
     const HAVE_MS: u64 = wire::HOUR_MS;
     /// Notices a device was given that "opened" can still name.
     const GIVEN_KEPT: usize = 64;
-    /// How long a device waits after a wake-up that got no answer, and
+    /// How long a device waits after a wake-up that got no answer (that
+    /// long more after each in a row, `UNANSWERED_MOST_MS` at most), and
     /// how long a push service that refused without a time is left alone.
     const RETRY_MS: u64 = 60_000;
+    const UNANSWERED_MOST_MS: u64 = 15 * wire::MINUTE_MS;
     const REFUSED_S: u64 = 60;
     /// How long a device is left alone after a push service did not take
     /// a wake-up from this node (401, 403).
@@ -1431,8 +1467,10 @@ pub mod service {
         // A WAKE-UP ON ITS WAY: the device is not looked at before what
         // its push service says is in, or a minute is over. After that
         // the wake-up never left (the call that was to send it ended
-        // there) or was never answered: that is counted as a wake-up
-        // nothing came back to, and what it was for waits again.
+        // there) or was never answered: that is taken as a wake-up
+        // nothing came back to (`settle`, 0), which is the node's
+        // failure: what it was charged is given back, and what it was
+        // for waits again.
         if device.sending != 0 {
             let until = device.sending.saturating_add(RETRY_MS);
             if now < until {
@@ -1549,10 +1587,12 @@ pub mod service {
             notices.put(&notice).unwrap();
         }
         let standings = StandingTable::new();
+        device.charged.clear();
         for app in charged {
             let app = AccountNumber::new(app);
             let mut row = standing(device.account, app);
             let quiet = limits.quiet_after > 0 && row.unopened >= limits.quiet_after;
+            device.charged.push(Charged { app, quiet });
             row.hour.bump(now / wire::HOUR_MS);
             row.day.bump(day);
             if quiet {
@@ -1583,12 +1623,65 @@ pub mod service {
         })
     }
 
-    /// A wake-up that was decided and is not the device's to answer for
-    /// (the vault did not sign it; the push service did not take it from
-    /// this node): what it was for waits again, the device's turn is
-    /// given back, and it is not sent to before `until`. Inside a
-    /// subjective transaction.
-    fn unsent(id: u64, until: u64, limits: &Limits) {
+    /// GIVES BACK WHAT A WAKE-UP WAS CHARGED, where the wake-up is not
+    /// the device's or the app's to answer for: the device's turn; each
+    /// app's count for the account, in the hour and the day it was
+    /// counted in (and the quiet app's one of the day; an app held for
+    /// that count alone is held no longer); and, where the request never
+    /// reached the push service (`service`), the service's minute and
+    /// each app's part of it. `at` is when it was charged. Inside a
+    /// subjective transaction; the device's row is the caller's to put.
+    fn give_back(device: &mut Device, at: u64, service: bool, config: &Config) {
+        let limits = &config.limits;
+        device.bucket.tokens = (device.bucket.tokens + 1).min(limits.device_burst);
+        let charged = std::mem::take(&mut device.charged);
+        let less = |window: &mut wire::Window, index: u64| {
+            if window.index == index {
+                window.n = window.n.saturating_sub(1);
+            }
+        };
+        let day = at / wire::DAY_MS;
+        let standings = StandingTable::new();
+        for one in &charged {
+            let Some(mut row) = standings.get_index_pk().get(&(device.account, one.app)) else {
+                continue;
+            };
+            less(&mut row.hour, at / wire::HOUR_MS);
+            less(&mut row.day, day);
+            if one.quiet {
+                less(&mut row.quiet_day, day);
+            }
+            if row.held {
+                row.held = row.hour.n >= limits.app_hour || row.day.n >= limits.app_day;
+            }
+            row.sent = row.sent.saturating_sub(1);
+            standings.put(&row).unwrap();
+        }
+        if !service {
+            return;
+        }
+        let name = wire::Endpoint::parse(&device.endpoint)
+            .and_then(|endpoint| service_for(&endpoint, config).ok());
+        let services = ServiceTable::new();
+        let Some(mut row) = name.and_then(|name| services.get_index_pk().get(&name)) else {
+            return;
+        };
+        if row.minute.index == at / wire::MINUTE_MS {
+            row.minute.n = row.minute.n.saturating_sub(1);
+            for one in &charged {
+                if let Some(used) = row.apps.iter_mut().find(|used| used.app == one.app) {
+                    used.n = used.n.saturating_sub(1);
+                }
+            }
+            services.put(&row).unwrap();
+        }
+    }
+
+    /// A wake-up that was decided and never left this service (the vault
+    /// did not sign it): what it was for waits again, all it was charged
+    /// is given back, and the device is not sent to before `until`.
+    /// Inside a subjective transaction.
+    fn unsent(id: u64, until: u64, config: &Config) {
         let devices = DeviceTable::new();
         let Some(mut device) = devices.get_index_pk().get(&id) else {
             return;
@@ -1598,7 +1691,8 @@ pub mod service {
             notice.woken = false;
             notices.put(&notice).unwrap();
         }
-        device.bucket.tokens = (device.bucket.tokens + 1).min(limits.device_burst);
+        let at = device.sending;
+        give_back(&mut device, at, true, config);
         device.sending = 0;
         device.look = until;
         device.hold = until;
@@ -1607,13 +1701,24 @@ pub mod service {
 
     /// What a push service said to a wake-up (`status`; 0: nothing came
     /// back, or it never left), taken in. Inside a subjective transaction.
+    ///
+    /// ONLY WHAT A PUSH SERVICE ANSWERED COUNTS TOWARD GIVING A DEVICE
+    /// UP. A wake-up that no push service answered is the node's failure
+    /// (it has no way out, a name does not resolve, a socket does not
+    /// open, the call that was to send ended), however often and for
+    /// however long.
     fn settle(id: u64, status: u16, retry_after: Option<&str>, now: u64, config: &Config) {
         let limits = &config.limits;
         let devices = DeviceTable::new();
         let Some(mut device) = devices.get_index_pk().get(&id) else {
             return;
         };
+        // (When it was decided and charged.)
+        let at = device.sending;
         device.sending = 0;
+        if status != 0 {
+            device.unanswered = 0;
+        }
         // Not woken after all: what it has waits again.
         let again = |device: &mut Device, at: u64| {
             let notices = NoticeTable::new();
@@ -1630,8 +1735,27 @@ pub mod service {
             device.look = if waits { now } else { u64::MAX };
         };
         match status {
+            // NOTHING CAME BACK, OR IT NEVER LEFT: counted for the
+            // operator and against nobody. What it was for waits again;
+            // the device's turn, each app's count for the account and
+            // the push service's minute are given back; and the device
+            // is left alone a minute longer after each in a row, a
+            // quarter of an hour at most, so that a node that has no way
+            // out does not try every device every minute. It is never
+            // given up for this.
+            0 => {
+                give_back(&mut device, at, true, config);
+                device.unanswered = device.unanswered.saturating_add(1);
+                let wait = RETRY_MS.saturating_mul(u64::from(device.unanswered));
+                let then = now + wait.min(UNANSWERED_MOST_MS);
+                again(&mut device, then);
+                device.hold = then;
+                devices.put(&device).unwrap();
+                figures(now, |figures| figures.not_left += 1);
+            }
             200..=299 => {
                 device.failed = 0;
+                device.charged.clear();
                 rest(&mut device);
                 devices.put(&device).unwrap();
                 figures(now, |figures| figures.delivered += 1);
@@ -1642,7 +1766,10 @@ pub mod service {
                 figures(now, |figures| figures.gone += 1);
             }
             // Asked to slow down, or the service is not well: obeyed for
-            // as long as it says, and the device's turn is not used up.
+            // as long as it says. The device's turn and each app's count
+            // are given back: the wake-up goes again, and is counted
+            // then. (The service's minute stays counted: the request
+            // reached it.)
             429 | 500..=599 => {
                 let until = now + wire::retry_after_ms(retry_after, REFUSED_S);
                 let name = wire::Endpoint::parse(&device.endpoint)
@@ -1656,7 +1783,7 @@ pub mod service {
                     service.refused_until = service.refused_until.max(until);
                     services.put(&service).unwrap();
                 }
-                device.bucket.tokens = (device.bucket.tokens + 1).min(limits.device_burst);
+                give_back(&mut device, at, false, config);
                 again(&mut device, until);
                 devices.put(&device).unwrap();
                 figures(now, |figures| figures.refused += 1);
@@ -1665,28 +1792,30 @@ pub mod service {
             // that signed is not the one the browser subscribed under
             // (the vault's key was replaced), or the service does not
             // accept the node. That is not the device's failure and is
-            // not counted toward giving it up: it is left alone for ten
-            // minutes, and the operator sees the count. (The dock finds a
-            // replaced key by `GET /key` and registers again.)
+            // not counted toward giving it up, nor the app's: the
+            // device's turn and each app's count are given back, what
+            // waited waits again, the device is left alone for ten
+            // minutes, and the operator sees the count. (The dock finds
+            // a replaced key by `GET /key` and registers again.)
             401 | 403 => {
+                let until = now + DENIED_MS;
+                give_back(&mut device, at, false, config);
+                again(&mut device, until);
+                device.hold = until;
                 devices.put(&device).unwrap();
-                unsent(id, now + DENIED_MS, limits);
                 figures(now, |figures| figures.denied += 1);
             }
-            // Refused for what it is, or nothing came back.
+            // ANSWERED, AND REFUSED FOR WHAT IT IS (a redirect, any other
+            // 4xx): the one answer that counts against the device. It is
+            // not repeated; so many in a row give the device up.
             _ => {
                 device.failed += 1;
+                device.charged.clear();
                 figures(now, |figures| figures.failed += 1);
                 if device.failed >= limits.tries {
                     remove_device(&device);
                 } else {
-                    if status == 0 {
-                        let then = now + RETRY_MS * u64::from(device.failed);
-                        again(&mut device, then);
-                        device.hold = then;
-                    } else {
-                        rest(&mut device);
-                    }
+                    rest(&mut device);
                     devices.put(&device).unwrap();
                 }
             }
@@ -1708,10 +1837,11 @@ pub mod service {
             // THE VAULT DID NOT SIGN (locked, or its key replaced, since
             // the key was read): nothing is sent. That is the node's and
             // not the device's failure: it is not counted toward giving
-            // the device up; what waited waits again, and the device is
-            // looked at again in a minute.
+            // the device up; what waited waits again, what was charged
+            // is given back, and the device is looked at again in a
+            // minute.
             subjective_tx! {
-                unsent(wake.device, now + RETRY_MS, limits);
+                unsent(wake.device, now + RETRY_MS, config);
                 figures(now, |figures| figures.locked += 1);
             }
             return;
@@ -2115,6 +2245,8 @@ pub mod service {
                             last: None,
                             sending: 0,
                             hold: 0,
+                            unanswered: 0,
+                            charged: Vec::new(),
                         })
                         .unwrap();
                     state(|state| state.devices += 1);
@@ -2318,6 +2450,7 @@ pub mod service {
                     row.seen = now;
                     row.failed = 0;
                     row.sending = 0;
+                    row.charged.clear();
                     row.look = u64::MAX;
                     if let Some(newest) = out.last() {
                         row.last = Some(newest.clone());
@@ -2609,6 +2742,7 @@ pub mod service {
             "asked": figures.asked, "askDied": figures.ask_died,
             "same": figures.same,
             "schemaReads": figures.schema_reads,
+            "notLeft": figures.not_left,
         })
     }
 
@@ -2740,6 +2874,7 @@ pub mod service {
                     "device": wire::device_text(device.id),
                     "look": device.look, "tokens": device.bucket.tokens, "failed": device.failed,
                     "sending": device.sending, "hold": device.hold,
+                    "unanswered": device.unanswered,
                 })
             })
             .collect();

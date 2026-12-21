@@ -1545,10 +1545,17 @@ fn a_push_service_s_answers_are_taken_in(mut chain: psibase::Chain) -> Result<()
     let denied = |chain: &Chain| figures(chain)["denied"].as_u64().unwrap();
     let denied_before = denied(&chain);
     let failed_before = figures(&chain)["failed"].as_u64().unwrap();
+    let usage = |chain: &Chain| {
+        let app = operator(chain, "GET", "/usage?account=alice", None)["apps"][0].clone();
+        (app["hour"].clone(), app["day"].clone(), app["sent"].clone())
+    };
+    let used_before = usage(&chain);
     operator(&chain, "POST", "/test", Some(json!({ "status": 403 })));
     let at = now(&chain);
     hand(&chain, 110, vec![event(WALLET, 0, &[ALICE], b"denied")]);
     assert_eq!(denied(&chain), denied_before + 1);
+    // (Nor the app's: its count for the account is as it was.)
+    assert_eq!(usage(&chain), used_before);
     let state = test(&chain);
     let row = &state["devices"][0];
     assert_eq!(row["failed"], 0, "{row}");
@@ -1575,6 +1582,7 @@ fn a_push_service_s_answers_are_taken_in(mut chain: psibase::Chain) -> Result<()
     }
     assert_eq!(test(&chain)["devices"][0]["failed"], 0);
     assert_eq!(figures(&chain)["failed"].as_u64().unwrap(), failed_before);
+    assert_eq!(usage(&chain), used_before);
     // Taken again: everything that waited goes with one wake-up.
     operator(&chain, "POST", "/test", Some(json!({ "status": 201 })));
     let base = sent(&chain).len();
@@ -3144,7 +3152,8 @@ fn the_doors_answer_the_page_they_are_for_and_no_app_s(
 /// opens none, and the test node is told to send as any node does). No
 /// hand-over dies of it and no other account's device waits for it: the
 /// device is found at its next look as one whose wake-up never left,
-/// counted as failed, and what waited for it waits again.
+/// which is counted as that and against nobody (what was charged for it
+/// is given back), and what waited for it waits again.
 #[psibase::test_case(packages("Tokens"))]
 fn a_wake_up_that_cannot_leave_ends_no_hand_over_and_is_counted(
     mut chain: psibase::Chain,
@@ -3210,17 +3219,20 @@ fn a_wake_up_that_cannot_leave_ends_no_hand_over_and_is_counted(
     assert_eq!(figures(&chain)["wakes"], 2);
 
     // A MINUTE ON, EACH IS FOUND AS ONE WHOSE WAKE-UP NEVER LEFT: counted
-    // as failed, what it was for waits again, and it is not sent to
-    // again for a minute more. (Nothing is sent by this look, so it does
-    // not end.)
+    // as that and not as the device's failure, its turn given back, what
+    // it was for waits again, and it is not sent to again for a minute
+    // more. (Nothing is sent by this look, so it does not end.)
     later(&chain, &mut skew, 60_001);
     let day = figures(&chain);
-    assert_eq!(day["failed"], 2, "{day}");
+    assert_eq!(day["notLeft"], 2, "{day}");
+    assert_eq!(day["failed"], 0, "{day}");
     assert_eq!(day["wakes"], 2, "{day}");
     let state = test(&chain);
     let at = state["now"].as_u64().unwrap();
     for row in state["devices"].as_array().unwrap() {
-        assert_eq!(row["failed"], 1, "{row}");
+        assert_eq!(row["failed"], 0, "{row}");
+        assert_eq!(row["unanswered"], 1, "{row}");
+        assert_eq!(row["tokens"], 10, "{row}");
         assert_eq!(row["sending"], 0, "{row}");
         let hold = row["hold"].as_u64().unwrap();
         assert!(hold > at && hold <= at + 60_000, "{row}");
@@ -3247,6 +3259,7 @@ fn a_wake_up_that_cannot_leave_ends_no_hand_over_and_is_counted(
     assert_eq!(notices(&pending(&chain, &his, &secret)).len(), 2);
     for row in test(&chain)["devices"].as_array().unwrap() {
         assert_eq!(row["failed"], 0, "{row}");
+        assert_eq!(row["unanswered"], 0, "{row}");
     }
     Ok(())
 }
@@ -3564,5 +3577,140 @@ fn only_the_node_s_services_call_what_is_theirs(
             }
         }
     }
+    Ok(())
+}
+
+// ---- the second review: what never left, who goes last, who arranges, where a schema is read ----
+
+/// Moves the service's clock as `later` does, WITHOUT the look the test's
+/// door makes after: for a test whose looks may end in a wake-up that
+/// cannot leave, and which makes them itself.
+fn moved(chain: &Chain, skew: &mut u64, ms: u64) {
+    *skew += ms;
+    operator(
+        chain,
+        "POST",
+        "/test",
+        Some(json!({ "skewMs": *skew, "look": false })),
+    );
+}
+
+/// One look, and whether it ended where a wake-up was sent (a simulated
+/// node opens no socket). A look that ends of anything else fails the test.
+fn look_ends(chain: &Chain) -> bool {
+    let look = look_once(chain);
+    if look.error.is_none() {
+        return false;
+    }
+    let error = format!("{:?}", look.error);
+    assert!(error.contains("Failed to open socket"), "{error}");
+    true
+}
+
+/// A WAKE-UP THAT NEVER LEFT THE NODE IS THE NODE'S FAILURE: no device is
+/// given up for it and no app is charged for it, however long it lasts.
+/// The node has no way out for a quarter of an hour (no socket opens to
+/// the push service) with a notice waiting: the wake-up is tried at once
+/// and about 2, 5, 9 and 14 minutes on, and found not to have left a
+/// minute after each (at about 1, 3, 6, 10 and 15 minutes). The device
+/// and what waits for it stay; nothing is counted against the device, the
+/// app or the push service's minute; each try is counted as one that did
+/// not leave; and when the node has its way out again the wake-up goes.
+#[psibase::test_case(packages("Tokens"))]
+fn a_wake_up_that_never_left_gives_no_device_up_and_charges_no_app(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    let mut skew = 0;
+    // (An app nobody answers for: nothing waits for its words.)
+    let ghost = account!("ghost");
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        ghost,
+    );
+    operator(
+        &chain,
+        "POST",
+        "/test",
+        Some(json!({ "closed": "fcm.googleapis.com" })),
+    );
+    let trace = hand_as(
+        &chain,
+        AccountNumber::new(0),
+        100,
+        now(&chain),
+        vec![event(ghost, 0, &[ALICE], b"one")],
+    );
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    let usage =
+        |chain: &Chain| operator(chain, "GET", "/usage?account=alice", None)["apps"][0].clone();
+
+    // A LOOK A MINUTE, FOR SIXTEEN MINUTES. The looks that end are those
+    // that send.
+    let mut tried: Vec<u32> = Vec::new();
+    for minute in 0..=16u32 {
+        if minute > 0 {
+            moved(&chain, &mut skew, 60_001);
+        }
+        if look_ends(&chain) {
+            tried.push(minute);
+        }
+    }
+    assert_eq!(tried, [0, 2, 5, 9, 14]);
+    let state = test(&chain);
+    let app = usage(&chain);
+    let devices = state["devices"].as_array().unwrap();
+    let waiting = state["notices"].as_array().unwrap();
+    assert!(
+        devices.len() == 1 && waiting.len() == 1 && app["hour"] == 0,
+        "after five wake-ups that never left the node (found at about 1, 3, 6, 10 and 15 \
+         minutes): {} of 1 device is left and {} of 1 notice, and the app's hour is charged \
+         {} wake-ups",
+        devices.len(),
+        waiting.len(),
+        app["hour"]
+    );
+    let row = &devices[0];
+    let at = state["now"].as_u64().unwrap();
+    assert_eq!(row["failed"], 0, "{row}");
+    assert_eq!(row["sending"], 0, "{row}");
+    assert_eq!(row["tokens"], 10, "{row}");
+    assert_eq!(row["unanswered"], 5, "{row}");
+    // (Left alone a minute longer after each: five minutes after the fifth.)
+    let hold = row["hold"].as_u64().unwrap();
+    assert!(hold > at + 3 * 60_000 && hold <= at + 5 * 60_000, "{row}");
+    assert_eq!(waiting[0]["woken"], false);
+    assert_eq!(app["day"], 0, "{app}");
+    assert_eq!(app["sent"], 0, "{app}");
+    assert_eq!(app["held"], false, "{app}");
+    let day = figures(&chain);
+    assert_eq!(day["wakes"], 5, "{day}");
+    assert_eq!(day["notLeft"], 5, "{day}");
+    assert_eq!(day["failed"], 0, "{day}");
+    assert_eq!(day["delivered"], 0, "{day}");
+    let services = operator(&chain, "GET", "/figures", None)["services"].clone();
+    assert_eq!(services[0]["minute"], 0, "{services}");
+
+    // THE NODE HAS ITS WAY OUT AGAIN: at the device's next time the
+    // wake-up goes, and the first answer ends the count of those that
+    // did not leave.
+    operator(&chain, "POST", "/test", Some(json!({ "closed": "" })));
+    assert!(sent(&chain).is_empty());
+    later(&chain, &mut skew, 5 * 60_000);
+    assert_eq!(sent(&chain).len(), 1);
+    let day = figures(&chain);
+    assert_eq!(day["delivered"], 1, "{day}");
+    assert_eq!(day["notLeft"], 5, "{day}");
+    let row = test(&chain)["devices"][0].clone();
+    assert_eq!(row["unanswered"], 0, "{row}");
+    assert_eq!(row["failed"], 0, "{row}");
+    let app = usage(&chain);
+    assert_eq!(app["hour"], 1, "{app}");
+    assert_eq!(app["sent"], 1, "{app}");
+    assert_eq!(notices(&pending(&chain, &device, &secret)).len(), 1);
     Ok(())
 }
