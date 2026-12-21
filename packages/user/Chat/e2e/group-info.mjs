@@ -1,31 +1,28 @@
-// group-info.mjs: THE GROUP'S SHEET AND THE PEOPLE SEARCH, as they are drawn: wide and narrow, light and dark, in a
-// headless Chromium through the Home dock against the scratch chain, AND THE SAME MARKUP AND STYLESHEET IN A
-// HEADLESS WEBKIT (the engine of Safari), where the search row once came apart.
+// group-info.mjs: THE GROUP'S SHEET AND THE PEOPLE SEARCH, as they are drawn: wide and narrow, light and dark, in
+// Home, on a chain started as an operator starts one, in Chromium or in Playwright's WebKit (chat-lib.mjs: the
+// browser, the devices with a software passkey each, the sign-up, the app added and opened, the end of a run).
 //
-//   TAG=after /opt/homebrew/opt/node@22/bin/node packages/user/Chat/e2e/group-info.mjs
+//   PSIBASE_HOST=<host> PSIBASE_CA=<the directory that holds ca.pem> [HASHED_USER=1] [WALK_BROWSER=webkit]
+//       node packages/user/Chat/e2e/group-info.mjs <https-port>
+//
+// NEEDS: the Chat package installed; the host's sign-up open with two invitations.
 //
 // WHAT IT PROVES
-//   - The search row is ONE row in both engines: the magnifier left of the field, at the same height, and the
-//     field fills the row (the owner's Safari, 2026-12-12: the magnifier sat above a narrow field).
+//   - The search row is ONE row: the magnifier left of the field, at the same height, and the field fills the row
+//     (the owner's Safari, 2026-12-12: the magnifier sat above a narrow field). IN THE ENGINE THE WALK RUNS IN: the
+//     page itself runs in Playwright's WebKit too (a software passkey signs in there), so WebKit is a run of this
+//     walk with WALK_BROWSER=webkit and no longer a drawing of Chromium's markup. Playwright's WebKit is NOT Safari.
 //   - The field is a search field that no password manager has a reason to fill (its attributes; what Safari's
 //     own list does with them CANNOT be seen in a headless browser, and is not claimed here).
-//   - The pictures: <TAG>-<engine>-<wide|narrow>-<light|dark>-<what>.png in
-//     ~/agents/app/forum-build/chat/logs/group-info/.
+//   - The pictures: <engine>-<wide|narrow>-<light|dark>-<what>.png in the run folder (chat-lib.mjs).
 //
-// WHAT WEBKIT IS GIVEN: the Chat frame's document as Chromium has it (its markup, with the scripts taken out) and
-// the page's own stylesheet, at the same size. WebKit cannot sign in here (the virtual passkey is Chromium's), so
-// it draws; it does not run the page. Only a WebKit build that is already on this machine is used.
-//
-// Two NEW accounts each run. PASS / FAIL lines; exit 1 on any FAIL.
-import fs from "node:fs";
+// Two NEW accounts each run (names with a digit; readable, or hashed with HASHED_USER=1). PASS / FAIL lines; exit 1
+// on any FAIL, on a RED (a press on something that is not in the window) and on a refused passkey prompt.
 import path from "node:path";
-import { createRequire } from "node:module";
 
-import { launch, newDevice, signUp, openApp, appFrame, testName, until, sleep, originOf } from "/Users/dlarimer/agents/app/forum-build/chat/notes/e2e/chat-lib.mjs";
+import { appFrame, byAccount, ENGINE, finish, kindWords, launch, newDevice, openChat, originOf, press, runFolder, sheetOf, signUp, sleep, TAG, testName, until } from "./chat-lib.mjs";
 
-const SHOTS = process.env.SHOTS ?? "/Users/dlarimer/agents/app/forum-build/chat/logs/group-info";
-const TAG = process.env.TAG ?? "after";
-fs.mkdirSync(SHOTS, { recursive: true });
+const SHOTS = runFolder("group-info");
 
 let failed = 0;
 const say = (ok, what, detail = "") => {
@@ -40,7 +37,6 @@ const hold = (ok, text) => {
 };
 const devices = [];
 const F = (d) => appFrame(d, "chat");
-const sheetOf = (d) => d.page.frames().find((f) => f.url().includes("/approve.html") && !f.isDetached());
 const step = async (what, fn) => {
     const t0 = Date.now();
     try {
@@ -49,7 +45,7 @@ const step = async (what, fn) => {
     } catch (e) {
         say(false, what, String(e.message ?? e).split("\n")[0].slice(0, 600));
         for (const d of devices) {
-            await d.page.screenshot({ path: path.join(SHOTS, `${TAG}-fail-${failed}-${d.label}.png`) }).catch(() => undefined);
+            await d.page.screenshot({ path: path.join(SHOTS, `fail-${failed}-${d.label}.png`) }).catch(() => undefined);
             const frame = F(d);
             note(`${d.label} shows: ${frame ? flat(await frame.locator("body").innerText({ timeout: 3000 }).catch(() => "?")).slice(0, 400) : "(no Chat frame)"}`);
         }
@@ -64,7 +60,7 @@ const watch = (d) => {
                 const sheet = sheetOf(d);
                 if (!sheet) continue;
                 const allow = sheet.locator("button:visible", { hasText: /^Allow/ }).first();
-                if (await allow.count()) await allow.click({ timeout: 3000 });
+                if (await allow.count()) await press(allow);
             } catch {
                 // (The page went on meanwhile: looked at again.)
             }
@@ -79,18 +75,13 @@ const device = async (browser, label, size) => {
     return d;
 };
 const wait = (what, fn, ms = 30000) => until(what, fn, ms, 200);
-const openChat = async (d, at = "/") => {
-    await openApp(d, "chat", { path: at });
-    await until(`${d.account}'s Chat to show its list`, async () => ((await F(d)?.locator('[data-testid="shell"]').count().catch(() => 0)) ? true : undefined), 90000, 250);
-    return F(d);
-};
 const at = (d, id) => F(d).locator(`[data-testid="${id}"]`);
-const person = (d, account) => F(d).locator(`[data-testid="person"][data-person="${account}"]`);
+const person = (d, account) => F(d).locator(byAccount("person", "data-person", account));
 
 const WIDE = { width: 1280, height: 860 };
 const NARROW = { width: 393, height: 852 };
 
-/** Where the magnifier and the field of the search row are, in the frame `f` (a Frame, or a Page of WebKit). */
+/** Where the magnifier and the field of the search row are, in the frame `f`. */
 const searchRow = (f) =>
     f.evaluate(() => {
         const field = document.querySelector('[data-testid="people-filter"]');
@@ -110,28 +101,13 @@ const oneRow = (r) => {
     return `magnifier at x ${r.icon.x.toFixed(0)}, field ${r.field.width.toFixed(0)} of ${r.row.width.toFixed(0)} px, ${r.direction}`;
 };
 
-/** The frame's document for another engine: its markup without scripts, and the stylesheets it has, as text. */
-const snapshot = (f) =>
-    f.evaluate(async () => {
-        const sheets = await Promise.all([...document.querySelectorAll('link[rel="stylesheet"]')].map((link) => fetch(link.href).then((r) => r.text())));
-        const copy = document.documentElement.cloneNode(true);
-        copy.querySelectorAll("script, link").forEach((el) => el.remove());
-        // (What is typed is a property, not markup: it is written into the copy.)
-        const typed = [...document.querySelectorAll("input, textarea")].map((el) => el.value);
-        [...copy.querySelectorAll("input, textarea")].forEach((el, i) => (el.tagName === "TEXTAREA" ? (el.textContent = typed[i]) : el.setAttribute("value", typed[i] ?? "")));
-        // (Pictures by an address only this page has are not another engine's to draw.)
-        copy.querySelectorAll('img[src^="blob:"]').forEach((el) => el.removeAttribute("src"));
-        return { html: copy.outerHTML, css: sheets.join("\n"), root: document.documentElement.className };
-    });
-
-const [maker, joiner] = [process.argv[2] ?? testName("gimake"), process.argv[3] ?? testName("gijoin")];
+const [maker, joiner] = [testName("m"), testName("j")];
 const group = `Hill walkers ${Math.random().toString(36).slice(2, 6)}`;
-console.log(`accounts: ${maker} (makes the group), ${joiner} (is added)   chain: ${originOf("home")}   pictures: ${SHOTS} (${TAG}-*)`);
+console.log(`${TAG} accounts: ${maker} (makes the group), ${joiner} (is added)   chain: ${originOf("home")}`);
+console.log(`${TAG} ${kindWords(maker, joiner)}`);
 const browser = await launch();
 const A = await device(browser, "maker", WIDE);
 const B = await device(browser, "joiner", NARROW);
-/** What WebKit is given to draw: { name, size, scheme, html, css }. */
-const forWebkit = [];
 
 try {
     for (const [d, name] of [[A, maker], [B, joiner]]) if (!(await step(`${name} signs up`, async () => void (await signUp(d, name))))) throw new Error("stopped");
@@ -145,13 +121,13 @@ try {
         await openChat(A, "/new-group");
         await wait("the form", () => at(A, "group-name").isVisible());
         await at(A, "group-name").fill(group);
-        await at(A, "group-add").click();
+        await press(at(A, "group-add"));
         await wait("the search", () => at(A, "people-filter").isVisible());
         await at(A, "people-filter").fill(joiner);
         await wait(`${joiner} in the results`, () => person(A, joiner).isVisible(), 20000);
-        await person(A, joiner).click();
+        await press(person(A, joiner));
         await wait("two members in the form", async () => (await at(A, "group-member").count()) === 2);
-        await at(A, "group-create").click();
+        await press(at(A, "group-create"));
         await wait("the sheet", () => at(A, "info").isVisible(), 60000);
         await wait("two members", async () => (await at(A, "member").count()) === 2);
     }))) throw new Error("stopped");
@@ -164,11 +140,10 @@ try {
                 await sleep(400);
                 const isDark = await F(A).evaluate(() => document.documentElement.classList.contains("dark"));
                 hold(isDark === (scheme === "dark"), `the page is ${isDark ? "dark" : "light"} where the person's scheme is ${scheme}`);
-                if (await at(A, "people-filter").count()) await F(A).locator('[data-testid="members-add-cancel"], [data-testid="info"] button:has-text("Cancel")').first().click();
+                if (await at(A, "people-filter").count()) await press(F(A).locator('[data-testid="members-add-cancel"], [data-testid="info"] button:has-text("Cancel")').first());
                 await wait("the sheet at rest", async () => (await at(A, "people-filter").count()) === 0);
-                await A.page.screenshot({ path: path.join(SHOTS, `${TAG}-chromium-${sizeName}-${scheme}-sheet.png`) });
-                forWebkit.push({ name: `${sizeName}-${scheme}-sheet`, size, scheme, ...(await snapshot(F(A))) });
-                await at(A, "members-add").click();
+                await A.page.screenshot({ path: path.join(SHOTS, `${ENGINE}-${sizeName}-${scheme}-sheet.png`) });
+                await press(at(A, "members-add"));
                 await wait("the search", () => at(A, "people-filter").isVisible());
                 await at(A, "people-filter").fill("zz");
                 await sleep(600);
@@ -176,8 +151,7 @@ try {
                 await wait("no sheet over the page", async () => !sheetOf(A), 20000);
                 await sleep(300);
                 // (Drawn first: a row that is not one row is in the pictures too.)
-                await A.page.screenshot({ path: path.join(SHOTS, `${TAG}-chromium-${sizeName}-${scheme}-add.png`) });
-                forWebkit.push({ name: `${sizeName}-${scheme}-add`, size, scheme, search: true, ...(await snapshot(F(A))) });
+                await A.page.screenshot({ path: path.join(SHOTS, `${ENGINE}-${sizeName}-${scheme}-add.png`) });
                 return oneRow(await searchRow(F(A)));
             });
         }
@@ -196,11 +170,10 @@ try {
         await openChat(A, "/new-group");
         await wait("the form", () => at(A, "group-name").isVisible());
         await at(A, "group-name").fill("Sunday lunch");
-        await at(A, "group-add").click();
+        await press(at(A, "group-add"));
         await wait("the search", () => at(A, "people-filter").isVisible());
         const row = oneRow(await searchRow(F(A)));
-        await A.page.screenshot({ path: path.join(SHOTS, `${TAG}-chromium-narrow-light-new-group.png`) });
-        forWebkit.push({ name: "narrow-light-new-group", size: NARROW, scheme: "light", search: true, ...(await snapshot(F(A))) });
+        await A.page.screenshot({ path: path.join(SHOTS, `${ENGINE}-narrow-light-new-group.png`) });
         return row;
     });
 } catch (e) {
@@ -210,41 +183,5 @@ try {
         d.closed = true;
         await d.watching;
     }
-    await browser.close();
 }
-
-// ------------------------------------------------------------------ the same, drawn by WebKit
-const require = createRequire("/Users/dlarimer/agents/social/demo/e2e/node_modules/");
-const { webkit } = require("playwright-core");
-const there = (() => {
-    try {
-        return fs.existsSync(webkit.executablePath());
-    } catch {
-        return false;
-    }
-})();
-if (!there) {
-    note("NO WEBKIT BUILD ON THIS MACHINE that this playwright-core takes: nothing was drawn by WebKit, and none was downloaded.");
-} else if (forWebkit.length) {
-    const wk = await webkit.launch({ headless: true });
-    try {
-        for (const one of forWebkit) {
-            await step(`WebKit draws ${one.name}${one.search ? ": the search row is one row" : ""}`, async () => {
-                const context = await wk.newContext({ viewport: one.size, colorScheme: one.scheme });
-                const page = await context.newPage();
-                // (The dock's bar is not there: the frame's document fills the window.)
-                await page.setContent(`<!doctype html>${one.html.replace("</head>", `<style>${one.css}</style></head>`)}`, { waitUntil: "load" });
-                await page.evaluate((root) => (document.documentElement.className = root), one.root);
-                await page.screenshot({ path: path.join(SHOTS, `${TAG}-webkit-${one.name}.png`) });
-                const row = one.search ? await searchRow(page) : null;
-                await context.close();
-                return row ? oneRow(row) : "";
-            });
-        }
-        note(`WebKit ${wk.version()} (${webkit.executablePath()})`);
-    } finally {
-        await wk.close();
-    }
-}
-console.log(failed ? `${failed} FAILED` : "ALL PASSED");
-process.exit(failed ? 1 : 0);
+await finish(failed);

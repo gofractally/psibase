@@ -1,8 +1,11 @@
 // solo.mjs: A GROUP OF ONE, NOTES TO SELF, AND WRITING TO AN ACCOUNT THAT IS NOT IN CHAT YET, as brand-new accounts,
-// in a headless Chromium through the Home dock, against the scratch chain
-// (~/agents/app/forum-build/chat/notes/README.md; chain-up.sh).
+// in Home, on a chain started as an operator starts one, in Chromium or in Playwright's WebKit (chat-lib.mjs: the
+// browser, the devices with a software passkey each, the sign-up, the app added and opened, the end of a run).
 //
-//   /opt/homebrew/opt/node@22/bin/node packages/user/Chat/e2e/solo.mjs
+//   PSIBASE_HOST=<host> PSIBASE_CA=<the directory that holds ca.pem> [HASHED_USER=1] [WALK_BROWSER=webkit]
+//       node packages/user/Chat/e2e/solo.mjs <https-port>
+//
+// NEEDS: the Chat package installed; the host's sign-up open with three invitations.
 //
 // WHAT IT PROVES (the owner, 2026-12-12: "I can't create a group with just me and add people later? It doesn't
 // recognize my account, nor other accounts like genesis.")
@@ -17,15 +20,14 @@
 //     message is delivered.
 //   - A made-up name says "No such account".
 //
-// Three NEW accounts each run. PASS / FAIL lines; exit 1 on any FAIL.
-// Pictures: ~/agents/app/forum-build/chat/logs/solo/.
-import fs from "node:fs";
+// Three NEW accounts each run (names with a digit; readable, or hashed with HASHED_USER=1: an account the page shows
+// is compared under either of its texts). PASS / FAIL lines; exit 1 on any FAIL, on a RED (a press on something
+// that is not in the window) and on a refused passkey prompt. Pictures: the run folder (chat-lib.mjs).
 import path from "node:path";
 
-import { launch, newDevice, signUp, openApp, appFrame, testName, until, sleep, originOf } from "/Users/dlarimer/agents/app/forum-build/chat/notes/e2e/chat-lib.mjs";
+import { appFrame, byAccount, finish, isAccount, kindWords, launch, newDevice, openChat, originOf, press, runFolder, saysAccount, sheetOf, signUp, sleep, TAG, testName, textsOf, until } from "./chat-lib.mjs";
 
-const SHOTS = process.env.SHOTS ?? "/Users/dlarimer/agents/app/forum-build/chat/logs/solo";
-fs.mkdirSync(SHOTS, { recursive: true });
+const SHOTS = runFolder("solo");
 
 let failed = 0;
 const say = (ok, what, detail = "") => {
@@ -41,7 +43,6 @@ const hold = (ok, text) => {
 const devices = [];
 const shot = (d, name) => d.page.screenshot({ path: path.join(SHOTS, `${name}.png`) }).catch(() => undefined);
 const F = (d) => appFrame(d, "chat");
-const sheetOf = (d) => d.page.frames().find((f) => f.url().includes("/approve.html") && !f.isDetached());
 const step = async (what, fn) => {
     const t0 = Date.now();
     try {
@@ -72,7 +73,7 @@ const watch = (d) => {
                 const sheet = sheetOf(d);
                 if (!sheet) continue;
                 const allow = sheet.locator("button:visible", { hasText: /^Allow/ }).first();
-                if (await allow.count()) await allow.click({ timeout: 3000 });
+                if (await allow.count()) await press(allow);
             } catch {
                 // (The page went on meanwhile: looked at again.)
             }
@@ -88,24 +89,20 @@ const device = async (browser, label) => {
 };
 
 const wait = (what, fn, ms = 30000) => until(what, fn, ms, 200);
-/** Chat in the dock, at its list: through whatever the first open asks. */
-const openChat = async (d, at = "/") => {
-    await openApp(d, "chat", { path: at });
-    await until(`${d.account}'s Chat to show its list`, async () => ((await F(d)?.locator('[data-testid="shell"]').count().catch(() => 0)) ? true : undefined), 90000, 250);
-    return F(d);
-};
 const at = (d, id) => F(d).locator(`[data-testid="${id}"]`);
-const person = (d, account) => F(d).locator(`[data-testid="person"][data-person="${account}"]`);
+const person = (d, account) => F(d).locator(byAccount("person", "data-person", account));
+/** The words of an account in a row's text, under either of its texts. */
+const named = (account) => new RegExp(textsOf(account).map((text) => text.replace(/[.*+?^${}()|[\]\\#]/g, "\\$&")).join("|"));
 const msg = (d, text) => F(d).locator('[data-testid="message"]', { hasText: text });
 const stateOf = (d, text) => msg(d, text).first().getAttribute("data-state");
 /** Writes `text` and presses Send; waits until its bubble says one of `states`. Its state. */
 const write = async (d, text, states = ["sent", "delivered", "read"]) => {
     const box = at(d, "composer-text");
     await wait("the composer", () => box.isVisible());
-    await box.click();
+    await press(box);
     await box.pressSequentially(text, { delay: 5 });
     // (A phone's width: Enter makes a line, the button sends.)
-    await at(d, "send").click();
+    await press(at(d, "send"));
     await wait(`the bubble to say one of: ${states.join(", ")}`, async () => states.includes(await stateOf(d, text)), 40000);
     return stateOf(d, text);
 };
@@ -120,8 +117,8 @@ const typeName = async (d, name) => {
     await at(d, "people-filter").pressSequentially(name, { delay: 25 });
 };
 const newMessage = async (d) => {
-    if (await at(d, "back").count()) await at(d, "back").click();
-    await at(d, "nav-new").click();
+    if (await at(d, "back").count()) await press(at(d, "back"));
+    await press(at(d, "nav-new"));
     await wait("the picker", () => at(d, "people-filter").isVisible());
 };
 const rowOf = (d, title) => F(d).locator('[data-testid="conv-row"]', { hasText: title });
@@ -129,9 +126,11 @@ const rowOf = (d, title) => F(d).locator('[data-testid="conv-row"]', { hasText: 
 // ------------------------------------------------------------------ the walk
 
 const CASE_2 = (name) => `@${name} has not opened Chat yet, so there is no key to seal a message to. You can write now: the message waits on this device and is sent the first time they open Chat.`;
-const [solo, second, third] = [process.argv[2] ?? testName("sosolo"), process.argv[3] ?? testName("sosecd"), process.argv[4] ?? testName("sothrd")];
+const says = (said, name) => textsOf(name).some((text) => said === CASE_2(text));
+const [solo, second, third] = [testName("s"), testName("b"), testName("t")];
 const group = `Lists ${Math.random().toString(36).slice(2, 6)}`;
-console.log(`accounts: ${solo} (alone at first), ${second} (added later), ${third} (never opened Chat until the end)   chain: ${originOf("home")}   pictures: ${SHOTS}`);
+console.log(`${TAG} accounts: ${solo} (alone at first), ${second} (added later), ${third} (never opened Chat until the end)   chain: ${originOf("home")}`);
+console.log(`${TAG} ${kindWords(solo, second, third)}`);
 const browser = await launch();
 const S = await device(browser, "solo");
 const B = await device(browser, "second");
@@ -149,13 +148,13 @@ try {
 
     // ============================================================ a group of one
     await step(`${solo}: New group starts with its maker in it ("You"), has "+" and no "only me" button, and can be created once it has a name`, async () => {
-        await at(S, "nav-new-group").click();
+        await press(at(S, "nav-new-group"));
         await wait("the form", () => at(S, "group-name").isVisible());
         hold(await at(S, "group-create").isDisabled(), "Create is offered before a name is typed");
         const members = await at(S, "group-member").evaluateAll((rows) => rows.map((r) => r.dataset.member));
-        hold(members.length === 1 && members[0] === solo, `the member list starts as: ${members}`);
+        hold(members.length === 1 && isAccount(members[0], solo), `the member list starts as: ${members}`);
         const you = flat(await at(S, "group-member").first().innerText());
-        hold(/^You\b/.test(you) && you.includes(`@${solo}`), `the maker's row says "${you}"`);
+        hold(/^You\b/.test(you) && saysAccount(you, solo), `the maker's row says "${you}"`);
         hold((await at(S, "group-member-remove").count()) === 0, "the maker can be taken out of the group");
         const form = flat(await at(S, "new-group").innerText());
         hold(!/only me|2 to 32|at most/i.test(form), `the form says: "${form}"`);
@@ -164,23 +163,23 @@ try {
         const height = await tall(at(S, "group-create"), "the Create button");
         const plus = await tall(at(S, "group-add"), '"+"');
         // (The picker of a group does not offer the account itself: it is in the group already.)
-        await at(S, "group-add").click();
+        await press(at(S, "group-add"));
         await wait("the picker", () => at(S, "people-filter").isVisible());
         hold((await person(S, solo).count()) === 0, "the account itself is offered as a member to pick");
         await shot(S, "solo-new-group");
         return `members: "${you}"; "+": "${flat(await at(S, "group-add").innerText())}" (${plus} px); button: "${flat(await at(S, "group-create").innerText())}" (${height} px)`;
     });
     await step(`${solo} creates it: the group's sheet shows one member, and "Add people"`, async () => {
-        await at(S, "group-create").click();
+        await press(at(S, "group-create"));
         await wait("the sheet", () => at(S, "info").isVisible());
         await wait("one member", async () => (await at(S, "member").count()) === 1);
-        hold((await at(S, "member").first().getAttribute("data-member")) === solo, "the member is not the maker");
+        hold(isAccount(await at(S, "member").first().getAttribute("data-member"), solo), "the member is not the maker");
         const height = await tall(at(S, "members-add"), "Add people");
         await shot(S, "solo-group-sheet");
         return `sheet: "${flat(await at(S, "group-alone").innerText())}"; button: "${flat(await at(S, "members-add").innerText())}" (${height} px)`;
     });
     await step(`${solo} writes in the group of one: Sent`, async () => {
-        await at(S, "info-back").click();
+        await press(at(S, "info-back"));
         await wait("the conversation", () => at(S, "alone-bar").isVisible());
         const state = await write(S, "milk, written alone");
         hold(state === "sent", `the bubble says ${state}`);
@@ -190,28 +189,28 @@ try {
     await step(`${solo} reloads: the group and the line are there`, async () => {
         await openChat(S);
         await wait("the group in the list", () => rowOf(S, group).isVisible(), 30000);
-        await rowOf(S, group).click();
+        await press(rowOf(S, group));
         await wait("the line", () => msg(S, "milk, written alone").isVisible());
         hold((await stateOf(S, "milk, written alone")) === "sent", "the line is not Sent after a reload");
     });
     await step(`${solo} adds ${second} later, from the group's sheet`, async () => {
-        await at(S, "alone-add").click();
+        await press(at(S, "alone-add"));
         await wait("the sheet", () => at(S, "members-add").isVisible());
-        await at(S, "members-add").click();
+        await press(at(S, "members-add"));
         const said = flat(await at(S, "members-add-note").innerText());
         await typeName(S, second);
         await wait(`${second} in the picker`, () => person(S, second).isVisible(), 15000);
-        await person(S, second).click();
-        await at(S, "members-add-done").click();
+        await press(person(S, second));
+        await press(at(S, "members-add-done"));
         await wait("two members", async () => (await at(S, "member").count()) === 2, 40000);
         return `the sheet says: "${said}"`;
     });
     await step(`${solo} writes again: ${second} gets that line, and not the one written before it joined`, async () => {
-        await at(S, "info-back").click();
+        await press(at(S, "info-back"));
         await write(S, "eggs, written for two");
         const request = F(B).locator('[data-testid="request-row"]', { hasText: group });
         await wait(`the group at ${second}`, () => request.isVisible(), 60000);
-        await request.locator("a").first().click();
+        await press(request.locator("a").first());
         await wait("the later line", () => msg(B, "eggs, written for two").isVisible(), 30000);
         hold((await msg(B, "milk, written alone").count()) === 0, `${second} reads what was written before it joined`);
         await shot(B, "second-in-the-group");
@@ -222,20 +221,20 @@ try {
         await newMessage(S);
         await wait("the account's own line", () => person(S, solo).isVisible(), 15000);
         const first = F(S).locator('[data-testid="person"]').first();
-        hold((await first.getAttribute("data-person")) === solo, "the account itself is not the first line");
+        hold(isAccount(await first.getAttribute("data-person"), solo), "the account itself is not the first line");
         await tall(first, "the line");
         await shot(S, "solo-picker");
         return `the line says: "${flat(await first.innerText())}"`;
     });
     await step(`${solo} opens it and writes a note: Read at once; after a reload it is there`, async () => {
-        await person(S, solo).click();
+        await press(person(S, solo));
         await wait("the title", async () => flat(await at(S, "conv-title").innerText()) === "Notes to self");
         const said = flat(await at(S, "notes-bar").innerText());
         const state = await write(S, "a note to myself");
         hold(state === "read", `the note says ${state}`);
         await openChat(S);
         await wait("Notes to self in the list", () => rowOf(S, "Notes to self").isVisible(), 30000);
-        await rowOf(S, "Notes to self").click();
+        await press(rowOf(S, "Notes to self"));
         await wait("the note", () => msg(S, "a note to myself").isVisible());
         hold((await stateOf(S, "a note to myself")) === "read", "the note is not Read after a reload");
         return `the conversation says: "${said}"`;
@@ -265,7 +264,7 @@ try {
             await typeName(S, name);
             const what = await wait(`what ${name} is`, async () => ((await person(S, name).count()) ? person(S, name).getAttribute("data-state") : (await at(S, "person-gone").count()) && flat(await at(S, "person-gone").innerText()).includes(`“${name}”`) ? "no-account" : undefined), 15000);
             found.push(`${name}: ${what === "no-key" ? "an account, has not opened Chat yet (can be written to; waits)" : what === "ready" ? "an account, ready" : "NO SUCH ACCOUNT ON THIS CHAIN"}`);
-            if (what === "no-key") hold(flat(await at(S, "person-waits").innerText()) === CASE_2(name), `the words for ${name}: ${flat(await at(S, "person-waits").innerText())}`);
+            if (what === "no-key") hold(says(flat(await at(S, "person-waits").innerText()), name), `the words for ${name}: ${flat(await at(S, "person-waits").innerText())}`);
         }
         hold(found.some((line) => line.includes("has not opened Chat yet")), `none of them is recognised: ${found.join("; ")}`);
         return found.join("; ");
@@ -276,13 +275,13 @@ try {
         hold((await person(S, third).getAttribute("data-state")) === "no-key", `its state is ${await person(S, third).getAttribute("data-state")}`);
         hold(await person(S, third).isEnabled(), "it cannot be pressed");
         const said = flat(await at(S, "person-waits").innerText());
-        hold(said === CASE_2(third), said);
+        hold(says(said, third), said);
         hold(!flat(await F(S).locator("body").innerText()).toLowerCase().includes("not an account"), 'the page says "not an account"');
         await shot(S, "case-2-not-opened-yet");
         return `"${said}"`;
     });
     await step(`${solo} writes to ${third}: the message says Waiting, and why`, async () => {
-        await person(S, third).click();
+        await press(person(S, third));
         const state = await write(S, "hello before you came", ["waiting"]);
         const said = flat(await msg(S, "hello before you came").first().locator('[data-testid="state"]').innerText());
         hold(said.includes("has not opened Chat yet"), said);
@@ -301,12 +300,12 @@ try {
     await step(`${third} opens Chat for the first time: what ${solo} wrote before is delivered`, async () => {
         // (${solo}'s Chat is open on the conversation: its device hears the chain say the keys of ${third}.)
         // (No reload: the same running plugin that held the message is the one that hears.)
-        await F(S).locator('[data-testid="tabs"] a').first().click();
-        await wait("the list", () => rowOf(S, third).isVisible());
-        await rowOf(S, third).click();
+        await press(F(S).locator('[data-testid="tabs"] a').first());
+        await wait("the list", () => rowOf(S, named(third)).isVisible());
+        await press(rowOf(S, named(third)));
         await wait("the waiting line", async () => (await stateOf(S, "hello before you came")) === "waiting");
         const f = await openChat(T);
-        const request = f.locator('[data-testid="request-row"]', { hasText: solo });
+        const request = f.locator('[data-testid="request-row"]', { hasText: named(solo) });
         await wait(`the message at ${third}`, () => request.isVisible(), 90000);
         hold(flat(await request.innerText()).includes("hello before you came"), `the request says: ${flat(await request.innerText())}`);
         await wait(`the line at ${solo} to say Sent`, async () => ["sent", "delivered", "read"].includes(await stateOf(S, "hello before you came")), 30000);
@@ -321,7 +320,5 @@ try {
         d.closed = true;
         await d.watching;
     }
-    await browser.close();
 }
-console.log(failed ? `${failed} FAILED` : "ALL PASSED");
-process.exit(failed ? 1 : 0);
+await finish(failed);
