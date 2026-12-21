@@ -250,6 +250,153 @@ pub struct CoverLine {
     pub due_at: u32,
 }
 
+/// ALL THAT THE COVER RULE READS for one position's forced-cover price, so
+/// that whoever holds these figures (the service's read, a client's picture
+/// of the market) asks [`forced_cover`] and works nothing out.
+///
+/// IT IS NOT THE POSITION'S OWN COLLATERAL OR DEBT. The rule (`margin::line_ok`,
+/// T `r4_failing_levels`) tests a STEP against the pool as it would stand
+/// once ALL that is owed of the token had been bought back from it. So the
+/// price moves when OTHERS borrow or repay that token (`sd`, `shares`), and
+/// when a cover in part writes a new figure on the step (`ratio`): the
+/// answer is of the market as it stands, not a property of the position.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LineOf {
+    /// The token owed is the market's quote (one who bought on a loan); or
+    /// its base (one who sold).
+    pub quote_owed: bool,
+    /// THE STEP's collateral a unit (`MarginBook::ratio`): what a cover in
+    /// part wrote on the step the position is filed on (event 10's `ratio`),
+    /// or else the ladder's figure of that step's number (`margin::rung`).
+    /// Shared by all filed on the step.
+    pub ratio: W,
+    /// THE TOKEN'S WHOLE DEBT ROW (event 11): the units of all positions,
+    /// all that is owed (atoms times 2^32), the stored rate, and the time up
+    /// to which interest is in `sd`.
+    pub shares: u128,
+    pub sd: u128,
+    pub rate: u128,
+    pub since: u32,
+    /// THE MARKET: its kept product, its fee, its position parameters.
+    pub k: u128,
+    pub fee_ppm: u32,
+    pub params: margin::PositionParams,
+    /// The reserve of the token owed that a pool of product `k` holds at the
+    /// SLOW AVERAGE (event 8): `margin::ref_reserve(k, slow, quote_owed)`.
+    /// Read by `due_at` alone.
+    pub average_reserve: u64,
+}
+
+/// THE FORCED-COVER PRICE of one position, and when interest alone reaches it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ForcedCover {
+    /// The pool standing at the price where the first forced cover of the
+    /// step begins, as its two reserves (the price is `quote / base`): the
+    /// reserve of the token owed is the least at which the step still holds,
+    /// all interest up to `time` counted; the other is the product over it,
+    /// rounded down. It is a price of the SLOW AVERAGE, not of the last
+    /// trade: the cover is due when the average passes it, falling for one
+    /// who owes quote, rising for one who owes base.
+    pub at: Pair,
+    /// The same a day on, the stored rate standing and nothing else moving.
+    pub in_a_day: Pair,
+    /// The chain time at which interest alone makes the cover due, the
+    /// average and the rate standing. `time`: it is due now. None: not
+    /// within what a u32 of seconds holds.
+    pub due_at: Option<u32>,
+}
+
+impl LineOf {
+    /// All that is owed at `t`, the stored rate standing.
+    fn owed_at(&self, t: u32, f: crate::fault::Faults) -> u128 {
+        let more = margin::interest(self.sd, self.rate, t.saturating_sub(self.since), f);
+        self.sd.saturating_add(more)
+    }
+    /// The rule's own test: the step holds with the pool's reserve of the
+    /// token owed at `r`.
+    fn holds(&self, sd: u128, r: u64) -> bool {
+        margin::line_ok(
+            self.shares,
+            sd,
+            self.ratio,
+            r,
+            self.k,
+            self.fee_ppm,
+            &self.params,
+        )
+    }
+    /// The pool standing where the step still just holds at `t`: the test
+    /// turned round.
+    fn pool_at(&self, t: u32, f: crate::fault::Faults) -> Pair {
+        let sd = self.owed_at(t, f);
+        let (mut lo, mut hi) = (0u64, u64::MAX);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.holds(sd, mid) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        // PLANTED (CvLineOff): one atom under it.
+        let r = lo - f.has(Fault::CvLineOff) as u64;
+        let other = (self.k / r.max(1) as u128).min(u64::MAX as u128) as u64;
+        if self.quote_owed {
+            Pair {
+                base: other,
+                quote: r,
+            }
+        } else {
+            Pair {
+                base: r,
+                quote: other,
+            }
+        }
+    }
+}
+
+/// THE FORCED-COVER PRICE: the cover rule's own test (`margin::line_ok`)
+/// turned round, for the step and the market `of` describes, at chain time
+/// `time`. Pure: nothing but its arguments is read. `Model::cover_line` (the
+/// read `coverLine`) answers with the same figures, and so does a client that
+/// holds the same rows. None: nothing is owed, or no price brings a cover
+/// (the step holds with nothing left in the pool).
+pub fn forced_cover(of: &LineOf, time: u32, f: crate::fault::Faults) -> Option<ForcedCover> {
+    let line = line(of, time, f);
+    let r = if of.quote_owed {
+        line.at.quote
+    } else {
+        line.at.base
+    };
+    (of.sd > 0 && of.shares > 0 && r > 0).then_some(line)
+}
+
+/// The figures themselves, whatever is owed.
+fn line(of: &LineOf, time: u32, f: crate::fault::Faults) -> ForcedCover {
+    let due = |t: u32| !of.holds(of.owed_at(t, f), of.average_reserve);
+    let due_at = if due(time) {
+        Some(time)
+    } else if !due(u32::MAX) {
+        None
+    } else {
+        let (mut lo, mut hi) = (time, u32::MAX);
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            if due(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        Some(hi)
+    };
+    ForcedCover {
+        at: of.pool_at(time, f),
+        in_a_day: of.pool_at(time.saturating_add(86_400), f),
+        due_at,
+    }
+}
+
 // ----- the transfers ---------------------------------------------------------
 
 pub mod transfer {
@@ -1298,8 +1445,9 @@ impl crate::model::Model {
         run.schedule2(market, base_in, m.fee_ppm, &chase).bands
     }
 
-    /// THE READ `coverLine(account, market)` at `time`. None: nothing is owed.
-    pub fn cover_line(&self, account: &str, market: u32, time: u32) -> Option<CoverLine> {
+    /// ALL THAT THE COVER RULE READS for `account`'s position in `market`
+    /// ([`LineOf`]), and the token owed. None: no position.
+    pub fn line_of(&self, account: &str, market: u32) -> Option<(u32, LineOf)> {
         let p = self
             .s2
             .margin
@@ -1308,68 +1456,34 @@ impl crate::model::Model {
         let (m, m2) = (self.markets.get(&market)?, self.s2.markets.get(&market)?);
         let db = self.s2.margin.debts.get(&(market, p.token))?;
         let f = self.faults;
-        let ratio = self.s2.margin.ratio(market, p.token, p.step, f);
-        let quote = p.token == m.quote;
-        let pp = &m2.params.pos;
-        // All that is owed at a time, the stored rate standing.
-        let owed_at = |t: u32| {
-            let more = margin::interest(db.sd, db.rate, t.saturating_sub(db.time), f);
-            db.sd.saturating_add(more)
+        let quote_owed = p.token == m.quote;
+        let of = LineOf {
+            quote_owed,
+            ratio: self.s2.margin.ratio(market, p.token, p.step, f),
+            shares: db.shares,
+            sd: db.sd,
+            rate: db.rate,
+            since: db.time,
+            k: m.k,
+            fee_ppm: m.fee_ppm,
+            params: m2.params.pos,
+            average_reserve: margin::line_reserve(m, m2.slow, quote_owed, f),
         };
-        let holds = |sd: u128, r: u64| margin::line_ok(db.shares, sd, ratio, r, m.k, m.fee_ppm, pp);
-        // The least reserve of the token owed, at the average, with which the group holds.
-        let least = |sd: u128| {
-            let (mut lo, mut hi) = (0u64, u64::MAX);
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                if holds(sd, mid) {
-                    hi = mid;
-                } else {
-                    lo = mid + 1;
-                }
-            }
-            // PLANTED (CvLineOff): one atom under it.
-            lo - f.has(Fault::CvLineOff) as u64
-        };
-        let pair = |r: u64| {
-            let other = (m.k / r.max(1) as u128).min(u64::MAX as u128) as u64;
-            if quote {
-                crate::math::Pair {
-                    base: other,
-                    quote: r,
-                }
-            } else {
-                crate::math::Pair {
-                    base: r,
-                    quote: other,
-                }
-            }
-        };
-        let ref_d = margin::line_reserve(m, m2.slow, quote, f);
-        let due = |t: u32| !holds(owed_at(t), ref_d);
+        Some((p.token, of))
+    }
+
+    /// THE READ `coverLine(account, market)` at `time`. None: nothing is owed.
+    /// The figures are [`forced_cover`]'s own, in the read's declared form.
+    pub fn cover_line(&self, account: &str, market: u32, time: u32) -> Option<CoverLine> {
+        let (token, of) = self.line_of(account, market)?;
+        let line = line(&of, time, self.faults);
         const YEAR: u32 = 31_536_000;
-        let last = time.saturating_add(YEAR);
-        let due_at = if due(time) {
-            time
-        } else if !due(last) {
-            0
-        } else {
-            let (mut lo, mut hi) = (time, last);
-            while lo + 1 < hi {
-                let mid = lo + (hi - lo) / 2;
-                if due(mid) {
-                    hi = mid;
-                } else {
-                    lo = mid;
-                }
-            }
-            hi
-        };
+        let within = |t: &u32| *t <= time.saturating_add(YEAR);
         Some(CoverLine {
-            token: p.token,
-            at: pair(least(owed_at(time))),
-            in_a_day: pair(least(owed_at(time.saturating_add(86_400)))),
-            due_at,
+            token,
+            at: line.at,
+            in_a_day: line.in_a_day,
+            due_at: line.due_at.filter(within).unwrap_or(0),
         })
     }
 

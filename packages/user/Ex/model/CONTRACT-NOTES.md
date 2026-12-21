@@ -10239,4 +10239,58 @@ THREE THINGS OF THE MODEL THE PLAYS MADE PLAIN, all as T has them:
   touch finds what a daily one finds.
 
 NO EXISTING FILE MOVED with this commit (the cover and no chase world stays at second 1
-here; it is moved to a whole sample in the commit after this one).
+here; moving it to a whole sample is its own commit, owed).
+
+## 20 Dec, 22:44: THE FORCED-COVER PRICE AS ONE FUNCTION (`cover::forced_cover`)
+
+ONE PURE FUNCTION answers "at what price is this position first sold", for the read, the
+plays and any client that holds the rows:
+
+    pub fn forced_cover(of: &LineOf, time: u32, f: Faults) -> Option<ForcedCover>
+
+    pub struct LineOf { quote_owed: bool, ratio: W, shares: u128, sd: u128, rate: u128,
+                        since: u32, k: u128, fee_ppm: u32, params: PositionParams,
+                        average_reserve: u64 }
+    pub struct ForcedCover { at: Pair, in_a_day: Pair, due_at: Option<u32> }
+
+It is `Model::cover_line`'s body lifted out, nothing new: the cover rule's own test
+(`margin::line_ok`, T `r4_failing_levels`) turned round by a search for the least reserve
+of the token owed at which the step still holds. `Model::line_of(account, market)` gathers
+`LineOf` from the model's rows; the read `coverLine` answers with the same figures in its
+declared form, which did not move (`dueAt` 0 for "not within a year"; the function itself
+looks as far as a u32 of seconds holds and answers None beyond). None from the function:
+nothing is owed, or no price brings a cover.
+
+WHAT THE RULE READS, which is all `LineOf` holds, and it is NOT the position's own
+collateral or its own debt:
+- THE STEP's collateral a unit (`ratio`): what a cover in part wrote on the step the
+  position is filed on (event 10's `ratio`), else the ladder's figure of the step's number
+  (`margin::rung`). Shared by everybody on the step.
+- THE TOKEN'S WHOLE DEBT ROW (event 11): `shares`, `sd`, `rate`, and `since` (the row's
+  `time`, up to which interest is in `sd`). The test asks whether the step holds with the
+  pool as it would stand once ALL that is owed of the token had been bought back from it.
+- THE MARKET: the kept product `k`, the fee, the position parameters.
+- THE SLOW AVERAGE (event 8), as `margin::ref_reserve(k, slow, quote_owed)`: read by
+  `due_at` alone.
+
+WHAT THE TRADER'S FIGURE THEREFORE LEAVES OUT (said, not papered over):
+- It MOVES WHEN OTHERS BORROW OR REPAY the same token: more owed in all brings every
+  borrower's price nearer (plays c and d). It is the price for the market as it stands.
+- A cover in part of the step rewrites `ratio` for all on it; he is covered with them,
+  each by what he owes (play b), and his price is then the step's new one.
+- It is a price of the TEN-MINUTE AVERAGE, not of the last trade: a fall the average has
+  not yet followed has not reached it.
+- `in_a_day` and `due_at` hold the stored rate still; the rate itself moves each period.
+- What he holds in his row beyond what his step counts does not enter.
+
+TESTS (`tests/forced_cover.rs`), each seen red from a fault planted in the model:
+- play (a) long, right after the loan: the pool at 1,126.22973418 BTC and
+  47,947,588.6322 USD, a price of 42,573.54; the rule's test holds there and not an atom
+  under. Short: 892.21002106 BTC and 60,523,866.2706 USD, 67,835.89. Red: CvLineOff.
+- the run beside it: play (a)'s first forced sale is made by the first hourly action
+  after the pool came to stand under the function's price; the hour before, the pool
+  stood above it. Red: CvDueSkipped (no sale is made).
+OWED: a direct test of `in_a_day` against a run that lets a day pass, and of `due_at`
+against a run that reaches it. Today both are held only through the read, by the hand
+tests of margin part 3 (`interest_makes_a_cover_due_at_the_moment_it_does` and the test
+of the line beside it), which now run through this function.

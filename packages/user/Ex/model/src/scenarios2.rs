@@ -1001,6 +1001,23 @@ fn play_fast() -> Vec<StreamOp> {
     d.ops
 }
 
+/// This model as a play's first `ops` steps leave it (waits counted), `faults` planted
+/// from the market's making on; and the chain time then.
+pub fn play_model(name: &str, ops: usize, faults: crate::fault::Faults) -> (crate::Model, u32) {
+    let play = play_streams().iter().find(|p| p.0 == name).expect("a play");
+    let mut d = Driver::new();
+    d.st.m.faults = faults;
+    for op in &play.2[..ops] {
+        match *op {
+            StreamOp::Wait(secs) => d.wait(secs),
+            op => {
+                d.op(op);
+            }
+        }
+    }
+    (d.st.m, d.st.now)
+}
+
 /// The plays: name, what it shows, the steps. Built once a process.
 pub fn play_streams() -> &'static [(&'static str, String, Vec<StreamOp>)] {
     static PLAYS: std::sync::OnceLock<Vec<(&'static str, String, Vec<StreamOp>)>> =
