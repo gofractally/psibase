@@ -143,6 +143,71 @@ pub fn device_authorization(header: &str) -> Option<(u64, [u8; SECRET_LEN])> {
     device_proof(header.strip_prefix("Device ")?.trim())
 }
 
+// ---- the page that asks ----------------------------------------------------
+
+/// WHOSE PAGE A REQUEST IS FROM, by the `Origin` a browser puts on it (a
+/// page cannot set or drop it). The doors are for two pages of the
+/// network and for no other: the host page (`supervisor.<network>`),
+/// where a person's session lives, and Home (`home.<network>`), whose
+/// page and worker hold a device's secret. AN APP'S PAGE IS CODE NOBODY
+/// VOUCHED FOR: it is [`Caller::Other`], like a page of another site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller {
+    /// No `Origin`: not a page of another origin. (A browser puts one on
+    /// every request a page makes across origins that carries a header
+    /// of the page's own, as these doors require.)
+    None,
+    Supervisor,
+    Home,
+    Other,
+}
+
+/// The account whose page holds a person's session, and Home's.
+pub const SUPERVISOR: &str = "supervisor";
+pub const HOME: &str = "home";
+
+/// `origin` is a request's `Origin` if it has one; `root` the network's
+/// address as the node's operator gave it, without a port. An origin is
+/// one of the two only as `https://<name>.<root>`, with any port (the
+/// scheme may be `http` where the network is a `localhost`, as the
+/// node's own rule for such names has it).
+pub fn caller(origin: Option<&str>, root: &str) -> Caller {
+    let Some(origin) = origin else {
+        return Caller::None;
+    };
+    let (secure, rest) = match origin.strip_prefix("https://") {
+        Some(rest) => (true, rest),
+        None => match origin.strip_prefix("http://") {
+            Some(rest) => (false, rest),
+            None => return Caller::Other,
+        },
+    };
+    let host = match rest.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
+        _ => rest,
+    };
+    let local = root == "localhost" || root.ends_with(".localhost");
+    if root.is_empty() || !(secure || local) {
+        return Caller::Other;
+    }
+    match host
+        .strip_suffix(root)
+        .and_then(|name| name.strip_suffix('.'))
+    {
+        Some(SUPERVISOR) => Caller::Supervisor,
+        Some(HOME) => Caller::Home,
+        _ => Caller::Other,
+    }
+}
+
+/// Whether a line an app wrote may be shown as it is: no control
+/// character in it (a line break, a tab, an escape). (Characters that are
+/// written as nothing or turn the text around them are the shared
+/// plain-text rule's to refuse, where a line is shown.)
+pub fn line_allowed(line: &str) -> bool {
+    !line.chars().any(char::is_control)
+}
+
 // ---- a push address --------------------------------------------------------
 
 /// The push services a node knows unless its operator says otherwise:
@@ -217,6 +282,27 @@ impl Endpoint {
                 target.into()
             },
         })
+    }
+
+    /// THE ADDRESS AS ONE STRING WHATEVER WAY IT WAS WRITTEN: the scheme
+    /// and the host in lower case, no port where it is the scheme's own
+    /// (443, 80), and the path and query as they are (they are the push
+    /// service's, and case matters in them). What "one address, one
+    /// account" is keyed on. (A push service that ignores part of a query
+    /// has several addresses for one subscription that this cannot know
+    /// to be one: Microsoft's carries the subscription IN the query.)
+    pub fn normal(&self) -> String {
+        let own = if self.secure { 443 } else { 80 };
+        let port = match self.port {
+            Some(port) if port != own => format!(":{port}"),
+            _ => String::new(),
+        };
+        format!(
+            "{}://{}{port}{}",
+            if self.secure { "https" } else { "http" },
+            self.host,
+            self.target
+        )
     }
 
     /// The host with its port, if it has one: a request's `Host`.
@@ -535,15 +621,30 @@ pub struct Used {
 
 impl Used {
     /// The account as of `now`: an hour that is over is followed by one
-    /// that begins now, with nothing used.
+    /// that begins now, with nothing used. A CLOCK THAT WENT BACK FORGETS
+    /// NOTHING: the hour begins again at `now`, with what was used in it.
     pub fn at(self, now: u64) -> Used {
-        if now >= self.hour.saturating_add(HOUR_MS) || now < self.hour {
+        if now >= self.hour.saturating_add(HOUR_MS) {
             Used {
                 hour: now,
                 used_us: 0,
             }
+        } else if now < self.hour {
+            Used {
+                hour: now,
+                used_us: self.used_us,
+            }
         } else {
             self
+        }
+    }
+
+    /// With `less_us` given back: what was counted before it was used and
+    /// was not used after all.
+    pub fn without(self, less_us: u64) -> Used {
+        Used {
+            hour: self.hour,
+            used_us: self.used_us.saturating_sub(less_us),
         }
     }
 

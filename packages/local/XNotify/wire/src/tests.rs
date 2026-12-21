@@ -783,9 +783,22 @@ fn a_server_has_an_hours_share_of_the_nodes_time_and_a_new_one_the_hour_after() 
         }
     );
     assert!(after.may_ask(limits.ask_hour_ms));
-    // A clock that went back begins an hour too: no server is left out
-    // until a time that was.
-    assert_eq!(used.at(t - 1).used_us, 0);
+    // A clock that went back forgets nothing: the hour begins again where
+    // the clock is now, with what was used in it; and it ends an hour
+    // from there, so no server is left out until a time that was.
+    let back = used.at(t - 1);
+    assert_eq!(
+        back,
+        Used {
+            hour: t - 1,
+            used_us: used.used_us
+        }
+    );
+    assert!(!back.may_ask(limits.ask_hour_ms));
+    assert!(back.at(t - 1 + HOUR_MS).may_ask(limits.ask_hour_ms));
+    // What was counted before it was used, and was not used, is given back.
+    assert_eq!(used.without(4_000).used_us, used.used_us - 4_000);
+    assert_eq!(used.without(u64::MAX).used_us, 0);
     // The same count of all apps together, against their share.
     assert!(!used.may_ask(10));
     assert!(used.may_ask(11));
@@ -799,4 +812,97 @@ fn a_server_has_an_hours_share_of_the_nodes_time_and_a_new_one_the_hour_after() 
     };
     assert_eq!(most.with(1).used_us, u64::MAX);
     assert_eq!(most.at(u64::MAX).hour, u64::MAX);
+}
+
+#[test]
+fn an_address_is_one_however_it_was_written() {
+    let normal = |url: &str| Endpoint::parse(url).unwrap().normal();
+    let one = "https://fcm.googleapis.com/fcm/send/AbC";
+    for same in [
+        "https://fcm.googleapis.com/fcm/send/AbC",
+        "https://FCM.GoogleAPIs.com/fcm/send/AbC",
+        "https://fcm.googleapis.com:443/fcm/send/AbC",
+    ] {
+        assert_eq!(normal(same), one, "{same}");
+    }
+    // The path and the query are the push service's: case and every
+    // character of them are part of the address.
+    for other in [
+        "https://fcm.googleapis.com/fcm/send/abc",
+        "https://fcm.googleapis.com/fcm/send/AbC?x=1",
+        "https://fcm.googleapis.com:8443/fcm/send/AbC",
+        "http://fcm.googleapis.com/fcm/send/AbC",
+    ] {
+        assert_ne!(normal(other), one, "{other}");
+    }
+    assert_eq!(normal("https://push.example"), "https://push.example/");
+    assert_eq!(normal("http://push.example:80/a"), "http://push.example/a");
+    assert_eq!(
+        normal("http://push.example:443/a"),
+        "http://push.example:443/a"
+    );
+}
+
+#[test]
+fn a_door_knows_the_two_pages_it_is_for_and_no_other() {
+    let root = "psibase.io";
+    assert_eq!(caller(None, root), Caller::None);
+    assert_eq!(
+        caller(Some("https://supervisor.psibase.io"), root),
+        Caller::Supervisor
+    );
+    assert_eq!(caller(Some("https://home.psibase.io"), root), Caller::Home);
+    assert_eq!(
+        caller(Some("https://home.psibase.io:8443"), root),
+        Caller::Home
+    );
+    // An app's page, the network's own address, a page of another site, a
+    // name that only ends like one of the two, and what is not an origin.
+    for other in [
+        "https://tokens.psibase.io",
+        "https://psibase.io",
+        "https://x-notify.psibase.io",
+        "https://evil.example",
+        "https://home.psibase.io.evil.example",
+        "https://evilhome.psibase.io",
+        "https://a.home.psibase.io",
+        "https://supervisor.psibase.io.",
+        "https://home.psibase.io/",
+        "https://home.psibase.io:",
+        "https://home.psibase.io:x",
+        "http://home.psibase.io",
+        "home.psibase.io",
+        "null",
+        "",
+    ] {
+        assert_eq!(caller(Some(other), root), Caller::Other, "{other}");
+    }
+    // A network on a localhost name may be plain http, as the node's own
+    // rule for such names has it.
+    assert_eq!(
+        caller(Some("http://home.net1.localhost:8080"), "net1.localhost"),
+        Caller::Home
+    );
+    assert_eq!(
+        caller(Some("http://supervisor.localhost"), "localhost"),
+        Caller::Supervisor
+    );
+    // No network's name: no page is one of its own.
+    assert_eq!(caller(Some("https://home."), ""), Caller::Other);
+}
+
+#[test]
+fn a_line_with_a_control_character_is_not_shown() {
+    assert!(line_allowed("Paid 7"));
+    assert!(line_allowed("é ü 你好"));
+    for bad in [
+        "a\nb",
+        "a\tb",
+        "a\u{1b}[31mb",
+        "a\u{0}b",
+        "a\u{7f}b",
+        "a\u{85}b",
+    ] {
+        assert!(!line_allowed(bad), "{bad:?}");
+    }
 }
