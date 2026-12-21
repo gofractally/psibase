@@ -1009,6 +1009,28 @@ async function tokens(context, narrow, scheme, tag) {
 
 // ----------------------------------------------- a network with no market yet
 /** THE FIRST MARKET, made from the page by a person who has two tokens in the wallet and nothing at the exchange. */
+// A YOUNG MARKET (one candle, two, three, five, nine): the times under its candles never stand over one another,
+// and none is cut off at the chart's edge; there is always one. (One candle stands 16 px from the edge: its time is
+// wider than twice that.)
+async function young(context, narrow, tag) {
+    for (const candles of [1, 2, 3, 5, 9, 120]) {
+        const w = await open(context, `tick=off&candles=${candles}`, narrow);
+        await w.section("chart");
+        await w.until(`the chart of ${candles} candles`, async () => (await w.count("#plot .candle")) > 0);
+        const drawn = await w.page.evaluate(() => {
+            const plot = document.querySelector("#plot svg").getBoundingClientRect();
+            return { candles: document.querySelectorAll("#plot .candle").length, times: [...document.querySelectorAll("#plot text.tm")].map((t) => { const b = t.getBoundingClientRect(); return { text: t.textContent, left: b.left - plot.left, right: b.right - plot.left }; }) };
+        }); // prettier-ignore
+        const says = drawn.times.map((t) => `${t.text} ${t.left.toFixed(0)}-${t.right.toFixed(0)}`).join(", ");
+        ok(drawn.candles >= Math.min(candles, 2) && drawn.candles <= candles, `the chart of ${candles} candles draws ${drawn.candles}`);
+        ok(drawn.times.length >= 1, `a chart of ${candles} candles has no time under it`);
+        ok(drawn.times.every((t) => t.left >= -0.5), `a chart of ${candles} candles: a time is cut off at the left edge: ${says}`);
+        ok(drawn.times.every((t, i) => i === 0 || t.left >= drawn.times[i - 1].right + 2), `a chart of ${candles} candles: its times stand over one another: ${says}`);
+        if (candles === 2) await shot(w, `${tag} two candles`);
+        await done(w, `${tag} young ${candles}`);
+    }
+}
+
 async function firstMarket(context, narrow, tag) {
     const page = await context.newPage();
     const errors = [];
@@ -1129,6 +1151,7 @@ try {
             });
             await run("states", "light", (c) => states(c, narrow, tag));
             await run("the first market", "dark", (c) => firstMarket(c, narrow, tag));
+            await run("a young market's chart", "light", (c) => young(c, narrow, tag));
             for (const scheme of SCHEMES) await run(`tokens, ${scheme}`, scheme === "dark" ? "light" : "dark", (c) => tokens(c, narrow, scheme, `${tag}-${scheme}`));
             await run("stage 2 switch on", "light", (c) => stage2(c, narrow, tag));
         }

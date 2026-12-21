@@ -6,6 +6,7 @@ import { type PointerEvent, type ReactNode, useMemo, useRef, useState } from "re
 import { createPortal } from "react-dom";
 
 import type { Candle, Level, Market, Order, PoolPoint, Price, RatePoint, RateRule } from "../hooks";
+import { timeAt, timeTicks } from "../lib/axis";
 import { about, dayText, fixed, pct, shortStamp, timeText, trim, units } from "../lib/num";
 import { type PoolRow, carried, depthPoints, levelBase } from "../lib/pool";
 import { compare, gridRatio } from "../lib/price";
@@ -89,12 +90,12 @@ export function PriceChart({ market, candles, interval, now, readInto }: { marke
                 if (!rows.length) return [null, <Empty><ChartIcon />No trades yet</Empty>]; // prettier-ignore
                 const hi = Math.max(...rows.map((c) => px.ratio(c.high))), lo = Math.min(...rows.map((c) => px.ratio(c.low))), pad = (hi - lo) * 0.06 || hi * 0.01; // prettier-ignore
                 const y = (p: number) => top + ((hi + pad - p) / (hi - lo + 2 * pad)) * PH, xOf = (t: number) => ((t - t0) / interval) * slot + slot / 2; // prettier-ignore
-                const vmax = Math.max(...rows.map((c) => Number(c.base)), 1), bw = Math.max(3, slot - 3), every = Math.ceil(n / (W < 500 ? 4 : 7)); // prettier-ignore
+                const vmax = Math.max(...rows.map((c) => Number(c.base)), 1), bw = Math.max(3, slot - 3); // prettier-ignore
                 const hover = at === null ? null : (rows.find((c) => c.start === t0 + Math.round((at - slot / 2) / slot) * interval) ?? null);
                 const c = hover ?? rows[0], up = px.ratio(c.close) >= px.ratio(c.open); // prettier-ignore
                 const lp = px.last, ly = Math.min(Math.max(y(lp), top), top + PH); // prettier-ignore
-                const ticks: number[] = [];
-                for (let i = Math.ceil(every / 2); i < n; i += every) ticks.push(t0 + i * interval);
+                // (the times under the candles: never two over one another, however few candles there are: lib/axis.ts)
+                const ticks = timeTicks(n, slot, W < 500 ? 4 : 7);
                 return [
                             <>
                                 <span className="faint">{shortStamp(c.start)}</span> &nbsp;O <b>{px.text(px.ratio(c.open))}</b>H <b>{px.text(px.ratio(c.high))}</b>L <b>{px.text(px.ratio(c.low))}</b>C{" "}
@@ -106,7 +107,7 @@ export function PriceChart({ market, candles, interval, now, readInto }: { marke
                                 const p = lo - pad + ((hi - lo + 2 * pad) * i) / 4;
                                 return <g key={i}><line className="grid" x1="0" x2={W - R} y1={y(p)} y2={y(p)} /><text x={W - R + 6} y={y(p) + 4}>{px.text(p)}</text></g>; // prettier-ignore
                             })}
-                            {ticks.map((t) => <text key={t} x={xOf(t)} y={H - 5} textAnchor="middle">{tickText(t, interval)}</text>)} {/* prettier-ignore */}
+                            {ticks.map((i) => <text key={i} className="tm" x={timeAt(i, slot)} y={H - 5} textAnchor="middle">{tickText(t0 + i * interval, interval)}</text>)} {/* prettier-ignore */}
                             {rows.map((c) => {
                                 const o = px.ratio(c.open), cl = px.ratio(c.close), u = cl >= o, col = u ? "var(--up)" : "var(--down)", x = xOf(c.start); // prettier-ignore
                                 const vh = Math.max(1, (Number(c.base) / vmax) * VH);

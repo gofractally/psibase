@@ -13,6 +13,7 @@
 //   ?scheme=dark | light                          the person's setting; absent: Auto (the device's)
 //   ?tick=off | <milliseconds>                    the market stands still; or trades at that pace (once a second where
 //                                                 nothing is said; never faster than five times a second)
+//   ?candles=<n>                                  the sample markets are young: so many candles of history each
 //   ?market=1..  ?tab=chart|book|trades|order|account  ?view=price|depth|pool|rate
 import type { Scheme } from "./hooks";
 import { type Show, makeDummy, pace } from "./hooks-dummy";
@@ -29,6 +30,7 @@ export const hooks = makeDummy({
     delay: 250,
     tick: pace(query.get("tick")),
     index: query.get("index") === "behind" ? "behind" : query.get("index") === "failed" ? "failed" : undefined,
+    ...(/^\d+$/.test(query.get("candles") ?? "") ? { candles: Number(query.get("candles")) } : {}),
 });
 // (For the walk: how often an older page of history was asked for.)
 (globalThis as { exMock?: unknown }).exMock = hooks;

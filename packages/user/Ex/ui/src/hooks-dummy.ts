@@ -37,6 +37,8 @@ export type DummyOptions = {
     tick?: number;
     /** The clock stands still at the start (tests). */
     frozen?: boolean;
+    /** How many candles of history each sample market has (absent: 120). A young market has two or three. */
+    candles?: number;
     /** The least a market order hands over, in atoms of the token paid with (held to one whole token). The service's default: 10,000. */
     minTake?: bigint;
     /**
@@ -540,7 +542,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     // ----------------------------------------------------- candles, pool
     function series(m: M, iv: number): Candle[] {
         let rows = m.candles.get(iv);
-        if (!rows) m.candles.set(iv, (rows = makeCandles(m.id, iv, m.id <= 6 ? 120 : 0)));
+        if (!rows) m.candles.set(iv, (rows = makeCandles(m.id, iv, m.id <= 6 ? (options.candles ?? 120) : 0)));
         return rows;
     }
     /** A trade goes into the newest candle of each interval, as the plugin's picture folds a trade it is told of. */
