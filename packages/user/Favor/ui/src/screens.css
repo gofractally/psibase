@@ -50,3 +50,6 @@
 .fs-notice .fs-i-text { order: 1; }
 .fs-failed { display: grid; gap: 10px; justify-items: start; }
 .fs-failed .problem { justify-self: stretch; margin: 0; }
+
+/* ---- the settings (settings.tsx) ---- */
+.fs-settings { display: grid; gap: 14px; }
