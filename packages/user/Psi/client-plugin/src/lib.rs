@@ -7,7 +7,7 @@
 //! changes. What the person holds at psi it asks of the wallet's plugin,
 //! live (`wallet`). An intent is one transaction; the person's own
 //! transfer in or out is the wallet's action in it, asked of the wallet's
-//! plugin (`through_wallet`), never built here.
+//! plugin (`through_wallet`, `paid_home`), never built here.
 //!
 //! WHO MAY CALL: every method is for psi's own view (the request began in
 //! a view of this app and is sent by a view). Anybody else is refused in
@@ -159,6 +159,100 @@ async fn through_wallet(
     }
 }
 
+/// Whether what psi pays `user` would land in their own balance now, as
+/// psi's query says it (`lands`: the token service's rule for a deposit by
+/// another account, as the person set it in their wallet). It is not
+/// psi's state and no event of psi says it changed: it is asked here,
+/// when a payment is about to be made, and is not kept.
+async fn lands(user: &str) -> Result<bool> {
+    let asked = format!(r#"query {{ lands(account: "{user}") }}"#);
+    // (As the picture reads: the stamped read, or the plain query of a client without it.)
+    let body = match host::read(asked.clone()).await {
+        Ok(read) => read.body,
+        Err(_) => host::query(asked).await?.into_bytes(),
+    };
+    let answer: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|e| Error::new(format!("psi's answer: {e}")))?;
+    answer["data"]["lands"].as_bool().ok_or_else(|| {
+        Error::new(format!(
+            "psi refused the query: {}",
+            answer.get("errors").cloned().unwrap_or_default()
+        ))
+    })
+}
+
+/// ONE transaction this plugin opened: the service's action `method`,
+/// which pays the person `amount` of `token`, AND THE PERSON'S OWN
+/// TRANSFER OF IT HOME where psi's payment would not land in their
+/// balance by itself (the service then holds it for them at psi): that
+/// transfer is asked of the wallet's plugin into the same transaction.
+/// THE WALLET ASKS THE PERSON, in its own view, before anything is sent.
+/// Yes: its transfer follows the service's action, and the psi is in their
+/// balance when the transaction is applied. No: the service's action is
+/// sent alone, and what it pays stays held at psi. (The owner, 2026-12-20:
+/// "psi -> wallet plugin -> acceptFromPsi? Yes | No; psi -> user:user or
+/// psi -> psi:user. All one transaction, but confirmation before
+/// withdraw".)
+///
+/// A wallet set to let psi in is not asked: the service pays its balance
+/// directly. `amount` unknown (the payment is not among what is held of
+/// the person's own) or nothing: the service's action alone. Where THE
+/// WALLET NEEDS THE PERSON first (its `needs-user`, naming its request),
+/// the failure is passed on as the wallet said it, and nothing is sent.
+async fn paid_home(
+    user: &str,
+    token: u32,
+    amount: Option<u64>,
+    method: &str,
+    data: Vec<u8>,
+    change: Change,
+) -> Result<String> {
+    let amount = match amount {
+        Some(amount) if amount > 0 && !lands(user).await? => amount,
+        _ => return act(method, data, change).await,
+    };
+    let written = wallet_plugin().to_decimal(token, amount).await?;
+    let tx = host::open_transaction().await?;
+    if let Err(error) = tx.add(method, data).await {
+        tx.drop().await?;
+        return Err(error);
+    }
+    // (Yes: the wallet's transfer is in the transaction now. No: it is not.)
+    if let Err(error) = wallet_plugin()
+        .request_payment(
+            tx.handle(),
+            token,
+            written,
+            held_at_psi(user),
+            tokens::Address::own(user.to_string()),
+            "from psi".to_string(),
+            None,
+            "/".to_string(),
+        )
+        .await
+    {
+        tx.drop().await?;
+        return Err(error);
+    }
+    let change = picture::begin(change);
+    match tx.submit().await {
+        Ok(applied) => {
+            picture::confirm(change, applied.block.clone());
+            Ok(applied.id)
+        }
+        Err(error) => {
+            picture::drop_change(change);
+            Err(error)
+        }
+    }
+}
+
+/// The person's own payments as held, read where they are not.
+async fn mine() -> Result<picture::Mine> {
+    picture::ensure(&[Part::Mine].into_iter().collect()).await?;
+    picture::mine().map_err(Error::new)
+}
+
 impl ApiHandler for Psi {
     async fn login(&self, user: String, _service: String, _chain: String) -> Result<()> {
         picture::user_is(&user);
@@ -215,9 +309,19 @@ impl ApiHandler for Psi {
 
     async fn redeem(&self, closing: u32, term: u8) -> Result<String> {
         own_view_only()?;
-        signed_in()?;
+        let user = signed_in()?;
+        let token = started().await?.token;
+        // What it pays: the person's share of the pool's bonds, one psi a bond.
+        let bonds = mine()
+            .await?
+            .bids
+            .get(&(closing, term))
+            .map(|bid| psi_core::share(bid.paid, bid.pool_paid, bid.pool_bonds));
         // The service's `redeem(closing, term)`.
-        act(
+        paid_home(
+            &user,
+            token,
+            bonds,
             "redeem",
             psio::to_pssz(&(closing, term)),
             Change::BidGone { closing, term },
@@ -227,12 +331,16 @@ impl ApiHandler for Psi {
 
     async fn redeem_bonds(&self, maturity: u32, amount: u64) -> Result<String> {
         own_view_only()?;
-        signed_in()?;
+        let user = signed_in()?;
         if amount == 0 {
             return Err(Error::new(api::NO_AMOUNT));
         }
-        // The service's `redeemBonds(maturity, amount)`.
-        act(
+        let token = started().await?.token;
+        // The service's `redeemBonds(maturity, amount)`: one psi a bond.
+        paid_home(
+            &user,
+            token,
+            Some(amount),
             "redeemBonds",
             psio::to_pssz(&(maturity, amount)),
             Change::Other,
@@ -269,9 +377,19 @@ impl ApiHandler for Psi {
 
     async fn claim_day(&self, day: u32) -> Result<String> {
         own_view_only()?;
-        signed_in()?;
+        let user = signed_in()?;
+        let token = started().await?.token;
+        // What it pays: the person's share of the psi the day sold.
+        let psi = mine()
+            .await?
+            .btc_bids
+            .get(&day)
+            .map(|bid| psi_core::share(bid.paid, bid.day_btc, bid.day_psi));
         // The service's `claimDay(day)`.
-        act(
+        paid_home(
+            &user,
+            token,
+            psi,
             "claimDay",
             psio::to_pssz(&(day,)),
             Change::BtcBidGone { day },

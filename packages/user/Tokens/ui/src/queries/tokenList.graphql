@@ -1,0 +1,4 @@
+query($search: String!) {
+  user
+  tokenList(search: $search) { groups { issuer folded tokens { token { id precision name label unrecallable issued retired maxIssued icon unfreezable issuer approvesHolders openToAll issuerSeesAll keepsHistory uncancellable proxies mayProxy cancelled } tokenName ownName route figures { id label figure zero } waiting toClaim status names } } byIssuer searchable more noMatch searched }
+}

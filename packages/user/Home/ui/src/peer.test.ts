@@ -84,6 +84,8 @@ const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<
     const plugin = { asked: [] as string[], wait: undefined as Promise<void> | undefined, down: false };
     const hooks = hooksLive(() => Promise.reject(new Error("no live query of the dock's is fetched here")));
     hooks.connect({
+        // (Nothing the person does in the dock's own UI is done here.)
+        intent: () => Promise.reject(new Error("nothing is pressed here")),
         ask: (app, method, args) => {
             if (app !== "contacts" || method !== "contact") return Promise.reject(new Error(`nothing but a contact is asked here: ${app} ${method}`));
             const of = (args as { account: string }).account;

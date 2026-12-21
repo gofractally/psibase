@@ -24,6 +24,8 @@ type Opened = { app: string; query: Uint8Array; onItem: (item: LiveItem) => void
 /** The dock's way to the plugins, as the test answers it: what was asked, what is listened for, the live queries opened, and the hand that tells a plugin's event. */
 const door = () => {
     const asked: Asked[] = [];
+    /** What was said to be A PRESS OF THE PERSON (`intent`): the same three. */
+    const pressed: Asked[] = [];
     const listened: string[] = [];
     const lives: Opened[] = [];
     const heard = new Map<string, ((block: number | undefined, record: unknown) => void)[]>();
@@ -45,6 +47,10 @@ const door = () => {
     const way: Door = {
         ask: (app, method, args) => {
             asked.push([app, method, args]);
+            return new Promise((resolve) => resolve(answer(app, method, args)));
+        },
+        intent: (app, method, args) => {
+            pressed.push([app, method, args]);
             return new Promise((resolve) => resolve(answer(app, method, args)));
         },
         on: (app, event, handler) => void heard.set(`${app} ${event}`, [...(heard.get(`${app} ${event}`) ?? []), handler]),
@@ -100,6 +106,7 @@ const door = () => {
     return {
         way,
         asked,
+        pressed,
         listened,
         lives,
         heard,
@@ -156,16 +163,27 @@ afterEach(() => {
 });
 
 describe("what the live hooks ask: the questions the dock's page asked before, of the same app's plugin", () => {
-    it.each(WATCHED)("%s, when it is opened", (_name, open, asks) => {
-        const { hooks, asked } = made();
+    it.each(WATCHED)("%s, when it is opened: a question, and not said to be a press", (_name, open, asks) => {
+        const { hooks, asked, pressed } = made();
         watching(open(hooks));
         expect(asked).toEqual(asks);
+        expect(pressed).toEqual([]);
     });
-    it.each(CALLED)("%s, when it is called", async (_name, call, asks) => {
-        const { hooks, asked } = made();
+    // WHICH OF THEM A PRESS OF THE PERSON IS BEHIND (Supervisor DOCK-APPS.md, section 14): only what the person does
+    // in the dock's own UI is said so (`Door.intent`); what is read is a question (`Door.ask`), which on the dock's
+    // channel to an app's plugin only reads.
+    it.each(CALLED.filter(([name]) => !PRESSED.includes(name)))("%s, when it is called: a question, and not said to be a press", async (_name, call, asks) => {
+        const { hooks, asked, pressed } = made();
         // (What comes of the answer is not this test's: the answer here is no list, and a read of the Hosts registry says so by rejecting.)
         await call(hooks).catch(() => undefined);
         expect(asked).toEqual([asks]);
+        expect(pressed).toEqual([]);
+    });
+    it.each(CALLED.filter(([name]) => PRESSED.includes(name)))("%s, when the person does it: said to be a press, and no question", async (_name, call, asks) => {
+        const { hooks, asked, pressed } = made();
+        await call(hooks);
+        expect(pressed).toEqual([asks]);
+        expect(asked).toEqual([]);
     });
     it("the number in those questions is the one the page had: a store page of 24", () => {
         expect(STORE_PAGE).toBe(24);

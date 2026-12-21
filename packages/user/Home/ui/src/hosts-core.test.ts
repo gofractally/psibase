@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { accountName, accountNumber } from "../../../../shared-ui/lib/account-codec";
 import { hostFault } from "../../../Supervisor/ui/src/host/outside";
+import { isApp } from "./desk";
 import {
     ANSWER_HOLD_MS,
     type HostDeps,
@@ -38,7 +39,6 @@ import {
 } from "./hosts-core";
 
 const here = { protocol: "https:", host: "home.psinet.example" };
-const isApp = (name: string) => /^[a-z][a-z0-9-]{0,17}$/.test(name);
 
 describe("a host, for an app in the dock", () => {
     it("is a host's domain, under the network's root or outside it (said apart by whole labels, for the question's words only)", () => {
