@@ -18,11 +18,11 @@ describe("asking Home to allow hosts", () => {
         };
         const ask = askHome(hosts);
         expect(ask).toBeTypeOf("function");
-        expect(await ask!(["node.example", "eth.drpc.org"])).toEqual([
+        expect(await ask!(["node.example", "ethereum.rpc.thirdweb.com"])).toEqual([
             { domain: "node.example", allowed: true },
-            { domain: "eth.drpc.org", allowed: false },
+            { domain: "ethereum.rpc.thirdweb.com", allowed: false },
         ]);
-        expect(asked).toEqual([["this", ["node.example", "eth.drpc.org"], { ask: true }]]);
+        expect(asked).toEqual([["this", ["node.example", "ethereum.rpc.thirdweb.com"], { ask: true }]]);
     });
 
     it("asks about at most 8 hosts in one question", async () => {

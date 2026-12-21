@@ -310,9 +310,16 @@ generated reader gives a `Uint8Array`). A page formats them; the plugin
 never writes a decimal.
 
 **The nodes.** For Ethereum itself (chain 1) the app names
-`ethereum-rpc.publicnode.com`, `eth.drpc.org` and `1rpc.io/eth`; for
-Sepolia (11155111) `ethereum-sepolia-rpc.publicnode.com`; for any other
-network none. "Your own" is one `https` address for a network: a name of
+`ethereum-rpc.publicnode.com`, `ethereum.rpc.thirdweb.com` and
+`public-eth.nownodes.io`; for Sepolia (11155111)
+`ethereum-sepolia-rpc.publicnode.com` and `sepolia.rpc.thirdweb.com`; for
+any other network none. Each was asked on 21 December 2026, as a browser
+asks from another site, all nine methods the wallet uses in one request,
+and answered them all. Many public nodes do not: some take at most three
+or five questions in one request, some want a key, one lacks
+`eth_maxPriorityFeePerGas`, one does not answer another site's page, and
+two that were on this list before were found closed or limited that day.
+The list will go out of date again: "Your own" is the way round it. "Your own" is one `https` address for a network: a name of
 at least two labels, a port if any, a path. Every one of them, the app's
 own too, is reached only if the person has allowed this app to reach
 that host: the app's content policy names no outside host, and the page
@@ -707,20 +714,24 @@ which starts and stops its own node on a free port.
   address is the one the walk makes, by its own Keccak-256, of her
   vault's public key at m/44'/60'/0'/0/0.
   WHAT PLAYS ETHEREUM THERE: the development node (below), behind an
-  https front the walk starts, with a certificate of the developer CA,
+  https front the walk starts, with the network's own certificate,
   at `outside.<the network's name>:<a free port>`. NOT
   `outside.localhost`: the walk's browser (Home's e2e `lib.mjs`) looks up
   no name outside the network's. The host is put on her list of outside
   hosts from the client's own frame, since this tree's page library has
   no question for Home to ask (the page says "This network cannot ask
-  yet." and the walk holds that). The browser accepts the front's
-  certificate only where the machine trusts the developer CA.
+  yet." and the walk holds that). The front serves the certificate and
+  key the network's node has (it is for every name under the network's):
+  that key is the one the walk's browser is told to take, so the walk
+  does not depend on what the machine's keychain trusts, and no
+  certificate is signed for it.
   NOT RUN of the wallet: Home's question about a host; a locked vault,
   or none on the device (the link to the client's sign-in page); the
   vault's own page past the tab opened for it, and bringing a phrase in;
-  a second address; a node built in for a network (Ethereum's own and
-  Sepolia's servers were never asked, by a test or by the walk); a send
-  that fails in its block.
+  a second address; a node built in for a network, asked by the app
+  (each was asked the wallet's nine methods by hand on 21 December 2026,
+  as a browser asks from another site: never through the client, by a
+  test or by the walk); a send that fails in its block.
   NOT RUN: Safari, or any WebKit (in Playwright's WebKit the
   network's own sign-up with a secret key did not end in Home on the
   walk's chain, so the walk stops at its first step there); the wallet's

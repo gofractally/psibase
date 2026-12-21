@@ -365,14 +365,27 @@ fn endpoint(host: &str, path: &str, own: bool) -> Endpoint {
 
 /// The Ethereum nodes the app names for a network: public ones that ask
 /// for no key. None for a network it names none for.
+///
+/// EACH WAS ASKED ON 21 DECEMBER 2026, as a browser asks (from another
+/// site, with the check a browser makes first), everything this wallet
+/// asks in one request: the nine methods of [`read`], [`quote`] and
+/// [`send`] together. Each answered all nine. A public node that takes
+/// at most a few questions in one request, wants a key, lacks
+/// `eth_maxPriorityFeePerGas`, or does not answer another site's page is
+/// of no use here, and several well-known ones are one of these. Such a
+/// list goes out of date: a person's own node, in Settings, is the way
+/// round it.
 pub fn built_in(chain_id: u64) -> Vec<Endpoint> {
     let named: &[(&str, &str)] = match chain_id {
         1 => &[
             ("ethereum-rpc.publicnode.com", "/"),
-            ("eth.drpc.org", "/"),
-            ("1rpc.io", "/eth"),
+            ("ethereum.rpc.thirdweb.com", "/"),
+            ("public-eth.nownodes.io", "/"),
         ],
-        11155111 => &[("ethereum-sepolia-rpc.publicnode.com", "/")],
+        11155111 => &[
+            ("ethereum-sepolia-rpc.publicnode.com", "/"),
+            ("sepolia.rpc.thirdweb.com", "/"),
+        ],
         _ => &[],
     };
     named
@@ -1872,9 +1885,19 @@ mod tests {
         };
         assert_eq!(
             addresses(1),
-            ["ethereum-rpc.publicnode.com", "eth.drpc.org", "1rpc.io/eth"]
+            [
+                "ethereum-rpc.publicnode.com",
+                "ethereum.rpc.thirdweb.com",
+                "public-eth.nownodes.io"
+            ]
         );
-        assert_eq!(addresses(11155111), ["ethereum-sepolia-rpc.publicnode.com"]);
+        assert_eq!(
+            addresses(11155111),
+            [
+                "ethereum-sepolia-rpc.publicnode.com",
+                "sepolia.rpc.thirdweb.com"
+            ]
+        );
         assert!(addresses(1337).is_empty());
         assert!(addresses(0).is_empty());
         // Each is a host the client's outside call takes: a name, no

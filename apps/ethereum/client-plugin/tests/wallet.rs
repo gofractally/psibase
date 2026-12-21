@@ -37,8 +37,8 @@ const NODE: &str = "node.example";
 /// in these tests leaves the process but to the development node on this
 /// computer.
 const PUBLICNODE: &str = "ethereum-rpc.publicnode.com";
-const DRPC: &str = "eth.drpc.org";
-const ONERPC: &str = "1rpc.io";
+const THIRDWEB: &str = "ethereum.rpc.thirdweb.com";
+const NOWNODES: &str = "public-eth.nownodes.io";
 const ETH: u128 = 1_000_000_000_000_000_000;
 const GWEI: u64 = 1_000_000_000;
 /// Somebody else on Ethereum.
@@ -191,7 +191,7 @@ fn ready() -> (Played, Shown, String) {
 fn mainnet() -> (Played, Shown, Shown, String) {
     let mut host = Played::start(USER, 1);
     let me = published(0);
-    for node in [PUBLICNODE, DRPC, ONERPC] {
+    for node in [PUBLICNODE, THIRDWEB, NOWNODES] {
         let mut fake = Fake::new(1);
         fake.eth.insert(me.clone(), evm::word_of(ETH));
         host.node(node, fake);
@@ -1576,7 +1576,7 @@ fn when_the_node_picked_does_not_answer_the_next_is_asked_in_the_same_read_unles
     // and nothing known of any.
     let said = servers_of(&mut servers, &mut host);
     assert_eq!(n(&said["chainId"]), 1);
-    assert_eq!(listed(&said), [PUBLICNODE, DRPC, "1rpc.io/eth"]);
+    assert_eq!(listed(&said), [PUBLICNODE, THIRDWEB, NOWNODES]);
     assert_eq!(picked(&said), [true, false, false]);
     assert_eq!((&said["own"], &said["next"]), (&json!(""), &json!(true)));
     for server in said["servers"].as_array().unwrap() {
@@ -1657,13 +1657,17 @@ fn when_the_node_picked_does_not_answer_the_next_is_asked_in_the_same_read_unles
         broker::advance(60_000);
         let now = psibase_client_plugin::now_ms();
         host.read().unwrap();
-        assert_eq!(hosts(&only_the_six(&mut host)), [PUBLICNODE, DRPC], "{why}");
+        assert_eq!(
+            hosts(&only_the_six(&mut host)),
+            [PUBLICNODE, THIRDWEB],
+            "{why}"
+        );
         let shown = wallet_of(&mut wallet, &mut host);
-        assert_eq!(shown["server"], json!(DRPC));
+        assert_eq!(shown["server"], json!(THIRDWEB));
         assert_eq!(
             shown["said"],
             json!(format!(
-                "{PUBLICNODE} is not answering: {why}. Using {DRPC}."
+                "{PUBLICNODE} is not answering: {why}. Using {THIRDWEB}."
             ))
         );
         assert_eq!(n(&shown["asOf"]), now);
@@ -1709,7 +1713,7 @@ fn when_the_node_picked_does_not_answer_the_next_is_asked_in_the_same_read_unles
     );
     assert_eq!(
         (n(&shown["asOf"]), &shown["server"], &shown["reading"]),
-        (before, &json!(DRPC), &json!(false))
+        (before, &json!(THIRDWEB), &json!(false))
     );
     assert_eq!(
         held(&shown, 0, ""),
@@ -1717,45 +1721,51 @@ fn when_the_node_picked_does_not_answer_the_next_is_asked_in_the_same_read_unles
         "nothing is lost"
     );
 
-    // She picks another: it alone is asked, at its own path.
-    host.pick("1rpc.io/eth").unwrap();
+    // She picks another: it alone is asked.
+    host.pick(NOWNODES).unwrap();
     assert_eq!(
         picked(&servers_of(&mut servers, &mut host)),
         [false, false, true]
     );
     host.read().unwrap();
     let asked = only_the_six(&mut host);
-    assert_eq!(hosts(&asked), [ONERPC]);
-    assert_eq!(asked[0].path, "/eth");
+    assert_eq!(hosts(&asked), [NOWNODES]);
+    assert_eq!(asked[0].path, "/");
     let shown = wallet_of(&mut wallet, &mut host);
     assert_eq!(
         (&shown["server"], &shown["said"]),
-        (&json!("1rpc.io/eth"), &json!(""))
+        (&json!(NOWNODES), &json!(""))
     );
 
     // On again: the one picked first, then the others as they are listed.
     host.next(true).unwrap();
-    host.outside.insert(ONERPC.to_string(), Outside::Silent);
+    host.outside.insert(NOWNODES.to_string(), Outside::Silent);
     host.read().unwrap();
-    assert_eq!(hosts(&only_the_six(&mut host)), [ONERPC, PUBLICNODE, DRPC]);
+    assert_eq!(
+        hosts(&only_the_six(&mut host)),
+        [NOWNODES, PUBLICNODE, THIRDWEB]
+    );
     let silent = "it did not answer (the host did not answer in time)";
     assert_eq!(
         wallet_of(&mut wallet, &mut host)["said"],
         json!(format!(
-            "1rpc.io/eth is not answering: {silent}. {PUBLICNODE} is not answering: it answered HTTP 503. Using {DRPC}."
+            "{NOWNODES} is not answering: {silent}. {PUBLICNODE} is not answering: it answered HTTP 503. Using {THIRDWEB}."
         ))
     );
     // NONE answers: said of each, and what was read before still shows.
-    host.outside.insert(DRPC.to_string(), Outside::Silent);
+    host.outside.insert(THIRDWEB.to_string(), Outside::Silent);
     let before = n(&wallet_of(&mut wallet, &mut host)["asOf"]);
     broker::advance(60_000);
     host.read().unwrap();
-    assert_eq!(hosts(&only_the_six(&mut host)), [ONERPC, PUBLICNODE, DRPC]);
+    assert_eq!(
+        hosts(&only_the_six(&mut host)),
+        [NOWNODES, PUBLICNODE, THIRDWEB]
+    );
     let shown = wallet_of(&mut wallet, &mut host);
     assert_eq!(
         shown["said"],
         json!(format!(
-            "1rpc.io/eth is not answering: {silent}. {PUBLICNODE} is not answering: it answered HTTP 503. {DRPC} is not answering: {silent}."
+            "{NOWNODES} is not answering: {silent}. {PUBLICNODE} is not answering: it answered HTTP 503. {THIRDWEB} is not answering: {silent}."
         ))
     );
     assert_eq!(n(&shown["asOf"]), before);
@@ -1766,7 +1776,7 @@ fn when_the_node_picked_does_not_answer_the_next_is_asked_in_the_same_read_unles
     let said = servers_of(&mut servers, &mut host);
     assert_eq!(
         listed(&said),
-        [PUBLICNODE, DRPC, "1rpc.io/eth", "node.example:8545/rpc"]
+        [PUBLICNODE, THIRDWEB, NOWNODES, "node.example:8545/rpc"]
     );
     assert_eq!(said["own"], json!("node.example:8545/rpc"));
     assert_eq!(said["servers"][3]["own"], json!(true));
@@ -1786,13 +1796,13 @@ fn when_the_node_picked_does_not_answer_the_next_is_asked_in_the_same_read_unles
     assert_eq!(picked(&said), [false, false, false, true]);
     host.own("").unwrap();
     let said = servers_of(&mut servers, &mut host);
-    assert_eq!(listed(&said), [PUBLICNODE, DRPC, "1rpc.io/eth"]);
+    assert_eq!(listed(&said), [PUBLICNODE, THIRDWEB, NOWNODES]);
     assert_eq!(picked(&said), [true, false, false]);
     assert!(only_the_six(&mut host).is_empty(), "a choice asks nobody");
 
     // The choices are kept on the device; a node's state is not.
     host.next(false).unwrap();
-    host.pick(DRPC).unwrap();
+    host.pick(THIRDWEB).unwrap();
     host.again(USER);
     let mut servers = Shown::open(&mut host, 2, SERVERS_QUERY);
     let said = servers_of(&mut servers, &mut host);
@@ -1811,7 +1821,7 @@ fn a_node_that_is_not_allowed_is_said_so_and_never_called_failing() {
     let (mut host, mut wallet, mut servers, _me) = mainnet();
     host.allowed.remove(PUBLICNODE);
     host.read().unwrap();
-    assert_eq!(hosts(&only_the_six(&mut host)), [PUBLICNODE, DRPC]);
+    assert_eq!(hosts(&only_the_six(&mut host)), [PUBLICNODE, THIRDWEB]);
     let not_allowed = "Not allowed: you have not allowed this app to reach it.";
     let said = servers_of(&mut servers, &mut host);
     assert_eq!(
@@ -1834,10 +1844,10 @@ fn a_node_that_is_not_allowed_is_said_so_and_never_called_failing() {
     assert_eq!(
         shown["said"],
         json!(format!(
-            "{PUBLICNODE} is not allowed: you have not allowed this app to reach it. Using {DRPC}."
+            "{PUBLICNODE} is not allowed: you have not allowed this app to reach it. Using {THIRDWEB}."
         ))
     );
-    assert_eq!(shown["server"], json!(DRPC));
+    assert_eq!(shown["server"], json!(THIRDWEB));
 
     // With the next one off: that is all the read says, and it is not
     // "not answering".
@@ -1901,8 +1911,8 @@ fn a_node_that_is_not_allowed_is_said_so_and_never_called_failing() {
 
     // A node never asked before that gives no answer: whether the client
     // let the request go is not known, and nothing is claimed of it.
-    host.pick(DRPC).unwrap();
-    host.outside.insert(DRPC.to_string(), Outside::Silent);
+    host.pick(THIRDWEB).unwrap();
+    host.outside.insert(THIRDWEB.to_string(), Outside::Silent);
     host.again(USER);
     let mut servers = Shown::open(&mut host, 2, SERVERS_QUERY);
     host.read().unwrap();

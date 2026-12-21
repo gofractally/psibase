@@ -868,7 +868,7 @@ describe("the Wallet screen", () => {
         await say("wallet", "wallet.fallback.answer");
         await say("servers", "servers.mainnet.answer");
         expect(text(id("network"))).toBe("Ethereum Mainnet");
-        expect(text(id("read-said"))).toBe("ethereum-rpc.publicnode.com is not answering: it answered HTTP 503. Using eth.drpc.org.");
+        expect(text(id("read-said"))).toBe("ethereum-rpc.publicnode.com is not answering: it answered HTTP 503. Using ethereum.rpc.thirdweb.com.");
         expect([text(id("coin-amount")), id("not-allowed")]).toEqual(["0.25", null]);
     });
 
@@ -1146,8 +1146,8 @@ describe("Settings", () => {
         expect(text(id("network"))).toBe("Ethereum Mainnet");
         expect(ids("node").map((node) => [node.getAttribute("data-address"), text($(".chip", node)), ($("input", node) as HTMLInputElement).checked, text(id("node-said", node))])).toEqual([
             ["ethereum-rpc.publicnode.com", "built in", true, "Not answering: it answered HTTP 503."],
-            ["eth.drpc.org", "built in", false, "Answering. Last answered 15 Jan 2027, 08:01:00."],
-            ["1rpc.io/eth", "built in", false, "Not asked yet."],
+            ["ethereum.rpc.thirdweb.com", "built in", false, "Answering. Last answered 15 Jan 2027, 08:01:00."],
+            ["public-eth.nownodes.io", "built in", false, "Not asked yet."],
             ["mainnet.example.org/v3/abc", "your own", false, "Not asked yet."],
         ]);
         expect([(id("own-address") as HTMLInputElement).value, (id("next") as HTMLInputElement).checked]).toEqual(["https://mainnet.example.org/v3/abc", true]);
@@ -1155,7 +1155,7 @@ describe("Settings", () => {
         await press($("input", ids("node")[1]));
         await press(id("next"));
         expect(plugin.calls.slice(before)).toEqual([
-            { account: "alicesmith", method: "servers_pick", args: { address: "eth.drpc.org" } },
+            { account: "alicesmith", method: "servers_pick", args: { address: "ethereum.rpc.thirdweb.com" } },
             { account: "alicesmith", method: "servers_next", args: { on: false } },
         ]);
     });

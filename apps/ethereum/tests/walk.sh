@@ -164,25 +164,27 @@ step "the app lists itself in the store from its deployed folder (psibase files 
 terminal_program() { [ -x "$BUILD/rust/release/clpsi" ]; }
 step "the terminal's program is in the build tree (rust/release/clpsi)" terminal_program
 # HER OWN ETHEREUM: the development node (a TEST TOOL), its faucet's key,
-# and the developer CA that signs the certificate of the node's https front.
+# and the network's own certificate, which the node's https front serves.
 devnode_builds() { (cd "$APP_DIR" && ./build.sh devnode) && [ -x "$DEVNODE" ]; }
 step "the development Ethereum node builds (offchain/devnode, a TEST TOOL: ./build.sh devnode)" devnode_builds
 # However the walk ends: the node is stopped (if this walk's is still
-# there), and the faucet's key and the front's own key are removed.
+# there), and the faucet's key is removed.
 ended() {
     local pid
     pid=$(cat "$W/devnode.pid" 2> /dev/null)
     if [ -n "$pid" ] && ps -p "$pid" -o command= 2> /dev/null | grep -q "eth-devnode serve"; then kill "$pid" 2> /dev/null; fi
     rm -f "$FAUCET_KEY" "$W/devnode.pid"
-    rm -rf "$W/front"
 }
 trap ended EXIT
 faucet_key() { rm -f "$FAUCET_KEY"; (umask 077 && openssl rand -hex 32 > "$FAUCET_KEY") && [ "$(wc -c < "$FAUCET_KEY" | tr -d ' ')" = 65 ]; }
 step "its faucet's key is made here: a TEST key, in the walk's own directory, never printed, removed when the walk ends" faucet_key
-# WITHOUT THE CA'S KEY THE WALK STOPS HERE: the client reaches a node only
-# by https at a name, and nothing is weakened to do without a certificate.
-ca_signs() { [ -r "$PSIBASE_CA/ca.pem" ] && [ -r "$PSIBASE_CA/ca.key" ]; }
-step "the developer CA's certificate and key are there (PSIBASE_CA), to sign the certificate of the node's https front" ca_signs
+# WITHOUT A CERTIFICATE THE WALK STOPS HERE: the client reaches a node only
+# by https at a name, and nothing is weakened to do without one. The front
+# serves the network's own (tools/page-load/boot-chain.sh's pair): it is
+# for every name under the network's, and its key is the one the walk's
+# browser is told to take. Nothing is signed, and no CA's key is touched.
+front_cert() { [ -r "${PSIBASE_TLS_CERT:-$PSIBASE_CA/$PSIBASE_HOST.pem}" ] && [ -r "${PSIBASE_TLS_KEY:-$PSIBASE_CA/$PSIBASE_HOST.key}" ]; }
+step "the network's own certificate and key are there (PSIBASE_TLS_CERT and PSIBASE_TLS_KEY, or PSIBASE_CA's directory), for the node's https front to serve" front_cert
 cp "$REPO/packages/user/Home/ui/e2e/lib.mjs" "$WALK_MODULES/lib.mjs"
 cp "$REPO/packages/user/Home/ui/e2e/in-home.mjs" "$WALK_MODULES/in-home.mjs"
 cp "$REPO/packages/user/Home/ui/e2e/secret-key-steps.mjs" "$WALK_MODULES/secret-key-steps.mjs"

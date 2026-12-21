@@ -303,11 +303,27 @@ pub fn transfer(to: &[u8; 20], amount: &Word) -> Vec<u8> {
 /// The most characters of what a contract says of itself that are kept.
 pub const MAX_SAID: usize = 64;
 
+/// A character that is kept of what a contract says of itself: a letter
+/// or a digit of any script, a mark of the keyboard's, a sign of a
+/// currency (the `₮` of `USD₮0`), or a space. So nothing that is not seen
+/// or that moves what is seen is kept: no control character, no order
+/// override (U+202E turns the text after it around), no joiner or space
+/// of no width, no accent stacked on a letter, no private-use character
+/// and no picture.
+fn kept(c: char) -> bool {
+    c.is_alphanumeric()
+        || c == ' '
+        || c.is_ascii_punctuation()
+        || ('\u{20a0}'..='\u{20cf}').contains(&c)
+}
+
 /// WHAT A CONTRACT ANSWERED AS TEXT (`symbol()`, `name()`): an ABI string,
 /// or, as some old coins answer, 32 bytes with zeros after the text. A
 /// STRANGER'S WORD: cut to [`MAX_SAID`] characters, with nothing in it
-/// that is not a letter, a digit, a mark or a space. `None`: it answered
-/// no text.
+/// that is not a letter, a digit, a mark or a space ([`kept`]). `None`:
+/// it answered no text. Two coins can still say the same words, or words
+/// that look the same in two scripts: a coin is told from another by its
+/// contract's address, never by what it says.
 pub fn said(answer: &[u8]) -> Option<String> {
     let text = if answer.len() == 32 {
         let end = answer.iter().position(|b| *b == 0).unwrap_or(32);
@@ -320,7 +336,7 @@ pub fn said(answer: &[u8]) -> Option<String> {
     };
     let text: String = String::from_utf8_lossy(text)
         .chars()
-        .filter(|c| !c.is_control() && *c != '\u{fffd}')
+        .filter(|c| kept(*c))
         .take(MAX_SAID)
         .collect();
     let text = text.trim().to_string();
@@ -563,6 +579,38 @@ mod tests {
         assert_eq!(
             said(&abi_string(b"A\nB\x1b[31mC\0")).as_deref(),
             Some("AB[31mC")
+        );
+        // Nothing that is not seen, or that moves what is seen: an order
+        // override, a space of no width, a joiner, a byte-order mark, a
+        // soft hyphen, a stacked accent, a private-use character, a
+        // picture, a space that is not the space. Bytes that are no text
+        // leave nothing behind either.
+        assert_eq!(
+            said(&abi_string("US\u{202e}DT\u{200b}".as_bytes())).as_deref(),
+            Some("USDT")
+        );
+        assert_eq!(
+            said(&abi_string(
+                "\u{feff}U\u{200d}S\u{ad}D\u{301}T\u{e000}\u{1f680}\u{2066}".as_bytes()
+            ))
+            .as_deref(),
+            Some("USDT")
+        );
+        assert_eq!(
+            said(&abi_string("Tether\u{a0}USD\u{2028}".as_bytes())).as_deref(),
+            Some("TetherUSD")
+        );
+        assert_eq!(said(&abi_string(b"US\xff\xfeDT")).as_deref(), Some("USDT"));
+        assert_eq!(said(&abi_string("\u{202e}\u{200b}".as_bytes())), None);
+        // What is kept: a currency's sign, another script's letters and
+        // digits, the keyboard's marks.
+        assert_eq!(
+            said(&abi_string("USD\u{20ae}0".as_bytes())).as_deref(),
+            Some("USD\u{20ae}0")
+        );
+        assert_eq!(
+            said(&abi_string("\u{6cf0}\u{9054}\u{5e63} 2.0 (v2)".as_bytes())).as_deref(),
+            Some("\u{6cf0}\u{9054}\u{5e63} 2.0 (v2)")
         );
         // No text at all: nothing, an empty string, a length that lies, an
         // offset that points nowhere.

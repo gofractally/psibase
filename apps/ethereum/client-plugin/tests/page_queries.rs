@@ -821,8 +821,8 @@ fn the_wallets_queries_and_what_the_plugin_answers_them() {
     let mut host = Played::start(USER, 1);
     for (name, good) in [
         ("ethereum-rpc.publicnode.com", false),
-        ("eth.drpc.org", true),
-        ("1rpc.io", true),
+        ("ethereum.rpc.thirdweb.com", true),
+        ("public-eth.nownodes.io", true),
     ] {
         let mut fake = Fake::new(1);
         fake.eth.insert(me.clone(), evm::word_of(ETH / 4));
@@ -841,7 +841,7 @@ fn the_wallets_queries_and_what_the_plugin_answers_them() {
     let read = said(&mut wallet, &mut host, "wallet", "wallet.fallback.answer");
     assert_eq!(
         read["said"],
-        json!("ethereum-rpc.publicnode.com is not answering: it answered HTTP 503. Using eth.drpc.org."),
+        json!("ethereum-rpc.publicnode.com is not answering: it answered HTTP 503. Using ethereum.rpc.thirdweb.com."),
     );
     let read = said(&mut servers, &mut host, "servers", "servers.mainnet.answer");
     assert_eq!(read["servers"].as_array().unwrap().len(), 4, "{read}");

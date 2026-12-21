@@ -321,20 +321,22 @@ let promptsBeforeApp = 0;
 // on a free port as chain 1337 (the network the walk's bridge is bound to), with the faucet's key that walk.sh
 // made (a file in the walk's own directory; this script never reads it). The app's plugin reaches a node only
 // through the client's `outside` call, which is https to a host BY NAME that the person has allowed: so the node
-// gets an https front here, with a certificate signed by the developer CA (as
-// packages/user/Supervisor/ui/e2e/client-host.mjs makes its outside host; the certificate and its key are
-// written under the walk's own directory, and the CA's key is only named to openssl). The front hands each
-// request on to the node and COUNTS what it saw, with the JSON-RPC methods asked: that count is how the walk
-// holds that nothing is read because time passed.
+// gets an https front here. The front hands each request on to the node and COUNTS what it saw, with the JSON-RPC
+// methods asked: that count is how the walk holds that nothing is read because time passed.
 //
 // THE FRONT'S NAME IS outside.<the network's name>:<a free port>, NOT outside.localhost. The walk's browser is
 // Home's e2e lib.mjs's (`pinned`), which is launched with resolver rules under which every name under the
 // network's is this machine AND NO OTHER NAME IS ANYWHERE: there, outside.localhost is net::ERR_NAME_NOT_RESOLVED
 // (seen, in this walk's first run). A name under the network's is the one kind a server of the walk's own can
 // have in that browser. Nothing of the network serves it: it is another origin (another port), reached only by
-// the client's `outside` call, for the host she allowed. AND THE BROWSER MUST TRUST THE DEVELOPER CA: lib.mjs
-// tells it only the node's own key. On a machine whose keychain does not hold that CA the front's certificate is
-// refused, and the walk stops at the first read with the page's own words for it (the node "is not answering").
+// the client's `outside` call, for the host she allowed.
+//
+// THE FRONT'S CERTIFICATE IS THE NETWORK'S OWN, with its key: the pair tools/page-load/boot-chain.sh gave the
+// node (PSIBASE_TLS_CERT and PSIBASE_TLS_KEY, or <PSIBASE_CA>/<the network's name>.pem and .key). That
+// certificate is for every name under the network's, so it is the front's too; and its public key is the one
+// thing lib.mjs's browser is told to take (`pinned`), so the front is taken on ANY machine, whether or not its
+// keychain holds the developer CA. Nothing is signed here and the CA's key is not touched. (An earlier form made
+// a key and had the CA sign a certificate for it: that browser took it only where the machine trusted the CA.)
 
 /** What the development node said when it listened: its port, the funded address, the two test coins. */
 let devnode;
@@ -381,22 +383,16 @@ const FRONT = `outside.${NETWORK}`;
 /** The node's https front: `host`, every request it `saw` ({ method, asked: the JSON-RPC methods }), `stop()`. */
 let front;
 const startFront = async () => {
-    const ca = process.env.PSIBASE_CA;
-    // THE WALK'S PART STOPS HERE WITHOUT THE CA'S KEY: nothing is weakened to go on without a certificate.
-    check(ca && fs.existsSync(path.join(ca, "ca.pem")) && fs.existsSync(path.join(ca, "ca.key")), `the developer CA's certificate and key are not in ${ca} (PSIBASE_CA): the node's https front cannot have a certificate, and the wallet's part of the walk is not run`);
-    const dir = path.join(DIR, "front");
-    fs.rmSync(dir, { recursive: true, force: true });
-    fs.mkdirSync(dir, { mode: 0o700 });
-    const cnf = path.join(dir, "leaf.cnf");
-    fs.writeFileSync(cnf, `[req]\ndistinguished_name = dn\nprompt = no\n[dn]\nCN = ${FRONT}\n[v3_leaf]\nbasicConstraints = critical, CA:FALSE\nkeyUsage = critical, digitalSignature\nextendedKeyUsage = serverAuth\nsubjectAltName = DNS:${FRONT}\n`);
-    const quiet = { stdio: ["pipe", "pipe", "ignore"] };
-    execFileSync("openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", path.join(dir, "key.pem")], quiet);
-    fs.chmodSync(path.join(dir, "key.pem"), 0o600);
-    const csr = execFileSync("openssl", ["req", "-new", "-key", path.join(dir, "key.pem"), "-config", cnf], quiet);
-    execFileSync("openssl", ["x509", "-req", "-CA", path.join(ca, "ca.pem"), "-CAkey", path.join(ca, "ca.key"), "-CAserial", path.join(dir, "ca.srl"), "-CAcreateserial", "-days", "2", "-extfile", cnf, "-extensions", "v3_leaf", "-out", path.join(dir, "cert.pem")], { ...quiet, input: csr });
+    const ca = process.env.PSIBASE_CA ?? "";
+    const certFile = process.env.PSIBASE_TLS_CERT ?? path.join(ca, `${NETWORK}.pem`);
+    const keyFile = process.env.PSIBASE_TLS_KEY ?? path.join(ca, `${NETWORK}.key`);
+    // THE WALK'S PART STOPS HERE WITHOUT THEM: nothing is weakened to go on without a certificate.
+    check(fs.existsSync(certFile) && fs.existsSync(keyFile), `the network's own certificate and key are not at ${certFile} and ${path.basename(keyFile)} (PSIBASE_TLS_CERT and PSIBASE_TLS_KEY, or PSIBASE_CA's directory): the node's https front cannot have a certificate, and the wallet's part of the walk is not run`);
+    const cert = fs.readFileSync(certFile);
+    check(new crypto.X509Certificate(cert).checkHost(FRONT) !== undefined, `the network's certificate (${certFile}) is not for ${FRONT}: the node's https front cannot use it`);
     const saw = [];
     const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "GET, POST" };
-    const server = https.createServer({ key: fs.readFileSync(path.join(dir, "key.pem")), cert: fs.readFileSync(path.join(dir, "cert.pem")) }, (req, res) => {
+    const server = https.createServer({ key: fs.readFileSync(keyFile), cert }, (req, res) => {
         const parts = [];
         req.on("data", (d) => parts.push(d));
         req.on("end", () => {
