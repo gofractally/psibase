@@ -9,9 +9,14 @@ fn s(v: impl ToString) -> Value {
     Value::String(v.to_string())
 }
 
-/// The names of the protections' events (8, 16, 17). A stage 1 vector does
-/// not state them: its driver leaves them out ([`stage1`]).
-pub const MORE: [&str; 3] = ["clockChanged", "paramsChanged", "openChanged"];
+/// The names of the protections' events (8, 9, 16, 17). A stage 1 vector
+/// does not state them: its driver leaves them out ([`stage1`]).
+pub const MORE: [&str; 4] = [
+    "clockChanged",
+    "surchargeChanged",
+    "paramsChanged",
+    "openChanged",
+];
 
 /// The events a stage 1 vector states: all but the protections'.
 pub fn stage1(events: &[Value]) -> Vec<Value> {
@@ -156,6 +161,13 @@ pub fn taken(chain: &Chain) -> Vec<Value> {
                         s(e.sample),
                         s(e.sum),
                     ],
+                )
+            }
+            ui::SURCHARGE_CHANGED => {
+                let e: ui::SurchargeChanged = psio::from_pssz(data).unwrap();
+                (
+                    "surchargeChanged",
+                    vec![json!(e.market), s(e.base), s(e.quote)],
                 )
             }
             ui::PARAMS_CHANGED => {

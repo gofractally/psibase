@@ -15,4 +15,5 @@ mod join;
 mod lines;
 mod proportion;
 mod queries;
+mod stage2;
 mod tested;

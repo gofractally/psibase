@@ -42,7 +42,7 @@ fn sorted(v: &Value) -> Value {
     }
 }
 
-fn same(a: &Value, b: &Value) -> bool {
+pub(super) fn same(a: &Value, b: &Value) -> bool {
     sorted(&norm(a)) == sorted(&norm(b))
 }
 
@@ -127,7 +127,7 @@ impl Run {
     }
 
     /// The vector's number of a chain's token (0: the vector has none).
-    fn named(&self, chain_id: u32) -> u64 {
+    pub(super) fn named(&self, chain_id: u32) -> u64 {
         self.names
             .iter()
             .find(|n| n.1 == chain_id)
@@ -282,7 +282,7 @@ impl Run {
         }
     }
 
-    fn row(&self, address: &Address, token: u32) -> u64 {
+    pub(super) fn row(&self, address: &Address, token: u32) -> u64 {
         if address.kind.0 == 0 {
             self.b.wallet(address.trustee, token)
         } else {
