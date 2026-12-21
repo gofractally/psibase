@@ -312,7 +312,21 @@ impl Rig {
                 base_amount,
                 quote_amount,
                 fee_ppm,
-            } => b.create_market(sender, *base, *quote, *base_amount, *quote_amount, *fee_ppm),
+                base_name,
+                quote_name,
+            } => {
+                // The model writes no name as the empty text.
+                b.create_market_named(
+                    sender,
+                    *base,
+                    *quote,
+                    *base_amount,
+                    *quote_amount,
+                    *fee_ppm,
+                    (!base_name.is_empty()).then_some(base_name.as_str()),
+                    (!quote_name.is_empty()).then_some(quote_name.as_str()),
+                )
+            }
             A::EnterPool {
                 market,
                 base,

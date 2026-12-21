@@ -388,12 +388,13 @@ fn file(name: &str) -> Value {
 
 /// THE VECTORS THIS BUILD PLAYS, by name: a file that is missing fails,
 /// and a file nobody listed must be one [`not_played`] refuses.
-const PLAYED: [&str; 24] = [
+const PLAYED: [&str; 27] = [
     "band-beyond-toward",
     "band-edge",
     "band-enter-and-order",
     "band-follows-average",
     "band-level-beyond",
+    "band-level-past-stop",
     "band-speed-zero",
     "clock-average",
     "clock-first-sample",
@@ -404,6 +405,8 @@ const PLAYED: [&str; 24] = [
     "params-bad-each",
     "params-set",
     "proportion-enter-band-edge",
+    "stopped-level-limit",
+    "stopped-level-limit-enough",
     "surcharge-buy",
     "surcharge-cap",
     "surcharge-enter-conversion",
@@ -435,87 +438,6 @@ fn the_listed_vectors_are_there_and_played() {
     for name in PLAYED {
         assert_eq!(not_played(&file(name)), None, "{name}");
     }
-}
-
-/// The head and the first steps of `band-level-beyond` with carol's ask
-/// moved to `limit` (quote for 8 base) and bob's take of 40,000,000 base in
-/// market 1: the take's answer. `open`: the parts open.
-fn take_past_an_ask_at(open: u32, asks: &[u64], max_levels: Option<u32>) -> Value {
-    let vector = file("band-level-beyond");
-    let mut run = driver::setup(driver::fresh_chain(), &vector).unwrap();
-    assert_eq!(run.b.set_open(EX, open).refused, None);
-    if let Some(n) = max_levels {
-        assert_eq!(run.b.set_max_levels(EX, n).refused, None);
-    }
-    run.b.chain.start_block();
-    let day = (run.b.now() / DAY + 1) * DAY;
-    let all = steps(&vector);
-    run.b.held = true;
-    let play = |run: &mut Run, time: u32, step: &Value, args: &Value| {
-        run.b
-            .chain
-            .start_block_at(BlockTime::from_ticks(day + time));
-        let sender = acct(step["sender"].as_str().unwrap());
-        let done = run.play(sender, step["action"].as_str().unwrap(), args);
-        assert_eq!(done.refused, None, "{}", step["action"]);
-        run.b.chain.finish_block();
-        done.result
-    };
-    play(&mut run, 1000, &all[0], &all[0]["args"]);
-    for (n, quote) in asks.iter().enumerate() {
-        let mut args = all[2]["args"].clone();
-        args["order"]["limit"]["quote"] = json!(quote.to_string());
-        play(&mut run, 1001 + n as u32, &all[2], &args);
-    }
-    play(&mut run, 1003, &all[4], &all[4]["args"])
-}
-
-/// A LEVEL FAR BEYOND THE POOL'S STOP IS TAKEN WITH THE POOL AT ITS STOP.
-/// The pool of `band-beyond-toward` and its take (40,000,000 base, a pool
-/// of 1,000,000,000 and 100,000,000,000 at 1,000 ppm): the vector states
-/// what the pool gives up to its stop, 24,688,797 base for 2,531,376,354
-/// quote, 61,303,008 on top, 58,710,334 of it surcharge. Here an ask of
-/// 5,000,000 base rests at 110 (880 for 8), ten per cent over the average
-/// and past anything the pool reaches: the take gets the pool's part, then
-/// the whole level at its own price (550,000,000 quote and the market's fee
-/// on top of it, `ceil(550,000,000 * 1,000 / 999,000)`, 550,551), and what
-/// is left is returned, `stopped` 3.
-/// (Planted: the level leg is not made once the limit cut the pool leg.)
-#[test]
-fn a_level_beyond_the_pools_stop_is_taken_with_the_pool_at_its_stop() {
-    let got = take_past_an_ask_at(two::part::BAND, &[880], None);
-    let want = json!({
-        "base": 24_688_797u64 + 5_000_000,
-        "quote": 2_531_376_354u64 + 550_000_000,
-        "fee": 61_303_008u64 + 550_551,
-        "levels": 1,
-        "stopped": 3,
-        "surcharge": 58_710_334u64,
-    });
-    assert!(same(&want, &got), "{got}, expected {want}");
-}
-
-/// A TAKE THE LEVEL LIMIT ENDS SAYS SO (`stopped` 1). The protections
-/// closed, two asks of 5,000,000 base at 101 and 102, at most two levels a
-/// take: a buy of 40,000,000 base fills both levels and the pool up to
-/// each, stops with base left, and says 1. With the usual 32 levels the
-/// same take fills whole and says 0.
-/// (Planted: such a take says nothing stopped it.)
-#[test]
-fn a_take_the_level_limit_ends_says_so() {
-    let cut = take_past_an_ask_at(0, &[808, 816], Some(2));
-    assert_eq!((num(&cut["levels"]), num(&cut["stopped"])), (2, 1), "{cut}");
-    assert!(num(&cut["base"]) < 40_000_000, "{cut}");
-    let whole = take_past_an_ask_at(0, &[808, 816], None);
-    assert_eq!(
-        (
-            num(&whole["base"]),
-            num(&whole["levels"]),
-            num(&whole["stopped"])
-        ),
-        (40_000_000, 2, 0),
-        "{whole}"
-    );
 }
 
 /// A DRY RUN (`quote`, `entry`) IS MADE AT THE TIME OF THE BLOCK IT ANSWERS

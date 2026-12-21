@@ -460,6 +460,52 @@ fn the_personal_root_answers_only_its_user(chain: Chain) -> Result<(), Error> {
     Ok(())
 }
 
+/// A CALLER FROM BEFORE THE NAMES: `createMarket`'s body as it was packed
+/// with its five arguments alone (29 bytes) is read by this service as
+/// giving no names, and makes the market. That holds because the two names
+/// are BOUNDED where they are packed: the same body read with two optional
+/// texts of no bound is refused, which is shown beside it. With the names
+/// given the market keeps them.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn a_five_argument_create_market_makes_a_market_with_no_names(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, _bob, base, quote) = world(chain);
+    let five = (base, quote, 1_000_000_000u64, 100_000_000_000u64, 1000u32);
+    let (body, refused) = b.create_market_five(alice, five);
+    assert_eq!(body.len(), 29, "the five arguments as a caller packed them");
+    type Unbounded = (u32, u32, u64, u64, u32, Option<String>, Option<String>);
+    assert!(
+        psio::from_pssz::<Unbounded>(&body).is_err(),
+        "two texts of no bound would read the old body too"
+    );
+    type Bounded = (u32, u32, u64, u64, u32, crate::Name, crate::Name);
+    assert_eq!(
+        psio::from_pssz::<Bounded>(&body).ok(),
+        Some((five.0, five.1, five.2, five.3, five.4, None, None))
+    );
+    assert_eq!(refused, None);
+    let m = b.market(1);
+    assert_eq!((m.base, m.quote, m.fee_ppm), (base, quote, 1000));
+    assert_eq!((m.base_name, m.quote_name), (None, None));
+    b.create_market_named(
+        alice,
+        base,
+        quote,
+        1_000_000_000,
+        100_000_000_000,
+        2000,
+        Some("BTC"),
+        Some("USD"),
+    )
+    .ok();
+    let m = b.market(2);
+    let kept = |n: crate::Name| n.map(|n| n.0);
+    assert_eq!(
+        (kept(m.base_name), kept(m.quote_name)),
+        (Some("BTC".to_string()), Some("USD".to_string()))
+    );
+    Ok(())
+}
+
 /// `quote` and `entry` run the action's rules: what they say is what the
 /// action then does, and asking changes nothing.
 #[psibase::test_case(packages("Tokens", "Ex"))]

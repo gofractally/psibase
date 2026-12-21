@@ -376,6 +376,20 @@ pub fn set_min_take<W: World>(w: &mut W, n: u64) -> R<()> {
 }
 
 /// Rule 3.
+/// A market's name of a token as it is kept: capitals A to Z and digits
+/// (`bad name`); its length is the type's bound, held where it is packed.
+/// None and the empty text are the same: no name.
+pub fn name_of(name: crate::Name) -> R<crate::Name> {
+    let Some(name) = name.filter(|n| !n.0.is_empty()) else {
+        return Ok(None);
+    };
+    let good = |c: u8| c.is_ascii_uppercase() || c.is_ascii_digit();
+    if name.0.len() > crate::NAME_BYTES || !name.0.bytes().all(good) {
+        return Err("bad name");
+    }
+    Ok(Some(name))
+}
+
 pub fn create_market<W: World>(
     w: &mut W,
     base: u32,
@@ -383,6 +397,7 @@ pub fn create_market<W: World>(
     base_amount: u64,
     quote_amount: u64,
     fee_ppm: u32,
+    names: (crate::Name, crate::Name),
 ) -> R<u32> {
     if base == quote {
         return Err("same token");
@@ -401,6 +416,9 @@ pub fn create_market<W: World>(
     if fee_ppm > math::MAX_FEE_PPM {
         return Err("bad fee");
     }
+    // Point (e), THE NAMES: asked with the arguments' form, after the fee
+    // and before anything is read of what exists or of funds.
+    let (base_name, quote_name) = (name_of(names.0)?, name_of(names.1)?);
     if w.market_of_pair(base.min(quote), base.max(quote), fee_ppm) {
         return Err("market exists");
     }
@@ -446,6 +464,8 @@ pub fn create_market<W: World>(
         lo: base.min(quote),
         hi: base.max(quote),
         qp: tq.precision,
+        base_name,
+        quote_name,
     };
     let p = PoolRow {
         id,
@@ -2562,7 +2582,7 @@ mod tests {
         fn now(&self) -> u32 { 0 }
         fn config(&mut self) -> ConfigRow { ConfigRow { next_market: 2, next_order: 1, max_levels: 32, min_take: 10_000 } }
         fn put_config(&mut self, _: &ConfigRow) { unimplemented!() }
-        fn market(&mut self, id: u32) -> Option<MarketRow> { (id == 1).then_some(MarketRow { id, base: 1, quote: 2, bp: 4, fee_ppm: 0, share_token: 3, lo: 1, hi: 2, qp: 4 }) }
+        fn market(&mut self, id: u32) -> Option<MarketRow> { (id == 1).then_some(MarketRow { id, base: 1, quote: 2, bp: 4, fee_ppm: 0, share_token: 3, lo: 1, hi: 2, qp: 4, base_name: None, quote_name: None }) }
         fn put_market(&mut self, _: &MarketRow) { unimplemented!() }
         fn market_of_pair(&mut self, _: u32, _: u32, _: u32) -> bool { unimplemented!() }
         fn pool(&mut self, id: u32) -> Option<PoolRow> { (id == 1).then_some(PoolRow { id, x: 0, y: 0, fx: 0, fy: 0, t: 0, k: 0, unclaimed_base: 0, unclaimed_quote: 0, next_g: 1, handed: 0 }) }

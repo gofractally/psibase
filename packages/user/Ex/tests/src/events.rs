@@ -68,6 +68,8 @@ pub fn taken(chain: &Chain) -> Vec<Value> {
                         json!(e.basePrecision),
                         json!(e.sidePoolOf),
                         json!(e.quotePrecision),
+                        json!(e.baseName.map_or(String::new(), |n| n.0)),
+                        json!(e.quoteName.map_or(String::new(), |n| n.0)),
                     ],
                 )
             }

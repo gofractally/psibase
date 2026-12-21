@@ -84,6 +84,7 @@ pub(super) const TEXTS: &[&str] = &[
     "same token",
     "token not listable",
     "bad fee",
+    "bad name",
     "market exists",
     "token frozen",
     "pool too small",
@@ -148,13 +149,23 @@ impl Run {
             "open" => b.open(sender, tk("token")),
             "createMarket" => {
                 let (base, quote) = (tk("base"), tk("quote"));
-                b.create_market(
+                let name = |which: &str| args.get(which).and_then(|n| n.as_str());
+                let names = [name("baseName"), name("quoteName")];
+                // A NAME TOO LONG CANNOT BE PACKED (the type bounds it at
+                // 8): the step is played by showing that, and its refusal
+                // is the packing's. The vector calls it `bad name`.
+                if names.iter().flatten().any(|n| n.len() > crate::NAME_BYTES) {
+                    return b.unpackable(names);
+                }
+                b.create_market_named(
                     sender,
                     base,
                     quote,
                     arg(args, "baseAmount"),
                     arg(args, "quoteAmount"),
                     arg(args, "feePpm") as u32,
+                    names[0],
+                    names[1],
                 )
             }
             "enterPool" => b.enter_pool(

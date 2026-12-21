@@ -579,7 +579,7 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
 
 /// The files, by name: a file that is missing fails, and a file nobody
 /// listed is not run. Nine of stage 1, then the eight with the protections.
-const FILES: [&str; 17] = [
+const FILES: [&str; 19] = [
     "tested-first-buy",
     "tested-first-sell",
     "tested-pool-legs",
@@ -592,6 +592,8 @@ const FILES: [&str; 17] = [
     "tested-limit-buy",
     "tested-limit-sell",
     "tested-limit-order-beyond",
+    "tested-order-past-the-stop",
+    "tested-two-orders-on-the-way",
     "tested-surcharge-buy",
     "tested-surcharge-sell",
     "tested-surcharge-ask-whole",

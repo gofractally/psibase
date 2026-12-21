@@ -381,6 +381,9 @@ mod service {
         quote_precision: i32,
         fee_ppm: u32,
         share_token: u32,
+        /// The two names the market's maker gave; empty: none.
+        base_name: String,
+        quote_name: String,
         side_pool_of: Option<u32>,
         pool: Pool,
         /// The newest trade's (quote, base); null: no trade yet.
@@ -682,6 +685,8 @@ mod service {
             quote_precision: m.qp as i32,
             fee_ppm: m.fee_ppm,
             share_token: m.share_token,
+            base_name: m.base_name.clone().map_or(String::new(), |n| n.0),
+            quote_name: m.quote_name.clone().map_or(String::new(), |n| n.0),
             side_pool_of: share_of(m.base).or_else(|| share_of(m.quote)),
             pool: Pool {
                 base: p.x,

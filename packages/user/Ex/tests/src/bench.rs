@@ -538,15 +538,97 @@ impl Bench {
         quote_amount: u64,
         fee_ppm: u32,
     ) -> Done {
-        let r = self
-            .ex(sender)
-            .createMarket(base, quote, base_amount, quote_amount, fee_ppm);
+        self.create_market_named(
+            sender,
+            base,
+            quote,
+            base_amount,
+            quote_amount,
+            fee_ppm,
+            None,
+            None,
+        )
+    }
+
+    /// `createMarket` with the two names (none: the argument is none).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_market_named(
+        &mut self,
+        sender: AccountNumber,
+        base: u32,
+        quote: u32,
+        base_amount: u64,
+        quote_amount: u64,
+        fee_ppm: u32,
+        base_name: Option<&str>,
+        quote_name: Option<&str>,
+    ) -> Done {
+        let name = |n: Option<&str>| n.map(|n| psio::pssz::BoundedString(n.to_string()));
+        let r = self.ex(sender).createMarket(
+            base,
+            quote,
+            base_amount,
+            quote_amount,
+            fee_ppm,
+            name(base_name),
+            name(quote_name),
+        );
         let result = r.get().map(|id| json!(id)).unwrap_or(Value::Null);
         if r.trace.error_text().is_none() {
             let share = self.market(result.as_u64().unwrap() as u32).share_token;
             self.tokens.push(share);
         }
         self.done(r.trace, result)
+    }
+
+    /// A `createMarket` whose name is longer than its type's bound: it
+    /// CANNOT BE PACKED, which is shown here (the packing refuses the
+    /// arguments), and nothing is pushed. Answered as the refusal the
+    /// vectors call `bad name`.
+    pub fn unpackable(&mut self, names: [Option<&str>; 2]) -> Done {
+        let name = |n: Option<&str>| n.map(|n| psio::pssz::BoundedString(n.to_string()));
+        let args: (u32, u32, u64, u64, u32, crate::Name, crate::Name) =
+            (1, 2, 1, 1, 0, name(names[0]), name(names[1]));
+        let refusal = psio::try_to_pssz(&args).expect_err("a name over the bound was packed");
+        assert!(
+            refusal.to_string().contains("BoundedString overflow"),
+            "{refusal}"
+        );
+        Done {
+            refused: Some("bad name".into()),
+            result: Value::Null,
+            sent: Vec::new(),
+            events: Vec::new(),
+            more: Vec::new(),
+        }
+    }
+
+    /// `createMarket` AS A CALLER FROM BEFORE THE NAMES PACKS IT: the five
+    /// arguments alone, in one transaction of the caller's own making.
+    pub fn create_market_five(
+        &mut self,
+        sender: AccountNumber,
+        (base, quote, base_amount, quote_amount, fee_ppm): (u32, u32, u64, u64, u32),
+    ) -> (Vec<u8>, Option<String>) {
+        let body = psio::to_pssz(&(base, quote, base_amount, quote_amount, fee_ppm));
+        let mut trx = Transaction {
+            tapos: Default::default(),
+            actions: vec![Action {
+                sender,
+                service: EX,
+                method: MethodNumber::from("createMarket"),
+                rawData: body.clone().into(),
+            }],
+            claims: vec![],
+        };
+        let sequence = self.chain.next_sequence(sender);
+        self.chain.fill_tapos_sequenced(&mut trx, sequence);
+        let trace = self.chain.push(&SignedTransaction {
+            transaction: psio::pssz::Nested::new(&trx).unwrap(),
+            proofs: Default::default(),
+            subjectiveData: None,
+        });
+        (body, refusal(&trace))
     }
 
     pub fn enter_pool(

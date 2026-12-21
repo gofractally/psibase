@@ -353,6 +353,8 @@ impl World for OnChain {
                     basePrecision: m.bp,
                     sidePoolOf: side_pool,
                     quotePrecision: m.qp,
+                    baseName: m.base_name,
+                    quoteName: m.quote_name,
                 };
                 stream(&Audience::Public, ui::MARKET_CREATED, &psio::to_pssz(&e));
             }

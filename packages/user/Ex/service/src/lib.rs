@@ -25,6 +25,13 @@ pub mod rules;
 mod tests;
 pub mod two;
 
+/// The most bytes of a market's name of a token (rule 3, point (e)).
+pub const NAME_BYTES: usize = 8;
+/// A market's name of a token WHEREVER IT IS PACKED (createMarket's two
+/// last arguments, event 0, the market's row): bounded, so that a body
+/// without the two is read as none and none.
+pub type Name = Option<psio::pssz::BoundedString<NAME_BYTES>>;
+
 /// A resting price: `m * 2^x` quote atoms per base atom.
 #[derive(
     Debug,
@@ -408,6 +415,9 @@ pub mod ui {
         /// The quote token's precision as the market keeps it (`MarketRow.qp`):
         /// a buy's least take is held to one whole quote token.
         pub quotePrecision: u8,
+        /// The two names its maker gave (rule 3, point (e)); none: no name.
+        pub baseName: crate::Name,
+        pub quoteName: crate::Name,
     }
 
     #[derive(
@@ -578,6 +588,10 @@ pub mod tables {
         /// The quote token's precision, read once at creation as `bp` is: a
         /// buy's least take is held to one whole quote token.
         pub qp: u8,
+        /// The two names its maker gave (rule 3, point (e)): capitals A to
+        /// Z and digits, at most 8; none: no name.
+        pub base_name: crate::Name,
+        pub quote_name: crate::Name,
     }
     impl MarketRow {
         /// One market per pair and fee, either orientation (B6).
@@ -976,8 +990,22 @@ pub mod service {
 
     /// Rule 3. A new market of two listable tokens with its first
     /// liquidity, paid from the sender's spot rows; answers its number.
+    ///
+    /// `baseName`, `quoteName`: what the market calls its two tokens, each
+    /// at most 8 of the capitals A to Z and the digits (`bad name`); none
+    /// or empty: no name. They are the LAST two arguments and bounded, so
+    /// a caller that packs the five arguments before them alone is read as
+    /// giving none.
     #[action]
-    fn createMarket(base: u32, quote: u32, baseAmount: u64, quoteAmount: u64, feePpm: u32) -> u32 {
+    fn createMarket(
+        base: u32,
+        quote: u32,
+        baseAmount: u64,
+        quoteAmount: u64,
+        feePpm: u32,
+        baseName: crate::Name,
+        quoteName: crate::Name,
+    ) -> u32 {
         done(rules::create_market(
             &mut OnChain::new(),
             base,
@@ -985,6 +1013,7 @@ pub mod service {
             baseAmount,
             quoteAmount,
             feePpm,
+            (baseName, quoteName),
         ))
     }
 

@@ -154,6 +154,8 @@ fn two_markets() -> Asked {
                 lo: 21,
                 hi: 22,
                 qp: 4,
+                base_name: None,
+                quote_name: None,
             },
             MarketRow {
                 id: 7,
@@ -165,6 +167,8 @@ fn two_markets() -> Asked {
                 lo: 21,
                 hi: 22,
                 qp: 4,
+                base_name: None,
+                quote_name: None,
             },
         ],
         pools: vec![
@@ -287,12 +291,16 @@ fn the_service_answers_what_the_model_answers() {
             lo: 5,
             hi: 6,
             qp: 4,
+            base_name: None,
+            quote_name: None,
         };
         let pool = pool_of(3, x, y, fx, fy, 1);
         let mut model = ex_model::Model::new(ex_model::Ledger::default());
         model.markets.insert(
             3,
             ex_model::model::Market {
+                base_name: String::new(),
+                quote_name: String::new(),
                 base: 5,
                 quote: 6,
                 bp: 4,
@@ -1066,6 +1074,8 @@ fn twin(
     model.markets.insert(
         market.id,
         ex_model::model::Market {
+            base_name: String::new(),
+            quote_name: String::new(),
             base: market.base,
             quote: market.quote,
             bp: market.bp,
@@ -1302,6 +1312,8 @@ fn the_service_enters_in_proportion_what_the_model_enters() {
             lo: 5,
             hi: 6,
             qp: 4,
+            base_name: None,
+            quote_name: None,
         };
         let pool = pool_of(3, x, y, fx, fy, rng.sized(62));
         // The entrant holds all the rest of a token's u64, or any part of it.
@@ -1402,6 +1414,8 @@ fn an_entry_in_proportion_that_would_trade_is_refused() {
         lo: 5,
         hi: 6,
         qp: 4,
+        base_name: None,
+        quote_name: None,
     };
     let pool = pool_of(3, 999_375_586, 100_062_480_414, 0, 62_543, 1_000_000_000);
     let world = Mem::of(&market, &pool, (1 << 40, 1 << 50));
