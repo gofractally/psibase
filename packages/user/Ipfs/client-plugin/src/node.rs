@@ -258,6 +258,45 @@ pub async fn resolve(account: &str, path: &str) -> Result<Option<Found>> {
         }))
 }
 
+/// For each place (an account, a path of its files): the content id of
+/// the file or folder there; none: nothing is there. ONE request, the
+/// answers in the order of the places. At most 64 (the query service's
+/// limit; the caller holds to `api::apps::MAX_PLACES`). What the
+/// store answers is checked: an answer for each place, each a content id
+/// or nothing; anything else is a fault of the whole answer.
+pub async fn ids(places: &[(String, String)]) -> Result<Vec<Option<Cid>>> {
+    if places.is_empty() {
+        return Ok(Vec::new());
+    }
+    let list: Vec<String> = places
+        .iter()
+        .map(|(account, path)| format!("{{account: {}, path: {}}}", quoted(account), quoted(path)))
+        .collect();
+    let (data, _) = ask(
+        format!("query {{ ids(places: [{}]) }}", list.join(", ")),
+        None,
+    )
+    .await?;
+    let answers = data
+        .get("ids")
+        .and_then(Value::as_array)
+        .filter(|answers| answers.len() == places.len())
+        .ok_or_else(|| Error::new("the file store's answer does not match the question"))?;
+    answers
+        .iter()
+        .map(|answer| match answer {
+            Value::Null => Ok(None),
+            other => other
+                .as_str()
+                .and_then(Cid::parse)
+                .map(Some)
+                .ok_or_else(|| {
+                    Error::new("the file store named a file by something that is not a content id")
+                }),
+        })
+        .collect()
+}
+
 pub struct Price {
     pub billed: bool,
     pub cost: String,
