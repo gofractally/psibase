@@ -71,8 +71,10 @@ pub struct Core {
     pub user: String,
     pub me: Account,
     pub identity: Option<Rc<Identity>>,
-    /// The account whose seed is open here (`unlock`), by its number: what
-    /// is held is that account's, whoever is signed in. None: no seed is.
+    /// The account whose seed was opened here last (`unlock`), by its
+    /// number. It stays when the seed is dropped because another account
+    /// signed in ([`drop_anothers`]): that account is refused until it
+    /// opens its own ([`mine`]). None: no seed was opened yet.
     pub owned: Option<Account>,
     /// Raised at every `unlock`: a task of an earlier one stops.
     pub epoch: u64,
@@ -92,6 +94,13 @@ pub struct Core {
     flying: BTreeSet<Id>,
     /// Mails to acknowledge.
     pub acks: Vec<u64>,
+    /// THE MAILS OF THE INBOX THAT WERE HANDLED HERE: each one's id, and the digest of its bytes
+    /// ([`HANDLED`]). A mail stays in the inbox until its acknowledgement lands. Met again meanwhile
+    /// (`catch_up` reads the inbox from its first page), it is known by these BEFORE it is opened, and is
+    /// not opened again ([`process`]). By its bytes too: the ids are a counter of the service's, so after
+    /// a fork an id may be another mail's, which must be opened. An id is let go of when the chain says
+    /// its mail was acknowledged, or when a whole read of the inbox no longer shows it.
+    handled: BTreeMap<u64, [u8; 32]>,
     /// When the newest of them was noted (ms): see [`ACK_SETTLE_MS`].
     acks_at: u64,
     pub due: Vec<DueRow>,
@@ -266,35 +275,65 @@ pub fn identity() -> Result<Rc<Identity>> {
 }
 
 impl Core {
-    /// A seed is open here and it is ANOTHER account's than the one signed
-    /// in (the two by their numbers). What is held is the account's whose
-    /// seed was opened, whoever signs in afterwards.
+    /// The seed that was opened here last is ANOTHER account's than the
+    /// one signed in (the two by their numbers).
     pub fn anothers(&self) -> bool {
         self.owned.is_some_and(|owner| owner != self.me)
     }
 }
 
 /// THE CHECK OF EVERY METHOD THAT ANSWERS OR CHANGES AN ACCOUNT'S CHAT DATA:
-/// what is held here is the signed-in account's to ask for. Where the seed
-/// that is open is another account's ([`Core::anothers`]) it fails with
-/// `locked`, as the queries do: that account is told nothing of what is
-/// held and changes nothing of it. Where no seed is open it passes, and the
-/// method says what it always said on a device whose seed is not open.
+/// what this plugin holds, or held last, is the signed-in account's to ask
+/// for. Where the seed that was opened here last is another account's
+/// ([`Core::anothers`]) it fails with `locked`: that account is told
+/// nothing and changes nothing, until it opens its own seed. Where no seed
+/// was opened, or the account's own was, it passes, and the method says
+/// what it always said.
 pub fn mine() -> Result<()> {
     if with(|core| core.anothers()) {
-        return Err(Error::new(api::live::LOCKED));
+        return Err(Error::new(api::LOCKED));
     }
     Ok(())
 }
 
+/// AN ACCOUNT WAS SIGNED IN (`login`; the plugin's memory says who).
+/// THE PLUGIN'S OWN GUARD: no host signs a second account into a live
+/// instance today (one user per instance), and nothing here leans on that.
+/// Where the seed that is open is ANOTHER account's, IT IS DROPPED, at
+/// this first moment the plugin knows of it: the identity and everything
+/// that was opened under it leave memory, so that what runs with no
+/// method called (an event's mail, the held mails, the catch-up, the
+/// flush) finds no seed, and nothing is sent or taken in that account's
+/// name while another is signed in. What the device keeps stays, sealed:
+/// the account opens its seed again as at a first use. Whose seed it was
+/// stays too ([`Core::owned`]), and so do the knocks, which are no
+/// seed's. Nothing is said.
+pub fn drop_anothers() {
+    if !with(|core| core.anothers()) {
+        return;
+    }
+    direct::forget();
+    with(|core| {
+        *core = Core {
+            user: std::mem::take(&mut core.user),
+            me: core.me,
+            owned: core.owned,
+            epoch: core.epoch,
+            started: core.started,
+            knocks: std::mem::take(&mut core.knocks),
+            ..Core::default()
+        };
+    });
+}
+
 /// The accounts that knocked at the signed-in account since this plugin
 /// started.
-pub fn knocks_of_me() -> Vec<String> {
+pub fn knocks_of_me(say: crate::Words) -> Vec<String> {
     with(|core| {
         core.knocks
             .iter()
             .filter(|(at, _)| *at == core.me)
-            .map(|(_, from)| name(*from))
+            .map(|(_, from)| say(*from))
             .collect()
     })
 }
@@ -928,10 +967,11 @@ pub async fn ensure_dm(identity: &Identity, peer: Account, by_me: bool) -> Resul
         let request = !by_me && !core.known(peer);
         core.convs.insert(
             id,
+            // (No title: a conversation of two is called by the other account when an answer is made,
+            // `title_of`.)
             ConvRow {
                 id,
                 peer,
-                title: name(peer),
                 request,
                 ..ConvRow::default()
             },
@@ -1424,17 +1464,35 @@ pub enum Source {
     Own,
 }
 
+/// What the digest of a handled mail's bytes is made under ([`Core::handled`]).
+const HANDLED: &[u8] = b"psibase chat/1/handled";
+
+/// One envelope that came by the chain's mailbox: `mail` is its id in the
+/// inbox (none: it is not there, a call handed it in). It is placed, and
+/// its acknowledgement is owed whatever became of it. A MAIL OF THE INBOX
+/// THAT WAS HANDLED HERE ALREADY (its id, with these bytes) is not placed
+/// again: nothing of it is opened and no row is read for it. Its
+/// acknowledgement is owed as before.
 pub async fn process(mail: Option<u64>, bytes: &[u8]) {
     let Ok(identity) = identity() else { return };
     let guard = lock().await;
-    let placed = place(&identity, bytes, Carrier::Mailbox).await;
+    let mark = mail.map(|id| (id, chat_core::keys::digest(HANDLED, bytes)));
+    let known =
+        mark.is_some_and(|(id, digest)| with(|core| core.handled.get(&id) == Some(&digest)));
+    // (None: it was placed before, and is not placed again.)
+    let placed = if known {
+        Ok(None)
+    } else {
+        place(&identity, bytes, Carrier::Mailbox).await.map(Some)
+    };
     match placed {
         Ok(placed) => {
-            if let Placed::Dropped(why) = placed {
+            if let Some(Placed::Dropped(why)) = placed {
                 pcp::log(&format!("chat: an envelope was dropped: {why}"));
             }
-            if let Some(id) = mail {
+            if let Some((id, digest)) = mark {
                 with(|core| {
+                    core.handled.insert(id, digest);
                     if !core.acks.contains(&id) {
                         core.acks.push(id);
                         core.acks_at = pcp::now_ms().max(1);
@@ -2612,17 +2670,7 @@ async fn chain_pin(account: Account, version: u32) -> Result<Option<PinnedKey>> 
 /// - a `welcome`: verified as the answer to this account's own knock, the
 ///   chain's row is pinned and what was held for that account is released;
 /// - an `intro`: with the direct carrier.
-///
-/// `own`: the seed that is open here is not another account's
-/// ([`mine`]). Where it is, this account is as on a device with no seed
-/// open: a knock at it is noted, and nothing else is taken or answered.
-pub async fn peer_in(
-    own: bool,
-    me: Account,
-    from: Account,
-    instance: &str,
-    bytes: &[u8],
-) -> Result<()> {
+pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -> Result<()> {
     let (message, id) = match schema::open(Carrier::Peer, bytes) {
         Ok(opened) => opened,
         Err(refused) => {
@@ -2633,9 +2681,6 @@ pub async fn peer_in(
             return Ok(());
         }
     };
-    if !own && !matches!(message, ChatWire::Knock(_)) {
-        return Ok(());
-    }
     match message {
         ChatWire::Knock(knock) => {
             let Some(sender) = chain_pin(from, knock.knock.from_version).await? else {
@@ -2655,7 +2700,7 @@ pub async fn peer_in(
             let ready = with(|core| {
                 core.identity
                     .clone()
-                    .filter(|_| own && core.me == me && core.my_version() > 0)
+                    .filter(|_| core.me == me && core.my_version() > 0)
                     .map(|identity| (identity, core.my_version()))
             });
             if let (Some((identity, version)), Some(id)) = (ready, id) {
@@ -3298,8 +3343,11 @@ async fn submit(items: &[Item]) -> Result<()> {
 
 /// The mails of `ids` the inbox still has: one that expired, or that
 /// another device acknowledged, would fail every acknowledgement it is in.
+/// The inbox is oldest first, by id, and it is read ONLY AS FAR AS THE
+/// GREATEST ID ASKED: no mail after that one is one of them.
 async fn still_there(ids: &[u64]) -> Result<Vec<u64>> {
     let user = with(|core| core.user.clone());
+    let last = ids.iter().copied().max().unwrap_or(0);
     let mut there = Vec::new();
     let mut after: Option<String> = None;
     for _ in 0..MAX_INBOX_PAGES {
@@ -3311,7 +3359,9 @@ async fn still_there(ids: &[u64]) -> Result<Vec<u64>> {
                 .map(|mail| mail.id)
                 .filter(|id| ids.contains(id)),
         );
-        if !page.more || page.end.is_none() {
+        // (By id: nothing after a mail at or past the greatest id asked is one of them.)
+        let past = page.mails.last().is_some_and(|mail| mail.id >= last);
+        if past || !page.more || page.end.is_none() {
             break;
         }
         after = page.end;
@@ -3635,6 +3685,11 @@ pub async fn unlock(seed: [u8; 32]) -> Result<()> {
         None => Vec::new(),
     };
 
+    // THE ACCOUNT THAT ASKED IS NO LONGER THE ONE SIGNED IN (another signed in while the store was
+    // read): nothing is opened. The seed is not that account's.
+    if with(|core| core.me != me) {
+        return Err(Error::new(api::LOCKED));
+    }
     direct::forget();
     with(|core| {
         let (epoch, started) = (core.epoch + 1, core.started);
@@ -3691,6 +3746,11 @@ pub async fn catch_up() -> Result<()> {
         // And what is held for an account's first key: it may have opened Chat meanwhile.
         release_held(&identity).await?;
     }
+    // (The ids this read is shown. At its end, a mail that was handled here and that the whole inbox does
+    // not show is gone from it, acknowledged or expired, and its id is let go of. So is one that came
+    // while the read was under way and after the answer that would have shown it was made: met again,
+    // it is opened once more.)
+    let mut shown: BTreeSet<u64> = BTreeSet::new();
     let mut after: Option<String> = None;
     for _ in 0..MAX_INBOX_PAGES {
         if !current() {
@@ -3701,9 +3761,11 @@ pub async fn catch_up() -> Result<()> {
             if !current() {
                 return Ok(());
             }
+            shown.insert(mail.id);
             process(Some(mail.id), &mail.body).await;
         }
         if !page.more || page.end.is_none() {
+            with(|core| core.handled.retain(|id, _| shown.contains(id)));
             break;
         }
         after = page.end;
@@ -3832,8 +3894,12 @@ pub async fn on_event(body: &[u8]) -> Result<()> {
             process(Some(mail.id), &body).await;
         }
         Some(Event::Acked(acked)) if acked.account == me => {
-            // Another device of the account acknowledged them.
-            with(|core| core.acks.retain(|id| !acked.ids.contains(id)));
+            // Another device of the account acknowledged them (or this one did): they are gone from
+            // the inbox, and nothing is owed or kept for them.
+            with(|core| {
+                core.acks.retain(|id| !acked.ids.contains(id));
+                core.handled.retain(|id, _| !acked.ids.contains(id));
+            });
             // (Not under the lock: an open query is told the count here.)
             crate::live::settled();
         }

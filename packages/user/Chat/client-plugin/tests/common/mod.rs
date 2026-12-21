@@ -72,6 +72,8 @@ pub struct Chain {
     pub keys: BTreeMap<u64, (u32, Vec<u8>, Vec<u8>)>,
     /// The accounts of the network that have set no chat key (one that has, exists).
     pub accounts: std::collections::BTreeSet<u64>,
+    /// The Accounts rows: an account's number and the spelling it was registered under.
+    pub spellings: BTreeMap<u64, String>,
     pub mails: BTreeMap<u64, Mail>,
     pub last: u64,
     /// The live events, in order: who may read (none: everybody), the body a subscriber is sent.
@@ -446,6 +448,22 @@ pub struct Host {
     /// The calls of the page begun with `ask` that are not answered yet, and the answers that came.
     asked: BTreeSet<u64>,
     answers: BTreeMap<u64, Result<Vec<u8>, String>>,
+    /// THE HOST'S ANSWERS ABOUT NAMES (`account_names`, `account_of`), as every host makes them
+    /// (`psibase_client_plugin::names`), from the chain's Accounts rows (`Chain::spellings`). A test may
+    /// have the node say something else of a number (`names.node_says`).
+    pub names: psibase_client_plugin::names::testing::Played,
+    /// Every `account_names` the plugin asked the host: the numbers, in order.
+    pub name_calls: Vec<Vec<u64>>,
+    /// The host fails `account_names` with these words (a host without the call).
+    pub names_fail: Option<String>,
+    /// What THIS HOST answers for a number in place of what its directory says (a host that does not
+    /// hold a name to its number: no host of the tree, and a plugin takes no host's word for it).
+    pub names_say: BTreeMap<u64, String>,
+    /// This host answers `account_names` with one name fewer than it was asked.
+    pub names_short: bool,
+    /// THIS ACCOUNT SIGNS IN while the plugin waits for the next row it asked the store for (the
+    /// host's `login` comes before that row).
+    pub sign_in_at_read: Option<String>,
 }
 
 /// What the host says where the node did not answer a query.
@@ -491,6 +509,12 @@ impl Host {
             held_queries: Vec::new(),
             asked: BTreeSet::new(),
             answers: BTreeMap::new(),
+            names: psibase_client_plugin::names::testing::Played::new(),
+            name_calls: Vec::new(),
+            names_fail: None,
+            names_say: BTreeMap::new(),
+            names_short: false,
+            sign_in_at_read: None,
         };
         broker::login(plugin, user, "chat", CHAIN_ID);
         host.serve(None);
@@ -498,7 +522,7 @@ impl Host {
     }
 
     /// Another account is signed in to this instance: the broker's `login` again, to a module that
-    /// holds what the account before it opened.
+    /// holds what the account before it opened. (No host does so today: one user per instance.)
     pub fn sign_in(&mut self, user: &str) {
         self.user = user.to_string();
         broker::login(plugin, user, "chat", CHAIN_ID);
@@ -643,6 +667,10 @@ impl Host {
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
                         self.reads.push((a.table.clone(), a.key.clone()));
+                        if let Some(other) = self.sign_in_at_read.take() {
+                            self.user = other.clone();
+                            broker::login(plugin, &other, "chat", CHAIN_ID);
+                        }
                         psio::to_pssz(&self.store.get(&a.table, &a.key))
                     }
                     "table_range" => {
@@ -705,6 +733,48 @@ impl Host {
                         }
                         broker::advance(a.ms as u64);
                         Vec::new()
+                    }
+                    "account_names" | "account_of" => {
+                        let mut numbers = Vec::new();
+                        if envelope.method == "account_names" {
+                            let a: args::account_names = psio::from_pssz(&envelope.body).unwrap();
+                            numbers = a.numbers.clone();
+                            self.name_calls.push(a.numbers);
+                        }
+                        let answer = match &self.names_fail {
+                            Some(why) => Err(psibase_client_plugin::failure(
+                                psibase_client_plugin::kind::HOST,
+                                why,
+                            )),
+                            None => {
+                                let spellings = self.chain.lock().unwrap().spellings.clone();
+                                for spelling in spellings.values() {
+                                    self.names.register(spelling);
+                                }
+                                self.names
+                                    .host_call("chat", &envelope.method, &envelope.body)
+                                    .unwrap()
+                            }
+                        };
+                        match answer {
+                            Ok(body) if envelope.method != "account_names" => body,
+                            Ok(body) => {
+                                let mut names: Vec<String> = psio::from_pssz(&body).unwrap();
+                                for (number, name) in numbers.iter().zip(names.iter_mut()) {
+                                    if let Some(said) = self.names_say.get(number) {
+                                        *name = said.clone();
+                                    }
+                                }
+                                if self.names_short {
+                                    names.pop();
+                                }
+                                psio::to_pssz(&names)
+                            }
+                            Err(why) => {
+                                broker::reply(plugin, id, ERROR, psio::to_pssz(&why));
+                                continue;
+                            }
+                        }
                     }
                     other => panic!("the plugin asked the host for {other}"),
                 };
@@ -1316,7 +1386,10 @@ impl World {
 
     /// An account of the network that never opened Chat: it exists, and has no chat key.
     pub fn account(&self, user: &str) {
-        self.chain(|chain| chain.accounts.insert(account(user)));
+        self.chain(|chain| {
+            chain.accounts.insert(account(user));
+            chain.spellings.insert(account(user), user.to_string());
+        });
     }
 
     /// A device of `user` that kept nothing, with its seed opened; not published.

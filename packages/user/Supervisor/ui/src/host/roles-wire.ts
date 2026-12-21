@@ -11,6 +11,7 @@
 //       for that action (does it keep it waiting). Null: it could not be asked.
 //
 // Bytes cross as lowercase hex. Only the dock's own channel may ask either.
+import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 
 export interface WireAction {
     sender: string;
@@ -26,7 +27,15 @@ export type WireAnswer =
     | { kind: "refused"; reason: string }
     | { kind: "ask"; path: string };
 
-const ACCOUNT = /^[a-z][a-z0-9-]{0,23}$/;
+/**
+ * NAMES, BY THE TREE'S SHARED RULES (packages/shared-ui/lib/account-form.ts: no pattern is written beside them).
+ * AN ACCOUNT (the one acted as, its parent, a rung of the stack, an action's sender) is `accountNamePattern`: a name
+ * may begin with a digit. A SERVICE (an action's, a key's verify service) is held to an app's name (`appNamePattern`:
+ * the same, and a letter first), as the dock holds the service of every action it is handed and the broker every
+ * service it loads a plugin of or takes evidence for (`valid_app`).
+ */
+const ACCOUNT = accountNamePattern;
+const SERVICE = appNamePattern;
 const METHOD = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
 const HEX = /^(?:[0-9a-f]{2})*$/;
 export const MAX_ACTIONS = 16;
@@ -62,13 +71,14 @@ export const MAX_SAID = 64 * 1024;
 export const toHex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 export const fromHex = (hex: string): Uint8Array => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 export const isAccount = (said: unknown): said is string => typeof said === "string" && ACCOUNT.test(said);
+const isService = (said: unknown): said is string => typeof said === "string" && SERVICE.test(said);
 
 /** The actions of a request, read strictly; undefined: not actions. */
 export const actionsOf = (said: unknown): WireAction[] | undefined => {
     if (!Array.isArray(said) || said.length === 0 || said.length > MAX_ACTIONS) return undefined;
     const out: WireAction[] = [];
     for (const one of said as Partial<WireAction>[]) {
-        if (!one || !isAccount(one.sender) || !isAccount(one.service) || typeof one.method !== "string" || !METHOD.test(one.method)) return undefined;
+        if (!one || !isAccount(one.sender) || !isService(one.service) || typeof one.method !== "string" || !METHOD.test(one.method)) return undefined;
         if (typeof one.data !== "string" || !HEX.test(one.data) || one.data.length > 2 * MAX_DATA) return undefined;
         out.push({ sender: one.sender, service: one.service, method: one.method, data: one.data });
     }
@@ -109,7 +119,7 @@ export const answerOf = (said: unknown): WireAnswer => {
         if (!Array.isArray(v.val) || v.val.length === 0 || v.val.length > MAX_ACTIONS) return not;
         const actions: WireAction[] = [];
         for (const one of v.val as { sender?: unknown; service?: unknown; method?: unknown; rawData?: unknown }[]) {
-            if (!one || !isAccount(one.service) || typeof one.method !== "string" || !METHOD.test(one.method) || !(one.rawData instanceof Uint8Array) || one.rawData.length > MAX_DATA) return not;
+            if (!one || !isService(one.service) || typeof one.method !== "string" || !METHOD.test(one.method) || !(one.rawData instanceof Uint8Array) || one.rawData.length > MAX_DATA) return not;
             // (The sender is the host's to write, where it knows the parent: the dock's unwind does. What the plugin wrote is dropped.)
             actions.push({ sender: "", service: one.service, method: one.method, data: toHex(one.rawData) });
         }
@@ -120,7 +130,7 @@ export const answerOf = (said: unknown): WireAnswer => {
         if (!set || !Array.isArray(set.keys) || set.keys.length > 32 || typeof set.needed !== "number" || !Number.isInteger(set.needed)) return not;
         const keys: { service: string; data: string }[] = [];
         for (const key of set.keys as { verifyService?: unknown; rawData?: unknown }[]) {
-            if (!key || !isAccount(key.verifyService) || !(key.rawData instanceof Uint8Array) || key.rawData.length > 1024) return not;
+            if (!key || !isService(key.verifyService) || !(key.rawData instanceof Uint8Array) || key.rawData.length > 1024) return not;
             keys.push({ service: key.verifyService, data: toHex(key.rawData) });
         }
         return { kind: "keys", keys, needed: set.needed };

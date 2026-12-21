@@ -29,10 +29,11 @@
 //! ASKS NOBODY AND DOES NOTHING: it is answered from what the plugin holds
 //! in memory, and answered again when that changes.
 //!
-//! BEFORE THE SEED IS OPEN on the device (`unlock`), and while the account
-//! signed in is not the one whose seed is open, `status` is answered and
-//! every other field fails with [`LOCKED`]; the open query is answered
-//! again when the seed is opened.
+//! BEFORE THE SEED IS OPEN on the device (`unlock`), `status` is answered
+//! and every other field fails with [`LOCKED`]; the open query is answered
+//! again when the seed is opened. An account that is signed in to an
+//! instance where another's seed was open is in that state: the seed is
+//! dropped at its sign-in.
 //!
 //! THE TWO LISTS, `conversations` (those the person accepted or began) and
 //! `requests` (those of somebody the person has not accepted), have the
@@ -69,6 +70,16 @@
 //! that is on its way to the chain (`sending`); `followed`: the node sends
 //! this plugin the service's events now, so what others send arrives by
 //! itself.
+//!
+//! AN ANSWER THAT IS TOO LARGE. One item carries at most
+//! `psibase_client_plugin::live::MAX_ITEM_BYTES` (8 MiB). Where a query's
+//! answer would not fit, the field whose answer is the largest fails with
+//! [`TOO_MUCH`], and then the next largest, until what is left fits. A
+//! field is answered whole or it is that failure: nothing is ever cut,
+//! the other fields are answered, and the query stays open. The two
+//! lists, `conversation` and `messages` can fail so (a page is at most
+//! [`MAX_PAGE`] rows, so it takes a query of many of them); `status` and
+//! `knocks` cannot.
 
 use psio::{PsszPack, PsszUnpack, ToPsszSchema};
 
@@ -82,8 +93,12 @@ pub const MAX_PAGE: usize = 100;
 pub const DEFAULT_PAGE: usize = 30;
 
 /// How every field but `status` fails while the seed of the signed-in
-/// account is not open on this device.
-pub const LOCKED: &str = "locked";
+/// account is not open on this device: the word the calls fail with.
+pub const LOCKED: &str = crate::LOCKED;
+
+/// How a field fails where the query's answer is more than one item
+/// carries with it. The words are for a person.
+pub const TOO_MUCH: &str = "too much to show";
 
 /// How a query ENDS when the plugin cannot complete its answer: the answer
 /// still lacked what the plugin had already read for it. It is a fault of

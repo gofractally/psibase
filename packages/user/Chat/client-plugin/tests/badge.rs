@@ -652,7 +652,7 @@ fn while_the_seed_is_not_open_the_badge_is_nothing_and_opening_it_says_what_wait
 }
 
 #[test]
-fn another_account_signed_in_is_told_nothing_of_the_account_whose_seed_is_open() {
+fn another_account_signed_in_is_told_nothing_of_the_account_whose_seed_was_open() {
     let world = World::new();
     let (alice, _others) = alice_who_knows(&world, &[BOBBY]);
     mail(
@@ -672,12 +672,18 @@ fn another_account_signed_in_is_told_nothing_of_the_account_whose_seed_is_open()
     );
     assert_eq!(heard(&world, &alice), [of(1, &[&first])]);
 
-    // CAROL IS SIGNED IN to the same instance, which still holds alice's open seed and her conversations.
+    // CAROL IS SIGNED IN to the same instance: alice's seed, which was open, is dropped there and then
+    // (the guard of a sign-in), and carol is told what the plugin knows of carol: nothing.
     alice.on(|host| host.sign_in(CAROL));
     assert_eq!(raised(&alice), [Badge::default()]);
     assert_eq!(badge(&alice), Badge::default());
-    // ALICE AGAIN: her badge is what it was, and is said to her as her first.
+    // ALICE AGAIN: HER SEED IS NOT OPEN ANY MORE, so nothing is said of what waits for her, as at a
+    // first use of the device.
     alice.on(|host| host.sign_in(ALICE));
+    assert_eq!(raised(&alice), [Badge::default()]);
+    assert_eq!(badge(&alice), Badge::default());
+    // She opens it: the device kept what she had not read, and her badge is what it was.
+    alice.unlock();
     assert_eq!(raised(&alice), [of(1, &[&first])]);
     assert_eq!(badge(&alice), of(1, &[&first]));
 }
@@ -736,4 +742,132 @@ fn the_badge_is_answered_to_chats_own_view_and_declared_as_a_page_is_handed_it()
         .expect("the plugin declares `badge_changed` among its events");
     let (text, _) = pssz_to_json::<psio::IJson>(&schema, arguments, &event).unwrap();
     assert_eq!(text, format!(r#"{{"badge":{value}}}"#));
+}
+
+// ------------------------------------------------ accounts, by their names
+
+/// An account whose number does not read back (the text of its number is `#...`), and a second one.
+const LONG: &str = "barnaby-longname-7302";
+const LONGER: &str = "clement-longname-5503";
+/// Alice's place taken by an account of that kind.
+const LONG_ALICE: &str = "alexandra-longname-4821";
+
+/// Every `account_names` this device's plugin asked its host: the numbers of each.
+fn names_asked(peer: &Peer) -> Vec<Vec<u64>> {
+    peer.on(|host| host.name_calls.clone())
+}
+
+#[test]
+fn a_notice_of_a_conversation_of_two_is_titled_with_the_other_accounts_name() {
+    for me in [ALICE, LONG_ALICE] {
+        assert!(name(account(LONG)).starts_with('#') && name(account(LONGER)).starts_with('#'));
+        let world = World::new();
+        let alice = world.member(me);
+        let _others: Vec<Peer> = [BOBBY, LONG, LONGER]
+            .iter()
+            .map(|name| world.member(name))
+            .collect();
+        for name in [BOBBY, LONG, LONGER] {
+            alice.open_dm(name);
+        }
+        world.settle(&[&alice]);
+        raised(&alice);
+        // (Nothing waits: no account is asked for.)
+        assert_eq!(
+            (badge(&alice), names_asked(&alice)),
+            (Badge::default(), Vec::new())
+        );
+
+        // TWO WRITE whose numbers do not read back, and one whose number is its name: each notice is
+        // titled with the NAME. The host was asked once, for the two together: the badge is looked at as
+        // each mail comes, and a name that is had is not asked for again.
+        for (n, name) in [LONG, LONGER, BOBBY].iter().enumerate() {
+            mail(
+                &world,
+                name,
+                me,
+                id([0, 0, n as u8 + 1], n as u8 + 1),
+                THEN_MS + (n as u64 + 1) * 1_000,
+                text("Hello"),
+            );
+        }
+        let told = heard(&world, &alice);
+        let titles = |badge: &Badge| -> Vec<String> {
+            badge
+                .notices
+                .iter()
+                .map(|notice| notice.title.clone())
+                .collect()
+        };
+        let mut two = vec![account(LONG), account(LONGER)];
+        two.sort();
+        assert_eq!(
+            (
+                titles(told.last().expect("a badge")),
+                titles(&badge(&alice)),
+                names_asked(&alice)
+            ),
+            (
+                vec![BOBBY.to_string(), LONGER.to_string(), LONG.to_string()],
+                vec![BOBBY.to_string(), LONGER.to_string(), LONG.to_string()],
+                vec![two]
+            )
+        );
+    }
+}
+
+#[test]
+fn a_host_that_names_no_account_fails_the_badge_that_had_one_to_name_and_no_other() {
+    for me in [ALICE, LONG_ALICE] {
+        let world = World::new();
+        let alice = world.member(me);
+        let _others: Vec<Peer> = [BOBBY, LONG]
+            .iter()
+            .map(|name| world.member(name))
+            .collect();
+        for name in [BOBBY, LONG] {
+            alice.open_dm(name);
+        }
+        world.settle(&[&alice]);
+        raised(&alice);
+        alice.on(|host| host.names_fail = Some("this host names no account".to_string()));
+
+        // An account whose number is its name writes: the badge is said, and the host is not asked.
+        mail(
+            &world,
+            BOBBY,
+            me,
+            id([0, 0, 1], 1),
+            THEN_MS + 1_000,
+            text("Hello"),
+        );
+        let told = heard(&world, &alice);
+        assert_eq!(
+            (
+                told.last().map(|badge| badge.notices[0].title.clone()),
+                names_asked(&alice)
+            ),
+            (Some(BOBBY.to_string()), Vec::new())
+        );
+        // One whose number does not read back writes: nothing is raised, and the badge fails with the
+        // host's words. No notice says the text of a number in a name's place.
+        mail(
+            &world,
+            LONG,
+            me,
+            id([0, 0, 2], 2),
+            THEN_MS + 2_000,
+            text("Hello"),
+        );
+        let told = heard(&world, &alice);
+        let failed = alice
+            .try_call::<_, Badge>("badge", ())
+            .err()
+            .unwrap_or_default();
+        assert_eq!(
+            (told, failed.contains("this host names no account")),
+            (Vec::new(), true),
+            "{failed}"
+        );
+    }
 }

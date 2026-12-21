@@ -1,19 +1,26 @@
-//! ANOTHER ACCOUNT SIGNS IN WHILE A SEED IS OPEN. What the plugin holds is the account's whose seed
-//! was opened, whoever signs in afterwards. Every method that answers or changes what is held
-//! refuses the other account with `locked`, as the queries do (`tests/live.rs`); `status` says who
-//! is signed in and no more; the card is a locked device's; a knock is said to the account it came
-//! for. No node and no broker: a host is played here (`common`).
+//! ANOTHER ACCOUNT SIGNS IN WHILE A SEED IS OPEN. The seed is dropped there and then: its keys and
+//! what was opened under them leave the plugin's memory, and nothing runs under them while the other
+//! account is signed in. That account is as on a device whose seed is not open (its status, its
+//! card), a knock is said to the account it came for, and every method that answers or changes an
+//! account's chat data refuses it with `locked` until it opens its own seed. The first account,
+//! signed in again, opens its seed as at a first use. No node and no broker: a host is played here
+//! (`common`).
+//!
+//! NO HOST DOES THIS TODAY: an instance has one user for its whole life, and `login` is its first
+//! message, sent once. The kit signs a second account into one instance (`Host::sign_in`) to hold the
+//! plugin to its own guard.
 //!
 //! EVERY TEST IS PLAYED TWICE ([`both`]): the account whose seed is open has a name whose number
 //! gives the name back, and one that is hashed. The accounts are told apart by their numbers.
 
 mod common;
 
-use chat_client_api::{OutAttachment, OutPicture, PeerOut, Presence, Status};
-use common::{account, name, Peer, Prepared, World, VIEW};
+use chat_client_api::{ConvLine, OutAttachment, OutPicture, PeerOut, Presence, Status};
+use common::{account, name, seed, Peer, Prepared, World, VIEW};
 use psibase_client_plugin::card::Card;
 use psibase_client_plugin::live::Live;
-use psibase_client_plugin::Page;
+use psibase_client_plugin::store::Store;
+use psibase_client_plugin::{Connection, Page};
 use serde_json::json;
 
 const READABLE: &str = "alice-4821";
@@ -110,6 +117,7 @@ locked! {
     publish_keys: |_s| ();
     sync: |_s| ();
     refresh: |_s| ();
+    opened: |s| (s.conv.clone(),);
     conversations: |_s| (Page::first(5),);
     attachment: |s| (s.conv.clone(), s.line.clone(), 0u32);
     send_text: |s| (s.conv.clone(), "Hi".to_string(), None::<String>, Vec::<OutAttachment>::new());
@@ -147,10 +155,10 @@ locked! {
 }
 
 #[test]
-fn the_status_says_who_is_signed_in_and_how_introductions_travel_and_no_more() {
+fn the_status_is_that_of_a_device_whose_seed_is_not_open() {
     both(|user| {
         let scene = Scene::new(user);
-        // (What there was to tell: the first account's seed is open, its keys are on the chain.)
+        // (What there was to tell: the first account's seed was open, its keys are on the chain.)
         assert_eq!(
             (
                 scene.me.status(),
@@ -187,48 +195,149 @@ fn the_card_is_the_card_of_a_device_whose_seed_is_not_open() {
     });
 }
 
+/// The knock Carol's page is to send after she wrote to `to`, who has no chat key: as `peer_in` takes it.
+fn knock_for(carol: &Peer, to: &str) -> (String, String, Vec<u8>) {
+    let conv = carol.open_dm(to);
+    carol.send(&conv, "Do you have Chat?");
+    let out: Vec<PeerOut> = carol.call("knocks_out", ());
+    (CAROL.to_string(), CID.to_string(), out[0].bytes.clone())
+}
+
 #[test]
-fn a_knock_is_said_to_the_account_it_came_for_and_answered_with_nothing_of_the_open_seed() {
+fn a_knock_at_the_account_signed_in_is_noted_and_not_answered_with_the_keys_that_were_open() {
     both(|user| {
         let world = World::new();
         let me = world.member(user);
         let carol = world.member(CAROL);
         world.account(DANA);
-        // Carol writes to Dana, who has no chat key: one knock leaves.
-        let conv = carol.open_dm(DANA);
-        carol.send(&conv, "Do you have Chat?");
-        let out: Vec<PeerOut> = carol.call("knocks_out", ());
-        let knock = (CAROL.to_string(), CID.to_string(), out[0].bytes.clone());
-
-        // Dana signs in on the first account's device, and her page hands the knock in.
+        let knock = knock_for(&carol, DANA);
+        // Dana signs in on the first account's device, and her page hands the knock in. It is said to
+        // her, and it is NOT ANSWERED: a welcome signed with the keys that were open here would say
+        // that Dana has a chat key.
         me.on(|host| host.sign_in(DANA));
+        // (A query of her page's is open: the knock is said by it too.)
         let field = Prepared::new("{ knocks }");
         let query = field.request("{}");
         let request = me.on(move |host| host.open("chat", VIEW, query));
         me.done("peer_in", knock);
-        // It is said to her, by the open query.
-        let said: Vec<Live> = me.on(move |host| host.items(request));
-        assert_eq!(
-            said.last().map(|item| field.read(&item.answer)),
-            Some(json!({"data": {"knocks": [worded(CAROL)]}}))
-        );
-        // AND IT IS NOT ANSWERED: the keys that are open here are the first account's, and a welcome
-        // signed with them would say that Dana has a chat key.
+        // It is said to her, by the open query, AND IT IS NOT ANSWERED.
         let welcomes = me.on(|host| {
             host.events
                 .iter()
                 .filter(|(name, _)| name == "peer_send")
                 .count()
         });
-        assert_eq!(welcomes, 0);
+        let said: Vec<Live> = me.on(move |host| host.items(request));
+        assert_eq!(
+            (said.last().map(|item| field.read(&item.answer)), welcomes),
+            (Some(json!({"data": {"knocks": [worded(CAROL)]}})), 0)
+        );
 
-        // The first account signs in again: nobody knocked at it.
+        // The first account signs in again: nobody knocked at it, and the open query says so.
         let owner = user.to_string();
         me.on(move |host| host.sign_in(&owner));
         let said: Vec<Live> = me.on(move |host| host.items(request));
         assert_eq!(
             said.last().map(|item| field.read(&item.answer)),
             Some(json!({"data": {"knocks": []}}))
+        );
+    });
+}
+
+#[test]
+fn a_knock_is_said_to_the_account_it_came_for_and_is_kept_when_the_seed_is_dropped() {
+    both(|user| {
+        let world = World::new();
+        // (The first account's seed is open and its keys are not on the chain yet: who writes to it knocks.)
+        let me = world.device(user);
+        let carol = world.member(CAROL);
+        world.account(DANA);
+        me.done("peer_in", knock_for(&carol, user));
+        // Dana signs in: nobody knocked at her. The first account signs in again: its knock is still said.
+        // (As the query `knocks` says it to the account signed in.)
+        let knocks = |me: &Peer| me.answer("{ knocks }")["data"]["knocks"].clone();
+        me.on(|host| host.sign_in(DANA));
+        let danas = knocks(&me);
+        let owner = user.to_string();
+        me.on(move |host| host.sign_in(&owner));
+        assert_eq!((danas, knocks(&me)), (json!([]), json!([worded(CAROL)])));
+    });
+}
+
+/// What `conversations` fails with, for the account that is signed in now.
+fn refused(me: &Peer) -> Option<String> {
+    me.try_call::<_, Connection<ConvLine>>("conversations", (Page::first(5),))
+        .err()
+}
+
+#[test]
+fn the_seed_is_dropped_when_another_account_signs_in() {
+    both(|user| {
+        let world = World::new();
+        let me = world.member(user);
+        let bobby = world.member(BOBBY);
+        world.account(DANA);
+        let conv = me.open_dm(BOBBY);
+        me.send(&conv, "For my eyes");
+        world.settle(&[&me, &bobby]);
+
+        // DANA SIGNS IN on the first account's device. A call of hers: locked.
+        me.on(|host| host.sign_in(DANA));
+        assert_eq!(refused(&me).as_deref(), Some("locked"));
+
+        // THE FIRST ACCOUNT SIGNS IN AGAIN: its seed is not open. It opens it as at a first use.
+        let owner = user.to_string();
+        me.on(move |host| host.sign_in(&owner));
+        assert_eq!(
+            (me.status().unlocked, refused(&me)),
+            (
+                false,
+                Some("locked: the chat seed has not been opened on this device yet".to_string())
+            )
+        );
+    });
+}
+
+#[test]
+fn nothing_is_taken_in_under_the_seed_that_was_open() {
+    both(|user| {
+        let world = World::new();
+        let me = world.member(user);
+        let carol = world.member(CAROL);
+        // (Dana has Chat, on a device of her own.)
+        let _danas = world.member(DANA);
+        me.on(|host| host.sign_in(DANA));
+
+        // WHILE DANA IS SIGNED IN a mail comes for her, and the node sends this device its event. Nothing
+        // takes it in under the seed that was open: no acknowledgement of it is owed here, and the page
+        // is not asked to send one.
+        let asked = me.on(|host| host.heard("sync_wanted"));
+        let with_dana = carol.open_dm(DANA);
+        carol.send(&with_dana, "For Dana");
+        assert_eq!(
+            me.on(|host| (host.pump(), host.heard("sync_wanted"))),
+            (true, asked)
+        );
+    });
+}
+
+#[test]
+fn an_unlock_that_another_accounts_sign_in_overtook_opens_nothing() {
+    both(|user| {
+        let world = World::new();
+        world.account(user);
+        world.account(DANA);
+        let me = Peer::start(&world.chain, user, Store::default());
+        // The first account's page asks for its seed to be opened. While the store is read for it,
+        // Dana signs in: nothing is opened, for either of them.
+        let owner = user.to_string();
+        let opened = me.on(move |host| {
+            host.sign_in_at_read = Some(DANA.to_string());
+            host.raw("unlock", psio::to_pssz(&(seed(&owner),)))
+        });
+        assert_eq!(
+            (opened.err(), me.status().unlocked),
+            (Some("locked".to_string()), false)
         );
     });
 }

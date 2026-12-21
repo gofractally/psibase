@@ -67,6 +67,11 @@ pub const MAX_PRESENCE: usize = 64;
 /// What every method of calls answers today.
 pub const NOT_BUILT: &str = "not built yet";
 
+/// How a method fails while the seed that was opened in this instance last
+/// is another account's than the one signed in (see WHOSE, above the
+/// interface).
+pub const LOCKED: &str = "locked";
+
 /// `MessageLine::kind`
 pub mod kind {
     pub const TEXT: &str = "text";
@@ -456,15 +461,22 @@ pub struct CallPeer {
     pub verified: bool,
 }
 
-// WHOSE. What the plugin holds is the account's whose seed was opened on
-// this device, whoever signs in afterwards. While the seed that is open is
-// another account's than the one signed in (the two by their numbers),
-// every method that answers or changes what is held fails with `locked`
-// ([`live::LOCKED`]), as the queries do. `status` then says who is signed
-// in and how introductions travel, and no more; `card` is the card of a
-// device whose seed is not open; the query's `knocks` are the account's own;
-// `peer_in` notes a knock at the account and takes nothing else. Where no seed is
-// open, each method says what it always said.
+// WHOSE. A seed is the account's that opened it (`unlock`). No host
+// signs a second account into a live instance today (an instance has one
+// user, and `login` is its first message, sent once): the plugin does
+// not lean on that. Should ANOTHER account be signed in to this
+// instance (the two told apart by their numbers), the seed is dropped
+// there and then: its keys and all that was opened under them leave the
+// plugin, and nothing is sent or taken in under them. To the account
+// signed in, every method that answers or changes an account's chat
+// data fails with `locked` ([`LOCKED`]) until it opens a seed of its
+// own; `status` and `card` are those of a device whose seed is not
+// open; the query's `knocks` are the knocks at that account; `peer_in`
+// notes a knock at it and takes nothing else. The first account, signed in
+// again, opens its seed as at a first use. Where no seed was opened,
+// each method says what it always said. A live query's fields fail the
+// same way ([`live`]), and an open query is answered again at each
+// sign-in.
 interface! {
     pub trait Api = "chat" {
         fn login(user: String, service: String, chain: String);

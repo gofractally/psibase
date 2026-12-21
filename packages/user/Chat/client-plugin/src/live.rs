@@ -26,12 +26,27 @@
 //! (`opened`, `refresh`: `engine::refresh`), and what that brings is said
 //! here as an event's would be.
 //!
+//! AN ACCOUNT IS SAID BY ITS NAME in every answer (`crate::names`). The
+//! bytes of an item go to the view as they are, so nobody after this
+//! plugin spells an account. A pass of the query writes each account by
+//! the spelling the host gave; the hashed accounts it had none for are
+//! asked of the host, all together, and the query is run again
+//! ([`evaluate`]): NO ITEM IS SENT BEFORE THE HOST HAS ANSWERED, so a view
+//! is never shown the text of a number and then the name. An account the
+//! host has no name for is said by the text of its number, and is asked
+//! again when the query is next evaluated.
+//!
 //! Nothing here reads a clock or starts a timer.
 
+use crate::api::live::TOO_MUCH;
 use crate::engine::{self, hex};
-use crate::{query, store};
+use crate::query::Asked;
+use crate::{names, query, store};
+use chat_core::wire::Account;
 use chat_core::Id;
-use psibase_client_plugin::{self as pcp, host, live::Live, Error, Result, Signal};
+use psibase_client_plugin::live::{Live, MAX_ITEM_BYTES};
+use psibase_client_plugin::{self as pcp, host, Error, Result, Signal};
+use psio::graphql::Limits;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -106,36 +121,139 @@ pub async fn serve(query: Vec<u8>) -> Result<Live> {
     pcp::live::serve(&changed, || evaluate(&query, &reader)).await
 }
 
+/// What an item is beside its answer, packed.
+fn head() -> usize {
+    psio::to_pssz(&Live::default()).len()
+}
+
+/// Whether an answer is more than one item carries. (The dispatcher stops
+/// writing where it has more, and says so.)
+fn too_large(answer: &[u8]) -> bool {
+    let stopped = answer.split_first().is_some_and(|(refusal, why)| {
+        *refusal == 1 && why == psio::graphql::exec::TOO_LARGE.0.as_bytes()
+    });
+    stopped || answer.len() > MAX_ITEM_BYTES - head()
+}
+
+/// The fields of a query, the one with the largest answer LAST: how much
+/// each is of the answer is measured, by answering it alone.
+fn by_size(
+    query: &[u8],
+    user: &str,
+    device: &Option<String>,
+    reader: &Rc<RefCell<query::Reader>>,
+    fields: BTreeSet<Asked>,
+) -> Vec<Asked> {
+    let whole = Limits {
+        max_response_bytes: usize::MAX,
+        ..Limits::default()
+    };
+    let mut sized: Vec<(usize, Asked)> = fields
+        .into_iter()
+        .map(|one| {
+            let root = query::Root::only(
+                user.to_string(),
+                device.clone(),
+                reader.clone(),
+                one.clone(),
+            );
+            (
+                psio::graphql::service::answer(&root, query, &whole).len(),
+                one,
+            )
+        })
+        .collect();
+    // (By size, then by the field itself: the same order whenever it is asked.)
+    sized.sort();
+    sized.into_iter().map(|(_, one)| one).collect()
+}
+
 /// One answer: the query run over what is held. A resolver cannot wait,
 /// so what the query shows and is not in memory (a locked device's id, the
-/// chunks of a conversation's lines) is noted by the resolver, read here,
-/// and the query is run again, until a run lacks nothing.
+/// chunks of a conversation's lines, the spelling of a hashed account) is
+/// noted by the resolver, read or asked for here, and the query is run
+/// again, until a run lacks nothing.
+///
+/// AN ANSWER THAT IS MORE THAN ONE ITEM CARRIES is never sent, and never
+/// cut: the field whose answer is the largest fails with [`TOO_MUCH`],
+/// then the next largest, until what is left fits. The other fields are
+/// answered whole.
 async fn evaluate(query: &[u8], reader: &Rc<RefCell<query::Reader>>) -> Result<Live> {
     let user = host::user();
-    let limits = psio::graphql::Limits::default();
+    let limits = Limits {
+        max_response_bytes: MAX_ITEM_BYTES,
+        ..Limits::default()
+    };
+    let whole = Limits {
+        max_response_bytes: usize::MAX,
+        ..Limits::default()
+    };
     let mut device = None;
     // What this evaluation read for the query: each chunk once.
     let mut given: BTreeSet<(Id, u32)> = BTreeSet::new();
+    // The hashed accounts this evaluation asked the host to spell: each once.
+    let mut asked: BTreeSet<Account> = BTreeSet::new();
+    // The fields that fail since the answer is too large with them, and those that can still be made
+    // to (the largest last).
+    let mut refused: BTreeSet<Asked> = BTreeSet::new();
+    let mut largest: Option<Vec<Asked>> = None;
     // BEFORE ANYTHING IS READ: what was read of a conversation stands unless THAT conversation changed.
     reader.borrow_mut().look();
     loop {
-        let root = query::Root::new(user.clone(), device.clone(), reader.clone());
+        names::begin();
+        let root = query::Root::new(
+            user.clone(),
+            device.clone(),
+            reader.clone(),
+            refused.clone(),
+        );
         let answer = psio::graphql::service::answer(&root, query, &limits);
-        let chunks = root.wanted.take();
-        if !root.wants_device.get() && chunks.is_empty() {
-            return Ok(Live {
-                block: 0,
-                pending: root.pending.get(),
-                followed: FOLLOWED.get(),
-                answer,
-            });
+        let mut wants_device = root.wants_device.get();
+        let mut chunks = root.wanted.take();
+        let mut unnamed = names::wanted(&mut asked);
+        if !wants_device && chunks.is_empty() && unnamed.is_empty() {
+            if !too_large(&answer) {
+                return Ok(Live {
+                    block: 0,
+                    pending: root.pending.get(),
+                    followed: FOLLOWED.get(),
+                    answer,
+                });
+            }
+            if largest.is_none() {
+                // (Where the dispatcher stopped, the fields after that were not asked for: all of
+                // them once, and what they lack is read before anything is measured.)
+                names::begin();
+                let all = query::Root::new(
+                    user.clone(),
+                    device.clone(),
+                    reader.clone(),
+                    BTreeSet::new(),
+                );
+                psio::graphql::service::answer(&all, query, &whole);
+                wants_device = all.wants_device.get();
+                chunks = all.wanted.take();
+                unnamed = names::wanted(&mut asked);
+                if !wants_device && chunks.is_empty() && unnamed.is_empty() {
+                    largest = Some(by_size(query, &user, &device, reader, all.asked.take()));
+                }
+            }
+            if let Some(largest) = largest.as_mut() {
+                match largest.pop() {
+                    Some(field) => refused.insert(field),
+                    // (No field is left to fail: what is always answered is too large alone.)
+                    None => return Err(Error::new(TOO_MUCH)),
+                };
+                continue;
+            }
         }
-        // A PASS IS GIVEN WHAT IT LACKED AND WAS NOT GIVEN BEFORE: the device's row, once, and each chunk,
-        // once. A pass that lacks nothing but what an earlier one was given can be given nothing: the query
+        // A PASS IS GIVEN WHAT IT LACKED AND WAS NOT GIVEN BEFORE: the device's row, once, each chunk, once,
+        // and what the host says of each account, once (one it has no name for is not asked for again here,
+        // and is no lack). A pass that lacks nothing but what an earlier one was given can be given nothing: the query
         // would be run for ever to the same end, so the evaluation ENDS, failing with words a view can show
         // (`STUCK`). Nothing counts the passes: as long as each is given something new the query is run again.
         let mut progress = false;
-        if root.wants_device.get() && device.is_none() {
+        if wants_device && device.is_none() {
             // (`status`, where the seed is not open: the device's id is kept from the first unlock on, in
             // one row of this device's own table.)
             device = Some(
@@ -163,8 +281,31 @@ async fn evaluate(query: &[u8], reader: &Rc<RefCell<query::Reader>>) -> Result<L
             }
             progress = true;
         }
+        if !unnamed.is_empty() {
+            // (All of one pass together: one call of the host for every 64.)
+            names::learn(unnamed).await?;
+            progress = true;
+        }
         if !progress {
             return Err(Error::new(crate::api::live::STUCK));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_item_is_its_answer_and_a_head_of_one_size() {
+        for size in [0usize, 1, 1000] {
+            let item = Live {
+                block: 7,
+                pending: true,
+                followed: true,
+                answer: vec![9; size],
+            };
+            assert_eq!(psio::to_pssz(&item).len(), head() + size);
         }
     }
 }

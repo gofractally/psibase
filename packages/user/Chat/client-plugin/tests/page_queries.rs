@@ -6,8 +6,9 @@
 //! says.
 //!
 //! EVERY SESSION IS PLAYED TWICE ([`both`]): signed in with a name whose number gives the name back
-//! (`readable`), and with one that is hashed (`hashed`: the plugin words that account as `#` and 13
-//! characters, not as it was typed). The page's tests read both, and must know the person in each.
+//! (`readable`), and with one that is hashed (`hashed`: the text of that account's number is `#` and
+//! 13 characters, not what was typed; an answer says the account by its NAME, which the host gives for
+//! the number). The page's tests read both, and must know the person in each.
 
 mod common;
 
@@ -31,7 +32,7 @@ const BOBBY: &str = "bobby-7302";
 const CAROL: &str = "carol-5503";
 const DANA: &str = "dana-6614";
 
-/// How the plugin words an account: its number's own text.
+/// The text of an account's number. (An answer says an account by its name.)
 fn worded(user: &str) -> String {
     name(account(user))
 }
@@ -168,7 +169,7 @@ fn the_pages_standing_query_and_its_answers() {
             ),
         );
         let (item, says) = standing.last(&me);
-        assert_eq!(says["data"]["knocks"], json!([worded(BOBBY)]));
+        assert_eq!(says["data"]["knocks"], json!([BOBBY]));
         assert_eq!(says["data"]["status"]["unlocked"], json!(false));
         kept(&format!("standing.{kind}.knocked.answer"), &item.answer);
     });
@@ -228,8 +229,8 @@ fn the_pages_two_lists_by_pages_and_their_answers() {
         let (item, says) = list.last(&me);
         let page = &says["data"]["conversations"];
         assert_eq!(page["edges"][0]["node"]["conv"], json!(with_carol));
-        assert_eq!(page["edges"][0]["node"]["peer"], json!(worded(CAROL)));
-        assert_eq!(page["edges"][0]["node"]["lastFrom"], json!(worded(user)));
+        assert_eq!(page["edges"][0]["node"]["peer"], json!(CAROL));
+        assert_eq!(page["edges"][0]["node"]["lastFrom"], json!(user));
         assert_eq!(page["edges"][1]["node"]["conv"], json!(with_bobby));
         assert_eq!(page["edges"].as_array().unwrap().len(), 2);
         assert_eq!(page["pageInfo"]["hasNextPage"], json!(false));
@@ -242,7 +243,7 @@ fn the_pages_two_lists_by_pages_and_their_answers() {
         let page = &says["data"]["requests"];
         assert_eq!(page["edges"][0]["node"]["conv"], json!(from_dana));
         assert_eq!(page["edges"][0]["node"]["request"], json!(true));
-        assert_eq!(page["edges"][0]["node"]["lastFrom"], json!(worded(DANA)));
+        assert_eq!(page["edges"][0]["node"]["lastFrom"], json!(DANA));
         assert_eq!(page["edges"][0]["node"]["unread"], json!(1));
         assert_eq!(page["edges"].as_array().unwrap().len(), 1);
         kept(&format!("requests.{kind}.answer"), &item.answer);
@@ -360,13 +361,13 @@ fn the_pages_conversation_query_and_its_answers() {
         assert_eq!(info["members"][0]["account"], json!(DANA));
         kept(&format!("conversation.{kind}.asked.answer"), &item.answer);
 
-        // THE CONVERSATION WITH ONESELF: its one member is the account itself, as the plugin words it.
+        // THE CONVERSATION WITH ONESELF: its one member is the account itself, by its name.
         let notes = me.open_dm(user);
         let (open_notes, request) = open(&me, CONVERSATION, &json!({"conv": notes}));
         kept(&format!("conversation.{kind}.self.request"), &request);
         let (item, says) = open_notes.last(&me);
         let info = &says["data"]["conversation"];
-        assert_eq!(info["members"][0]["account"], json!(worded(user)));
+        assert_eq!(info["members"][0]["account"], json!(user));
         assert_eq!(info["members"].as_array().unwrap().len(), 1);
         assert_eq!(info["title"], json!("Notes to self"));
         kept(&format!("conversation.{kind}.self.answer"), &item.answer);
@@ -386,7 +387,7 @@ fn the_pages_conversation_query_and_its_answers() {
         let (item, says) = open_group.last(&me);
         let info = &says["data"]["conversation"];
         assert_eq!(info["group"], json!(true));
-        assert_eq!(info["admin"], json!(worded(user)));
+        assert_eq!(info["admin"], json!(user));
         let members: Vec<&str> = info["members"]
             .as_array()
             .unwrap()
@@ -396,7 +397,7 @@ fn the_pages_conversation_query_and_its_answers() {
         // (In the order of the accounts' numbers, which is not the alphabet's: compared as a set.)
         let mut sorted = members.clone();
         sorted.sort_unstable();
-        let mut expected = vec![worded(user), BOBBY.to_string(), CAROL.to_string()];
+        let mut expected = vec![user.to_string(), BOBBY.to_string(), CAROL.to_string()];
         expected.sort_unstable();
         assert_eq!(sorted, expected);
         kept_but_ids(
@@ -500,18 +501,13 @@ fn the_pages_thread_query_by_pages_and_its_answers() {
         );
         assert_eq!(
             of("from"),
-            vec![
-                json!(worded(user)),
-                json!(BOBBY),
-                json!(BOBBY),
-                json!(worded(user))
-            ]
+            vec![json!(user), json!(BOBBY), json!(BOBBY), json!(user)]
         );
         assert_eq!(edges[1]["node"]["replyTo"], edges[0]["node"]["id"]);
         assert_eq!(edges[1]["node"]["replyPreview"], json!("one"));
         assert_eq!(
             edges[1]["node"]["reactions"],
-            json!([{"emoji": "+1", "by": [worded(user)]}])
+            json!([{"emoji": "+1", "by": [user]}])
         );
         assert_eq!(
             edges[2]["node"]["attachments"],
@@ -598,7 +594,7 @@ fn the_pages_thread_query_by_pages_and_its_answers() {
         assert_eq!(line["kind"], json!("group"));
         assert_eq!(line["note"], json!("created"));
         assert_eq!(line["text"], json!("Garden"));
-        assert_eq!(line["from"], json!(worded(user)));
+        assert_eq!(line["from"], json!(user));
         kept_but_ids(
             &format!("messages.{kind}.group.answer"),
             &query,

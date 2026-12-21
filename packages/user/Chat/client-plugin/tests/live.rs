@@ -10,10 +10,11 @@
 
 mod common;
 
+use chat_client_api::live::TOO_MUCH;
 use chat_client_api::{ConvLine, PeerOut, Status};
 use common::{account, name, seed, Peer, Prepared, World, NO_ANSWER, VIEW};
 use psibase_client_plugin::host::Action;
-use psibase_client_plugin::live::Live;
+use psibase_client_plugin::live::{Live, MAX_ITEM_BYTES};
 use psibase_client_plugin::store::Store;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -25,9 +26,24 @@ const CAROL: &str = "carol-5503";
 const DANA: &str = "dana-6614";
 const ERIN: &str = "erin-2290";
 
-/// How the plugin words an account: its number's own text.
+/// Two accounts more whose numbers do not read back: the text of each number is `#...`, which is no name.
+const LONG: &str = "barnaby-longname-7302";
+const LONGER: &str = "clement-longname-5503";
+
+/// How the plugin words an account in the answer of a CALL: its number's own text (the host spells a
+/// call's answer).
 fn worded(user: &str) -> String {
     name(account(user))
+}
+
+/// How a LIVE answer says the account that a call's answer words as `text`: by its NAME, which the host
+/// gives for its number. (The people of this file are the chain's accounts; any other text stands.)
+fn named(text: &str) -> String {
+    [READABLE, HASHED, BOBBY, CAROL, DANA, ERIN, LONG, LONGER]
+        .into_iter()
+        .find(|known| worded(known) == text)
+        .unwrap_or(text)
+        .to_string()
 }
 
 fn both(test: fn(&str)) {
@@ -134,15 +150,17 @@ fn status_json(status: &Status) -> Value {
     })
 }
 
+/// A row of a list as a LIVE answer says it, from what the call says: each account by its name. (A
+/// group's title is what somebody gave it, and no account.)
 fn line_json(line: &ConvLine) -> Value {
     json!({
         "conv": line.conv,
         "group": line.group,
-        "peer": line.peer,
-        "title": line.title,
+        "peer": line.peer.as_deref().map(named),
+        "title": if line.group { line.title.clone() } else { named(&line.title) },
         "lastText": line.last_text,
         "lastAtMs": line.last_at_ms,
-        "lastFrom": line.last_from,
+        "lastFrom": line.last_from.as_deref().map(named),
         "unread": line.unread,
         "request": line.request,
         "safetyChanged": line.safety_changed,
@@ -388,8 +406,8 @@ fn the_lists_are_pages_of_an_order_that_follows_each_conversation() {
         let said = all.said(&me);
         let page = &said["data"]["conversations"];
         assert_eq!(page["nodes"], lines_json(&me, &[&with_carol, &with_bobby]));
-        assert_eq!(page["nodes"][0]["peer"], json!(worded(CAROL)));
-        assert_eq!(page["nodes"][0]["lastFrom"], json!(worded(user)));
+        assert_eq!(page["nodes"][0]["peer"], json!(CAROL));
+        assert_eq!(page["nodes"][0]["lastFrom"], json!(user));
         assert_eq!(
             page["pageInfo"],
             json!({"hasPreviousPage": false, "hasNextPage": false,
@@ -455,7 +473,7 @@ fn the_lists_are_pages_of_an_order_that_follows_each_conversation() {
         let page = asked.last(&me).1["data"]["requests"].clone();
         assert_eq!(page["nodes"], lines_json(&me, &[&from_dana]));
         assert_eq!(page["nodes"][0]["request"], json!(true));
-        assert_eq!(page["nodes"][0]["lastFrom"], json!(worded(DANA)));
+        assert_eq!(page["nodes"][0]["lastFrom"], json!(DANA));
         all.nothing(&me);
         top.nothing(&me);
 
@@ -658,10 +676,7 @@ fn somebody_who_knocks_is_said_once_also_while_the_seed_is_not_open() {
             out[0].bytes.clone(),
         );
         me.done("peer_in", knock.clone());
-        assert_eq!(
-            knocks.said(&me),
-            json!({"data": {"knocks": [worded(BOBBY)]}})
-        );
+        assert_eq!(knocks.said(&me), json!({"data": {"knocks": [BOBBY]}}));
         // The same knock again is nothing new.
         me.done("peer_in", knock);
         knocks.nothing(&me);
@@ -742,15 +757,23 @@ fn another_account_signed_in_is_answered_nothing_of_the_account_whose_seed_is_op
                 "device": "", "introducer": mine.introducer, "pending": 0})
         );
 
-        // The first account again: what is held is its own.
-        let user = user.to_string();
-        me.on(move |host| host.sign_in(&user));
+        // The first account again. ITS SEED IS NOT OPEN ANY MORE: it was dropped when Carol signed in.
+        // The open query says so, and nothing of what was held.
+        let owner = user.to_string();
+        me.on(move |host| host.sign_in(&owner));
+        let (_, said) = query.last(&me);
+        assert_eq!(said["data"]["conversations"], Value::Null);
+        assert_eq!(said["errors"][0]["message"], json!("locked"));
+        assert_eq!(said["data"]["status"]["unlocked"], json!(false));
+
+        // It opens its seed as at a first use: what it has is said again.
+        let _: Status = me.call("unlock", (seed(user),));
         let (_, said) = query.last(&me);
         assert_eq!(
             said["data"]["conversations"]["nodes"],
             json!([{"conv": with_bobby}])
         );
-        assert_eq!(said["data"]["status"], status_json(&mine));
+        assert_eq!(said["data"]["status"]["unlocked"], json!(true));
     });
 }
 
@@ -898,12 +921,12 @@ fn a_conversation_is_answered_from_what_is_held_and_again_when_it_is_another() {
         assert_eq!(
             (members, of_group),
             (
-                [worded(user), BOBBY.to_string(), CAROL.to_string()]
+                [user.to_string(), BOBBY.to_string(), CAROL.to_string()]
                     .iter()
                     .map(|account| nobody_yet(account).to_string())
                     .collect(),
                 json!({"data": {"conversation": {
-                    "conv": club, "group": true, "title": "Club", "admin": worded(user),
+                    "conv": club, "group": true, "title": "Club", "admin": user,
                     "members": [],
                     "request": false, "safetyChanged": false, "draft": "", "left": false, "picture": null, "direct": false,
                 }}})
@@ -977,6 +1000,42 @@ fn opening_a_conversation_is_the_views_word_and_what_it_brings_is_said() {
     });
 }
 
+#[test]
+fn profiles_is_asked_about_an_account_by_the_text_of_its_number_whatever_its_name_is() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[LONG]);
+        let with_long = me.open_dm(LONG);
+        me.send(&with_long, "Hello");
+        // The other account's number does not read back as its name: its text is `#...`. That text
+        // is what Profiles is asked by, and what it says is held under it.
+        let number = worded(LONG);
+        assert!(number.starts_with('#'));
+        let says = |name: &str| Some([(number.clone(), name.to_string())].into());
+        let first = says("Barnaby");
+        me.on(move |host| host.profiles = first);
+        let _: Vec<chat_client_plugin::api::Person> = me.call("people", (String::new(),));
+
+        // The live answer says the account by its NAME, and of it what Profiles said.
+        let info = open(&me, &info_of(&with_long));
+        assert_eq!(
+            info.said(&me)["data"]["conversation"]["members"],
+            json!([{"account": LONG, "name": "Barnaby", "nickname": "", "avatar": format!("/avatar/{number}"), "online": false}])
+        );
+
+        // Profiles says another name later, and the view says that it opened the conversation: now
+        // that the plugin has the account's name, Profiles is still asked by the number's text.
+        let later = says("Barney");
+        me.on(move |host| host.profiles = later);
+        me.wait(120_000);
+        me.done("opened", (with_long.clone(),));
+        assert_eq!(
+            info.last(&me).1["data"]["conversation"]["members"][0]["name"],
+            json!("Barney")
+        );
+    });
+}
+
 // ------------------------------------------------------------------ lines
 
 #[test]
@@ -1005,7 +1064,7 @@ fn the_lines_are_pages_by_their_numbers() {
             assert_eq!(
                 line,
                 &json!({
-                    "id": ids[n], "from": worded(user), "mine": true, "sentMs": times[n + 1],
+                    "id": ids[n], "from": user, "mine": true, "sentMs": times[n + 1],
                     "kind": "text", "text": format!("Line {n}"), "replyTo": null, "replyPreview": null,
                     "reactions": [], "attachments": [], "state": "sent", "note": "",
                 })
@@ -1172,7 +1231,7 @@ fn the_lines_fail_as_locked_and_another_account_that_opens_its_seed_reads_its_ow
             (
                 &json!(id),
                 &json!("For Bobby"),
-                &json!(worded(user)),
+                &json!(user),
                 &json!(false),
                 Some(1)
             )
@@ -1193,7 +1252,8 @@ fn the_lines_fail_as_locked_and_another_account_that_opens_its_seed_reads_its_ow
             (&json!([]), &json!(conv))
         );
 
-        // Bobby signs in: the seed that is open is not his, and nothing is said of the conversation.
+        // Bobby signs in: the seed that was open is not his (it is dropped), and nothing is said of the
+        // conversation.
         me.on(|host| host.sign_in(BOBBY));
         for open in [&lines, &info] {
             let (_, says) = open.last(&me);
@@ -1418,6 +1478,884 @@ fn a_read_whose_call_was_withdrawn_leaves_the_call_that_waited_to_read() {
         assert_eq!(
             (asked_the_node(&me)[before..].to_vec(), stand(&me, calls)),
             (vec!["keysOf", "keysOf", "inbox"], (None, Some(Ok(()))))
+        );
+    });
+}
+
+// ------------------------------------------------ accounts, by their names
+
+/// Every `account_names` this device's plugin asked its host: the numbers of each.
+fn names_asked(peer: &Peer) -> Vec<Vec<u64>> {
+    peer.on(|host| host.name_calls.clone())
+}
+
+/// These accounts' numbers, in the order of the numbers.
+fn numbers(names: &[&str]) -> Vec<u64> {
+    let mut numbers: Vec<u64> = names.iter().map(|name| account(name)).collect();
+    numbers.sort();
+    numbers
+}
+
+/// What a list's rows say of their accounts: (peer, title, lastFrom) of each.
+fn accounts_of(page: &Value) -> Vec<(Value, Value, Value)> {
+    page["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .map(|node| {
+            (
+                node["peer"].clone(),
+                node["title"].clone(),
+                node["lastFrom"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// The accounts a list's rows say they are with.
+fn peers_of(page: &Value) -> Vec<Value> {
+    accounts_of(page).into_iter().map(|row| row.0).collect()
+}
+
+#[test]
+fn a_list_says_each_account_by_the_name_the_host_gives_for_its_number() {
+    both(|user| {
+        assert!(worded(LONG).starts_with('#') && worded(LONGER).starts_with('#'));
+        let world = World::new();
+        let (me, others) = me_and(&world, user, &[BOBBY, LONG, LONGER]);
+        let long = &others[1];
+        let with_bobby = me.open_dm(BOBBY);
+        me.send(&with_bobby, "one");
+        let with_long = me.open_dm(LONG);
+        // (The other account began it too: what the person writes there is no request of its.)
+        assert_eq!(long.open_dm(user), with_long);
+        me.send(&with_long, "two");
+        let with_longer = me.open_dm(LONGER);
+        me.send(&with_longer, "three");
+        world.settle(&[&me, long]);
+        // (What a call answers asks the host for no name.)
+        let called = me.conv(&with_long).expect("the conversation");
+        assert_eq!(names_asked(&me), Vec::<Vec<u64>>::new());
+
+        // THE LIVE ANSWER is one item, and it says the names: nothing was said before the host had answered.
+        let all = open(&me, &list("conversations", "(first: 10)"));
+        let page = all.said(&me)["data"]["conversations"].clone();
+        assert_eq!(
+            accounts_of(&page),
+            [
+                (json!(LONGER), json!(LONGER), json!(user)),
+                (json!(LONG), json!(LONG), json!(user)),
+                (json!(BOBBY), json!(BOBBY), json!(user)),
+            ]
+        );
+        // THE HOST WAS ASKED ONCE, for the two whose numbers do not read back, together: not for the account
+        // whose number is its name, and not for the user's own.
+        assert_eq!(names_asked(&me), [numbers(&[LONG, LONGER])]);
+        // THE CALL says each account by the text of its number, as it did before any name was had and as it
+        // does now: a call's answer is the host's to spell.
+        let line = me.conv(&with_long).expect("the conversation");
+        assert_eq!(
+            (line.clone(), line.peer, line.title, line.last_from),
+            (called, Some(worded(LONG)), worded(LONG), Some(worded(user)))
+        );
+
+        // THE OTHER WRITES: the last line is said to be that account's, by its name. The host is not asked
+        // again: a name it gave is kept.
+        long.level_with(&me);
+        long.wait(1_000);
+        long.send(&with_long, "four");
+        world.settle(&[&me, long]);
+        let page = all.last(&me).1["data"]["conversations"].clone();
+        assert_eq!(
+            (accounts_of(&page)[0].clone(), names_asked(&me).len()),
+            ((json!(LONG), json!(LONG), json!(LONG)), 1)
+        );
+    });
+}
+
+#[test]
+fn a_conversation_says_its_title_its_admin_and_its_members_by_name() {
+    both(|user| {
+        let world = World::new();
+        let (me, others) = me_and(&world, user, &[BOBBY, LONG]);
+        let long = &others[1];
+        // (The person knows the account: what it begins is no request.)
+        let with_long = me.open_dm(LONG);
+        me.send(&with_long, "Hello");
+        world.settle(&[&me, long]);
+        // That account makes a group of the three, and GIVES it a name that is the text of a number.
+        let club: String = long.call(
+            "create_group",
+            (
+                worded(LONG),
+                vec![user.to_string(), BOBBY.to_string()],
+                None::<chat_client_plugin::api::OutPicture>,
+            ),
+        );
+        world.settle(&[&me, long]);
+
+        let (two, group) = (open(&me, &info_of(&with_long)), open(&me, &info_of(&club)));
+        let of_two = two.said(&me)["data"]["conversation"].clone();
+        let of_group = group.said(&me)["data"]["conversation"].clone();
+        // OF TWO: called by the other account, which is its one member.
+        assert_eq!(
+            (&of_two["title"], &of_two["members"]),
+            (
+                &json!(LONG),
+                &json!([{"account": LONG, "name": "", "nickname": "", "avatar": "", "online": false}])
+            )
+        );
+        // A GROUP: its admin and each member by name (they stand in the order they joined: the one who made
+        // it, and the two as they were given). THE TITLE SOMEBODY GAVE stays what it is, also where it is
+        // the text of an account's number.
+        let members = [LONG, user, BOBBY];
+        let said: Vec<Value> = of_group["members"]
+            .as_array()
+            .expect("members")
+            .iter()
+            .map(|member| member["account"].clone())
+            .collect();
+        assert_eq!(
+            (&of_group["title"], &of_group["admin"], said),
+            (
+                &json!(worded(LONG)),
+                &json!(LONG),
+                members.iter().map(|name| json!(name)).collect::<Vec<_>>()
+            )
+        );
+        // One account of the two answers had a name to ask for, once.
+        assert_eq!(names_asked(&me), [[account(LONG)]]);
+    });
+}
+
+/// The device is switched off, and its row of the conversation `conv` is opened under `user`'s key: the
+/// title it holds. With `write`, the row is sealed again with that title, as a plugin that stored one wrote
+/// it. Then the device is switched on over what it keeps.
+fn row_title(
+    world: &World,
+    peer: Peer,
+    user: &str,
+    conv: &str,
+    write: Option<String>,
+) -> (Peer, String) {
+    use chat_client_plugin::store::{self, Conv, ConvRow};
+    use psibase_client_plugin::Row;
+    let identity = chat_core::Identity::from_seed(
+        &<[u8; 32]>::try_from(seed(user)).unwrap(),
+        &[0xc0, 0xff, 0xee],
+    );
+    let key = identity.store_key();
+    let mut kept = peer.stop();
+    let table = kept
+        .tables
+        .get_mut(Conv::NAME)
+        .expect("the table of conversations");
+    let mut found = Vec::new();
+    for packed in table.values_mut() {
+        let sealed: Conv = psio::from_pssz(packed).unwrap();
+        let Ok(plain) = chat_core::store::open_row(key, Conv::NAME, &sealed.key, &sealed.value)
+        else {
+            continue;
+        };
+        let mut row: ConvRow = store::unpack(&plain).unwrap();
+        if psio::hex::to_hex_lower(&row.id) != conv {
+            continue;
+        }
+        found.push(row.title.clone());
+        if let Some(title) = &write {
+            row.title = title.clone();
+            let value = chat_core::store::seal_row(
+                key,
+                Conv::NAME,
+                &sealed.key,
+                &store::pack(&row),
+                &[9; 12],
+            )
+            .unwrap();
+            *packed = psio::to_pssz(&Conv {
+                key: sealed.key,
+                value,
+            });
+        }
+    }
+    assert_eq!(found.len(), 1, "the conversation's one row");
+    let peer = Peer::start(&world.chain, user, kept);
+    peer.unlock();
+    (peer, found.remove(0))
+}
+
+#[test]
+fn a_conversation_of_two_is_called_by_the_other_account_whatever_its_row_holds() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[LONG]);
+        let with_long = me.open_dm(LONG);
+        me.send(&with_long, "Hello");
+        world.settle(&[&me]);
+        // NOTHING IS STORED AS ITS TITLE: the row on the device holds none.
+        let (me, stored) = row_title(&world, me, user, &with_long, None);
+        assert_eq!(stored, "");
+
+        // A ROW AN EARLIER PLUGIN WROTE holds the text of the other account's number there. The device is
+        // switched on over such a row: the conversation is called by the account's name all the same, in
+        // the list and by itself.
+        let (me, _) = row_title(&world, me, user, &with_long, Some(worded(LONG)));
+        let rows = open(&me, &list("conversations", "(first: 10)"));
+        let info = open(&me, &info_of(&with_long));
+        assert_eq!(
+            (
+                &rows.said(&me)["data"]["conversations"]["nodes"][0]["title"],
+                &info.said(&me)["data"]["conversation"]["title"]
+            ),
+            (&json!(LONG), &json!(LONG))
+        );
+    });
+}
+
+#[test]
+fn a_line_says_who_wrote_it_and_who_reacted_by_name() {
+    both(|user| {
+        let world = World::new();
+        let (me, others) = me_and(&world, user, &[LONG]);
+        let long = &others[0];
+        let conv = me.open_dm(LONG);
+        // (The other account began it too: what the person writes there is no request of its.)
+        assert_eq!(long.open_dm(user), conv);
+        let mine = me.send(&conv, "Shall we?");
+        world.settle(&[&me, long]);
+        long.level_with(&me);
+        long.wait(1_000);
+        long.send(&conv, "Yes");
+        long.react(&conv, &mine, "+1", true);
+        world.settle(&[&me, long]);
+        me.react(&conv, &mine, "+1", true);
+        world.settle(&[&me, long]);
+
+        let lines = open(&me, &thread(&conv, ""));
+        let said = lines.said(&me);
+        let nodes = &said["data"]["messages"]["nodes"];
+        // THE LIVE ANSWER: each line's writer and each reaction's accounts by name. (The two who
+        // reacted, in whatever order.)
+        let reactions = nodes[0]["reactions"].as_array().expect("reactions");
+        let by: BTreeSet<String> = reactions[0]["by"]
+            .as_array()
+            .expect("who reacted")
+            .iter()
+            .map(|who| who.as_str().expect("an account").to_string())
+            .collect();
+        assert_eq!(
+            (
+                &nodes[0]["from"],
+                &nodes[1]["from"],
+                reactions.len(),
+                &reactions[0]["emoji"],
+                by
+            ),
+            (
+                &json!(user),
+                &json!(LONG),
+                1,
+                &json!("+1"),
+                BTreeSet::from([LONG.to_string(), user.to_string()])
+            )
+        );
+        assert_eq!(names_asked(&me), vec![vec![account(LONG)]]);
+    });
+}
+
+#[test]
+fn somebody_who_knocks_is_said_by_name() {
+    both(|user| {
+        let world = World::new();
+        let writer = world.member(LONG);
+        world.account(user);
+        let me = Peer::start(&world.chain, user, Store::default());
+        let knocks = open(&me, "{ knocks }");
+        // (Nobody has knocked: the first answer.)
+        knocks.said(&me);
+
+        let conv = writer.open_dm(user);
+        writer.send(&conv, "Do you have Chat?");
+        let out: Vec<PeerOut> = writer.call("knocks_out", ());
+        me.done(
+            "peer_in",
+            (
+                LONG.to_string(),
+                "00000000000000a1".to_string(),
+                out[0].bytes.clone(),
+            ),
+        );
+        assert_eq!(
+            (knocks.said(&me), names_asked(&me)),
+            (
+                json!({"data": {"knocks": [LONG]}}),
+                vec![vec![account(LONG)]]
+            )
+        );
+    });
+}
+
+#[test]
+fn a_name_is_taken_only_if_it_gives_back_the_number_it_was_asked_for() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[LONG, LONGER]);
+        let with_long = me.open_dm(LONG);
+        me.send(&with_long, "one");
+        let with_longer = me.open_dm(LONGER);
+        me.send(&with_longer, "two");
+        world.settle(&[&me]);
+        // THIS HOST answers ANOTHER account's name for the first, and for the second text that is no name.
+        me.on(|host| {
+            host.names_say = [
+                (account(LONG), BOBBY.to_string()),
+                (account(LONGER), "Not A Name".to_string()),
+            ]
+            .into()
+        });
+        let all = open(&me, &list("conversations", "(first: 10)"));
+        let page = all.said(&me)["data"]["conversations"].clone();
+        // Neither is taken: each account is said by the text of its number, and was asked for once.
+        assert_eq!(
+            (peers_of(&page), names_asked(&me)),
+            (
+                vec![json!(worded(LONGER)), json!(worded(LONG))],
+                vec![numbers(&[LONG, LONGER])]
+            )
+        );
+
+        // NOTHING OF IT WAS KEPT: the next answer asks again, and a host that gives each account's own name
+        // is taken at its word.
+        me.on(|host| host.names_say.clear());
+        me.send(&with_long, "three");
+        world.settle(&[&me]);
+        let page = all.last(&me).1["data"]["conversations"].clone();
+        assert_eq!(
+            (peers_of(&page), names_asked(&me)),
+            (
+                vec![json!(LONG), json!(LONGER)],
+                vec![numbers(&[LONG, LONGER]), numbers(&[LONG, LONGER])]
+            )
+        );
+    });
+}
+
+#[test]
+fn an_account_the_host_has_no_name_for_is_said_by_its_numbers_text_and_asked_for_again() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[LONG]);
+        let with_long = me.open_dm(LONG);
+        me.send(&with_long, "one");
+        world.settle(&[&me]);
+        // The host has no name for the number: it answers the text of the number.
+        world.chain(|chain| chain.spellings.remove(&account(LONG)));
+        let all = open(&me, &list("conversations", "(first: 10)"));
+        let page = all.said(&me)["data"]["conversations"].clone();
+        assert_eq!(
+            (peers_of(&page), names_asked(&me)),
+            (vec![json!(worded(LONG))], vec![vec![account(LONG)]])
+        );
+        // It has one later. What changes the answer asks again, and the name is said.
+        world.chain(|chain| chain.spellings.insert(account(LONG), LONG.to_string()));
+        me.send(&with_long, "two");
+        world.settle(&[&me]);
+        let page = all.last(&me).1["data"]["conversations"].clone();
+        assert_eq!(
+            (peers_of(&page), names_asked(&me).len()),
+            (vec![json!(LONG)], 2)
+        );
+    });
+}
+
+#[test]
+fn a_host_that_names_no_account_fails_the_answer_that_had_one_to_name_and_no_other() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[BOBBY, LONG]);
+        let with_bobby = me.open_dm(BOBBY);
+        me.send(&with_bobby, "one");
+        let with_long = me.open_dm(LONG);
+        me.send(&with_long, "two");
+        world.settle(&[&me]);
+        me.on(|host| host.names_fail = Some("this host names no account".to_string()));
+
+        // What says only accounts whose numbers are their names, and the user's own, is answered: the host
+        // is not asked.
+        let of_bobby = open(&me, &info_of(&with_bobby));
+        let lines = open(&me, &thread(&with_long, ""));
+        assert_eq!(
+            (
+                &of_bobby.said(&me)["data"]["conversation"]["title"],
+                &lines.said(&me)["data"]["messages"]["nodes"][0]["from"],
+                names_asked(&me)
+            ),
+            (&json!(BOBBY), &json!(user), Vec::new())
+        );
+        // What has such an account to name fails, with the host's words: no item says the text of a number
+        // in a name's place.
+        let of_long = open(&me, &info_of(&with_long));
+        let ended = of_long.ended(&me).unwrap_or_default();
+        assert_eq!(
+            (
+                of_long.items(&me),
+                ended.contains("this host names no account")
+            ),
+            (Vec::new(), true),
+            "{ended}"
+        );
+    });
+}
+
+#[test]
+fn a_host_that_answers_fewer_names_than_it_was_asked_fails_the_answer() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[LONG, LONGER]);
+        me.open_dm(LONG);
+        me.open_dm(LONGER);
+        me.on(|host| host.names_short = true);
+        let all = open(&me, &list("conversations", "(first: 10)"));
+        let ended = all.ended(&me).unwrap_or_default();
+        assert_eq!(
+            (
+                all.items(&me),
+                ended.contains("another number of account names than were asked")
+            ),
+            (Vec::new(), true),
+            "{ended}"
+        );
+    });
+}
+
+#[test]
+fn the_accounts_of_one_answer_are_asked_for_together_sixty_four_to_a_call() {
+    both(|user| {
+        let world = World::new();
+        let me = world.member(user);
+        let mut people = Vec::new();
+        for n in 0..70 {
+            let who = format!("writer-longname-{}", 1000 + n);
+            assert!(worded(&who).starts_with('#'), "{who}");
+            world.account(&who);
+            me.open_dm(&who);
+            people.push(who);
+        }
+        let all = open(&me, "{ conversations(first: 100) { nodes { peer } } }");
+        let said = all.said(&me);
+        let peers: BTreeSet<String> = said["data"]["conversations"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .map(|node| node["peer"].as_str().expect("an account").to_string())
+            .collect();
+        let asked: Vec<u64> = numbers(&people.iter().map(String::as_str).collect::<Vec<_>>());
+        // Every one by its name, from two calls: the first sixty-four by their numbers, and the rest.
+        assert_eq!(
+            (peers, names_asked(&me)),
+            (
+                people.iter().cloned().collect::<BTreeSet<String>>(),
+                vec![asked[..64].to_vec(), asked[64..].to_vec()]
+            )
+        );
+    });
+}
+
+#[test]
+fn an_answer_asks_only_for_the_accounts_it_says() {
+    both(|user| {
+        let world = World::new();
+        let (me, others) = me_and(&world, user, &[LONG]);
+        let long = &others[0];
+        let with_long = me.open_dm(LONG);
+        // (The other account began it too: what the person writes there is no request of its.)
+        assert_eq!(long.open_dm(user), with_long);
+        me.send(&with_long, "one");
+        world.settle(&[&me, long]);
+        // The host has no name for the account that writes now: the badge asks for it, and words the
+        // conversation by the text of the number.
+        world.chain(|chain| chain.spellings.remove(&account(LONG)));
+        long.level_with(&me);
+        long.wait(1_000);
+        long.send(&with_long, "two");
+        world.settle(&[&me, long]);
+        let badge: psibase_client_plugin::badge::Badge = me.call("badge", ());
+        let asked = names_asked(&me);
+        assert_eq!(
+            (
+                badge.notices[0].title.clone(),
+                asked.iter().all(|call| call == &[account(LONG)]),
+                asked.is_empty()
+            ),
+            (worded(LONG), true, false)
+        );
+        // A query that says no account asks the host nothing: what the badge had no name for is not this
+        // answer's to ask for.
+        let status = open(&me, STATUS);
+        assert_eq!(
+            (
+                &status.said(&me)["data"]["status"]["unlocked"],
+                names_asked(&me).len()
+            ),
+            (&json!(true), asked.len())
+        );
+    });
+}
+
+// ------------------------------------------------- what one item carries
+
+/// A conversation with `with` in which the person wrote a hundred lines: the oldest of `oldest` bytes,
+/// each of the others of `other` (a text is at most 8000).
+fn a_hundred_lines(me: &Peer, with: &str, oldest: usize, other: usize) -> String {
+    let conv = me.open_dm(with);
+    me.send(&conv, &"o".repeat(oldest));
+    for _ in 1..100 {
+        me.send(&conv, &"x".repeat(other));
+    }
+    conv
+}
+
+/// The fields `m<n>` of a query: the newest `n` lines of `conv`, for each `n` of `lasts`.
+fn newest_of(conv: &str, lasts: std::ops::RangeInclusive<usize>) -> String {
+    lasts
+        .map(|n| format!("m{n}: messages(conv: \"{conv}\", last: {n}) {{ nodes {{ text }} }} "))
+        .collect()
+}
+
+/// The fields of an answer that failed, and why, in the answer's order.
+fn failures(said: &Value) -> Vec<(String, String)> {
+    said["errors"]
+        .as_array()
+        .map(|errors| {
+            errors
+                .iter()
+                .map(|error| {
+                    (
+                        error["path"][0].as_str().expect("a field").to_string(),
+                        error["message"].as_str().expect("a reason").to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// These fields, each failed as too much.
+fn too_much(fields: &[&str]) -> Vec<(String, String)> {
+    fields
+        .iter()
+        .map(|field| (field.to_string(), TOO_MUCH.to_string()))
+        .collect()
+}
+
+/// How long the text of each line of the field `name` is. None: the field is null.
+fn lengths(said: &Value, name: &str) -> Option<Vec<usize>> {
+    said["data"][name]["nodes"].as_array().map(|nodes| {
+        nodes
+            .iter()
+            .map(|node| node["text"].as_str().expect("a text").len())
+            .collect()
+    })
+}
+
+#[test]
+fn an_answer_that_is_more_than_one_item_carries_fails_its_largest_fields_and_the_rest_is_whole() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[BOBBY, CAROL]);
+        // TWO CONVERSATIONS OF A HUNDRED LINES OF 8000 BYTES, the most a text is. Of the one with bobby:
+        // its newest 87 lines, its newest 88, and so on to 99, each a field (1209 lines), and its fifty
+        // OLDEST lines (`half`: the 99 before the fiftieth, which are fifty). Of the one with carol: all
+        // hundred (`big`), which is THE LARGEST FIELD and stands after the place where the answer is
+        // already more than an item carries; and her fifty oldest and her newest (`hers`, `latest`),
+        // which differ from bobby's `half` and `newest` in the conversation and in nothing else. 1410
+        // lines, 11.3 MB, where an item carries 8 MiB. And five fields that are small.
+        let with_bobby = a_hundred_lines(&me, BOBBY, 8000, 8000);
+        let with_carol = a_hundred_lines(&me, CAROL, 8000, 8000);
+        let query = open(
+            &me,
+            &format!(
+                "{{ status {{ unlocked }} {} big: messages(conv: \"{with_carol}\", last: 100) {{ nodes {{ text }} }} \
+                 half: messages(conv: \"{with_bobby}\", last: 99, before: 50) {{ nodes {{ text }} }} \
+                 hers: messages(conv: \"{with_carol}\", last: 99, before: 50) {{ nodes {{ text }} }} \
+                 latest: messages(conv: \"{with_carol}\", last: 1) {{ nodes {{ text }} }} \
+                 conversations {{ nodes {{ conv }} }} about: conversation(conv: \"{with_bobby}\") {{ conv }} \
+                 newest: messages(conv: \"{with_bobby}\", last: 1) {{ edges {{ cursor }} }} knocks }}",
+                newest_of(&with_bobby, 87..=99)
+            ),
+        );
+        let said = query.said(&me);
+        // THE LARGEST FIELD FAILS, in words a view can show, THEN THE NEXT LARGEST, UNTIL WHAT IS LEFT
+        // FITS, and no field more than that: `big` (100 lines), then the newest 99, 98 and 97. With the
+        // newest 97 still in it the answer would be 8.9 MB; without, 8.1 MB.
+        assert_eq!(failures(&said), too_much(&["m97", "m98", "m99", "big"]));
+        // THE OTHERS ARE ANSWERED, AND WHOLE: no line is left out of them and none is cut.
+        let fields: Vec<Option<Vec<usize>>> = (87..=99)
+            .map(|n| lengths(&said, &format!("m{n}")))
+            .collect();
+        let whole: Vec<Option<Vec<usize>>> =
+            (87..=99).map(|n| (n < 97).then(|| vec![8000; n])).collect();
+        assert_eq!(fields, whole);
+        assert_eq!(
+            (
+                lengths(&said, "big"),
+                lengths(&said, "half"),
+                lengths(&said, "hers"),
+                lengths(&said, "latest"),
+                &said["data"]["status"]["unlocked"],
+                convs_of(&said["data"]["conversations"]).len(),
+                &said["data"]["about"]["conv"],
+                &said["data"]["newest"]["edges"],
+                &said["data"]["knocks"],
+            ),
+            (
+                None,
+                Some(vec![8000; 50]),
+                Some(vec![8000; 50]),
+                Some(vec![8000]),
+                &json!(true),
+                2,
+                &json!(with_bobby),
+                &json!([{"cursor": 99}]),
+                &json!([]),
+            )
+        );
+        // THE QUERY STAYS OPEN, and is answered again when one of its conversations changes: the same
+        // fields are too much, and the others say the new line.
+        assert_eq!(query.ended(&me), None);
+        me.send(&with_bobby, "One more");
+        let (_, said) = query.last(&me);
+        assert_eq!(
+            (
+                failures(&said),
+                lengths(&said, "m96"),
+                &said["data"]["newest"]["edges"],
+                query.ended(&me)
+            ),
+            (
+                too_much(&["m97", "m98", "m99", "big"]),
+                Some([vec![8000; 95], vec![8]].concat()),
+                &json!([{"cursor": 100}]),
+                None
+            )
+        );
+        // AND WHEN THE CHANGE IS IN THE CONVERSATION WHOSE FIELDS STAND AFTER THAT PLACE (carol's: what
+        // was read of it is let go of, and the answer is more than an item carries before any field of
+        // hers is come to): her lines are read again BEFORE the fields are measured, so `big` is still
+        // the largest and still the first to fail, and no line of bobby's fails in its place.
+        me.send(&with_carol, "And one");
+        let (_, said) = query.last(&me);
+        assert_eq!(
+            (
+                failures(&said),
+                lengths(&said, "latest"),
+                lengths(&said, "hers"),
+                lengths(&said, "m96"),
+                query.ended(&me)
+            ),
+            (
+                too_much(&["m97", "m98", "m99", "big"]),
+                Some(vec![7]),
+                Some(vec![8000; 50]),
+                Some([vec![8000; 95], vec![8]].concat()),
+                None
+            )
+        );
+    });
+}
+
+#[test]
+fn an_answer_that_fills_an_item_to_its_last_byte_is_sent_whole_and_one_byte_more_fails_the_field() {
+    both(|user| {
+        // The newest 89 lines of a conversation of a hundred, its newest 90, and so on to all hundred,
+        // each a field, and a field that is small. THE OLDEST LINE IS IN THE LARGEST FIELD ALONE. What
+        // comes back: how many bytes the one item is that a query opened then is answered with, what it
+        // says, and how the query ended, if it did. (Each size is a scene of its own.)
+        let item_of = |oldest: usize, other: usize| {
+            let world = World::new();
+            let (me, _others) = me_and(&world, user, &[BOBBY]);
+            let conv = a_hundred_lines(&me, BOBBY, oldest, other);
+            let query = open(
+                &me,
+                &format!("{{ status {{ unlocked }} {} }}", newest_of(&conv, 89..=100)),
+            );
+            let item = query.item(&me);
+            let said = query.query.read(&item.answer);
+            (psio::to_pssz(&item).len(), said, query.ended(&me))
+        };
+        // How often the lines that are not the oldest are in the answer, all of them together once.
+        let times: usize = (89..=100).sum::<usize>() - 1;
+        // WELL UNDER what an item carries. What is left of the item, the other lines take in equal
+        // shares and the oldest line the rest (an answer is a byte longer for each byte of a text).
+        let (size, _, _) = item_of(4000, 7000);
+        let left = MAX_ITEM_BYTES - size;
+        let (oldest, other) = (4000 + left % times, 7000 + left / times);
+        // FILLED TO ITS LAST BYTE, THE ITEM IS SENT, and every line in it is whole.
+        let (size, said, ended) = item_of(oldest, other);
+        assert_eq!(
+            (
+                size,
+                failures(&said),
+                lengths(&said, "m100"),
+                lengths(&said, "m89"),
+                ended
+            ),
+            (
+                MAX_ITEM_BYTES,
+                too_much(&[]),
+                Some([vec![oldest], vec![other; 99]].concat()),
+                Some(vec![other; 89]),
+                None
+            )
+        );
+        // ONE BYTE MORE, AND THE LARGEST FIELD FAILS: no item is sent cut, the query does not end, and
+        // the fields beside it are answered whole.
+        let (_, said, ended) = item_of(oldest + 1, other);
+        assert_eq!(
+            (
+                failures(&said),
+                lengths(&said, "m100"),
+                lengths(&said, "m99"),
+                &said["data"]["status"]["unlocked"],
+                ended
+            ),
+            (
+                too_much(&["m100"]),
+                None,
+                Some(vec![other; 99]),
+                &json!(true),
+                None
+            )
+        );
+    });
+}
+
+#[test]
+fn a_list_and_a_conversations_card_that_are_too_much_fail_as_lines_do() {
+    both(|user| {
+        let world = World::new();
+        let me = world.member(user);
+        // A HUNDRED CONVERSATIONS. A query may select a field many times over under other names (255 of
+        // them is the most a reader takes in one record): a page of all hundred with each row's id 255
+        // times is 816,000 bytes and more, and a conversation with its draft 255 times is 255 drafts.
+        let mut convs = Vec::new();
+        for n in 0..100 {
+            let who = format!("writer-{}", 1000 + n);
+            world.account(&who);
+            convs.push(me.open_dm(&who));
+        }
+        let ids: String = (0..255).map(|n| format!("c{n}: conv ")).collect();
+        let drafts: String = (0..255).map(|n| format!("d{n}: draft ")).collect();
+        let cards = |of: &[String]| -> String {
+            of.iter()
+                .enumerate()
+                .map(|(n, conv)| format!("a{n}: conversation(conv: \"{conv}\") {{ {drafts} }} "))
+                .collect()
+        };
+        // How long each of a card's 255 drafts is. None: the card is null.
+        let card = |said: &Value, name: &str| -> Option<Vec<usize>> {
+            said["data"][name].as_object().map(|drafts| {
+                drafts
+                    .values()
+                    .map(|draft| draft.as_str().expect("a draft").len())
+                    .collect()
+            })
+        };
+
+        // THE LIST IS THE LARGEST FIELD. Eleven conversations have a draft of 2900 bytes: each one's card
+        // is 750,000 bytes at most, all eleven 8.1 MB, and with the list the answer is 8.9 MB and more.
+        // The list fails, and every card beside it is whole.
+        // Beside it: the same list by one row (`few`) and from the second row on (`next`), and the
+        // other list by a hundred rows too: each is a field of its own, and none of them fails with it.
+        for conv in &convs[10..21] {
+            me.done("set_draft", (conv.clone(), "d".repeat(2900)));
+        }
+        let first = open(
+            &me,
+            "{ conversations(first: 1) { pageInfo { endCursor } } }",
+        )
+        .said(&me)["data"]["conversations"]["pageInfo"]["endCursor"]
+            .as_str()
+            .expect("the first row's place")
+            .to_string();
+        let query = open(
+            &me,
+            &format!(
+                "{{ conversations(first: 100) {{ nodes {{ {ids} }} }} {} \
+                 few: conversations(first: 1) {{ nodes {{ conv }} }} \
+                 next: conversations(first: 100, after: \"{first}\") {{ nodes {{ conv }} }} \
+                 requests(first: 100) {{ nodes {{ conv }} }} status {{ unlocked }} }}",
+                cards(&convs[10..21])
+            ),
+        );
+        let said = query.said(&me);
+        assert_eq!(
+            (
+                convs_of(&said["data"]["few"]).len(),
+                convs_of(&said["data"]["next"]).len()
+            ),
+            (1, 99)
+        );
+        assert_eq!(
+            (
+                failures(&said),
+                &said["data"]["conversations"],
+                (0..11)
+                    .map(|n| card(&said, &format!("a{n}")))
+                    .collect::<Vec<_>>(),
+                &said["data"]["requests"]["nodes"],
+                &said["data"]["status"]["unlocked"],
+                query.ended(&me)
+            ),
+            (
+                too_much(&["conversations"]),
+                &Value::Null,
+                vec![Some(vec![2900; 255]); 11],
+                &json!([]),
+                &json!(true),
+                None
+            )
+        );
+
+        // THE CARDS ARE THE LARGEST FIELDS. Six conversations have drafts of 8000, 7600, 7200, 6800,
+        // 6400 and 6000 bytes: their cards are 10.7 MB together. The largest fails, then the next (with it
+        // the answer would still be 8.6 MB and more), and the four others and the list, every row of it,
+        // are answered.
+        let sizes = [8000, 7600, 7200, 6800, 6400, 6000];
+        for (conv, size) in convs.iter().zip(sizes) {
+            me.done("set_draft", (conv.clone(), "d".repeat(size)));
+        }
+        let query = open(
+            &me,
+            &format!(
+                "{{ {} conversations(first: 100) {{ nodes {{ conv }} }} }}",
+                cards(&convs[..6])
+            ),
+        );
+        let said = query.said(&me);
+        let mut listed = convs_of(&said["data"]["conversations"]);
+        listed.sort();
+        let mut all = convs.clone();
+        all.sort();
+        assert_eq!(
+            (
+                failures(&said),
+                (0..6)
+                    .map(|n| card(&said, &format!("a{n}")))
+                    .collect::<Vec<_>>(),
+                listed,
+                query.ended(&me)
+            ),
+            (
+                too_much(&["a0", "a1"]),
+                sizes
+                    .iter()
+                    .enumerate()
+                    .map(|(n, size)| (n >= 2).then(|| vec![*size; 255]))
+                    .collect::<Vec<_>>(),
+                all,
+                None
+            )
         );
     });
 }

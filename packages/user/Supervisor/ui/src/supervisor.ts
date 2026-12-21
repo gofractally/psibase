@@ -71,7 +71,7 @@ import { namedApps, refused, warmApps, whyNot } from "./warm";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
 import { asksVault, signed, signedButApart, takenUpKey } from "./signed-mark";
 import { DOCK_APP, underDock } from "./host/origin";
-import { markSent } from "./host/failure";
+import { MAY_ONLY_READ, markSent } from "./host/failure";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -472,6 +472,20 @@ export class Supervisor implements AppInterface {
     /** What `rolesSend` is adding to the transaction of the call that is running. */
     private rolesSending: { service: string; method: string; data: Uint8Array }[] | undefined;
     /**
+     * THE CALL THAT RUNS IS ONE OF THIS FRAME'S OWN THAT ONLY ASKS A PLUGIN SOMETHING (`ownCall` with nothing to send:
+     * the `wrap`, `render`, `working-on` and `level` of the roles hook, and the read of an account's auth service).
+     * Every call of the legacy kind runs between `start-tx` and `finish-tx`, and what a plugin adds to the open
+     * transaction meanwhile is signed as the signed-in person and pushed: a plugin that is merely asked to describe
+     * an action could so send one of its own, with no press of the person's. WHILE THIS IS SET:
+     *   - of the transaction plugin only what a reader needs is reached, the token its queries are made with and a
+     *     query made with it (`call`); every other function of it (an action added, a signature, evidence, a
+     *     proposal, a hook on what is sent) is refused before the plugin is called;
+     *   - NO TRANSACTION PASSES THE DOOR to the node (`checkOutgoing`), whoever built or signed it.
+     * Both in the host's words (host/failure.ts `MAY_ONLY_READ`). What the bottom layer signs (`rolesSend`) and a
+     * page's own call (`entry`) never set it. (`sign` is not closed: a reader's token is had by a signature.)
+     */
+    private ownReads = false;
+    /**
      * WHO THE PLUGINS OF THE CALL THAT RUNS ARE TOLD IS SIGNED IN, where that is not the person (a role in use): set
      * for one entry, from the dock's word for the page's app (`entry`) or from what the dock's own call names
      * (`ownCall`). Read in `call`, where a plugin's question to `host:accounts` is answered (host/acting.ts
@@ -513,6 +527,8 @@ export class Supervisor implements AppInterface {
             // (A request this call makes that the node does not answer: plugin-host.ts `sendRequestNow`.)
             this.requestUnanswered = () => void (unanswered = true);
             this.rolesSending = sending;
+            // (Nothing to send: the call only asks.)
+            this.ownReads = sending === undefined;
             this.legacyTold = told === undefined ? undefined : { as: told };
             this.readAtLeast = atLeast;
             try {
@@ -522,6 +538,7 @@ export class Supervisor implements AppInterface {
                 this.requestUnanswered = undefined;
                 this.readAtLeast = undefined;
                 this.legacyTold = undefined;
+                this.ownReads = false;
                 this.rolesSending = undefined;
                 this.ownResults.delete(id);
             }
@@ -891,6 +908,10 @@ export class Supervisor implements AppInterface {
                 throw new Error(`host:accounts ${intf ?? ""}.${method}: ${said.why}`);
             }
         }
+        // A CALL OF THIS FRAME'S OWN THAT ONLY ASKS (`ownReads`): THE OPEN TRANSACTION IS NOBODY'S TO CHANGE. Of the
+        // transaction plugin a reader reaches its token (`auth`) and a query made with it (`authorized`), and
+        // nothing else: whatever else it has, now or later, is refused here, before the plugin is called.
+        if (this.ownReads && service === "transact" && plugin === "plugin" && intf !== "auth" && intf !== "authorized") throw new Error(`host: ${MAY_ONLY_READ}`);
         // A CLIENT PLUGIN'S TRANSACTION (hostSubmit): nothing is added to
         // it after the check. The legacy `finish-tx` asks the legacy
         // resource plugin to add a refill of fuel; for these transactions
@@ -1594,7 +1615,8 @@ export class Supervisor implements AppInterface {
     // does not look, has not sent the checked transaction.
     checkOutgoing(req: HttpRequest): void {
         // IN A ROLE NOTHING IS PUSHED FROM HERE: the call ends where its transaction would leave.
-        if (this.roleCapture) {
+        // AND FOR A CALL OF THIS FRAME'S OWN THAT ONLY ASKS (`ownReads`) NOTHING IS PUSHED AT ALL: refused.
+        if (this.roleCapture || this.ownReads) {
             let at: string;
             try {
                 at = new URL(req.uri, window.location.href).pathname;
@@ -1602,8 +1624,11 @@ export class Supervisor implements AppInterface {
                 at = req.uri;
             }
             if (at.endsWith("/push_transaction")) {
-                this.roleCapture.stopped = true;
-                throw new RoleSignal();
+                if (this.ownReads) throw new Error(`host: ${MAY_ONLY_READ}`);
+                if (this.roleCapture) {
+                    this.roleCapture.stopped = true;
+                    throw new RoleSignal();
+                }
             }
         }
         const guard = this.hostTx;

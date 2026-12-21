@@ -3,9 +3,10 @@
 //! waits, asks nobody and does nothing. When an open query is run again
 //! is [`crate::live`].
 
-use crate::api::live::{Place, DEFAULT_PAGE, LOCKED, MAX_PAGE};
+use crate::api::live::{Place, DEFAULT_PAGE, LOCKED, MAX_PAGE, TOO_MUCH};
 use crate::api::{self, ConvInfo, ConvLine, MessageLine, Status};
 use crate::engine::{self, with};
+use crate::names;
 use crate::store::{code, ChunkRow, ConvRow, CHUNK};
 use chat_core::Id;
 use psio::graphql::{Connection, Edge, PageInfo};
@@ -116,6 +117,20 @@ impl Reader {
     }
 }
 
+/// A field of the root as a query asks for it: its name and its arguments.
+/// (`status` and `knocks` are not among them: they are answered whatever
+/// else is.)
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Asked {
+    /// A page of a list (true: `requests`): `first`, and the time and the
+    /// conversation `after` says.
+    Page(bool, Option<i32>, Option<(u64, Id)>),
+    /// `conversation`: the conversation.
+    Conversation(String),
+    /// `messages`: the conversation, `last`, `before`.
+    Messages(String, Option<i32>, Option<u32>),
+}
+
 pub struct Root {
     /// Who is signed in.
     user: String,
@@ -131,10 +146,24 @@ pub struct Root {
     /// The chunks (conversation, number) a resolver needs and `reader`
     /// does not have: the evaluation reads them and runs the query again.
     pub wanted: RefCell<BTreeSet<(Id, u32)>>,
+    /// The fields that are not answered: with them the answer is more than
+    /// one item carries ([`TOO_MUCH`]).
+    refused: BTreeSet<Asked>,
+    /// Some: every field but this one is not answered (how much of an
+    /// answer is one field's).
+    only: Option<Asked>,
+    /// The fields that were asked for and are answered.
+    pub asked: RefCell<BTreeSet<Asked>>,
 }
 
 impl Root {
-    pub fn new(user: String, device: Option<String>, reader: Rc<RefCell<Reader>>) -> Root {
+    /// The root for the account `user`, without the fields `refused`.
+    pub fn new(
+        user: String,
+        device: Option<String>,
+        reader: Rc<RefCell<Reader>>,
+        refused: BTreeSet<Asked>,
+    ) -> Root {
         Root {
             user,
             device,
@@ -142,13 +171,46 @@ impl Root {
             pending: Cell::new(false),
             reader,
             wanted: RefCell::new(BTreeSet::new()),
+            refused,
+            only: None,
+            asked: RefCell::new(BTreeSet::new()),
         }
     }
 
-    /// Whether the seed that is open here is the signed-in account's:
-    /// what is held is that account's.
+    /// The root that answers the field `one` and no other.
+    pub fn only(
+        user: String,
+        device: Option<String>,
+        reader: Rc<RefCell<Reader>>,
+        one: Asked,
+    ) -> Root {
+        Root {
+            only: Some(one),
+            ..Root::new(user, device, reader, BTreeSet::new())
+        }
+    }
+
+    /// A field is asked for: whether it is answered at all. (Where the
+    /// seed is not open it fails as locked, and is no field to measure.)
+    fn ask(&self, what: Asked) -> Result<(), String> {
+        if !Root::open() {
+            return Err(LOCKED.to_string());
+        }
+        let refused = match &self.only {
+            Some(one) => *one != what,
+            None => self.refused.contains(&what),
+        };
+        if refused {
+            return Err(TOO_MUCH.to_string());
+        }
+        self.asked.borrow_mut().insert(what);
+        Ok(())
+    }
+
+    /// Whether a seed is open here. It is the signed-in account's then:
+    /// another's is dropped when this one signs in.
     fn open() -> bool {
-        with(|core| core.owned == Some(core.me))
+        with(|core| core.identity.is_some())
     }
 
     /// One page of the list `request`, from the order.
@@ -158,9 +220,11 @@ impl Root {
         first: Option<i32>,
         after: Option<Place>,
     ) -> Result<Connection<ConvLine, Place>, String> {
-        if !Root::open() {
-            return Err(LOCKED.to_string());
-        }
+        self.ask(Asked::Page(
+            request,
+            first,
+            after.as_ref().map(|place| (place.at_ms(), place.conv())),
+        ))?;
         let size = first.map_or(DEFAULT_PAGE, |first| (first.max(0) as usize).min(MAX_PAGE));
         let from = match &after {
             Some(cursor) => Bound::Excluded(spot_at(request, cursor)),
@@ -181,7 +245,7 @@ impl Root {
                         .outbox
                         .values()
                         .any(|out| out.conv == row.id && out.state == code::SENDING);
-                    (cursor_of(spot), crate::conv_line(core, row))
+                    (cursor_of(spot), crate::conv_line(core, row, names::written))
                 })
                 .collect();
             (rows, more, sending)
@@ -201,17 +265,13 @@ impl Root {
     /// Who is signed in, and how the account's chat identity stands on
     /// this device and on the chain. Answered also before the seed is open.
     fn status(&self) -> Status {
-        let (mine, mut status) = with(|core| {
-            (
-                core.owned == Some(core.me),
-                crate::status_of(core, &self.user),
-            )
-        });
+        let (mine, mut status) =
+            with(|core| (core.identity.is_some(), crate::status_of(core, &self.user)));
         // (The seed that is open is the account's: all of it is in memory.)
         if mine {
             return status;
         }
-        // (No seed is open, or another account's is, of which `status_of` says nothing: the device's
+        // (No seed is open, or another account's was, of which `status_of` says nothing: the device's
         // id is the one this device keeps for the account that is signed in.)
         match &self.device {
             Some(device) => status.device = device.clone(),
@@ -252,17 +312,21 @@ impl Root {
     /// Null: there is no such conversation. Fails with `locked` as
     /// `conversations` does.
     fn conversation(&self, conv: String) -> Result<Option<ConvInfo>, String> {
-        if !Root::open() {
-            return Err(LOCKED.to_string());
-        }
+        self.ask(Asked::Conversation(conv.clone()))?;
         let Some((id, row)) = crate::held_conv(&conv) else {
             return Ok(None);
         };
-        Ok(Some(crate::conv_info(conv, &id, &row, |account| {
-            with(|core| core.names.get(account).cloned())
-                .map(|held| (held.0, held.1))
-                .unwrap_or_default()
-        })))
+        Ok(Some(crate::conv_info(
+            conv,
+            &id,
+            &row,
+            |account| {
+                with(|core| core.names.get(account).cloned())
+                    .map(|held| (held.0, held.1))
+                    .unwrap_or_default()
+            },
+            names::written,
+        )))
     }
 
     /// The lines of one conversation, the oldest first: the `last` of
@@ -278,9 +342,7 @@ impl Root {
         last: Option<i32>,
         before: Option<u32>,
     ) -> Result<Option<Connection<MessageLine, u32>>, String> {
-        if !Root::open() {
-            return Err(LOCKED.to_string());
-        }
+        self.ask(Asked::Messages(conv.clone(), last, before))?;
         let Some((id, row)) = crate::held_conv(&conv) else {
             return Ok(None);
         };
@@ -317,8 +379,13 @@ impl Root {
                     .messages
                     .get((seq % CHUNK) as usize)
                     .filter(|msg| !msg.deleted)?;
-                let node =
-                    crate::message_line(msg.clone(), engine::time_of(&id, msg), me, row.request);
+                let node = crate::message_line(
+                    msg.clone(),
+                    engine::time_of(&id, msg),
+                    me,
+                    row.request,
+                    names::written,
+                );
                 Some(Edge { node, cursor: seq })
             })
             .collect();
@@ -335,6 +402,6 @@ impl Root {
     /// write to the person, who has no chat key yet. Answered also before
     /// the seed is open.
     fn knocks(&self) -> Vec<String> {
-        engine::knocks_of_me()
+        engine::knocks_of_me(names::written)
     }
 }
