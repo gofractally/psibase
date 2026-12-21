@@ -8,26 +8,44 @@
 //   ?index=behind | failed                        the person's own trades and payouts are not said until Refresh (the
 //                                                 exchange has not said them; the read of them did not come)
 //   ?markets=none                                 a network with no market yet
+//   ?markets=alike                                one market more that reads as the first does (BTC/USD) and is another
 //   ?stage2=on                                    margin, lending and stops (dummy data)
 //   ?show=position | risk                         (with stage2) something borrowed; near its limit
+//   ?margin=none | empty | long | edge | risk | short | waiting | stops | covered
+//                                                 the margin form, the Positions tab and their sheets (turns stage2 on;
+//                                                 the form opens on Margin), and the state of the person's margin
+//                                                 account in BTC/USD (hooks-dummy.ts `MarginShow`). With it:
+//                                                 ?side=buy|sell ?type=limit|market|stop ?price= ?amount=<n>|max fill
+//                                                 the form; ?v=1: the other way a limit that cannot wait was drawn
+//                                                 (the button offers the take profit; where nothing is said Max
+//                                                 ends at the free part and a line names Take profit)
+//   ?tokens=long                                  the margin market's two tokens go by names at their limit (a short
+//                                                 name of 8 characters; a long label of the person's own, cut with
+//                                                 "…"): for the layout check
 //   ?scheme=dark | light                          the person's setting; absent: Auto (the device's)
-//   ?tick=off                                     the market stands still
+//   ?tick=off | <milliseconds>                    the market stands still; or trades at that pace (once a second where
+//                                                 nothing is said; never faster than five times a second)
+//   ?candles=<n>                                  the sample markets are young: so many candles of history each
 //   ?market=1..  ?tab=chart|book|trades|order|account  ?view=price|depth|pool|rate
 import type { Scheme } from "./hooks";
-import { type Show, makeDummy } from "./hooks-dummy";
+import { MARGIN_SHOWS, type MarginShow, type Show, makeDummy, pace } from "./hooks-dummy";
 
 const query = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
 const scheme = query.get("scheme");
 const show = (query.get("show") ?? "") as Show;
+const margin = MARGIN_SHOWS.find((m) => m === query.get("margin")) as MarginShow | undefined;
 
 export const hooks = makeDummy({
     show,
     stage2: query.get("stage2") === "on",
-    markets: query.get("markets") === "none" ? "none" : undefined,
+    margin,
+    tokens: query.get("tokens") === "long" ? "long" : undefined,
+    markets: query.get("markets") === "none" ? "none" : query.get("markets") === "alike" ? "alike" : undefined,
     scheme: scheme === "dark" || scheme === "light" ? (scheme as Scheme) : "auto",
     delay: 250,
-    tick: query.get("tick") === "off" ? 0 : 3000,
+    tick: pace(query.get("tick")),
     index: query.get("index") === "behind" ? "behind" : query.get("index") === "failed" ? "failed" : undefined,
+    ...(/^\d+$/.test(query.get("candles") ?? "") ? { candles: Number(query.get("candles")) } : {}),
 });
 // (For the walk: how often an older page of history was asked for.)
 (globalThis as { exMock?: unknown }).exMock = hooks;

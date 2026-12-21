@@ -35,6 +35,17 @@ export const units = (atoms: Quantity, precision: number): number => Number(atom
 
 /** A number with exactly `d` places, grouped. */
 export const fixed = (v: number, d: number): string => v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+/**
+ * A PRICE THE PLUGIN WROTE (plain decimal text, exact: "100625", "63828.125", "0.00000749") as the page writes a
+ * price: its whole part grouped, and at least `d` places. Its own places past `d` stay: where an order rests is said
+ * exactly, never rounded by the page. Text that is no plain decimal is left as it is.
+ */
+export const priceText = (decimal: string, d: number): string => {
+    const [whole, part = ""] = decimal.replace(/,/g, "").split(".");
+    if (!/^\d+$/.test(whole) || !/^\d*$/.test(part)) return decimal;
+    const places = part.padEnd(d, "0");
+    return whole.replace(/\B(?=(\d{3})+$)/g, ",") + (places ? "." + places : "");
+};
 /** A number with at most `d` places, grouped, trailing zeros dropped. */
 export const trim = (v: number, d = 4): string => {
     const s = fixed(v, d);

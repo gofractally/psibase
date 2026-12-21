@@ -355,6 +355,7 @@ describe("an intent", () => {
         expect(host.calls).toEqual([]);
         let features: H.Features | undefined;
         hooks.features((f) => (features = f));
-        expect(features).toEqual({ stage2: false });
+        // (nor does the service keep a market's short names yet: the page asks a market's maker for none)
+        expect(features).toEqual({ stage2: false, short_names: false });
     });
 });

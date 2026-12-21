@@ -58,11 +58,16 @@ export type Target = "SPOT" | "MARGIN";
  * placed). PAYOUT: proceeds of their orders were paid to them (`order` null: of the orders one "Cancel all" cancelled,
  * summed). DEPOSIT, WITHDRAW: between their wallet and the exchange. ENTER, EXIT: a pool.
  */
-export type What = "DEPOSIT" | "WITHDRAW" | "FILL" | "PAYOUT" | "ENTER" | "EXIT";
+export type What = "DEPOSIT" | "WITHDRAW" | "FILL" | "PAYOUT" | "ENTER" | "EXIT" | "FORCED_COVER";
 export type ReceiptState = "APPLIED" | "REFUSED";
 /** NONE: no expiration. ARMED: permission held, the plugin will send the cancel. ASK: no permission, the view asks at the time. DUE: the time has passed and the cancel is not yet in a block. */
 export type AutoState = "NONE" | "ARMED" | "ASK" | "DUE";
 export type StopState = "ARMED" | "ASK" | "SENT" | "DONE" | "FAILED" | "CANCELLED";
+/**
+ * STOP: a SELL is sent at or under its trigger, a BUY at or over it (a loss is stopped). TAKE_PROFIT: the other way
+ * about (a SELL at or over, a BUY at or under). Absent: STOP.
+ */
+export type StopKind = "STOP" | "TAKE_PROFIT";
 
 /** A price of the market's grid: m * 2^x quote atoms per base atom; 512 <= m <= 1023. Where an order RESTS. */
 export type Price = { m: number; x: number };
@@ -74,7 +79,30 @@ export type Pair = { base: Quantity; quote: Quantity };
 /** Every live answer carries these. */
 export type Stamp = { block: number; live: boolean };
 
-export type TokenInfo = { id: TokenId; name: string | null; precision: number; listable: boolean };
+/**
+ * A TOKEN, AND WHAT THE WALLET SAYS OF IT TO THIS PERSON (the wallet's one answer for a token). `name`: THE HANDLE, the
+ * true identifier, as the wallet writes it and never changed by the page ("psi", "mybank.usd-savings", "ex.#5"); null:
+ * not read yet. `own_name`: this person's own label for it; `issuer_name`: the name its issuer gave it; `coin`: its
+ * picture, `issuer_coin`: its issuer's (the coin's other side), each an image's address. Null or absent: there is none
+ * (an own label not given; an issuer that named or drew nothing), and the page draws a lettered disc for a picture.
+ * (What the page calls a token is `view.ts` `tokenShown`, and nothing else.)
+ */
+export type TokenInfo = {
+    id: TokenId;
+    name: string | null;
+    precision: number;
+    listable: boolean;
+    own_name?: string | null;
+    issuer_name?: string | null;
+    coin?: string | null;
+    issuer_coin?: string | null;
+};
+/**
+ * A MARKET'S SHORT NAMES FOR ITS TWO TOKENS, given by the person who made the market: 1 to 8 capital letters and digits
+ * each (`shortName` in `view.ts` shapes what is typed). They are what the page calls the two tokens in that market
+ * unless the person has their own label for one.
+ */
+export type ShortNames = { base: string; quote: string };
 
 export type Pool = { base: Quantity; quote: Quantity; fee_base: Quantity; fee_quote: Quantity; shares: Quantity };
 export type Market = {
@@ -83,6 +111,12 @@ export type Market = {
     quote: TokenInfo;
     fee_ppm: Ppm;
     share_token: TokenId;
+    /**
+     * The short names its maker gave its two tokens (`ShortNames`). Null or absent: none were given. NOT IN THE SERVICE
+     * YET: the dummy hooks keep them; a market's row will need these two fields, set when the market is made.
+     */
+    base_short?: string | null;
+    quote_short?: string | null;
     side_pool_of: MarketId | null;
     pool: Pool;
     best_bid: Price | null;
@@ -152,6 +186,9 @@ export type Stop = {
     /** SENT, DONE, FAILED: the transaction and, for FAILED, the service's text. */
     tx: string | null;
     refused: string | null;
+    /** The account it trades on (absent: SPOT) and which way its trigger is read (absent: STOP). */
+    mode?: Mode;
+    kind?: StopKind;
 };
 
 /**
@@ -167,6 +204,9 @@ export type Balance = { token: TokenInfo; wallet: Quantity | null; spot: Quantit
  * `base`, `quote` paid into the pool for the shares (out of the exchange balance: not `incoming`), or out of it for
  * them. `token`, `amount`, `incoming`: what the line moved to or from the exchange balance, of one token. `seq` orders
  * the lines, newest highest.
+ * A FORCED_COVER (margin; the exchange's doing, not the person's): `base` of the margin account's collateral sold
+ * (`side` SELL) or bought back (BUY) for `quote`, at `avg`; `amount` of `token` (the token owed) repaid with it;
+ * `fee`: its charge, in the quote token.
  */
 export type Entry = {
     seq: Seq;
@@ -211,7 +251,11 @@ export type Quote = {
     least_take: Quantity;
     /** How far one order can reach now on the side taken; null: fewer levels hold orders than one order may cross. */
     reach: Price | null;
-    /** The refusal the action would give now, or null. */
+    /**
+     * The refusal the action would give now, or null. (A reading that refuses for anything but what the person has
+     * says why and NOT what the order would have done: the plugin's has no figures then. The form reads the same
+     * order filled as far as it goes for how much there is.)
+     */
     refused: string | null;
 };
 export type PoolEntry = {
@@ -242,7 +286,7 @@ export type OrderInput = { market: MarketId; mode: Mode; side: Side; /** Base at
     /** Ask in the same approval sheet for the one later cancel. False: the view asks at the time. */
     auto: boolean;
 };
-export type StopInput = { market: MarketId; side: Side; trigger: RatioInput; amount: Quantity; worst_price: RatioInput; at_least: Quantity; auto: boolean };
+export type StopInput = { market: MarketId; side: Side; trigger: RatioInput; amount: Quantity; worst_price: RatioInput; at_least: Quantity; auto: boolean; mode?: Mode; kind?: StopKind };
 /** A typed decimal price as the exact fraction, and where it would rest. */
 export type ParsedPrice = { limit: Ratio; rests_at: Price; shown: string };
 
@@ -319,10 +363,12 @@ export interface PluginIntents {
     /**
      * ONE transaction: the market, and before it what the exchange balance lacks of the two amounts, paid in from the
      * wallet (the person's own transfers, each approved in the wallet). Declined or refused: nothing has moved.
+     * `names`: the short names of the two tokens in this market; given only where `Features.short_names` is on.
      */
-    create_market(base: TokenId, quote: TokenId, base_amount: Quantity, quote_amount: Quantity, fee_ppm: Ppm): Promise<Receipt>;
+    create_market(base: TokenId, quote: TokenId, base_amount: Quantity, quote_amount: Quantity, fee_ppm: Ppm, names?: ShortNames): Promise<Receipt>;
     place_limit(order: OrderInput): Promise<Receipt>;
-    take(market: MarketId, side: Side, amount: Quantity, worst_price: RatioInput, at_least: Quantity): Promise<Receipt>;
+    /** Fills what fits inside the worst price now and returns the rest; nothing waits. `mode` absent: SPOT. */
+    take(market: MarketId, side: Side, amount: Quantity, worst_price: RatioInput, at_least: Quantity, mode?: Mode): Promise<Receipt>;
     cancel(order: OrderId): Promise<Receipt>;
     cancel_all(market: MarketId): Promise<Receipt>;
     claim(order: OrderId): Promise<Receipt>;
@@ -358,8 +404,15 @@ export type Settings = {
     /** How far under the previewed result an entry, an exit or a sale of shares may end and still stand. */
     tolerance: Ppm;
 };
-/** What is switched on. `stage2`: margin and lending (built against dummy data; on no network yet); the page shows the Stop order type with them. */
-export type Features = { stage2: boolean };
+/**
+ * What is switched on. `stage2`: margin and lending (built against dummy data; on no network yet); the page shows the
+ * Stop order type with them. `short_names`: a market keeps the short names its maker gives its two tokens (dummy data
+ * only until the service has the two fields): the New market sheet asks for them only then. `margin` (with `stage2`;
+ * 2026-12-20, a mock-up over the dummy hooks): the margin order form, the Positions tab and their sheets of
+ * components/margin.tsx, by the rules of lib/margin.ts. Without it `stage2` draws the margin screens of the design
+ * before.
+ */
+export type Features = { stage2: boolean; short_names: boolean; margin?: boolean };
 
 export interface PageHooks {
     /** Who is signed in: Home says. */
@@ -383,7 +436,10 @@ export type RateRule = { period: number; gain: Ppm; max_step: Ppm; floor: Ppm; c
 /** A market's margin side. */
 export type MarginMarket = {
     id: MarketId;
-    /** Collateral over what is borrowed, x 1000 (1250 = 1.25). */
+    /**
+     * Collateral over what is borrowed, x 1000 (1250 = 1.25). `creation_margin`: what must hold after anything leaves
+     * the margin account. `maintenance_margin`: where a forced cover starts (the liq. price is drawn from it).
+     */
     creation_margin: number;
     maintenance_margin: number;
     borrowed: Pair;
@@ -395,11 +451,19 @@ export type MarginMarket = {
     edge: { bid: Price | null; ask: Price | null };
     notice: number;
 };
-/** What stage 2 adds to an open order. */
-export type OrderExtra = { id: OrderId; mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: { price: Price; amount: Quantity } | null };
+/**
+ * What stage 2 adds to an open order. `borrowed` (an order of the Margin account): what of the order's `remaining` is
+ * a LOAN, taken when the order was posted and running interest while it waits; absent: none of it.
+ */
+export type OrderExtra = { id: OrderId; mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: { price: Price; amount: Quantity } | null; borrowed?: Quantity };
 /** One token in the Margin account, and what of it may leave now (to the exchange balance or the wallet) without breaking the margin limit. */
 export type MarginBalance = { token: TokenInfo; amount: Quantity; movable: Quantity };
-export type Position = { market: MarketId; borrowed: Pair; /** Borrowed over collateral. */ ratio: Ppm; line: Price | null; free: Pair };
+/**
+ * `entry`: the average price the position was opened at, from THE PLUGIN'S OWN RECORD of the person's margin trades
+ * (the exchange keeps balances and debt, not this). Null or absent: not known (nothing bought or sold on margin yet,
+ * or traded on a device whose record this one has not received).
+ */
+export type Position = { market: MarketId; borrowed: Pair; /** Borrowed over collateral. */ ratio: Ppm; line: Price | null; free: Pair; entry?: Ratio | null };
 /** Shares on their way out of a pool that lends. */
 export type Exit = { market: MarketId; shares: Quantity; paid: Pair; ends: Time | null };
 /** What an order on the Margin account, or a Lend order, would add to its `Quote`. */
