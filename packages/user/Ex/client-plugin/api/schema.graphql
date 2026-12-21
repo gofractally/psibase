@@ -97,8 +97,10 @@ type Query {
   The person's history with the exchange, newest first, at most 100 a
   page; `before`: an entry's seq, for older ones. `what`: any of FILL
   (a trade the person made as the taker), PAYOUT (proceeds of their
-  orders paid to them), ENTER, EXIT (a pool entered, left), DEPOSIT,
-  WITHDRAW. The trades, payouts and pool lines are
+  orders paid to them), ENTER, EXIT (a pool entered, left), BORROW (a
+  margin order that borrowed at its posting), MOVE (funds moved into
+  or out of a margin account), DEPOSIT, WITHDRAW. The trades, payouts,
+  pool, loan and move lines are
   the exchange's own lines of the person, as many as it keeps; what
   filled a resting order, one fill at a time, is kept by nobody (the
   order's row says what rests and what is ready: `orders`). The
@@ -511,9 +513,19 @@ person entered or left a market's pool (`base`, `quote`: what was
 paid into the pool for the shares, or out of it for them;
 `incoming`: false for an entry). DEPOSIT, WITHDRAW:
 the person's own transfer into and out of their exchange balance
-(`token`, `amount`, `memo`). `seq`: the line's place in the list,
+(`token`, `amount`, `memo`). BORROW: a margin order borrowed at its
+posting and did not trade (`side`, `order`; `token`, `amount`: what
+was borrowed). MOVE: funds moved into or out of a margin account
+(`token`, `amount`; `to`: MARGIN, SPOT or WALLET; `incoming`: into
+the margin account). `seq`: the line's place in the list,
 and what `before` takes. `final`: the line is older than an hour, or
-(a deposit, a withdrawal) is kept on the device.
+(a deposit, a withdrawal) is kept on the device. `mode`: of a line
+of the exchange's own, SPOT or MARGIN (the person's margin account
+of the market); null: a deposit, a withdrawal. Of a MARGIN line:
+`borrowed`, what the action borrowed, atoms of the token it handed
+over; `repaid`, what it paid back of the loan, atoms of the token
+owed, and `interest`, the part of that which was interest (the
+exchange's own figures); null otherwise.
 """
 type Entry {
   seq: UInt64!
@@ -531,6 +543,11 @@ type Entry {
   avg: Ratio
   memo: String!
   final: Boolean!
+  mode: String
+  borrowed: UInt64
+  repaid: UInt64
+  interest: UInt64
+  to: String
 }
 
 """

@@ -328,7 +328,8 @@ impl Reader {
 
 /// What a line of `me.history` is: the person traded as the taker;
 /// proceeds of their orders were paid to them; they entered a pool; they
-/// left one.
+/// left one; a margin order of theirs borrowed at its posting and did not
+/// trade; they moved funds into or out of a margin account.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Kind {
     Took,
@@ -336,6 +337,8 @@ pub enum Kind {
     Paid,
     Entered,
     Exited,
+    Borrowed,
+    Moved,
 }
 
 /// One line of `me.history` as the exchange answers it.
@@ -353,6 +356,17 @@ pub struct Line {
     pub quote: u64,
     pub fee: u64,
     pub order: Option<u64>,
+    /// The action was of the person's margin account of the market.
+    pub margin: bool,
+    /// What the action borrowed (atoms of the token it handed over) and
+    /// paid back of the loan (atoms of the token owed), and the part of
+    /// that which was interest: THE EXCHANGE'S OWN FIGURES of the line,
+    /// none worked out here.
+    pub borrowed: u64,
+    pub repaid: u64,
+    pub interest: u64,
+    /// Of funds moved: MARGIN, SPOT or WALLET.
+    pub to: Option<String>,
 }
 
 /// The line as the views are given it. A trade: what the person got (a
@@ -361,7 +375,11 @@ pub struct Line {
 /// was paid, of each token; the one order, none: of several, summed. A
 /// pool entered or left: what was paid into it for the shares (out of the
 /// person's exchange balance: not incoming) or out of it for them
-/// (incoming), of each token.
+/// (incoming), of each token. A line of a MARGIN action says so, with
+/// what the action borrowed, paid back, and the interest in that, as the
+/// exchange's line has them. A loan at an order's posting: what was
+/// borrowed, of the token the order offers. Funds moved: how much of which
+/// token, and where to (incoming: into the margin account).
 pub fn entry(l: &Line) -> Entry {
     let common = Entry {
         seq: order_key(l.time, true, l.n),
@@ -369,8 +387,40 @@ pub fn entry(l: &Line) -> Entry {
         market: Some(l.market),
         order: l.order,
         incoming: true,
+        mode: Some(if l.margin { "MARGIN" } else { "SPOT" }.to_string()),
+        borrowed: l.margin.then_some(l.borrowed),
+        repaid: l.margin.then_some(l.repaid),
+        interest: l.margin.then_some(l.interest),
         ..Entry::default()
     };
+    if l.kind == Kind::Borrowed {
+        return Entry {
+            what: what::BORROW.into(),
+            side: Some(l.side.clone()),
+            // (A sale offers the base, a purchase the quote: the loan is of that.)
+            token: if l.side == BUY {
+                l.quote_token
+            } else {
+                l.base_token
+            },
+            amount: l.borrowed,
+            ..common
+        };
+    }
+    if l.kind == Kind::Moved {
+        return Entry {
+            what: what::MOVE.into(),
+            token: if l.base != 0 {
+                l.base_token
+            } else {
+                l.quote_token
+            },
+            amount: if l.base != 0 { l.base } else { l.quote },
+            incoming: l.to.as_deref() == Some("MARGIN"),
+            to: l.to.clone(),
+            ..common
+        };
+    }
     if l.kind == Kind::Took {
         let buy = l.side == BUY;
         return Entry {

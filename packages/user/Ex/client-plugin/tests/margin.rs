@@ -13,7 +13,7 @@ use ex_model::margin;
 use ex_model::params::bit;
 use ex_model::stage2::Action2;
 use ex_model::Outcome;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// Every part open: margin, the protections, the queue.
 const ALL: u32 = 35;
@@ -24,6 +24,36 @@ const POSITIONS: &str = "{ positions { market owes { token amount } held { base 
 const MARGIN_MARKET: &str = "{ marginMarket(market: 1) { market open openMarginPpm base { token borrowed ratePpm minBorrow } quote { token borrowed ratePpm minBorrow } asOf } }";
 const ORDERS: &str =
     "{ orders(market: 1) { id side kind mode remaining claimable cancelRepays claimRepays } }";
+
+const HISTORY: &str = "{ history(last: 100) { what market side order token amount incoming base quote fee mode borrowed repaid interest to time } historyState { behind failed } }";
+
+/// The history as a view shows it: the newest answer, kept while no other comes.
+struct Shown {
+    query: Query,
+    said: Value,
+}
+
+impl Shown {
+    fn open(host: &mut Host) -> Shown {
+        let query = host.open(HISTORY);
+        let said = host.latest(&query);
+        Shown { query, said }
+    }
+
+    /// The lines, newest first; the history is not behind.
+    fn now(&mut self, host: &mut Host) -> Vec<Value> {
+        if let Some((_, _, answer)) = host.answers(&self.query).pop() {
+            self.said = answer["data"].clone();
+        }
+        assert_eq!(
+            self.said["historyState"],
+            json!({ "behind": false, "failed": null }),
+            "{}",
+            self.said
+        );
+        self.said["history"].as_array().expect("lines").clone()
+    }
+}
 
 /// One market (1: BASE/QUOTE, 0.1%) of 100,000,000 base and 200,000,000
 /// quote atoms, made by carol on a chain whose open parts are `bits`.
@@ -1134,4 +1164,175 @@ fn the_intents_move_funds_and_a_take_without_a_mode_is_spot() {
     );
     assert!(position(&host, "alice").is_none());
     assert_eq!(row(&host, "alice", QUOTE), 4_000_000);
+}
+
+/// THE HISTORY: a margin trade is a FILL that says its mode and what it
+/// borrowed; a margin order that borrowed at its posting and did not trade
+/// is a line of its own; a payment says what was paid back and the
+/// interest in it, the exchange's own figure; funds moved into and out of
+/// a margin account are lines that say where to. A spot trade says SPOT
+/// and no loan figures; a deposit says none of it.
+#[test]
+fn a_margin_trade_a_loan_at_a_posting_a_payment_and_a_move_each_leave_their_line() {
+    let mut host = world(ALL);
+    let orders = host.open(ORDERS);
+    let _view = host.open(POSITION);
+    let mut shown = Shown::open(&mut host);
+    assert!(shown.now(&mut host).is_empty());
+
+    assert_eq!(
+        moved(&mut host, "to_margin", QUOTE, 20_000_000).state,
+        state::APPLIED
+    );
+    let at = host.chain.time;
+    host.block();
+    let lines = shown.now(&mut host);
+    assert_eq!(
+        lines,
+        vec![json!({
+            "what": "MOVE", "market": 1, "side": null, "order": null, "token": QUOTE, "amount": 20_000_000,
+            "incoming": true, "base": null, "quote": null, "fee": null, "mode": "MARGIN", "borrowed": 0,
+            "repaid": 0, "interest": 0, "to": "MARGIN", "time": at,
+        })]
+    );
+
+    // A short sale from the margin account: a FILL that says what it borrowed.
+    let would = host
+        .chain
+        .clone()
+        .act("alice", &margin_take(1, 1_000_000))
+        .unwrap();
+    let (borrowed, _) = lent(&would);
+    let ex_model::Answer::Take(t) = &would.result else {
+        panic!("a take's answer")
+    };
+    assert_eq!(
+        host.intent("take", take_body(Some("MARGIN"), "SELL", 1_000_000))
+            .state,
+        state::APPLIED
+    );
+    let at = host.chain.time;
+    host.block();
+    let lines = shown.now(&mut host);
+    assert!(borrowed > 1_000_000);
+    assert_eq!(
+        lines[0],
+        json!({
+            "what": "FILL", "market": 1, "side": "SELL", "order": null, "token": QUOTE, "amount": t.quote,
+            "incoming": true, "base": t.base, "quote": t.quote, "fee": t.fee, "mode": "MARGIN",
+            "borrowed": borrowed, "repaid": 0, "interest": 0, "to": null, "time": at,
+        }),
+        "{lines:?}"
+    );
+
+    // A margin order that rests: the loan is made at its posting, and is a line.
+    assert_eq!(
+        host.intent("place_limit", order("MARGIN", "SELL", 500_000, (9, 4)))
+            .state,
+        state::APPLIED
+    );
+    let at = host.chain.time;
+    host.block();
+    let id = n(&host.latest(&orders)["orders"][0]["id"]);
+    let lines = shown.now(&mut host);
+    assert_eq!(
+        lines[0],
+        json!({
+            "what": "BORROW", "market": 1, "side": "SELL", "order": id, "token": BASE, "amount": 500_000,
+            "incoming": true, "base": null, "quote": null, "fee": null, "mode": "MARGIN", "borrowed": 500_000,
+            "repaid": 0, "interest": 0, "to": null, "time": at,
+        }),
+        "{lines:?}"
+    );
+
+    // Ten days on the order is cancelled: what it gives back pays the loan, the interest of the ten days in it.
+    host.block_after(10 * 86_400);
+    let owed_before = position(&host, "alice").unwrap().principal;
+    let would = host
+        .chain
+        .clone()
+        .act("alice", &Action::Cancel { order: id })
+        .unwrap();
+    let (_, repaid) = lent(&would);
+    assert_eq!(
+        host.intent("cancel", psio::to_pssz(&(id,))).state,
+        state::APPLIED
+    );
+    let at = host.chain.time;
+    // (The interest in a payment: what was paid less what the loan's own sum fell by.)
+    let interest = repaid - (owed_before - position(&host, "alice").unwrap().principal);
+    assert!(interest > 0 && interest < repaid, "{interest} of {repaid}");
+    host.block();
+    let lines = shown.now(&mut host);
+    assert_eq!(
+        lines[0],
+        json!({
+            "what": "PAYOUT", "market": 1, "side": null, "order": id, "token": QUOTE, "amount": 0,
+            "incoming": true, "base": null, "quote": null, "fee": null, "mode": "MARGIN", "borrowed": 0,
+            "repaid": repaid, "interest": interest, "to": null, "time": at,
+        }),
+        "{lines:?}"
+    );
+
+    // A spot trade says so, and no loan figure.
+    assert_eq!(
+        host.intent("take", take_body(None, "BUY", 50_000)).state,
+        state::APPLIED
+    );
+    host.block();
+    let lines = shown.now(&mut host);
+    assert_eq!(
+        (
+            &lines[0]["what"],
+            &lines[0]["mode"],
+            &lines[0]["borrowed"],
+            &lines[0]["repaid"],
+            &lines[0]["interest"]
+        ),
+        (
+            &json!("FILL"),
+            &json!("SPOT"),
+            &Value::Null,
+            &Value::Null,
+            &Value::Null
+        ),
+        "{lines:?}"
+    );
+
+    // Out of the margin account to the person's own balance: a line that says where to.
+    assert_eq!(
+        moved(&mut host, "withdraw_margin", QUOTE, 1_000_000).state,
+        state::APPLIED
+    );
+    host.block();
+    let lines = shown.now(&mut host);
+    assert_eq!(
+        (
+            &lines[0]["what"],
+            &lines[0]["to"],
+            &lines[0]["incoming"],
+            n(&lines[0]["token"]),
+            n(&lines[0]["amount"])
+        ),
+        (
+            &json!("MOVE"),
+            &json!("WALLET"),
+            &json!(false),
+            QUOTE as u64,
+            1_000_000
+        ),
+        "{lines:?}"
+    );
+    assert_eq!(lines.len(), 6, "one line an action: {lines:?}");
+    assert_eq!(
+        moved(&mut host, "to_spot", QUOTE, 2_000_000).state,
+        state::APPLIED
+    );
+    host.block();
+    let lines = shown.now(&mut host);
+    assert_eq!(
+        (&lines[0]["what"], &lines[0]["to"], &lines[0]["incoming"]),
+        (&json!("MOVE"), &json!("SPOT"), &json!(false)),
+        "{lines:?}"
+    );
 }

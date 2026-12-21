@@ -607,7 +607,7 @@ pub fn lines_query(user: u64, last: usize, before: Option<u64>, market: Option<u
     let stand = market
         .map(|m| format!(" public {{ indexed(market: {m}) {{ handed done }} }}"))
         .unwrap_or_default();
-    format!("query {{ me(user: \"{user}\") {{ history(last: {last}{before}) {{ n kind time market baseToken quoteToken side base quote fee order }} }}{stand} }}")
+    format!("query {{ me(user: \"{user}\") {{ history(last: {last}{before}) {{ n kind time market baseToken quoteToken side base quote fee order mode borrowed repaid interest to }} }}{stand} }}")
 }
 
 // ------------------------------------------------------- the answers
@@ -1113,6 +1113,15 @@ struct JLine {
     fee: u64,
     #[serde(default, deserialize_with = "u64_maybe")]
     order: Option<u64>,
+    /// SPOT or MARGIN; what the action borrowed, paid back, and the interest in that; where a move went.
+    mode: String,
+    #[serde(deserialize_with = "u64_any")]
+    borrowed: u64,
+    #[serde(deserialize_with = "u64_any")]
+    repaid: u64,
+    #[serde(deserialize_with = "u64_any")]
+    interest: u64,
+    to: Option<String>,
 }
 
 /// A market's records: handed over by `ex`, taken by the index.
@@ -1417,6 +1426,8 @@ pub fn lines(body: &[u8]) -> Result<(Vec<Line>, Option<Stand>), String> {
                 "PAID" => crate::history::Kind::Paid,
                 "ENTERED" => crate::history::Kind::Entered,
                 "EXITED" => crate::history::Kind::Exited,
+                "BORROWED" => crate::history::Kind::Borrowed,
+                "MOVED" => crate::history::Kind::Moved,
                 other => return Err(format!("the exchange's answer: a line of kind {other}")),
             };
             Ok(Line {
@@ -1431,6 +1442,15 @@ pub fn lines(body: &[u8]) -> Result<(Vec<Line>, Option<Stand>), String> {
                 quote: l.quote,
                 fee: l.fee,
                 order: l.order,
+                margin: match l.mode.as_str() {
+                    "SPOT" => false,
+                    "MARGIN" => true,
+                    other => return Err(format!("the exchange's answer: a line of mode {other}")),
+                },
+                borrowed: l.borrowed,
+                repaid: l.repaid,
+                interest: l.interest,
+                to: l.to,
             })
         })
         .collect::<Result<Vec<Line>, String>>()?;

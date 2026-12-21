@@ -260,9 +260,19 @@ shape! {
     /// paid into the pool for the shares, or out of it for them;
     /// `incoming`: false for an entry). DEPOSIT, WITHDRAW:
     /// the person's own transfer into and out of their exchange balance
-    /// (`token`, `amount`, `memo`). `seq`: the line's place in the list,
+    /// (`token`, `amount`, `memo`). BORROW: a margin order borrowed at its
+    /// posting and did not trade (`side`, `order`; `token`, `amount`: what
+    /// was borrowed). MOVE: funds moved into or out of a margin account
+    /// (`token`, `amount`; `to`: MARGIN, SPOT or WALLET; `incoming`: into
+    /// the margin account). `seq`: the line's place in the list,
     /// and what `before` takes. `final`: the line is older than an hour, or
-    /// (a deposit, a withdrawal) is kept on the device.
+    /// (a deposit, a withdrawal) is kept on the device. `mode`: of a line
+    /// of the exchange's own, SPOT or MARGIN (the person's margin account
+    /// of the market); null: a deposit, a withdrawal. Of a MARGIN line:
+    /// `borrowed`, what the action borrowed, atoms of the token it handed
+    /// over; `repaid`, what it paid back of the loan, atoms of the token
+    /// owed, and `interest`, the part of that which was interest (the
+    /// exchange's own figures); null otherwise.
     pub struct Entry {
         pub seq: u64,
         pub time: u32,
@@ -280,6 +290,11 @@ shape! {
         pub memo: String,
         #[graphql(name = "final")]
         pub is_final: bool,
+        pub mode: Option<String>,
+        pub borrowed: Option<u64>,
+        pub repaid: Option<u64>,
+        pub interest: Option<u64>,
+        pub to: Option<String>,
     }
 }
 
