@@ -89,9 +89,11 @@ mod service {
         /// How much of what you extend they take: theirs alone to set.
         pub they_accept: u64,
         /// How much more favor they can show you now: what is in effect
-        /// of your good will, and what stands in their favor.
+        /// of their good will (the smaller of what they extend and what
+        /// you accept), and what stands in your favor.
         pub can_flow_to_you: u64,
-        /// How much favor can flow back to them now.
+        /// How much favor can flow back to them now: what is in effect of
+        /// your good will, and what stands in their favor.
         pub can_flow_to_them: u64,
         /// What you keep of a favor you pass on to them, in millionths.
         pub your_fee_ppm: u32,

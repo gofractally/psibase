@@ -35,11 +35,12 @@ pub struct Figures {
     /// How much of what you extend the peer takes: theirs alone to set.
     pub they_accept: u64,
     /// How much more favor the peer can show you now: what is in effect
-    /// of your good will (the smaller of what you extend and what they
-    /// accept) and what stands in their favor.
+    /// of their good will (the smaller of what they extend and what you
+    /// accept) and what stands in your favor.
     pub can_flow_to_you: u64,
     /// How much favor can flow back to the peer now: what is in effect of
-    /// their good will and what stands in your favor.
+    /// your good will (the smaller of what you extend and what they
+    /// accept) and what stands in their favor.
     pub can_flow_to_them: u64,
     pub your_fee_ppm: u32,
     pub their_fee_ppm: u32,

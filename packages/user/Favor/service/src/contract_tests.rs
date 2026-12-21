@@ -3957,7 +3957,7 @@ fn a_favor_in_hours_is_recorded_and_returned_like_any_other() {
             HOUR,
             [150, 0, 0, 1000, 850, 150],
             [ALL, ALL],
-            [0, 0], // A has not set its own side of the tie.
+            [0, 0], // A's own side says no more than that it accepts.
             [false, true]
         )
     );

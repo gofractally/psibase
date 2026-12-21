@@ -165,8 +165,10 @@ impl Form {
 /// What waits for `y`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Confirm {
-    /// Ending the good will extended to a person in a unit.
-    End(String, u16),
+    /// Ending the good will extended on this tie: the tie as it was shown
+    /// when that was asked, whose other figures of the person's own side
+    /// (what is accepted, kept and passed on) are sent as they are.
+    End(api::Tie),
     /// Putting aside what a person extends in a unit.
     Aside(String, u16),
     /// The request of this name.
@@ -1047,17 +1049,17 @@ async fn confirmed(what: Confirm) {
     match what {
         // Ending it keeps what you accept, what you keep and whether you
         // pass on as they are.
-        Confirm::End(peer, unit) => {
-            let kept = with(|ui| {
-                ui.ties
-                    .iter()
-                    .find(|tie| tie.peer == peer && tie.unit == unit)
-                    .map(|tie| (tie.you_accept, tie.your_fee_ppm, tie.your_forwarding))
-            });
-            let (accept, fee, forwarding) = kept.unwrap_or((0, 0, true));
+        Confirm::End(tie) => {
             after(
                 command()
-                    .extend(peer, unit, 0, accept, fee, forwarding)
+                    .extend(
+                        tie.peer,
+                        tie.unit,
+                        0,
+                        tie.you_accept,
+                        tie.your_fee_ppm,
+                        tie.your_forwarding,
+                    )
                     .await,
                 Mode::People,
             )
@@ -1128,11 +1130,11 @@ impl ViewHandler for View {
                 "x" if mode != Mode::People => {
                     if let Mode::One(row) = mode {
                         if let Some(tie) = with(|ui| ui.ties.get(row).cloned()) {
-                            let letters = with(|ui| {
-                                ui.confirm = Some(Confirm::End(tie.peer.clone(), tie.unit));
-                                ui.units.letters(tie.unit)
+                            let (peer, letters) = with(|ui| {
+                                ui.confirm = Some(Confirm::End(tie.clone()));
+                                (tie.peer.clone(), ui.units.letters(tie.unit))
                             });
-                            say(Ok(format!("End the good will you extend @{} in {letters}? What is on record between you stays. y: yes", tie.peer)));
+                            say(Ok(format!("End the good will you extend @{peer} in {letters}? What is on record between you stays. y: yes")));
                         }
                     }
                 }

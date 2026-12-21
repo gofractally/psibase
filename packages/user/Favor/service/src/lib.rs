@@ -557,7 +557,10 @@ pub mod service {
     /// WRITES THE TIES OF TWO ACCOUNTS as they are to be from now on:
     /// `before` is what `Lines` holds of the two ([`ties_of`]), `after`
     /// the same rows with what the action changed, and a new row with
-    /// the id 0. The one place a tie is written:
+    /// the id 0. Every action that sets a side of a tie writes through
+    /// this, and so does one that takes the last of what stood off a tie
+    /// ([`moved`]); `invite_favor` writes its one row itself, the newcomer
+    /// having no other. What it does:
     ///
     /// - a row with nothing on it is not kept ([`nothing_on`]): it is
     ///   deleted, or not made;
