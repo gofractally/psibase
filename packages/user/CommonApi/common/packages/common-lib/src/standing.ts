@@ -42,6 +42,13 @@
 // The clock, the window and the timer are handed in (`StandingParts`):
 // one clock for a page, and a test plays all three.
 
+/**
+ * HOW LONG A QUESTION'S BUTTONS MUST HAVE STOOD before one takes a press: the one figure for every page that asks a
+ * person to decide, given to `standing` as its `ms`. A frame that shows such a page and holds presses of its own
+ * after a move holds for this long or longer.
+ */
+export const STANDING_MS = 1000;
+
 /** What `standing` reads of the window the buttons are shown in. */
 export type StandingWindow = {
     readonly innerWidth: number;
