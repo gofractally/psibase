@@ -1540,8 +1540,65 @@ now and the forced-cover price. How the service files a loan is in
 - ONE SOURCE FOR EVERY BALANCE SHOWN: `positions.held` is the wallet's
   live `heldBy` answer (kind 17, the tag the market: `seam_held`), at
   load and after. The exchange's event 10 carries the same two balances
-  and they are not shown from it. The two streams can differ for one
-  update; no figure was found wrong for longer.
+  and they are not shown from it: they decide only WHEN an answer is
+  said (next).
+- ONE BLOCK, OR NOT SAID (`query::World::one_block`,
+  `tests/one_block.rs`). What is owed is the picture's, what is held the
+  wallet's, and they reach the plugin apart: right after a margin trade
+  the picture has the loan a moment before the wallet has the rows.
+  MET on the demo, 2026-12-21: "Long 0.0000002 BTC" beside the whole
+  loan, stamped with the picture's block, for about 200 ms. An answer
+  worked out of BOTH is said only when the two are of one block; until
+  then nothing new is said of it (the view keeps the whole answer it
+  has; a view that opens the query then is answered when they are).
+  Nothing is asked and nothing is timed: the query is run again when
+  either source says something.
+  - WHICH ANSWERS: `positions` (the whole row: `held`, `inOrders`,
+    `claimable`, `owes` with its collateral, level and prices; and, of
+    the list of every market, "no row" of a market the exchange's event
+    says holds something), `orders` where an order is a margin order
+    (`cancelRepays`, `claimRepays`), `marginMove`, and `quote` in mode
+    MARGIN. Nothing else waits: a spot `quote`, `poolEntry`, `balances`,
+    the market, the book.
+  - HOW IT IS KNOWN. The wallet answers only when its answer is another
+    (and keeps the earlier block for one that is the same), so its
+    silence says nothing of how far it has read. The exchange's event
+    10 does: it comes, to the account alone, with every action of the
+    exchange's that moved a row of the margin account or changed its
+    loan, and carries the two rows after it. The wallet's rows are held
+    against that figure BY VALUE: equal, one block (a quiet block,
+    somebody else's trade, interest, an action that moved no amount:
+    nothing is waited for). Not equal: one block only if the wallet's
+    answer is stamped with a LATER block than the exchange's last
+    action there and the picture has heard that block (a deposit from
+    outside, which anybody may make with a plain transfer and of which
+    the exchange says nothing; and, the wallet ahead, its rows wait for
+    the picture to hear their block). No figure yet (the part was read
+    and no event 10 of the market came since): once the picture has
+    heard the wallet's block. A source that is followed no more is not
+    waited for; the answer says it is not live.
+  - WHERE IT IS NOT EXACT (nothing in this plugin can know more).
+    (i) The wallet's stamp is the block its tables were at when it had
+    DONE reading, token after token, not the block each row was read
+    at: an answer whose reads began before an action of the exchange's
+    and ended a block or more after it is taken as later and said,
+    until the wallet's next answer. (ii) A deposit from outside that the
+    wallet reads together with an action of the exchange's, under that
+    action's block, is held until the wallet next says anything.
+    (iii) The part is read anew each time the one subscription is
+    opened (a market opened here for the first time, a refresh, a
+    sign-in) and the read says the loan and not the rows: a read that
+    falls between an action's block and the wallet's reading of it
+    joins the two once. What would close them is the wallet saying how
+    far it has read, and the service's read saying the rows as event 10
+    does.
+  - NOT COVERED: THE EXCHANGE BALANCE. A spot `quote`, `poolEntry` and
+    `balances` (`spot` beside `inOrders` and `claimable`, and beside
+    `wallet`) join the wallet's exchange-balance row with the picture
+    in the same way, and no event of the exchange says that row (a
+    take's event and a pool's name no account): they can be of two
+    blocks for a moment, as before. It takes an event of the account's
+    own with its rows, or the wallet's word of how far it has read.
 - `asOf`: every figure is as of the chain's time of the newest event
   heard of the market (the clock's own time is one). NOTHING READS A
   CLOCK: in a silent market the figures stand still. A PRESS LANDS IN A

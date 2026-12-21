@@ -145,6 +145,13 @@ pub struct Wallet {
     /// of the block before; only then does the wallet hear the block. (The two plugins are two modules on one
     /// socket: which of them is handed a block first is the host's. Met on a node, 2026-12-18.)
     pub late: bool,
+    /// THE WALLET'S ANSWERS OF `heldBy` ARE ON THEIR WAY: what it would say at a block is made then (the rows as
+    /// it read them, the block its tables were at) and reaches the exchange's plugin only with
+    /// [`Host::held_arrives`], the oldest first. (The real one reads the node for each answer, one token after
+    /// another: a block or more can go by before its answer is there.)
+    pub on_its_way: bool,
+    /// Those answers: the request, the block, the answer.
+    out: Vec<(u64, u32, Vec<u8>)>,
     /// The person's balances as the wallet's tables have them, while it is `behind`.
     seen: Option<Ledger>,
     ids: u64,
@@ -1208,21 +1215,49 @@ impl Host {
         for id in ids {
             let answer = self.held_answer(&self.wallet.lives[&id].0);
             if answer != self.wallet.lives[&id].1 {
-                broker::reply(
-                    plugin,
-                    id,
-                    NEXT,
-                    psio::to_pssz(&Live {
-                        block,
-                        pending: false,
-                        followed: self.follows,
-                        answer: answer.clone(),
-                    }),
-                );
+                if self.wallet.on_its_way {
+                    self.wallet.out.push((id, block, answer.clone()));
+                } else {
+                    broker::reply(
+                        plugin,
+                        id,
+                        NEXT,
+                        psio::to_pssz(&Live {
+                            block,
+                            pending: false,
+                            followed: self.follows,
+                            answer: answer.clone(),
+                        }),
+                    );
+                }
                 self.wallet.lives.get_mut(&id).unwrap().1 = answer;
             }
         }
         self.own_lives_again();
+    }
+
+    /// THE OLDEST ANSWER OF `heldBy` THAT WAS ON ITS WAY REACHES THE PLUGIN: the rows as the wallet read them
+    /// when it made the answer, stamped with the block its tables were at then; or, `stamp`, with a later block.
+    /// THE REAL WALLET'S STAMP IS THE BLOCK ITS TABLES ARE AT WHEN IT HAS DONE READING
+    /// (`Tokens/client-plugin/src/live.rs`, `evaluate`: `block: state::block()` at its end, each read made for
+    /// the block the tables were at when that read began): a wallet that hears the next block while it reads
+    /// says the rows of the block before under the next block's number, and then answers again.
+    pub fn held_arrives(&mut self, stamp: Option<u32>) {
+        let (id, block, answer) = self.wallet.out.remove(0);
+        if self.wallet.lives.contains_key(&id) {
+            broker::reply(
+                plugin,
+                id,
+                NEXT,
+                psio::to_pssz(&Live {
+                    block: stamp.unwrap_or(block),
+                    pending: false,
+                    followed: self.follows,
+                    answer,
+                }),
+            );
+        }
+        self.serve(None);
     }
 
     fn own_lives_again(&mut self) {

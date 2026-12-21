@@ -976,6 +976,17 @@ pub struct Mine {
     /// on the group the person's loan stands in (no row: none was written,
     /// the group's own figure stands). As the load or event 10 said.
     pub ratio: BTreeMap<u32, W>,
+    /// By market: THE MARGIN ACCOUNT'S TWO ROWS (base, quote) AS THE
+    /// EXCHANGE'S OWN EVENT 10 LAST SAID THEM, and the block it said them
+    /// in. NOBODY IS SHOWN THIS FIGURE (the wallet's is the one shown,
+    /// `seam_held`): it is what the wallet's reading is held against
+    /// before the two are joined (`query::World::one_block`). The
+    /// exchange sends event 10 for every action of its own that moved a
+    /// row of the account or changed its loan, so this is the account
+    /// after the exchange's last doing there. No row: no event 10 of the
+    /// market was heard since the part was read (the read says what is
+    /// owed and not the rows).
+    pub rows: BTreeMap<u32, (u32, [u64; 2])>,
     /// The `levelChanged` of the block being heard: an order placed in an
     /// action finds its generation's figures here (levels come before
     /// orders within an action).
@@ -1116,10 +1127,11 @@ impl Mine {
             Ev::PositionChanged {
                 account,
                 market,
+                held,
                 owes,
                 ratio,
-                ..
             } if *account == self.user => {
+                self.rows.insert(*market, (block, *held));
                 match owes {
                     Some(position) => {
                         self.owes.insert(*market, position.clone());
