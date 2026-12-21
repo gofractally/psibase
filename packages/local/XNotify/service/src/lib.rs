@@ -1148,13 +1148,24 @@ pub mod service {
     }
 
     /// THE PUSH SERVICE OF THE NODE'S LIST THAT AN ADDRESS IS AT, if the
-    /// node sends there: an address is https and at a service the node
-    /// knows. (On a test node a stand-in its operator named need not be
-    /// https.) Asked when a device registers AND EACH TIME BEFORE IT IS
+    /// node sends there: an address is https, AT THE PORT HTTPS HAS (443,
+    /// named or not) and at a service the node knows. (On a test node a
+    /// stand-in its operator named need not be https and may be at any
+    /// port.) Asked when a device registers AND EACH TIME BEFORE IT IS
     /// SENT TO: a service the operator took off the list is sent nothing.
+    ///
+    /// NO OTHER PORT: a push service answers at 443. A name of a known
+    /// service with another port (`:81`) is an address that passes for
+    /// the service's and that nothing answers at: each such device would
+    /// cost a socket that does not open and a turn among the devices
+    /// that never took a wake-up.
     fn service_for(endpoint: &wire::Endpoint, config: &Config) -> Result<String, &'static str> {
-        if !endpoint.secure && !(test_node() && wire::known(&endpoint.host, &config.services)) {
+        let stand_in = || test_node() && wire::known(&endpoint.host, &config.services);
+        if !endpoint.secure && !stand_in() {
             return Err("endpoint is not https");
+        }
+        if endpoint.port.is_some_and(|port| port != 443) && !stand_in() {
+            return Err("endpoint names another port than 443");
         }
         wire::service_of(&endpoint.host, &services_of(config))
             .ok_or("endpoint is not at a push service this node knows")

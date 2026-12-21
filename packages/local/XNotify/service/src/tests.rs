@@ -506,6 +506,11 @@ fn a_person_registers_a_browser_and_one_address_is_one_account_s(
         "https://user@fcm.googleapis.com/a",
         "fcm.googleapis.com/a",
         "https://127.0.0.1:9109/a",
+        // A known service's name at another port than https has: nothing
+        // of the service answers there.
+        "https://fcm.googleapis.com:81/fcm/send/a",
+        "https://fcm.googleapis.com:8443/fcm/send/a",
+        "https://x.notify.windows.com:80/w/1",
     ] {
         assert_eq!(
             refusal(
@@ -2290,7 +2295,9 @@ fn a_notice_that_only_counts_is_not_asked_about(
 /// A PUSH SERVICE IS ONE, WHATEVER HOST OF IT AN ADDRESS NAMES: what it
 /// says to a wake-up for one of its hosts holds for all of them. And a
 /// service the operator takes off the node's list is sent nothing more:
-/// a device there goes when it would next have been woken.
+/// a device there goes when it would next have been woken. (And on a
+/// test node a stand-in the operator named may be plain http and at any
+/// port; no other name may.)
 #[psibase::test_case(packages("Tokens"))]
 fn a_push_service_is_one_whatever_host_of_it_an_address_names(
     mut chain: psibase::Chain,
@@ -2382,6 +2389,47 @@ fn a_push_service_is_one_whatever_host_of_it_an_address_names(
         ),
         "bad"
     );
+
+    // ON A TEST NODE, A STAND-IN ITS OPERATOR NAMED may be plain http and
+    // at any port: that is how a push service is stood in for on one
+    // machine. A name the operator did not name gets neither, there too.
+    operator(
+        &chain,
+        "POST",
+        "/config",
+        Some(json!({ "services": ["127.0.0.1", "fcm.googleapis.com"] })),
+    );
+    register(
+        &chain,
+        &people.alice,
+        "http://127.0.0.1:8628/push/one",
+        &secret,
+        WALLET,
+    );
+    for refused in [
+        "http://127.0.0.2:8628/push/one",
+        "https://127.0.0.2:8628/push/one",
+    ] {
+        assert_eq!(
+            refusal(
+                &ask(
+                    &chain,
+                    "POST",
+                    "/devices",
+                    Some(json!({
+                        "endpoint": refused,
+                        "secret": wire::b64::encode(&secret),
+                        "name": "stand-in",
+                        "app": WALLET.to_string(),
+                    })),
+                    &[bearer(&people.alice)]
+                ),
+                400
+            ),
+            "bad",
+            "{refused}"
+        );
+    }
     Ok(())
 }
 
