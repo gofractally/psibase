@@ -361,7 +361,8 @@ fn where_the_node_sends_the_wallet_no_events_the_balances_are_read_again_only_on
 #[test]
 fn the_wallets_answer_is_read_by_the_query_prepared_against_the_wallets_own_schema() {
     // The request the plugin sends, answered by the played wallet (which holds it to the definitions it
-    // was prepared against): the exchange balance is the row of kind 16 with no tag, digit for digit.
+    // was prepared against): the exchange balance is the row of kind 16 with no tag, digit for digit; a
+    // margin account's is the row of kind 17, its tag the market; a row of another kind is neither.
     let request = seam_held::request(&[BASE, QUOTE]).unwrap();
     assert_eq!(wallet_live_tokens(&request), vec![BASE, QUOTE]);
     let held = |kind: u8, tag: u64, amount: &str| tokens_client_api::HeldByRow {
@@ -377,12 +378,16 @@ fn the_wallets_answer_is_read_by_the_query_prepared_against_the_wallets_own_sche
             held(0, 0, "9.9999"),
             held(16, 0, "100000.0077"),
             held(16, 7, "1.0000"),
-            held(17, 0, "5.0000"),
+            held(17, 3, "5.0000"),
+            held(18, 3, "6.0000"),
         ],
     )]);
     assert_eq!(
         seam_held::read(&wallet_live_answer(&request, true, Some(Ok(rows)))),
-        Ok(Some(BTreeMap::from([(BASE, 1_000_000_077)])))
+        Ok(Some(seam_held::Rows {
+            spot: BTreeMap::from([(BASE, 1_000_000_077)]),
+            margin: BTreeMap::from([((3, BASE), 50_000)]),
+        }))
     );
     // Not read yet: nothing is said. Nobody signed in, or a wallet that cannot read: its words.
     assert_eq!(

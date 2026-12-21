@@ -1,0 +1,1137 @@
+//! MARGIN, part 2, as the plugin says it: what a person owes, their
+//! collateral, the interest, the order that borrows at its posting, and
+//! the quote before a press. The chain is the mock, which plays the model;
+//! every figure a view is told is held here to what the CHAIN then does
+//! (the same action on a copy of it), never to the plugin's own working.
+
+mod common;
+use common::*;
+use ex_client_plugin::api::{refusal, state, OrderInput as Order, RatioInput, Receipt};
+use ex_client_plugin::picture::{Base, Ev, Mine, Open, Picture};
+use ex_client_plugin::wire;
+use ex_model::margin;
+use ex_model::params::bit;
+use ex_model::stage2::Action2;
+use ex_model::Outcome;
+use serde_json::Value;
+
+/// Every part open: margin, the protections, the queue.
+const ALL: u32 = 35;
+
+const LIST: &str = "{ markets { id } }";
+const POSITION: &str = "{ positions(market: 1) { market held { base quote } inOrders { base quote } claimable { base quote } owes { token amount collateralToken collateral ratePpm interestDay at { base quote } inADay { base quote } dueAt holds borrowed cost entry { quote base } asOf details { step units counted } } } }";
+const POSITIONS: &str = "{ positions { market owes { token amount } held { base quote } } }";
+const MARGIN_MARKET: &str = "{ marginMarket(market: 1) { market open openMarginPpm base { token borrowed ratePpm minBorrow } quote { token borrowed ratePpm minBorrow } asOf } }";
+const ORDERS: &str =
+    "{ orders(market: 1) { id side kind mode remaining claimable cancelRepays claimRepays } }";
+
+/// One market (1: BASE/QUOTE, 0.1%) of 100,000,000 base and 200,000,000
+/// quote atoms, made by carol on a chain whose open parts are `bits`.
+fn world(bits: u32) -> Host {
+    let mut host = Host::start();
+    if bits != 0 {
+        host.act("ex", Action::Two(Action2::SetOpen { bits }))
+            .unwrap();
+    }
+    host.act(
+        "carol",
+        Action::CreateMarket {
+            base: BASE,
+            quote: QUOTE,
+            base_amount: 100_000_000,
+            quote_amount: 200_000_000,
+            fee_ppm: 1000,
+        },
+    )
+    .unwrap();
+    host.block();
+    host
+}
+
+fn n(v: &Value) -> u64 {
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        .unwrap_or_else(|| panic!("a number: {v}"))
+}
+
+fn pair(v: &Value) -> (u64, u64) {
+    (n(&v["base"]), n(&v["quote"]))
+}
+
+/// The quote a form is given as it is typed: `at_least` none, a limit order.
+fn quote(
+    host: &mut Host,
+    mode: &str,
+    side: &str,
+    amount: u64,
+    limit: (u64, u64),
+    at_least: Option<u64>,
+) -> Value {
+    let at_least = at_least.map_or("null".to_string(), |a| a.to_string());
+    host.now(&format!(
+        "{{ quote(market: 1, mode: \"{mode}\", side: \"{side}\", amount: {amount}, limitQuote: {}, limitBase: {}, atLeast: {at_least}) {{ base quote fee atMost rests returned refused surcharge refusal {{ kind token more most mostBorrow least below {{ m x }} above {{ m x }} }} margin {{ uses borrows borrowsNow repays heldAfter {{ base quote }} owesToken owesAfter collateralAfter interestDayAfter holdsAfter atAfter {{ base quote }} inADayAfter {{ base quote }} }} }} }}",
+        limit.0, limit.1
+    ))["quote"]
+        .clone()
+}
+
+fn move_quote(host: &mut Host, token: u32, amount: u64, to: &str) -> Value {
+    host.now(&format!(
+        "{{ marginMove(market: 1, token: {token}, amount: {amount}, to: \"{to}\") {{ repays heldAfter {{ base quote }} owesAfter holdsAfter most refused refusal {{ kind token most }} }} }}"
+    ))["marginMove"]
+        .clone()
+}
+
+fn order(mode: &str, side: &str, amount: u64, limit: (u64, u64)) -> Vec<u8> {
+    psio::to_pssz(&(Order {
+        market: 1,
+        mode: mode.into(),
+        side: side.into(),
+        amount,
+        limit: RatioInput {
+            quote: limit.0,
+            base: limit.1,
+        },
+        kind: "STANDARD".into(),
+        expires: None,
+        auto: false,
+    },))
+}
+
+/// A market order's intent: any price.
+fn take_body(mode: Option<&str>, side: &str, amount: u64) -> Vec<u8> {
+    let worst = if side == "SELL" {
+        (1, 1_000)
+    } else {
+        (1_000, 1)
+    };
+    psio::to_pssz(&(
+        1u32,
+        side.to_string(),
+        amount,
+        RatioInput {
+            quote: worst.0,
+            base: worst.1,
+        },
+        0u64,
+        mode.map(str::to_string),
+    ))
+}
+
+fn moved(host: &mut Host, method: &str, token: u32, amount: u64) -> Receipt {
+    host.intent(method, psio::to_pssz(&(1u32, token, amount)))
+}
+
+/// The model's action of a market order from the margin account.
+fn margin_take(side: u8, amount: u64) -> Action {
+    Action::Take {
+        market: 1,
+        mode: 1,
+        side,
+        amount,
+        worst_price: if side == 1 {
+            Ratio {
+                quote: 1,
+                base: 1_000,
+            }
+        } else {
+            Ratio {
+                quote: 1_000,
+                base: 1,
+            }
+        },
+        at_least: 0,
+    }
+}
+
+fn margin_order(side: u8, amount: u64, limit: (u64, u64)) -> Action {
+    Action::PlaceLimit(OrderInput {
+        market: 1,
+        mode: 1,
+        side,
+        amount,
+        limit: Ratio {
+            quote: limit.0,
+            base: limit.1,
+        },
+        kind: 0,
+    })
+}
+
+/// The chain as it would be if its open block had THE TIME THE PICTURE IS
+/// OF (the time of the newest event the plugin heard of market 1): what a
+/// view is told is as of that time. (A press lands in a later block, and
+/// the interest of the seconds between is charged before it: by then a
+/// figure can be an atom another. `asOf` says of when it is.)
+fn chain_as_pictured(host: &Host) -> MockEx {
+    let mut chain = host.chain.clone();
+    let held = ex_client_plugin::held();
+    let pictured = held.open.get(&1).expect("market 1 is open").chain_time;
+    assert!(pictured <= chain.time);
+    chain.time = pictured;
+    chain
+}
+
+/// What the CHAIN would do with an action at the time the picture is of: on a copy of it.
+fn chain_would(host: &Host, who: &str, action: &Action) -> Result<Outcome, String> {
+    chain_as_pictured(host).act(who, action)
+}
+
+fn row(host: &Host, who: &str, token: u32) -> u64 {
+    host.chain
+        .model
+        .ledger
+        .balance(&Address::margin(who, 1), token)
+}
+
+fn position(host: &Host, who: &str) -> Option<margin::Position> {
+    host.chain
+        .model
+        .s2
+        .margin
+        .positions
+        .get(&(who.to_string(), 1))
+        .cloned()
+}
+
+/// What `who` owes on a chain, atoms: the model's own figure.
+fn owed_on(chain: &MockEx, who: &str) -> u64 {
+    let book = &chain.model.s2.margin;
+    let p = book.positions.get(&(who.to_string(), 1)).expect("a loan");
+    let d = &book.debts[&(1, p.token)];
+    margin::owed(p.units, d.sd, d.shares)
+}
+
+fn owed(host: &Host, who: &str) -> u64 {
+    owed_on(&host.chain, who)
+}
+
+/// What an action paid back and borrowed, by its own transfers.
+fn lent(out: &Outcome) -> (u64, u64) {
+    let sum = |what: &str| -> u64 {
+        out.transfers
+            .iter()
+            .filter(|t| t.data.w == what)
+            .map(|t| t.amount)
+            .sum()
+    };
+    (
+        sum(margin::transfer::BORROW.0),
+        sum(margin::transfer::REPAY.0),
+    )
+}
+
+/// A fresh read of everything the plugin holds of `who`, by the plugin's
+/// own queries, as of the block finished last.
+fn fresh(host: &Host, who: &str, chain_time: u32) -> Picture {
+    let mut chain = host.chain.clone();
+    // (The turn of the day goes by the newest chain time the plugin heard.)
+    if chain_time > 0 {
+        chain.time = chain_time;
+    }
+    let block = chain.head();
+    let base: Base = wire::base(chain.answer(None, &wire::base_query()).as_bytes(), block).unwrap();
+    let open: Open = wire::open(
+        chain.answer(None, &wire::open_query(1, 100)).as_bytes(),
+        block,
+    )
+    .unwrap()
+    .unwrap();
+    let (mine, _): (Mine, _) = wire::mine(
+        chain
+            .answer(Some(who), &wire::mine_query(number(who)))
+            .as_bytes(),
+        block,
+        number(who),
+    )
+    .unwrap();
+    Picture {
+        base: Some(base),
+        open: [(1, open)].into(),
+        mine: Some(mine),
+    }
+}
+
+/// The block ends; what the plugin holds is what a reload would read.
+fn block_and_compare(host: &mut Host, seconds: u32, at: &str) {
+    host.block_after(seconds);
+    let held = ex_client_plugin::held();
+    if let Err(why) = agrees(&held, &fresh(host, "alice", held.chain_time())) {
+        panic!("{at}: {why}");
+    }
+}
+
+/// THE PICTURE FOLDED EVENT BY EVENT IS THE PICTURE A RELOAD READS, over a
+/// stream of the mock in which every stage 2 event the plugin folds is
+/// sent: the clock (8), the surcharge pots (9), the person's own position
+/// (10, also the one that says nothing is owed any more), the debts (11),
+/// the parameters (16) and the open parts (17); with another person's
+/// loans in the same market throughout.
+#[test]
+fn the_picture_folded_event_by_event_is_the_picture_a_reload_reads() {
+    // (The market is made while margin is closed: its debt rows come with the first step of its clock
+    // once margin is open.)
+    let mut host = world(bit::BAND);
+    let views: Vec<Query> = [LIST, POSITION, MARGIN_MARKET, ORDERS]
+        .iter()
+        .map(|text| host.open(text))
+        .collect();
+    block_and_compare(&mut host, 1, "the views are open");
+    let said = host.latest(&views[2]);
+    assert_eq!(said["marginMarket"]["open"], false, "{said}");
+    host.act(
+        "ex",
+        Action::Two(Action2::SetOpen {
+            bits: bit::BAND | bit::MARGIN,
+        }),
+    )
+    .unwrap();
+    block_and_compare(&mut host, 1, "margin is opened");
+    let said = host.latest(&views[2]);
+    assert_eq!(said["marginMarket"]["open"], true, "{said}");
+
+    // Collateral in, and a short sale from the margin account: a loan.
+    assert_eq!(
+        moved(&mut host, "to_margin", QUOTE, 20_000_000).state,
+        state::APPLIED
+    );
+    block_and_compare(&mut host, 30, "collateral moved in");
+    assert_eq!(
+        host.intent("take", take_body(Some("MARGIN"), "SELL", 1_000_000))
+            .state,
+        state::APPLIED
+    );
+    block_and_compare(&mut host, 30, "a short sale on margin");
+    assert!(position(&host, "alice").is_some());
+
+    // Another person borrows in the same market: the debt is everybody's to hear, the position theirs alone.
+    host.act(
+        "bob",
+        Action::ToMargin {
+            market: 1,
+            token: QUOTE,
+            amount: 30_000_000,
+        },
+    )
+    .unwrap();
+    host.act("bob", margin_take(1, 2_000_000)).unwrap();
+    block_and_compare(&mut host, 3_600 * 5, "another person's loan");
+
+    // Hours on, anybody's action steps the market's clock: interest is charged.
+    host.act("bob", Action::Two(Action2::Poke { market: 1 }))
+        .unwrap();
+    block_and_compare(&mut host, 60, "the clock's step, hours on");
+
+    // A large spot trade away from the average pays the surcharge into the market's pot.
+    let out = host.act("carol", take(1, 0, 4_000_000, 1_000, 1)).unwrap();
+    assert!(
+        out.more.take.is_some_and(|t| t.surcharge > 0),
+        "this play has a surcharge to fold"
+    );
+    block_and_compare(&mut host, 60, "a trade that pays the surcharge");
+
+    // A margin order that rests: it borrows at its posting.
+    assert_eq!(
+        host.intent("place_limit", order("MARGIN", "SELL", 500_000, (9, 4)))
+            .state,
+        state::APPLIED
+    );
+    block_and_compare(&mut host, 60, "a margin order rests");
+    let resting: Vec<u64> = host
+        .chain
+        .model
+        .orders
+        .iter()
+        .filter(|(_, o)| o.owner == "alice")
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(resting.len(), 1);
+
+    // Somebody buys into it; its proceeds are claimed into the margin account; the rest is cancelled, and
+    // what comes back pays the loan down.
+    host.act("carol", take(1, 0, 6_000_000, 1_000, 1)).unwrap();
+    block_and_compare(&mut host, 60, "the margin order is filled in part or whole");
+    let _ = host.intent("claim", psio::to_pssz(&(resting[0],)));
+    block_and_compare(&mut host, 60, "its proceeds are claimed");
+    let _ = host.intent("cancel", psio::to_pssz(&(resting[0],)));
+    block_and_compare(&mut host, 60, "it is cancelled");
+
+    // The parameters of the market change, and the open parts.
+    let mut params = host.chain.model.s2.markets[&1].params;
+    params.pos.min_borrow = 20_000;
+    host.act("ex", Action::Two(Action2::SetParams { market: 1, params }))
+        .unwrap();
+    block_and_compare(&mut host, 60, "the market's parameters");
+
+    // (Somebody sells the price back to its average: a purchase is then not cut short by the pool's
+    // protection.)
+    host.act("carol", take(1, 1, 9_000_000, 1, 1_000)).unwrap();
+    block_and_compare(&mut host, 3_600, "the price comes back");
+    // The loan is paid back whole by a purchase from the margin account: nothing is owed any more.
+    let owes = owed(&host, "alice");
+    assert_eq!(
+        host.intent("take", take_body(Some("MARGIN"), "BUY", owes + owes / 50))
+            .state,
+        state::APPLIED,
+        "{:?}",
+        host.refused.last()
+    );
+    block_and_compare(&mut host, 60, "the loan is paid back");
+    assert!(
+        position(&host, "alice").is_none(),
+        "the chain: nothing is owed"
+    );
+    let said = host.latest(&views[1]);
+    assert!(said["positions"][0]["owes"].is_null(), "{said}");
+
+    // What is left goes out again: to the exchange balance, and to the person's own.
+    assert_eq!(
+        moved(&mut host, "to_spot", QUOTE, 1_000_000).state,
+        state::APPLIED
+    );
+    assert_eq!(
+        moved(&mut host, "withdraw_margin", QUOTE, 2_000_000).state,
+        state::APPLIED
+    );
+    block_and_compare(&mut host, 60, "funds moved out");
+
+    host.act("ex", Action::Two(Action2::SetOpen { bits: ALL }))
+        .unwrap();
+    block_and_compare(&mut host, 60, "one more part is opened");
+}
+
+/// Event 10 is sent to its account alone. One that names ANOTHER account
+/// is not folded into the person's own, whoever hands it over; their own
+/// is.
+#[test]
+fn another_persons_position_is_not_folded_into_mine() {
+    let mut host = world(ALL);
+    let view = host.open(POSITIONS);
+    host.block();
+    for who in ["alice", "bob"] {
+        host.act(
+            who,
+            Action::ToMargin {
+                market: 1,
+                token: QUOTE,
+                amount: 30_000_000,
+            },
+        )
+        .unwrap();
+    }
+    host.block();
+    // Bob borrows. What the node sends BOB of that block, handed to alice's part of the picture:
+    let block = host.chain.block;
+    host.act("bob", margin_take(1, 2_000_000)).unwrap();
+    let mut mine = ex_client_plugin::held().mine.expect("alice's part");
+    let mut tenth = 0;
+    for body in host.chain.events(block, Some("bob")) {
+        if let Some(e) = wire::event(&body, number("ex")) {
+            tenth += matches!(e, Ev::PositionChanged { .. }) as u32;
+            mine.apply(block, &e);
+        }
+    }
+    assert_eq!(tenth, 1, "bob's own event was among them");
+    assert!(mine.owes.is_empty(), "{:?}", mine.owes);
+    // And through the node as it is: alice hears nothing of it, and owes nothing.
+    host.block();
+    let said = host.latest(&view);
+    assert_eq!(
+        said["positions"].as_array().map(Vec::len),
+        Some(1),
+        "{said}"
+    );
+    assert!(said["positions"][0]["owes"].is_null(), "{said}");
+    // Her own loan is hers: by her own event.
+    host.act("alice", margin_take(1, 1_000_000)).unwrap();
+    host.block();
+    let said = host.latest(&view);
+    assert_eq!(
+        n(&said["positions"][0]["owes"]["amount"]),
+        owed(&host, "alice"),
+        "{said}"
+    );
+    assert_ne!(owed(&host, "alice"), owed(&host, "bob"));
+}
+
+/// WHAT IS OWED HAS THE INTEREST IN IT, as of the chain's time the figure
+/// is of; the collateral is the wallet's figure of the margin account; the
+/// forced-cover line is not known yet and is said so (null), not guessed.
+#[test]
+fn what_is_owed_has_the_interest_in_it_as_of_the_chains_time() {
+    let mut host = world(ALL);
+    let view = host.open(POSITION);
+    let market = host.open(MARGIN_MARKET);
+    assert_eq!(
+        moved(&mut host, "to_margin", QUOTE, 20_000_000).state,
+        state::APPLIED
+    );
+    host.block();
+    let said = host.latest(&view)["positions"][0].clone();
+    assert_eq!(pair(&said["held"]), (0, 20_000_000), "{said}");
+    assert!(said["owes"].is_null(), "{said}");
+    assert_eq!(
+        host.intent("take", take_body(Some("MARGIN"), "SELL", 1_000_000))
+            .state,
+        state::APPLIED
+    );
+    let at = host.chain.time;
+    host.block();
+    let p = position(&host, "alice").expect("a loan");
+    let said = host.latest(&view)["positions"][0].clone();
+    let owes = &said["owes"];
+    assert_eq!(n(&owes["token"]), BASE as u64, "{said}");
+    assert_eq!(n(&owes["amount"]), owed(&host, "alice"), "{said}");
+    assert_eq!(n(&owes["borrowed"]), p.principal, "{said}");
+    assert_eq!(n(&owes["cost"]), p.cost, "{said}");
+    assert_eq!(
+        (n(&owes["entry"]["quote"]), n(&owes["entry"]["base"])),
+        (p.cost, p.principal),
+        "{said}"
+    );
+    assert_eq!(n(&owes["collateralToken"]), QUOTE as u64, "{said}");
+    assert_eq!(n(&owes["collateral"]), row(&host, "alice", QUOTE), "{said}");
+    assert_eq!(
+        pair(&said["held"]),
+        (row(&host, "alice", BASE), row(&host, "alice", QUOTE)),
+        "{said}"
+    );
+    assert_eq!(
+        n(&owes["ratePpm"]),
+        50_000,
+        "the rate a market starts at: {said}"
+    );
+    assert_eq!(n(&owes["asOf"]), at as u64, "{said}");
+    assert_eq!(owes["holds"], true, "{said}");
+    assert!(
+        owes["at"].is_null() && owes["inADay"].is_null() && owes["dueAt"].is_null(),
+        "{said}"
+    );
+    let day = n(&owes["interestDay"]);
+    assert!(day > 0, "{said}");
+    let before = n(&owes["amount"]);
+    let m = host.latest(&market)["marginMarket"].clone();
+    assert_eq!(
+        (m["open"].as_bool(), n(&m["openMarginPpm"])),
+        (Some(true), 1_250_000),
+        "{m}"
+    );
+    assert_eq!(n(&m["base"]["borrowed"]), before, "one borrower: {m}");
+    assert_eq!(n(&m["base"]["minBorrow"]), 10_000, "{m}");
+    assert_eq!(n(&m["quote"]["borrowed"]), 0, "{m}");
+
+    // Ten days on nothing has happened in the market: the figures stand still, and say of when they are.
+    host.block_after(10 * 86_400);
+    host.block();
+    let still = host.latest(&view)["positions"][0]["owes"].clone();
+    assert_eq!(
+        (n(&still["amount"]), n(&still["asOf"])),
+        (before, at as u64),
+        "{still}"
+    );
+    // Somebody's action steps the market's clock: the interest of the ten days is charged, and is owed.
+    host.act("bob", Action::Two(Action2::Poke { market: 1 }))
+        .unwrap();
+    let stepped = host.chain.time;
+    host.block();
+    let said = host.latest(&view);
+    let owes = said["positions"][0]["owes"].clone();
+    let now = n(&owes["amount"]);
+    assert_eq!(now, owed(&host, "alice"), "{owes}");
+    assert_eq!(n(&owes["asOf"]), stepped as u64, "{owes}");
+    assert_eq!(
+        n(&owes["borrowed"]),
+        p.principal,
+        "what was borrowed has no interest in it: {owes}"
+    );
+    assert!(now > p.principal, "{owes}");
+    // (Ten days at the rate that stood: ten times the day's figure, give or take the rounding of each.)
+    assert!((now - before).abs_diff(10 * day) <= 11, "{owes} {day}");
+    let m = host.latest(&market)["marginMarket"].clone();
+    assert_eq!(
+        (n(&m["base"]["borrowed"]), n(&m["asOf"])),
+        (now, stepped as u64),
+        "{m}"
+    );
+    // A RELOAD READS THE SAME: the module as new, the views opened again.
+    host.sign_in("alice");
+    let (view, market) = (host.open(POSITION), host.open(MARGIN_MARKET));
+    assert_eq!(host.latest(&view), said);
+    assert_eq!(host.latest(&market)["marginMarket"], m);
+}
+
+/// A MARGIN ORDER BORROWS AT ITS POSTING: the quote says, before the
+/// press, what the order borrows while it waits, and the chain then lends
+/// exactly that. What its cancel would pay back is said with the order.
+#[test]
+fn a_margin_order_borrows_at_its_posting_and_the_quote_says_so_before_the_press() {
+    let mut host = world(ALL);
+    let view = host.open(POSITION);
+    let orders = host.open(ORDERS);
+    assert_eq!(
+        moved(&mut host, "to_margin", QUOTE, 20_000_000).state,
+        state::APPLIED
+    );
+    host.block();
+    // A sale above the market (at 2.25, a price of the coarse grid): all of it rests.
+    let (amount, limit) = (2_000_000, (9, 4));
+    let q = quote(&mut host, "MARGIN", "SELL", amount, limit, None);
+    let would = chain_would(&host, "alice", &margin_order(1, amount, limit)).unwrap();
+    let (borrowed, _) = lent(&would);
+    assert!(q["refused"].is_null(), "{q}");
+    assert_eq!(
+        (n(&q["rests"]), n(&q["base"])),
+        (amount, 0),
+        "it rests whole: {q}"
+    );
+    assert_eq!(borrowed, amount, "the chain lends what rests");
+    let m = &q["margin"];
+    assert_eq!(
+        (n(&m["borrows"]), m["borrowsNow"].as_bool(), n(&m["uses"])),
+        (borrowed, Some(true), 0),
+        "{q}"
+    );
+    assert_eq!(
+        (n(&m["owesToken"]), n(&m["owesAfter"])),
+        (BASE as u64, borrowed),
+        "{q}"
+    );
+    assert_eq!(n(&m["collateralAfter"]), 20_000_000, "{q}");
+    assert_eq!(pair(&m["heldAfter"]), (0, 20_000_000), "{q}");
+    assert_eq!(m["holdsAfter"], true, "{q}");
+    assert!(n(&m["interestDayAfter"]) > 0, "{q}");
+    assert!(
+        m["atAfter"].is_null() && m["inADayAfter"].is_null(),
+        "not known yet: {q}"
+    );
+    // The press.
+    assert_eq!(
+        host.intent("place_limit", order("MARGIN", "SELL", amount, limit))
+            .state,
+        state::APPLIED
+    );
+    host.block();
+    let p = position(&host, "alice").expect("the loan was made at the posting");
+    assert_eq!(p.principal, borrowed);
+    let said = host.latest(&view)["positions"][0].clone();
+    assert_eq!(n(&said["owes"]["borrowed"]), borrowed, "{said}");
+    assert_eq!(pair(&said["inOrders"]), (amount, 0), "{said}");
+    // The order says its mode, and what its cancel would pay back now.
+    let row = host.latest(&orders)["orders"][0].clone();
+    assert_eq!(
+        (row["mode"].as_str(), row["kind"].as_str()),
+        (Some("MARGIN"), Some("STANDARD")),
+        "{row}"
+    );
+    let id = n(&row["id"]);
+    let (_, repaid) = lent(&chain_would(&host, "alice", &Action::Cancel { order: id }).unwrap());
+    assert!(repaid > 0);
+    assert_eq!(n(&row["cancelRepays"]), repaid, "{row}");
+    assert_eq!(n(&row["claimRepays"]), 0, "nothing of it is filled: {row}");
+    // A spot order of the same person is no part of the margin account.
+    assert_eq!(
+        host.intent("place_limit", order("SPOT", "SELL", 300_000, (5, 2)))
+            .state,
+        state::APPLIED
+    );
+    host.block();
+    let said = host.latest(&view)["positions"][0].clone();
+    assert_eq!(pair(&said["inOrders"]), (amount, 0), "{said}");
+    // And the margin order is no part of the exchange balance's orders.
+    let balances = host.now("{ balances(tokens: [1]) { token { id } inOrders claimable } }");
+    assert_eq!(
+        n(&balances["balances"][0]["inOrders"]),
+        300_000,
+        "{balances}"
+    );
+    let rows = host.latest(&orders)["orders"].clone();
+    let spot = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["mode"] == "SPOT")
+        .unwrap_or_else(|| panic!("{rows}"));
+    assert!(
+        spot["cancelRepays"].is_null() && spot["claimRepays"].is_null(),
+        "{rows}"
+    );
+}
+
+/// ONE AND A QUARTER MUST HOLD AFTER THE MOVEMENT. An order whose loan the
+/// collateral would not carry is refused before the press with figures:
+/// the largest amount that passes (the chain takes it, and refuses one
+/// atom more) and the collateral that is missing (with it in, the chain
+/// takes the order; with one atom less, not). Collateral taken out is
+/// held to the same: the most that can leave is said, and is so.
+#[test]
+fn one_and_a_quarter_is_held_after_the_movement_and_the_figures_are_the_chains() {
+    let mut host = world(ALL);
+    let _view = host.open(POSITION);
+    assert_eq!(
+        moved(&mut host, "to_margin", QUOTE, 300_000).state,
+        state::APPLIED
+    );
+    host.block();
+    let amount = 1_000_000;
+    let q = quote(&mut host, "MARGIN", "SELL", amount, (1, 1_000), Some(0));
+    assert_eq!(
+        chain_would(&host, "alice", &margin_take(1, amount)).unwrap_err(),
+        margin::text::UNDER_OPENING
+    );
+    assert_eq!(
+        q["refused"].as_str(),
+        Some(margin::text::UNDER_OPENING),
+        "{q}"
+    );
+    let r = &q["refusal"];
+    assert_eq!(r["kind"].as_str(), Some(refusal::UNDER_OPENING), "{q}");
+    assert!(q["margin"].is_null(), "{q}");
+    // The largest amount that passes.
+    let most = n(&r["most"]);
+    assert!(most > 0 && most < amount, "{q}");
+    let passes = chain_would(&host, "alice", &margin_take(1, most)).unwrap();
+    assert_eq!(n(&r["mostBorrow"]), lent(&passes).0, "{q}");
+    assert_eq!(
+        chain_would(&host, "alice", &margin_take(1, most + 1)).unwrap_err(),
+        margin::text::UNDER_OPENING
+    );
+    // The collateral that is missing for the amount asked.
+    let more = n(&r["more"]);
+    assert_eq!(n(&r["token"]), QUOTE as u64, "{q}");
+    let with = |extra: u64| {
+        let mut chain = chain_as_pictured(&host);
+        chain
+            .act(
+                "alice",
+                &Action::ToMargin {
+                    market: 1,
+                    token: QUOTE,
+                    amount: extra,
+                },
+            )
+            .unwrap();
+        chain.act("alice", &margin_take(1, amount)).map(|_| ())
+    };
+    assert_eq!(with(more), Ok(()), "{q}");
+    assert_eq!(
+        with(more - 1),
+        Err(margin::text::UNDER_OPENING.to_string()),
+        "{q}"
+    );
+    // The press of what passes; and the receipt of what does not says its kind.
+    let receipt = host.intent("take", take_body(Some("MARGIN"), "SELL", amount));
+    assert_eq!(
+        (
+            receipt.state.as_str(),
+            receipt.refused.as_deref(),
+            receipt.kind.as_deref()
+        ),
+        (
+            state::REFUSED,
+            Some(margin::text::UNDER_OPENING),
+            Some(refusal::UNDER_OPENING)
+        )
+    );
+    assert_eq!(
+        host.intent("take", take_body(Some("MARGIN"), "SELL", most))
+            .state,
+        state::APPLIED
+    );
+    host.block();
+
+    // The loan stands at the edge of its 1.25. The price moves against it: by the service's own test, on
+    // the pool as it stands, it no longer holds, and the view says so.
+    let view = host.open(POSITION);
+    assert_eq!(host.latest(&view)["positions"][0]["owes"]["holds"], true);
+    host.act("carol", take(1, 0, 3_000_000, 1_000, 1)).unwrap();
+    host.block();
+    let holds = {
+        let model = &host.chain.model;
+        let p = position(&host, "alice").unwrap();
+        let (d, mk) = (&model.s2.margin.debts[&(1, BASE)], &model.markets[&1]);
+        margin::opening_ok(
+            d.shares,
+            d.sd,
+            model
+                .s2
+                .margin
+                .ratio(1, BASE, p.step, ex_model::Faults::NONE),
+            margin::Pool {
+                xd: mk.x,
+                xc: mk.y,
+                k: mk.k,
+            },
+            mk.fee_ppm,
+            &model.s2.markets[&1].params.pos,
+            ex_model::Faults::NONE,
+        )
+    };
+    assert!(!holds, "this play moves the price far enough");
+    assert_eq!(host.latest(&view)["positions"][0]["owes"]["holds"], false);
+    host.act("carol", take(1, 1, 3_000_000, 1, 1_000)).unwrap();
+    host.block();
+
+    // Collateral out: the most that can leave now, by the chain's own test after the move.
+    let held = row(&host, "alice", QUOTE);
+    let out = |amount: u64| Action::ToSpot {
+        market: 1,
+        token: QUOTE,
+        amount,
+    };
+    let all = move_quote(&mut host, QUOTE, held, "SPOT");
+    assert_eq!(
+        chain_would(&host, "alice", &out(held)).unwrap_err(),
+        margin::text::IN_USE
+    );
+    assert_eq!(
+        (
+            all["refused"].as_str(),
+            all["refusal"]["kind"].as_str(),
+            all["holdsAfter"].as_bool()
+        ),
+        (
+            Some(margin::text::IN_USE),
+            Some(refusal::COLLATERAL_IN_USE),
+            Some(true)
+        ),
+        "{all}"
+    );
+    let most = n(&all["most"]);
+    assert_eq!(n(&all["refusal"]["most"]), most, "{all}");
+    assert!(most < held, "{all}");
+    if most > 0 {
+        assert!(chain_would(&host, "alice", &out(most)).is_ok(), "{all}");
+    }
+    assert_eq!(
+        chain_would(&host, "alice", &out(most + 1)).unwrap_err(),
+        margin::text::IN_USE,
+        "{all}"
+    );
+    // Funds of the token owed that come in pay the loan first: said before the press, and so.
+    let owes = owed(&host, "alice");
+    let pays = move_quote(&mut host, BASE, 400_000, "MARGIN");
+    let would = chain_would(
+        &host,
+        "alice",
+        &Action::ToMargin {
+            market: 1,
+            token: BASE,
+            amount: 400_000,
+        },
+    )
+    .unwrap();
+    assert!(pays["refused"].is_null(), "{pays}");
+    assert_eq!(n(&pays["repays"]), lent(&would).1, "{pays}");
+    assert!(n(&pays["repays"]) > 399_000, "{pays}");
+    assert!(n(&pays["owesAfter"]) < owes, "{pays}");
+    let receipt = moved(&mut host, "to_spot", QUOTE, held);
+    assert_eq!(
+        (receipt.state.as_str(), receipt.kind.as_deref()),
+        (state::REFUSED, Some(refusal::COLLATERAL_IN_USE))
+    );
+}
+
+/// THE REFUSAL IS THE FIRST TEST THAT FAILS, IN THE SERVICE'S ORDER. With
+/// margin closed a margin order at a price off the grid is refused as
+/// margin not open (the grid is asked later). With margin open the price
+/// off the grid is refused before the loan is looked at, with the nearest
+/// prices either side at which an order may rest; and a loan under the
+/// least is refused as that before its collateral is looked at.
+#[test]
+fn the_refusal_is_the_first_test_that_fails_in_the_services_order() {
+    // 2.201 quote atoms a base atom, a tenth above the average of 2: a price with too many digits there.
+    let off = (2_201, 1_000);
+    let mut host = world(bit::BAND);
+    let _view = host.open(POSITION);
+    host.block();
+    let q = quote(&mut host, "MARGIN", "SELL", 1_000_000, off, None);
+    assert_eq!(
+        chain_would(&host, "alice", &margin_order(1, 1_000_000, off)).unwrap_err(),
+        margin::text::NOT_OPEN
+    );
+    assert_eq!(
+        (q["refused"].as_str(), q["refusal"]["kind"].as_str()),
+        (Some(margin::text::NOT_OPEN), Some(refusal::NOT_OPEN)),
+        "{q}"
+    );
+    let receipt = host.intent("place_limit", order("MARGIN", "SELL", 1_000_000, off));
+    assert_eq!(
+        (receipt.state.as_str(), receipt.kind.as_deref()),
+        (state::REFUSED, Some(refusal::NOT_OPEN))
+    );
+    // The same price as a spot order: off the grid.
+    let spot = quote(&mut host, "SPOT", "SELL", 1_000_000, off, None);
+    assert_eq!(
+        spot["refusal"]["kind"].as_str(),
+        Some(refusal::OFF_GRID),
+        "{spot}"
+    );
+
+    let mut host = world(ALL);
+    let _view = host.open(POSITION);
+    host.block();
+    // No collateral at all: the loan would fail its 1.25 too. The grid is asked first.
+    let q = quote(&mut host, "MARGIN", "SELL", 1_000_000, off, None);
+    let said = chain_would(&host, "alice", &margin_order(1, 1_000_000, off)).unwrap_err();
+    assert_eq!(q["refused"].as_str(), Some(said.as_str()), "{q}");
+    assert_eq!(
+        q["refusal"]["kind"].as_str(),
+        Some(refusal::OFF_GRID),
+        "{q}"
+    );
+    // The nearest prices either side: the chain rests a spot order at each, and at the price asked not.
+    let price = |v: &Value| ex_model::Price {
+        m: n(&v["m"]) as u16,
+        x: v["x"].as_i64().unwrap() as i8,
+    };
+    let (below, above) = (price(&q["refusal"]["below"]), price(&q["refusal"]["above"]));
+    let asked = ex_model::math::back(
+        1,
+        Ratio {
+            quote: off.0,
+            base: off.1,
+        },
+        ex_model::Faults::NONE,
+    )
+    .unwrap();
+    assert!(below.rank() < asked.rank() && asked.rank() < above.rank());
+    let rests_at = |p: ex_model::Price| {
+        // (The price as a fraction: m * 2^x, x negative here.)
+        let limit = Ratio {
+            quote: p.m as u64,
+            base: 1u64 << (-(p.x as i32)) as u32,
+        };
+        chain_would(
+            &host,
+            "alice",
+            &Action::PlaceLimit(OrderInput {
+                market: 1,
+                mode: 0,
+                side: 1,
+                amount: 1_000_000,
+                limit,
+                kind: 0,
+            }),
+        )
+        .map(|_| ())
+    };
+    assert_eq!(rests_at(below), Ok(()));
+    assert_eq!(rests_at(above), Ok(()));
+    assert!(rests_at(asked).is_err());
+    // Every price between the two is off the grid too: they are the NEAREST.
+    for index in below.index() + 1..above.index() {
+        assert!(
+            rests_at(ex_model::Price::at(index)).is_err(),
+            "{index} is nearer"
+        );
+    }
+    // A loan under the least, with no collateral: refused as too small, with the least.
+    let q = quote(&mut host, "MARGIN", "SELL", 5_000, (1, 1_000), Some(0));
+    assert_eq!(
+        chain_would(&host, "alice", &margin_take(1, 5_000)).unwrap_err(),
+        margin::text::BORROW_SMALL
+    );
+    assert_eq!(
+        (
+            q["refusal"]["kind"].as_str(),
+            n(&q["refusal"]["least"]),
+            n(&q["refusal"]["token"])
+        ),
+        (Some(refusal::BORROW_TOO_SMALL), 10_000, BASE as u64),
+        "{q}"
+    );
+}
+
+/// A margin market order: what the quote says it borrows, uses of the
+/// account's own and pays back is what the chain does; and a purchase
+/// that brings the token owed pays the loan down.
+#[test]
+fn a_margin_market_order_is_quoted_as_the_chain_makes_it() {
+    let mut host = world(ALL);
+    let view = host.open(POSITION);
+    assert_eq!(
+        moved(&mut host, "to_margin", QUOTE, 20_000_000).state,
+        state::APPLIED
+    );
+    // Some of the base it sells is its own: the loan is for what lacks.
+    assert_eq!(
+        moved(&mut host, "to_margin", BASE, 250_000).state,
+        state::APPLIED
+    );
+    host.block();
+    let q = quote(&mut host, "MARGIN", "SELL", 1_000_000, (1, 1_000), Some(0));
+    let would = chain_would(&host, "alice", &margin_take(1, 1_000_000)).unwrap();
+    let (borrowed, repaid) = lent(&would);
+    assert!(q["refused"].is_null(), "{q}");
+    let m = &q["margin"];
+    assert_eq!(
+        (n(&m["borrows"]), n(&m["repays"]), m["borrowsNow"].as_bool()),
+        (borrowed, repaid, Some(false)),
+        "{q}"
+    );
+    assert_eq!(n(&m["uses"]), 250_000, "all the account had of it: {q}");
+    assert_eq!(n(&q["atMost"]), borrowed + 250_000, "{q}");
+    assert!(n(&q["surcharge"]) > 0, "{q}");
+    assert_eq!(
+        host.intent("take", take_body(Some("MARGIN"), "SELL", 1_000_000))
+            .state,
+        state::APPLIED
+    );
+    host.block();
+    let said = host.latest(&view)["positions"][0].clone();
+    assert_eq!(pair(&said["held"]), pair(&m["heldAfter"]), "{said} {q}");
+    assert_eq!(n(&said["owes"]["amount"]), n(&m["owesAfter"]), "{said} {q}");
+    assert_eq!(
+        n(&said["owes"]["collateral"]),
+        n(&m["collateralAfter"]),
+        "{said} {q}"
+    );
+    assert_eq!(
+        n(&said["owes"]["interestDay"]),
+        n(&m["interestDayAfter"]),
+        "{said} {q}"
+    );
+    // A purchase from the margin account pays the loan with what it buys.
+    let q = quote(&mut host, "MARGIN", "BUY", 400_000, (1_000, 1), Some(0));
+    let mut chain = chain_as_pictured(&host);
+    let (borrowed, repaid) = lent(&chain.act("alice", &margin_take(0, 400_000)).unwrap());
+    assert!(borrowed == 0 && repaid > 399_000, "{repaid}");
+    let m = &q["margin"];
+    assert_eq!((n(&m["borrows"]), n(&m["repays"])), (0, repaid), "{q}");
+    assert_eq!(n(&m["owesAfter"]), owed_on(&chain, "alice"), "{q}");
+    assert!(n(&m["owesAfter"]) < owed(&host, "alice"), "{q}");
+}
+
+/// The spot quote on a chain whose protections are open: the surcharge is
+/// in what the order hands over, by the chain's own figures.
+#[test]
+fn a_spot_quote_pays_the_surcharge_the_chain_charges() {
+    let mut host = world(ALL);
+    let _view = host.open(POSITION);
+    host.block();
+    let amount = 5_000_000;
+    let q = quote(&mut host, "SPOT", "SELL", amount, (1, 1_000), Some(0));
+    let before = host
+        .chain
+        .model
+        .ledger
+        .balance(&Address::spot("alice"), BASE);
+    let mut chain = chain_as_pictured(&host);
+    let out = chain.act("alice", &take(1, 1, amount, 1, 1_000)).unwrap();
+    let ex_model::Answer::Take(t) = &out.result else {
+        panic!("a take's answer")
+    };
+    let surcharge = out.more.take.as_ref().map_or(0, |t| t.surcharge);
+    assert!(surcharge > 0, "this play has a surcharge");
+    assert!(q["refused"].is_null(), "{q}");
+    assert_eq!(
+        (
+            n(&q["base"]),
+            n(&q["quote"]),
+            n(&q["fee"]),
+            n(&q["surcharge"])
+        ),
+        (t.base, t.quote, t.fee, surcharge),
+        "{q}"
+    );
+    assert_eq!(
+        n(&q["atMost"]),
+        before - chain.model.ledger.balance(&Address::spot("alice"), BASE),
+        "{q}"
+    );
+    assert!(q["margin"].is_null() && q["refusal"].is_null(), "{q}");
+}
+
+/// The intents: a deposit into a margin account is ONE transaction through
+/// the wallet (the payment into the exchange balance, then the move); a
+/// market order's body without a mode is a spot order, as it was.
+#[test]
+fn the_intents_move_funds_and_a_take_without_a_mode_is_spot() {
+    let mut host = world(ALL);
+    let view = host.open(POSITION);
+    host.block();
+    let wallet = |host: &Host| {
+        host.chain
+            .model
+            .ledger
+            .balance(&Address::wallet("alice"), QUOTE)
+    };
+    let spot = |host: &Host| {
+        host.chain
+            .model
+            .ledger
+            .balance(&Address::spot("alice"), QUOTE)
+    };
+    let (own, at_ex) = (wallet(&host), spot(&host));
+    let sent = host.applied.len();
+    let receipt = host.intent(
+        "deposit",
+        psio::to_pssz(&(QUOTE, 7_000_000u64, "MARGIN".to_string(), Some(1u32), false)),
+    );
+    assert_eq!(receipt.state, state::APPLIED, "{:?}", receipt.refused);
+    assert_eq!(host.applied.len(), sent + 1, "one transaction");
+    assert_eq!(
+        (wallet(&host), spot(&host), row(&host, "alice", QUOTE)),
+        (own - 7_000_000, at_ex, 7_000_000)
+    );
+    host.block();
+    assert_eq!(
+        pair(&host.latest(&view)["positions"][0]["held"]),
+        (0, 7_000_000)
+    );
+    // Out again: into the exchange balance, and into the person's own.
+    assert_eq!(
+        moved(&mut host, "to_spot", QUOTE, 1_000_000).state,
+        state::APPLIED
+    );
+    assert_eq!(
+        moved(&mut host, "withdraw_margin", QUOTE, 2_000_000).state,
+        state::APPLIED
+    );
+    assert_eq!(
+        (wallet(&host), spot(&host), row(&host, "alice", QUOTE)),
+        (own - 5_000_000, at_ex + 1_000_000, 4_000_000)
+    );
+    host.block();
+    assert_eq!(
+        pair(&host.latest(&view)["positions"][0]["held"]),
+        (0, 4_000_000)
+    );
+    // A deposit that names no market, and a move of more than is there.
+    let receipt = host.intent(
+        "deposit",
+        psio::to_pssz(&(QUOTE, 1u64, "MARGIN".to_string(), None::<u32>, false)),
+    );
+    assert_eq!(receipt.state, state::REFUSED);
+    let receipt = moved(&mut host, "to_spot", QUOTE, 4_000_001);
+    assert_eq!(
+        (receipt.state.as_str(), receipt.kind.as_deref()),
+        (state::REFUSED, Some(refusal::INSUFFICIENT))
+    );
+    // A market order as a view of before sends it (five fields): a spot order.
+    let base = host
+        .chain
+        .model
+        .ledger
+        .balance(&Address::spot("alice"), BASE);
+    let body = psio::to_pssz(&(
+        1u32,
+        "SELL".to_string(),
+        100_000u64,
+        RatioInput {
+            quote: 1,
+            base: 1_000,
+        },
+        0u64,
+    ));
+    assert_eq!(host.intent("take", body).state, state::APPLIED);
+    assert!(
+        host.chain
+            .model
+            .ledger
+            .balance(&Address::spot("alice"), BASE)
+            < base
+    );
+    assert!(position(&host, "alice").is_none());
+    assert_eq!(row(&host, "alice", QUOTE), 4_000_000);
+}

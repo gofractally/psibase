@@ -135,7 +135,10 @@ async fn run(asks: Vec<Ask>) {
                 amount,
                 worst_price,
                 at_least,
-            } => p.take(market, side, amount, worst_price, at_least).await,
+            } => {
+                p.take(market, side, amount, worst_price, at_least, None)
+                    .await
+            }
             Ask::Cancel(order) => p.cancel(order).await,
             Ask::CancelAll(market) => p.cancel_all(market).await,
             Ask::SetExpiry {

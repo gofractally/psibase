@@ -8,17 +8,20 @@
 //! - [`Open`]: one market that a view has open: its pool, its book (the
 //!   best levels a side), its tape, and the candle and pool-point series a
 //!   view asked for.
-//! - [`Mine`]: the person's orders in EVERY market. (Their balances are no
-//!   part of the picture: the wallet says them, `seam_held`.)
+//! - [`Mine`]: the person's orders in EVERY market, and what they owe in
+//!   each. (Their balances, a margin account's too, are no part of the
+//!   picture: the wallet says them, `seam_held`.)
 //!
 //! Every event carries new absolute values (R-A): applying one twice, or
 //! without the one before it, leaves the fields it names right. The one
 //! append, `traded`, is keyed by `seq`.
 
+use ex_model::margin::{Debt, Position, KIND_MARGIN};
 use ex_model::math::{ASK, BID};
+use ex_model::params::MarginParams;
 use ex_model::wide::w;
 use ex_model::Price;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type Rank = u32;
 
@@ -85,6 +88,51 @@ pub enum Ev {
     },
     /// The whole configuration: the level limit and the least take.
     ConfigChanged { max_levels: u32, min_take: u64 },
+    /// 8: a market's clock after its step (once a market and block time,
+    /// before anything else of the first action that names the market).
+    ClockChanged { market: u32, clock: Clock },
+    /// 9: a market's two surcharge pots.
+    SurchargeChanged { market: u32, base: u64, quote: u64 },
+    /// 10, sent to its account alone: after an action of theirs, their
+    /// margin account's two balances and what they owe (none: nothing).
+    PositionChanged {
+        account: u64,
+        market: u32,
+        held: [u64; 2],
+        owes: Option<Position>,
+    },
+    /// 11: a token's debt in a market, the row whole.
+    DebtChanged { market: u32, token: u32, debt: Debt },
+    /// 16: a market's parameters, whole.
+    ParamsChanged { market: u32, params: MarginParams },
+    /// 17: the parts that are open.
+    OpenChanged { open: u32 },
+}
+
+/// A market's clock: the time of its last step, its average, and the three
+/// figures of its deviation (`ex_model::stage2::Market2`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Clock {
+    pub slow: i64,
+    pub time: u32,
+    pub variance: u128,
+    pub sample: i64,
+    pub sum: i128,
+}
+
+/// What stage 2 adds to an open market: all a preview needs of it but the
+/// exit queue (events 12 and 14 are not folded).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Two {
+    /// The parts that are open (`ex_model::params::bit`).
+    pub open: u32,
+    /// None: the market has no stage 2 row.
+    pub clock: Option<Clock>,
+    pub params: Option<MarginParams>,
+    /// The surcharge pots: base, quote.
+    pub pot: [u64; 2],
+    /// By token: the token's debt in this market.
+    pub debts: BTreeMap<u32, Debt>,
 }
 
 pub const DAY: u32 = 86_400;
@@ -354,6 +402,8 @@ impl Base {
                 }
             }
             Ev::ConfigChanged { max_levels, .. } => self.max_levels = *max_levels,
+            // (A clock's time is the time of the block its step was made in.)
+            Ev::ClockChanged { clock, .. } => self.chain_time = self.chain_time.max(clock.time),
             _ => {}
         }
     }
@@ -479,8 +529,8 @@ impl Side {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Open {
     pub block: u32,
-    /// The newest CHAIN time heard of: the time of the newest trade or
-    /// pool change. 0: none known.
+    /// The newest CHAIN time heard of: the time of the newest trade, pool
+    /// change or step of the market's clock. 0: none known.
     pub chain_time: u32,
     /// The time of the last pool change HEARD (event 1). 0: none since the load.
     pub pool_time: u32,
@@ -517,6 +567,9 @@ pub struct Open {
     /// (`lib.rs::opened`): a series read asked of one market is not taken
     /// by the one that took its place.
     pub made: u64,
+    /// Stage 2: the parts open, the clock, the parameters, the surcharge
+    /// pots and the debts.
+    pub two: Two,
 }
 
 /// One event of a market onto one series of its candles: a trade into the
@@ -637,6 +690,26 @@ impl Open {
                 self.max_levels = *max_levels;
                 self.min_take = *min_take;
             }
+            Ev::ClockChanged { market, clock } if *market == self.market.id => {
+                self.chain_time = self.chain_time.max(clock.time);
+                self.two.clock = Some(*clock);
+            }
+            Ev::SurchargeChanged {
+                market,
+                base,
+                quote,
+            } if *market == self.market.id => self.two.pot = [*base, *quote],
+            Ev::DebtChanged {
+                market,
+                token,
+                debt,
+            } if *market == self.market.id => {
+                self.two.debts.insert(*token, debt.clone());
+            }
+            Ev::ParamsChanged { market, params } if *market == self.market.id => {
+                self.two.params = Some(*params);
+            }
+            Ev::OpenChanged { open } => self.two.open = *open,
             _ => {}
         }
     }
@@ -740,6 +813,11 @@ impl MyOrder {
     pub fn claimable(&self) -> u64 {
         self.earned
     }
+    /// An order of the person's margin account of its market (its row's
+    /// kind is its kind and [`KIND_MARGIN`]).
+    pub fn margin(&self) -> bool {
+        self.kind >= KIND_MARGIN
+    }
     fn at(&self) -> (u32, u8, u16, i8, u32) {
         (self.market, self.side, self.m, self.x, self.generation)
     }
@@ -771,14 +849,22 @@ impl MyOrder {
 /// A generation as its `levelChanged` says it: (R, S, acc, open, due, n).
 pub type Level = (u64, u128, u128, bool, u64, u32);
 
-/// The person's orders in every market.
+/// The person's orders in every market, and what they owe.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Mine {
     pub block: u32,
     pub followed: bool,
     /// Whose orders: the account's NUMBER.
     pub user: u64,
+    /// By id. Written through [`Mine::put`] and [`Mine::drop_order`] alone,
+    /// which keep `by_market` with it.
     pub orders: BTreeMap<u64, MyOrder>,
+    /// THE INDEX of the orders by (market, id): the orders of one market
+    /// are a range of it, never a scan of them all.
+    pub by_market: BTreeSet<(u32, u64)>,
+    /// By market: what the person owes there (no row: nothing). One loan a
+    /// market. As the load (`me.margin`) or the person's own event 10 said.
+    pub owes: BTreeMap<u32, Position>,
     /// The `levelChanged` of the block being heard: an order placed in an
     /// action finds its generation's figures here (levels come before
     /// orders within an action).
@@ -789,6 +875,42 @@ pub struct Mine {
 }
 
 impl Mine {
+    /// An order is held (or held anew).
+    pub fn put(&mut self, order: MyOrder) {
+        self.by_market.insert((order.market, order.id));
+        self.orders.insert(order.id, order);
+    }
+
+    /// An order is gone.
+    pub fn drop_order(&mut self, id: u64) {
+        if let Some(order) = self.orders.remove(&id) {
+            self.by_market.remove(&(order.market, id));
+        }
+    }
+
+    /// The orders of one market, by id: a range of the index.
+    pub fn of_market(&self, market: u32) -> impl Iterator<Item = &MyOrder> {
+        self.by_market
+            .range((market, 0)..=(market, u64::MAX))
+            .filter_map(|(_, id)| self.orders.get(id))
+    }
+
+    /// What the person's MARGIN orders of one market hold and can collect:
+    /// ((base, quote) resting, (base, quote) to collect).
+    pub fn margin_orders(&self, market: u32) -> ((u64, u64), (u64, u64)) {
+        let (mut rests, mut due) = ((0u64, 0u64), (0u64, 0u64));
+        for o in self.of_market(market).filter(|o| o.margin()) {
+            if o.side == BID {
+                rests.1 = rests.1.saturating_add(o.remaining);
+                due.0 = due.0.saturating_add(o.claimable());
+            } else {
+                rests.0 = rests.0.saturating_add(o.remaining);
+                due.1 = due.1.saturating_add(o.claimable());
+            }
+        }
+        (rests, due)
+    }
+
     pub fn apply(&mut self, block: u32, e: &Ev) {
         self.block = self.block.max(block);
         if self.recent.0 != block {
@@ -832,7 +954,7 @@ impl Mine {
                 // `open` false: the order is gone (the model and the service
                 // send its last `s` with it, not 0: CONTRACT-NOTES).
                 if !*open {
-                    self.orders.remove(order);
+                    self.drop_order(*order);
                     return;
                 }
                 match self
@@ -871,22 +993,39 @@ impl Mine {
                             Some((_, level)) => new.follow(*level),
                             None => self.unknown += 1,
                         }
-                        self.orders.insert(*order, new);
+                        self.put(new);
                     }
                 }
             }
+            // The person's own (the node sends it to nobody else; one that
+            // names another account is not theirs whoever sent it).
+            Ev::PositionChanged {
+                account,
+                market,
+                owes,
+                ..
+            } if *account == self.user => match owes {
+                Some(position) => {
+                    self.owes.insert(*market, position.clone());
+                }
+                None => {
+                    self.owes.remove(market);
+                }
+            },
             _ => {}
         }
     }
 
-    /// Per token: what the person's open orders hold (in the token each
-    /// offers) and what they can collect (in the token each receives).
+    /// Per token: what the person's open SPOT orders hold (in the token
+    /// each offers) and what they can collect (in the token each
+    /// receives). (A margin order's are its margin account's:
+    /// [`Mine::margin_orders`].)
     pub fn in_orders(
         &self,
         markets: &dyn Fn(u32) -> Option<(u32, u32)>,
     ) -> BTreeMap<u32, (u64, u64)> {
         let mut out: BTreeMap<u32, (u64, u64)> = BTreeMap::new();
-        for o in self.orders.values() {
+        for o in self.orders.values().filter(|o| !o.margin()) {
             let Some((base, quote)) = markets(o.market) else {
                 continue;
             };

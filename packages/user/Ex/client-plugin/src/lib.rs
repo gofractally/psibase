@@ -708,7 +708,9 @@ async fn after(part: &Part) -> Result<()> {
                 let mut w = w.borrow_mut();
                 if let Some(mine) = &mut w.picture.mine {
                     for row in rows {
-                        mine.orders.entry(row.id).or_insert(row);
+                        if !mine.orders.contains_key(&row.id) {
+                            mine.put(row);
+                        }
                     }
                 }
                 w.orders_after = more;
@@ -1187,12 +1189,21 @@ fn held_said(asked: &[u32], user: u64, item: Result<Live>) {
                 Ok(None) => false,
                 Ok(Some(rows)) => {
                     // (A token that was not asked before is not a balance that moved.)
+                    // (A margin account's row is of a token that was asked, or it is not said.)
                     let moved = held
                         .answered
                         .iter()
-                        .any(|token| held.spot.get(token) != rows.get(token));
+                        .any(|token| held.spot.get(token) != rows.spot.get(token))
+                        || held
+                            .margin
+                            .iter()
+                            .any(|(at, amount)| rows.margin.get(at) != Some(amount))
+                        || rows.margin.iter().any(|(at, _)| {
+                            held.answered.contains(&at.1) && !held.margin.contains_key(at)
+                        });
                     held.answered = asked.iter().copied().collect();
-                    held.spot = rows;
+                    held.spot = rows.spot;
+                    held.margin = rows.margin;
                     held.heard = true;
                     held.followed = live.followed;
                     held.failed = None;
@@ -2285,6 +2296,7 @@ async fn send_stop(id: String) -> Result<()> {
     let result = send_permitted(
         vec![take_action(
             stop.market,
+            0,
             stop.side,
             stop.amount,
             (stop.worst_quote, stop.worst_base),
@@ -2360,12 +2372,20 @@ async fn send_permitted(actions: Vec<Act>, words: String, market: Option<u32>) -
     }
 }
 
-fn take_action(market: u32, side: u8, amount: u64, worst: (u64, u64), at_least: u64) -> Act {
+/// `mode`: 0 from the exchange balance, 1 from the margin account of the market.
+fn take_action(
+    market: u32,
+    mode: u8,
+    side: u8,
+    amount: u64,
+    worst: (u64, u64),
+    at_least: u64,
+) -> Act {
     (
         "take",
         psio::to_pssz(&(
             market,
-            0u8,
+            mode,
             side,
             amount,
             wire::Ratio {
@@ -2377,8 +2397,30 @@ fn take_action(market: u32, side: u8, amount: u64, worst: (u64, u64), at_least: 
     )
 }
 
+/// The service's refusal: its own text, and its kind where it is one of
+/// `api::refusal`'s.
 fn refusal(error: &Error) -> Receipt {
-    Receipt::refused(error.text())
+    Receipt {
+        kind: preview::kind_of(error.text()).map(str::to_string),
+        ..Receipt::refused(error.text())
+    }
+}
+
+/// A move into or out of the person's margin account of a market: one
+/// action of the person's own press.
+async fn margin_move(
+    method: &'static str,
+    market: u32,
+    token: u32,
+    amount: u64,
+) -> Result<Receipt> {
+    own_view_only()?;
+    signed_in()?;
+    Ok(submit(
+        vec![(method, psio::to_pssz(&(market, token, amount)))],
+        Some(market),
+    )
+    .await)
 }
 
 /// What the wallet's plugin failed a call with: its refusal, as a
@@ -2692,15 +2734,23 @@ impl ApiHandler for Ex {
         token: u32,
         amount: u64,
         target: String,
-        _market: Option<u32>,
+        market: Option<u32>,
         standing: bool,
     ) -> Result<Receipt> {
         own_view_only()?;
         let user = signed_in()?;
-        if target != "SPOT" {
-            return Ok(Receipt::refused(api::MARGIN_NOT_OPEN));
+        let mut steps: Vec<Step> = pays_in(token, amount, &user, standing).into();
+        match (target.as_str(), market) {
+            ("SPOT", _) => {}
+            // Into the margin account of a market: the same transaction moves it on.
+            ("MARGIN", Some(market)) => steps.push(Step::Act((
+                "toMargin",
+                psio::to_pssz(&(market, token, amount)),
+            ))),
+            ("MARGIN", None) => return Ok(Receipt::refused("no market")),
+            _ => return Ok(Receipt::refused("bad target")),
         }
-        through_wallet(pays_in(token, amount, &user, standing).into()).await
+        through_wallet(steps).await
     }
 
     async fn withdraw(&self, token: u32, amount: u64) -> Result<Receipt> {
@@ -2845,6 +2895,7 @@ impl ApiHandler for Ex {
         amount: u64,
         worst_price: RatioInput,
         at_least: u64,
+        mode: Option<String>,
     ) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
@@ -2855,6 +2906,7 @@ impl ApiHandler for Ex {
         Ok(submit(
             vec![take_action(
                 market,
+                preview::mode_number(mode.as_deref().unwrap_or("SPOT")),
                 side,
                 amount,
                 (worst_price.quote, worst_price.base),
@@ -3102,19 +3154,16 @@ impl ApiHandler for Ex {
         Ok(true)
     }
 
-    async fn to_margin(&self, _market: u32, _token: u32, _amount: u64) -> Result<Receipt> {
-        own_view_only()?;
-        Ok(Receipt::refused(api::MARGIN_NOT_OPEN))
+    async fn to_margin(&self, market: u32, token: u32, amount: u64) -> Result<Receipt> {
+        margin_move("toMargin", market, token, amount).await
     }
 
-    async fn to_spot(&self, _market: u32, _token: u32, _amount: u64) -> Result<Receipt> {
-        own_view_only()?;
-        Ok(Receipt::refused(api::MARGIN_NOT_OPEN))
+    async fn to_spot(&self, market: u32, token: u32, amount: u64) -> Result<Receipt> {
+        margin_move("toSpot", market, token, amount).await
     }
 
-    async fn withdraw_margin(&self, _market: u32, _token: u32, _amount: u64) -> Result<Receipt> {
-        own_view_only()?;
-        Ok(Receipt::refused(api::MARGIN_NOT_OPEN))
+    async fn withdraw_margin(&self, market: u32, token: u32, amount: u64) -> Result<Receipt> {
+        margin_move("withdrawMargin", market, token, amount).await
     }
 }
 

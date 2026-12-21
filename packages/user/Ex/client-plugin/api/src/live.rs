@@ -183,20 +183,16 @@ shape! {
 }
 
 shape! {
-    /// STAGE 2: the borrowing rate of one token over one interval.
-    pub struct RatePoint {
-        pub start: u32,
-        pub token: u32,
-        pub rate_ppm: u32,
-        pub borrowed: u64,
-        pub lendable: u64,
-    }
-}
-
-shape! {
     /// One of the person's orders. `remaining`, `claimable`, `open` follow
     /// the public figures of its price level. `expires` and `auto` are this
     /// device's own record, not the service's: NONE, ARMED, ASK or DUE.
+    /// `kind`: STANDARD or POST_ONLY. `mode`: SPOT, or MARGIN (an order of
+    /// the person's margin account of its market: it pays from that
+    /// account and is paid into it). `cancelRepays`, `claimRepays`: of a
+    /// margin order, what of the person's loan a cancel and a claim would
+    /// pay back now, in atoms of the token owed (what the order gives back
+    /// or pays goes to the margin account, and what that then holds of the
+    /// token owed pays the loan); null: a spot order, or nothing is owed.
     pub struct Order {
         pub id: u64,
         pub market: u32,
@@ -208,6 +204,9 @@ shape! {
         pub open: bool,
         pub expires: Option<u32>,
         pub auto: String,
+        pub mode: String,
+        pub cancel_repays: Option<u64>,
+        pub claim_repays: Option<u64>,
     }
 }
 
@@ -237,7 +236,9 @@ shape! {
 shape! {
     /// The person's funds for one token. `spot`: the exchange balance.
     /// `wallet`: what is in the person's wallet, as the wallet says it
-    /// (live); null: this app may not read it.
+    /// (live); null: this app may not read it. `inOrders`, `claimable`:
+    /// of the person's SPOT orders (a margin order's are its margin
+    /// account's: `positions`).
     pub struct Balance {
         pub token: TokenInfo,
         pub wallet: Option<u64>,
@@ -320,6 +321,198 @@ shape! {
         /// is refused `order too small`. A limit order is not held by it
         /// (it has `minimum`).
         pub least_take: u64,
+        /// What the pool's protection charges on top of the fee when the
+        /// price is away from its average, in atoms of the token handed
+        /// over (it is in `atMost`). 0: none.
+        pub surcharge: u64,
+        /// Why the order would be refused, as a kind and its figures, where
+        /// the refusal is one of `Refusal`'s kinds (`refused` has the
+        /// service's own text for every refusal). Null: not refused, or
+        /// refused for another reason.
+        pub refusal: Option<Refusal>,
+        /// A MARGIN order that would be accepted: what it borrows and what
+        /// the margin account is after it. Null: a SPOT order; a refused
+        /// one (`refusal` has the figures); or the person's margin account
+        /// is not known (nobody signed in, the wallet has not said it).
+        pub margin: Option<MarginQuote>,
+    }
+}
+
+shape! {
+    /// WHY A MARGIN ACTION WOULD BE REFUSED NOW: the service's own test,
+    /// the first that fails, run on what is pictured. `kind`:
+    /// NOT_OPEN (margin is not open on this network);
+    /// NOT_THIS_MARKET (a move of a token that is neither of the market's);
+    /// INSUFFICIENT (a move of more than the account it leaves holds:
+    /// `most` is what it holds);
+    /// OWES_OTHER (the person owes the market's other token, `token`: one
+    /// loan a market);
+    /// BORROW_TOO_SMALL (`least`: the least loan one action may make, of
+    /// `token`);
+    /// UNDER_OPENING (after it the collateral would not be 1.25 times what
+    /// is owed: `more`, atoms of `token`, the collateral, that would make
+    /// this same order pass; `most`, the largest amount that passes, and
+    /// `mostBorrow`, what that one borrows);
+    /// COLLATERAL_IN_USE (taking this out, or resting it in an order,
+    /// would leave less than 1.25 times what is owed: `most` passes);
+    /// DEBT_LIMIT (the pool lends no more of the token: `most`,
+    /// `mostBorrow`);
+    /// UNDER_MAINTENANCE, RISK_GROUP_FULL, RISK_GROUPS_IN_USE (the
+    /// service's further limits on a loan: `most`, `mostBorrow` where an
+    /// amount passes);
+    /// POOL_LENT_OUT (the pool cannot pay this out now);
+    /// COVER_DUE (said by the service only);
+    /// OFF_GRID (an order's price has more digits than a price this far
+    /// from the average may have: `below`, `above`, the nearest prices
+    /// either side at which an order may rest now).
+    /// A figure that is null: not known, or none passes.
+    pub struct Refusal {
+        pub kind: String,
+        pub token: Option<u32>,
+        pub more: Option<u64>,
+        pub most: Option<u64>,
+        pub most_borrow: Option<u64>,
+        pub least: Option<u64>,
+        pub below: Option<Price>,
+        pub above: Option<Price>,
+    }
+}
+
+shape! {
+    /// What a margin order that would be accepted does to the person's
+    /// margin account of the market. `borrows`: WHAT IT BORROWS, at the
+    /// trade or AT ITS POSTING, in atoms of the token it pays with;
+    /// `borrowsNow`: part of that loan is for what would wait in the book
+    /// (interest runs while it waits). `uses`: what it pays with from the
+    /// account's own funds. `repays`: what it pays back of the loan, atoms
+    /// of the token owed. After it: `heldAfter` (the account's two
+    /// balances), `owesToken` and `owesAfter` (null and 0: nothing is
+    /// owed), `collateralAfter` (the balance of the other token),
+    /// `interestDayAfter` (atoms of the token owed a day, at the rate now),
+    /// `holdsAfter` (the collateral is 1.25 times what is owed, by the
+    /// service's test). `atAfter`, `inADayAfter`: the forced-cover price
+    /// after it, as `Owes.at` and `Owes.inADay`: NULL, NOT KNOWN YET (a
+    /// read of the service will say it).
+    pub struct MarginQuote {
+        pub uses: u64,
+        pub borrows: u64,
+        pub borrows_now: bool,
+        pub repays: u64,
+        pub held_after: Pair,
+        pub owes_token: Option<u32>,
+        pub owes_after: u64,
+        pub collateral_after: u64,
+        pub interest_day_after: u64,
+        pub holds_after: bool,
+        pub at_after: Option<Pair>,
+        pub in_a_day_after: Option<Pair>,
+    }
+}
+
+shape! {
+    /// What moving funds into or out of a margin account would do now.
+    /// `repays`: what of the loan the move pays back (funds of the token
+    /// owed that come in pay it first). After it: `heldAfter`, `owesAfter`,
+    /// `holdsAfter` as in `MarginQuote`. `most`: the most of this token
+    /// this move can move now; null: not known. `refused`: null, the move
+    /// would be accepted; else the service's own text, and `refusal` its
+    /// kind and figures where it is one of `Refusal`'s (the figures after
+    /// are then the account as it stands).
+    pub struct MoveQuote {
+        pub repays: u64,
+        pub held_after: Pair,
+        pub owes_after: u64,
+        pub holds_after: bool,
+        pub most: Option<u64>,
+        pub refused: Option<String>,
+        pub refusal: Option<Refusal>,
+    }
+}
+
+shape! {
+    /// Behind "Details" only: how the service files the loan.
+    pub struct OwesDetails {
+        pub step: i32,
+        pub units: String,
+        pub counted: u64,
+    }
+}
+
+shape! {
+    /// WHAT THE PERSON OWES in a market, as of `asOf` (the chain's time of
+    /// the newest event heard of the market: nothing here reads a clock,
+    /// and in a silent market the figures stand still). `amount`: what is
+    /// owed, of `token`, the interest up to `asOf` in it. `collateral`: the
+    /// margin account's balance of the other token, `collateralToken`.
+    /// `ratePpm`: the rate now, a year; `interestDay`: the interest of a
+    /// day at it, atoms of the token owed. `holds`: the collateral is 1.25
+    /// times what is owed, by the service's test on the pool as it stands;
+    /// false: only a market order that pays the loan down is accepted.
+    /// `at`, `inADay`, `dueAt`: the forced-cover price (as the two reserves
+    /// of a pool standing at it), the same a day on, and the time at which
+    /// interest alone brings it: NULL, NOT KNOWN YET (a read of the service
+    /// will say them). `borrowed`: what was borrowed and is not paid back,
+    /// no interest in it; `cost`: what that was traded for, of the other
+    /// token; `entry`: the two as a price, quote over base (null: either
+    /// is 0).
+    pub struct Owes {
+        pub token: u32,
+        pub amount: u64,
+        pub collateral_token: u32,
+        pub collateral: u64,
+        pub rate_ppm: u32,
+        pub interest_day: u64,
+        pub at: Option<Pair>,
+        pub in_a_day: Option<Pair>,
+        pub due_at: Option<u32>,
+        pub holds: bool,
+        pub borrowed: u64,
+        pub cost: u64,
+        pub entry: Option<Ratio>,
+        pub as_of: u32,
+        pub details: OwesDetails,
+    }
+}
+
+shape! {
+    /// The person's margin account of one market: one a market. `held`:
+    /// its two balances, as the wallet says them (live). `inOrders`,
+    /// `claimable`: what the person's margin orders of the market hold and
+    /// can collect. `owes`: null, nothing is owed.
+    pub struct Position {
+        pub market: u32,
+        pub held: Pair,
+        pub in_orders: Pair,
+        pub claimable: Pair,
+        pub owes: Option<Owes>,
+    }
+}
+
+shape! {
+    /// One token of a market, as borrowers see it. `borrowed`: all that is
+    /// owed of it in this market, interest to `asOf` in it. `ratePpm`: the
+    /// rate now, a year. `minBorrow`: the least loan one action may make.
+    pub struct MarginSide {
+        pub token: u32,
+        pub borrowed: u64,
+        pub rate_ppm: u32,
+        pub min_borrow: u64,
+    }
+}
+
+shape! {
+    /// Margin in one market. `open`: margin is open on this network.
+    /// `openMarginPpm`: the collateral a loan must have, in millionths of
+    /// what is owed (1,250,000: 1.25 times); 0: not said. `base`, `quote`:
+    /// null where the token has no debt row in this market (margin was
+    /// never open here). `asOf`: the chain's time the figures are of.
+    pub struct MarginMarket {
+        pub market: u32,
+        pub open: bool,
+        pub open_margin_ppm: u32,
+        pub base: Option<MarginSide>,
+        pub quote: Option<MarginSide>,
+        pub as_of: u32,
     }
 }
 

@@ -1961,6 +1961,26 @@ pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
                 at_least,
             }
         }
+        "toMargin" | "toSpot" | "withdrawMargin" => {
+            let (market, token, amount) = args::<(u32, u32, u64)>(data)?;
+            match method {
+                "toMargin" => Action::ToMargin {
+                    market,
+                    token,
+                    amount,
+                },
+                "toSpot" => Action::ToSpot {
+                    market,
+                    token,
+                    amount,
+                },
+                _ => Action::WithdrawMargin {
+                    market,
+                    token,
+                    amount,
+                },
+            }
+        }
         other => return Err(format!("ex has no action {other}")),
     })
 }
@@ -2108,6 +2128,13 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
             return Err(format!("the best price of side {side}"));
         }
     }
+    // Stage 2: the parts open, the clock, the parameters, the surcharge pots, the debts.
+    if ho.two != fo.two {
+        return Err(format!(
+            "the open market's stage 2 rows: {:?} != {:?}",
+            ho.two, fo.two
+        ));
+    }
     // The tape: the plugin holds the newest 500, the fresh read the newest 100.
     let newest: Vec<_> = ho.tape.values().rev().take(fo.tape.len()).rev().collect();
     if newest != fo.tape.values().collect::<Vec<_>>() {
@@ -2133,6 +2160,15 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
         let gone = hm.orders.keys().find(|id| !fm.orders.contains_key(id));
         return Err(format!(
             "the person's orders: {odd:?}; held and not there: {gone:?}"
+        ));
+    }
+    if hm.by_market != fm.by_market {
+        return Err("the index of the person's orders by market".into());
+    }
+    if hm.owes != fm.owes {
+        return Err(format!(
+            "what the person owes: {:?} != {:?}",
+            hm.owes, fm.owes
         ));
     }
     // (The person's balances are no part of the picture: the wallet says them. A test holds them to the rows.)

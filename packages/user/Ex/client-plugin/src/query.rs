@@ -77,6 +77,9 @@ pub struct Held {
     pub open: bool,
     /// By token: the row that exists (one kept at zero included), as last said.
     pub spot: BTreeMap<u32, u64>,
+    /// By (market, token): the person's margin account of the market, the
+    /// row that exists, as last said (in the same answer).
+    pub margin: BTreeMap<(u32, u32), u64>,
     /// The tokens that answer was for (one of them that is not in `spot` has no row).
     pub answered: BTreeSet<u32>,
     /// The wallet has said the rows at least once.
@@ -220,11 +223,12 @@ fn point(p: &Point) -> PoolPoint {
     }
 }
 
+/// An order's kind, from its row's (a margin order's is its kind and
+/// `KIND_MARGIN`).
 pub fn kind_word(kind: u8) -> &'static str {
-    match kind {
+    match kind % ex_model::margin::KIND_MARGIN {
         0 => "STANDARD",
-        1 => "POST_ONLY",
-        _ => "LEND",
+        _ => "POST_ONLY",
     }
 }
 
@@ -386,6 +390,55 @@ impl Root {
         let of = |token: u32| self.spot(w, token).ok().flatten();
         let (base, quote) = (of(open.market.base), of(open.market.quote));
         Some((base?, quote?))
+    }
+
+    /// The person's own in an open market, for a dry run: their exchange
+    /// balance, their margin account (both as the wallet said them, in one
+    /// answer) and what they owe. None: their part is not pictured, or the
+    /// wallet has not said both tokens (it is asked).
+    fn me_in(&self, w: &World, open: &Open) -> Option<preview::Me> {
+        let mine = w
+            .picture
+            .mine
+            .as_ref()
+            .filter(|m| m.user == self.user && self.user != 0)?;
+        let spot = self.funds(w, open)?;
+        let (id, base, quote) = (open.market.id, open.market.base, open.market.quote);
+        let row = |token: u32| w.held.margin.get(&(id, token)).copied().unwrap_or(0);
+        Some(preview::Me {
+            spot: Some(spot),
+            margin: (row(base), row(quote)),
+            owes: mine.owes.get(&id).cloned(),
+        })
+    }
+
+    /// The person's margin account of an open market (`positions`).
+    fn position_of(&self, w: &World, open: &Open) -> Result<Option<Position>, String> {
+        let Some(me) = self.me_in(w, open) else {
+            return Ok(None);
+        };
+        let id = open.market.id;
+        let (rests, due) = w
+            .picture
+            .mine
+            .as_ref()
+            .map_or(((0, 0), (0, 0)), |mine| mine.margin_orders(id));
+        Ok(Some(Position {
+            market: id,
+            held: Pair {
+                base: me.margin.0,
+                quote: me.margin.1,
+            },
+            in_orders: Pair {
+                base: rests.0,
+                quote: rests.1,
+            },
+            claimable: Pair {
+                base: due.0,
+                quote: due.1,
+            },
+            owes: preview::owes(open, &me)?,
+        }))
     }
 
     /// Whether this device has a live picture of `market`.
@@ -617,19 +670,6 @@ impl Root {
         }
     }
 
-    /// STAGE 2: always empty.
-    fn rate_history(
-        &self,
-        market: u32,
-        token: u32,
-        interval: u32,
-        last: Option<u32>,
-        before: Option<u32>,
-    ) -> Vec<RatePoint> {
-        let _ = (market, token, interval, last, before);
-        Vec::new()
-    }
-
     /// The block the picture is as of. (Whether it is live: `followed` of the answer.)
     fn stamp(&self) -> Stamp {
         Stamp {
@@ -638,14 +678,42 @@ impl Root {
     }
 
     /// The person's open orders, of one market or of all, at most 256.
+    /// `cancelRepays`, `claimRepays` are said of a margin order whose
+    /// market is open on this device (`market`, `positions`) once the
+    /// wallet has said the margin account.
     fn orders(&self, market: Option<u32>) -> Result<Vec<Order>, String> {
         let rows = self.mine(|w, mine| {
-            mine.orders
-                .values()
-                .filter(|o| market.is_none_or(|m| o.market == m))
-                .take(256)
+            // One market's orders are a range of the index; all: the orders by id.
+            let all: Box<dyn Iterator<Item = &crate::picture::MyOrder> + '_> = match market {
+                Some(market) => Box::new(mine.of_market(market)),
+                None => Box::new(mine.orders.values()),
+            };
+            all.take(256)
                 .map(|o| {
                     let record = w.expiries.get(&o.id);
+                    // A margin order where the person owes: what its cancel and its claim would
+                    // bring into the margin account of the token owed pays the loan.
+                    let repays = o
+                        .margin()
+                        .then(|| w.picture.open.get(&o.market))
+                        .flatten()
+                        .and_then(|open| {
+                            let me = self.me_in(w, open)?;
+                            let owed = me.owes.as_ref()?.token;
+                            let (offers, receives) = if o.side == BID {
+                                (open.market.quote, open.market.base)
+                            } else {
+                                (open.market.base, open.market.quote)
+                            };
+                            let of =
+                                |token: u32, amount: u64| if token == owed { amount } else { 0 };
+                            let claim = of(receives, o.claimable());
+                            let cancel = claim.saturating_add(of(offers, o.remaining));
+                            Some((
+                                preview::repays(open, &me, cancel)?,
+                                preview::repays(open, &me, claim)?,
+                            ))
+                        });
                     Order {
                         id: o.id,
                         market: o.market,
@@ -660,11 +728,95 @@ impl Root {
                         open: o.open,
                         expires: record.map(|r| r.expires),
                         auto: auto::order_state(record, self.now).to_string(),
+                        mode: if o.margin() { "MARGIN" } else { "SPOT" }.to_string(),
+                        cancel_repays: repays.map(|r| r.0),
+                        claim_repays: repays.map(|r| r.1),
                     }
                 })
                 .collect()
         })?;
         Ok(rows.unwrap_or_default())
+    }
+
+    /// Margin in one market: whether it is open, the collateral a loan
+    /// must have, and of each token what is borrowed, the rate now and the
+    /// least loan. Selecting it opens the market. Null: no such market, or
+    /// not held yet.
+    fn margin_market(&self, market: u32) -> Result<Option<MarginMarket>, String> {
+        self.open(market, |_, open| preview::margin_market(open))
+    }
+
+    /// THE PERSON'S MARGIN ACCOUNTS: of `market`, one row (an account that
+    /// holds nothing and owes nothing too); of all (null), at most 100:
+    /// the markets in which they owe and those whose margin account the
+    /// wallet says holds something (of the tokens of the markets this
+    /// device knows). What an account HOLDS is the wallet's figure, live;
+    /// what is OWED is the exchange's, by its own arithmetic, as of
+    /// `Owes.asOf`. A row is said once its market is open here (selecting
+    /// this opens each: its pool, book, tape and every event of it) and
+    /// the wallet has said both its tokens.
+    fn positions(&self, market: Option<u32>) -> Result<Vec<Position>, String> {
+        let found = self.mine(|w, mine| {
+            let markets: Vec<u32> = match market {
+                Some(market) => vec![market],
+                None => {
+                    let mut all: BTreeSet<u32> = mine.owes.keys().copied().collect();
+                    all.extend(
+                        w.held
+                            .margin
+                            .iter()
+                            .filter(|(_, amount)| **amount > 0)
+                            .map(|((market, _), _)| *market),
+                    );
+                    all.into_iter().take(100).collect()
+                }
+            };
+            // Which margin accounts hold something is the wallet's to say: until it has, it is asked.
+            let unsaid = if market.is_none() && !w.held.heard {
+                self.want(Want::Held(None)).err()
+            } else {
+                None
+            };
+            (markets, unsaid)
+        })?;
+        let Some((markets, unsaid)) = found else {
+            return Ok(Vec::new());
+        };
+        if let Some(why) = unsaid {
+            return Err(why);
+        }
+        let mut rows = Vec::new();
+        for id in markets {
+            if let Some(row) = self.open(id, |w, open| self.position_of(w, open))? {
+                rows.extend(row?);
+            }
+        }
+        Ok(rows)
+    }
+
+    /// What moving `amount` of `token` into or out of the person's margin
+    /// account of `market` would do now, and the most that can be moved:
+    /// `to` MARGIN (from the exchange balance: `to_margin`), SPOT (out,
+    /// into the exchange balance: `to_spot`) or WALLET (out, into the
+    /// person's own balance: `withdraw_margin`). Null: not held yet.
+    fn margin_move(
+        &self,
+        market: u32,
+        token: u32,
+        amount: u64,
+        to: String,
+    ) -> Result<Option<MoveQuote>, String> {
+        self.signed_in()?;
+        let found = self.open(market, |w, open| {
+            self.me_in(w, open)
+                .map(|me| preview::margin_move(open, token, amount, &to, &me))
+        })?;
+        let found = found.flatten();
+        if found.is_none() {
+            // (The person's part is wanted with the market.)
+            self.mine(|_, _| ())?;
+        }
+        Ok(found)
     }
 
     /// The person's stops on this device, newest first, at most 100.
@@ -891,7 +1043,9 @@ impl Root {
     /// What an order would do now, worked out from the picture with the
     /// service's arithmetic. `atLeast` null: a limit order; a number: a
     /// market order (0: fill what fits; the amount: all or nothing).
-    /// `side`: BUY or SELL. `kind`: STANDARD or POST_ONLY. `mode`: SPOT.
+    /// `side`: BUY or SELL. `kind`: STANDARD or POST_ONLY. `mode`: SPOT,
+    /// or MARGIN (from the person's margin account of the market: what it
+    /// borrows, and why it would be refused, are in the answer).
     /// `amount`: base atoms. The limit is `limitQuote / limitBase`.
     #[allow(clippy::too_many_arguments)]
     fn quote(
@@ -918,7 +1072,7 @@ impl Root {
                 &kind,
                 &mode,
                 at_least,
-                self.funds(w, open),
+                self.me_in(w, open).as_ref(),
             )
         })?;
         Ok(found.unwrap_or_else(|| Quote {
