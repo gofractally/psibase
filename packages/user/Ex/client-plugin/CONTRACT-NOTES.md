@@ -3124,3 +3124,22 @@ Ordered by the coordinator: the sibling found under 22.10, (i).
 - NOT CHANGED. Where the wallet could not say the person's rows a
   quote of either mode is still answered with the person left out
   (22.10, (ii)): the coordinator decides.
+
+### 22.12 `poolEntry` has no refusal of the plugin's own wording (21 Dec)
+
+Ordered by the coordinator.
+
+- `preview::pool_entry` said "nothing done", in the plugin's own
+  words, where the model accepted the entry and its answer was not an
+  entry. THAT CANNOT BE REACHED, and the branch is gone (it is marked
+  as what cannot happen). HOW IT IS KNOWN, read in the model: `step`
+  hands the action to `Run::act` and the answer on unchanged
+  (`step_by`); `act` answers with `act_plain`'s answer, through the
+  covers or not; `act_plain` asks `before2`, which for `EnterPool`
+  says a refusal of the clock's step or nothing, and then `act1`,
+  whose arm for `EnterPool` is `enter(..).map(Answer::Enter)`. An
+  accepted `EnterPool` is answered `Answer::Enter` and nothing else.
+- Every refusal `poolEntry` says is now the model's own text, or
+  "insufficient funds" for what the person lacks, or "no market".
+- No test: no fault planted in the plugin reaches a line that cannot be
+  reached.
