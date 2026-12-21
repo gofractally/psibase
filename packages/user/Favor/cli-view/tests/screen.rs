@@ -932,6 +932,32 @@ fn good_will_is_changed_and_ended_from_the_persons_own_screen() {
         .contains("Your good will to @bob in HOUR has ended."));
 }
 
+/// The way of a favor is sealed: the view is told what is kept on it and
+/// nothing of who is on it. So it calls no favor direct. (Seen on a chain:
+/// a favor that went by way of somebody who keeps nothing was shown as
+/// "recorded directly between the two of you".)
+#[test]
+fn a_favor_whose_way_keeps_nothing_is_not_called_direct() {
+    // Somebody you have no tie with: the favor can only go by way of others.
+    let mut w = world().open();
+    w.key("f");
+    w.type_in("erin");
+    w.key("Tab");
+    w.key("Tab");
+    w.type_in("5");
+    w.key("Enter");
+    let screen = w.flat();
+    assert!(
+        screen.contains(
+            "@erin showed you a favor of 5 PSI. It goes by way of others, who keep nothing of it."
+        ),
+        "{screen}"
+    );
+    assert!(!screen.contains("directly"), "{screen}");
+}
+
+/// (With a tie of your own to them it may be between the two of you, and may
+/// not: what is known is said.)
 #[test]
 fn a_favor_is_quoted_first_and_recorded_on_a_yes() {
     let mut w = world().open();
@@ -963,7 +989,7 @@ fn a_favor_is_quoted_first_and_recorded_on_a_yes() {
         ("dan", PSI, 12 * P, "", "")
     );
     let screen = w.flat();
-    assert!(screen.contains("Record this favor? @dan showed you a favor of 12 PSI. It is recorded directly between the two of you. Note: “lunch”"), "{screen}");
+    assert!(screen.contains("Record this favor? @dan showed you a favor of 12 PSI. Nothing of it is kept on its way. Note: “lunch”"), "{screen}");
     assert!(w.hint().contains("y: record it"));
 
     // Back, and nothing was recorded; again, and a yes records what was quoted.

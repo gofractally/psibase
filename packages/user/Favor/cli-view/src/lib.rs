@@ -571,8 +571,12 @@ fn redraw() {
                     lines.push(Line::from(""));
                     if let Some((quote, memo)) = &ui.quote {
                         lines.push(Line::from(format!("  @{} showed you a favor of {}.", quote.payee, ui.units.say(quote.amount, quote.unit))));
+                        // The way is sealed: the view is told what is kept on it, not who is on it.
+                        // So no favor is called direct: with no tie of your own to them it cannot be,
+                        // and with one it may be and may not.
                         if quote.fee == 0 {
-                            lines.push(Line::from("  It is recorded directly between the two of you."));
+                            let tied = ui.more_ties || ui.ties.iter().any(|tie| tie.peer == quote.payee && tie.unit == quote.unit);
+                            lines.push(Line::from(if tied { "  Nothing of it is kept on its way." } else { "  It goes by way of others, who keep nothing of it." }));
                         } else {
                             lines.push(Line::from(format!("  It goes by way of others, who keep {}: {} is put on your side.", ui.units.say(quote.fee, quote.unit), ui.units.say(quote.total, quote.unit))));
                         }

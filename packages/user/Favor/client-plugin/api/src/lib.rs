@@ -196,7 +196,9 @@ pub struct Quote {
     pub unit: u16,
     /// In the unit's smallest steps, as `fee` and `total` are.
     pub amount: u64,
-    /// What those who pass it on keep; 0 where it goes directly.
+    /// What those who pass it on keep. 0 says nobody keeps anything, NOT
+    /// that it goes directly: the way is sealed, and who is on it is not
+    /// said.
     pub fee: u64,
     /// `amount` and `fee`: what is put on your side of your first tie.
     pub total: u64,
