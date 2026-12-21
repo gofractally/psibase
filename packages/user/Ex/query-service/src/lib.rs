@@ -331,6 +331,10 @@ mod service {
         rate_ceiling_ppm: u32,
         rate_initial_ppm: u32,
         rate_catchup_max: u32,
+        /// SCRATCH (live tree only): margin part 3's two figures, which
+        /// this service does not keep: the model's defaults.
+        cover_min: u32,
+        chase_window: u32,
     }
 
     fn params_of(p: &ex::MarginParams) -> Params {
@@ -358,6 +362,8 @@ mod service {
             rate_ceiling_ppm: p.rateCeilingPpm,
             rate_initial_ppm: p.rateInitialPpm,
             rate_catchup_max: p.rateCatchupMax,
+            cover_min: p.model().cover.cover_min,
+            chase_window: p.model().cover.chase_window,
         }
     }
 
@@ -426,6 +432,21 @@ mod service {
         step: i32,
         principal: u64,
         cost: u64,
+        /// SCRATCH (live tree only): the collateral a unit a forced cover
+        /// in part wrote on the loan's group. This build makes no forced
+        /// cover: "0", none written.
+        ratio: String,
+    }
+
+    /// SCRATCH (live tree only): a market's no-chase row after a forced
+    /// cover (margin part 3). This build makes no forced cover, so no market
+    /// has one: the type is here for the read's names only.
+    #[derive(SimpleObject)]
+    struct Chase {
+        token: u32,
+        top: String,
+        low: String,
+        since: u32,
     }
 
     #[derive(SimpleObject)]
@@ -483,6 +504,11 @@ mod service {
                     steps: d.steps,
                 })
                 .collect()
+        }
+
+        /// SCRATCH (live tree only): no forced cover exists, so none.
+        async fn chase(&self) -> Vec<Chase> {
+            Vec::new()
         }
     }
 
@@ -1607,6 +1633,7 @@ mod service {
                         step: p.step,
                         principal: p.principal,
                         cost: p.cost,
+                        ratio: "0".to_string(),
                     },
                 )
             }));
