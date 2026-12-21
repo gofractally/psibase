@@ -757,14 +757,17 @@ pub mod service {
 
     // ---- replies -----------------------------------------------------------
 
-    /// No answer is kept by anybody. A page of this network may read it;
-    /// a page of another site may not. (Nothing is answered on the
-    /// strength of what a browser adds by itself: a person's door wants
-    /// the session's token in the request, a device's its secret.)
+    /// No answer is kept by anybody. THE TWO PAGES THE DOORS ARE FOR MAY
+    /// READ ONE (the host page and Home, `wire::caller`); a page of an app
+    /// or of another site may not, and is refused before anything is
+    /// answered ([`not_this_page`]). (Nothing is answered on the strength
+    /// of what a browser adds by itself: a person's door wants the
+    /// session's token in the request, a device's its secret.)
     fn headers(request: &HttpRequest) -> Vec<HttpHeader> {
         let mut headers = vec![HttpHeader::new("Cache-Control", "no-store")];
         if let Some(origin) = request.get_header("origin") {
-            if !allow_cors_for_subdomains(request, true).is_empty() {
+            let page = wire::caller(Some(origin), &root_of(request));
+            if matches!(page, wire::Caller::Supervisor | wire::Caller::Home) {
                 headers.push(HttpHeader::new("Access-Control-Allow-Origin", origin));
                 headers.push(HttpHeader::new(
                     "Access-Control-Allow-Methods",
@@ -779,6 +782,54 @@ pub mod service {
             }
         }
         headers
+    }
+
+    /// THE REFUSAL OF A PAGE A DOOR IS NOT FOR: nothing in it that the
+    /// page may read.
+    fn not_this_page() -> Option<HttpReply> {
+        Some(HttpReply {
+            status: 403,
+            contentType: "application/json".into(),
+            body: json!({ "state": "page", "message": "this door is not for this page" })
+                .to_string()
+                .into_bytes()
+                .into(),
+            headers: vec![HttpHeader::new("Cache-Control", "no-store")],
+        })
+    }
+
+    /// THE PAGES A PATH'S DOORS ARE FOR: (the host page, Home). A
+    /// person's doors are the host page's, where the person's session
+    /// is; the key and a device's doors are Home's, whose page and worker
+    /// hold the device's secret. Two paths have a door of each: a device
+    /// is removed by the person or by itself, and "I have it" is said by
+    /// the device or beside a person's session; there the page must be
+    /// the one of the proof that is used.
+    fn pages_of(path: &str) -> (bool, bool) {
+        match path {
+            "/key" | "/pending" | "/opened" => (false, true),
+            "/have" => (true, true),
+            "/devices" => (true, false),
+            _ => match path.strip_prefix("/devices/") {
+                Some(rest) if !rest.contains('/') => (true, true),
+                Some(_) => (true, false),
+                None => (false, false),
+            },
+        }
+    }
+
+    /// Whether a door on `path` answers the page a request is from. A
+    /// request that names no page is not a page's (a browser names the
+    /// page on every request these doors can be asked with from another
+    /// origin: each needs a header of the page's own).
+    fn page_may(page: wire::Caller, path: &str) -> bool {
+        let (host_page, home) = pages_of(path);
+        match page {
+            wire::Caller::None => true,
+            wire::Caller::Supervisor => host_page,
+            wire::Caller::Home => home,
+            wire::Caller::Other => false,
+        }
     }
 
     fn reply(request: &HttpRequest, status: u16, value: serde_json::Value) -> Option<HttpReply> {
@@ -937,7 +988,14 @@ pub mod service {
         (!died && may).then_some(server)
     }
 
-    /// The network's address, from this service's own.
+    /// The network's address, from this service's own: the request's
+    /// `Host` without its first label. IT IS THE OPERATOR'S WORD AND NOT
+    /// THE CALLER'S: the node's HTTP service hands a service only the
+    /// requests whose `Host` is `<service>.<one of the hosts the node was
+    /// configured with>` (`XHttp.cpp`: `getRootHost` takes the root from
+    /// the node's own list, and a request is the service's only where its
+    /// `Host` is that root behind the service's name). A request with any
+    /// other `Host` does not come here.
     fn root_of(request: &HttpRequest) -> String {
         match request.host.split_once('.') {
             Some((_, root)) => root.to_string(),
@@ -2710,22 +2768,29 @@ pub mod service {
 
     fn serve(request: HttpRequest, socket: Option<i32>) -> Option<HttpReply> {
         let path = request.path().to_string();
+        let operator = OPERATOR.contains(&path.as_str());
+        // WHOSE PAGE ASKS, before anything is answered: an app's page is
+        // refused whatever token or secret it sends.
+        let page = wire::caller(request.get_header("origin"), &root_of(&request));
         if request.method == "OPTIONS" {
             // (A page's question whether it may ask. Of the operator's
-            // doors: no.)
-            let operator = OPERATOR.contains(&path.as_str());
+            // doors, and of a door that is not for it: no.)
+            if operator || !page_may(page, &path) {
+                return Some(HttpReply {
+                    status: 403,
+                    contentType: String::new(),
+                    body: Vec::new().into(),
+                    headers: Vec::new(),
+                });
+            }
             return Some(HttpReply {
-                status: if operator { 403 } else { 200 },
+                status: 200,
                 contentType: String::new(),
                 body: Vec::new().into(),
-                headers: if operator {
-                    Vec::new()
-                } else {
-                    headers(&request)
-                },
+                headers: headers(&request),
             });
         }
-        if OPERATOR.contains(&path.as_str()) {
+        if operator {
             if let Some(no) = not_the_operator(&request, socket) {
                 return Some(no);
             }
@@ -2737,6 +2802,9 @@ pub mod service {
                 _ => serve_test(&request),
             };
         }
+        if !page_may(page, &path) {
+            return not_this_page();
+        }
         let post = request.method == "POST";
         let json_body = request
             .contentType
@@ -2745,6 +2813,11 @@ pub mod service {
         if post && !json_body {
             return refused(&request, 415, "bad", "post application/json");
         }
+        // The device itself (`Authorization: Device`), where a path has a
+        // door of the device's and one of the person's.
+        let itself = request
+            .get_header("authorization")
+            .is_some_and(|header| header.starts_with("Device "));
         match (request.method.as_str(), path.as_str()) {
             ("GET", "/key") => return serve_key(&request),
             ("POST", "/pending") | ("POST", "/opened") => {
@@ -2763,9 +2836,18 @@ pub mod service {
                 };
             }
             ("POST", "/have") => {
-                // The device itself, or the person's session with the
-                // device beside it: either way it is the device's secret
-                // that says which device has them.
+                // The device itself, from Home; or the person's session
+                // with the device beside it, from the host page: either
+                // way it is the device's secret that says which device
+                // has them.
+                let crossed = match page {
+                    wire::Caller::Supervisor => itself,
+                    wire::Caller::Home => !itself,
+                    _ => false,
+                };
+                if crossed {
+                    return not_this_page();
+                }
                 return match device_of(&request) {
                     Proof::Device(device) => serve_have(&request, &device, now_ms()),
                     Proof::Gone => {
@@ -2774,21 +2856,45 @@ pub mod service {
                     _ => refused(&request, 401, "unknown", "a device's id and secret"),
                 };
             }
+            // A DOOR THAT GIVES AND FORGETS, OR CHANGES ANYTHING, IS NOT
+            // OPENED BY A REQUEST A PAGE CAN HAVE A BROWSER MAKE BY
+            // ITSELF: a device's doors are POST, with the secret in a
+            // header.
+            (_, "/pending") | (_, "/opened") | (_, "/have") => {
+                return refused(
+                    &request,
+                    405,
+                    "bad",
+                    "POST, with the device's proof in a header",
+                )
+            }
             _ => {}
         }
-        // A device removes itself with its secret alone: for a sign-out,
-        // when the session is gone already.
+        // A device removes itself with its secret alone, from Home: for a
+        // sign-out, when the session is gone already. The person removes
+        // one from the host page.
         if let ("DELETE", Some(id)) = (request.method.as_str(), path.strip_prefix("/devices/")) {
-            let own = match device_of(&request) {
-                Proof::Device(device) if wire::device_text(device.id) == id => Some(*device),
-                Proof::Gone
-                    if request
-                        .get_header("authorization")
-                        .is_some_and(|h| h.starts_with("Device ")) =>
-                {
-                    return refused(&request, 410, "gone", "this node does not know the device");
+            let own = if itself {
+                if page == wire::Caller::Supervisor {
+                    return not_this_page();
                 }
-                _ => person(&request).and_then(|account| own_device(account, id)),
+                match device_of(&request) {
+                    Proof::Device(device) if wire::device_text(device.id) == id => Some(*device),
+                    Proof::Gone => {
+                        return refused(
+                            &request,
+                            410,
+                            "gone",
+                            "this node does not know the device",
+                        );
+                    }
+                    _ => None,
+                }
+            } else {
+                if page == wire::Caller::Home {
+                    return not_this_page();
+                }
+                person(&request).and_then(|account| own_device(account, id))
             };
             let Some(device) = own else {
                 return refused(
@@ -2804,6 +2910,11 @@ pub mod service {
                 }
             }
             return done(&request);
+        }
+        // (What is left of a path that has a door of each is the
+        // person's: `/devices/<id>` asked with anything but DELETE.)
+        if page == wire::Caller::Home {
+            return not_this_page();
         }
         // The rest are the person's.
         let Some(account) = person(&request) else {

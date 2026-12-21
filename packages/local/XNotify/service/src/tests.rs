@@ -1512,8 +1512,8 @@ fn a_push_service_s_answers_are_taken_in(mut chain: psibase::Chain) -> Result<()
 
 /// The limits are the design's until the operator says otherwise, each
 /// by its name; the operator's doors answer no page and nobody while the
-/// node has no administrator; a page of this network may read a person's
-/// answers and a page of another site may not.
+/// node has no administrator; a page of an app or of another site reads
+/// no answer of a person's.
 #[psibase::test_case(packages("Tokens"))]
 fn the_operator_s_settings_and_who_may_read_an_answer(
     mut chain: psibase::Chain,
@@ -1600,54 +1600,44 @@ fn the_operator_s_settings_and_who_may_read_an_answer(
     assert_eq!(app["blocked"], false);
     assert_ne!(app["reader"], WALLET.to_string().as_str());
 
-    // A PAGE: one of this network reads a person's answer; one of another
-    // site is told nothing it can read; no page is answered at the
-    // operator's doors, nor asked whether it may.
-    let home = ("Origin", "https://homepage.psibase.io".to_string());
+    // A PAGE OF AN APP, OR OF ANOTHER SITE, READS NO ANSWER: with a
+    // person's valid token it is refused, and so is its question whether
+    // it may ask. (An app's page is a subdomain of the network like any
+    // other: that is not what a door is for. The pages the doors are for:
+    // `the_doors_answer_the_page_they_are_for_and_no_app_s`.) No page at
+    // all is answered at the operator's doors, nor asked whether it may.
+    let app = ("Origin", "https://homepage.psibase.io".to_string());
     let evil = ("Origin", "https://evil.example".to_string());
-    let reply = ask(
-        &chain,
-        "GET",
-        "/devices",
-        None,
-        &[bearer(&people.alice), home.clone()],
-    );
-    assert_eq!(reply.status, 200);
-    assert_eq!(
-        header(&reply, "access-control-allow-origin").as_deref(),
-        Some("https://homepage.psibase.io")
-    );
-    let reply = ask(&chain, "OPTIONS", "/devices", None, &[home.clone()]);
-    assert_eq!(reply.status, 200);
-    assert!(header(&reply, "access-control-allow-headers")
-        .unwrap()
-        .contains("Authorization"));
-    let reply = ask(
-        &chain,
-        "GET",
-        "/devices",
-        None,
-        &[bearer(&people.alice), evil.clone()],
-    );
-    assert_eq!(header(&reply, "access-control-allow-origin"), None);
-    assert_eq!(
-        header(
-            &ask(&chain, "OPTIONS", "/devices", None, &[evil.clone()]),
-            "access-control-allow-origin"
-        ),
-        None
-    );
+    let host_page = ("Origin", "https://supervisor.psibase.io".to_string());
+    for page in [&app, &evil] {
+        let reply = ask(
+            &chain,
+            "GET",
+            "/devices",
+            None,
+            &[bearer(&people.alice), page.clone()],
+        );
+        assert_eq!(reply.status, 403, "{}", page.1);
+        assert_eq!(header(&reply, "access-control-allow-origin"), None);
+        assert!(!String::from_utf8_lossy(&reply.body).contains("devices"));
+        let reply = ask(&chain, "OPTIONS", "/devices", None, &[page.clone()]);
+        assert_eq!(reply.status, 403, "{}", page.1);
+        assert_eq!(header(&reply, "access-control-allow-origin"), None);
+        assert_eq!(header(&reply, "access-control-allow-headers"), None);
+    }
     for door in ["/config", "/apps", "/figures", "/usage", "/test"] {
-        assert_eq!(
-            ask(&chain, "GET", door, None, &[home.clone()]).status,
-            403,
-            "{door}"
-        );
-        assert_eq!(
-            ask(&chain, "OPTIONS", door, None, &[home.clone()]).status,
-            403,
-            "{door}"
-        );
+        for page in [&app, &host_page] {
+            assert_eq!(
+                ask(&chain, "GET", door, None, &[page.clone()]).status,
+                403,
+                "{door}"
+            );
+            assert_eq!(
+                ask(&chain, "OPTIONS", door, None, &[page.clone()]).status,
+                403,
+                "{door}"
+            );
+        }
     }
     // What is posted says it is JSON.
     let reply = chain
@@ -2270,5 +2260,318 @@ fn a_device_has_as_many_apps_as_it_may_and_no_more(
         apps_of(),
         json!([{ "app": "accounts", "on": true }, { "app": "tokens", "on": true }])
     );
+    Ok(())
+}
+
+// ---- whose page may ask -----------------------------------------------------------
+
+/// THE DOORS ANSWER THE PAGE THEY ARE FOR AND NO OTHER. An app's page is
+/// code nobody vouched for: with a person's valid token, or with a
+/// device's valid secret, it is refused and reads nothing. A person's
+/// doors are the host page's (`supervisor`), a device's and the key are
+/// Home's (its page and its worker); a request that names no page (no
+/// browser's page makes one) is answered as before.
+#[psibase::test_case(packages("Tokens"))]
+fn the_doors_answer_the_page_they_are_for_and_no_app_s(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        WALLET,
+    );
+    let origin = |name: &str| ("Origin", format!("https://{name}.psibase.io"));
+    let supervisor = origin("supervisor");
+    let home = origin("home");
+    let allowed = |reply: &HttpReply| header(reply, "access-control-allow-origin");
+
+    // AN APP'S PAGE WITH A PERSON'S VALID TOKEN: refused, told nothing it
+    // can read.
+    for app in ["tokens", "homepage", "evil", "x-notify"] {
+        let reply = ask(
+            &chain,
+            "GET",
+            "/devices",
+            None,
+            &[bearer(&people.alice), origin(app)],
+        );
+        assert_eq!(
+            reply.status,
+            403,
+            "a page of {app} reads a person's devices with the person's token: {}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        assert_eq!(allowed(&reply), None, "{app}");
+    }
+    let app = origin("tokens");
+    let body = || json!({ "endpoint": format!("{FCM}alice-2"), "secret": wire::b64::encode(&secret), "name": "x", "app": "tokens" });
+    let reply = ask(
+        &chain,
+        "POST",
+        "/devices",
+        Some(body()),
+        &[bearer(&people.alice), app.clone()],
+    );
+    assert_eq!(reply.status, 403);
+
+    // A notice waits for the device.
+    hand(&chain, 100, vec![event(WALLET, 0, &[ALICE], b"one")]);
+    let waiting = |chain: &Chain| test(chain)["notices"].as_array().unwrap().len();
+    assert_eq!(waiting(&chain), 1);
+
+    // AN APP'S PAGE WITH A DEVICE'S VALID SECRET: refused the same, at
+    // every door a device has, and at the key's.
+    for door in ["/pending", "/opened", "/have"] {
+        let reply = ask(
+            &chain,
+            "POST",
+            door,
+            Some(json!({ "id": "x", "ids": [] })),
+            &[as_device(&device, &secret), app.clone()],
+        );
+        assert_eq!(reply.status, 403, "{door}");
+        assert_eq!(allowed(&reply), None, "{door}");
+    }
+    assert_eq!(ask(&chain, "GET", "/key", None, &[app.clone()]).status, 403);
+    // Nor is it told that it may ask.
+    let removing = format!("/devices/{device}");
+    for door in ["/devices", "/pending", "/have", "/key", removing.as_str()] {
+        let reply = ask(&chain, "OPTIONS", door, None, &[app.clone()]);
+        assert_eq!(reply.status, 403, "{door}");
+        assert_eq!(allowed(&reply), None, "{door}");
+    }
+    // What looks like one of the two pages and is not: another scheme,
+    // another site that ends or begins the same, a page below Home.
+    for not_home in [
+        "http://home.psibase.io",
+        "https://home.psibase.io.evil.example",
+        "https://evil-home.psibase.io",
+        "https://home.evil.example",
+        "https://a.home.psibase.io",
+        "https://home.psibase.io@evil.example",
+        "null",
+    ] {
+        let reply = ask(
+            &chain,
+            "POST",
+            "/pending",
+            Some(json!({})),
+            &[
+                as_device(&device, &secret),
+                ("Origin", not_home.to_string()),
+            ],
+        );
+        assert_eq!(reply.status, 403, "{not_home}");
+    }
+
+    // THE HOST PAGE: a person's doors, and none of a device's. A device's
+    // valid secret from any page but Home is refused.
+    let reply = ask(
+        &chain,
+        "GET",
+        "/devices",
+        None,
+        &[bearer(&people.alice), supervisor.clone()],
+    );
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        allowed(&reply).as_deref(),
+        Some("https://supervisor.psibase.io")
+    );
+    let reply = ask(&chain, "OPTIONS", "/devices", None, &[supervisor.clone()]);
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        allowed(&reply).as_deref(),
+        Some("https://supervisor.psibase.io")
+    );
+    assert!(header(&reply, "access-control-allow-headers")
+        .unwrap()
+        .contains("Authorization"));
+    for door in ["/pending", "/opened"] {
+        let reply = ask(
+            &chain,
+            "POST",
+            door,
+            Some(json!({ "id": "x" })),
+            &[as_device(&device, &secret), supervisor.clone()],
+        );
+        assert_eq!(reply.status, 403, "{door}");
+        assert_eq!(allowed(&reply), None, "{door}");
+        let reply = ask(&chain, "OPTIONS", door, None, &[supervisor.clone()]);
+        assert_eq!(reply.status, 403, "{door}");
+    }
+    assert_eq!(
+        ask(&chain, "GET", "/key", None, &[supervisor.clone()]).status,
+        403
+    );
+
+    // HOME: the key and a device's doors, and none of a person's.
+    let reply = ask(&chain, "GET", "/key", None, &[home.clone()]);
+    assert_eq!(reply.status, 200);
+    assert_eq!(allowed(&reply).as_deref(), Some("https://home.psibase.io"));
+    let reply = ask(&chain, "OPTIONS", "/pending", None, &[home.clone()]);
+    assert_eq!(reply.status, 200);
+    assert_eq!(allowed(&reply).as_deref(), Some("https://home.psibase.io"));
+    let reply = ask(
+        &chain,
+        "GET",
+        "/devices",
+        None,
+        &[bearer(&people.alice), home.clone()],
+    );
+    assert_eq!(reply.status, 403);
+    assert_eq!(allowed(&reply), None);
+    let reply = ask(
+        &chain,
+        "POST",
+        "/devices",
+        Some(body()),
+        &[bearer(&people.alice), home.clone()],
+    );
+    assert_eq!(reply.status, 403);
+    for door in ["/devices", &format!("/devices/{device}/apps")] {
+        let reply = ask(&chain, "OPTIONS", door, None, &[home.clone()]);
+        assert_eq!(reply.status, 403, "{door}");
+    }
+    let reply = ask(
+        &chain,
+        "POST",
+        &format!("/devices/{device}/name"),
+        Some(json!({ "name": "from Home" })),
+        &[bearer(&people.alice), home.clone()],
+    );
+    assert_eq!(reply.status, 403);
+
+    // "I HAVE IT" has a door of each: the device itself says it from
+    // Home, the person's session with the device beside it from the host
+    // page; and not the other way round.
+    let beside = || {
+        vec![
+            bearer(&people.alice),
+            (
+                "X-Device",
+                format!("{device}.{}", wire::b64::encode(&secret)),
+            ),
+        ]
+    };
+    let have = |mut headers: Vec<(&'static str, String)>, page: &(&'static str, String)| {
+        headers.push(page.clone());
+        ask(
+            &chain,
+            "POST",
+            "/have",
+            Some(json!({ "ids": [] })),
+            &headers,
+        )
+        .status
+    };
+    assert_eq!(have(vec![as_device(&device, &secret)], &home), 200);
+    assert_eq!(have(beside(), &supervisor), 200);
+    assert_eq!(have(vec![as_device(&device, &secret)], &supervisor), 403);
+    assert_eq!(have(beside(), &home), 403);
+
+    // THE SECRET OPENS A DOOR ONLY FROM A HEADER: in the address or in
+    // the body it opens nothing.
+    let proof = format!("{device}.{}", wire::b64::encode(&secret));
+    for (target, body) in [
+        (format!("/pending?device={proof}"), json!({})),
+        (
+            format!("/pending?authorization=Device%20{proof}"),
+            json!({}),
+        ),
+        (
+            "/pending".to_string(),
+            json!({ "device": proof, "authorization": format!("Device {proof}"), "x-device": proof }),
+        ),
+    ] {
+        for page in [None, Some(home.clone())] {
+            let headers: Vec<(&str, String)> = page.into_iter().collect();
+            let reply = ask(&chain, "POST", &target, Some(body.clone()), &headers);
+            assert_eq!(refusal(&reply, 401), "unknown", "{target}");
+        }
+    }
+    // NO DOOR THAT GIVES AND FORGETS, OR CHANGES ANYTHING, ANSWERS GET:
+    // with the secret where it belongs, from Home or from no page.
+    for door in ["/pending", "/opened", "/have"] {
+        for page in [None, Some(home.clone())] {
+            let mut headers = vec![as_device(&device, &secret)];
+            headers.extend(page);
+            let reply = ask(&chain, "GET", door, None, &headers);
+            assert_eq!(refusal(&reply, 405), "bad", "{door}");
+        }
+    }
+    // Nothing of all that took the notice: it still waits, and Home's
+    // worker is given it.
+    assert_eq!(waiting(&chain), 1);
+    let reply = ask(
+        &chain,
+        "POST",
+        "/pending",
+        Some(json!({})),
+        &[as_device(&device, &secret), home.clone()],
+    );
+    assert_eq!(allowed(&reply).as_deref(), Some("https://home.psibase.io"));
+    assert_eq!(notices(&ok(reply)).len(), 1);
+    assert_eq!(waiting(&chain), 0);
+    // (A port is the same page.)
+    let reply = ask(
+        &chain,
+        "POST",
+        "/pending",
+        Some(json!({})),
+        &[
+            as_device(&device, &secret),
+            ("Origin", "https://home.psibase.io:8443".to_string()),
+        ],
+    );
+    assert_eq!(reply.status, 200);
+
+    // A DEVICE IS REMOVED BY ITSELF FROM HOME, BY THE PERSON FROM THE
+    // HOST PAGE, and by neither from the other's page or an app's.
+    let remove =
+        |headers: &[(&'static str, String)]| ask(&chain, "DELETE", &removing, None, headers).status;
+    assert_eq!(remove(&[as_device(&device, &secret), app.clone()]), 403);
+    assert_eq!(remove(&[bearer(&people.alice), app.clone()]), 403);
+    assert_eq!(
+        remove(&[as_device(&device, &secret), supervisor.clone()]),
+        403
+    );
+    assert_eq!(remove(&[bearer(&people.alice), home.clone()]), 403);
+    let listed = ok(ask(
+        &chain,
+        "GET",
+        "/devices",
+        None,
+        &[bearer(&people.alice)],
+    ));
+    assert_eq!(listed["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(remove(&[bearer(&people.alice), supervisor.clone()]), 200);
+    let again = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        WALLET,
+    );
+    let reply = ask(
+        &chain,
+        "DELETE",
+        &format!("/devices/{again}"),
+        None,
+        &[as_device(&again, &secret), home.clone()],
+    );
+    assert_eq!(reply.status, 200);
+    let listed = ok(ask(
+        &chain,
+        "GET",
+        "/devices",
+        None,
+        &[bearer(&people.alice)],
+    ));
+    assert!(listed["devices"].as_array().unwrap().is_empty());
     Ok(())
 }
