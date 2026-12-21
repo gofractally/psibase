@@ -28,7 +28,7 @@ const styleOf = (html: string, mark: string) => {
 
 test("the bar of a tie: their end at the left, zero where the two are even, what stands filled toward its side, the knob at your end", () => {
     const html = renderToStaticMarkup(<TieBar who="bob" unit={USD} tie={bob} {...nothing} />);
-    assert.match(html, /data-testid="tie-bar" data-side="them" data-yours="10000" data-wait="0"/);
+    assert.match(html, /data-testid="tie-bar" data-side="them" data-yours="10000" data-span="20000" data-wait="0"/);
     assert.equal(styleOf(html, "fd-track"), "left:0.000%;width:84.000%");
     assert.equal(styleOf(html, "fd-fill fd-them"), "left:32.500%;width:17.500%");
     assert.equal(styleOf(html, "fd-over fd-them"), "left:0.000%;width:0.000%");

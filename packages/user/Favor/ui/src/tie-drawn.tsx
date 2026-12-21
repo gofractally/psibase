@@ -30,6 +30,11 @@ export type TieProps = {
     onSet: (amount: bigint) => void;
     /** The knob was pressed, not pulled: ask for the exact amount. */
     onExact: () => void;
+    /**
+     * Say it in a few words (a square among many, under a heading that names the unit): what stands, and no more.
+     * The person's own screen says the rest.
+     */
+    brief?: boolean;
 };
 
 const pct = (share: number) => `${(share * 100).toFixed(3)}%`;
@@ -96,6 +101,37 @@ export function Asked({ who, unit, tie, want }: { who: string; unit: UnitShown; 
                     · <b>{written(out, unit.places)}</b> would stand beyond it; no room for more until it comes back
                 </>
             )}
+        </>
+    );
+}
+
+/** How things stand, in a few words: the amount alone, under a heading that names its unit. */
+export function StandsBrief({ unit, tie }: { unit: UnitShown; tie: Drawn }) {
+    const out = beyond(tie);
+    if (tie.shownToYou > 0n)
+        return (
+            <>
+                shown you <b>{written(tie.shownToYou, unit.places)}</b>
+                {out.theirs > 0n && <> · no room for more</>}
+            </>
+        );
+    if (tie.shownByYou > 0n)
+        return (
+            <>
+                you showed <b>{written(tie.shownByYou, unit.places)}</b>
+                {out.yours > 0n && <> · no room for more</>}
+            </>
+        );
+    return <>even</>;
+}
+
+/** The same while a change waits for Set. */
+export function AskedBrief({ unit, want }: { unit: UnitShown; want: bigint }) {
+    return want === 0n ? (
+        <>end your good will?</>
+    ) : (
+        <>
+            extend <b>{written(want, unit.places)}</b>?
         </>
     );
 }
@@ -186,7 +222,17 @@ function Under({ props, knob }: { props: TieProps; knob: KnobOf }) {
     return (
         <>
             <div className="fd-words" data-testid="tie-words">
-                {knob.waits ? <Asked who={props.who} unit={props.unit} tie={props.tie} want={knob.yours} /> : <Stands who={props.who} unit={props.unit} tie={props.tie} />}
+                {props.brief ? (
+                    knob.waits ? (
+                        <AskedBrief unit={props.unit} want={knob.yours} />
+                    ) : (
+                        <StandsBrief unit={props.unit} tie={props.tie} />
+                    )
+                ) : knob.waits ? (
+                    <Asked who={props.who} unit={props.unit} tie={props.tie} want={knob.yours} />
+                ) : (
+                    <Stands who={props.who} unit={props.unit} tie={props.tie} />
+                )}
                 {props.pending && <span className="fd-pending"> · waiting for the chain</span>}
             </div>
             {knob.asking && (
@@ -232,6 +278,7 @@ export function TieBar(props: TieProps & { face?: ReactNode; me?: ReactNode; oth
             data-testid="tie-bar"
             data-side={b.side}
             data-yours={knob.yours.toString()}
+            data-span={f.span.toString()}
             data-wait={knob.want === null ? "0" : "1"}
         >
             <div className="fd-barline">
@@ -283,8 +330,9 @@ export function TieBar(props: TieProps & { face?: ReactNode; me?: ReactNode; oth
  * The ring: a square a person. `half`: what half the ring stands for, the largest side among your ties of this
  * unit (draw.ts `halfOf`), so that how far round a side goes says how much good will it is beside the others,
  * and how much of it is filled says how much is used. `letter`: what stands in the middle (their face's letter).
+ * `onOpen`: the name under the ring is then the way to the person's own screen.
  */
-export function TieRing(props: TieProps & { half: bigint; letter?: string }) {
+export function TieRing(props: TieProps & { half: bigint; letter?: string; onOpen?: () => void }) {
     const { who, unit, tie, pending } = props;
     const svg = useRef<SVGSVGElement>(null);
     const grab = useRef<SVGGElement>(null);
@@ -399,8 +447,15 @@ export function TieRing(props: TieProps & { half: bigint; letter?: string }) {
                 </g>
             </svg>
             <div className="fd-name">
-                <b>{who}</b>
-                <span className="fd-unit">{unit.letters}</span>
+                {props.onOpen ? (
+                    <button type="button" className="fd-open" data-testid="tie-open" onClick={props.onOpen}>
+                        <b>{who}</b>
+                        <span aria-hidden> ›</span>
+                    </button>
+                ) : (
+                    <b>{who}</b>
+                )}
+                {!props.brief && <span className="fd-unit">{unit.letters}</span>}
             </div>
             <Under props={props} knob={knob} />
         </div>

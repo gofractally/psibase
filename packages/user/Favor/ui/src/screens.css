@@ -1,0 +1,38 @@
+/* The drawn screens (screens.tsx): the people as rings, one person's ties as bars. The drawings' own styles are
+   tie-drawn.css; the page's are style.css. Short on purpose: what a drawing means is behind an "i". */
+.fs-people { display: grid; gap: 14px; }
+.fs-groups { display: grid; gap: 22px; }
+.fs-group { display: grid; gap: 10px; align-content: start; }
+/* Squares of one row are one height, whatever each says. */
+.fs-group .fd-rings > * { display: grid; }
+.fs-how { font-size: 0.9em; }
+/* A group's scale: a half ring and what it stands for. */
+.fs-scale { display: inline-flex; align-items: center; gap: 5px; color: var(--dim); font-size: 0.85em; font-variant-numeric: tabular-nums; }
+.fs-scale svg { flex: none; }
+.fs-scale circle { fill: none; stroke: var(--fd-track); stroke-width: 3; }
+.fs-scale path { fill: none; stroke: var(--dim); stroke-width: 3; }
+/* Said, not shown: for a screen reader. */
+.fs-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* A wide window: the units side by side where they fit, a square the same size in each. (A phone: a unit a
+   block, two squares across.) */
+@media (min-width: 768px) {
+    .fs-groups { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 22px 28px; }
+    .fs-group { min-width: 0; max-width: 100%; }
+    .fs-group .fd-rings { display: flex; flex-wrap: wrap; }
+    .fs-group .fd-rings > * { flex: 0 0 168px; }
+}
+.fs-person { display: grid; gap: 16px; }
+.fs-tie { display: grid; gap: 10px; }
+.fs-tie .fd-tie { padding-bottom: 2px; }
+
+/* A unit's letters and name, the "i" beside them, and its words under the line when it is pressed. */
+.fs-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.fs-unit { display: flex; align-items: baseline; gap: 8px; font-size: 1em; }
+.fs-unit b { font-size: 0.85em; font-weight: 700; letter-spacing: 0.08em; }
+.fs-unit .dim { font-size: 0.85em; font-weight: 400; }
+/* The "i": small to look at, 44 x 44 to press. */
+.fs-i { position: relative; flex: none; width: 22px; height: 22px; min-height: 0; padding: 0; border: 1px solid var(--fd-rule); border-radius: 50%; background: var(--card); color: var(--dim); font: italic 600 13px/1 Georgia, "Times New Roman", serif; cursor: pointer; }
+.fs-i::after { content: ""; position: absolute; inset: -11px; }
+.fs-i:hover, .fs-i[aria-expanded="true"] { background: var(--soft); color: var(--text); }
+.fs-i-text { flex-basis: 100%; max-width: 68ch; color: var(--dim); font-size: 0.85em; }
+.fs-lead { margin: -6px 0 14px; font-size: 0.9em; }

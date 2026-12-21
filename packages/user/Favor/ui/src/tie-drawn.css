@@ -91,6 +91,11 @@
 .fd-rend:focus-visible { stroke: var(--accent); stroke-width: 2; }
 .fd-name { font-size: 0.87em; margin-top: 2px; }
 .fd-name b { font-weight: 600; }
+/* The name as the way to the person's own screen: the whole line under the ring is the control. */
+.fd-open { display: inline-flex; align-items: center; justify-content: center; gap: 2px; max-width: 100%; min-height: 32px; margin: -4px 0; padding: 4px 8px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.fd-open b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fd-open span { color: var(--dim); }
+.fd-open:hover { background: var(--soft); }
 .fd-unit { color: var(--dim); font-size: 0.88em; border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; margin-left: 4px; white-space: nowrap; }
 .fd-ring .fd-words { margin-top: 4px; }
 .fd-ring .fd-ask { justify-content: center; }
