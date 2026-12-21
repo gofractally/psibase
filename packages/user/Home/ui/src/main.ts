@@ -87,6 +87,7 @@ import { openApps } from "./open-apps";
 import { seeded, withoutStars } from "./starred";
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import "./dock.css";
+import { answerHold } from "./answer-hold";
 import { ASK_HOLD_MS } from "./ask-hold";
 import { type AskHold, holdAsk } from "./ask-hold-frame";
 import "./roles.css";
@@ -1186,6 +1187,8 @@ const draw = () => {
     $("ask").hidden = !asking || asking.askerApp !== active;
     drawBar();
     $("bar").hidden = wanted ? wanted.app !== active : hostWanted ? hostWanted.app !== active : offer ? offer.askerApp !== active : !refused || refused.askerApp !== active;
+    // (A bar that is shown again has its answers where they were not a moment ago: held from here. `barAnswers`)
+    barAnswers.look();
     drawBackground();
 
     // An app whose page did not come up in its frame: said by the dock, over its place.
@@ -4740,6 +4743,14 @@ const putSettings = (values: Partial<HomeSettings>) => {
 let wanted: { app: string; id: number; href: string; origin: string } | undefined;
 let outside: (Outside & { opened: OpenedWindow; host: string; named: boolean; watch: number }) | undefined;
 
+/**
+ * THE BAR'S QUESTIONS, AND WHEN ONE OF THEIR ANSWERS TAKES A PRESS (answer-hold.ts; issue 2945). An answer (marked as
+ * one by the builder that makes it, approvals.ts) takes no press, and no Enter or Space, until it has stood where it
+ * is for the moment: counted from the question's drawing and from every move of it (the bar drawn again with other
+ * words, the bar shown again, the window turned). Held, it is drawn so, and a press on it is stopped before the
+ * page's own listener hears of it. The keys are neither taken nor given for it.
+ */
+const barAnswers = answerHold({ within: $("bar"), keys: () => document.activeElement, nowhere: document.body });
 const fillBar = () => {
     const bar = $("bar");
     if (wanted) {
@@ -4757,8 +4768,8 @@ const fillBar = () => {
         // is not drawn for a domain no host registered, `askHost`, and it does not call anything "a host" on an
         // app's word); and WHAT ALLOWING MEANS, in sight (outside.ts `ALLOWING_MEANS`). A network with no name of its
         // own is "this network"; a host under the network's own root is asked about like any, and is not said to be
-        // outside. Neither answer takes a press for a moment after the question appears (`answerHost`).
-        bar.replaceChildren(...hostQuestion(el, { app: hostWanted.app, name: appOf(hostWanted.app)?.name ?? "", domain: hostWanted.domain, claimants: hostWanted.claimants, ...(underRoot(hostWanted.domain, here) ? {} : { outside: brand.name ?? networkName ?? "this network" }) }, hostHeld()));
+        // outside. Neither answer takes a press until it has stood where it is for the moment (`barAnswers`).
+        bar.replaceChildren(...hostQuestion(el, { app: hostWanted.app, name: appOf(hostWanted.app)?.name ?? "", domain: hostWanted.domain, claimants: hostWanted.claimants, ...(underRoot(hostWanted.domain, here) ? {} : { outside: brand.name ?? networkName ?? "this network" }) }));
     } else if (offer) {
         // (A phone has no room for the sentence: the short one, and "Not now" is a close control of 44.)
         const narrow = document.body.dataset.width === "narrow";
@@ -4777,6 +4788,10 @@ const fillBar = () => {
             el("button", { class: "press quiet", type: "button", "data-do": "refused-ok" }, words.ok),
         );
     } else bar.replaceChildren();
+    // WHICH QUESTION IS UP IN THE BAR NOW, said as it is drawn: one that was not up before is held from here, and
+    // one that was is looked at (the same words in another place are a move). THE QUESTION ABOUT A HOST KEEPS THE
+    // DOCK'S OWN FIGURE, `ASK_HOLD_MS`: it is what the supervisor asks of an "Allow" (`answerHost`, `shown_ms`).
+    barAnswers.drew(!wanted && hostWanted ? `host ${hostWanted.app} ${hostWanted.id}` : undefined, { ms: ASK_HOLD_MS });
     // WHILE THAT WINDOW IS OPEN, the dock says so IN ITS OWN HEADER, for as long as the window lives, whichever app
     // is in front: never over an app's page (for the bridge the window stays open the whole visit).
     const open = $("win");
@@ -4821,9 +4836,6 @@ type HostAsked = { id?: unknown; op?: unknown; domain?: unknown; ask?: unknown }
 let hostWanted: { app: string; id: number; domain: string; claimants: string[]; since: number; as: string } | undefined;
 /** An app's question the registry is being read for: no other is begun meanwhile. */
 let hostLooking = false;
-/** The question's buttons take no press yet: the asking page chose when it came up (as for `ASK_HOLD_MS`). */
-const hostHeld = () => !!hostWanted && Date.now() - hostWanted.since < ASK_HOLD_MS;
-
 /** The question is taken down and its app told no; nothing is kept, for nobody refused (hosts-core.ts `questionStep`). */
 const dropHost = () => {
     const want = hostWanted;
@@ -4833,6 +4845,11 @@ const dropHost = () => {
     tell(want.app, { type: "host-allowed", id: want.id, allowed: false, why: "not-asked" });
 };
 
+/**
+ * "Allow" or "Don't allow" was pressed, and the press came through: the bar holds its answers until they have stood
+ * (`barAnswers`). The question's own count, from when it came up, is kept beside that: it is what the supervisor is
+ * told of an "Allow" (`shown_ms`), in the same figure.
+ */
 const answerHost = (yes: boolean) => {
     const want = hostWanted;
     const step = questionStep(want, { press: true, who: who ?? undefined, now: Date.now(), holdMs: ASK_HOLD_MS });
@@ -4900,8 +4917,9 @@ const askHost = (app: string, m: HostAsked) => {
                 if (!registered.length) return no("not-registered");
                 const claimants = ownHosts(registered, mine);
                 if (!claimants.length) return no("not-your-host");
+                // (The bar is drawn with the question, and its answers are held from that drawing: `barAnswers`. Nothing is
+                // drawn again on a clock for it: the answers are marked free when they have stood.)
                 hostWanted = { app, id, domain, claimants, since: Date.now(), as };
-                window.setTimeout(draw, ASK_HOLD_MS + 20);
                 draw();
             });
     }

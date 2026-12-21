@@ -1,11 +1,16 @@
-// HOME · THE MOCK'S PICTURES OF WHAT THE DOCK ITSELF ASKS A PERSON TO APPROVE (launcher-mock.tsx; approvals.ts): the
+// HOME · WHAT THE DOCK ITSELF ASKS A PERSON TO APPROVE, ON THE DUMMY-HOOKS PAGE (launcher-mock.tsx; approvals.ts): the
 // question about a host for an app's files, in the dock's bar, and the window of a send in a role in its three
 // states (the dock's own sheet; a layer's own page; refused). Drawn with Home's own style sheets, by the builders
-// Home's page draws them with, on sample words. PICTURES: a press on them does nothing here, and the window's
-// frame is put together here as main.ts `drawRoleAsk` puts it together (its title bar, strip and foot are the page's).
+// Home's page draws them with, on sample words; the window's frame is put together here as main.ts `drawRoleAsk`
+// puts it together (its title bar, strip and foot are the page's).
+//
+// A QUESTION WITH ANSWERS OF THE DOCK'S OWN IS LIVE (issue 2945): its answers are held by what holds them in the
+// dock's page (answer-hold.ts), told what main.ts tells it (the question that is up, each time it is drawn), and a
+// press that comes through is heard as the dock's page hears one and takes the question down. `window.answerPlay`
+// is how a walk plays such a question and reads it (`played`). The rest are PICTURES: a press does nothing there.
 //
 // THE STATES (a fragment of the address; each with `-long` for long names and long words):
-//   #host-ask        an app asks for a host for its files
+//   #host-ask        an app asks for a host for its files (live)
 //   #role-approve    a send in a role: the dock's own sheet, before a key is used
 //   #role-layer      a send in a role: the page of the account's own sign-in service is up
 //   #role-refused    a send in a role that the account's service refused, with the reason it gave
@@ -13,6 +18,8 @@
 //                    what keeps them in the dock's page (ask-hold-frame.ts, by the rule of ask-hold.ts), and the page
 //                    in the frame is PLAYED: it says nothing by itself, a walk says when it says hello, how tall it
 //                    is and when it grows, and reads every press and key it was given (`ASKED_PAGE`, `askPlay`)
+import { STANDING_MS, standingParts } from "../../../CommonApi/common/packages/common-lib/src/standing";
+import { answerHold } from "./answer-hold";
 import { approvalBody, hostQuestion, layerWords, refusalSaid, refusedBy } from "./approvals";
 import { askingWords, namedApp } from "./arrive";
 import { ASK_HOLD_MS } from "./ask-hold";
@@ -22,6 +29,7 @@ import "./roles.css";
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
 
+const SHORT_APP = { app: "psitube", name: "PsiTube Video" };
 const LONG_APP = { app: "a-very-long-acct1", name: "The Longest Name An App's Listing Can Have, Give Or Take" };
 const LONG_ACCOUNT = "The Amalgamated Union of Longshore Workers, Local 2026";
 const LONG_REASON = "We do not send on a Sunday, nor on any day on which fewer than three of the five of us have read what is to be sent; ask again on Monday, and bring the minutes of the meeting with you. Thank you all the same.";
@@ -114,15 +122,84 @@ const playedClock = (): HoldClock & { stop(): void; pass(ms: number): void } => 
 /** The played sheet that is up: how it is taken down. */
 let askedUp: (() => void) | undefined;
 
+/**
+ * A QUESTION OF THE DOCK'S OWN, LIVE AND PLAYED. Its answers are held by answer-hold.ts, which is told what main.ts
+ * tells it: which question is up, each time the element is drawn. The page's own listener hears a press as the
+ * dock's does (on the document, after the element), notes what was pressed, and takes the question down, as the
+ * dock's page does at an answer or at the question's close.
+ *
+ * `window.answerPlay` IS HOW A WALK PLAYS IT AND READS IT:
+ *   got           what the page's own listener heard pressed, in order (`data-do`): a held press is not among them
+ *   clock         the clock of the hold: the page's own time until `stop`; from then it stands but for `pass`
+ *   ms            how long this question's answers must have stood
+ *   ask()         the question comes up anew, as when it is asked again: ANOTHER question, drawn where this one is
+ *   draw(words)   the dock's page draws again, as it does for anything that changes: with the long words ("long":
+ *                 the names an app's listing gives arrived, and the answers stand elsewhere) or the short ones
+ */
+type Played = { got: string[]; clock: { stop(): void; pass(ms: number): void }; ms: number; ask(): void; draw(words?: "long" | "short"): void };
+const played = (how: {
+    /** The element the question is drawn in (the dock's bar; a sheet). */
+    within: HTMLElement;
+    /** How long its answers are held: none said, the pages' own moment. */
+    ms?: number;
+    /** Draws what the element shows now, as the dock's page draws it: the question (`up`), with long words or short; or nothing of it. */
+    draw(up: boolean, long: boolean): void;
+    long: boolean;
+}): (() => void) => {
+    const clock = playedClock();
+    const hold = answerHold({ within: how.within, keys: () => document.activeElement, nowhere: document.body, parts: { ...standingParts(clock.now), setTimer: (run, ms) => clock.later(run, ms), clearTimer: (timer) => clock.never(timer) } });
+    const got: string[] = [];
+    let asked = 1;
+    let up = true;
+    let long = how.long;
+    const draw = () => {
+        how.draw(up, long);
+        hold.drew(up ? `question ${asked}` : undefined, how.ms === undefined ? {} : { ms: how.ms });
+    };
+    const heard = (event: MouseEvent) => {
+        const on = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-do]") : null;
+        if (!on || !how.within.contains(on)) return;
+        got.push(on.dataset.do ?? "");
+        up = false;
+        draw();
+    };
+    document.addEventListener("click", heard);
+    draw();
+    const play = window as unknown as { answerPlay?: Played };
+    play.answerPlay = {
+        got,
+        clock,
+        ms: how.ms ?? STANDING_MS,
+        ask() {
+            asked++;
+            up = true;
+            draw();
+        },
+        draw(words) {
+            if (words) long = words === "long";
+            draw();
+        },
+    };
+    return () => {
+        hold.end();
+        document.removeEventListener("click", heard);
+        delete play.answerPlay;
+    };
+};
+/** The live question that is up: how it is taken away. */
+let answersUp: (() => void) | undefined;
+
 /** The mock's state for the fragment `hash`, drawn under `stage` and in the page's body; a fragment that names none of them: whatever was drawn is taken away. */
 export const approvalsState = (hash: string, el: El, mark: (account: string, label: string) => Node): void => {
     askedUp?.();
     askedUp = undefined;
+    answersUp?.();
+    answersUp = undefined;
     document.getElementById("bar")?.remove();
     document.getElementById("ask")?.remove();
     const [, word, long] = /^#(host-ask|role-approve|role-layer|role-refused|page-ask|page-ask-live)(-long)?$/.exec(hash) ?? [];
     if (!word) return;
-    const asker = long ? LONG_APP : { app: "psitube", name: "PsiTube Video" };
+    const asker = long ? LONG_APP : SHORT_APP;
     if (word === "page-ask" || word === "page-ask-live") {
         // (The window as the dock's page has it, index.html: the title bar is the dock's, arrive.ts `askingWords`; the body is the frame's.)
         const owner = { app: "tokens", name: long ? "The Wallet Of This Network, By Its Longest Name" : "Wallet" };
@@ -180,9 +257,20 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
         return void header.focus({ preventScroll: true });
     }
     if (word === "host-ask") {
-        const claimants = long ? ["hosting-co1", "files4all", "store-it-99", "big-disks-7", "more1", "more2"] : ["hosting-co1"];
-        const bar = el("div", { id: "bar" }, ...hostQuestion(el, { ...asker, domain: long ? "files.a-rather-long-name-of-a-host.example.org" : "files.example.org", claimants, outside: "Psibase" }, false));
-        return void document.body.append(bar);
+        const bar = el("div", { id: "bar" });
+        document.body.append(bar);
+        answersUp = played({
+            within: bar,
+            // (The dock's own figure for this question: main.ts `fillBar`.)
+            ms: ASK_HOLD_MS,
+            long: !!long,
+            draw(up, wide) {
+                const claimants = wide ? ["hosting-co1", "files4all", "store-it-99", "big-disks-7", "more1", "more2"] : ["hosting-co1"];
+                bar.replaceChildren(...(up ? hostQuestion(el, { ...(wide ? LONG_APP : SHORT_APP), domain: wide ? "files.a-rather-long-name-of-a-host.example.org" : "files.example.org", claimants, outside: "Psibase" }) : []));
+                bar.hidden = !up;
+            },
+        });
+        return;
     }
     const account = long ? LONG_ACCOUNT : "Larimer LLC";
     const shop: Entered = { account: "larimer-llc1", name: account, level: "approve", ownedBy: "alice" };

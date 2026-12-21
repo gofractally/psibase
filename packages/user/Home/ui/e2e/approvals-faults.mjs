@@ -30,6 +30,18 @@ const FREED = "if (keyed && !had) {";
 const WHERE = "if (on === null || on === at.frame || on === at.bar || on === at.nowhere) {";
 const OVER = '#ask.hold #ask-body::after { content: ""; position: absolute; inset: 0; z-index: 1; background: var(--card); opacity: .5; }';
 const BODY = "#ask-body { position: relative; flex: 0 1 calc(var(--ask-h) + 1px);";
+/** The dock's own questions: what holds their answers. */
+const ANSWER = "src/answer-hold.ts";
+const A_MARK = 'if (held) one.setAttribute(HELD, "true");\n            else one.removeAttribute(HELD);';
+const A_EDGE = 'held = edge === "moved";\n        mark();';
+const A_TAKES = "watch?.look();\n        return !held;";
+const A_CLICK = "if (!answer(event.target) || takes()) return;\n        event.preventDefault();\n        event.stopPropagation();";
+const A_DOWN = "if (!own && !takes()) event.preventDefault();";
+const A_KEY = 'if (event.repeat === true && (event.key === "Enter" || event.key === " ") && answer(event.target)) event.preventDefault();';
+const A_SAME = "if (question === up) watch?.look();";
+const A_NEW = "watch?.stop();\n                up = question;\n                held = true;";
+const A_WATCH = "standing(answers, how.ms ?? STANDING_MS, told, at.parts);";
+const A_DRAWN = '[data-answers][aria-disabled="true"] { opacity: 0.6; cursor: default; }';
 /** What the dock does when it hears that a page took the keys hides this from a walk: the unit tests hold it (src/ask-hold.faults.mjs). */
 const TAKEN_BACK = "keys given to a page that is first held are taken back as the dock hears that they left its document, before the walk looks; the unit tests hold this fault";
 const MEANS = 'el("small", { id: "host-means" }, `${ALLOWING_MEANS} ${HOST_WORDS.kept}`),';
@@ -39,11 +51,11 @@ const TITLE = "    const title = `Nothing was sent: ${name} said no`;";
 const FAULTS = [
     // ---- a host for an app's files ----
     { name: "the question names the app by its listing's name, raw", file: MADE, find: `el("b", {}, namedApp(at.app, at.name)),`, put: `el("b", {}, at.name || at.app),` },
-    { name: "what allowing means is not in the question", file: MADE, find: `            ${MEANS}\n`, put: "" },
+    { name: "what allowing means is not in the question", file: MADE, find: `        ${MEANS}\n`, put: "" },
     { name: "what allowing means is behind a press", file: MADE, find: MEANS, put: `el("button", { class: "info", type: "button", "data-tip": ALLOWING_MEANS }),` },
     { name: "what allowing means is not drawn", file: DOCK, find: "#bar #host-means { display: block;", put: "#bar #host-means { display: none;" },
     { name: "what allowing means is in letters too small to read", file: DOCK, find: "#bar #host-means { display: block; margin-top: 6px; color: var(--soft); font-size: 12.5px;", put: "#bar #host-means { display: block; margin-top: 6px; color: var(--soft); font-size: 9px;" },
-    { name: "both answers are drawn as the primary one", file: MADE, find: `el("button", { class: "press quiet", type: "button", "data-do": HOST_NO, ...hold }`, put: `el("button", { class: "press", type: "button", "data-do": HOST_NO, ...hold }` },
+    { name: "both answers are drawn as the primary one", file: MADE, find: `el("button", { class: "press quiet", type: "button", "data-do": HOST_NO, [ANSWERS]: "" }`, put: `el("button", { class: "press", type: "button", "data-do": HOST_NO, [ANSWERS]: "" }` },
     { name: "on a phone the question is squeezed beside its answers", file: DOCK, find: `body[data-width="narrow"] #bar #host-ask { flex: 1 0 100%; }`, put: `body[data-width="narrow"] #bar #host-ask { flex: 1; }` },
     { name: "the answers are pushed out of the window", file: DOCK, find: "#bar #host-means { display: block;", put: "#bar .press { position: relative; left: 100vw; }\n#bar #host-means { display: block;" },
     // ---- a send in a role: the dock's own sheet ----
@@ -113,6 +125,33 @@ const FAULTS = [
     { name: "a page that is free takes no press", file: DOCK, find: "#ask.hold iframe { pointer-events: none; }", put: "#ask iframe { pointer-events: none; }" },
     { name: "the sheet is centred in the stage, and its title bar moves as it grows", file: DOCK, find: "align-items: center; justify-content: flex-start; padding: 0 16px 16px;", put: "align-items: center; justify-content: center; padding: 0 16px 16px;" },
     { name: "the sheet's body does not give way to the stage", file: DOCK, find: BODY, put: BODY.replace("flex: 0 1 calc", "flex: 0 0 calc") },
+    // ---- the dock's own questions: when an answer takes a press (answer-hold.ts), and how a held one is drawn ----
+    { name: "a held answer of the dock's own is not marked", file: ANSWER, find: A_MARK, put: "one.removeAttribute(HELD);" },
+    { name: "a held answer of the dock's own is disabled besides: a button that had the keys loses them", file: ANSWER, find: A_MARK, put: 'if (held) one.setAttribute(HELD, "true");\n            else one.removeAttribute(HELD);\n            (one as unknown as { disabled: boolean }).disabled = held;' },
+    { name: "an answer of the dock's own never comes free", file: ANSWER, find: A_EDGE, put: A_EDGE.replace('edge === "moved"', "true") },
+    { name: "what the watch tells of the answers is kept, and they are not marked for it until the page draws again", file: ANSWER, find: A_EDGE, put: 'held = edge === "moved";' },
+    { name: "every press on an answer of the dock's own is taken, held or not", file: ANSWER, find: A_TAKES, put: "watch?.look();\n        return true;" },
+    { name: "no press on an answer of the dock's own is ever taken", file: ANSWER, find: A_TAKES, put: "watch?.look();\n        return false;" },
+    { name: "a held press on an answer is kept from its doing, and the dock's page hears of it all the same", file: ANSWER, find: A_CLICK, put: A_CLICK.replace("\n        event.stopPropagation();", "") },
+    { name: "a press that begins on a held answer takes the keys", file: ANSWER, find: `        ${A_DOWN}\n`, put: "" },
+    { name: "a press that begins beside the held answers, on the question's own ground, takes the keys", file: ANSWER, find: A_DOWN, put: "if (answer(event.target) && !takes()) event.preventDefault();" },
+    { name: "a key pressed now is kept from an answer, as one that was down already is", file: ANSWER, find: A_KEY, put: A_KEY.replace("event.repeat === true && ", "") },
+    { name: "the dock's page says it drew, and the answers are not looked at for a move", file: ANSWER, find: A_SAME, put: "if (question === up) void 0;" },
+    { name: "another question is not held from its drawing: it has what the last one's answers had", file: ANSWER, find: A_NEW, put: A_NEW.replace("\n                held = true;", "") },
+    { name: "another question in the same element is taken for the one before", file: ANSWER, find: A_SAME, put: "if (question !== undefined && up !== undefined) watch?.look();" },
+    { name: "a question's own figure is not kept: its answers are held for the pages' moment", file: ANSWER, find: A_WATCH, put: A_WATCH.replace("how.ms ?? STANDING_MS", "STANDING_MS") },
+    { name: "the answers of the dock's own are held half as long", file: ANSWER, find: A_WATCH, put: A_WATCH.replace("how.ms ?? STANDING_MS", "(how.ms ?? STANDING_MS) / 2") },
+    { name: "the answers of the dock's own are held twice as long", file: ANSWER, find: A_WATCH, put: A_WATCH.replace("how.ms ?? STANDING_MS", "(how.ms ?? STANDING_MS) * 2") },
+    { name: "answers that came in moving are not looked at when that ends: their moment starts again when it is up", file: ANSWER, find: '        ["animationend", ended],\n', put: "" },
+    { name: "a held answer of the dock's own is drawn as one that takes a press", file: DOCK, find: A_DRAWN, put: "" },
+    { name: "a held answer of the dock's own is all but gone", file: DOCK, find: A_DRAWN, put: A_DRAWN.replace("opacity: 0.6;", "opacity: 0.1;") },
+    { name: "a held answer of the dock's own is under the pointer that says press", file: DOCK, find: A_DRAWN, put: A_DRAWN.replace(" cursor: default;", "") },
+    { name: "a held answer of the dock's own is drawn larger, and what stands beside it moves", file: DOCK, find: A_DRAWN, put: A_DRAWN.replace("cursor: default;", "cursor: default; padding: 12px 22px;") },
+    { name: "a held answer of the dock's own gets a word, and is wider for it", file: DOCK, find: A_DRAWN, put: `${A_DRAWN}\n[data-answers][aria-disabled="true"]::after { content: " …"; }` },
+    { name: "a held answer of the dock's own moves", file: DOCK, find: A_DRAWN, put: A_DRAWN.replace("cursor: default;", "cursor: default; animation: intro-dot 1s linear infinite;") },
+    // ---- a host for files: its two answers ----
+    { name: `"Allow" of the question about a host is not marked as an answer`, file: MADE, find: `"data-do": HOST_YES, [ANSWERS]: ""`, put: `"data-do": HOST_YES` },
+    { name: `"Don't allow" of the question about a host is not marked as an answer`, file: MADE, find: `"data-do": HOST_NO, [ANSWERS]: ""`, put: `"data-do": HOST_NO` },
     // ---- the dummy-hooks page's own ----
     { name: "an error is thrown whenever a picture is drawn", file: MOCK, find: `    if (!word) return;\n`, put: `    if (!word) return;\n    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n` },
 ];

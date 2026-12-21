@@ -15,7 +15,14 @@
 //   - A SEND IN A ROLE THAT WAS REFUSED (`refusedBy`, `notAsked`, `refusalSaid`): the title is the dock's; the reason
 //     the account's service or its page gave is under it, set apart, with who gave it.
 //
+// WHAT ANSWERS A QUESTION IS MARKED AS AN ANSWER (answer-hold.ts `ANSWERS`), by the builder that makes it: allowing,
+// refusing so that it is kept, opening another network's page or declining to, blocking an app, signing what is
+// sent in a role, and the OK after which a person's sends go out as themselves again. Such a control takes no press
+// until it has stood where it is for the moment, and it is that file, not a builder, that holds it and marks it
+// held. A close by which nothing is decided is not marked: it is never held.
+//
 // Nothing here touches the page: a builder is given the page's own maker of elements (main.ts `el`) and answers nodes.
+import { ANSWERS } from "./answer-hold";
 import { namedApp } from "./arrive";
 import { plainWords } from "./background-wire";
 import { MAX_CLAIMANTS } from "./hosts-core";
@@ -42,29 +49,26 @@ export const HOST_YES = "host-yes";
 export const HOST_NO = "host-no";
 /**
  * THE QUESTION, as the bar's children: the dock's sentence (the app by its account first), who registered the domain
- * (from the Hosts registry and from nowhere else), WHAT ALLOWING MEANS, in sight, and the two answers. `held`:
- * neither takes a press yet (main.ts `answerHost`).
+ * (from the Hosts registry and from nowhere else), WHAT ALLOWING MEANS, in sight, and the two answers. BOTH ARE
+ * ANSWERS: "Don't allow" is kept, and the app is not heard on that host again until it is taken back in Settings.
  */
-export const hostQuestion = (el: El, at: HostAsked, held: boolean): Node[] => {
-    const hold: Record<string, string> = held ? { disabled: "" } : {};
-    return [
-        el(
-            "span",
-            { class: "grow", id: "host-ask" },
-            "Let ",
-            el("b", {}, namedApp(at.app, at.name)),
-            " keep and read your files at ",
-            el("b", {}, at.domain),
-            // (A host under the network's own root is asked about like any, and is not said to be outside.)
-            at.outside === undefined ? "? Registered as a host by " : `? It is outside ${at.outside}. Registered as a host by `,
-            ...at.claimants.slice(0, MAX_CLAIMANTS).flatMap((account, i) => [i ? ", " : "", el("b", {}, account)]),
-            at.claimants.length > MAX_CLAIMANTS ? ` and ${at.claimants.length - MAX_CLAIMANTS} more.` : ".",
-            el("small", { id: "host-means" }, `${ALLOWING_MEANS} ${HOST_WORDS.kept}`),
-        ),
-        el("button", { class: "press", type: "button", "data-do": HOST_YES, ...hold }, HOST_WORDS.allow),
-        el("button", { class: "press quiet", type: "button", "data-do": HOST_NO, ...hold }, HOST_WORDS.deny),
-    ];
-};
+export const hostQuestion = (el: El, at: HostAsked): Node[] => [
+    el(
+        "span",
+        { class: "grow", id: "host-ask" },
+        "Let ",
+        el("b", {}, namedApp(at.app, at.name)),
+        " keep and read your files at ",
+        el("b", {}, at.domain),
+        // (A host under the network's own root is asked about like any, and is not said to be outside.)
+        at.outside === undefined ? "? Registered as a host by " : `? It is outside ${at.outside}. Registered as a host by `,
+        ...at.claimants.slice(0, MAX_CLAIMANTS).flatMap((account, i) => [i ? ", " : "", el("b", {}, account)]),
+        at.claimants.length > MAX_CLAIMANTS ? ` and ${at.claimants.length - MAX_CLAIMANTS} more.` : ".",
+        el("small", { id: "host-means" }, `${ALLOWING_MEANS} ${HOST_WORDS.kept}`),
+    ),
+    el("button", { class: "press", type: "button", "data-do": HOST_YES, [ANSWERS]: "" }, HOST_WORDS.allow),
+    el("button", { class: "press quiet", type: "button", "data-do": HOST_NO, [ANSWERS]: "" }, HOST_WORDS.deny),
+];
 
 // ---------------------------------------------------------------------
 // A SEND IN A ROLE: THE DOCK'S OWN SHEET

@@ -5,6 +5,12 @@
 // window, how it is marked. Nothing of the pictures is pressed (they answer no press); the words themselves are held
 // by the unit tests (src/approvals.test.ts).
 //
+// A QUESTION WITH ANSWERS OF THE DOCK'S OWN IS LIVE THERE, AND IS PRESSED (issue 2945; `asked`): its answers are held
+// by what holds them in the dock's page (src/answer-hold.ts), and the page's own listener hears a press that came
+// through. What is checked is the rule: an answer takes no press, and no Enter or Space, until it has stood where it
+// is for the moment, from its drawing and from every move of it; held, it is drawn as a press that takes none; a
+// hold takes the keys from nothing. THE CLOCK OF THE HOLD IS THIS WALK'S, as the played sheet's is.
+//
 // AND ANOTHER APP'S OWN PAGE IN THE DOCK'S SHEET, PLAYED (issue 2945; `#page-ask`): there the sheet and the frame are
 // kept by what keeps them in the dock's page (src/ask-hold-frame.ts, by the rule of src/ask-hold.ts), and the page in
 // the frame says its hello and its height when this walk has it say them, grows when this walk has it grow, and keeps
@@ -176,6 +182,240 @@ const refused = async ({ page, check }) => {
     check(inSight(close), "Close is in sight", close);
 };
 
+
+// ---- a question of the dock's own, live and played (issue 2945; src/answer-hold.ts) ----
+/**
+ * THE DOCK'S OWN QUESTIONS, each with what a walk needs to know of it: the state it is in, the element it is drawn
+ * in, its ANSWERS by what the dock's page hears of a press on each (`data-do`), which of them is the primary one,
+ * its close where it has one (nothing is decided by it), and HOW LONG ITS ANSWERS MUST HAVE STOOD: the pages' own
+ * moment, 1000 ms (common-lib `STANDING_MS`), or the dock's own figure where the question kept one (1200 ms,
+ * src/ask-hold.ts `ASK_HOLD_MS`). `typed`: a field of the page that the keys are in while the question comes up
+ * (a person was typing). `keys`: where the dock keeps the keys while the question is first held, and where they go.
+ */
+const QUESTIONS = {
+    host: { what: "the question about a host", within: "#bar", answers: { "host-yes": '#bar [data-do="host-yes"]', "host-no": '#bar [data-do="host-no"]' }, primary: "host-yes", ms: 1200, typed: "#find", long: true },
+};
+/** The question that is up (src/approvals-mock.ts `played`), and the ways this walk plays it and reads it. */
+const answering = (page, touch, q) => {
+    const play = (what, ...given) => page.evaluate(([what, given]) => void window.answerPlay[what](...given), [what, given]);
+    /** How a control is drawn and marked; null: it is not drawn. */
+    const look = (selector) =>
+        page.evaluate((sel) => {
+            const node = document.querySelector(sel);
+            const box = node?.getBoundingClientRect();
+            if (!node || !box.width || !box.height) return null;
+            const style = getComputedStyle(node);
+            const at = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+            return {
+                mark: node.getAttribute("aria-disabled"),
+                disabled: node.hasAttribute("disabled"),
+                through: Number(style.opacity),
+                pointer: style.cursor,
+                box: [box.left, box.top, box.width, box.height].map((n) => Math.round(n * 10) / 10),
+                moving: node.getAnimations().length,
+                inSight: box.left >= -0.5 && box.top >= -0.5 && box.right <= innerWidth + 0.5 && box.bottom <= innerHeight + 0.5 && !!at && (at === node || node.contains(at)),
+            };
+        }, selector);
+    /** A press as the device makes it: a finger's on a phone, the pointer's otherwise. NOT a walker's click on the control, which waits a hold out. */
+    const press = (at) => (touch ? page.touchscreen.tap(at.x, at.y) : page.mouse.click(at.x, at.y));
+    return {
+        /** The clock of the hold stands still from here on, but for what this walk lets pass. */
+        stop: () => page.evaluate(() => window.answerPlay.clock.stop()),
+        pass: (ms) => page.evaluate((ms) => window.answerPlay.clock.pass(ms), ms),
+        /**
+         * The question comes up anew: another question, drawn where this one is. Gone on with once nothing of the
+         * element moves any more (the bar drops in from under the dock's top bar): what is measured, and pressed,
+         * stands where it stays. (What never comes to rest is not waited for: the checks say what they find.)
+         */
+        async ask() {
+            await play("ask");
+            await page.waitForFunction((within) => (document.querySelector(within)?.getAnimations({ subtree: true }).length ?? 0) === 0, q.within, { timeout: 3000 }).catch(() => undefined);
+        },
+        /** The dock's page draws again, with the long words or the short ones. */
+        draw: (words) => play("draw", words),
+        /** What the dock's own page heard pressed since this was last asked. */
+        got: () => page.evaluate(() => window.answerPlay.got.splice(0)),
+        look,
+        press,
+        /** The middle of what was looked at. */
+        middle: (seen) => ({ x: seen.box[0] + seen.box[2] / 2, y: seen.box[1] + seen.box[3] / 2 }),
+        /** A press on a control, at its middle. ONLY WHERE ALL OF IT IS IN SIGHT (a place nobody could see is not pressed): whether it was made. */
+        async tap(selector) {
+            const seen = await look(selector);
+            if (!seen?.inSight) return false;
+            await press({ x: seen.box[0] + seen.box[2] / 2, y: seen.box[1] + seen.box[3] / 2 });
+            return true;
+        },
+        /** What has the keys. */
+        keys: () =>
+            page.evaluate(() => {
+                const on = document.activeElement;
+                return !on || on === document.body ? "nobody" : on.matches("#ask > header") ? "the title bar" : on.matches("#role-left .card") ? "the notice" : on.getAttribute("data-do") || on.id || on.tagName.toLowerCase();
+            }),
+        /** The keys are put on a thing, as a person's Tab puts them there. */
+        keysTo: (selector) => page.evaluate((sel) => document.querySelector(sel)?.focus({ preventScroll: true }), selector),
+        value: (selector) => page.evaluate((sel) => document.querySelector(sel)?.value ?? null, selector),
+    };
+};
+const sameBox = (a, b) => !!a && !!b && a.box.every((n, i) => Math.abs(n - b.box[i]) < 0.5);
+
+/**
+ * ONE OF THE DOCK'S OWN QUESTIONS, FROM ITS COMING UP TO ITS ANSWER. THE RULE: an answer takes no press, and no Enter
+ * or Space, until it has stood where it is for the moment, counted from its drawing and from every move of it; held,
+ * it is drawn as a press that takes none, and nothing of it moves or changes its size; a hold takes the keys from
+ * nothing; the question's close stays live. THE CLOCK OF THE HOLD IS THIS WALK'S: "a millisecond before the moment is
+ * over" is that, however fast this machine is. Each round begins with the question coming up anew. A press is made
+ * with the device itself, at the middle of what is pressed, and only where that is in sight: a check that says a
+ * press was made says so only where it could be.
+ */
+const asked = (kind) => async ({ page, check, touch, picture }) => {
+    const q = QUESTIONS[kind];
+    const play = answering(page, touch, q);
+    const names = Object.keys(q.answers);
+    const other = names.find((name) => name !== q.primary);
+    const looks = async () => Object.fromEntries(await Promise.all(names.map(async (name) => [name, await play.look(q.answers[name])])));
+    const all = (seen, is) => names.every((name) => !!seen[name] && is(seen[name]));
+    const held = (seen) => all(seen, (one) => one.mark === "true");
+    const free = (seen) => all(seen, (one) => one.mark === null);
+    const up = async () => all(await looks(), () => true);
+    /** A press on the answer `name`: whether it could be made. */
+    const tap = (name) => play.tap(q.answers[name]);
+    /** A press on every answer in turn: whether each could be made. */
+    const tapEach = async () => {
+        let made = true;
+        for (const name of names) made = (await tap(name)) && made;
+        return made;
+    };
+    const finger = touch ? "a finger" : "the pointer";
+    await play.stop();
+
+    // ---- IT COMES UP: held from its drawing, and drawn so ----
+    if (q.typed) {
+        await play.keysTo(q.typed);
+        await page.keyboard.type("ab");
+    }
+    await play.ask();
+    const first = await looks();
+    await picture("held");
+    check(held(first) && all(first, (one) => !one.disabled), `as ${q.what} comes up every answer of it is marked as taking no press, and none is disabled`, first);
+    check(all(first, (one) => one.inSight && one.through >= 0.55 && one.through <= 0.65 && one.pointer === "default" && one.moving === 0), "a held answer is in sight, drawn as the dock draws a press that takes none (paler, under the plain pointer), and nothing of it moves", first);
+    const keysWere = await play.keys();
+    let made = await tapEach();
+    let got = await play.got();
+    check(made && got.length === 0 && (await up()), `${finger} on each answer while it is held: nothing is answered, and the question stays`, got);
+    check((await play.keys()) === keysWere, `those presses took the keys from nothing: ${keysWere} had them and has them`, await play.keys());
+    if (q.typed) {
+        await page.keyboard.type("c");
+        check((await play.value(q.typed)) === "abc", "what a person was typing elsewhere as the question came up goes on: every letter is in the field", await play.value(q.typed));
+    }
+    for (const name of names) {
+        await play.keysTo(q.answers[name]);
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("Space");
+        got = await play.got();
+        check(got.length === 0 && (await up()) && (await play.keys()) === name, `Enter and Space on the held answer ${name}, where the keys were put: nothing is answered, and it keeps the keys`, { got, keys: await play.keys() });
+    }
+    await play.pass(q.ms - 1);
+    const almost = await looks();
+    made = await tap(q.primary);
+    got = await play.got();
+    check(held(almost) && made && got.length === 0, `a millisecond before the moment is over (${q.ms - 1} ms) every answer is held still, and a press answers nothing`, { almost, got });
+    await play.pass(1);
+    const whole = await looks();
+    await picture("free");
+    check(free(whole) && all(whole, (one) => one.through === 1 && one.pointer === "pointer"), `once they have stood for the moment (${q.ms} ms) the answers carry no mark and are drawn whole`, whole);
+    check(names.every((name) => sameBox(first[name], whole[name])), "held or free, an answer has the same place and the same size: nothing moved, and no word came or went", { first, whole });
+    made = await tap(q.primary);
+    got = await play.got();
+    check(made && got.join() === q.primary && !(await up()), `${finger} on ${q.primary}, once it has stood: the dock's page hears that press, and the question is taken down`, got);
+
+    // ---- each other answer, and Enter ----
+    if (other) {
+        await play.ask();
+        await play.pass(q.ms);
+        made = await tap(other);
+        got = await play.got();
+        check(made && got.join() === other, `${finger} on ${other}, once it has stood: heard`, got);
+    }
+    await play.ask();
+    await play.pass(q.ms);
+    await play.keysTo(q.answers[q.primary]);
+    await page.keyboard.press("Enter");
+    got = await play.got();
+    check(got.join() === q.primary, `Enter on ${q.primary}, once it has stood: heard`, got);
+
+    // ---- ANOTHER QUESTION, drawn exactly where this one's answers stand ----
+    await play.ask();
+    await play.pass(q.ms);
+    const before = await looks();
+    await play.ask();
+    const anew = await looks();
+    check(free(before) && names.every((name) => sameBox(before[name], anew[name])) && held(anew), "asked again while its answers stand free: the new question's answers, drawn where the last one's stood, are held from their own drawing", { before, anew });
+    made = await tap(q.primary);
+    got = await play.got();
+    check(made && got.length === 0, "and a press on one answers nothing", got);
+    await play.pass(q.ms - 1);
+    made = await tap(q.primary);
+    got = await play.got();
+    check(made && got.length === 0, "nor a millisecond before its own moment is over", got);
+    await play.pass(1);
+    made = await tap(q.primary);
+    got = await play.got();
+    check(made && got.join() === q.primary, "and once that is over, it is heard", got);
+
+    // ---- THE DOCK'S PAGE DRAWS AGAIN, with longer words: the answers stand elsewhere ----
+    if (q.long) {
+        await play.ask();
+        await play.pass(q.ms);
+        if (q.typed) await play.keysTo(q.typed);
+        const stood = await looks();
+        await play.draw("long");
+        const moved = await looks();
+        await picture("held again, drawn with long words");
+        check(free(stood) && names.some((name) => !sameBox(stood[name], moved[name])) && held(moved) && all(moved, (one) => one.through >= 0.55 && one.through <= 0.65), "drawn again with the long names, the answers stand elsewhere than they stood: they are held again from that drawing, and drawn so at once", { stood, moved });
+        // (WHERE THE PERSON AIMED: whatever stands there now.)
+        if (stood[q.primary]) await play.press(play.middle(stood[q.primary]));
+        made = !!stood[q.primary] && (await tapEach());
+        got = await play.got();
+        check(made && got.length === 0 && (await up()), `${finger} where ${q.primary} stood before, and on each answer where it stands now: nothing is answered`, got);
+        if (q.typed) {
+            await page.keyboard.type("d");
+            check((await play.keys()) !== "nobody" && (await play.value(q.typed)) === "abcd", "the keys are where they were, and what is typed there goes on", { keys: await play.keys(), value: await play.value(q.typed) });
+        }
+        await play.pass(q.ms - 1);
+        const still = await looks();
+        made = await tap(q.primary);
+        got = await play.got();
+        check(held(still) && made && got.length === 0, "a millisecond before the moment after that move is over, they are held still", { still, got });
+        await play.pass(1);
+        const again = await looks();
+        made = await tap(q.primary);
+        got = await play.got();
+        check(free(again) && made && got.join() === q.primary, "and once it is over they are free, and a press is heard", { again, got });
+        await play.draw("short");
+    }
+
+    // ---- THE WINDOW CHANGES ITS SIZE: nobody draws, the window's own word holds the answers ----
+    await play.ask();
+    await play.pass(q.ms);
+    const size = page.viewportSize();
+    const keysThen = await play.keys();
+    await page.setViewportSize({ width: size.width - 40, height: size.height - 60 });
+    const heldAgain = await page
+        .waitForFunction((answers) => answers.every((sel) => document.querySelector(sel)?.getAttribute("aria-disabled") === "true"), Object.values(q.answers), { timeout: 3000 })
+        .then(() => true, () => false);
+    check(heldAgain, "the window was made smaller: every answer is held again, with nobody having drawn anything", await looks());
+    made = await tap(q.primary);
+    got = await play.got();
+    check(made && got.length === 0 && (await play.keys()) === keysThen, `a press answers nothing, and the keys are where they were (${keysThen})`, { got, keys: await play.keys() });
+    await play.pass(q.ms - 1);
+    check(held(await looks()), "a millisecond before the moment after it is over, they are held still");
+    await play.pass(1);
+    made = await tap(q.primary);
+    got = await play.got();
+    check(made && got.join() === q.primary, "and once it is over a press is heard", got);
+    await page.setViewportSize(size);
+};
 
 // ---- another app's own page in the dock's sheet, played ----
 /** What the page was given, in words: "click on decline", "keydown Enter on approve". */
@@ -630,6 +870,11 @@ try {
     }
     await part(browser, "1280x800, a played page in the sheet, pressed as the sheet comes in", { width: 1280, height: 800, state: "#page-ask", comingIn: true }, pressedAsItComesIn);
     await part(browser, "390x844 dark, a played page in the sheet, pressed as the sheet comes in", { ...phone, state: "#page-ask", comingIn: true }, pressedAsItComesIn);
+    // (The dock's own questions, live: each from its coming up to its answer, at 1280x800 and at 390x844.)
+    for (const [name, state, kind] of [["the question about a host, answered", "#host-ask", "host"]]) {
+        await part(browser, `1280x800, ${name}`, { width: 1280, height: 800, state }, asked(kind));
+        await part(browser, `390x844 dark, ${name}`, { ...phone, state }, asked(kind));
+    }
 } catch (error) {
     bad++;
     console.log(`FAIL ${engine}: the walk could not be run (${String(error?.message ?? error).split("\n")[0]})`);

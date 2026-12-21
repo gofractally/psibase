@@ -16,7 +16,7 @@ const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
 
 describe("a host for an app's files: the dock's question", () => {
     const asked = { app: "psitube", name: "PsiTube Video", domain: "files.example.org", claimants: ["alice", "bob"], outside: "Psibase" };
-    const question = (at: Parameters<typeof hostQuestion>[1], held = false) => hostQuestion(el, at, held) as unknown as Made[];
+    const question = (at: Parameters<typeof hostQuestion>[1]) => hostQuestion(el, at) as unknown as Made[];
 
     it("what allowing means is the dock's own sentence: what the app can send, and what the host learns and sees", () => {
         expect(ALLOWING_MEANS).toBe("The app can send that host anything it knows about you here. The host learns which network you came from and sees your network address.");
@@ -53,16 +53,15 @@ describe("a host for an app's files: the dock's question", () => {
         expect(read(question({ ...asked, claimants: many })[0])).toContain("Registered as a host by a1, b2, c3, d4 and 2 more.The app can");
         expect(read(question({ ...asked, claimants: many.slice(0, 4) })[0])).toContain("Registered as a host by a1, b2, c3, d4.The app can");
     });
-    it("two answers, one of them the primary; neither takes a press while the question is held", () => {
+    it("two answers, one of them the primary; each is marked as an answer (what holds it: answer-hold.ts), and neither is ever disabled", () => {
         expect(question(asked).slice(1)).toEqual([
-            { tag: "button", attrs: { class: "press", type: "button", "data-do": "host-yes" }, kids: ["Allow"] },
-            { tag: "button", attrs: { class: "press quiet", type: "button", "data-do": "host-no" }, kids: ["Don't allow"] },
+            { tag: "button", attrs: { class: "press", type: "button", "data-do": "host-yes", "data-answers": "" }, kids: ["Allow"] },
+            { tag: "button", attrs: { class: "press quiet", type: "button", "data-do": "host-no", "data-answers": "" }, kids: ["Don't allow"] },
         ]);
-        expect(question(asked, true).slice(1).map((answer) => answer.attrs.disabled)).toEqual(["", ""]);
         expect(HOST_WORDS.kept).toBe("This is for this device and browser. You can take it back in Settings.");
     });
     it("the dock's bar is filled with that question, and the press that answers it is the same as before", () => {
-        expect(main).toContain('bar.replaceChildren(...hostQuestion(el, { app: hostWanted.app, name: appOf(hostWanted.app)?.name ?? "", domain: hostWanted.domain, claimants: hostWanted.claimants, ...(underRoot(hostWanted.domain, here) ? {} : { outside: brand.name ?? networkName ?? "this network" }) }, hostHeld()));');
+        expect(main).toContain('bar.replaceChildren(...hostQuestion(el, { app: hostWanted.app, name: appOf(hostWanted.app)?.name ?? "", domain: hostWanted.domain, claimants: hostWanted.claimants, ...(underRoot(hostWanted.domain, here) ? {} : { outside: brand.name ?? networkName ?? "this network" }) }));');
         expect(main).toMatch(/case HOST_YES:\s*return answerHost\(true\);\s*case HOST_NO:\s*return answerHost\(false\);/);
     });
 });
