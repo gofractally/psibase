@@ -228,8 +228,19 @@ export interface Carrier {
     /**
      * THE DOCK'S OWN QUESTION of `app`'s client plugin, for its bar: a read method and its arguments by name. Resolves
      * with the plugin's answer; rejects with its words, when the session ended, or when no answer came in time.
+     * IT ONLY READS (Supervisor DOCK-APPS.md, section 14): the call says nothing of a press, and on the dock's channel
+     * to an app's plugin the supervisor then has nothing signed, no key used, no outside host reached and nobody
+     * shown anything for it, whatever the plugin tries while it answers. So it is safe to ask of ANY app, also one
+     * the dock's code never named. (A live query, `live`, only reads too.)
      */
     ask(app: string, method: string, args?: object): Promise<unknown>;
+    /**
+     * WHAT THE PERSON DOES IN THE DOCK'S OWN UI, done by `app`'s client plugin: `ask`, WITH THE WORD THAT A PRESS OF
+     * THE PERSON IS BEHIND IT (`intent: true`). The supervisor then takes the call as it takes that app's own page's:
+     * the plugin's own service's actions are signed as the person. ONLY FOR A PRESS, and only of an app the dock
+     * means by name; never for something the dock asks by itself. Answers and fails as `ask` does.
+     */
+    intent(app: string, method: string, args?: object): Promise<unknown>;
     /**
      * `app`'s plugin said `event` on the dock's own channel to it (opened by the first `ask`, `live` or `listen`).
      * `block`: the block the host says the event is of. `record`: what the plugin said with it (the event's own
@@ -722,6 +733,24 @@ export const carrier = (deps: {
         }
         return { channel, of };
     };
+    /**
+     * A call of `app`'s plugin on the dock's channel to it. `pressed`: A PRESS OF THE PERSON IS BEHIND IT (`intent`),
+     * said to the supervisor as `intent: true`; without the word the call only reads there (`ask`). The word is
+     * posted HERE and nowhere else.
+     */
+    const asked = (app: string, method: string, args: object | undefined, pressed: boolean): Promise<unknown> =>
+        new Promise((resolve, reject) => {
+            if (!APP.test(app) || !deps.who() || !deps.asks(app)) return reject(new Error("not asked"));
+            const { channel, of } = ownChannel(app);
+            const id = ++askId;
+            const mine = of;
+            const timer = setTimeout(() => {
+                mine.waiting.delete(id);
+                reject(new Error("no answer"));
+            }, ASK_WAIT_MS);
+            of.waiting.set(id, { resolve, reject, timer });
+            deps.post({ type: REQUEST, channel, action: "call", id, method, args: JSON.stringify(args ?? {}), ...(pressed ? { intent: true } : {}) });
+        });
     /** Every live query open on a channel of the dock's own is over: each is told once, and none is open any more. */
     const endLives = (of: Own, why: string) => {
         const ended = [...of.lives.values()];
@@ -948,18 +977,10 @@ export const carrier = (deps: {
             });
         },
         ask(app, method, args) {
-            return new Promise((resolve, reject) => {
-                if (!APP.test(app) || !deps.who() || !deps.asks(app)) return reject(new Error("not asked"));
-                const { channel, of } = ownChannel(app);
-                const id = ++askId;
-                const mine = of;
-                const timer = setTimeout(() => {
-                    mine.waiting.delete(id);
-                    reject(new Error("no answer"));
-                }, ASK_WAIT_MS);
-                of.waiting.set(id, { resolve, reject, timer });
-                deps.post({ type: REQUEST, channel, action: "call", id, method, args: JSON.stringify(args ?? {}) });
-            });
+            return asked(app, method, args, false);
+        },
+        intent(app, method, args) {
+            return asked(app, method, args, true);
         },
         listen(app) {
             // (The dock's own plugin as well: its channel is the one the page's own host says its state on.)

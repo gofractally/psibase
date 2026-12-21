@@ -5,6 +5,7 @@
 //   PSIBASE_HOST=<the network's name> PSIBASE_CA=<the DIRECTORY of the chain's CA> \
 //   PSIBASE=<the psibase client> CHAIN_DIR=<the node's directory> node accept-all.mjs <port>
 //     ENGINE=webkit|chromium   (chromium)
+//     HASHED_USER=1            the person's name is one the chain's coder hashes (else: a readable one)
 //     PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core> (else: where this is run)
 //     LIMIT=<ms> (420000)      the walk ends at its limit, saying where it was
 //     SHOTS=<a directory>      pictures of the approval, where given
@@ -39,7 +40,7 @@ import { createHash } from "node:crypto";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { requireCli } from "./chain-cli.mjs";
 import { act, heldFor, noRows, rowButton } from "./groups.mjs";
-import { kindOf, numberText } from "./names.mjs";
+import { hashedName, kindOf, numberText, readableName } from "./names.mjs";
 
 const port = process.argv[2];
 const name = process.env.PSIBASE_HOST;
@@ -153,9 +154,11 @@ const context = await browser.newContext({ viewport: { width: 1280, height: 900 
 await softPasskeys(context, { prf: true, needsPress: true });
 await firstContact(context);
 // (A name is 8 to 10 characters.) The person, and the two accounts of the command line that send to them.
-const A = `aa${rand()}w`;
-// (Readable or hashed as the letters fall: the run says which, and holds for both.)
-console.log(`accept-all.mjs: ${kindOf(A)}`);
+// THE PERSON'S NAME IS OF THE KIND THE RUN ASKS FOR (names.mjs: which of two names of one length is hashed depends
+// on its letters). Left to chance, about half the runs signed up a hashed account and ended at the fuel step with
+// "no request of this browser's pages carried <name>'s token": see `bearer` below.
+const A = process.env.HASHED_USER === "1" ? hashedName("aa") : readableName("aa");
+console.log(`the person: ${kindOf(A)}`);
 const [S1, S2] = [`sa${rand()}x`, `sb${rand()}y`];
 
 /** Every transaction the browser pushed (a POST to a `/push_transaction`), and the person's token where a request carries it. */
@@ -175,9 +178,8 @@ context.on("request", async (r) => {
     const a = (await r.allHeaders().catch(() => ({})))["authorization"];
     if (!a?.startsWith("Bearer ")) return;
     try {
-        // (A token names its account by the NUMBER's text: the name itself where it is readable, `#` and thirteen
-        // letters where it is hashed. The person's name here is random and is either; held to the name alone, the
-        // last step had no token for a hashed one and failed, about three runs in seven.)
+        // (A token names its account by the text of the account's NUMBER: the name itself where it is readable, `#`
+        // and thirteen letters where it is hashed. Compared with the spelling, a hashed person's token was never found.)
         if (JSON.parse(Buffer.from(a.slice(7).split(".")[1], "base64url").toString()).sub === numberText(A)) bearer = a.slice(7);
     } catch {
         /* not an account's token */
@@ -283,7 +285,9 @@ const balanceOf = async (token) => {
     const frame = await tab("Wallet");
     const row = frame.locator(`main [data-testid="token-row"][data-token="${token}"]`);
     await row.waitFor({ timeout: T });
-    return Number((await row.locator('[data-testid="token-amount"]').innerText()).replace(/,/g, ""));
+    // (No line of it: none of the token is the person's own. The list has a line only for what is not zero.)
+    const own = row.locator('[data-testid="token-amount"]');
+    return (await own.count()) ? Number((await own.innerText()).replace(/,/g, "")) : 0;
 };
 /** The rows of Activity's "Waiting for you", each as { token, words, offers, settling }. */
 const waiting = async (frame) =>

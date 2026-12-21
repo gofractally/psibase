@@ -2483,6 +2483,130 @@ pub struct TokenFigures {
     pub names: Vec<String>,
 }
 
+/// THE PERSON'S OWN LIST OF THEIR TOKENS (gofractally/psibase#2848): what
+/// a person made of the list on this device, and what the wallet does
+/// with it.
+pub mod own_list {
+    /// The most characters a person's own name for a token has.
+    pub const NAME_MAX: usize = 24;
+    /// A list of more tokens than this can be searched.
+    pub const SEARCH_FROM: usize = 8;
+    /// The most names of their own a person keeps on one device. A name
+    /// past it takes the place of the oldest name of a token that is not
+    /// in the person's list now.
+    pub const MOST_NAMES: usize = 500;
+    /// The most tokens, and the most issuers, whose place in the person's
+    /// order is kept. Past it the places of what is not listed now are
+    /// given up, the last first; what is listed always keeps its place.
+    pub const MOST_PLACES: usize = 1000;
+    /// What a search that matched nothing says.
+    pub const NO_MATCH: &str = "No token of yours matches.";
+}
+
+/// A token as the person's own list shows it ([`TokenList`]): what
+/// [`TokenFigures`] says of it, with the person's own name for it and a
+/// line only for a figure that is not zero.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct ListedToken {
+    /// The token's details.
+    pub token: TokenInfo,
+    /// The token as it is called, its unique name: "psi", "Token #3". A
+    /// view shows it beside `own_name`, never replaced by it.
+    pub token_name: String,
+    /// The person's own name for the token, kept on this device
+    /// (`name_token`); empty: they gave it none.
+    pub own_name: String,
+    /// The wallet's page of the token: the path `/token/<id>`.
+    pub route: String,
+    /// Of Yours, Held for you and Held by you, in this order, those that
+    /// are not zero: no figure of a token nothing of which is the
+    /// person's now.
+    pub figures: Vec<Figure>,
+    /// Something waits for the user to claim.
+    pub waiting: bool,
+    /// As [`TokenFigures::to_claim`].
+    pub to_claim: String,
+    /// As [`TokenFigures::status`].
+    pub status: String,
+    /// The accounts written `@name` in `to_claim`.
+    pub names: Vec<String>,
+}
+
+/// The tokens of one issuer in the person's list; or every token, where
+/// the list is not grouped.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct TokenGroup {
+    /// The issuer whose tokens these are; empty: the list is not grouped
+    /// by issuer, and this is its one group.
+    pub issuer: String,
+    /// The person folded this issuer's group away (`fold_issuer`): a view
+    /// shows its head and none of its tokens. Never while a search is
+    /// answered: what was searched for is shown.
+    pub folded: bool,
+    /// The group's tokens, in the person's order.
+    pub tokens: Vec<ListedToken>,
+}
+
+/// The user's tokens as their own list shows them: in the order the
+/// person put them in, under the names they gave them, grouped by issuer
+/// where they asked for that.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct TokenList {
+    /// Grouped by issuer: one group an issuer, in the person's order of
+    /// issuers. Not grouped: one group of every token. None where no
+    /// token is listed.
+    pub groups: Vec<TokenGroup>,
+    /// The list is grouped by issuer (`group_by_issuer`).
+    pub by_issuer: bool,
+    /// The user has more tokens than [`own_list::SEARCH_FROM`]: a view
+    /// offers to search the list.
+    pub searchable: bool,
+    /// The user has more tokens than the wallet holds (its first
+    /// hundred): those past them are not in this list.
+    pub more: bool,
+    /// What was searched for matched no token: [`own_list::NO_MATCH`].
+    /// Empty otherwise.
+    pub no_match: String,
+    /// This is only what a search found: every group is open whatever
+    /// the person folded, and a view offers no fold while it is so (a
+    /// fold pressed here would be kept and seen only when the search is
+    /// cleared).
+    pub searched: bool,
+}
+
 /// The head of the wallet's first screen.
 #[derive(
     Debug,
@@ -3769,6 +3893,44 @@ interface! {
         /// and nothing is answered for it. Fails `not-signed-in` with
         /// nobody signed in.
         fn held_by_app(token: u32, page: Page) -> Connection<Held>;
+
+        // ---- the person's own list: on this device, no transaction ----
+        // (gofractally/psibase#2848. What these keep is one row of the
+        // plugin's kept tables, by the NUMBER of the signed-in account:
+        // nothing of it is on chain and nothing of it is sent to anybody.
+        // Each answers when the row is written; the open live queries
+        // that select `tokenList` or `ownNames` are answered again.)
+        /// Gives `token` a name of the person's own (`name`: at most 24
+        /// characters, spaces around it dropped), or takes the name away
+        /// (`name` empty). The name is shown first where the wallet lists
+        /// the person's tokens, always with the token's unique name
+        /// beside it. Refused in words: a name that is longer (`A name of
+        /// your own is at most 24 characters.`) or holds a character
+        /// that is not written (`A name of your own is one line of
+        /// text.`), a token that does not exist (`There is no token
+        /// <id>`), a 501st name (`You have named 500 tokens on this
+        /// device: take a name away first.`). Own view, signed in.
+        fn name_token(token: u32, name: String);
+        /// Moves `token` in the person's order of their tokens: to just
+        /// before `beside`, or (`after`) to just after it. Both are
+        /// tokens the wallet lists for the person, and not the same one:
+        /// anything else is refused (`That token is not in your list.`).
+        /// A token the person never moved is listed after those they
+        /// did, by its number. Own view, signed in.
+        fn move_token(token: u32, beside: u32, after: bool);
+        /// Moves the group of `issuer`'s tokens one place up, or (`down`)
+        /// one place down, in the list grouped by issuer; at the end it
+        /// would leave, nothing moves. `issuer`: the account as a row of
+        /// the list gave it; it is held by its number. An account that
+        /// issues none of the listed tokens is refused (`None of your
+        /// tokens is issued by that account.`). Own view, signed in.
+        fn move_issuer(issuer: String, down: bool);
+        /// Groups the person's list by issuer (`on`), or lists every
+        /// token in the one order again. Own view, signed in.
+        fn group_by_issuer(on: bool);
+        /// Folds the group of `issuer`'s tokens away (`folded`), or opens
+        /// it again. `issuer` as for `move_issuer`. Own view, signed in.
+        fn fold_issuer(issuer: String, folded: bool);
     }
 }
 
