@@ -512,12 +512,14 @@ fn redraw() {
                     lines.push(Line::styled("History", head));
                     lines.push(Line::styled("  What was recorded for you, the newest first.", dim));
                     lines.push(Line::from(""));
-                    lines.push(Line::styled(format!("  {:<6} {:<21} {}", "No.", "When", "What"), dim));
+                    // Two spaces stand between when and what in every row: a time is 20 letters
+                    // and the heading is set over it; a waiting row's "when" is its own length.
+                    lines.push(Line::styled(format!("  {:<6} {:<20}  {}", "No.", "When", "What"), dim));
                     for entry in ui.entries.iter().skip(ui.scroll.min(ui.entries.len().saturating_sub(1))).take(room) {
                         let note = if entry.memo.is_empty() { String::new() } else { format!("  “{}”", entry.memo) };
                         // What the chain has not yet said has no number and no time.
                         let (number, time) = if entry.pending { ("…".to_string(), PENDING.to_string()) } else { (entry.id.to_string(), when(entry.time)) };
-                        lines.push(Line::from(format!("  {number:<6} {time:<21} {}{note}{}", told(entry, &ui.units), kept_on_the_way(entry, &ui.units))));
+                        lines.push(Line::from(format!("  {number:<6} {time:<20}  {}{note}{}", told(entry, &ui.units), kept_on_the_way(entry, &ui.units))));
                     }
                     if ui.entries.is_empty() && ui.entries_known {
                         lines.push(Line::from("  Nothing was recorded yet."));

@@ -1604,6 +1604,46 @@ fn a_favor_recorded_for_you_shows_in_the_open_history_with_no_key_pressed() {
     assert!(w.commands().is_empty(), "{:?}", w.commands());
 }
 
+/// A row of the history that waits for the chain is set as a settled one
+/// is: the same space stands between when and what. (Its "when" is the
+/// longer by a letter, so its words begin a column further on.)
+#[test]
+fn a_waiting_history_row_is_spaced_as_a_settled_one() {
+    let mut w = world().open();
+    // As the plugin's `settle` does before it sends anything: alice
+    // records that bob returned 1.50 of the hours she showed him.
+    picture::begin(Change::Return {
+        peer: account("bob"),
+        unit: HOUR,
+        amount: 150,
+    });
+    w.push();
+    w.key("h");
+    let screen = w.screen();
+    let row = |text: &str| {
+        screen
+            .lines()
+            .find(|l| l.contains(text))
+            .unwrap_or_else(|| panic!("{text:?} is not shown:\n{screen}"))
+            .to_string()
+    };
+    // What stands between the end of `when` and the first of `what`.
+    let gap = |row: &str, when: &str, what: &str| {
+        let from = row.find(when).expect(when) + when.len();
+        row[from..row.find(what).expect(what)].to_string()
+    };
+    let (waiting, settled) = (row(PENDING), row("helped move the piano"));
+    assert_eq!(gap(&settled, "UTC", "You showed @bob"), "  ", "{settled:?}");
+    assert_eq!(
+        gap(&waiting, PENDING, "You recorded that @bob returned"),
+        "  ",
+        "{waiting:?}"
+    );
+    // The heading stands over the settled rows' words.
+    let heading = row("When");
+    assert_eq!(heading.find("What"), settled.find("You showed @bob"));
+}
+
 /// WHAT THE PERSON JUST DID is in the plugin's answer before the chain
 /// has said it, marked: the view draws it as waiting, and as it stands
 /// once the chain's word arrives.
