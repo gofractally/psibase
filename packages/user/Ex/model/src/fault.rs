@@ -170,6 +170,12 @@ faults! {
     CvCollateralStays = "", "the covered keep in their rows what the cover cost";
     CvLineOff = "", "the read of the forced-cover price answers one atom under the least reserve that holds";
     CvFiledAtLadder = "cover-filing", "a position is filed on a step whose written ratio is above its collateral";
+    CvNoCross = "", "whole covers of both tokens in one round do not pay each other: each buys all it owes";
+    CvFeeOnCrossed = "", "a whole cover pays the market's fee on the part the other token's cover paid too";
+    CvSurplusTaken = "", "what a whole cover leaves of a group's counted collateral is not left to its members";
+    CvFillsUnpaid = "", "the orders a cover bought from are not paid: the pool's row keeps it";
+    CvChargeNotBooked = "", "a cover's charge is taken from the covered and counted in no pot";
+    CvDustNotBooked = "", "what a cover's rounding leaves is taken and booked nowhere";
     MgCollateralPooled = "", "a loan's collateral is moved to the pool's row";
     MgLineAtSpot = "", "the line reads the pool as it stands, not the slow average";
     MgLadderEndsAtT = "", "the ladder ends at the tested model's 700 steps";

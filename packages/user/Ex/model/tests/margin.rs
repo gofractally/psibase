@@ -896,6 +896,9 @@ fn a_due_group_is_covered_in_part_at_its_members_cost() {
                 "the group's exact collateral a unit is written on its step",
             ),
             (Fault::CvAverageStays, "invariants"),
+            // (The books: what the covered paid is all counted, in a pot or as rounding.)
+            (Fault::CvChargeNotBooked, "invariants"),
+            (Fault::CvDustNotBooked, "invariants"),
         ],
     );
 }
@@ -1017,6 +1020,188 @@ fn a_position_is_filed_under_a_step_whose_written_ratio_is_above_it() {
             Fault::CvFiledAtLadder,
             "he is filed on the next step down, whose collateral a unit he has",
         )],
+    );
+}
+
+/// The least collateral of `token`, in steps of `by`, with which `who`'s `loan` is accepted.
+fn least_put(w: &World, who: &str, token: u32, by: u64, loan: &Action) -> Result<u64, String> {
+    (1..5_000u64)
+        .map(|i| i * by)
+        .find(|c| {
+            w.m.step(w.now, who, &to_margin(token, *c))
+                .is_ok_and(|(m, _)| m.step(w.now, who, loan).is_ok())
+        })
+        .ok_or(format!("[the play: {who}'s loan] no collateral is enough"))
+}
+
+/// A WHOLE COVER OF BOTH TOKENS IN ONE ROUND, WITH THE CROSSING (T `cover`, `settle`). Ann
+/// owes base and Bea owes quote, each with the least collateral accepted. The least cover
+/// is set above both debts, so that neither can be covered in part (at the default only a
+/// group owing 10,000 atoms or less is covered whole). Then the maintenance margin is
+/// raised: both are past their lines at once, and the one action covers both first.
+fn both_whole_with_the_crossing(f: Faults) -> Play {
+    let mut w = World::new(f);
+    let mut params = w.m.s2.markets[&MK].params;
+    params.pos.open_margin_ppm = 1_000_000;
+    params.cover.cover_min = u32::MAX;
+    w.act("ex", Action::Two(Action2::SetParams { market: MK, params }))?;
+    let (short, long) = (take(1, SELL, 10_000_000), take(1, BUY, 10_000_000));
+    let puts = least_put(&w, "ann", QUOTE, 1_000_000, &short)?;
+    w.act("ann", to_margin(QUOTE, puts))?;
+    w.act("ann", short)?;
+    let puts = least_put(&w, "bea", BASE, 10_000, &long)?;
+    w.act("bea", to_margin(BASE, puts))?;
+    w.act("bea", long)?;
+    // What stands before the cover.
+    let (x, y) = (w.m.markets[&MK].x as u128, w.m.markets[&MK].y as u128);
+    let want = [w.owed("ann") as u128, w.owed("bea") as u128];
+    let rows = [w.held("ann", QUOTE), w.held("bea", BASE)];
+    params.pos.maint_margin_ppm = 100_000;
+    let raise = Action::Two(Action2::SetParams { market: MK, params });
+    let (next, out) =
+        w.m.step(w.now, "ex", &raise)
+            .map_err(|t| format!("[the margin is raised] {t}"))?;
+    let (made, touched) = cover_events(&out);
+    let (
+        [CoverEvent::CoverMade {
+            token: BASE,
+            cause: 2,
+            bought: b_bought,
+            sold: b_sold,
+            fee: b_fee,
+            charge: b_charge,
+            from_pool: b_pool,
+            crossed: b_crossed,
+            part_ppm: 0,
+            accounts: 1,
+            ..
+        }, CoverEvent::CoverMade {
+            token: QUOTE,
+            cause: 2,
+            bought: q_bought,
+            sold: q_sold,
+            fee: q_fee,
+            charge: q_charge,
+            from_pool: q_pool,
+            crossed: q_crossed,
+            part_ppm: 0,
+            accounts: 1,
+            ..
+        }],
+        [CoverEvent::Covered {
+            sold: ann_paid,
+            repaid: ann_repaid,
+            ..
+        }, CoverEvent::Covered {
+            sold: bea_paid,
+            repaid: bea_repaid,
+            ..
+        }],
+    ) = (&made[..], &touched[..])
+    else {
+        return Err(format!(
+            "[both are covered whole in one round] the action made {made:?} and touched {touched:?}"
+        ));
+    };
+    let book = &next.s2.margin;
+    check(
+        "both are covered whole in one round",
+        book.positions.is_empty()
+            && [BASE, QUOTE]
+                .iter()
+                .all(|t| book.debts[&(MK, *t)].sd == 0 && book.debts[&(MK, *t)].shares == 0)
+            && (*b_bought as u128, *q_bought as u128) == (want[0], want[1])
+            && (*ann_repaid as u128, *bea_repaid as u128) == (want[0], want[1]),
+        || format!("they owed {want:?}; the covers {made:?}; the book {book:?}"),
+    )?;
+    // T `settle`: the smaller of the two, at the pool's price before them, is paid by the
+    // other's collateral and bought from nobody.
+    let q_of_b = want[0] * y / x;
+    let cross = if want[1] <= q_of_b {
+        [want[1] * x / y, want[1]]
+    } else {
+        [want[0], q_of_b]
+    };
+    check(
+        "the two covers pay each other at the pool's price before them",
+        (*b_crossed as u128, *q_crossed as u128) == (cross[0], cross[1])
+            && (*b_pool as u128, *q_pool as u128) == (want[0] - cross[0], want[1] - cross[1])
+            && cross[0] > 0
+            && cross[1] > 0,
+        || {
+            format!(
+                "{want:?} owed with the pool at {x} and {y} cross {cross:?}; the covers {made:?}"
+            )
+        },
+    )?;
+    // What each cost: what the pool was paid for the rest, the other's crossed part, and
+    // the market's fee on the purchase alone.
+    let paid =
+        |sold: u64, fee: u64, crossed_other: u128| sold as u128 - fee as u128 - crossed_other;
+    let (b_paid, q_paid) = (
+        paid(*b_sold, *b_fee, cross[1]),
+        paid(*q_sold, *q_fee, cross[0]),
+    );
+    check(
+        "the crossed part pays no fee",
+        *b_fee as u128 == (b_paid * 1_000).div_ceil(PPM)
+            && *q_fee as u128 == (q_paid * 1_000).div_ceil(PPM)
+            && (b_paid == 0) == (*b_pool == 0)
+            && (q_paid == 0) == (*q_pool == 0),
+        || format!("the pool was paid {b_paid} and {q_paid}; the covers {made:?}"),
+    )?;
+    check(
+        "the charge is a thousandth of what the cover cost",
+        *b_charge as u128 == (*b_sold as u128 * 1_000).div_ceil(PPM)
+            && *q_charge as u128 == (*q_sold as u128 * 1_000).div_ceil(PPM),
+        || format!("the covers {made:?}"),
+    )?;
+    // Each row pays its own cover and charge, and what is left of the collateral stays.
+    let left = [
+        next.ledger.balance(&Address::margin("ann", MK), QUOTE),
+        next.ledger.balance(&Address::margin("bea", MK), BASE),
+    ];
+    check(
+        "each row pays its cover and the charge, and the rest stays its own",
+        rows[0] - left[0] == b_sold + b_charge
+            && rows[1] - left[1] == q_sold + q_charge
+            && (*ann_paid, *bea_paid) == (b_sold + b_charge, q_sold + q_charge)
+            && left[0] > 0
+            && left[1] > 0,
+        || format!("the rows held {rows:?} and hold {left:?}; the covers {made:?} {touched:?}"),
+    )?;
+    // The same action with every invariant and the picture.
+    w.ok("the margin is raised", "ex", raise).map(|_| ())
+}
+
+#[test]
+fn whole_covers_of_both_tokens_pay_each_other_first() {
+    red(
+        "both whole, with the crossing",
+        both_whole_with_the_crossing,
+        &[
+            (
+                Fault::CvNoCross,
+                "the two covers pay each other at the pool's price before them",
+            ),
+            (Fault::CvFeeOnCrossed, "the crossed part pays no fee"),
+            (
+                Fault::CvChargeDropped,
+                "the charge is a thousandth of what the cover cost",
+            ),
+            (
+                Fault::CvChargeDoubled,
+                "the charge is a thousandth of what the cover cost",
+            ),
+            (
+                Fault::CvSurplusTaken,
+                "each row pays its cover and the charge, and the rest stays its own",
+            ),
+            (
+                Fault::CvCollateralStays,
+                "each row pays its cover and the charge, and the rest stays its own",
+            ),
+        ],
     );
 }
 

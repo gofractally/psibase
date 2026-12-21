@@ -85,6 +85,7 @@ use ex_model::cover::CoverEvent;
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::{flags, terms};
 use ex_model::model::{Action, Answer, OrderInput};
+use ex_model::params::MarginParams;
 use ex_model::stage2::{Action2, Event2};
 use ex_model::wide::w;
 use ex_model::{Address, Ledger, Model, Outcome, Pair, Ratio, Token};
@@ -1064,6 +1065,13 @@ enum MOp {
     Sell(usize, u64),
     /// A plain take: who, a purchase, base atoms.
     Take(usize, bool, u64),
+    /// A resting ask of no margin: who, the price's `m` (quote a base times 4), base atoms.
+    Ask(usize, u64, u64),
+    /// COVERS: the least cover, atoms (ours `coverMin`, the tested model's `min_order`).
+    LeastCover(u32),
+    /// COVERS: the maintenance margin, parts per million, set in both; here by `setParams`,
+    /// which covers first what it makes due; there the figure is set and a poke follows.
+    Line(u32),
 }
 
 impl Both {
@@ -1279,6 +1287,9 @@ fn judge_margin(stream: &[MOp], faults: Faults) -> Result<(), String> {
             MOp::Buy(who, base) => b.margin_take(who, true, base),
             MOp::Sell(who, base) => b.margin_take(who, false, base),
             MOp::Take(who, buy, base) => b.take(who, buy, base),
+            MOp::Ask(who, m, base) => b.place(who, m, base, SELL),
+            MOp::LeastCover(atoms) => b.least_cover(atoms),
+            MOp::Line(ppm) => b.line(ppm),
         };
         charged |= !matches!(op, MOp::Wait(_));
         done.and_then(|_| b.compare())
@@ -1394,6 +1405,28 @@ impl Both {
         b
     }
 
+    fn our_params(&mut self, set: impl FnOnce(&mut MarginParams)) -> Result<(), String> {
+        let mut params = self.ours.s2.markets[&MK].params;
+        set(&mut params);
+        let action = Action::Two(Action2::SetParams { market: MK, params });
+        self.here("ex", &action)
+            .map(|_| ())
+            .map_err(|e| format!("we refuse the parameters: {e}"))
+    }
+
+    fn least_cover(&mut self, atoms: u32) -> Result<(), String> {
+        self.our_params(|p| p.cover.cover_min = atoms)?;
+        self.t.p.min_order = atoms as u64;
+        Ok(())
+    }
+
+    fn line(&mut self, ppm: u32) -> Result<(), String> {
+        self.our_params(|p| p.pos.maint_margin_ppm = ppm)?;
+        self.t.p.maint_margin_ppm = ppm as u64;
+        self.there(&tm::Action::Poke { acct: 0 })
+            .map_err(|e| format!("the tested model refuses the poke: {}", e.0))
+    }
+
     fn compare_covers(&self) -> Result<(), String> {
         if self.made[0] != self.made[1] {
             return Err(format!(
@@ -1428,8 +1461,19 @@ fn judge_covers(stream: &[MOp], faults: Faults) -> Result<Vec<(usize, Made)>, St
             MOp::Buy(who, base) => b.margin_take(who, true, base),
             MOp::Sell(who, base) => b.margin_take(who, false, base),
             MOp::Take(who, buy, base) => b.take(who, buy, base),
+            MOp::Ask(who, m, base) => b.place(who, m, base, SELL),
+            MOp::LeastCover(atoms) => b.least_cover(atoms),
+            MOp::Line(ppm) => b.line(ppm),
         };
         charged |= !matches!(op, MOp::Wait(_));
+        // MAKERS: ours are paid by claim, and a cover fills orders as a take does: every open
+        // order is claimed after each action (not after a wait: the claim would be the
+        // block's first action here and no action there).
+        if charged {
+            for (maker, _, _, order) in b.orders.clone() {
+                let _ = b.ours.apply(b.now, PEOPLE[maker], &Action::Claim { order });
+            }
+        }
         // The covers' own figures first, so that a difference is named by what made it.
         done.and_then(|_| b.compare_covers())
             .and_then(|_| b.compare_margin(charged))
@@ -1498,12 +1542,57 @@ fn loan_stream() -> Vec<MOp> {
     stream
 }
 
+/// WHOLE COVERS OF BOTH TOKENS IN ONE ROUND, WITH THE CROSSING. The least cover is set above
+/// both debts, so neither can be covered in part; one owes base, one owes quote, each near
+/// its line; the maintenance margin is raised and both are past their lines at once.
+fn crossing_stream() -> Vec<MOp> {
+    vec![
+        MOp::Put(TAKER, 1, 6_000_000),
+        MOp::LeastCover(4_000_000_000),
+        MOp::Sell(TAKER, 500_000),
+        MOp::Put(MAKER, 0, 40_500),
+        MOp::Buy(MAKER, 500_000),
+        MOp::Line(100_000),
+    ]
+}
+
+/// A QUIET MARKET: one owes base, one owes quote, nobody trades or pokes for two years.
+/// Interest alone brings each group to its line inside that one gap, at its own second, and
+/// the first action after it makes every cover of the gap.
+fn quiet_stream() -> Vec<MOp> {
+    vec![
+        MOp::Put(TAKER, 1, 6_000_000),
+        MOp::Sell(TAKER, 500_000),
+        MOp::Put(MAKER, 0, 40_500),
+        MOp::Buy(MAKER, 500_000),
+        MOp::Wait(2 * 365 * 86_400),
+        MOp::Poke(OTHER),
+    ]
+}
+
+/// A COVER THAT BUYS FROM A RESTING ORDER. Base is owed and the price rises into an ask: the
+/// take that reaches it leaves the pool at the ask's price, and the cover that falls due
+/// next buys from the ask, which is the better price.
+fn orders_stream() -> Vec<MOp> {
+    let mut stream = vec![
+        MOp::Put(TAKER, 1, 6_000_000),
+        MOp::Sell(TAKER, 500_000),
+        MOp::Ask(LENDER, 608, 5_000_000),
+    ];
+    drift(&mut stream, true, 9);
+    stream
+}
+const LENDER: usize = 3;
+
 fn cover_streams() -> Vec<(&'static str, Vec<MOp>)> {
     vec![
+        ("orders", orders_stream()),
         ("rising", rising_stream()),
         ("falling", falling_stream()),
         ("interest", interest_stream()),
         ("loan", loan_stream()),
+        ("crossing", crossing_stream()),
+        ("quiet", quiet_stream()),
     ]
 }
 
@@ -1523,14 +1612,37 @@ fn cover_streams_agree_with_the_tested_model() {
                 .iter()
                 .any(|(_, m)| m.cause == 0 && (m.time - 1) % MONTH != 0),
             // A cover made before the action that made it due.
-            _ => made.iter().any(|(_, m)| m.cause == 2),
+            "loan" => made.iter().any(|(_, m)| m.cause == 2),
+            // Whole covers of both tokens in the one step, each paid in part by the other.
+            "crossing" => {
+                let whole = |token: usize| {
+                    made.iter().any(|(_, m)| {
+                        m.token == token && m.part_ppm == 0 && m.crossed > 0 && m.cause == 2
+                    })
+                };
+                made.len() == 2 && whole(0) && whole(1)
+            }
+            // A cover that the pool did not supply alone.
+            "orders" => made
+                .iter()
+                .any(|(_, m)| m.from_pool < m.bought && m.crossed == 0),
+            // Covers of both tokens inside the one gap, at different seconds.
+            _ => {
+                let at = |token: usize| {
+                    made.iter()
+                        .find(|(_, m)| m.token == token && m.cause == 0)
+                        .map(|(step, m)| (*step, m.time))
+                };
+                matches!((at(0), at(1)), (Some(a), Some(b)) if a.0 == b.0 && a.1 != b.1)
+            }
         };
         assert!(reached, "{name} does not reach its cover: {made:?}");
     }
 }
 
 /// Each comparison of a cover stream, seen red from a fault planted in OUR model: the covers
-/// made, the exact collateral a unit, the slow average, a person's holdings, a take's parts.
+/// made, the exact collateral a unit, the slow average, a person's holdings, a take's parts,
+/// the fee pots with the charge, the rounding of payments and covers.
 #[test]
 fn cover_faults_are_seen() {
     let streams = cover_streams();
@@ -1550,6 +1662,27 @@ fn cover_faults_are_seen() {
         ("interest", Fault::CvGapIgnored, "cause: 1"),
         ("falling", Fault::CvCollateralStays, "taker's base"),
         ("loan", Fault::CvAfterAction, "quote through the pool"),
+        ("crossing", Fault::CvNoCross, "the covers made"),
+        ("crossing", Fault::CvFeeOnCrossed, "the covers made"),
+        (
+            "crossing",
+            Fault::CvSurplusTaken,
+            "rounding of payments and covers",
+        ),
+        ("crossing", Fault::CvChargeNotBooked, "fee pot"),
+        ("rising", Fault::CvChargeNotBooked, "fee pot"),
+        (
+            "rising",
+            Fault::CvDustNotBooked,
+            "rounding of payments and covers",
+        ),
+        ("orders", Fault::CvFillsUnpaid, "lender's quote"),
+        // (Interest for two years charged at once leaves the group short: the alarm.)
+        (
+            "quiet",
+            Fault::CvGapIgnored,
+            "we refuse: fault: cover short",
+        ),
     ] {
         let stream = &streams.iter().find(|s| s.0 == name).expect("a stream").1;
         let e = judge_covers(stream, Faults::one(fault))

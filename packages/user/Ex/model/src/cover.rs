@@ -532,6 +532,10 @@ impl Run {
             )?;
             pays = pays.checked_add(*inp).ok_or("overflow")?;
         }
+        // PLANTED (CvFillsUnpaid): the pool's row keeps what the orders earned.
+        if self.f().has(Fault::CvFillsUnpaid) {
+            return Ok(());
+        }
         self.send(tc, Address::pool(mk), Address::paid(mk), pays, data)
     }
 
@@ -791,6 +795,12 @@ impl Run {
         let (_, tc) = self.pair(mk, d);
         let f = self.f();
         let m = self.mk(mk);
+        // PLANTED (CvChargeNotBooked): the charge is counted in no pot.
+        let charged = if f.has(Fault::CvChargeNotBooked) {
+            0
+        } else {
+            charged
+        };
         let pot = if d == 0 { &mut m.fy } else { &mut m.fx };
         *pot = pot
             .checked_add(fee)
@@ -804,7 +814,10 @@ impl Run {
             return no("fault: cover books");
         }
         let dc = self.m.s2.margin.debts.get_mut(&(mk, tc)).expect("row");
-        dc.residual += fp(left) + fp(dust);
+        // PLANTED (CvDustNotBooked): what the rounding leaves is booked nowhere.
+        if !f.has(Fault::CvDustNotBooked) {
+            dc.residual += fp(left) + fp(dust);
+        }
         Ok(())
     }
 
@@ -893,7 +906,8 @@ impl Run {
         // T `settle`.
         let spot = [m.x, m.y];
         let mut cross = [0u64; 2];
-        if want[0] > 0 && want[1] > 0 {
+        // PLANTED (CvNoCross): each buys all it owes.
+        if want[0] > 0 && want[1] > 0 && !f.has(Fault::CvNoCross) {
             let q_of_b = mul_div(want[0] as u128, spot[1] as u128, spot[0] as u128);
             if want[1] as u128 <= q_of_b {
                 cross[1] = want[1];
@@ -916,7 +930,13 @@ impl Run {
             };
             let b = self.buy_exact(mk, d, want[d] - cross[d])?;
             self.cover_moved(mk, d, before);
-            fees[d] = fee_on(b.paid, m.fee_ppm);
+            // PLANTED (CvFeeOnCrossed): the fee on the crossed part too.
+            let crossed_fee = if f.has(Fault::CvFeeOnCrossed) {
+                cross[1 - d]
+            } else {
+                0
+            };
+            fees[d] = fee_on(b.paid + crossed_fee, m.fee_ppm);
             sold[d] = narrow(b.paid as u128 + cross[1 - d] as u128 + fees[d] as u128)?;
             if want[d] - cross[d] > b.got {
                 return no(text::UNSUPPLIED);
@@ -945,7 +965,12 @@ impl Run {
                 let surplus = lv.locked - pay - pen;
                 let mut given = 0u64;
                 for (who, u) in &lv.members {
-                    let part = mul_div(surplus as u128, *u, lv.units) as u64;
+                    // PLANTED (CvSurplusTaken): nothing is left to the member.
+                    let part = if f.has(Fault::CvSurplusTaken) {
+                        0
+                    } else {
+                        mul_div(surplus as u128, *u, lv.units) as u64
+                    };
                     given += part;
                     let was = counted(*u, lv.old).ok_or("overflow")?;
                     let paid = self.cover_pays(mk, tc, who, was, part)?;

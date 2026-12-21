@@ -9587,3 +9587,69 @@ RULE NAMES of part 3 in the vectors' `rules` (looked for by `ex-vec coverage` on
 carries them): CV1 when a cover is made; CV2 how much (the least part; the exact collateral
 a unit written on the step); CV3 the charge; CV5 filing meets a written ratio. CV4, the
 whole cover and the crossing, is named when its vector exists.
+
+## 20 Dec, 19:47: MARGIN PART 3: THE WHOLE COVER AND THE CROSSING, BY HAND AND AGAINST T; A COVER THROUGH A RESTING ORDER; THE QUIET GAP
+
+WHEN A COVER IS WHOLE, at the defaults (T `r4_covers`, `r4_least`): where no part will do
+(the group cannot pay the cost, the charge and an atom a member, or the part would lower
+its collateral a unit); where all the due groups together owe `coverMin` (10,000 atoms) or
+less; and in the last four of an action's rounds. So with the defaults a whole cover is of a
+position a loan can no longer make (a loan is at least 10,000 atoms): what a payment in part
+left. WHEN BOTH TOKENS FALL DUE IN ONE ROUND: never by the price (it brings one side nearer
+and takes the other away), and not inside a gap (each token's group is covered there at its
+own second). Only by what moves both lines at once: a change of the maintenance margin, a
+slice of the exit queue.
+
+BY HAND (`tests/margin.rs`, `both_whole_with_the_crossing`; pool 1,000,000,000 base and
+150,000,000,000 quote). The least cover is set above both debts (said in the play: at the
+default neither would be covered whole). Ann owes 10,139,418 base against 1,654,148,514
+quote in her row; Bea owes 1,486,635,150 quote against 11,120,000 base. The maintenance
+margin is raised to 10%: that one action covers both, whole, first.
+- THE CROSSING (T `settle`): at the pool's price before them Bea's whole debt is worth
+  9,910,901 base. Bea's cover buys nothing: her 1,486,635,150 quote are paid by Ann's
+  collateral, and 9,910,901 of Bea's base pay that much of Ann's debt. No fee on it.
+- THE REST: Ann's other 228,517 base are bought from the pool for 34,285,385 quote and a
+  fee of 34,286.
+- WHAT EACH PAID: Ann 1,520,954,821 quote and the charge 1,520,955; her row keeps
+  131,672,738. Bea 9,910,901 base and the charge 9,911; her row keeps 1,199,188.
+Named checks, each seen red: `CvNoCross` (each buys all it owes), `CvFeeOnCrossed` (the fee
+on the crossed part too), `CvChargeDropped`, `CvChargeDoubled`, `CvSurplusTaken` (what is
+left is not left to the member), `CvCollateralStays`.
+
+AGAINST T (`judge/judge.rs`, three more streams; after every step all that the cover
+streams compare):
+- crossing: the least cover above both debts in both models; one owes 500,501 base, one
+  75,037,556 quote; the maintenance margin is raised in both (here `setParams`; there the
+  figure and a poke). One step, two whole covers: the quote all crossed against 500,250
+  base, 251 base bought from the pool (fee 38), charges 75,076 quote and 501 base. EQUAL TO
+  THE ATOM, each person's holdings with what was left to them.
+- orders: base owed, the price rising into a resting ask at 152; the take that reaches it
+  leaves the pool at the ask's price, and the next cover buys its 10,001 base FROM THE ASK
+  and nothing from the pool (1,520,152 quote, fee 1,521, charge 1,522); the maker is paid.
+  EQUAL TO THE ATOM.
+- quiet (the coordinator's play, the natural road): one owes base, one owes quote, and for
+  TWO YEARS nobody trades or pokes. The first action after it makes three covers, all
+  inside the gap: of the base owed at second 4,805,283 (day 56), of the quote owed at second
+  12,335,944 (day 143), of the base owed again at second 62,894,615 (day 728). EQUAL TO THE
+  ATOM. WHAT THE FIGURES SAY, and it is T's rule, kept: a cover inside a gap is the least
+  that holds TO THE GAP'S END, so the first takes 63.7% of the position and the second
+  60.4%, where the same market poked every month covers 2% at a time (the interest
+  stream); and interest over a gap is charged at the rate that stood at its start, so the
+  line is reached on day 56 here and on day 358 where a monthly poke let the rate fall. How
+  much of a position a quiet market covers depends on when somebody next acts.
+
+THE JUDGE'S TWO NEW SUMS NOW HAVE THEIR FAULTS: `CvChargeNotBooked` (the charge is taken
+and counted in no pot) turns the fee pots' comparison red, `CvDustNotBooked` (what rounding
+leaves is booked nowhere) the rounding's; both are red by this model's own invariants in the
+hand play of a cover in part too. More, each red in the judge: `CvNoCross`,
+`CvFeeOnCrossed` (the covers made), `CvSurplusTaken` (the rounding), `CvFillsUnpaid` (the
+orders a cover bought from are not paid: the maker's holdings), and with the gap ignored the
+quiet stream ends in this model's alarm `fault: cover short` where T goes on: interest for
+two years charged at once leaves the group short, and the alarm says so.
+
+NOT COMPARED YET: a whole cover of several groups or several members of a token (how the
+cost and what is left are shared); a whole cover that buys from orders; a cover of quote
+owed that buys from resting bids. A COVER THE MARKET CANNOT SUPPLY: no play fell out of
+this work (the pool supplies any amount under its reserve at a rising price, and a token's
+debt is at most half its reserve, so what fails first there is the group's collateral: the
+alarm `fault: cover short`, not this one).
