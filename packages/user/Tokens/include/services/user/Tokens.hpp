@@ -484,6 +484,35 @@ namespace UserService
       void setIcon(std::uint32_t token_id, psibase::site_files::Handle handle);
       /// Takes the token's icon away. Issuer only.
       void removeIcon(std::uint32_t token_id);
+      /// What the token is, in its issuer's words: three short texts a
+      /// wallet shows beside the token's unique name. `display_name` is at
+      /// most 32 bytes, `description` at most 60 characters (240 bytes),
+      /// `rim` (the words on its coin's rim) at most 16 bytes; each is one
+      /// line (no control character, no line separator). The three are
+      /// given together; an empty one is none. None is unique and none
+      /// is the token's identity. Issuer only.
+      void describe(std::uint32_t token_id,
+                    std::string   display_name,
+                    std::string   description,
+                    std::string   rim);
+      /// Sets the sender's mark: `handle` is the 36 bytes of the content id
+      /// of an image file in the content store, under `setIcon`'s rule (in
+      /// the store, at most 32,768 bytes). A wallet shows it as the back of
+      /// the coins of the tokens the sender issues. Any account, for
+      /// itself.
+      void setMark(psibase::site_files::Handle handle);
+      /// Takes the sender's mark away. Refused where it has none.
+      void removeMark();
+      /// The sender's name for a kind of account it keeps ("Trading
+      /// balance" for kind 16): `kind` is 16 to 255, `name` at most 24
+      /// bytes, one line; empty takes the name away. Any account, for the
+      /// kinds of account it keeps.
+      void nameKind(std::uint8_t kind, std::string name);
+      /// The two tokens a token stands for (a pool's share): `a` and `b`
+      /// are tokens that exist, neither is `token_id`, and they differ.
+      /// Both 0: it stands for none. The issuer's word: the service does
+      /// not hold it true. Issuer only.
+      void setHalves(std::uint32_t token_id, std::uint32_t a, std::uint32_t b);
       /// The issuer names its token, once and for good: a TokenName, made
       /// from its text with `TokenName::fromExact`. Unique for the issuer.
       /// The service refuses only the number 0.
@@ -565,6 +594,11 @@ namespace UserService
       method(cleanLog, n),
       method(setIcon, token_id, handle),
       method(removeIcon, token_id),
+      method(describe, token_id, display_name, description, rim),
+      method(setMark, handle),
+      method(removeMark),
+      method(nameKind, kind, name),
+      method(setHalves, token_id, a, b),
       method(setName, token_id, name),
       method(getName, token_id),
       method(getNamed, issuer, name),

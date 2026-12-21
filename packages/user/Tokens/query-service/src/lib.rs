@@ -41,6 +41,9 @@ mod types;
 
 /// The most ids (or keys) one query takes, and the most rows one list returns.
 pub const MAX_IDS: usize = 100;
+/// The most tokens, issuers or trustees one query of the display data
+/// takes (`tokensDisplay`, `marks`, `kindNames`).
+pub const MAX_DISPLAY: usize = 64;
 /// The page of history returned when neither `first` nor `last` is given.
 pub const DEFAULT_PAGE: i32 = 50;
 /// THE MOST INDEX ENTRIES ONE CALL OF `transfersIn` READS while it leaves
@@ -332,8 +335,10 @@ pub struct TransferPage {
 #[allow(non_snake_case)]
 mod service {
     use crate::pages::{self, connection, cursor};
-    use crate::types::{Activity, AddressRow, Token, TokenStats, Transfer};
-    use crate::{page_size, DEFAULT_PAGE, MAX_IDS, SCAN_BUDGET};
+    use crate::types::{
+        Activity, AddressRow, Halves, NamedKind, Token, TokenDisplay, TokenStats, Transfer,
+    };
+    use crate::{page_size, DEFAULT_PAGE, MAX_DISPLAY, MAX_IDS, SCAN_BUDGET};
     use core::ops::Bound;
     use psibase::services::http_server;
     use psibase::services::token_types::TokenName;
@@ -471,6 +476,15 @@ mod service {
     fn read_stats(chain: &Chain, id: u32) -> Option<TokenStats> {
         let t = chain.token(id)?;
         Some(TokenStats::now(&t.stats, &chain.totals(id)))
+    }
+
+    /// The refusal of a list form of the display data that names more
+    /// keys than one query takes.
+    fn at_most_display(count: usize, what: &str) -> Answer<()> {
+        if count > MAX_DISPLAY {
+            return Err(format!("at most 64 {what} per query"));
+        }
+        Ok(())
     }
 
     /// The refusal of a list form that names more keys than one query takes.
@@ -1380,6 +1394,121 @@ mod service {
                 limit,
             );
             Ok(activity_connection(page, newest_first))
+        }
+
+        /// WHAT THE ISSUERS OF UP TO 64 TOKENS SAY OF THEM, for a wallet
+        /// to show beside each token's unique name: the three texts of
+        /// `describe` and the two halves of `setHalves`. Public. Two
+        /// reads by key for each number asked.
+        ///
+        /// - `ids`: the numbers of the tokens asked about, at most 64;
+        ///   the answer has one entry for each, in this order (a number
+        ///   given twice is answered twice).
+        ///
+        /// Null at a number: its issuer said nothing of it (no words and
+        /// no halves), or there is no such token. NOTHING IN THE ANSWER
+        /// IS UNIQUE OR IS A TOKEN'S IDENTITY: a reader shows it as text
+        /// beside `Token.label`, never in its place. More than 64
+        /// numbers is refused: "at most 64 tokens per query". An empty
+        /// list is answered with an empty list.
+        ///
+        /// A reader that holds this is told when a token's words change
+        /// by the public event `Described` (the token's number alone:
+        /// it asks again) and its halves by `HalvesSet` (the two
+        /// numbers with it).
+        // (These are not members of `Token`: a reader that keeps a
+        // token's details current by folding the service's events can
+        // do so for every member of `Token`, and `Described` does not
+        // carry the words.)
+        fn tokensDisplay(&self, ids: Vec<TokenId>) -> Answer<Vec<Option<TokenDisplay>>> {
+            at_most_display(ids.len(), "tokens")?;
+            let chain = ledger();
+            Ok(ids
+                .into_iter()
+                .map(|id| {
+                    let words = chain.words(id.0);
+                    let halves = chain.halves(id.0);
+                    if words.is_none() && halves.is_none() {
+                        return None;
+                    }
+                    let words = words.unwrap_or_default();
+                    Some(TokenDisplay {
+                        token_id: id,
+                        display_name: words.display_name,
+                        description: words.description,
+                        rim: words.rim,
+                        halves: halves.map(|(a, b)| Halves {
+                            a: TokenId(a),
+                            b: TokenId(b),
+                        }),
+                    })
+                })
+                .collect())
+        }
+
+        /// THE MARKS OF UP TO 64 ACCOUNTS (`setMark`): for each, the
+        /// handle of its image in the content store, which a wallet
+        /// shows as the back of the coins of the tokens the account
+        /// issues. Public. One read by key for each account asked.
+        ///
+        /// - `issuers`: the accounts asked about, at most 64; the answer
+        ///   has one entry for each, in this order.
+        ///
+        /// Null at an account: it has no mark. The scalar `ContentId`,
+        /// as `Token.icon` (the content id's text in a query sent as
+        /// text, its 36 bytes in one sent as pql); what kind of image
+        /// the file is, and whether the store still has it, is not
+        /// known here. More than 64 accounts is refused: "at most 64
+        /// issuers per query". A reader that holds this is kept current
+        /// by the public events `MarkSet` and `MarkRemoved`.
+        fn marks(
+            &self,
+            issuers: Vec<AccountNumber>,
+        ) -> Answer<Vec<Option<psibase::services::token_types::ContentId>>> {
+            at_most_display(issuers.len(), "issuers")?;
+            let chain = ledger();
+            Ok(issuers
+                .into_iter()
+                .map(|issuer| {
+                    chain
+                        .mark(issuer.value)
+                        .map(psibase::services::token_types::ContentId::new)
+                })
+                .collect())
+        }
+
+        /// WHAT UP TO 64 TRUSTEES CALL THE KINDS OF ACCOUNT THEY KEEP
+        /// (`nameKind`): "Trading balance" for an exchange's kind 16.
+        /// Public. One walk of each trustee's names, which are at most
+        /// 240 (the kinds 16 to 255).
+        ///
+        /// - `trustees`: the accounts asked about, at most 64.
+        ///
+        /// The names of the first trustee asked, by kind, then the
+        /// second's, and so on; each entry says whose it is. A trustee
+        /// that named none has no entry (and one given twice is
+        /// answered twice). A NAME IS ITS TRUSTEE'S WORD: a reader shows
+        /// it as text beside the trustee's account name, never as an
+        /// account. More than 64 accounts is refused: "at most 64
+        /// trustees per query". A reader that holds this is kept current
+        /// by the public event `KindNamed` (the name with it; empty: it
+        /// was taken away).
+        fn kindNames(&self, trustees: Vec<AccountNumber>) -> Answer<Vec<NamedKind>> {
+            at_most_display(trustees.len(), "trustees")?;
+            let chain = ledger();
+            Ok(trustees
+                .into_iter()
+                .flat_map(|trustee| {
+                    chain
+                        .kind_names(trustee.value)
+                        .into_iter()
+                        .map(move |(kind, name)| NamedKind {
+                            trustee,
+                            kind: Kind(kind),
+                            name,
+                        })
+                })
+                .collect())
         }
     }
 
