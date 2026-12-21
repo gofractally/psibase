@@ -1562,9 +1562,11 @@ fn a_push_service_s_answers_are_taken_in(mut chain: psibase::Chain) -> Result<()
 
     // NOT TAKEN FROM THIS NODE (401, 403: the key that signed is not the
     // one the browser subscribed under, or the service does not accept
-    // the node): not the device's failure. However often, the device is
-    // not given up; what waited waits again, its turn is given back, and
-    // it is left alone for ten minutes.
+    // the node), FOR A DEVICE THAT TOOK WAKE-UPS BEFORE: not the device's
+    // failure. However often, the device is not given up; what waited
+    // waits again, its turn is given back, and it is left alone for ten
+    // minutes. (For an address that never took one it is the
+    // registrant's: `an_address_that_never_took_a_wake_up_and_is_refused_is_given_up`.)
     let device = register(
         &chain,
         &people.alice,
@@ -1572,6 +1574,10 @@ fn a_push_service_s_answers_are_taken_in(mut chain: psibase::Chain) -> Result<()
         &secret,
         WALLET,
     );
+    operator(&chain, "POST", "/test", Some(json!({ "status": 201 })));
+    hand(&chain, 109, vec![event(WALLET, 0, &[ALICE], b"taken")]);
+    assert_eq!(notices(&pending(&chain, &device, &secret)).len(), 1);
+    assert!(test(&chain)["devices"][0]["takenUnder"].is_u64());
     let denied = |chain: &Chain| figures(chain)["denied"].as_u64().unwrap();
     let denied_before = denied(&chain);
     let failed_before = figures(&chain)["failed"].as_u64().unwrap();
@@ -1590,7 +1596,8 @@ fn a_push_service_s_answers_are_taken_in(mut chain: psibase::Chain) -> Result<()
     let row = &state["devices"][0];
     assert_eq!(row["failed"], 0, "{row}");
     assert_eq!(row["sending"], 0, "{row}");
-    assert_eq!(row["tokens"], 10, "{row}");
+    // (Its turn is given back: what the wake-up it took used is all.)
+    assert_eq!(row["tokens"], 9, "{row}");
     let hold = row["hold"].as_u64().unwrap();
     assert!(hold >= at + 600_000 && hold <= at + 610_000, "{row}");
     assert_eq!(row["look"], hold, "{row}");
@@ -3484,9 +3491,9 @@ fn a_press_opens_only_what_the_device_was_given(
 }
 
 /// WHAT A PUSH SERVICE SAYS, BY ITS KIND. 404 is "gone" as 410 is. 5xx
-/// is the service asking to be left alone: for as long as it says, a
-/// minute if it says no time; the device's turn is given back and what
-/// waited waits again. A redirect is no delivery: the wake-up failed
+/// is the service asking to be left alone: for as long as it says and a
+/// minute at the least, a minute longer after each in a row; the
+/// device's turn is given back and what waited waits again. A redirect is no delivery: the wake-up failed
 /// for what it is, it is not repeated (what it was for is given when
 /// the device next asks), and so many in a row end the device. (Nothing
 /// coming back at all:
@@ -3564,14 +3571,15 @@ fn what_a_push_service_says_is_taken_by_its_kind(
     say(&chain, 500, 30);
     later(&chain, &mut skew, 59_000);
     assert_eq!(sent(&chain).len(), tried);
-    // 500 with a time: that long.
+    // 500 that says half a minute, the second refusal in a row: two
+    // minutes, the least after two (the time it says is shorter).
     later(&chain, &mut skew, 2_000);
     assert_eq!(sent(&chain).len(), tried + 1);
     assert_eq!(figures(&chain)["refused"], 2);
     say(&chain, 201, 0);
-    later(&chain, &mut skew, 29_000);
+    later(&chain, &mut skew, 117_000);
     assert_eq!(sent(&chain).len(), tried + 1);
-    later(&chain, &mut skew, 2_000);
+    later(&chain, &mut skew, 4_000);
     assert_eq!(sent(&chain).len(), tried + 2);
     assert_eq!(figures(&chain)["delivered"], 1);
     assert_eq!(notices(&pending(&chain, &device, &secret)).len(), 1);
@@ -4876,5 +4884,447 @@ fn a_dead_address_removed_and_registered_again_is_tried_no_sooner(
     assert!(look_ends(&chain));
     remove(&chain, &hers);
     assert_eq!(test(&chain)["unproven"][0]["failed"], 1);
+    Ok(())
+}
+/// AN ADDRESS THAT NEVER TOOK A WAKE-UP AND IS REFUSED AS NOT THIS
+/// NODE'S (401, 403) IS THE REGISTRANT'S FAILURE, where the push service
+/// takes what this node signs for others: a browser subscribed under
+/// another key, registered here, is refused at will. It counts toward
+/// giving the device up like any other refusal of the address, whatever
+/// the device asks meanwhile (an address that never took a wake-up proves
+/// nothing by asking), and once given up it costs nothing more. Where
+/// the push service has taken nothing of this node's under its key,
+/// nobody can tell whose failure it is: the device is left alone ten
+/// minutes and kept, and the account's back-off is what bounds the tries.
+#[psibase::test_case(packages("Tokens"))]
+fn an_address_that_never_took_a_wake_up_and_is_refused_is_given_up(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    let mut skew = 0;
+    // (An app nobody answers for: nothing waits for its words.)
+    let ghost = account!("ghost");
+    let mallory = account!("mallory");
+    chain.new_account(mallory).unwrap();
+    chain.start_block();
+    let mallory_s = chain.login(mallory, Wrapper::SERVICE).unwrap();
+    no_app_limit(&chain, json!({ "tries": 3 }));
+    let say = |chain: &Chain, status: u16| {
+        operator(chain, "POST", "/test", Some(json!({ "status": status })));
+    };
+    let registered = |chain: &Chain, device: &str| {
+        test(chain)["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["device"] == device)
+    };
+    let asks = |chain: &Chain, device: &str| {
+        ask(
+            chain,
+            "POST",
+            "/pending",
+            Some(json!({})),
+            &[as_device(device, &secret)],
+        )
+        .status
+    };
+
+    // The push service takes what this node signs: for bob's browser.
+    register(&chain, &people.bob, &format!("{FCM}bob-1"), &secret, ghost);
+    hand(&chain, 100, vec![event(ghost, 0, &[BOB], b"his")]);
+    assert_eq!(figures(&chain)["delivered"], 1);
+
+    // Hers is an address the service takes nothing of this node's for.
+    let hers = register(
+        &chain,
+        &mallory_s,
+        &format!("{FCM}mallory-1"),
+        &secret,
+        ghost,
+    );
+    say(&chain, 403);
+    let base = sent(&chain).len();
+    for round in 0..8u32 {
+        hand(
+            &chain,
+            110 + round,
+            vec![event(ghost, 0, &[mallory], &round.to_le_bytes())],
+        );
+        // (She asks what waits, as her page would.)
+        asks(&chain, &hers);
+        later(&chain, &mut skew, 16 * 60_000);
+    }
+    let tried = sent(&chain).len() - base;
+    let still = registered(&chain, &hers);
+    assert!(
+        tried == 3 && !still,
+        "an address that answered 403 from its first wake-up on, at a push service that takes \
+         this node's wake-ups for others, was sent {tried} wake-ups in 8 tries a quarter of an \
+         hour apart (3 give a device up here), and {}",
+        if still {
+            "is still registered"
+        } else {
+            "was given up"
+        }
+    );
+    assert_eq!(asks(&chain, &hers), 410);
+    let day = figures(&chain);
+    assert_eq!(day["failed"], 3, "{day}");
+    assert_eq!(day["denied"], 0, "{day}");
+
+    // A PUSH SERVICE THAT HAS TAKEN NOTHING OF THIS NODE'S: whose failure
+    // a refusal is, nobody can tell. Kept, left alone ten minutes, not
+    // counted toward giving it up.
+    let hers = register(
+        &chain,
+        &mallory_s,
+        "https://web.push.apple.com/QEmallory",
+        &secret,
+        ghost,
+    );
+    let base = sent(&chain).len();
+    hand(&chain, 130, vec![event(ghost, 0, &[mallory], b"again")]);
+    for _ in 0..4 {
+        later(&chain, &mut skew, 16 * 60_000);
+    }
+    assert_eq!(sent(&chain).len() - base, 5);
+    assert!(registered(&chain, &hers));
+    let state = test(&chain);
+    let row = state["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["device"] == hers.as_str())
+        .unwrap();
+    assert_eq!(row["failed"], 0, "{row}");
+    assert_eq!(row["takenUnder"], Value::Null, "{row}");
+    let day = figures(&chain);
+    assert_eq!(day["denied"], 5, "{day}");
+    assert_eq!(day["failed"], 3, "{day}");
+    Ok(())
+}
+
+/// The operator replaces the key the node's wake-ups are signed with
+/// (x-admin's doors for the vault: the next key is made, then it is the
+/// key).
+fn replace_key(chain: &Chain) {
+    for step in ["prepare", "activate"] {
+        let reply = chain
+            .http(&HttpRequest {
+                host: "x-admin.psibase.io".into(),
+                method: "POST".into(),
+                target: format!("/vault/{step}").into(),
+                contentType: "application/json".into(),
+                headers: Vec::new(),
+                body: json!({ "label": "x-notify.vapid" })
+                    .to_string()
+                    .into_bytes()
+                    .into(),
+            })
+            .unwrap();
+        assert_eq!(
+            reply.status,
+            200,
+            "{step}: {}",
+            String::from_utf8_lossy(&reply.body)
+        );
+    }
+}
+
+/// A DEVICE THAT TOOK A WAKE-UP IS NOT GIVEN UP WHEN ITS PUSH SERVICE NO
+/// LONGER TAKES WHAT THIS NODE SIGNS. The operator replaces the node's
+/// key: the push service refuses (403) what the new key signs for a
+/// browser that subscribed under the old one. That is the node's doing
+/// and not the device's: however often, the device is kept and nothing
+/// is counted against it or its app, and it is left alone ten minutes
+/// each time. (The dock finds the new key and registers again.)
+#[psibase::test_case(packages("Tokens"))]
+fn a_device_that_took_a_wake_up_is_kept_when_the_node_s_key_is_replaced(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    let mut skew = 0;
+    // (An app nobody answers for: nothing waits for its words.)
+    let ghost = account!("ghost");
+    no_app_limit(&chain, json!({ "tries": 2 }));
+    let key = |chain: &Chain| ok(ask(chain, "GET", "/key", None, &[]))["key"].clone();
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        ghost,
+    );
+    hand(&chain, 100, vec![event(ghost, 0, &[ALICE], b"one")]);
+    assert_eq!(figures(&chain)["delivered"], 1);
+    assert_eq!(notices(&pending(&chain, &device, &secret)).len(), 1);
+    let usage =
+        |chain: &Chain| operator(chain, "GET", "/usage?account=alice", None)["apps"][0].clone();
+    let used = usage(&chain);
+
+    let old = key(&chain);
+    replace_key(&chain);
+    assert_ne!(key(&chain), old);
+
+    operator(&chain, "POST", "/test", Some(json!({ "status": 403 })));
+    let base = sent(&chain).len();
+    hand(&chain, 101, vec![event(ghost, 0, &[ALICE], b"two")]);
+    for _ in 0..3 {
+        later(&chain, &mut skew, 601_000);
+    }
+    // Four refusals, where two give a device up.
+    assert_eq!(sent(&chain).len() - base, 4);
+    let day = figures(&chain);
+    assert_eq!(day["denied"], 4, "{day}");
+    assert_eq!(day["failed"], 0, "{day}");
+    let state = test(&chain);
+    let row = &state["devices"][0];
+    assert_eq!(row["device"], device.as_str(), "{state}");
+    assert_eq!(row["failed"], 0, "{row}");
+    assert_eq!(state["notices"][0]["woken"], false, "{state}");
+    assert_eq!(usage(&chain)["sent"], used["sent"]);
+    // The signature the push service refused is the new key's.
+    check_wake_up(
+        &chain,
+        sent(&chain).last().unwrap(),
+        "https://fcm.googleapis.com",
+    );
+
+    // The browser subscribed again, under the new key: taken.
+    operator(&chain, "POST", "/test", Some(json!({ "status": 201 })));
+    later(&chain, &mut skew, 601_000);
+    assert_eq!(figures(&chain)["delivered"], 2);
+    assert_eq!(notices(&pending(&chain, &device, &secret)).len(), 1);
+    Ok(())
+}
+
+/// A PUSH SERVICE THAT REFUSES FOR A TIME (429, 5xx) IS LEFT ALONE A
+/// MINUTE AT THE LEAST, WHATEVER TIME IT SAYS, AND A MINUTE LONGER AFTER
+/// EACH REFUSAL IN A ROW (a quarter of an hour at most; longer where it
+/// says longer). `Retry-After: 0` is not "at once". So a service that
+/// keeps refusing is sent 11 wake-ups in the first hour (in the minutes
+/// 0, 1, 3, 6, 10, 15, 21, 28, 36, 45 and 55) and 4 an hour from then
+/// on; nothing of it is counted against the device or its app; and the
+/// first wake-up it takes ends the count.
+#[psibase::test_case(packages("Tokens"))]
+fn a_push_service_that_refuses_is_left_alone_a_minute_at_the_least_and_longer_each_time(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    let mut skew = 0;
+    // (An app nobody answers for: nothing waits for its words.)
+    let ghost = account!("ghost");
+    no_app_limit(&chain, json!({}));
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        ghost,
+    );
+    operator(
+        &chain,
+        "POST",
+        "/test",
+        Some(json!({ "status": 429, "retryAfterText": "0", "look": false })),
+    );
+    let trace = hand_as(
+        &chain,
+        AccountNumber::new(0),
+        100,
+        now(&chain),
+        vec![event(ghost, 0, &[ALICE], b"one")],
+    );
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    // One look, and whether a wake-up went in it.
+    let goes = |chain: &Chain| {
+        let before = sent(chain).len();
+        let look = look_once(chain);
+        assert!(look.error.is_none(), "{:?}", look.error);
+        sent(chain).len() > before
+    };
+
+    // A LOOK A SECOND FOR 50 SECONDS FROM THE FIRST REFUSAL.
+    let mut seconds: Vec<u32> = Vec::new();
+    for second in 0..=50u32 {
+        if second > 0 {
+            moved(&chain, &mut skew, 1_000);
+        }
+        if goes(&chain) {
+            seconds.push(second);
+        }
+    }
+    assert!(
+        seconds == [0],
+        "a push service that answered 429 with `Retry-After: 0` was sent {} wake-ups in the 50 \
+         seconds from the first (in the seconds {seconds:?})",
+        seconds.len()
+    );
+
+    // A LOOK A MINUTE FOR THE REST OF THE HOUR, the service refusing all.
+    let mut minutes: Vec<u32> = vec![0];
+    moved(&chain, &mut skew, 10_001);
+    for minute in 1..60u32 {
+        if minute > 1 {
+            moved(&chain, &mut skew, 60_000);
+        }
+        if goes(&chain) {
+            minutes.push(minute);
+        }
+    }
+    assert_eq!(minutes, [0, 1, 3, 6, 10, 15, 21, 28, 36, 45, 55]);
+    let day = figures(&chain);
+    assert_eq!(day["refused"], 11, "{day}");
+    assert_eq!(day["failed"], 0, "{day}");
+    // Nothing of it is the device's or the app's.
+    let state = test(&chain);
+    let row = &state["devices"][0];
+    assert_eq!(row["failed"], 0, "{row}");
+    assert_eq!(row["tokens"], 10, "{row}");
+    assert_eq!(state["notices"][0]["woken"], false, "{state}");
+    let usage = operator(&chain, "GET", "/usage?account=alice", None)["apps"][0].clone();
+    assert_eq!(usage["sent"], 0, "{usage}");
+    let service = service_row(&chain, "fcm.googleapis.com");
+    assert_eq!(service["refusals"], 11, "{service}");
+
+    // WHERE IT SAYS LONGER, THAT LONG. Eleven minutes after the eleventh
+    // it says half an hour.
+    operator(
+        &chain,
+        "POST",
+        "/test",
+        Some(json!({ "retryAfterText": "1800", "look": false })),
+    );
+    moved(&chain, &mut skew, 11 * 60_000);
+    assert!(goes(&chain));
+    moved(&chain, &mut skew, 29 * 60_000);
+    assert!(!goes(&chain));
+
+    // THE FIRST WAKE-UP IT TAKES ENDS THE COUNT: a refusal after it is a
+    // minute's again.
+    operator(
+        &chain,
+        "POST",
+        "/test",
+        Some(json!({ "status": 201, "retryAfterText": "", "look": false })),
+    );
+    moved(&chain, &mut skew, 60_001);
+    assert!(goes(&chain));
+    assert_eq!(figures(&chain)["delivered"], 1);
+    assert_eq!(notices(&pending(&chain, &device, &secret)).len(), 1);
+    assert_eq!(service_row(&chain, "fcm.googleapis.com")["refusals"], 0);
+    operator(
+        &chain,
+        "POST",
+        "/test",
+        Some(json!({ "status": 503, "look": false })),
+    );
+    let trace = hand_as(
+        &chain,
+        AccountNumber::new(0),
+        101,
+        now(&chain),
+        vec![event(ghost, 0, &[ALICE], b"two")],
+    );
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    assert!(goes(&chain));
+    let at = now(&chain);
+    let until = service_row(&chain, "fcm.googleapis.com")["refusedUntil"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        until > at + 50_000 && until <= at + 60_000,
+        "{until} at {at}"
+    );
+    Ok(())
+}
+
+/// A PUSH SERVICE THAT REFUSED IS TRIED WITH ONE WAKE-UP WHEN ITS TIME IS
+/// OVER: while what became of that one is not in, no other goes to it.
+/// (On a node the answers come after the look: without this, every
+/// device that is due would be sent to before the first refusal is
+/// back.) Here the one that tries cannot leave, so it stays on its way:
+/// another device of the service is not sent to meanwhile, and is the
+/// one that tries once the first is found not to have left.
+#[psibase::test_case(packages("Tokens"))]
+fn a_push_service_that_refused_is_tried_with_one_wake_up(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    let mut skew = 0;
+    // (An app nobody answers for: nothing waits for its words.)
+    let ghost = account!("ghost");
+    no_app_limit(&chain, json!({}));
+    let hand_now = |chain: &Chain, block: u32, reader: AccountNumber| {
+        let trace = hand_as(
+            chain,
+            AccountNumber::new(0),
+            block,
+            now(chain),
+            vec![event(ghost, 0, &[reader], &block.to_le_bytes())],
+        );
+        assert!(trace.error.is_none(), "{:?}", trace.error);
+    };
+    // Hers is a device the push service answered for; his is new.
+    register(
+        &chain,
+        &people.alice,
+        "https://a.notify.windows.com/w/1",
+        &secret,
+        ghost,
+    );
+    hand(&chain, 100, vec![event(ghost, 0, &[ALICE], b"first")]);
+    assert_eq!(figures(&chain)["delivered"], 1);
+    let his = register(
+        &chain,
+        &people.bob,
+        "https://b.notify.windows.com/w/1",
+        &secret,
+        ghost,
+    );
+    // The service refuses hers for a minute.
+    operator(&chain, "POST", "/test", Some(json!({ "status": 503 })));
+    hand(&chain, 101, vec![event(ghost, 0, &[ALICE], b"second")]);
+    assert_eq!(figures(&chain)["refused"], 1);
+    // From here no socket opens to her host; the service takes his.
+    operator(
+        &chain,
+        "POST",
+        "/test",
+        Some(json!({ "status": 201, "closed": "a.notify.windows.com", "look": false })),
+    );
+    hand_now(&chain, 102, BOB);
+    moved(&chain, &mut skew, 60_001);
+    // Hers is the one that tries, and it does not leave.
+    let before = sent(&chain).len();
+    assert!(look_ends(&chain));
+    for second in 0..50 {
+        if second > 0 {
+            moved(&chain, &mut skew, 1_000);
+        }
+        let look = look_once(&chain);
+        assert!(look.error.is_none(), "{:?}", look.error);
+    }
+    assert_eq!(
+        sent(&chain).len() - before,
+        0,
+        "wake-ups sent to a push service that had refused, in the 50 seconds in which the one \
+         that tries it was still on its way"
+    );
+    // A minute on hers is found not to have left, and his tries.
+    moved(&chain, &mut skew, 12_000);
+    for _ in 0..2 {
+        let look = look_once(&chain);
+        assert!(look.error.is_none(), "{:?}", look.error);
+    }
+    assert_eq!(sent(&chain).len() - before, 1);
+    assert_eq!(figures(&chain)["delivered"], 2);
+    assert_eq!(notices(&pending(&chain, &his, &secret)).len(), 1);
+    assert_eq!(service_row(&chain, "notify.windows.com")["refusals"], 0);
     Ok(())
 }

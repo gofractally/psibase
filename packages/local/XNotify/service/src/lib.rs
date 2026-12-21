@@ -436,6 +436,20 @@ pub mod tables {
         pub apps: Vec<AppUse>,
         /// The service asked to be left alone until then.
         pub refused_until: u64,
+        /// Refusals for a time (429, 5xx) in a row, each of a wake-up
+        /// that was decided after the wait of the one before was over:
+        /// the service is left alone a minute longer after each. The
+        /// first answer that is no such refusal ends the count.
+        pub refusals: u32,
+        /// When the ONE wake-up was decided that tries a service that
+        /// refused, while what became of it is not in: no other goes to
+        /// the service meanwhile (a minute at most). 0: none is on its
+        /// way.
+        pub trying: u64,
+        /// The key of the node's (its epoch in the vault) under which
+        /// the service last took a wake-up (2xx), for any device. None:
+        /// it never took one of this node's.
+        pub taken_under: Option<u32>,
     }
 
     /// A DAY'S FIGURES, for the operator.
@@ -478,7 +492,12 @@ pub mod tables {
         /// Times the vault was locked when a wake-up was due.
         pub locked: u64,
         /// Wake-ups a push service did not take from this node (401,
-        /// 403): the node's key or its name there, not the device.
+        /// 403) that are not counted against a device: the device took
+        /// wake-ups before (the node's key was replaced, or the service
+        /// does not accept the node), or the service never took one of
+        /// this node's under its key. (One for an address that never
+        /// took a wake-up, at a service that takes this node's for
+        /// others, is in `failed`.)
         pub denied: u64,
         /// Calls of the timer that asked an app's server how its events
         /// read, and those of them that no answer came back to (the
@@ -861,11 +880,15 @@ pub mod service {
     /// Notices a device was given that "opened" can still name.
     const GIVEN_KEPT: usize = 64;
     /// How long a device waits after a wake-up that got no answer (that
-    /// long more after each in a row, `UNANSWERED_MOST_MS` at most), and
-    /// how long a push service that refused without a time is left alone.
+    /// long more after each in a row, `UNANSWERED_MOST_MS` at most). AND
+    /// THE LEAST A PUSH SERVICE THAT REFUSED FOR A TIME IS LEFT ALONE,
+    /// whatever time it says (that long more after each refusal in a
+    /// row, `UNANSWERED_MOST_MS` at most; longer where it says longer).
     const RETRY_MS: u64 = 60_000;
     const UNANSWERED_MOST_MS: u64 = 15 * wire::MINUTE_MS;
-    const REFUSED_S: u64 = 60;
+    /// How soon a device is looked at again that waits for the one
+    /// wake-up that tries its push service to be answered.
+    const PROBE_WAIT_MS: u64 = 2_000;
     /// How long after the last wake-up that was not taken, for an
     /// address that never took one, an account's count of them begins
     /// again (`Unproven`).
@@ -1541,6 +1564,7 @@ pub mod service {
         if device.sending != 0 {
             let mut gone = device.clone();
             give_back(&mut gone, device.sending, true, config);
+            probe_over(device, device.sending, config);
             if device.taken_under.is_none() {
                 unproven_failed(device.account, now);
             }
@@ -1824,18 +1848,36 @@ pub mod service {
             }
             Plan::Wake { apps, urgent } => (apps, urgent),
         };
+        // A PUSH SERVICE THAT REFUSED IS TRIED WITH ONE WAKE-UP when
+        // its time is over: while what became of that one is not in (a
+        // minute at most), no other goes to it. (The answers come after
+        // the look: without this every device that is due would be sent
+        // to before the first refusal is back.)
+        let tried = service.refusals > 0
+            && service.trying != 0
+            && now < service.trying.saturating_add(RETRY_MS);
         // AN ADDRESS THAT NEVER TOOK A WAKE-UP WAITS WITH THE ACCOUNT'S
         // OTHERS LIKE IT (`Unproven`): not while the account is left
         // alone after one that was not taken, and one at a time.
         let unproven = device.taken_under.is_none();
+        let until = match unproven {
+            true => unproven_until(device.account),
+            false => 0,
+        };
+        if tried || until > now {
+            let probe = match tried {
+                true => now.saturating_add(PROBE_WAIT_MS),
+                false => 0,
+            };
+            device.look = until.max(probe);
+            devices.put(&device).unwrap();
+            return None;
+        }
         if unproven {
-            let until = unproven_until(device.account);
-            if until > now {
-                device.look = until;
-                devices.put(&device).unwrap();
-                return None;
-            }
             unproven_tried(device.account, now);
+        }
+        if service.refusals > 0 {
+            service.trying = now;
         }
         // Everything the device has goes with this wake-up.
         let notices = NoticeTable::new();
@@ -1958,6 +2000,24 @@ pub mod service {
         if device.taken_under.is_none() {
             unproven_settled(device.account, now);
         }
+        probe_over(&device, at, config);
+    }
+
+    /// A wake-up that was decided at `at` for `device` is over without
+    /// an answer of its push service's: if it was the one that tried a
+    /// service that had refused, another may. Inside a subjective
+    /// transaction.
+    fn probe_over(device: &Device, at: u64, config: &Config) {
+        let name = wire::Endpoint::parse(&device.endpoint)
+            .and_then(|endpoint| service_for(&endpoint, config).ok());
+        let services = ServiceTable::new();
+        let Some(mut row) = name.and_then(|name| services.get_index_pk().get(&name)) else {
+            return;
+        };
+        if row.trying != 0 && row.trying == at {
+            row.trying = 0;
+            services.put(&row).unwrap();
+        }
     }
 
     /// What a push service said to a wake-up (`status`; 0: nothing came
@@ -1999,6 +2059,65 @@ pub mod service {
             _ if unproven => unproven_failed(account, now),
             _ => {}
         }
+        // THE PUSH SERVICE'S SIDE OF IT, kept for the service as one.
+        //
+        // What became of the one wake-up that tried it is in. A refusal
+        // for a time (429, 5xx) is OBEYED FOR AS LONG AS IT SAYS AND
+        // FOR A MINUTE AT THE LEAST (`Retry-After: 0` is not "at
+        // once"), a minute longer after each refusal in a row, a
+        // quarter of an hour at most: so a service that keeps refusing
+        // is sent one wake-up when each wait is over, 11 in the first
+        // hour and 4 an hour from then on. Only an answer to a wake-up
+        // that was decided after the last wait was over counts in that
+        // row or ends it: those that were on their way already are of
+        // the same refusal. And a 2xx says the service takes what the
+        // key that signed it signs.
+        let refusal = matches!(status, 429 | 500..=599);
+        let mut until = now + wire::retry_after_ms(retry_after, 0).max(RETRY_MS);
+        let mut service_takes = false;
+        let name = wire::Endpoint::parse(&device.endpoint)
+            .and_then(|endpoint| service_for(&endpoint, config).ok());
+        if let Some(name) = name {
+            let services = ServiceTable::new();
+            let mut service = services.get_index_pk().get(&name).unwrap_or(Service {
+                name,
+                ..Default::default()
+            });
+            if service.trying != 0 && service.trying == at {
+                service.trying = 0;
+            }
+            let after = at >= service.refused_until;
+            if (200..=299).contains(&status) {
+                service.taken_under = Some(epoch);
+            }
+            service_takes = service.taken_under == Some(epoch);
+            if refusal {
+                if after {
+                    service.refusals = service.refusals.saturating_add(1);
+                }
+                let least = RETRY_MS
+                    .saturating_mul(u64::from(service.refusals.max(1)))
+                    .min(UNANSWERED_MOST_MS);
+                until = now + wire::retry_after_ms(retry_after, 0).max(least);
+                service.refused_until = service.refused_until.max(until);
+            } else if status != 0 && after {
+                service.refusals = 0;
+            }
+            services.put(&service).unwrap();
+        }
+        // WHOSE FAILURE "NOT FROM THIS NODE" (401, 403) IS. Of the
+        // registrant, where the address NEVER TOOK A WAKE-UP, under any
+        // key, AND the push service takes what this key signs for
+        // others: a browser subscribed under another key and registered
+        // here is refused like that at will, and was never this node's
+        // to wake. It counts toward giving the device up, like any
+        // other refusal of the address. Of the node, where the device
+        // took wake-ups before (the operator replaced the key, or the
+        // service stopped accepting the node): not counted. And where
+        // the service has taken nothing this key signed, nobody can
+        // tell: not counted either (the account's back-off bounds the
+        // tries of an address that never took one).
+        let theirs = unproven && service_takes;
         // Not woken after all: what it has waits again.
         let again = |device: &mut Device, at: u64| {
             let notices = NoticeTable::new();
@@ -2047,38 +2166,29 @@ pub mod service {
                 figures(now, |figures| figures.gone += 1);
             }
             // Asked to slow down, or the service is not well: obeyed for
-            // as long as it says. The device's turn and each app's count
-            // are given back: the wake-up goes again, and is counted
-            // then. (The service's minute stays counted: the request
-            // reached it.)
+            // as long as it says, a minute at the least and longer after
+            // each in a row (above). The device's turn and each app's
+            // count are given back: the wake-up goes again, and is
+            // counted then. (The service's minute stays counted: the
+            // request reached it.) Nothing of it is counted against the
+            // device.
             429 | 500..=599 => {
-                let until = now + wire::retry_after_ms(retry_after, REFUSED_S);
-                let name = wire::Endpoint::parse(&device.endpoint)
-                    .and_then(|endpoint| service_for(&endpoint, config).ok());
-                if let Some(name) = name {
-                    let services = ServiceTable::new();
-                    let mut service = services.get_index_pk().get(&name).unwrap_or(Service {
-                        name,
-                        ..Default::default()
-                    });
-                    service.refused_until = service.refused_until.max(until);
-                    services.put(&service).unwrap();
-                }
                 give_back(&mut device, at, false, config);
                 again(&mut device, until);
                 devices.put(&device).unwrap();
                 figures(now, |figures| figures.refused += 1);
             }
-            // THE PUSH SERVICE DID NOT TAKE IT FROM THIS NODE: the key
-            // that signed is not the one the browser subscribed under
-            // (the vault's key was replaced), or the service does not
-            // accept the node. That is not the device's failure and is
-            // not counted toward giving it up, nor the app's: the
-            // device's turn and each app's count are given back, what
-            // waited waits again, the device is left alone for ten
-            // minutes, and the operator sees the count. (The dock finds
-            // a replaced key by `GET /key` and registers again.)
-            401 | 403 => {
+            // THE PUSH SERVICE DID NOT TAKE IT FROM THIS NODE, AND IT IS
+            // NOT THE REGISTRANT'S FAILURE (above): the key that signed
+            // is not the one the browser subscribed under (the vault's
+            // key was replaced), or the service does not accept the
+            // node. That is not counted toward giving the device up,
+            // nor the app's: the device's turn and each app's count are
+            // given back, what waited waits again, the device is left
+            // alone for ten minutes, and the operator sees the count.
+            // (The dock finds a replaced key by `GET /key` and
+            // registers again.)
+            401 | 403 if !theirs => {
                 let until = now + DENIED_MS;
                 give_back(&mut device, at, false, config);
                 again(&mut device, until);
@@ -2087,8 +2197,10 @@ pub mod service {
                 figures(now, |figures| figures.denied += 1);
             }
             // ANSWERED, AND REFUSED FOR WHAT IT IS (a redirect, any other
-            // 4xx): the one answer that counts against the device. It is
-            // not repeated; so many in a row give the device up.
+            // 4xx; and "not from this node" for an address that never
+            // took a wake-up, where the service takes this node's for
+            // others): the one answer that counts against the device.
+            // It is not repeated; so many in a row give the device up.
             _ => {
                 device.failed += 1;
                 device.charged.clear();
@@ -2872,9 +2984,14 @@ pub mod service {
             let last = match devices.get_index_pk().get(&device.id) {
                 Some(mut row) => {
                     // (It asked: it is there, and nothing waits for it
-                    // any more, whatever became of a wake-up on its way.)
+                    // any more, whatever became of a wake-up on its way.
+                    // AN ADDRESS THAT NEVER TOOK A WAKE-UP PROVES NOTHING
+                    // BY ASKING: whoever registered it has its secret,
+                    // and the refusals of its push service stay counted.)
                     row.seen = now;
-                    row.failed = 0;
+                    if row.taken_under.is_some() {
+                        row.failed = 0;
+                    }
                     row.sending = 0;
                     row.charged.clear();
                     row.look = u64::MAX;
@@ -3193,6 +3310,8 @@ pub mod service {
                     "service": service.name,
                     "minute": service.minute.n,
                     "refusedUntil": service.refused_until,
+                    "refusals": service.refusals,
+                    "takenUnder": service.taken_under,
                 })
             })
             .collect();
