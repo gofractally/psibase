@@ -277,6 +277,8 @@ describe("the Bridge screen", () => {
             "0",
             "0x8a2e1f6d00ff10",
         ]);
+        // Each value has its own Copy, named for it.
+        expect($$("button", id("call", sheet())!).map(text)).toEqual(["Copy to", "Copy ETH to send", "Copy data"]);
         // The data is copied whole.
         const copied: string[] = [];
         Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (said: string) => void copied.push(said) } });

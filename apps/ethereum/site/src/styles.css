@@ -322,14 +322,16 @@ input {
     color: var(--text);
     font-weight: 500;
 }
+/* (In a narrow window the value takes the whole line and its Copy goes under it.) */
 .copyable {
     display: flex;
     align-items: center;
-    gap: 10px;
+    flex-wrap: wrap;
+    gap: 6px 10px;
     margin-top: 8px;
 }
 .copyable > div {
-    flex: 1;
+    flex: 1 1 220px;
     min-width: 0;
 }
 .call p {

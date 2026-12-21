@@ -63,7 +63,8 @@ export const Copyable = ({ label, text, testId }: { label: string; text: string;
                 {text}
             </code>
         </div>
-        <Copy text={text} label={`Copy ${label.toLowerCase()}`} />
+        {/* ("Copy data", "Copy to"; a name written in capitals stays so: "Copy ETH to send".) */}
+        <Copy text={text} label={`Copy ${label.replace(/^[A-Z](?=[a-z]|$)/, (first) => first.toLowerCase())}`} />
     </div>
 );
 
