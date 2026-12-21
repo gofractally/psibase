@@ -67,7 +67,7 @@ Built with the package: `/client/client-plugin.wasm` (`client-plugin/`) and `/cl
 ## An app's folder in a user's files (2026-12-11)
 
 An app keeps files for a user in the user's own files, in a folder of its own:
-`@<user>/apps/<app>/…` (the design book's Files page, IP-R15 to R17). The user's own hand
+`@<user>/apps/<app>/…` (the design book's Files page, IP-R15 to IP-R19). The user's own hand
 is not held by any of this: `/apps` is a folder of theirs like any other.
 
 **On chain** (`service/src/apps.rs`; three tables, all new, nothing older is touched):
@@ -92,13 +92,24 @@ what lets a client's host sign it for THAT app's page with no question (below).
 at `/pql-schema` beside the older GraphQL (not migrated yet; a client's host and the node's
 `/graphql` take a text the schema lacks to the older door): `appFolder(user, app)` and
 `appFolders(user)` → `{app, granted, quota, used, byDefault, ended}`. A grant is public,
-like the files.
+like the files. `ids(places: [{account, path}])` → for each place (a path from the top of an
+account's files) the content id of the file or folder there, or null: in the order asked, at
+most 64 places, each a keyed read for each name of its path (no folder is scanned); more
+than 64, or a path that cannot be one, refuses the whole question
+(gofractally/psibase#2914).
 
 **The client plugin** (`ipfs.apps`, `client-plugin/src/apps.rs`). For ANOTHER APP'S PLUGIN
 (the caller is the app: the broker's stamp, never an argument): `app_request(tier, bytes)`,
 `app_usage(tier)`, `app_list(path)`, `app_read(path)`, `app_write(path, bytes)`,
 `app_remove(path)`, `app_read_of(account, path)`. A path is inside the app's folder (`.`
-and `..` are refused). With no grant, `app_request` and `app_write` put ONE question to the
+and `..` are refused). CONTENT IDS, so that an app knows whether what it kept of a folder is
+still what is stored without reading it again: every entry of `app_list` carries its `id`
+(36 bytes; a file's ends in the SHA-256 of its bytes; a FOLDER's is the hash of its entries,
+so it is another id whenever anything under it changed and the same while nothing did);
+`app_list_of(account, path)` lists the same app's folder in another account's files;
+`app_ids_of(places)` answers the ids of up to 64 places `{account, path}` in ONE query
+(`ids`), in the order asked, none where nothing is, and is refused whole where a place
+cannot be one; `app_id_of(account, path)` is the same for one place. With no grant, `app_request` and `app_write` put ONE question to the
 user in this app's own page (`/approve.html`: who asks, for how much, an amount the user can
 change) and answer `needs-user`; a refusal is kept and not asked again. With a grant a
 write is one transaction (`putChunks` if the bytes are new, `setAppPath`), sent under the
