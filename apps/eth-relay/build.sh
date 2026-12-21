@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds the Ethereum relay and puts together the folder to deploy.
 #
-#   ./build.sh          build the relay and its validator; the result is eth-relay.app/
+#   ./build.sh          build the relay, its query service, its validator and
+#                       its client plugin; the result is eth-relay.app/
 #   ./build.sh test     run every test (no node needed)
 #   ./build.sh relayer  build the relayer (offchain/relayer) and the test
 #                       beacon (core's example dev_beacon): native programs,
@@ -61,8 +62,11 @@ test)
     # fixture, tampered copies of it, and saved mainnet evidence; and that
     # the test fixture is what its generator writes now.
     cargo test -p ethrelay-core --features bls
-    # The relay and its validator: on a simulated chain
-    # (service/src/tests.rs).
+    # The client plugin: plain Rust tests, run on this computer. They play
+    # the node, and hold the published schema to what the plugin answers.
+    cargo test -p ethrelay-client-plugin
+    # The relay, its query service and its validator: on a simulated
+    # chain (service/src/tests.rs).
     cargo psibase test -p ethrelay
     exit 0
     ;;
@@ -78,7 +82,13 @@ relayer)
     ;;
 esac
 
-cargo psibase package
+# THE CLIENT PLUGIN. (It links the service's crate, for the events the
+# service says, and so the psibase crate, which needs the WASI target.)
+cargo build --release --target wasm32-wasip1 -p ethrelay-client-plugin
+
+# THE SERVICE, THE QUERY SERVICE AND THE VALIDATOR, as the package the
+# tests install.
+cargo psibase package -p ethrelay-pkg
 package=target/wasm32-wasip1/release/packages/EthRelay.psi
 [ -f "$package" ] || { echo "build.sh: $package was not made" >&2; exit 1; }
 
