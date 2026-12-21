@@ -127,11 +127,6 @@ export class FakePlugin implements BridgePlugin {
     /** A network's picture as the plugin answers it, by its id; none: refused. */
     logos: Record<string, { image: string; content_type: string }> = {};
     relayTo: Record<string, { chain: string; name: string; usable: boolean }> = {};
-    /** The hops the page handed back on the person's press (`proceed`), in order. */
-    proceeded: string[] = [];
-    proceed(need: { hop: string }) {
-        this.proceeded.push(need.hop);
-    }
     /**
      * WHAT THE PLUGIN READS A TYPED TOKEN AS (its one reading: `preview`,
      * `send`, `about`), where a test says: by the text, trimmed and in small
@@ -206,11 +201,13 @@ export class FakePlugin implements BridgePlugin {
         this.calls.push({ method, args: args as Record<string, unknown> });
         const refusal = this.refuse[method];
         if (refusal) {
-            // ANOTHER APP NEEDS THE PERSON: as the library reports it on a page of its own host (`needsUser`). The hop
-            // is the supervisor's and opaque to the page; here it reads as where it leads, so that a test can say so.
-            const needs = /^needs-user: ([a-z][a-z0-9-]*) ([A-Za-z0-9_-]+): /.exec(refusal);
+            // ANOTHER APP NEEDS THE PERSON: as the library reports it, an error named ClientPluginError whose message
+            // begins "needs-user: " (`needsUser` reads the sentence out of it). No hop is carried. `needs` names the
+            // app only, and only for the library as it is until its `proceed` and the hop are taken out (it knows a
+            // need by that field until then); the library after that reads the name and the message alone.
+            const needs = /^needs-user: ([a-z][a-z0-9-]*) [A-Za-z0-9_-]+: /.exec(refusal);
             const error = new Error(refusal);
-            if (needs) Object.assign(error, { name: "ClientPluginError", needs: { app: needs[1], hop: `https://${needs[1]}.chain-a.example/approve.html?request=${needs[2]}&user=${this.user}` } });
+            if (needs) Object.assign(error, { name: "ClientPluginError", needs: { app: needs[1] } });
             throw error;
         }
         const done = <R>(result: R) => result as Methods[K]["result"];

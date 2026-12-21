@@ -126,15 +126,14 @@ window.addEventListener("message", (event: MessageEvent) => {
     const asker = askerOf(event.origin);
     if (!asker || event.origin === window.location.origin) return;
     if (site && site !== event.origin) return;
-    if (asker.through === "home") {
-        const from = dockFrom(event.data);
-        if (from !== null) {
-            app = from;
-            return;
-        }
-        // (Through the dock, only for that network's relay app.)
-        if (app !== "relay") return;
+    // (The one origin that may ask is that network's home page, the dock: it first says which of its apps asks.)
+    const from = dockFrom(event.data);
+    if (from !== null) {
+        app = from;
+        return;
     }
+    // (Through the dock, only for that network's relay app.)
+    if (app !== "relay") return;
     const message = readMessage(event.data);
     if (message?.type === "connect") {
         // (Repeated until answered: taken once.)

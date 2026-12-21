@@ -50,7 +50,11 @@ export default defineConfig({
     base: "./",
     plugins: [oneFile()],
     resolve: {
-        alias: [{ find: "#hooks", replacement: path.resolve(appDirectory, "src/hooks-mock.ts") }],
+        alias: [
+            { find: "#hooks", replacement: path.resolve(appDirectory, "src/hooks-mock.ts") },
+            // (The entries ask the library's `onlyInHome` first, gofractally/psibase#2892: its stand-in for a page opened from disk.)
+            { find: "@psibase/common-lib", replacement: path.resolve(appDirectory, "src/common-lib-mock.ts") },
+        ],
     },
     build: {
         outDir: "mock-dist",

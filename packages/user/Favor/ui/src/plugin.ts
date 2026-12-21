@@ -135,7 +135,6 @@ export interface FavorPlugin {
     state(): PluginState;
     onState(handler: (state: PluginState) => void): () => void;
     onSession(handler: (state: PluginState) => void): () => void;
-    proceed?(need: { hop: string }): void;
 }
 
 /** Lists are read this many rows at a time (the plugin gives at most 50). */
