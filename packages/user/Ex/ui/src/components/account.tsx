@@ -12,7 +12,7 @@ import { type Pending, expiryWords, prices, stopWords, tokensAlike, usePage } fr
 import { Pair, Tok } from "./token";
 import { PoolChart } from "./charts";
 import { RatioBar } from "./form";
-import { MarginPositions, type MarginSheet, OrderLoanRow, cancelRepays, coverCells, marginOf } from "./margin";
+import { CoverRow, MarginPositions, type MarginSheet, OrderLoanRow, cancelRepays, coverCells, marginOf } from "./margin";
 
 export type AccountTab = "orders" | "positions" | "balances" | "lending" | "history" | "pool";
 const MAX_ORDERS = 256;
@@ -218,7 +218,7 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                                 </td>
                                 <td className="act">
                                     {o.claimable > 0n && <button className="mini show-n" data-collect-n={String(o.id)} onClick={(e) => { e.stopPropagation(); void page.act(hooks.claim(o.id), "Collected"); }}>Collect</button>}
-                                    <button className="mini" data-cancel={String(o.id)} disabled={gone} onClick={(e) => { e.stopPropagation(); void cancel(o, repays); }}>Cancel</button>
+                                    <button className="mini" data-cancel={String(o.id)} disabled={gone} onClick={(e) => { e.stopPropagation(); void cancel(o, repays?.words ?? null); }}>Cancel</button>
                                 </td>
                             </tr>
                             {features.margin && <OrderLoanRow order={o} extra={x} market={m} repays={repays} span={7} />}
@@ -475,7 +475,7 @@ function History(props: { tail: Entry[]; /** The newest rows were answered. */ k
                             const m = M(e.market);
                             const t = page.markets.flatMap((x) => [x.base, x.quote]).find((x) => x.id === e.token);
                             const own: ReactNode = t ? <>{amount(e.amount, t.precision)} <Tok t={t} m={m} /></> : String(e.amount);
-                            let amt: ReactNode = own, price = "—", fee: ReactNode = "—", what = WHAT[e.what] ?? e.what, cls = "", under: ReactNode = null; // prettier-ignore
+                            let amt: ReactNode = own, price = "—", fee: ReactNode = "—", what = WHAT[e.what] ?? e.what, cls = ""; // prettier-ignore
                             if (m) {
                                 const px = prices(m), b = <Tok t={m.base} m={m} />, q = <Tok t={m.quote} m={m} />; // prettier-ignore
                                 const both = e.base || e.quote ? <>{e.base ? <>{px.base(e.base)} {b}</> : null}{e.base && e.quote ? " + " : null}{e.quote ? <>{px.quote(e.quote)} {q}</> : null}</> : null;
@@ -493,20 +493,24 @@ function History(props: { tail: Entry[]; /** The newest rows were answered. */ k
                                 else if (e.what === "FORCED_COVER") {
                                     // (margin: the exchange sold some of the collateral to repay some of the loan)
                                     cls = "warn";
-                                    [amt, fee, under] = coverCells(e, m);
+                                    [amt, fee] = coverCells(e, m);
                                 }
                                 // THE PERSON'S PRICE is the average of the trade, by the one text function: never the tape's.
                                 if (e.avg) price = px.text(px.ratio(e.avg));
                             }
                             return (
-                                <tr key={String(e.seq)} data-seq={String(e.seq)} data-final={String(e.final)} data-what={e.what}>
+                                <Fragment key={String(e.seq)}>
+                                <tr data-seq={String(e.seq)} data-final={String(e.final)} data-what={e.what}>
                                     <td className="dim">{shortStamp(e.time)}</td>
-                                    <td className="wrap" style={{ textAlign: "left" }}><span className={"tag " + cls}>{what}</span>{e.what === "PAYOUT" && e.order !== null && <> <span className="dim" data-order>#{String(e.order)}</span></>}{under}</td>
+                                    <td className="wrap" style={{ textAlign: "left" }}><span className={"tag " + cls}>{what}</span>{e.what === "PAYOUT" && e.order !== null && <> <span className="dim" data-order>#{String(e.order)}</span></>}</td>
                                     <td className="hide-n wrap">{m ? <Pair m={m} /> : "—"}</td>
                                     <td className="wrap">{amt}</td>
                                     <td className="hide-n" data-price>{price}</td>
                                     <td className="hide-n dim wrap">{fee}</td>
                                 </tr>
+                                {/* (margin: under a forced cover, what of the loan it repaid) */}
+                                {e.what === "FORCED_COVER" && m && <CoverRow e={e} m={m} span={6} />}
+                                </Fragment>
                             ); // prettier-ignore
                         })}
                     </tbody>
