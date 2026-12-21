@@ -503,6 +503,22 @@ async function states(context, narrow, tag) {
     ok((await w.text("#live")).includes("Not live") && (await w.count("#refresh")) === 1, "a press of Refresh made the view call itself live");
     await done(w, `${tag} busy`);
 
+    // HELD BY THE HOST (the supervisor's host holds this app's updates until the person's next action here, and says
+    // so): Not live, with the host's own words where the badge is, inside the window. Refresh is that next action:
+    // the view is live again, and the words and the button are gone. (The words are the mock's: hooks-dummy.ts.)
+    w = await open(context, "tick=off&show=held", narrow);
+    ok((await w.text("#live .badge")).trim() === "Not live", "a view the host holds is not marked Not live");
+    const why = await w.page.evaluate(() => {
+        const e = document.querySelector("#live #whynot");
+        if (!e) return { text: "", inside: false };
+        const b = e.getBoundingClientRect();
+        return { text: e.textContent, inside: b.width > 0 && b.height > 0 && b.left >= -0.5 && b.top >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5 };
+    });
+    ok(why.text === "updates are on hold until your next action here" && why.inside, `the host's reason is not said, in the window, where the badge is: "${why.text}"`);
+    await w.press("#refresh");
+    await w.until("live again after the person's press, with the reason and Refresh gone", async () => (await w.text("#live")).trim() === "Live" && (await w.count("#whynot")) === 0 && (await w.count("#refresh")) === 0);
+    await done(w, `${tag} held`);
+
     // An order's time comes. The permission is each order's own: the one that has it is cancelled by the app,
     // the one whose permission the person withdrew asks, and nothing is sent for it.
     w = await open(context, "tick=off&show=expiring", narrow);

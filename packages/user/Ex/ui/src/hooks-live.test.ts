@@ -144,6 +144,44 @@ describe("each query of the contract is one prepared live query, and its answer 
         expect(said).toEqual([{ block, live: true }, { block, live: false }]);
     });
 
+    it("the stamp honours the host's state: not live with the host's reason while the host says so, whatever the last answer said, and live again when the host says so", () => {
+        const host = play();
+        const said: H.Stamp[] = [];
+        const stop = hooks.stamp((v) => said.push(v));
+        const block = (cases.stamp.data as { stamp: { block: number } }).stamp.block;
+        // (Before any answer the host's word alone is no stamp: there is no block to say.)
+        host.state({ status: "not live", reason: "the node is at its limit" });
+        host.state({ status: "live", reason: "" });
+        expect(said).toEqual([]);
+        host.answer("stamp", true);
+        expect(said).toEqual([{ block, live: true }]);
+        // THE HOST HOLDS THIS APP'S UPDATES: no answer comes, and the page is told by the host's state alone.
+        const why = "updates are on hold until your next action here";
+        host.state({ status: "not live", reason: why });
+        expect(said.slice(1)).toEqual([{ block, live: false, reason: why }]);
+        // (An answer the plugin calls followed does not make it live meanwhile: the host's word stands.)
+        host.answer("stamp", true);
+        expect(said.slice(2)).toEqual([{ block, live: false, reason: why }]);
+        // LIVE AGAIN when the host says so, with nothing new from the plugin, and the reason gone.
+        host.state({ status: "live", reason: "" });
+        expect(said.slice(3)).toEqual([{ block, live: true }]);
+        expect("reason" in said[3]).toBe(false);
+        // (The connection dropped, "stale": the same, with that reason.)
+        host.state({ status: "stale", reason: "the connection to the node dropped" });
+        host.state({ status: "live", reason: "" });
+        expect(said.slice(4)).toEqual([{ block, live: false, reason: "the connection to the node dropped" }, { block, live: true }]);
+        // (Under a live host the plugin's own word still counts: an answer that is not followed is not live, and no reason is made up for it.)
+        host.answer("stamp", false);
+        expect(said.slice(6)).toEqual([{ block, live: false }]);
+        expect("reason" in said[6]).toBe(false);
+        // (A change of the state that changes none of this says nothing again; nor does anything once the hook is stopped.)
+        host.state({ user: "bob" });
+        expect(said.slice(7)).toEqual([]);
+        stop();
+        host.state({ status: "not live", reason: why });
+        expect(said.slice(7)).toEqual([]);
+    });
+
     it("a market: amounts are whole numbers (bigint), the last price is the exact fraction the plugin printed", () => {
         const market = answered("market", hooks.market(1)).value!;
         const { m, x } = cases.model.last;

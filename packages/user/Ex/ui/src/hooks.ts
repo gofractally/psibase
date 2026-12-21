@@ -20,7 +20,9 @@
 // events into its picture and answers every open query again; nothing here
 // is asked for on a timer. When `Stamp.live` is false the view says "Not
 // live" and the picture is read again only on the person's own action or a
-// navigation. PART 2 is what the confirmed
+// navigation; where the supervisor's host is the one that says so, with its
+// reason (`Stamp.reason`), the view says that reason where it says "Not
+// live". PART 2 is what the confirmed
 // mock shows that plugin.schema does not answer yet; each line says what it
 // is for. PART 3 is stage 2 (margin, lending): shapes of the design
 // (exchange-design.md section 5), answered by the dummy only when its
@@ -71,8 +73,12 @@ export type Ratio = { quote: Quantity; base: Quantity };
 export type RatioInput = Ratio;
 export type Pair = { base: Quantity; quote: Quantity };
 
-/** Every live answer carries these. */
-export type Stamp = { block: number; live: boolean };
+/**
+ * Every live answer carries these. `live` false: nothing arrives by itself now. `reason`: why, in the words of the
+ * supervisor's host where it is the host that says so (the node is at its limit; the connection dropped; this app's
+ * updates are on hold until the person's next action here). There only then: nothing here makes up a reason.
+ */
+export type Stamp = { block: number; live: boolean; reason?: string };
 
 export type TokenInfo = { id: TokenId; name: string | null; precision: number; listable: boolean };
 

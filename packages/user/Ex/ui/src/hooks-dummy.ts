@@ -21,7 +21,12 @@ import { buyRoom, enter, fee as feeOf, poolEntry, sellRoom } from "./lib/pool";
 import { baseCeil, baseFloor, compare, gridRatio, leastTake, minimumBase, parsePrice, quoteCeil, quoteFloor, rank, reach, restsAt, samePrice, step, stopReached, tooSmall } from "./lib/price";
 import { type TakenOf, take } from "./lib/take";
 
-export type Show = "" | "empty" | "signedout" | "busy" | "position" | "risk" | "expiring" | "unread" | "nowallet" | "waiting";
+export type Show = "" | "empty" | "signedout" | "busy" | "held" | "position" | "risk" | "expiring" | "unread" | "nowallet" | "waiting";
+/**
+ * What the supervisor's host says of a page whose app's updates it holds back (`show=held`), as it words it today: the
+ * page shows whatever the host says, where it says "Not live", and reads none of it.
+ */
+export const HELD_WORDS = "updates are on hold until your next action here";
 /** What the node says where the history cannot be read (`show=unread`): shown behind Details, read by nothing. */
 export const UNREAD_WORDS = "the node refused the query (500)";
 export type DummyOptions = {
@@ -214,6 +219,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     let nextSeq = 1000n;
     let nextTx = 1;
     const live = show !== "busy"; // (whether the node follows the subscription: the node's to say)
+    // (`show=held`: the host holds this app's updates until the person's next action here, and says so. Not the node's word: it ends.)
+    let onHold = show === "held";
     const asked = { history: [] as string[] };
     let reads = show !== "nowallet";
     /** Nothing at the exchange, no order, no history. */
@@ -453,7 +460,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
      */
     const held = new Set<Part>();
     function others(...parts: Part[]) {
-        if (live) return changed(...parts);
+        if (live && !onHold) return changed(...parts);
         for (const p of parts) held.add(p);
     }
     const again = (): Part[] => { const parts = [...held]; held.clear(); return parts; }; // prettier-ignore
@@ -470,7 +477,10 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                 const said = user ? apply() || null : "not signed in";
                 const refused = typeof said === "string" ? said : null;
                 if (!refused) block++;
-                changed(...parts, "STAMP", "HISTORY", ...(refused ? [] : again()));
+                // (The person acted here: a host that held this app's updates lets them through, and what was held back is said.)
+                const released = onHold;
+                onHold = false;
+                changed(...parts, "STAMP", "HISTORY", ...(refused && !released ? [] : again()));
                 // (the person's own trade moves the pool as anybody's does: a stop is checked at every change of it)
                 if (!refused) checkStops();
                 done(refused ? { state: "REFUSED", id: null, refused } : { state: "APPLIED", id: "tx" + nextTx++, refused: null, ...(typeof said === "object" ? said : null) });
@@ -798,7 +808,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             const lendable = token === m.base ? m.X : m.Y;
             return rates(market, token, interval, Math.min(last, 500) + 1).filter((r) => before === null || r.time < before).slice(0, Math.min(last, 500)).map((r) => ({ start: r.time, token, rate_ppm: r.rate, borrowed: (lendable * BigInt(r.utilisation)) / 1_000_000n, lendable }));
         }), // prettier-ignore
-        stamp: open<Stamp>(["STAMP"], () => ({ block, live })),
+        stamp: open<Stamp>(["STAMP"], () => (onHold ? { block, live: false, reason: HELD_WORDS } : { block, live })),
         orders: (market) => open<Order[]>(["ORDERS", "SESSION"], () => (user ? orders.filter((o) => market === null || o.market === market).map(publicOrder) : [])),
         stops: (market) => open<Stop[]>(["STOPS", "SESSION", "STAMP"], () => (user ? stops.filter((s) => market === null || s.market === market).map((s) => ({ ...s, watching: live && (s.state === "ARMED" || s.state === "ASK") })) : [])),
         auto_permission: open<boolean>([], () => true),
@@ -996,6 +1006,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             entries.unshift(...unsaid);
             entries.sort((a, b) => (a.seq < b.seq ? 1 : a.seq > b.seq ? -1 : 0));
             unsaid = [];
+            onHold = false;
             changed("STAMP", "HISTORY", ...ALL, ...again());
         },
 

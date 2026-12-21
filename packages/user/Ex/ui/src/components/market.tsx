@@ -47,6 +47,8 @@ export function Strip({ market, stamp, punit, margin, marginMode }: { market: Ma
                 {stamp && !stamp.live ? (
                     <>
                         <span className="badge off"><i />Not live</span>
+                        {/* (Why, where the host said why: its own words, beside the badge. Nothing is made up where it said nothing.) */}
+                        {stamp.reason && <small id="whynot">{stamp.reason}</small>}
                         <button className="ghost" id="refresh" onClick={() => page.hooks.refresh()}>Refresh</button>
                     </>
                 ) : (

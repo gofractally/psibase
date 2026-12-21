@@ -82,9 +82,40 @@ export const hooks: H.ExHooks = {
     candles: (market, interval, last, before) => live<H.Candle[]>(candlesQuery, { market, interval, last, before }, "candles"),
     pool_history: (market, interval, last, before) => live<H.PoolPoint[]>(poolHistoryQuery, { market, interval, last, before }, "poolHistory"),
     rate_history: (market, token, interval, last, before) => live<H.RatePoint[]>(rateHistoryQuery, { market, token, interval, last, before }, "rateHistory"),
-    // (NOT LIVE is no field of the plugin's schema: it is `followed` of the answer, the library's word.)
-    stamp: (handler) =>
-        watch<object, { stamp?: { block: number } }, H.Stamp>(stampQuery, {}, (data, followed) => (data.stamp ? { block: data.stamp.block, live: followed } : undefined), handler),
+    // NOT LIVE is no field of the plugin's schema. It is two words together, both the library's: `followed` of the
+    // answer (the plugin's: the node sends it its events), and THE HOST'S STATE of this page. A host that is not
+    // "live" says so of everything the page shows, whatever the last answer said, and says why ("not live": the node
+    // is at its limit, or the host holds this app's subscriptions until the person's next action here; "stale": the
+    // connection dropped). The stamp is said again when the host's word changes, with no new answer, and is live
+    // again when the host says so and the last answer was followed.
+    stamp: (handler) => {
+        let answered: { block: number; followed: boolean } | undefined;
+        let host: { status: string; reason: string } = plugin().state();
+        const say = () => {
+            if (!answered) return;
+            const why = host.status === "live" || host.status === "starting" ? "" : host.reason;
+            handler({ block: answered.block, live: host.status === "live" && answered.followed, ...(why ? { reason: why } : {}) });
+        };
+        const stops = [
+            watch<object, { stamp?: { block: number } }, { block: number; followed: boolean }>(
+                stampQuery,
+                {},
+                (data, followed) => (data.stamp ? { block: data.stamp.block, followed } : undefined),
+                (value) => {
+                    answered = value;
+                    say();
+                },
+            ),
+            plugin().onState((state) => {
+                const same = state.status === host.status && state.reason === host.reason;
+                host = state;
+                if (!same) say();
+            }),
+        ];
+        return () => {
+            for (const stop of stops) stop();
+        };
+    },
     // ---- the person's picture (nobody signed in: nothing)
     orders: (market) => live<H.Order[]>(ordersQuery, { market }, "orders", [], true),
     stops: (market) => live<H.Stop[]>(stopsQuery, { market }, "stops", []),

@@ -561,6 +561,25 @@ describe("the page", () => {
         expect([doc.querySelector("#acct .empty")?.textContent, doc.querySelector("#acct")?.textContent]).toEqual(["", ""]);
         expect([doc.querySelector("#unread"), doc.querySelector("#notlive"), doc.querySelector("#reread"), doc.querySelector("#hlines"), doc.querySelector("#hresting")]).toEqual([null, null, null, null, null]);
     });
+    it("the host holds this app's updates: where the badge is, Not live with the host's own reason and Refresh; after the person's press, Live, and the reason is gone", async () => {
+        const { HELD_WORDS } = await import("./hooks-dummy");
+        const doc = await page("show=held");
+        const there = () => [doc.querySelector("#live .badge")?.textContent, doc.querySelector("#live #whynot")?.textContent ?? null, !!doc.querySelector("#live #refresh")];
+        expect(there()).toEqual(["Not live", HELD_WORDS, true]);
+        expect(doc.querySelector("#live .badge")?.classList.contains("off")).toBe(true);
+        // (The reason is the badge's own, and nowhere else on the page.)
+        expect((doc.body.textContent ?? "").split(HELD_WORDS).length).toBe(2);
+        await act(async () => (doc.querySelector("#live #refresh") as HTMLButtonElement).click());
+        expect(there()).toEqual(["Live", null, false]);
+        expect(doc.querySelector("#live .badge")?.classList.contains("off")).toBe(false);
+        expect(doc.body.textContent).not.toContain(HELD_WORDS);
+    });
+    it("not live with no reason given (the node at its limit, the plugin's own word): the badge and Refresh, and no words made up beside them", async () => {
+        const doc = await page("show=busy");
+        expect([doc.querySelector("#live .badge.off")?.textContent, doc.querySelector("#whynot"), !!doc.querySelector("#live #refresh")]).toEqual(["Not live", null, true]);
+        await act(async () => (doc.querySelector("#live #refresh") as HTMLButtonElement).click());
+        expect([doc.querySelector("#live .badge.off")?.textContent, doc.querySelector("#whynot"), !!doc.querySelector("#live #refresh")]).toEqual(["Not live", null, true]);
+    });
     it("a network with no market yet says so, with the one thing to do: a new market signed in, Sign in otherwise", async () => {
         let doc = await page("markets=none");
         expect(doc.querySelector("#nomarkets .empty")?.textContent).toBe("No marketsNew market");

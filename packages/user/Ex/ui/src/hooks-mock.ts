@@ -1,10 +1,12 @@
 // THE MOCK'S HOOKS (vite.mock.config.mts, and the tests): the dummy, set up
 // from the address.
 //
-//   ?show=empty | signedout | busy | expiring | unread | nowallet | waiting
-//                                                 states a press does not reach (unread: the history cannot be read;
-//                                                 nowallet: the wallet has not let this app read yet; waiting: an
-//                                                 account with nothing, whose history has not answered yet)
+//   ?show=empty | signedout | busy | held | expiring | unread | nowallet | waiting
+//                                                 states a press does not reach (busy: the node sends no events;
+//                                                 held: the host holds this app's updates until the next action,
+//                                                 and says so; unread: the history cannot be read; nowallet: the
+//                                                 wallet has not let this app read yet; waiting: an account with
+//                                                 nothing, whose history has not answered yet)
 //   ?index=behind | failed                        the person's own trades and payouts are not said until Refresh (the
 //                                                 exchange has not said them; the read of them did not come)
 //   ?markets=none                                 a network with no market yet
