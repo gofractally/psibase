@@ -262,6 +262,11 @@ fn least_handed(
 
 /// OUR market as every stream begins: the first pool, made at `at`, every part of stage 2 open.
 fn our_market(ledger: Ledger, faults: Faults, at: u32) -> Model {
+    our_market_of(ledger, faults, at, (X0, Y0))
+}
+
+/// The same with another pool.
+fn our_market_of(ledger: Ledger, faults: Faults, at: u32, pool: (u64, u64)) -> Model {
     let mut ours = Model::new(ledger);
     ours.faults = faults;
     ours.apply(
@@ -270,8 +275,8 @@ fn our_market(ledger: Ledger, faults: Faults, at: u32) -> Model {
         &Action::CreateMarket {
             base: BASE,
             quote: QUOTE,
-            base_amount: X0,
-            quote_amount: Y0,
+            base_amount: pool.0,
+            quote_amount: pool.1,
             fee_ppm: FEE,
             // The tested model has no short names: none is given here, and the comparison
             // reads nothing of them (nothing to compare, no finding).
@@ -287,12 +292,17 @@ fn our_market(ledger: Ledger, faults: Faults, at: u32) -> Model {
 
 /// OUR ledger as every stream begins: both tokens, every person rich in both.
 fn our_ledger() -> Ledger {
+    our_ledger_of((4, 4), RICH)
+}
+
+/// The same with other decimals (base, quote) and other riches.
+fn our_ledger_of(precisions: (u8, u8), rich: u64) -> Ledger {
     let mut ledger = Ledger::default();
-    for id in [BASE, QUOTE] {
+    for (id, precision) in [(BASE, precisions.0), (QUOTE, precisions.1)] {
         ledger.tokens.insert(
             id,
             Token {
-                precision: 4,
+                precision,
                 flags: flags::LISTABLE,
                 may_proxy: 0,
                 issuer: "issuer".into(),
@@ -302,7 +312,7 @@ fn our_ledger() -> Ledger {
         );
         ledger.accepted.insert(id);
         for who in PEOPLE {
-            ledger.fund(&Address::spot(who), id, RICH, terms::SPOT);
+            ledger.fund(&Address::spot(who), id, rich, terms::SPOT);
         }
     }
     ledger
@@ -312,6 +322,9 @@ struct Both {
     ours: Model,
     t: tm::Market,
     now: u32,
+    /// How far our clock is ahead of the tested model's, whose market is always made at
+    /// second 0: the second ours was made at.
+    ahead: u32,
     /// Our open orders: who, the price's `m`, the side, the order's number.
     orders: Vec<(usize, u64, u8, u64)>,
     /// Each one's balances as the stream began: [ours, tested][who][token].
@@ -450,9 +463,15 @@ impl Both {
     }
 
     fn with(faults: Faults, params: Params) -> Both {
-        let ours = our_market(our_ledger(), faults, 1);
-        let wallets = vec![[RICH, RICH]; PEOPLE.len()];
-        let t = tm::Market::genesis(params, &PEOPLE, &wallets, 0, X0, Y0);
+        Both::with_in(faults, params, &COVER_WORLD)
+    }
+
+    /// Both models as a stream of `world` begins (its opening margin is `covers_in`'s).
+    fn with_in(faults: Faults, params: Params, world: &StreamWorld) -> Both {
+        let ledger = our_ledger_of(world.precisions, world.rich);
+        let ours = our_market_of(ledger, faults, world.start, world.pool);
+        let wallets = vec![[world.rich, world.rich]; PEOPLE.len()];
+        let t = tm::Market::genesis(params, &PEOPLE, &wallets, 0, world.pool.0, world.pool.1);
         assert_eq!(t.p.taker_fee_ppm, FEE as u64, "one fee in both");
         // THE PRICE GRID's mapping, checked on the prices the streams use.
         for m in [512u64, 599, 600, 601, 1023] {
@@ -466,7 +485,8 @@ impl Both {
         let mut b = Both {
             ours,
             t,
-            now: 1,
+            now: world.start,
+            ahead: world.start,
             orders: vec![],
             start: [vec![], vec![]],
             hold: false,
@@ -1091,6 +1111,7 @@ fn leaving_the_pool_agrees_up_to_the_last_collect() {
 /// A step of a margin stream: the model crate's own (`scenarios2::StreamOp`), so that the
 /// cover streams the judge compares are the ones `ex-vec gen` writes as vectors.
 use ex_model::scenarios2::StreamOp as MOp;
+use ex_model::scenarios2::{StreamWorld, COVER_WORLD, PLAY_WORLD};
 
 impl Both {
     /// Both models as a margin stream begins: ours with bit 1 open too, and its clock
@@ -1222,11 +1243,12 @@ impl Both {
             if ours.shares != there.shares {
                 return differ("debt's units", ours.shares, there.shares);
             }
-            // (Our market was made in second 1, the tested one in second 0.)
-            if charged && (ours.rate, ours.rate_time as u64) != (there.rate, there.rate_time + 1) {
+            // (Our market was made in the world's first second, the tested one in second 0.)
+            let since = there.rate_time + self.ahead as u64;
+            if charged && (ours.rate, ours.rate_time as u64) != (there.rate, since) {
                 return Err(format!(
-                    "the {} rate: ours {} since {}, tested {} since {} (and one second)",
-                    NAME[d], ours.rate, ours.rate_time, there.rate, there.rate_time
+                    "the {} rate: ours {} since {}, tested {} since {} (and the {} s ours began after)",
+                    NAME[d], ours.rate, ours.rate_time, there.rate, there.rate_time, self.ahead
                 ));
             }
             if charged && ours.earned != self.t.equity_interest[d] {
@@ -1395,18 +1417,30 @@ fn margin_faults_are_seen() {
 //   exact collateral a unit a cover in part wrote, who stands where, every person's holdings
 //   under the custody allowance, the pool, the fee pots) and the slow average, which goes
 //   with a cover's purchases.
+// - THE DEVIATION: its three stored figures and the deviation, after every step, in a world
+//   whose market is made at a whole sample (the plays'). The tested model's market is always
+//   made at second 0; ours in the cover streams' world at second 1, where the first sample
+//   begins as ruled on 20 Dec and the two variances differ under a deviation at its floor.
 // - NO CHASE: after every step the chase row of each token (the tested model's clock begins
-//   a second before ours) and, after every action, the bands a pool leg pays for each token
-//   handed in: the surcharge's and the no chase bands, the greater at every reserve. A take's
-//   surcharge is the tested model's, and the surcharge pots.
+//   before ours by the second ours was made at) and, after every action, the bands a pool
+//   leg pays for each token handed in: the surcharge's and the no chase bands, the greater
+//   at every reserve. A take's surcharge is the tested model's, and the surcharge pots.
 // - THE CHARGE and THE ROUNDING: one pot and one figure a token here (the fee pot; the debt
 //   row's `residual`), two each there (`fees` and `penalty`; `residual` and `surplus_dust`).
 
 impl Both {
     fn covers(faults: Faults) -> Both {
+        Both::covers_in(faults, &COVER_WORLD)
+    }
+
+    /// The same in any stream's world: the opening margin is set where the world sets one
+    /// (the cover streams: the line's own figure) and is the default where it sets none (the
+    /// plays: 1.25, which the tested model does not have; its own bound for a new loan is
+    /// the weaker, and it files the loan on the step this model filed it on).
+    fn covers_in(faults: Faults, world: &StreamWorld) -> Both {
         let params = Params::r4();
         assert_eq!(params.nochase_window, 600);
-        let mut b = Both::with(faults, params);
+        let mut b = Both::with_in(faults, params, world);
         b.chase = true;
         assert_eq!(
             b.ours.s2.markets[&MK].params.cover.chase_window as u64, 600,
@@ -1415,15 +1449,17 @@ impl Both {
         b.ours
             .apply(1, "ex", &Action::Two(Action2::SetOpen { bits: PARTS | 1 }))
             .expect("margin opens");
-        let mut params = b.ours.s2.markets[&MK].params;
-        params.pos.open_margin_ppm = 1_000_000;
-        b.ours
-            .apply(
-                1,
-                "ex",
-                &Action::Two(Action2::SetParams { market: MK, params }),
-            )
-            .expect("the opening margin");
+        if let Some(ppm) = world.open_margin {
+            let mut params = b.ours.s2.markets[&MK].params;
+            params.pos.open_margin_ppm = ppm;
+            b.ours
+                .apply(
+                    1,
+                    "ex",
+                    &Action::Two(Action2::SetParams { market: MK, params }),
+                )
+                .expect("the opening margin");
+        }
         b.ours
             .apply(1, PEOPLE[0], &Action::Two(Action2::Poke { market: MK }))
             .expect("the first clock step");
@@ -1463,12 +1499,31 @@ impl Both {
         if ours != tested {
             return Err(format!("the slow average: ours {ours}, tested {tested}"));
         }
-        // NO CHASE: the row a cover wrote (the tested model's clock begins a second before
-        // ours).
+        // THE DEVIATION's three stored figures and the deviation itself, where our market
+        // was made at a whole sample as the tested model's always is. (Made between two
+        // samples ours begins its running sum as ruled on 20 Dec, a case the tested model
+        // does not have: the cover streams' world, where the deviation stays at its floor.)
+        if self.ahead % clock::SAMPLE == 0 {
+            let dev = &self.ours.s2.markets[&MK].dev;
+            let ours = (dev.variance, dev.sample, dev.sum, dev.one(2_500));
+            let tested = (
+                self.t.avg.var,
+                self.t.avg.last,
+                self.t.vol_acc,
+                self.t.sigma_q32(),
+            );
+            if ours != tested {
+                return Err(format!(
+                    "the deviation (variance, sample, sum, one deviation): ours {ours:?}, tested {tested:?}"
+                ));
+            }
+        }
+        // NO CHASE: the row a cover wrote (the tested model's clock begins as far before
+        // ours as our market was made after second 0).
         for (d, token, of) in [(tm::BASE, BASE, "base"), (tm::QUOTE, QUOTE, "quote")] {
             let ours = self.ours.s2.margin.chases.get(&(MK, token));
             let ours = ours.map(|c| (c.top, c.low, c.since as u64));
-            let tested = self.t.nc[d].map(|n| (n.top, n.low, n.t0 + 1));
+            let tested = self.t.nc[d].map(|n| (n.top, n.low, n.t0 + self.ahead as u64));
             if ours != tested {
                 return Err(format!(
                     "the chase row of {of} (top, low, since): ours {ours:?}, tested {tested:?}"
@@ -1510,7 +1565,16 @@ fn judge_covers(stream: &[MOp], faults: Faults) -> Result<Vec<(usize, Made)>, St
 
 /// The same, with both models as the stream left them.
 fn run_covers(stream: &[MOp], faults: Faults) -> Result<(Vec<(usize, Made)>, Both), String> {
-    let mut b = Both::covers(faults);
+    run_stream(&COVER_WORLD, stream, faults)
+}
+
+/// A stream of any world through both.
+fn run_stream(
+    world: &StreamWorld,
+    stream: &[MOp],
+    faults: Faults,
+) -> Result<(Vec<(usize, Made)>, Both), String> {
+    let mut b = Both::covers_in(faults, world);
     let mut charged = true;
     let mut all = vec![];
     for (i, op) in stream.iter().enumerate() {
@@ -1791,7 +1855,7 @@ fn far_row_differs(faults: Faults) -> Option<String> {
     b.t.nc[tm::BASE] = Some(tm::NoChase {
         top,
         low,
-        t0: b.now as u64 - 1,
+        t0: (b.now - b.ahead) as u64,
     });
     let row = ex_model::cover::Chase {
         top,
@@ -1916,11 +1980,21 @@ fn driven(v: &Value, faults: Faults) -> Result<Model, String> {
 /// Everything in which this model, driven by the vector of a stream, does not end where the
 /// judge's run of that stream left this model: each line begins with what differs.
 fn vector_ends_elsewhere(name: &str, stream: &[MOp], faults: Faults) -> Vec<String> {
-    file_ends_elsewhere(&format!("cover-stream-{name}"), stream, faults)
+    file_ends_elsewhere(
+        &COVER_WORLD,
+        &format!("cover-stream-{name}"),
+        stream,
+        faults,
+    )
 }
 
-/// The same for any stream's file.
-fn file_ends_elsewhere(name: &str, stream: &[MOp], faults: Faults) -> Vec<String> {
+/// The same for any stream's file, in its world.
+fn file_ends_elsewhere(
+    world: &StreamWorld,
+    name: &str,
+    stream: &[MOp],
+    faults: Faults,
+) -> Vec<String> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../vectors/stage2");
     let file = dir.join(format!("{name}.vec.json"));
     let text = match std::fs::read_to_string(&file) {
@@ -1932,7 +2006,7 @@ fn file_ends_elsewhere(name: &str, stream: &[MOp], faults: Faults) -> Vec<String
         Ok(m) => m,
         Err(e) => return vec![format!("the steps: {e}")],
     };
-    let (_, b) = run_covers(stream, Faults::NONE)
+    let (_, b) = run_stream(world, stream, Faults::NONE)
         .unwrap_or_else(|e| panic!("{name}: the two differ at {e}"));
     let here = &b.ours;
     let mut differ = Vec::new();
@@ -2017,14 +2091,153 @@ fn the_cover_vectors_are_the_streams_the_judge_compares() {
     // The no chase streams' files (`chase-<name>`).
     for (name, stream) in chase_streams() {
         let file = format!("chase-{name}");
-        let differ = file_ends_elsewhere(&file, &stream, Faults::NONE);
+        let differ = file_ends_elsewhere(&COVER_WORLD, &file, &stream, Faults::NONE);
         assert!(differ.is_empty(), "{file}: {}", differ.join("\n"));
-        let differ = file_ends_elsewhere(&file, &stream, Faults::one(Fault::ChaseNotWritten));
+        let differ = file_ends_elsewhere(
+            &COVER_WORLD,
+            &file,
+            &stream,
+            Faults::one(Fault::ChaseNotWritten),
+        );
         assert!(
             differ.iter().any(|d| d.starts_with("the margin book:")),
             "ChaseNotWritten in {file}: not seen in the margin book"
         );
     }
+}
+
+// ----- the plays -----------------------------------------------------------------------------
+
+/// THE PLAYS, defined once in the model crate (`scenarios2::play_streams`): BTC and USD,
+/// every parameter at its default.
+fn play_streams() -> Vec<(&'static str, Vec<MOp>)> {
+    ex_model::scenarios2::play_streams()
+        .iter()
+        .map(|(name, _, stream)| (*name, stream.clone()))
+        .collect()
+}
+
+/// A play through both models: the covers made, with their steps, and both as it left them.
+fn run_play(name: &str, faults: Faults) -> Result<(Vec<(usize, Made)>, Both), String> {
+    let plays = play_streams();
+    let stream = &plays.iter().find(|p| p.0 == name).expect("a play").1;
+    run_stream(&PLAY_WORLD, stream, faults)
+}
+
+/// THE PLAYS AGREE WITH THE TESTED MODEL after every step: all a cover stream compares (the
+/// covers made, the debts, who stands where, every holding, the pool, the pots, the average,
+/// the chase rows, the bands, a take's surcharge) and the deviation's stored figures. What
+/// each play is there to show is said here as its premise.
+#[test]
+fn the_plays_agree_with_the_tested_model() {
+    let mut wrong = vec![];
+    for (name, _) in play_streams() {
+        let (made, b) = match run_play(name, Faults::NONE) {
+            Ok(done) => done,
+            Err(e) => {
+                wrong.push(format!("{name}: the two differ at {e}"));
+                continue;
+            }
+        };
+        let parts = |from: usize, of: usize| {
+            made[from..]
+                .iter()
+                .all(|(_, m)| m.token == of && m.part_ppm > 0)
+        };
+        let who: Vec<u32> = made.iter().map(|(_, m)| m.accounts).collect();
+        let owed = b.ours.s2.margin.debts[&(MK, QUOTE)].sd;
+        let reached = match name {
+            // Six covers in part of the one position, of USD owed; of BTC owed.
+            "long" => made.len() == 6 && parts(0, 1),
+            "short" => made.len() == 6 && parts(0, 0),
+            // The two with one safety margin together, twice; then the third with them.
+            "three" => who == [2, 2, 3, 3] && parts(0, 1),
+            // A day of quiet: ONE cover of a large part (a tenth and more of what the
+            // covered owe), and an hour later only a least one.
+            "sale-1p5" | "sale-3p6" | "sale-10" | "sale-limit" => {
+                made.len() == 2
+                    && parts(0, 1)
+                    && made[0].1.part_ppm >= 100_000
+                    && made[1].1.part_ppm < 100
+            }
+            // The clock stepped every hour: the first hour's cover is as large, and one
+            // follows in each of the twenty-four hours after it.
+            "sale-1p5-hourly" | "sale-3p6-hourly" | "sale-10-hourly" | "sale-limit-hourly" => {
+                made.len() == 25 && parts(0, 1) && made[0].1.part_ppm >= 100_000
+            }
+            // Interest alone: small covers hour after hour, the rate at its top.
+            "interest" => {
+                made.len() == 4
+                    && parts(0, 1)
+                    && made.iter().all(|(_, m)| m.part_ppm < 5_000)
+                    && b.ours.s2.margin.debts[&(MK, QUOTE)].rate
+                        == ex_model::margin::per_year(5_000_000)
+            }
+            // Block after block, thirty-six covers, until nothing is owed.
+            "fast" => made.len() == 36 && made.iter().all(|(_, m)| m.token == 1) && owed == 0,
+            _ => panic!("{name}: a play with no premise"),
+        };
+        if !reached {
+            wrong.push(format!(
+                "{name} does not show what it is there to show: {owed} owed, {made:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // THE DEVIATION'S COMPARISON, seen red: the clock step leaves its figures as they were.
+    let seen = run_play("long", Faults::one(Fault::DeviationNotStepped))
+        .err()
+        .unwrap_or_default();
+    assert!(
+        seen.contains("the deviation (variance, sample, sum, one deviation)"),
+        "the deviation not stepped is seen as: {seen}"
+    );
+}
+
+/// THE PLAY FILES ARE THE PLAYS THE JUDGE COMPARES, as the cover stream files are; and each
+/// file is seen red from a fault planted in the model the file drives: the fault and what
+/// ends elsewhere.
+#[test]
+fn the_play_vectors_are_the_plays_the_judge_compares() {
+    let plays = play_streams();
+    for (name, stream) in &plays {
+        let file = format!("play-{name}");
+        let differ = file_ends_elsewhere(&PLAY_WORLD, &file, stream, Faults::NONE);
+        assert!(differ.is_empty(), "{file}: {}", differ.join("\n"));
+    }
+    let mut wrong = vec![];
+    for (name, fault, says) in [
+        ("long", Fault::CvChargeDropped, "the market:"),
+        ("short", Fault::CvChargeDoubled, "the market:"),
+        ("three", Fault::CvRatioNotWritten, "the market:"),
+        ("sale-1p5", Fault::CvAverageStays, "the market:"),
+        ("sale-1p5-hourly", Fault::CvRatioNoHair, "the market:"),
+        ("sale-3p6", Fault::CvAtPoolPrice, "the market:"),
+        ("sale-3p6-hourly", Fault::CvChargeNotBooked, "the market:"),
+        ("sale-10", Fault::CvCollateralStays, "maker's margin base:"),
+        ("sale-10-hourly", Fault::CvDueSkipped, "the market:"),
+        ("sale-limit", Fault::CvAlwaysWhole, "the market:"),
+        (
+            "sale-limit-hourly",
+            Fault::CvDustNotBooked,
+            "the margin book:",
+        ),
+        ("interest", Fault::CvGapIgnored, "the market:"),
+        // (The last cover of the fastest fall is whole, and leaves her a remnant.)
+        ("fast", Fault::CvSurplusTaken, "taker's margin base:"),
+    ] {
+        let stream = &plays.iter().find(|p| p.0 == name).expect("a play").1;
+        let file = format!("play-{name}");
+        let differ = file_ends_elsewhere(&PLAY_WORLD, &file, stream, Faults::one(fault));
+        let short: Vec<&str> = differ.iter().map(|d| &d[..d.len().min(60)]).collect();
+        if !differ.iter().any(|d| d.starts_with(says)) {
+            wrong.push(format!(
+                "{} in {file}: not seen as `{says}` but as {short:?}",
+                fault.name()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 // ----- margin, part 2: the ladder ---------------------------------------------------------

@@ -124,6 +124,7 @@ pub fn all() -> Vec<(String, Value)> {
     out.extend(proportion_entries());
     out.extend(margins());
     out.extend(covers());
+    out.extend(plays());
     out.extend(surcharge());
     out.extend(grid());
     out
@@ -207,6 +208,50 @@ pub const STREAM_RICH: u64 = 1 << 38;
 /// The pool as a stream begins, base and quote, at a fee of 0.1%.
 pub const STREAM_POOL: (u64, u64) = (1_000_000_000, 150_000_000_000);
 pub const STREAM_MONTH: u32 = 30 * 86_400;
+
+/// The world a stream runs in: the decimals of base and quote, the pool (atoms), what each
+/// person holds of each token, and `openMarginPpm` as it is set when the stream begins
+/// (none: the default stands, a loan opens at 1.25), and the second the market is made
+/// at.
+///
+/// THE SECOND MATTERS for the deviation alone: its samples stand on whole multiples of
+/// `clock::SAMPLE` of chain time, and the tested model's market is always made at one (its
+/// clock begins at 0). A market made between two samples begins its running sum as the
+/// ruling of 20 Dec has it (`clock::Deviation::at`), which the tested model has no case
+/// of: the two then hold different variances from the first price change on, and the bands
+/// differ as soon as the deviation leaves its floor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamWorld {
+    pub precisions: (u8, u8),
+    pub pool: (u64, u64),
+    pub rich: u64,
+    pub open_margin: Option<u32>,
+    pub start: u32,
+}
+/// The cover and no chase streams' world: the opening margin at the line's own figure, so
+/// that a loan can stand near its line. Made at second 1, between two samples: in these
+/// streams the deviation never leaves its floor.
+pub const COVER_WORLD: StreamWorld = StreamWorld {
+    precisions: (4, 4),
+    pool: STREAM_POOL,
+    rich: STREAM_RICH,
+    open_margin: Some(1_000_000),
+    start: 1,
+};
+/// THE PLAYS' WORLD: token 1 stands for BTC (8 decimals), token 2 for USD (4); 1,000 BTC
+/// and 54,000,000 USD in the pool (a price of 54,000) at a fee of 0.1%; every parameter at
+/// its default. Made at second 300, a whole sample: the plays move the price by whole
+/// percents, the deviation leaves its floor, and the judge compares its three figures too.
+pub const PLAY_WORLD: StreamWorld = StreamWorld {
+    precisions: (8, 4),
+    pool: (1_000 * BTC, 54_000_000 * USD),
+    rich: 1 << 41,
+    open_margin: None,
+    start: 300,
+};
+/// One BTC and one USD of the plays' world, atoms.
+pub const BTC: u64 = 100_000_000;
+pub const USD: u64 = 10_000;
 const MAKER: usize = 1;
 const TAKER: usize = 2;
 const LENDER: usize = 3;
@@ -391,56 +436,93 @@ fn stream_file(
     stream: &[StreamOp],
 ) -> (String, Value) {
     let note = format!("{note} (ONE OF THE {family} STREAMS: the judge runs these same steps through this model and the tested model and compares them after every step; the opening margin is set to the line's own figure so that a loan can stand near its line.)");
-    let mut v = s2(file, rules, &note, M).token(1, 4).token(2, 4);
-    v.clock = 1;
+    stream_file_in(&COVER_WORLD, file, rules, &note, stream)
+}
+
+/// A stream's file begun: the tokens, the people, the pool, the opening margin where the
+/// world sets one, the first clock step; all at the world's first second. With it the
+/// parameters set so far.
+fn stream_head(
+    world: &StreamWorld,
+    file: &str,
+    rules: &[&str],
+    note: &str,
+) -> (V, Vec<(&'static str, u64)>) {
+    let mut v = s2(file, rules, note, M)
+        .token(1, world.precisions.0)
+        .token(2, world.precisions.1);
+    v.clock = world.start;
     for who in STREAM_PEOPLE {
-        v = v.fund(who, 1, STREAM_RICH).fund(who, 2, STREAM_RICH);
+        v = v.fund(who, 1, world.rich).fund(who, 2, world.rich);
     }
-    let mut fields = vec![("openMarginPpm", 1_000_000u64)];
+    let mut fields = vec![];
     v = v
-        .step("lp", create(1, 2, STREAM_POOL.0, STREAM_POOL.1, 1000))
-        .same()
-        .step("ex", set_params(1, &fields))
-        .same()
-        .step("lp", poke(1))
+        .step("lp", create(1, 2, world.pool.0, world.pool.1, 1000))
         .same();
+    if let Some(ppm) = world.open_margin {
+        fields.push(("openMarginPpm", ppm as u64));
+        v = v.step("ex", set_params(1, &fields)).same();
+    }
+    (v.step("lp", poke(1)).same(), fields)
+}
+
+/// A stream's step as the action a file holds: who sends it and what. None: a wait.
+fn op_step(
+    op: StreamOp,
+    fields: &mut Vec<(&'static str, u64)>,
+    orders: &mut Vec<(usize, u64)>,
+) -> Option<(&'static str, Step)> {
+    Some(match op {
+        StreamOp::Wait(_) => return None,
+        StreamOp::Poke(who) => (STREAM_PEOPLE[who], poke(1)),
+        StreamOp::Put(who, token, amount) => {
+            (STREAM_PEOPLE[who], mv("toMargin", [1, 2][token], amount))
+        }
+        StreamOp::Out(who, token, amount) => {
+            (STREAM_PEOPLE[who], mv("toSpot", [1, 2][token], amount))
+        }
+        StreamOp::Buy(who, base) => (STREAM_PEOPLE[who], buy_m(base)),
+        StreamOp::Sell(who, base) => (STREAM_PEOPLE[who], sell_m(base)),
+        StreamOp::Take(who, true, base) => (STREAM_PEOPLE[who], take(1, BUY, base, ANY_BUY, 0)),
+        StreamOp::Take(who, false, base) => (STREAM_PEOPLE[who], take(1, SELL, base, ANY_SELL, 0)),
+        StreamOp::Ask(who, m, base) => {
+            orders.push((who, orders.len() as u64 + 1));
+            (STREAM_PEOPLE[who], order(1, 0, SELL, base, (m, 4), 1))
+        }
+        StreamOp::Bid(who, m, base) => {
+            orders.push((who, orders.len() as u64 + 1));
+            (STREAM_PEOPLE[who], order(1, 0, BUY, base, (m, 4), 1))
+        }
+        StreamOp::LeastCover(atoms) => {
+            fields.push(("coverMin", atoms as u64));
+            ("ex", set_params(1, fields))
+        }
+        StreamOp::Line(ppm) => {
+            fields.push(("maintMarginPpm", ppm as u64));
+            ("ex", set_params(1, fields))
+        }
+    })
+}
+
+/// A stream as a vector's steps in its world. Steps with no wait between them are one
+/// block.
+fn stream_file_in(
+    world: &StreamWorld,
+    file: &str,
+    rules: &[&str],
+    note: &str,
+    stream: &[StreamOp],
+) -> (String, Value) {
+    let (mut v, mut fields) = stream_head(world, file, rules, note);
     // The orders resting: their makers claim after every action, as the judge does.
     let mut orders: Vec<(usize, u64)> = vec![];
     for op in stream {
-        let (who, step) = match *op {
-            StreamOp::Wait(secs) => {
-                v.clock += secs;
-                continue;
-            }
-            StreamOp::Poke(who) => (STREAM_PEOPLE[who], poke(1)),
-            StreamOp::Put(who, token, amount) => {
-                (STREAM_PEOPLE[who], mv("toMargin", [1, 2][token], amount))
-            }
-            StreamOp::Out(who, token, amount) => {
-                (STREAM_PEOPLE[who], mv("toSpot", [1, 2][token], amount))
-            }
-            StreamOp::Buy(who, base) => (STREAM_PEOPLE[who], buy_m(base)),
-            StreamOp::Sell(who, base) => (STREAM_PEOPLE[who], sell_m(base)),
-            StreamOp::Take(who, true, base) => (STREAM_PEOPLE[who], take(1, BUY, base, ANY_BUY, 0)),
-            StreamOp::Take(who, false, base) => {
-                (STREAM_PEOPLE[who], take(1, SELL, base, ANY_SELL, 0))
-            }
-            StreamOp::Ask(who, m, base) => {
-                orders.push((who, orders.len() as u64 + 1));
-                (STREAM_PEOPLE[who], order(1, 0, SELL, base, (m, 4), 1))
-            }
-            StreamOp::Bid(who, m, base) => {
-                orders.push((who, orders.len() as u64 + 1));
-                (STREAM_PEOPLE[who], order(1, 0, BUY, base, (m, 4), 1))
-            }
-            StreamOp::LeastCover(atoms) => {
-                fields.push(("coverMin", atoms as u64));
-                ("ex", set_params(1, &fields))
-            }
-            StreamOp::Line(ppm) => {
-                fields.push(("maintMarginPpm", ppm as u64));
-                ("ex", set_params(1, &fields))
-            }
+        let Some((who, step)) = op_step(*op, &mut fields, &mut orders) else {
+            let StreamOp::Wait(secs) = *op else {
+                unreachable!()
+            };
+            v.clock += secs;
+            continue;
         };
         v = v.step(who, step).same();
         for (maker, number) in &orders {
@@ -448,6 +530,529 @@ fn stream_file(
         }
     }
     v.done()
+}
+
+// ----- the plays ---------------------------------------------------------------------------
+//
+// THE PLAYS: what a trader meets, as streams in the plays' world (BTC and USD, every
+// parameter at its default: a loan opens at 1.25). ONE DEFINITION, TWO READERS, as the cover
+// streams: the judge runs each through this model and the tested model and compares them
+// after every step; `ex-vec gen` writes each as `play-<name>`. The notes quote figures that
+// the files hold.
+//
+// A play is BUILT with this model run beside it (no fault planted), because its next step
+// needs a figure the model alone knows: the least of his own a loan needs, the sale that
+// ends at the limit, the hour before a cover. What comes out is a plain list of steps.
+
+/// This model as a stream's steps so far left it.
+#[derive(Clone)]
+struct StreamState {
+    m: crate::Model,
+    now: u32,
+    /// The block of the last step, and its second.
+    block: u32,
+    at: u32,
+    fields: Vec<(&'static str, u64)>,
+    orders: Vec<(usize, u64)>,
+}
+
+impl StreamState {
+    /// One step (not a wait), as the file's runner makes it.
+    fn apply(&mut self, op: StreamOp) -> Result<crate::Outcome, String> {
+        let (who, step) = op_step(op, &mut self.fields, &mut self.orders).expect("an action");
+        let act = crate::vector::action(step.0, &step.1)?;
+        if self.now != self.at {
+            self.block += 1;
+            self.at = self.now;
+        }
+        self.m.at_block(self.block);
+        let (next, out) = self.m.step(self.now, who, &act)?;
+        self.m = next;
+        Ok(out)
+    }
+}
+
+/// A play being written.
+#[derive(Clone)]
+struct Driver {
+    st: StreamState,
+    ops: Vec<StreamOp>,
+}
+
+impl Driver {
+    fn new() -> Driver {
+        let (v, fields) = stream_head(&PLAY_WORLD, "play", &[], "");
+        let st = StreamState {
+            m: v.model(),
+            now: PLAY_WORLD.start,
+            block: 1,
+            at: PLAY_WORLD.start,
+            fields,
+            orders: vec![],
+        };
+        Driver { st, ops: vec![] }
+    }
+    fn wait(&mut self, secs: u32) {
+        self.st.now += secs;
+        self.ops.push(StreamOp::Wait(secs));
+    }
+    /// The next step of the play: it is made, and what it did is answered.
+    fn op(&mut self, op: StreamOp) -> crate::Outcome {
+        let out = self.st.apply(op).unwrap_or_else(|e| {
+            panic!("a play's step {} ({op:?}) is refused: {e}", self.ops.len())
+        });
+        self.ops.push(op);
+        out
+    }
+    /// What these steps (waits among them) would do from now: the state they leave and
+    /// what the last one did. Nothing is kept.
+    fn peek(&self, ops: &[StreamOp]) -> Result<(StreamState, crate::Outcome), String> {
+        let mut st = self.st.clone();
+        let mut last = None;
+        for op in ops {
+            if let StreamOp::Wait(secs) = *op {
+                st.now += secs;
+            } else {
+                last = Some(st.apply(*op)?);
+            }
+        }
+        Ok((st, last.expect("a step")))
+    }
+    fn step_of(&self, who: usize) -> Option<i32> {
+        let key = (STREAM_PEOPLE[who].to_string(), 1);
+        self.st.m.s2.margin.positions.get(&key).map(|p| p.step)
+    }
+    /// All the USD owed, atoms; and the rate it bears.
+    fn usd_owed(&self) -> u64 {
+        let debts = &self.st.m.s2.margin.debts;
+        debts.get(&(1, 2)).map_or(0, |d| (d.sd >> 32) as u64)
+    }
+    fn usd_rate(&self) -> u128 {
+        self.st.m.s2.margin.debts[&(1, 2)].rate
+    }
+}
+
+/// The forced covers an action made.
+fn covers_made(out: &crate::Outcome) -> usize {
+    let made = |e: &&crate::stage2::Event2| {
+        matches!(
+            e,
+            crate::stage2::Event2::Cover(crate::cover::CoverEvent::CoverMade { .. })
+        )
+    };
+    out.more.events.iter().filter(made).count()
+}
+
+/// How often an action's covers took of `who`'s position.
+fn covered(out: &crate::Outcome, who: usize) -> usize {
+    let his = |e: &&crate::stage2::Event2| {
+        matches!(
+            e,
+            crate::stage2::Event2::Cover(crate::cover::CoverEvent::Covered { account, .. })
+                if account == STREAM_PEOPLE[who]
+        )
+    };
+    out.more.events.iter().filter(his).count()
+}
+
+/// The least USD of his own, in multiples of `by` atoms, with which `who`'s margin take is
+/// accepted now; and what the take then borrows. None: no sum up to 16,384 times `by` is
+/// enough.
+fn least_own(d: &Driver, who: usize, take: StreamOp, by: u64) -> Option<(u64, u64)> {
+    let with = |n: u64| {
+        let done = if n == 0 {
+            d.peek(&[take])
+        } else {
+            d.peek(&[StreamOp::Put(who, 1, n * by), take])
+        };
+        done.ok()
+            .map(|(_, out)| out.more.lent.map_or(0, |l| l.borrowed))
+    };
+    const MOST: u64 = 1 << 14;
+    with(MOST)?;
+    let (mut lo, mut hi) = (0, MOST);
+    if with(0).is_some() {
+        hi = 0;
+    }
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if with(mid).is_some() {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    Some((hi * by, with(hi)?))
+}
+
+/// The largest plain take of base (a purchase, or a sale) that the limit lets through whole
+/// now. 0: there is no room.
+fn to_the_limit(d: &Driver, who: usize, buy: bool) -> u64 {
+    let whole = |a: u64| {
+        d.peek(&[StreamOp::Take(who, buy, a)])
+            .is_ok_and(|(_, out)| out.more.take.as_ref().map_or(true, |t| t.stopped == 0))
+    };
+    let (mut lo, mut hi) = (0, d.st.m.markets[&1].x);
+    if whole(hi) {
+        return hi;
+    }
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if whole(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// Hour after hour the other one sells 5 BTC (or buys them): about 1% in the price each
+/// time. Until so many covers were made.
+fn hourly(d: &mut Driver, buy: bool, covers: usize) {
+    let mut made = 0;
+    for _ in 0..80 {
+        if made >= covers {
+            return;
+        }
+        d.wait(3_600);
+        made += covers_made(&d.op(StreamOp::Take(OTHER, buy, 5 * BTC)));
+    }
+    panic!("a play: {made} covers in 80 hours, {covers} looked for");
+}
+
+/// (a) ONE LONG WITH A LOAN. She buys 0.1 BTC and borrows exactly 4,000 USD of what it
+/// costs; then the price falls about 1% an hour until six covers were made.
+fn play_long() -> Vec<StreamOp> {
+    use StreamOp::*;
+    let mut d = Driver::new();
+    let base = BTC / 10;
+    let (_, out) = d.peek(&[Take(OTHER, true, base)]).expect("a purchase");
+    let crate::model::Answer::Take(r) = out.result else {
+        panic!("a take's answer")
+    };
+    d.op(Put(TAKER, 1, r.quote + r.fee - 4_000 * USD));
+    let out = d.op(Buy(TAKER, base));
+    assert_eq!(
+        out.more.lent.map(|l| l.borrowed),
+        Some(4_000 * USD),
+        "she owes 4,000 USD"
+    );
+    hourly(&mut d, false, 6);
+    d.ops
+}
+
+/// (a) THE SAME BORROWER SHORT. She sells 0.1 BTC that she borrows, with the least USD of
+/// her own (in hundreds) beside what the sale brings; then the price rises about 1% an hour
+/// until six covers were made.
+fn play_short() -> Vec<StreamOp> {
+    use StreamOp::*;
+    let mut d = Driver::new();
+    let sell = Sell(TAKER, BTC / 10);
+    let (own, _) = least_own(&d, TAKER, sell, 100 * USD).expect("a short opens");
+    d.op(Put(TAKER, 1, own));
+    d.op(sell);
+    hourly(&mut d, true, 6);
+    d.ops
+}
+
+/// One opens a long: `base` BTC bought with the least USD of his own, in multiples of
+/// `by`, with which the loan opens. None: no loan of that size is accepted (the debt
+/// limit). What he put in.
+fn open_long(d: &mut Driver, who: usize, base: u64, by: u64) -> Option<u64> {
+    let buy = StreamOp::Buy(who, base);
+    let (own, _) = least_own(d, who, buy, by)?;
+    if own > 0 {
+        d.op(StreamOp::Put(who, 1, own));
+    }
+    d.op(buy);
+    Some(own)
+}
+
+/// What a BTC bought on a loan at 1.25 borrows, about: four fifths of 54,000 USD.
+const A_BTC_BORROWS: u64 = 43_200 * USD;
+
+/// One round of a loan: `he` buys `size` BTC with `own` USD more of his own, and the other
+/// one sells the same BTC in the same second, so that the price stands where it stood.
+fn round(d: &mut Driver, he: usize, size: u64, own: u64) {
+    if own > 0 {
+        d.op(StreamOp::Put(he, 1, own));
+    }
+    d.op(StreamOp::Buy(he, size));
+    d.op(StreamOp::Take(OTHER, false, size));
+}
+
+/// LOANS IN ROUNDS, the borrowers in turn, each round of at most 15 BTC with the least of
+/// his own (in hundreds of USD), until `target` USD are owed in all.
+fn lend_out(d: &mut Driver, who: &[usize], target: u64) {
+    for n in 0..100 {
+        let left = target.saturating_sub(d.usd_owed());
+        let size = (15 * BTC).min((left as u128 * BTC as u128 / A_BTC_BORROWS as u128) as u64);
+        if size < BTC / 100 {
+            return;
+        }
+        let he = who[n % who.len()];
+        let (own, _) = least_own(d, he, StreamOp::Buy(he, size), 100 * USD).expect("a round");
+        round(d, he, size, own);
+    }
+    panic!("a play: the loans do not end");
+}
+
+/// LOANS TO THE DEBT LIMIT (half the pool's USD), three borrowers. The more is owed in
+/// all, the more of his own a loan needs, and a step holds only so much debt: so each puts
+/// in BTC of his own first (`own`, a fifth more, a fifth more again: a step each), and then
+/// they buy 20 BTC a round in turn, all of it on loans, until under 58,000 USD are left
+/// to the limit. None: a round is refused.
+fn lent_to_the_limit(d: &Driver, who: &[usize; 3], own: u64) -> Option<Driver> {
+    let mut d = d.clone();
+    for (he, part) in who.iter().zip([100, 120, 144]) {
+        d.op(StreamOp::Put(*he, 0, own / 100 * part));
+    }
+    let limit = PLAY_WORLD.pool.1 / 2;
+    for n in 0..60 {
+        let left = limit.saturating_sub(d.usd_owed());
+        let size = (20 * BTC).min((left as u128 * BTC as u128 / (58_000 * USD) as u128) as u64);
+        if size < BTC {
+            return Some(d);
+        }
+        let buy = StreamOp::Buy(who[n % 3], size);
+        d.peek(&[buy]).ok()?;
+        d.op(buy);
+        d.op(StreamOp::Take(OTHER, false, size));
+    }
+    None
+}
+
+/// The same with the least BTC of their own, in tens, with which no round is refused.
+fn lend_to_the_limit(d: &mut Driver, who: &[usize; 3]) {
+    let with = |tens: u64| lent_to_the_limit(d, who, tens * 10 * BTC);
+    let (mut lo, mut hi) = (0, 600);
+    assert!(
+        with(hi).is_some(),
+        "a play: 6,000 BTC of his own are not enough"
+    );
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if with(mid).is_some() {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    *d = with(hi).expect("found");
+}
+
+/// The price falls about 1% an hour (the other one sells a two-hundredth of the pool's BTC:
+/// 5 BTC at first) for as long as nothing would fall due in the hour after: when this
+/// returns no cover is due, and the next such fall would bring one.
+fn fall_to_the_point(d: &mut Driver) {
+    use StreamOp::*;
+    for _ in 0..300 {
+        let fall = Take(OTHER, false, d.st.m.markets[&1].x / 200);
+        let (_, out) = d
+            .peek(&[Wait(3_600), fall, Wait(3_600), Poke(OTHER)])
+            .expect("two hours on");
+        if covers_made(&out) > 0 {
+            return;
+        }
+        d.wait(3_600);
+        assert_eq!(
+            covers_made(&d.op(fall)),
+            0,
+            "a play: a cover before the point"
+        );
+    }
+    panic!("a play: no cover in 300 hours of falling");
+}
+
+/// (b) THREE BORROWERS. Ann buys 0.2 BTC and Bea 0.1, each with the least of her own with
+/// which the loan opens: the same safety margin. Cyd buys 0.2 BTC with about 6% more of
+/// his own than Ann. Then the price falls about 1% an hour until Cyd was covered twice.
+fn play_three() -> Vec<StreamOp> {
+    use StreamOp::*;
+    let mut d = Driver::new();
+    let ann = open_long(&mut d, TAKER, BTC / 5, 100 * USD).expect("ann's loan");
+    open_long(&mut d, MAKER, BTC / 10, 50 * USD).expect("bea's loan");
+    assert_eq!(d.step_of(MAKER), d.step_of(TAKER), "the same safety margin");
+    d.op(Put(LENDER, 1, ann * 106 / 100));
+    d.op(Buy(LENDER, BTC / 5));
+    assert_ne!(d.step_of(LENDER), d.step_of(TAKER), "truly safer");
+    let mut his = 0;
+    for _ in 0..80 {
+        if his >= 2 {
+            return d.ops;
+        }
+        d.wait(3_600);
+        his += covered(&d.op(Take(OTHER, false, 5 * BTC)), LENDER);
+    }
+    panic!("a play: cyd is covered {his} times in 80 hours");
+}
+
+/// (c) THE LARGE FORCED SALE, up to the fall: three borrowers owe `target` USD in all, each
+/// at the least of his own, on one step (None: they owe all the debt limit allows, a step
+/// each); the price falls about 1% an hour to just above the first point;
+/// then, in ONE block, the largest sale the speed limit lets through whole.
+fn sale_head(target: Option<u64>) -> Driver {
+    let mut d = Driver::new();
+    match target {
+        Some(target) => {
+            lend_out(&mut d, &[TAKER, MAKER, LENDER], target);
+            let steps = [TAKER, MAKER, LENDER].map(|w| d.step_of(w));
+            assert!(
+                steps[0] == steps[1] && steps[1] == steps[2],
+                "one step: {steps:?}"
+            );
+        }
+        None => lend_to_the_limit(&mut d, &[TAKER, MAKER, LENDER]),
+    }
+    fall_to_the_point(&mut d);
+    d.wait(3_600);
+    let most = to_the_limit(&d, OTHER, false);
+    let out = d.op(StreamOp::Take(OTHER, false, most));
+    assert_eq!(covers_made(&out), 0, "a play: a cover before the fall");
+    d
+}
+
+/// (c) After the fall NOBODY ACTS FOR A DAY; then one clock step, and another an hour
+/// later. Or, beside it, somebody steps the clock EVERY HOUR of those twenty-five.
+fn play_sale(target: Option<u64>, hourly: bool) -> Vec<StreamOp> {
+    use StreamOp::*;
+    let mut d = sale_head(target);
+    if hourly {
+        for _ in 0..25 {
+            d.wait(3_600);
+            d.op(Poke(OTHER));
+        }
+    } else {
+        d.wait(86_400);
+        let out = d.op(Poke(OTHER));
+        assert!(covers_made(&out) > 0, "a play: the day's first step covers");
+        d.wait(3_600);
+        d.op(Poke(OTHER));
+    }
+    d.ops
+}
+
+/// (d) INTEREST ALONE AT THE TOP RATE, the price standing still. One with 2,000 BTC of his
+/// own borrows 40% of the pool's USD (he buys 20 BTC twenty times, the other one selling
+/// them back): the lent part is far above the rate's target, and with a clock step a day
+/// the rate climbs to its top. Then Ann buys 0.1 BTC with the least of her own, to the
+/// dollar. A clock step a day while nothing of hers falls due the day after, then one an
+/// hour: the first cover, and three hours more.
+fn play_interest() -> Vec<StreamOp> {
+    use StreamOp::*;
+    let mut d = Driver::new();
+    d.op(Put(LENDER, 0, 2_000 * BTC));
+    for _ in 0..15 {
+        d.op(Buy(LENDER, 20 * BTC));
+        d.op(Take(OTHER, false, 20 * BTC));
+    }
+    let top = crate::margin::per_year(crate::margin::PositionParams::default().rate_ceiling_ppm);
+    for day in 0.. {
+        if d.usd_rate() >= top {
+            break;
+        }
+        assert!(day < 60, "a play: the rate is not at its top in 60 days");
+        d.wait(86_400);
+        d.op(Poke(OTHER));
+    }
+    open_long(&mut d, TAKER, BTC / 10, USD).expect("ann's loan");
+    for (step, most) in [(86_400, 400), (3_600, 30)] {
+        for n in 0.. {
+            assert!(n < most, "a play: no cover of hers");
+            let (_, out) = d.peek(&[Wait(step), Poke(OTHER)]).expect("a clock step");
+            if covered(&out, TAKER) > 0 {
+                break;
+            }
+            d.wait(step);
+            d.op(Poke(OTHER));
+        }
+    }
+    for _ in 0..4 {
+        d.wait(3_600);
+        d.op(Poke(OTHER));
+    }
+    assert!(d.usd_rate() >= top, "a play: the rate left its top");
+    d.ops
+}
+
+/// (e) THE FASTEST FALL. Ann buys 0.1 BTC with the least of her own, to the dollar. The
+/// price falls about 1% an hour to just above her point. Then a block every ten seconds
+/// for twenty minutes, and in each the other one sells all that the speed limit lets
+/// through whole (a clock step where that is under a thousandth of a BTC). An hour after
+/// the last, one clock step more.
+fn play_fast() -> Vec<StreamOp> {
+    use StreamOp::*;
+    let mut d = Driver::new();
+    open_long(&mut d, TAKER, BTC / 10, USD).expect("ann's loan");
+    fall_to_the_point(&mut d);
+    for block in 0..120 {
+        d.wait(if block == 0 { 3_600 } else { 10 });
+        let most = to_the_limit(&d, OTHER, false);
+        if most >= BTC / 1_000 {
+            d.op(Take(OTHER, false, most));
+        } else {
+            d.op(Poke(OTHER));
+        }
+    }
+    d.wait(3_600);
+    d.op(Poke(OTHER));
+    d.ops
+}
+
+/// The plays: name, what it shows, the steps. Built once a process.
+pub fn play_streams() -> &'static [(&'static str, String, Vec<StreamOp>)] {
+    static PLAYS: std::sync::OnceLock<Vec<(&'static str, String, Vec<StreamOp>)>> =
+        std::sync::OnceLock::new();
+    PLAYS.get_or_init(|| {
+        let mut plays = vec![
+            ("long", "PLAY (a), LONG. One buys 0.1 BTC at 54,000 and borrows exactly 4,000 USD of what it costs. Then another sells 5 BTC an hour, about 1% in the price each time. In the hour in which the average price passes her point a first part of her BTC is sold to pay back part of the loan (events 13 and 15; her event 10), and again in each hour after it, six times in all.".to_string(), play_long()),
+            ("short", "PLAY (a), SHORT. The same borrower sells 0.1 BTC that she borrows, with the least USD of her own, in hundreds, with which the loan opens. Then another buys 5 BTC an hour, about 1% in the price each time. In the hour in which the average price passes her point a first part of her USD buys BTC back, and again in each hour after it, six times in all.".to_string(), play_short()),
+            ("three", "PLAY (b), THREE BORROWERS. Taker buys 0.2 BTC and maker 0.1, each with the least USD of their own with which the loan opens (in hundreds, in fifties): the same safety margin, one owing twice the other. Lender buys 0.2 BTC with 6% more of his own than taker: a safer step. Then another sells 5 BTC an hour, about 1% in the price each time. The two with the same safety margin are covered together, each by what he owes (event 13 names both, an event 15 each); the safer one later and alone; until he was covered twice.".to_string(), play_three()),
+        ];
+        // (c) The pool's reserve of USD is 54,000,000.
+        for (name, target, owed) in [
+            ("sale-1p5", Some(810_000 * USD), "1.5% of the pool's USD (810,000)"),
+            ("sale-3p6", Some(1_944_000 * USD), "3.6% of the pool's USD (1,944,000)"),
+            ("sale-10", Some(5_400_000 * USD), "10% of the pool's USD (5,400,000)"),
+            ("sale-limit", None, "ALL THE DEBT LIMIT ALLOWS (half the pool's USD)"),
+        ] {
+            let loans = if target.is_some() {
+                format!("Taker, maker and lender owe {owed} between them, each at the least USD of his own (in hundreds) with which his loan opens: they bought BTC in turn, at most 15 at a time, another selling the same BTC back each time.")
+            } else {
+                format!("Taker, maker and lender owe {owed} between them. The more is owed in all, the more of his own a loan needs, and one step holds only so much: each first puts in BTC of his own (the least, in tens, with which no round is refused; the second a fifth more, the third a fifth more again), then they buy 20 BTC a round in turn, all of it on loans, another selling the same BTC back each time.")
+            };
+            let head = format!("THE LARGE FORCED SALE. {loans} Then that other sells a two-hundredth of the pool's BTC an hour, about 1% in the price each time, to just above the first point; and then, in ONE block, the largest sale the speed limit lets through whole.");
+            plays.push((name, format!("PLAY (c), {head} NOBODY ACTS FOR A DAY: the first clock step after it makes every cover that fell due meanwhile (the step before the last), and a clock step an hour later shows what is left to do."), play_sale(target, false)));
+            let hourly = match name {
+                "sale-1p5" => "sale-1p5-hourly",
+                "sale-3p6" => "sale-3p6-hourly",
+                "sale-10" => "sale-10-hourly",
+                _ => "sale-limit-hourly",
+            };
+            plays.push((hourly, format!("PLAY (c), {head} SOMEBODY STEPS THE CLOCK EVERY HOUR for twenty-five hours: the same fall as in play-{name}, beside it."), play_sale(target, true)));
+        }
+        plays.push(("interest", "PLAY (d), INTEREST ALONE AT THE TOP RATE, the price standing still. Lender puts in 2,000 BTC of his own and buys 20 BTC twenty times on loans, another selling them back: 40% of the pool's USD is lent, far above the rate's target, and with a clock step a day the rate climbs to its top (500% a year). Then taker buys 0.1 BTC with the least USD of her own, to the dollar. A clock step a day while nothing of hers falls due the day after, then one an hour: her first cover, and three hours more.".to_string(), play_interest()));
+        plays.push(("fast", "PLAY (e), THE FASTEST FALL. Taker buys 0.1 BTC with the least USD of her own, to the dollar. Another sells a two-hundredth of the pool's BTC an hour, about 1% in the price each time, to just above her point. Then a block every ten seconds for twenty minutes, and in each that other sells all that the speed limit lets through whole. An hour after the last block, one clock step more.".to_string(), play_fast()));
+        plays
+    })
+}
+
+/// The plays as files, `play-<name>`.
+fn plays() -> Vec<(String, Value)> {
+    play_streams()
+        .iter()
+        .map(|(name, note, stream)| {
+            let note = format!("{note} (ONE OF THE PLAYS: the judge runs these same steps through this model and the tested model and compares them after every step. Token 1 stands for BTC, 8 decimals; token 2 for USD, 4 decimals. The pool begins with 1,000 BTC and 54,000,000 USD; every parameter is at its default; the market is made at second 300, a whole sample of the deviation, as the tested model's market always is.)");
+            stream_file_in(
+                &PLAY_WORLD,
+                &format!("play-{name}"),
+                &["CV1", "CV2", "CV3"],
+                &note,
+                stream,
+            )
+        })
+        .collect()
 }
 
 /// Forced covers (margin, part 3). The rule names: CV1 when a cover is made, CV2 how much

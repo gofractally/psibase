@@ -9947,3 +9947,227 @@ named check by hand, by the judge (`interest`, `quiet`) and by the cover stream 
 THE FILES THAT MOVED: `cover-stream-loan` (its last sale pays the charge: fee 1,011,
 surcharge 16, event 9, the pots); the ten files with a row gained the `chase` read in
 `final`; `chase-again` gained its last three steps; three new files.
+
+## 20 Dec, 22:16: THE PLAYS
+
+What a trader meets, play by play. One market throughout: BTC against USD, a pool of
+1,000 BTC and 54,000,000 USD (a price of 54,000), a fee of 0.1%, every setting as shipped.
+Every figure below is held by the file named under its play, and the same steps run through
+the tested model give the same figures to the last decimal. In the files Ann is `taker`,
+Bea `maker`, Cyd `lender`, and the trader who moves the price `other`.
+
+A FORCED SALE, in four lines. It is triggered by the ten-minute average price, not by the
+last trade. It sells a part: enough to bring the borrower back to safety at the average as
+it then stands. It costs the market's fee of 0.1% and a charge of 0.1% of what is sold.
+The loan is paid back with exactly what the sale brings: in every play below the lenders
+(the pool) get back in full what each forced sale covers, and nothing is written off.
+
+THREE THINGS THE PLAYS SHOW that a trader would not guess. (1) The more is owed in all,
+the more of his own a new loan needs: 1.25 is the least only while little is owed (plays
+c and d). (2) After a sharp fall it makes almost no difference whether the market is
+touched an hour later or a day later: the average follows a fall within ten minutes, and
+the first forced sale after that is nearly all of it (play c). (3) In the fastest fall
+the market allows, a borrower at the least margin keeps nothing (play e).
+
+(a) ONE LONG WITH A LOAN, the price falling 1% an hour. Ann buys 0.1 BTC for 5,400.54 USD
+and a fee of 5.41: 1,405.95 USD of her own and a loan of 4,000 USD. Another trader sells
+5 BTC every hour, about 1% in the price each time. For 26 hours nothing happens to her.
+In hour 27, at an average of 42,297, the first forced sale: 0.0119 BTC sold (12% of her
+BTC), 502.33 USD paid back. Then one every hour: 0.0141 BTC for 589.98 USD, 0.0118 for
+488.51, 0.0098 for 404.80, 0.0082 for 335.70, 0.0069 for 278.62. After the sixth, at a
+price of 40,133, she holds 0.0372 BTC (worth 1,495 USD) and owes 1,400.41 USD. In all
+0.0627 BTC were sold and 2,599.94 USD paid back; it cost her 0.000063 BTC in fees and
+0.000063 BTC in charges (2.60 USD each).
+The lenders: 4,000 USD lent; 2,599.94 back from the six sales; 1,400.41 owed, interest
+included.
+File: `vectors/stage2/play-long.vec.json`.
+
+THE SAME BORROWER SHORT, the price rising 1% an hour. Ann puts in 1,800 USD and sells
+0.1 BTC that she borrows, for 5,399.46 USD; the fee of 0.0001 BTC is borrowed too, so she
+owes 0.1001 BTC and holds 7,199.46 USD. Another trader buys 5 BTC every hour. In hour
+23, at an average of 68,157, the first forced purchase: 624.77 USD of hers buy back
+0.0092 BTC (9% of what she owes), and a charge of 0.62 USD. Then one every hour: 0.0195
+BTC for 1,347.71 USD, 0.0154 for 1,077.17, 0.0122 for 859.42, 0.0096 for 684.48, 0.0075
+for 544.23. After the sixth, at a price of 73,008, she holds 2,056.53 USD and owes
+0.0267 BTC (worth 1,949 USD). In all 5,137.79 USD bought back 0.0734 BTC; 5.13 USD of
+that were fees, and 5.14 USD of charges came on top.
+The lenders: 0.1001 BTC lent; 0.0734 back from the six purchases; 0.0267 owed.
+File: `vectors/stage2/play-short.vec.json`.
+
+(b) THREE BORROWERS, two with the same safety margin and one safer. Ann buys 0.2 BTC with
+2,800 USD of her own and a loan of 8,012.97. Bea buys 0.1 BTC with 1,400 USD of her own
+and a loan of 4,008.11: half of Ann in everything. Cyd buys 0.2 BTC with 2,968 USD of
+his own, 6% more than Ann, and a loan of 7,851.46. The price falls 1% an hour. Borrowers
+with about the same safety margin are covered together, each by what he owes:
+- hour 27 (average 42,326): Ann and Bea. 1,482.18 USD paid back: Ann 987.99 (0.0234 BTC
+  sold), Bea 494.19 (0.0117 BTC), 12% of each. Cyd is not touched.
+- hour 28: Ann and Bea again. Ann 1,172.88 USD (0.0280 BTC), Bea 586.68 (0.0140 BTC).
+- hour 29 (average 41,578): now Cyd too, and from here the three together, 17% of each:
+  Ann 974.34 USD, Bea 487.37, Cyd 1,307.18 (0.0315 BTC).
+- hour 30: Ann 810.03 USD, Bea 405.18, Cyd 1,086.74.
+Cyd's 6% more of his own bought him two hours, 2% in the price. At the end, at a price of
+40,853: Ann holds 0.1054 BTC against 4,068.07 USD borrowed and not yet paid back, Bea
+0.0527 BTC against 2,034.86, Cyd 0.1421 BTC against 5,457.75.
+The lenders: 19,872.55 USD lent; 8,312.59 back from the four sales; 11,561.72 owed,
+interest included.
+File: `vectors/stage2/play-three.vec.json`.
+
+(c) THE LARGE FORCED SALE. Three borrowers hold BTC bought on loans, each with the least
+of his own that the market accepted for it. The price falls 1% an hour until it stands
+just above their point. Then the worst one block can do: one sale of about 28 BTC, which
+the speed limit lets through at 4.87% under the price before it (the seller pays 0.92% of
+it on top of the fee). Then nobody touches the market for a day. The first person who
+does sets off the forced sale, all of it at once:
+
+| owed in all | their own, put in | they hold | sold at once (with the charge) | paid back | the sale moves the price | left |
+|---|---|---|---|---|---|---|
+| 809,983 USD, 1.5% of the pool's USD | 328,900 USD | 20.52 BTC | 12.06 BTC, 58.8% of it | 491,097 USD, 60.6% of the debt | 41,246 to 40,392, down 2.1% | 8.46 BTC, 318,900 USD owed |
+| 1,943,969 USD, 3.6% | 911,000 USD | 51.24 BTC | 18.61 BTC, 36.3% | 761,191 USD, 39.2% | 41,660 to 40,333, down 3.2% | 32.63 BTC, 1,182,830 USD owed |
+| 5,400,456 USD, 10% | 3,731,300 USD | 163.62 BTC | 29.05 BTC, 17.8% | 1,189,497 USD, 22.0% | 42,077 to 40,004, down 4.9% | 134.57 BTC, 4,211,529 USD owed |
+| 26,967,962 USD, the debt limit (half the pool's USD) | 2,220.4 BTC | 2,699.02 BTC | 22.06 BTC, all from the least safe of the three: 2.9% of his 770 BTC | 1,064,091 USD, 11.8% of his debt | 49,359 to 47,345, down 4.1% | 2,676.97 BTC, 25,908,399 USD owed |
+
+Every one of these was paid back in full with what the sale brought. An hour later a
+further touch finds only a remnant to do (3 USD, 7 USD, 84 USD, 751 USD).
+Why the larger loans lose the smaller share: the more is owed in all, the more of his own
+each loan needed (41% of the loan in the first row, 69% in the third), and the earlier
+the forced sale begins, while it is still small against what the pool can take. At the
+debt limit the three had to hold 2,699 BTC against 27 million USD, four times the loans,
+and still the first of them is touched after a fall of only 8.6% from 54,000: with half
+the pool's USD lent out, the market begins to take loans back early and in small parts.
+The fall before the sale, for the first row: 22 hours of 1% (54,000 to 43,360), then the
+one block (43,360 to 41,246) in hour 23, the touch in hour 47.
+The lenders, first row: 809,983 USD owed before; 491,100 back; 318,897 owed after. Last
+row: 26,967,962 owed before; 1,064,842 back; 25,908,257 owed after.
+Files: `vectors/stage2/play-sale-1p5.vec.json`, `play-sale-3p6.vec.json`,
+`play-sale-10.vec.json`, `play-sale-limit.vec.json`.
+
+THE SAME FALL WITH SOMEBODY TOUCHING THE MARKET EVERY HOUR. It changes almost nothing,
+because the average has followed the fall within the first ten minutes:
+
+| owed in all | first hour after the fall | each hour after | 25 hours, 25 sales | the quiet day, 2 sales |
+|---|---|---|---|---|
+| 809,983 USD | 12.02 BTC sold, 490,285 USD back | 618 USD in the second hour, less each hour | 491,014 USD back | 491,100 USD back |
+| 1,943,969 USD | 18.54 BTC, 759,153 USD | 1,523 USD, then less | 760,970 USD | 761,197 USD |
+| 5,400,456 USD | 28.88 BTC, 1,183,812 USD | 2,771 USD, then less | 1,189,013 USD | 1,189,582 USD |
+| 26,967,962 USD | 21.87 BTC, 1,056,164 USD | 2,831 USD, then less | 1,069,599 USD | 1,064,842 USD |
+
+To soften a forced sale the market has to be touched inside those ten minutes, while the
+average is still on its way down (play e shows what that looks like).
+Files: `vectors/stage2/play-sale-1p5-hourly.vec.json`, `play-sale-3p6-hourly.vec.json`,
+`play-sale-10-hourly.vec.json`, `play-sale-limit-hourly.vec.json`.
+
+(d) INTEREST ALONE AT THE TOP RATE, the price standing still. The rate climbs while more
+than about a tenth of the pool's USD is lent. A large borrower with 2,000 BTC of his own
+borrows 16,904,274 USD, 31% of the pool's USD, and buys 300 BTC with it. The rate begins
+at 5% a year; with the market touched once a day it is 16% after one day, 52% after two,
+and at its top of 500% a year on the fourth day. There it stays.
+A loan cannot open at 1.25 in this market: with so much owed, Ann, who buys 0.1 BTC on
+day 4 (5,406 USD with the fee), needs 3,503 USD of her own and can borrow 1,902.95.
+The price does not move. Interest at 500% a year adds 1.4% a day to what everybody owes.
+Her first forced sale comes 8 days and 11 hours after she opened: 0.000073 BTC sold,
+3.95 USD paid back, 0.2% of her debt. From then on about 4.20 USD every hour, as long as
+the market is touched every hour (play f shows the same when nobody touches it). After
+three more hours she holds 0.0997 BTC.
+The lenders: 17,017,896 USD owed when she opened; 19,137,869 owed 8 days and 15 hours
+later, all of the difference interest; her four sales paid back 16.57 USD.
+File: `vectors/stage2/play-interest.vec.json`.
+
+(e) THE FASTEST FALL. Ann buys 0.1 BTC with 1,379 USD of her own and a loan of 4,026.95.
+The price falls 1% an hour for 23 hours, to 42,938, just above her point. Then the
+fastest fall the market allows: one sale of 28.4 BTC takes the price to 40,845 in one
+block, and in every block after it (one every ten seconds, for twenty minutes) somebody
+sells all the speed limit lets through, about 0.48 BTC, 0.08% in the price each time.
+Her first forced sale comes 110 seconds into the fall: 0.0143 BTC sold, 576.51 USD paid
+back, 14% of her position. Ten seconds later 0.0161 BTC for 651.13 USD (19% of what was
+left), then 0.0132 for 531.26, 0.0107 for 432.38, and so on, every block about a fifth of
+what is left. After 36 forced sales, 8 minutes and 40 seconds after the first, the loan
+is paid back in full (4,027.27 USD with interest) and she is left with 0.00000381 BTC of
+her 0.1. Fees 0.0001 BTC, charges 0.0001 BTC. In the twenty minutes the price went from
+42,938 to 37,010.
+The lenders: 4,026.95 USD lent, 4,027.27 back, nothing owed. She lost what she put in.
+File: `vectors/stage2/play-fast.vec.json`.
+
+(f) THE QUIET MARKET. (The usual test market here, not BTC: a pool of 100,000 base and
+15,000,000 quote, a price of 150, and loans that open at their point's own figure.) Sam
+sold 50 borrowed base with 600 quote of his own beside the proceeds; Lee bought 50 base
+with borrowed quote and 4.05 base of his own. The price does not move at all.
+If somebody touches the market once a month: interest brings Sam to his point on day 358,
+and each forced purchase takes about 2% of his position.
+If nobody touches it for two years: the first person who acts settles everything that
+fell due meanwhile, each at its own moment. Sam is found to have reached his point on day
+56, not 358, because interest ran the whole time at the rate standing when the quiet
+began; his forced purchase is 63.7% of his position at once. Lee: day 143, 60.4% of his
+position. Sam again on day 728, for the least size (1.0001 base). Nobody lost: every one
+was paid in full. How much of a position a quiet market sells depends on when somebody
+next acts; the gentle 2% need the market to be touched.
+Files: `vectors/stage2/cover-stream-interest.vec.json` (monthly),
+`vectors/stage2/cover-stream-quiet.vec.json` (two years).
+
+## 20 Dec, 22:16: THE PLAYS: HOW THEY ARE HELD (for the builders; the section above is the trader's)
+
+EACH PLAY IS A STREAM, as the cover streams are: `scenarios2::play_streams()` (name, note,
+steps). ONE DEFINITION, TWO READERS: `ex-vec gen` writes each as
+`vectors/stage2/play-<name>.vec.json`; the judge runs each through this model and T and
+compares after every step (`the_plays_agree_with_the_tested_model`), and checks that each
+file ends where its run ends (`the_play_vectors_are_the_plays_the_judge_compares`).
+A play is BUILT with this model run beside it, no fault planted, because its next step
+needs a figure the model alone knows (the least of his own a loan needs; the sale that
+ends at the speed limit; the hour before a cover): `Driver`, `least_own`, `to_the_limit`,
+`fall_to_the_point`, `lend_out`, `lend_to_the_limit`. What comes out is a plain list of
+steps; nothing of the builder is in a file.
+
+THE PLAYS' WORLD (`PLAY_WORLD`): token 1 with 8 decimals for BTC, token 2 with 4 for USD;
+the pool 1,000 BTC and 54,000,000 USD; every parameter at its default, so a loan opens at
+the 1.25, which T does not have (the judge files T's loan on the step ours filed, as in
+every stream); each person holds 2^41 atoms of each token; THE MARKET IS MADE AT SECOND
+300.
+
+WHY SECOND 300, and what the first judge run showed. With the plays' market made at
+second 1, as the cover streams' is, play `long` DIFFERED from T at its second hourly sale:
+the surcharge in the take's fee, ours 71,323 atoms, T 70,417. The cause is neither model.
+The deviation's samples stand on whole multiples of 300 s of chain time in both. T's
+market is always made at second 0. A market made between two samples begins its running
+sum as the ruling of 20 Dec has it (`clock::Deviation::at`), a case T does not have: after
+the first clock step the stored variances were ours 48,822,682,680 and T 49,149,274,068
+(the first sample's change counted for 299 of its 300 seconds, and a second change of one
+300th). In the cover and no chase streams the deviation never leaves its floor, so the
+bands agree there; a play moves the price 1% an hour, the deviation leaves the floor, and
+the bands differ. So `StreamWorld` gained `start`; the plays' world is made at a whole
+sample, the tested case; the judge keeps T at 0 and ours `start` seconds ahead (the chase
+row's `since` and the rate's time add `start`, where they added one second).
+
+THE JUDGE NOW COMPARES THE DEVIATION in a world made at a whole sample: its three stored
+figures and one deviation, after every step. Seen red: `DeviationNotStepped` in `long`
+("the deviation (variance, sample, sum, one deviation)").
+
+WHAT EACH PLAY IS THERE TO SHOW (the judge's premise): `long`, `short` six covers in part
+of the one position; `three` the covers name 2, 2, 3, 3 positions; `sale-*` two covers,
+the first of a tenth and more of what the covered owe, the second under a ten-thousandth;
+`sale-*-hourly` twenty-five, the first as large; `interest` four covers under half a
+percent with the rate at its ceiling; `fast` thirty-six covers and nothing owed at the end.
+
+THE PLANTED FAULT THAT MAKES EACH FILE RED (one each is pinned; no new fault was planted
+for a figure): `play-long` CvChargeDropped; `play-short` CvChargeDoubled; `play-three`
+CvRatioNotWritten; `play-sale-1p5` CvAverageStays; `play-sale-1p5-hourly` CvRatioNoHair;
+`play-sale-3p6` CvAtPoolPrice; `play-sale-3p6-hourly` CvChargeNotBooked; `play-sale-10`
+CvCollateralStays (the borrowers' rows); `play-sale-10-hourly` CvDueSkipped;
+`play-sale-limit` CvAlwaysWhole; `play-sale-limit-hourly` CvDustNotBooked (the margin
+book); `play-interest` CvGapIgnored; `play-fast` CvSurplusTaken (her remnant after the
+last, whole cover). NOT REACHED: CvAfterAction leaves `play-fast` as it is (each block's
+cover is made due by the average, which moved before the block's own sale).
+
+THREE THINGS OF THE MODEL THE PLAYS MADE PLAIN, all as T has them:
+- A LOAN'S OPENING TEST COUNTS ALL THAT IS OWED. The least of his own grows with the debt
+  in the market: in `sale-10` the three end on step -120 where `sale-1p5` ends on -138; in
+  `interest`, with 31% of the reserve lent, 0.1 BTC needs 3,503 USD of her own. So play
+  (d) as asked ("a position opened at 1.25" under the top rate) does not exist: the rate
+  stays at its top only while the lent part is above the target, and then no loan opens
+  at 1.25. The play shows the least the model accepts there.
+- A STEP HOLDS ONLY SO MUCH (T `level_cap`): `step full` met the builder twice (one
+  borrower at 38% of the reserve; three on one step toward the limit). The debt limit is
+  reached by three borrowers a step each, with BTC of their own put in first.
+- THE AVERAGE'S TEN MINUTES decide a forced sale's size after a one-block fall; an hourly
+  touch finds what a daily one finds.
+
+NO EXISTING FILE MOVED with this commit (the cover and no chase world stays at second 1
+here; it is moved to a whole sample in the commit after this one).
