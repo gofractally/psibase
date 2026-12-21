@@ -34,6 +34,11 @@
 //     "still" (they have stood for `ms`: live again). From its making
 //     nothing has stood still yet: the first word is "still".
 //
+// THE TIMER IS OF THE ALLOWED KIND, AND THE ONLY ONE: it bounds the wait
+// after the person's own view changed. When it runs out the buttons are
+// made live and nothing else happens: nothing is read, asked or sent
+// because time passed.
+//
 // The clock, the window and the timer are handed in (`StandingParts`):
 // one clock for a page, and a test plays all three.
 
