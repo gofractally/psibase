@@ -1193,8 +1193,6 @@ async fn read_team_once(team: &Joined, user: &str) -> Result<Option<bool>> {
         .iter()
         .map(|account| (account.clone(), held_file(team, account)))
         .collect();
-    // (Who is named is named in the order of the accounts' numbers, never of their texts.)
-    failed.sort_by_key(|account| fold::number(account));
     let mut again = false;
     let changed = held_mut(&user, &team.id, |held| {
         // THE PERSON'S OWN FILE WAS STORED WHILE THIS READ: its answer is not applied (it holds of that file
@@ -1873,11 +1871,6 @@ async fn read_conversation_once(
             (theirs_held.0, theirs_held.1, false)
         }
     };
-    // WHAT IS HELD WAS CHANGED WHILE THIS READ: its answer is not applied (it is read again), and the device
-    // is not told the files' rows for nothing.
-    if direct_changes(&team.id, peer) != began {
-        return Ok(None);
-    }
     // THE FILES' ROWS ON THE DEVICE, of each file whose folder was listed: after the parts they speak of, each
     // part by its id (as of a member's file of the team).
     for (listed, (from, to), parts, folder) in [
@@ -1891,7 +1884,9 @@ async fn read_conversation_once(
     }
     let mut again = false;
     let changed = held_mut(&user, &team.id, |held| {
-        // (Changed while the rows were written: as above.)
+        // WHAT IS HELD WAS CHANGED WHILE THIS READ: its answer is not applied (it is read again). (The device
+        // was told the files' rows all the same. Each is true by itself: the id that came with its list, and
+        // each part by its content's id.)
         if held.direct_changes.get(peer).copied().unwrap_or(0) != began {
             again = true;
             return None;
