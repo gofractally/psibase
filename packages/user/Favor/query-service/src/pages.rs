@@ -103,6 +103,22 @@ pub struct Rows<K, T> {
     pub more: bool,
 }
 
+impl<K, T> Rows<K, T> {
+    /// The same page with each row made into what is answered, by
+    /// something that can fail: the first failure is the page's (a field
+    /// that cannot say one of its rows says none of them).
+    pub fn each<N, E>(self, mut node: impl FnMut(T) -> Result<N, E>) -> Result<Rows<K, N>, E> {
+        Ok(Rows {
+            more: self.more,
+            rows: self
+                .rows
+                .into_iter()
+                .map(|(key, row)| Ok((key, node(row)?)))
+                .collect::<Result<_, E>>()?,
+        })
+    }
+}
+
 /// One page out of two sorted runs of the same list. `a` and `b` each give
 /// their rows IN THE DIRECTION OF READING (ascending keys, or descending
 /// when `from_end`), from the cursor on. Rows are taken from whichever run
@@ -605,5 +621,36 @@ mod tests {
             page(Some(3), None, None, Some(5)),
             (vec![6, 7], true, false)
         );
+    }
+
+    /// A page whose rows are made into what is answered by something that
+    /// can fail: all of them, in order, with what the page said of "more";
+    /// or the first failure, and then no row.
+    #[test]
+    fn a_page_one_of_whose_rows_cannot_be_said_fails_whole() {
+        let rows = || Rows {
+            rows: vec![(1u64, 10u64), (2, 20), (3, 30)],
+            more: true,
+        };
+        assert_eq!(
+            rows().each(|row| Ok::<_, &str>(row + 1)),
+            Ok(Rows {
+                rows: vec![(1, 11), (2, 21), (3, 31)],
+                more: true
+            })
+        );
+        let mut asked = Vec::new();
+        assert_eq!(
+            rows().each(|row| {
+                asked.push(row);
+                if row == 20 {
+                    Err("the second cannot be said")
+                } else {
+                    Ok(row)
+                }
+            }),
+            Err("the second cannot be said")
+        );
+        assert_eq!(asked, [10, 20], "nothing is asked past the failure");
     }
 }

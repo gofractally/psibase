@@ -308,10 +308,21 @@ pub fn tie_of(row: TieRow) -> api::Tie {
     }
 }
 
+/// An entry's kind: one of the seven numbers (`favor_core::entry::Kind`).
+/// Any other number is not an answer of the favor service's, and is
+/// refused: nothing is read as an entry of some other kind.
+fn a_kind<'de, D: serde::Deserializer<'de>>(value: D) -> std::result::Result<u8, D::Error> {
+    let number = u8::deserialize(value)?;
+    favor_core::entry::Kind::of_number(number)
+        .map(|kind| kind.number())
+        .ok_or_else(|| serde::de::Error::custom(favor_core::entry::NO_SUCH_KIND))
+}
+
 #[derive(Deserialize)]
 pub struct EntryRow {
     id: String,
     /// The kind's number.
+    #[serde(deserialize_with = "a_kind")]
     kind: u8,
     unit: u16,
     peer: Option<String>,
@@ -526,6 +537,27 @@ mod tests {
                 end_cursor: "c4".into()
             }
         );
+    }
+
+    /// An entry's kind is one of the seven numbers: an answer that has
+    /// any other is refused, and is not read as an entry of some kind.
+    #[test]
+    fn an_entry_of_no_kind_is_refused() {
+        let history = |kind: u32| {
+            format!(
+                r#"{{"data":{{"history":{{"edges":[{{"cursor":"c1","node":{{"id":"1","kind":{kind},"unit":840,"peer":"bob","amount":5,"from":"bob","to":null,"received":5,"sent":0,"earned":0,"memo":"","time":7}}}}],"pageInfo":{{"hasNextPage":false,"hasPreviousPage":false,"startCursor":"c1","endCursor":"c1"}}}}}}}}"#
+            )
+        };
+        for kind in 1..=7 {
+            let page = history_of(&data(history(kind).as_bytes()).unwrap(), 0).unwrap();
+            assert_eq!(u32::from(page.edges[0].node.kind), kind);
+        }
+        for kind in [0, 8, 200, 255, 256] {
+            assert!(
+                history_of(&data(history(kind).as_bytes()).unwrap(), 0).is_err(),
+                "{kind}"
+            );
+        }
     }
 
     #[test]

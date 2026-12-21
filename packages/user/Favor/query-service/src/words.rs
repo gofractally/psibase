@@ -9,7 +9,7 @@
 //! Nothing here reads a table, and nothing here reads a note.
 
 use favor::{capacity, Line, Receipt};
-use favor_core::entry::Kind;
+use favor_core::entry::{Kind, NO_SUCH_KIND};
 use psibase::AccountNumber;
 
 /// A tie between you and a peer in one unit, in the unit's smallest steps.
@@ -91,34 +91,34 @@ pub struct Told {
 }
 
 /// What the receipt says to its owner. Its kind is the one stored: the
-/// note has no part in it.
-pub fn told(receipt: &Receipt) -> Told {
-    let kind = Kind::of_number(receipt.kind);
+/// note has no part in it. A stored number that no kind has is an error
+/// ([`NO_SUCH_KIND`]): the service writes the seven kinds and no other,
+/// so such a row is not told as anything.
+pub fn told(receipt: &Receipt) -> Result<Told, &'static str> {
+    let kind = Kind::of_number(receipt.kind).ok_or(NO_SUCH_KIND)?;
     let (peer, amount) = match kind {
         // The one a favor was shown to has its size as what reached
         // them, and what was put on their side as what went on.
         Kind::ShownToYou | Kind::InviteShownToYou => (receipt.outgoing, receipt.received),
         Kind::PassedOn => (None, receipt.sent),
-        Kind::Other => (
-            receipt.incoming.or(receipt.outgoing),
-            receipt.received.max(receipt.sent),
-        ),
-        _ => (receipt.incoming, receipt.received),
+        Kind::ShownByYou | Kind::ReturnRecorded | Kind::Returned | Kind::InviteShownByYou => {
+            (receipt.incoming, receipt.received)
+        }
     };
     // Only one a favor went by way of keeps a part of it. (The one who
     // recorded it has both figures too, and kept nothing.)
     let earned = match kind {
-        Kind::PassedOn | Kind::Other if receipt.received > 0 && receipt.sent > 0 => {
+        Kind::PassedOn if receipt.received > 0 && receipt.sent > 0 => {
             receipt.received.saturating_sub(receipt.sent)
         }
         _ => 0,
     };
-    Told {
+    Ok(Told {
         kind,
         peer,
         amount,
         earned,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -262,6 +262,8 @@ mod tests {
     #[test]
     fn an_entry_names_the_other_person_and_the_favors_size() {
         let bob = Some(account!("bob"));
+        // Each of these is of one of the seven kinds: it is told.
+        let told = |receipt: &Receipt| super::told(receipt).expect("a kind");
         // As `pay` writes them: the one who records, the one shown to, one in between.
         // The one who records has the favor's size as what reached them
         // and, as what went on, what was put on their side: the favor and
@@ -382,6 +384,22 @@ mod tests {
         );
     }
 
+    /// A receipt whose kind is a number no kind has is an error, in
+    /// words: it is not told as an entry of some other kind.
+    #[test]
+    fn a_receipt_of_no_kind_is_an_error_and_not_an_entry() {
+        let mut odd = receipt(Kind::ShownToYou, Some("bob"), None, 9, 0, "");
+        for number in [0, 8, 200, 255] {
+            odd.kind = number;
+            assert_eq!(told(&odd), Err(NO_SUCH_KIND), "{number}");
+        }
+        // Each of the seven is told.
+        for kind in favor_core::entry::KINDS {
+            odd.kind = kind.number();
+            assert_eq!(told(&odd).map(|said| said.kind), Ok(kind));
+        }
+    }
+
     #[test]
     fn a_kind_is_the_stored_number_and_no_note_changes_it() {
         // The words an invite's favor once carried as its note are an
@@ -389,25 +407,16 @@ mod tests {
         // invite's entry, on either side.
         let words = "Invite: fuel and welcome gift";
         assert_eq!(
-            told(&receipt(Kind::ShownToYou, None, Some("bob"), 7, 7, words)).kind,
+            told(&receipt(Kind::ShownToYou, None, Some("bob"), 7, 7, words))
+                .unwrap()
+                .kind,
             Kind::ShownToYou
         );
         assert_eq!(
-            told(&receipt(Kind::ShownByYou, Some("bob"), None, 7, 0, words)).kind,
+            told(&receipt(Kind::ShownByYou, Some("bob"), None, 7, 0, words))
+                .unwrap()
+                .kind,
             Kind::ShownByYou
-        );
-        // A number no kind has (a later service's) is told as `Other`,
-        // about whoever the receipt names.
-        let mut later = receipt(Kind::Other, Some("bob"), None, 9, 0, "");
-        later.kind = 200;
-        assert_eq!(
-            told(&later),
-            Told {
-                kind: Kind::Other,
-                peer: Some(account!("bob")),
-                amount: 9,
-                earned: 0
-            }
         );
     }
 }

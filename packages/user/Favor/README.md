@@ -206,9 +206,12 @@ and the client plugin give as an entry's `kind`.
 | 5 | Somebody recorded that you returned a favor. | `settle`, for the peer |
 | 6 | Your inviter's favor: what your account began with. | `invite_favor`, for the newcomer |
 | 7 | The favor you showed an account you invited. | `invite_favor`, for the inviter |
-| 0 | A kind the reader does not name (a later service's). | nothing here |
 
-A number is never given to another kind and never changed.
+A number is never given to another kind and never changed. There are these
+seven and no other: a number that is none of them is an ERROR wherever one is
+read, in words ("A record of Favor has a kind that is none of Favor's"). The
+query service fails the field, the client plugin refuses the answer; nothing
+is told as an entry of some other kind.
 
 #### The reference, and what a repeated one does
 
@@ -370,7 +373,6 @@ draws its people first and never waits for this call.
 | 5 | `peer` recorded that you returned a favor. | who recorded it |
 | 6 | Your inviter's favor. | your inviter |
 | 7 | The favor you showed an account you invited. | the newcomer |
-| 0 | A kind this plugin does not name. | as recorded |
 
 `kind` is a number (the interface names them: `kind::SHOWN_TO_YOU` is 1); it
 is the one the service stored. `from` and `to` are empty where there is

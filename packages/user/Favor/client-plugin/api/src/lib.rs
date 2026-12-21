@@ -20,7 +20,7 @@
 //! secret are 32 bytes ([`Request::hash`], [`Made::secret`]), a reference
 //! 16 bytes that the plugin makes from its host's randomness
 //! ([`Quote::reference`], [`Api::reference`]), and an entry's kind one of
-//! eight numbers ([`kind`]). None is text in any record or call; a view
+//! seven numbers ([`kind`]). None is text in any record or call; a view
 //! writes bytes as hex digits where a person reads them, and reads a secret
 //! a person pastes into its bytes before it calls.
 //!
@@ -118,8 +118,6 @@ pub struct Tie {
 /// `favor_core::entry::Kind`, which the service stores.
 pub mod kind {
     use favor_core::entry::Kind;
-    /// A kind this plugin's service does not name.
-    pub const OTHER: u8 = Kind::Other.number();
     /// You recorded a favor `peer` showed you.
     pub const SHOWN_TO_YOU: u8 = Kind::ShownToYou.number();
     /// `peer` recorded a favor you showed them.
@@ -145,8 +143,8 @@ pub struct Entry {
     /// you, 2 `peer` recorded a favor you showed them, 3 a favor between
     /// two others went by way of you, 4 you recorded that `peer` returned
     /// a favor, 5 `peer` recorded that you returned one, 6 your inviter's
-    /// favor, 7 the favor you showed an account you invited, 0 a kind
-    /// this plugin's service does not name.
+    /// favor, 7 the favor you showed an account you invited. There is no
+    /// other: the plugin refuses an answer that has any other number.
     pub kind: u8,
     /// The unit's code.
     pub unit: u16,

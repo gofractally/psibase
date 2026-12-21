@@ -129,7 +129,8 @@ mod service {
     /// two others went by way of you, 4 you recorded that `peer` returned
     /// a favor, 5 `peer` recorded that you returned one, 6 your inviter's
     /// favor (what your account began with), 7 the favor you showed an
-    /// account you invited, 0 a kind this service does not name.
+    /// account you invited. There is no other: a stored row of any other
+    /// number fails the field, in words.
     #[derive(psio::GraphqlObject)]
     pub struct Entry {
         /// Its number: the same for everybody one record is about.
@@ -166,9 +167,9 @@ mod service {
         time.clamp(0, u32::MAX as i64) as u32
     }
 
-    fn entry_of(receipt: Receipt) -> Entry {
-        let said = told(&receipt);
-        Entry {
+    fn entry_of(receipt: Receipt) -> Answer<Entry> {
+        let said = told(&receipt)?;
+        Ok(Entry {
             id: receipt.id.to_string(),
             kind: said.kind.number(),
             unit: receipt.unit.0,
@@ -181,7 +182,7 @@ mod service {
             earned: said.earned,
             memo: receipt.memo,
             time: seconds(receipt.time),
-        }
+        })
     }
 
     /// A request you made: somebody who holds its secret may record a
@@ -366,7 +367,12 @@ mod service {
             } else {
                 taken(index.range(range).map(keyed), asked.limit, false)
             };
-            Ok(connection(rows, &asked, pages::id_cursor, entry_of))
+            Ok(connection(
+                rows.each(entry_of)?,
+                &asked,
+                pages::id_cursor,
+                |entry| entry,
+            ))
         }
 
         /// The requests you made, by hash.

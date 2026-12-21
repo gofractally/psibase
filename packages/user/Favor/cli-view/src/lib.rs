@@ -302,18 +302,23 @@ pub fn standing(tie: &api::Tie, units: &Units) -> String {
     }
 }
 
-/// A history entry, in a sentence.
+/// A history entry, in a sentence: one for each of the seven kinds. A
+/// number that is no kind's is not an entry (the plugin refuses an answer
+/// that has one, so a view is given none): it is said as the error it is.
 pub fn told(entry: &api::Entry, units: &Units) -> String {
+    use favor_core::entry::{Kind, NO_SUCH_KIND};
     let (favor, peer) = (units.say(entry.amount, entry.unit), &entry.peer);
-    match entry.kind {
-        api::kind::SHOWN_TO_YOU => format!("@{peer} showed you a favor of {favor}"),
-        api::kind::SHOWN_BY_YOU => format!("You showed @{peer} a favor of {favor}"),
-        api::kind::PASSED_ON => format!("A favor of {favor} went by way of you, from @{} to @{}; you kept {}", entry.from, entry.to, units.figure(entry.earned, entry.unit)),
-        api::kind::RETURN_RECORDED => format!("You recorded that @{peer} returned a favor of {favor}"),
-        api::kind::RETURNED => format!("@{peer} recorded that you returned a favor of {favor}"),
-        api::kind::INVITE_SHOWN_TO_YOU => format!("@{peer} invited you: the fuel and the welcome gift your account began with, a favor of {favor}"),
-        api::kind::INVITE_SHOWN_BY_YOU => format!("You invited @{peer}: the fuel and the welcome gift, a favor of {favor}"),
-        _ => format!("{favor} with @{peer}"),
+    let Some(kind) = Kind::of_number(entry.kind) else {
+        return format!("{NO_SUCH_KIND} ({})", entry.kind);
+    };
+    match kind {
+        Kind::ShownToYou => format!("@{peer} showed you a favor of {favor}"),
+        Kind::ShownByYou => format!("You showed @{peer} a favor of {favor}"),
+        Kind::PassedOn => format!("A favor of {favor} went by way of you, from @{} to @{}; you kept {}", entry.from, entry.to, units.figure(entry.earned, entry.unit)),
+        Kind::ReturnRecorded => format!("You recorded that @{peer} returned a favor of {favor}"),
+        Kind::Returned => format!("@{peer} recorded that you returned a favor of {favor}"),
+        Kind::InviteShownToYou => format!("@{peer} invited you: the fuel and the welcome gift your account began with, a favor of {favor}"),
+        Kind::InviteShownByYou => format!("You invited @{peer}: the fuel and the welcome gift, a favor of {favor}"),
     }
 }
 
@@ -1220,6 +1225,35 @@ mod tests {
         );
         tie.shown_by_you = 0;
         assert_eq!(standing(&tie, &units), "You and @bob are even in USD.");
+    }
+
+    /// Each of the seven kinds has its sentence; a number that is no
+    /// kind's is said as the error it is, and as no entry.
+    #[test]
+    fn an_entry_of_no_kind_is_said_as_the_error_it_is() {
+        let units = units();
+        let entry = |kind: u8| api::Entry {
+            kind,
+            unit: 840,
+            peer: "bob".into(),
+            from: "carol".into(),
+            to: "erin".into(),
+            amount: 150,
+            ..Default::default()
+        };
+        for kind in favor_core::entry::KINDS {
+            let said = told(&entry(kind.number()), &units);
+            assert!(
+                said.contains("1.50 USD") && !said.contains("none of Favor's"),
+                "{said}"
+            );
+        }
+        for number in [0, 8, 200] {
+            assert_eq!(
+                told(&entry(number), &units),
+                format!("A record of Favor has a kind that is none of Favor's ({number})")
+            );
+        }
     }
 
     #[test]
