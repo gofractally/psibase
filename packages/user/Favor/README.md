@@ -594,11 +594,6 @@ The Requests screen lists the requests that are still there, each "open" or
 (the chain deletes it; a used one's trace is the favor in History), and `v`
 withdraws whichever is chosen, open or run out.
 
-The form for good will opens on your side of the tie as it stands. Where
-your side is not yet set (the other one made the tie: `side_is_set` of
-`favor-core`), it opens as it does for somebody new: the amount to be typed,
-nothing kept, passing favors on; nothing is so until the form is sent.
-
 An amount is shown by ONE RULE (`shown` of `favor-core`, which every
 sentence of the plugin and every row of the view calls): at least two
 decimal places where the unit has two or more, all of the unit's places

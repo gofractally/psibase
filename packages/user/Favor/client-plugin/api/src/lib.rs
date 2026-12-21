@@ -108,8 +108,7 @@ pub struct Tie {
     /// Whether favors between others may go by way of you toward them.
     /// False until you set your own side of the tie (`extend`): the one
     /// who made the tie set only their own side, and a side that is not
-    /// yet set extends nothing, keeps nothing and passes nothing on
-    /// (`favor_core::tie::side_is_set`).
+    /// yet set extends nothing, keeps nothing and passes nothing on.
     pub your_forwarding: bool,
     pub their_forwarding: bool,
 }
