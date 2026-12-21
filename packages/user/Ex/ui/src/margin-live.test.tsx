@@ -191,6 +191,21 @@ describe("the margin order form, on a network", () => {
         expect([text("#repays"), document.querySelector("#r-borrow"), text("#owedafter [data-owed]")]).toEqual([`≈ ${coin(repays.repays, 1)} of your loan`, null, "≈ " + coin(repays.owes_after, 1)]);
     });
 
+    it("a market order the market fills only in part: how much it buys (or sells) and how much comes back stand before the press, the quote's own two figures; an order filled whole has neither line", async () => {
+        const part = said<Quote>("quote-margin-clears", "quote"), whole = said<Quote>("quote-margin-takes", "quote"); // prettier-ignore
+        // (the play's own: of 3,000 asked for, the market sells 329.3568 and the rest comes back; the other order is filled whole)
+        expect([part.base > 0n, part.returned > 0n, part.base + part.returned, whole.returned]).toEqual([true, true, 30_000_000n, 0n]);
+        await mount("type=market&side=buy&amount=3000", LIVE, quoting("quote-margin-clears"), form);
+        // (written whole, to the token's last place: what the page says was bought after the press is the same figure)
+        const exact = (atoms: bigint) => `${amount(atoms, 4)} issuer.#1`;
+        expect([text("#l-part"), text("#part"), text("#l-returned"), text("#returned")]).toEqual(["Buys", exact(part.base), "Returned", exact(part.returned)]);
+        // (the two lines stand together, the trade's figures after them)
+        expect([document.querySelector("#r-part")?.nextElementSibling?.id, document.querySelector("#r-returned")?.nextElementSibling?.id]).toEqual(["r-returned", "r-avg"]);
+        await mount("type=market&side=sell&amount=3000", LIVE, quoting("quote-margin-clears"), form);
+        expect([text("#l-part"), text("#part"), text("#returned")]).toEqual(["Sells", exact(part.base), exact(part.returned)]);
+        await mount("type=market&side=sell&amount=60", LIVE, quoting("quote-margin-takes"), form);
+        expect([text("#avg") !== null, document.querySelector("#r-part"), document.querySelector("#r-returned")]).toEqual([true, null, null]);
+    });
     it("a purchase on a loan from nothing owed: the forced-cover price it would have is the quote's; and no price is drawn of an account that owes nothing, or after an order that leaves nothing owed", async () => {
         const does = said<Quote>("quote-cover-price", "quote").margin!;
         const holds: Position = { ...bought, owes: null };

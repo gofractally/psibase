@@ -548,6 +548,13 @@ export function MarginForm(props: {
                         {does?.at_after && <div id="r-liq"><span>Liq. price</span><b id="mliq">≈ {px.text(px.ratio(does.at_after))}</b></div>}
                         {type === "limit" && q && q.base > 0n && <div id="r-fills"><span>Fills to</span><b id="fills">{px.text(typedPrice)}</b></div>}
                         {type === "limit" && parsed && (!q || q.rests > 0n || amount === 0n) && <div id="r-rests"><span>Rests at</span><b id="rests" className="rest">{px.rests(parsed.shown)}</b></div>}
+                        {/* (an order the market fills only in part, the rest neither waiting nor borrowed: how much of it trades and how much comes back, the quote's own two figures) */}
+                        {q && q.base > 0n && q.returned > 0n && (
+                            <>
+                                <div id="r-part"><span id="l-part">{buy ? "Buys" : "Sells"}</span><b id="part">{px.base(q.base)} <Tok t={market.base} m={market} /></b></div>
+                                <div id="r-returned"><span id="l-returned">Returned</span><b id="returned">{px.base(q.returned)} <Tok t={market.base} m={market} /></b></div>
+                            </>
+                        )}
                         {type === "market" && <div id="r-avg"><span>Avg. price</span><b id="avg">{q && q.base > 0n ? px.text(px.ratio(q)) : "—"}</b></div>}
                         <div id="r-est"><span id="l-est">{buy ? "You pay" : "You get"}</span><b id="est">{amount && q && sum > 0n ? <>{type === "market" ? "≈ " : ""}{px.quote(sum, px.qp)} <Tok t={market.quote} m={market} /></> : "—"}</b></div>
                         <FeeLines q={q} rate={market.fee_ppm} write={charged} />
@@ -574,9 +581,15 @@ export function MarginForm(props: {
 // ------------------------------------------------------------- positions
 const BoxIcon = () => <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2"><rect x="8" y="12" width="32" height="26" rx="3" /><path d="M8 20h32M19 27h10" /></svg>; // prettier-ignore
 
+/**
+ * THE OPEN POSITIONS: the markets in which the person owes. A margin account that holds collateral and owes nothing is
+ * no position: its collateral is shown where the page shows collateral (the margin form's head, the Balances tab).
+ * The Positions pane lists these, and the tab's count is of these: one list, asked here by both.
+ */
+export const openPositions = (positions: Position[]) => positions.filter((p) => p.owes);
 /** A row for each market in which the person owes: what the position is, how it stands, and what can be done about it. */
 export function MarginPositions(props: { positions: Position[]; orders: Order[]; extras: OrderExtra[]; stops: Stop[]; open: (sheet: MarginSheet) => void }) {
-    const owing = props.positions.filter((p) => p.owes);
+    const owing = openPositions(props.positions);
     if (!owing.length) return <div className="empty" id="nopos"><BoxIcon />No open position</div>;
     return <div id="positions">{owing.map((p) => <PositionRow key={p.market} {...props} position={p} />)}</div>; // prettier-ignore
 }

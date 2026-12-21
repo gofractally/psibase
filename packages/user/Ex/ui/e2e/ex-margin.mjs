@@ -18,6 +18,8 @@
 //   - the strip is the same one row in Margin as in Spot;
 //   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
 //     is open, each form leads to the other, and a market whose margin is not open offers no switch;
+//   - the Positions tab's count is of what its pane lists (collateral with nothing owed is no position);
+//   - a market order the market fills only in part says how much trades and how much comes back, before the press;
 //   - the History table is no wider than its pane, with long token names; and History, the selected tab of the
 //     account pane, is whole within its row of tabs (narrow: the row has moved to bring it there);
 //   - two markets of the same two tokens: the Positions row names its market with its fee, within the window;
@@ -408,6 +410,38 @@ for (const engine of ENGINES) {
             const side = await other.evaluate(() => new Promise((done) => globalThis.exMock.margin_market(2)((v) => done(v ? v.open : null))));
             ok(side === false && (await mode(other)) !== "margin" && (await other.locator("#modes").count()) === 0, "a market whose margin is not open offers Spot / Margin", { open: side, switches: await other.locator("#modes").count() });
             await other.close();
+        }
+
+        // ---- THE POSITIONS TAB'S COUNT IS OF WHAT ITS PANE LISTS: collateral held with nothing owed is no position (no
+        // count; the pane says there is none); a loan is one, and its row is there.
+        for (const [state, query, want] of [["collateral and nothing owed", "margin=none", { count: null, rows: 0, none: true }], ["a loan", "margin=long", { count: "1", rows: 1, none: false }]]) {
+            const page = await context.newPage();
+            await page.goto(`file://${FILE}?tick=off&${query}&atab=positions${narrow ? "&tab=account" : ""}`);
+            await page.waitForSelector("#nopos, #positions .pm");
+            const tab = await page.evaluate(() => ({ count: document.querySelector("#n-pos")?.textContent ?? null, rows: document.querySelectorAll("#positions .pm").length, none: !!document.querySelector("#nopos") }));
+            ok(JSON.stringify(tab) === JSON.stringify(want), `the Positions tab's count is not of what its pane lists: ${state}`, tab);
+            await page.close();
+        }
+
+        // ---- A MARKET ORDER THE MARKET FILLS ONLY IN PART says before the press how much of it trades and how much
+        // comes back: the two figures make the amount typed, and stand over the trade's price. An order filled whole
+        // has neither line.
+        for (const [side, word, query, typed] of [["BUY", "Buys", "margin=small&type=market&side=buy&amount=5", 5], ["SELL", "Sells", "margin=long&type=market&side=sell&amount=5", 5], ["BUY", null, "margin=small&type=market&side=buy&amount=0.5", 0.5]]) {
+            const page = await open(query);
+            await page.waitForFunction(() => document.querySelector("#est") && document.querySelector("#est").textContent !== "—");
+            const lines = await page.evaluate(() => {
+                const figure = (id) => { const e = document.querySelector(id); return e ? Number(e.firstChild.textContent.replaceAll(",", "")) : null; }; // prettier-ignore
+                return { ids: [...document.querySelectorAll("#mlines > div")].map((d) => d.id), word: document.querySelector("#l-part")?.textContent ?? null, back: document.querySelector("#l-returned")?.textContent ?? null, trades: figure("#part"), returned: figure("#returned"), tokens: [...document.querySelectorAll("#part .tok, #returned .tok")].map((t) => t.textContent) };
+            });
+            const at = (id) => lines.ids.indexOf(id);
+            const twice = await page.evaluate(() => [...document.querySelectorAll("[id]")].map((e) => e.id).filter((id, i, all) => all.indexOf(id) !== i));
+            ok(twice.length === 0, `a ${side}: an id stands twice on the page with the form's lines`, twice);
+            if (word) {
+                ok(lines.word === word && lines.back === "Returned" && lines.trades > 0 && lines.returned > 0 && Math.abs(lines.trades + lines.returned - typed) < 1e-9, `a ${side} the market fills in part does not say how much trades and how much comes back, the two making the amount typed`, lines);
+                ok(at("r-part") >= 0 && at("r-returned") === at("r-part") + 1 && at("r-avg") === at("r-returned") + 1, `a ${side} filled in part: the two lines do not stand together over the trade's price`, lines.ids);
+                ok(lines.tokens.length === 2 && lines.tokens.every((t) => t === "BTC"), `a ${side} filled in part: the two figures are not in the market's base token`, lines.tokens);
+            } else ok(at("r-part") < 0 && at("r-returned") < 0 && at("r-avg") >= 0, `a ${side} the market fills whole has a line of what comes back`, lines.ids);
+            await page.close();
         }
 
         // ---- the History table is no wider than its pane, with long token names

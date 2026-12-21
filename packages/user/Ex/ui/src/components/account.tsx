@@ -12,7 +12,7 @@ import { type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLin
 import { Pair, Tok } from "./token";
 import { PoolChart } from "./charts";
 import { RatioBar } from "./form";
-import { MarginPositions, type MarginSheet, OrderLoanRow, cancelRepays, marginOf } from "./margin";
+import { MarginPositions, type MarginSheet, OrderLoanRow, cancelRepays, marginOf, openPositions } from "./margin";
 
 export type AccountTab = "orders" | "positions" | "balances" | "lending" | "history" | "pool";
 const MAX_ORDERS = 256;
@@ -43,6 +43,8 @@ export function Account(props: {
 }) {
     const page = usePage(), { features } = page; // prettier-ignore
     const n = props.orders.length, cap = n >= MAX_ORDERS - 16; // prettier-ignore
+    // (the Positions tab's count is of what its pane lists: components/margin.tsx)
+    const positions = openPositions(props.positions).length;
     const tabs: [AccountTab, string][] = [
         ["orders", "Open orders"],
         ...(features.margin || (features.stage2 && props.mode === "MARGIN") ? ([["positions", "Positions"]] as [AccountTab, string][]) : []),
@@ -78,7 +80,7 @@ export function Account(props: {
                         <button key={t} data-atab={t} aria-pressed={t === tab} onClick={() => props.setTab(t)}>
                             {text}
                             {t === "orders" && n > 0 && <span className={"n" + (cap ? " cap" : "")} id="n-orders">{cap ? `${n} / ${MAX_ORDERS}` : n}</span>}
-                            {t === "positions" && props.positions.length > 0 && <span className="n" id="n-pos">{props.positions.length}</span>}
+                            {t === "positions" && positions > 0 && <span className="n" id="n-pos">{positions}</span>}
                         </button>
                     ))}
                 </div>

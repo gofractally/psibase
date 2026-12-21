@@ -291,6 +291,27 @@ describe("the way into Margin, with the flags a network has (`?flags=network`: o
     });
 });
 
+describe("the Positions tab's count", () => {
+    /** What the tab says (its word, its count if it has one), and what its pane lists. */
+    const tab = (doc: Document) => ({ says: outsideCount(one(doc, '#atabs [data-atab="positions"]')), count: doc.querySelector("#n-pos")?.textContent ?? null, rows: doc.querySelectorAll("#positions .pm").length, none: doc.querySelector("#nopos")?.textContent ?? null });
+    const outsideCount = (e: Element) => [...e.childNodes].filter((n) => !(n instanceof Element && n.id === "n-pos")).map((n) => n.textContent).join("").trim();
+    it("is of what the pane lists: collateral held with nothing owed is no position (no count, and the pane says so), and is shown where the page shows collateral; a loan is one", async () => {
+        // (1,000 USD in the margin account and nothing owed: the plugin's answer has the market, with nothing owed in it)
+        let doc = await page("margin=none&atab=positions");
+        await until("the pane", () => !!doc.querySelector("#nopos, #positions"));
+        const held = await first(mock().positions(null));
+        expect(held.map((p) => [p.market, p.owes, p.held.quote > 0n])).toEqual([[1, null, true]]);
+        expect(tab(doc)).toEqual({ says: "Positions", count: null, rows: 0, none: "No open position" });
+        // (the collateral is where the page shows collateral: the margin form's head)
+        expect(one(doc, "#mcoll").textContent).toMatch(/^1,000 /);
+        await act(async () => root?.unmount());
+        root = null;
+        doc = await page("margin=long&atab=positions");
+        await until("the pane", () => !!doc.querySelector("#positions .pm"));
+        expect(tab(doc)).toEqual({ says: "Positions", count: "1", rows: 1, none: null });
+    });
+});
+
 describe("two markets of the same two tokens (`?markets=twin`): the margin tables tell them apart by the fee, as the page's own tables do", () => {
     const cell = (e: Element | null | undefined) => e?.textContent?.replace(/\s+/g, " ").trim() ?? null;
     /** A market's name in a place: its words, and the fee as the piece of its own after the two names (null: no fee is written). */
