@@ -1,9 +1,8 @@
 // THE PAGE'S ENTRY (main.tsx, which index.html and approve.html both load), RUN AS THE BROWSER RUNS IT AT LOAD, with
 // a played window and the library's own `onlyInHome` (packages/entry-at-load.mjs says what is played and how; the
-// page's own routes, ./lib/routes.ts, are the real ones: the entry's first question reads `APPROVE` from them).
-// THE FAULTS THIS HOLDS OFF: the Networks page drawing, asking or making its plugin at the app's own address, where
-// an app is not used (gofractally/psibase#2892); and the approval sheet, which the host sends a top-level page to,
-// leaving for Home instead of asking its question.
+// page's own routes, ./lib/routes.ts, are the real ones).
+// THE FAULT THIS HOLDS OFF: the Networks page, or the approval sheet (which nothing sends a tab to any more),
+// drawing, asking or making its plugin at the app's own address, where an app is not used (gofractally/psibase#2892).
 import path from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
@@ -35,14 +34,14 @@ describe("Networks is used in Home, never at its own address", () => {
     });
 });
 
-describe("the approval sheet (approve.html) is the question's sheet, wherever it is opened", () => {
-    it("AT THE TOP OF A TAB it starts and the tab goes nowhere: its plugin is made and the sheet is drawn", () => {
-        const page = load("https://relay.net.example:8443/approve.html?request=7&user=alice", false);
-        expect(page.went).toEqual([]);
-        expect(page.started).toEqual(expect.arrayContaining(STARTED));
+describe("the approval sheet (approve.html) is used in Home too, never at its own address", () => {
+    it("AT ITS OWN ADDRESS, THE TOP OF A TAB, nothing starts, and the tab is handed to Home at the same place, its query and what follows # kept", () => {
+        const page = load("https://relay.net.example:8443/approve.html?request=7&user=alice#asked", false);
+        expect(page.started).toEqual([]);
+        expect(page.went).toEqual(["https://home.net.example:8443/@relay/approve.html?request=7&user=alice#asked"]);
     });
 
-    it("IN THE DOCK'S FRAME it starts too", () => {
+    it("IN HOME'S FRAME the tab goes nowhere and the sheet starts: its plugin is made and the sheet is drawn", () => {
         const page = load("https://relay.net.example:8443/approve.html?request=7&user=alice", true);
         expect(page.went).toEqual([]);
         expect(page.started).toEqual(expect.arrayContaining(STARTED));
