@@ -1,16 +1,20 @@
-// Plants faults, one at a time, in what makes Settings show the supervisor's list of outside hosts as it is, and says
-// which tests each turns red: the rule (hosts-lines.ts: when the list is read, and that a line the dock itself wrote
-// or took back is in it at once), and how the dock's page goes by it (main.ts, read by hosts-lines-wiring.test.ts).
+// Plants faults, one at a time, in the rule that makes Settings show the supervisor's list of outside hosts as it is
+// (hosts-lines.ts: when the list is read, and that a line the dock itself wrote or took back is in it at once), and
+// says which tests each turns red.
 //
-//   node src/hosts-lines.faults.mjs [rule|wiring]      (from packages/user/Home/ui; Node 22, offline)
+//   node src/hosts-lines.faults.mjs      (from packages/user/Home/ui; Node 22, offline)
+//
+// HOW THE DOCK'S PAGE GOES BY THE RULE (main.ts) IS NOT HELD HERE, and by no test that loads a file: no test loads
+// main.ts, and the mock (launcher-mock.tsx) is not that page. It is held in a browser, on a node, by
+// e2e/outside-hosts-node.mjs, whose header says which planted fault of the built page turned which step red.
 //
 // A fault here is what a careless edit makes: every function keeps its name and what it takes, and does the wrong
-// thing. Several are the page AS IT WAS before the rule (a line the dock wrote was not kept; after "Remove" the list
-// was read again). Each part and its tests are copied to a scratch folder of this run's own, inside this package (so
-// that the tests' imports resolve) and outside `src` (so that no other run of the suite meets them); each fault is
-// put into a copy of its own, ONE run of the tests goes over all the copies (four at a time at most), and the folder
-// is removed when the run ends, however it ends. The files in `src` are never changed. A fault that leaves every test
-// green is a hole in the tests, and a test no fault turns red shows nothing: either is printed and the run fails.
+// thing. Several are the page AS IT WAS before the rule (a line the dock wrote was not kept). The rule and its tests
+// are copied to a scratch folder of this run's own, inside this package (so that the tests' imports resolve) and
+// outside `src` (so that no other run of the suite meets them); each fault is put into a copy of its own, ONE run of
+// the tests goes over all the copies (two at a time at most), and the folder is removed when the run ends, however
+// it ends. The files in `src` are never changed. A fault that leaves every test green is a hole in the tests, and a
+// test no fault turns red shows nothing: either is printed and the run fails.
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -57,48 +61,8 @@ const RULE_FAULTS = [
     ["a line the dock took back is not counted: a read from before it is taken", TAKEN, "kept.as === who ? { ...kept, lines: kept.lines.filter((l) => !same(l, line)) } : kept;"],
 ];
 
-const WROTE = "        if (answer.ok) hostWrote(as, line);\n";
-const TOLD = `        tell(want.app, { type: "host-allowed", id: want.id, allowed: answer.ok, ...(answer.ok ? {} : { why: answer.why }) });\n`;
-const SHEET = "                    if (answer.ok) hostWrote(as, { app: want.app, via: want.app, host });\n";
-const REMOVED = ".then((answer) => void (answer.ok && hostTookBack(as, { app, via, host })));";
-const REFUSED = "    if (!yes && who && settings) settings.set({ hostsRefused: withApproval(settings.get().hostsRefused, want.app, want.host) });\n";
-const WIRING_FAULTS = [
-    ["Settings reads the list once and never again, whatever the account or its apps", "if (linesWanted(hostLines, who, apps.length)) readLines();", "if (hostLines === NO_LINES) readLines();"],
-    ["Settings draws the lines read for another account", "const lines = hostLines.as === who ? hostLines.lines : [];", "const lines = hostLines.lines;"],
-    ["a read's answer is taken whatever the dock wrote meanwhile", "const read = linesRead(hostLines, asked, all.flat());", "const read = { kept: { ...hostLines, lines: all.flat() }, again: false };"],
-    ["a read the rule wants made again is not made", "        if (read.again) return readLines();\n", ""],
-    ["a read's answer is kept and Settings is not drawn", "        if (read.again) return readLines();\n        drawPanels();\n", "        if (read.again) return readLines();\n"],
-    ["a read begins without the rule: the answer of a read from before a write is taken", "const asked = (hostLines = linesAsked(hostLines, as, apps.length));", "const asked = hostLines;\n    hostLines = linesAsked(hostLines, as, apps.length);\n    void asked;"],
-    ['AS IT WAS, "Allow" in the bar: nothing is kept of the line', WROTE, ""],
-    ['"Allow" in the bar: the line is shown whatever the supervisor answered', WROTE, "        hostWrote(as, line);\n"],
-    ['"Allow" in the bar: the line shown is the host as it was asked, not the line that was sent', "const [as, line] = [who, { app: want.app, via: want.app, host: lineHost(want) }];", "const [as, line] = [who, { app: want.app, via: want.app, host: want.host }];"],
-    ['"Allow" in the bar: the app is told before the line is shown', WROTE + TOLD, TOLD + WROTE],
-    ['"Allow" in the bar: the line is shown for whoever is in use when the supervisor answers', WROTE, '        if (answer.ok) hostWrote(who ?? "", line);\n'],
-    ['AS IT WAS, "Allow" on the sheet: nothing is kept of the lines', SHEET, ""],
-    ['"Allow" on the sheet: a line is shown whatever the supervisor answered', SHEET, "                    hostWrote(as, { app: want.app, via: want.app, host });\n"],
-    ['"Allow" on the sheet: the lines are shown for whoever is in use when the supervisor answers', SHEET, '                    if (answer.ok) hostWrote(who ?? "", { app: want.app, via: want.app, host });\n'],
-    ['AS IT WAS, "Remove": the list is read again from the supervisor', REMOVED, ".then(readLines);"],
-    ['"Remove": the line goes from Settings whatever the supervisor answered', REMOVED, ".then(() => hostTookBack(as, { app, via, host }));"],
-    ['"Remove": the line is taken from the list of whoever is in use when the supervisor answers', "            const as = who;\n            return void carry.outside(app, \"outside-remove\"", "            const as = \"\";\n            return void carry.outside(app, \"outside-remove\""],
-    ["a written line is kept and Settings is not drawn", "apps.map((a) => a.app));\n    drawPanels();\n", "apps.map((a) => a.app));\n"],
-    ["a written line is put where the alphabet has its app, not the dock", "{ ...line, at: Date.now() }, apps.map((a) => a.app));", "{ ...line, at: Date.now() }, []);"],
-    ["a line taken back is kept as gone and Settings is not drawn", "hostLines = linesWithout(hostLines, as, line);\n    drawPanels();\n", "hostLines = linesWithout(hostLines, as, line);\n"],
-    ["the panels are drawn and Settings is not", "    if (settingsPage.up) settingsUi.draw();\n", ""],
-    ['AS IT WAS, "Don\'t allow" in the bar: the dock is drawn before the refusal is kept', REFUSED + "    draw();\n", "    draw();\n" + REFUSED],
-    ['"Don\'t allow" on the sheet: the refusals are kept and nothing is drawn', "                // (Settings, if it is up, shows them now.)\n                drawPanels();\n", ""],
-    ["Settings draws the refusals of a copy taken once, not the settings as they are", "const refused = sorted(settings?.get().hostsRefused);", "const refused = sorted(refusedOnce);"],
-];
-
 /** The parts: the file the faults go into, and its tests. */
-const SETS = [
-    { name: "rule", model: "hosts-lines.ts", tests: "hosts-lines.test.ts", faults: RULE_FAULTS },
-    // (main.ts is read by its tests, not loaded: its copy is a text beside them.)
-    { name: "wiring", model: "main.ts", tests: "hosts-lines-wiring.test.ts", faults: WIRING_FAULTS },
-];
-/** `node src/hosts-lines.faults.mjs wiring`: one part only. */
-const only = process.argv[2];
-const sets = SETS.filter((set) => !only || set.name === only);
-if (!sets.length) throw new Error(`no such part: ${only} (${SETS.map((set) => set.name).join(", ")})`);
+const sets = [{ name: "rule", model: "hosts-lines.ts", tests: "hosts-lines.test.ts", faults: RULE_FAULTS }];
 
 mkdirSync(path.join(pkg, ".tmp"), { recursive: true });
 const PREFIX = path.join(pkg, ".tmp", "hosts-lines-faults-");
@@ -131,7 +95,7 @@ try {
         });
     }
     const report = path.join(scratch, "report.json");
-    const run = spawnSync("yarn", ["vitest", "run", "--root", scratch, "--maxWorkers=4", "--minWorkers=1", "--reporter=json", `--outputFile=${report}`], { cwd: pkg, encoding: "utf8", timeout: 600_000, maxBuffer: 64 * 1024 * 1024 });
+    const run = spawnSync("yarn", ["vitest", "run", "--root", scratch, "--maxWorkers=2", "--minWorkers=1", "--reporter=json", `--outputFile=${report}`], { cwd: pkg, encoding: "utf8", timeout: 600_000, maxBuffer: 64 * 1024 * 1024 });
     if (run.error) throw run.error;
     let results;
     try {

@@ -1,6 +1,7 @@
 // THE SUPERVISOR'S LIST OF OUTSIDE HOSTS AS SETTINGS SHOWS IT (hosts-lines.ts): when it is read, and that a line the
-// dock itself wrote or took back is in what Settings draws AT ONCE, with no read between. How the dock's page uses
-// the rule is hosts-lines-wiring.test.ts; in a browser, on a node: e2e/outside-hosts-node.mjs, steps 8, 11 and 12.
+// dock itself wrote or took back is in what Settings draws AT ONCE, with no read between. HOW THE DOCK'S PAGE USES
+// THE RULE (main.ts) no test loads: it is held in a browser, on a node, by e2e/outside-hosts-node.mjs (its header
+// says which steps, and which planted fault of the built page turned each red).
 // (This file imports the rule and nothing else of the dock's: hosts-lines.faults.mjs runs it beside copies of the rule.)
 import { describe, expect, it } from "vitest";
 
