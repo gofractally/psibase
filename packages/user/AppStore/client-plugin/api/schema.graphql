@@ -150,6 +150,18 @@ type AppPage {
   may have one and no longer have the app.)
   """
   myReview: Review
+  """
+  The sentence that says what the app may keep in a person's files
+  once it is added (262,144 bytes, or what its listing states it
+  needs if that is more), or why it cannot be added.
+  """
+  storageSays: String!
+  """
+  Whether that can be granted. False: the app is not added (its
+  listing states more than any app may be given, or states it in a
+  way that cannot be read), and `storage_says` says which.
+  """
+  fits: Boolean!
 }
 
 "An app the app works with."

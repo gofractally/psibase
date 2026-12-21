@@ -52,6 +52,8 @@ const page = (over: Partial<AppPage> = {}): AppPage => ({
     mine: false,
     rating: { reviews: 0, average: "", bars: [0, 0, 0, 0, 0] },
     my_review: null,
+    storage_says: "To do may keep up to 256 KB in your files. You are asked before it is added.",
+    fits: true,
     ...over,
 });
 const review = (over: Partial<Review> = {}): Review => ({ account: "bob", name: "", stars: 4, time: 1796947200, text: "Does what it says.", ...over });
@@ -123,7 +125,7 @@ describe("an app's page", () => {
     it("shows everything about the app, and Add app", () => {
         const markup = view(page());
         expect(words(markup)).toBe(
-            "To do A list of things to do by To Do Makers @todo Add app Category Productivity Added Added by 2 Published 10 Dec 2026 Updated 11 Dec 2026 About About It keeps a list . Ratings and reviews No reviews yet. Add this app to write a review Works with Wallet : it moves tokens Links Source code github.com",
+            "To do A list of things to do by To Do Makers @todo Add app To do may keep up to 256 KB in your files. You are asked before it is added. Category Productivity Added Added by 2 Published 10 Dec 2026 Updated 11 Dec 2026 About About It keeps a list . Ratings and reviews No reviews yet. Add this app to write a review Works with Wallet : it moves tokens Links Source code github.com",
         );
         expect(markup).toContain('data-testid="add-app"');
         expect((markup.match(/<img /g) ?? []).length).toBe(3);
@@ -159,7 +161,7 @@ describe("an app's page", () => {
 
     it("leaves out what a listing does not have: no empty section", () => {
         const bare = view(page({ card: card({ icon: "", line: "" }), developer_name: "", about: "", shots: [], works_with: [], source: "", terms: "" }));
-        expect(words(bare)).toBe("T To do by @todo Add app Category Productivity Added Added by 2 Published 10 Dec 2026 Updated 11 Dec 2026 Ratings and reviews No reviews yet. Add this app to write a review");
+        expect(words(bare)).toBe("T To do by @todo Add app To do may keep up to 256 KB in your files. You are asked before it is added. Category Productivity Added Added by 2 Published 10 Dec 2026 Updated 11 Dec 2026 Ratings and reviews No reviews yet. Add this app to write a review");
         expect(bare).not.toMatch(/About|Works with|Links/);
     });
 
@@ -320,5 +322,35 @@ describe("the front page", () => {
         expect(words(front([]))).toContain("No apps are in the store yet.");
         expect(words(front([], "zz"))).toContain("No app matches.");
         expect(words(front(undefined))).toContain("Reading the apps…");
+    });
+});
+
+// gofractally/psibase#2624: what adding an app gives it, said before the press; an app that does not fit is not added.
+describe("what an app may keep in your files, on its page", () => {
+    /** Whether the Add app button is there and switched off (the attribute, not a class that names it). */
+    const addIsOff = (markup: string) => / disabled=""/.test(markup.match(/<button[^>]*data-testid="add-app"[^>]*>/)?.[0] ?? "no button");
+    it("is said beside Add app, in the plugin's words, before anything is pressed", () => {
+        const markup = view(page());
+        expect(words(markup)).toContain("Add app To do may keep up to 256 KB in your files. You are asked before it is added.");
+        expect(markup).toContain('data-testid="storage-says" data-fits="true"');
+        expect(markup).toContain('data-testid="add-app"');
+        expect(addIsOff(markup)).toBe(false);
+        const more = view(page({ storage_says: "Album needs up to 3.0 MB of your files to work. You are asked before it is added." }));
+        expect(words(more)).toContain("Album needs up to 3.0 MB of your files to work.");
+    });
+    it("an app that cannot be given what it asks for cannot be added, and the page says why", () => {
+        const says = "Hog asks for 1.5 TB of your files. That is more than any app may be given (1.0 TB), so it cannot be added.";
+        const markup = view(page({ storage_says: says, fits: false }));
+        expect(words(markup)).toContain(says);
+        expect(markup).toContain('data-fits="false"');
+        expect(addIsOff(markup)).toBe(true);
+    });
+    it("is not said of an app that is in the dock already, nor where the plugin said nothing", () => {
+        expect(view(page({ mine: true }))).not.toContain("storage-says");
+        expect(view(page({ storage_says: "" }))).not.toContain("storage-says");
+    });
+    it("is said to a visitor too, who signs in to add", () => {
+        const markup = view(page(), "");
+        expect(words(markup)).toContain("Sign in to add To do may keep up to 256 KB in your files.");
     });
 });

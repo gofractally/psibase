@@ -449,6 +449,71 @@ fn pre_added_apps_are_everybodys_without_a_row_and_removing_one_hides_it_for_tha
 const KEY_A: &str = "3059301306072a8648ce3d020106082a8648ce3d03010703420004287c0e2e1f33b248fe570bd0ab98e4a96a7b3bfaae89b03c8813b8895522c7e14781871bc510acaa38cee61a9ace652c94c5b6871ab677360aee955658b9d4bd";
 const KEY_B: &str = "3059301306072a8648ce3d020106082a8648ce3d03010703420004a074a2fd08a774d196b7b925a96b182bb2407cb500d21d4305264510a5c3500c8d493b59cc862fb6718f518af07556dc2bb1a07ec4e5398fba0e38acf9ec8d11";
 
+/// gofractally/psibase#2624. NEVER RUN (2026-12-21: a chain test needs every package of the chain built, and
+/// this was written on a machine that builds none): it must be run, and may need mending, before it counts.
+/// The fault it is for: the store's page query not answering what a listing's `profile.json` states of a
+/// person's files (`minQuota`), or answering a statement it cannot read as "nothing stated".
+#[psibase::test_case(packages("AppStore"))]
+fn the_page_query_says_what_a_listing_states_it_needs_of_a_persons_files_or_that_it_cannot_be_read(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let who = apps(&chain, &["plain", "album", "hog", "odd", "broken"]);
+    let profile = |more: &str| format!(r#"{{"name":"A","category":"tools"{more}}}"#);
+    for (app, profile) in [
+        (who[0], profile("")),
+        (who[1], profile(r#","minQuota":3145728"#)),
+        // More than the file store grants: it is answered as stated (the plugins refuse it), never cut to fit.
+        (who[2], profile(r#","minQuota":1125899906842624"#)),
+        (who[3], profile(r#","minQuota":"3 MB""#)),
+        (who[4], "not json".to_string()),
+    ] {
+        upload(
+            &chain,
+            app,
+            "/rel-1",
+            &[
+                ("site/index.html", b"<p>app</p>".as_slice()),
+                ("psibase.json", br#"{"account":"x"}"#.as_slice()),
+                ("profile.json", profile.as_bytes()),
+            ],
+        );
+        ipfs::Wrapper::push_from(&chain, app)
+            .deploy("/rel-1".into(), Vec::new(), true)
+            .get()?;
+        assert_eq!(list(&chain, app, "/site", "A", "tools"), "");
+    }
+    let stated = |app: AccountNumber| {
+        let reply = ask(
+            &chain,
+            None,
+            &format!(r#"query {{ app(account: "{app}") {{ minQuota quotaFault }} }}"#),
+        );
+        assert!(reply.get("errors").is_none(), "{reply}");
+        (
+            reply["data"]["app"]["minQuota"].as_u64().unwrap(),
+            reply["data"]["app"]["quotaFault"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        )
+    };
+    assert_eq!(stated(who[0]), (0, String::new()));
+    assert_eq!(stated(who[1]), (3_145_728, String::new()));
+    assert_eq!(stated(who[2]), (1 << 50, String::new()));
+    assert_eq!(
+        stated(who[3]),
+        (
+            0,
+            "its \"minQuota\" is not a whole number of bytes".to_string()
+        )
+    );
+    assert_eq!(
+        stated(who[4]),
+        (0, "its profile.json cannot be read".to_string())
+    );
+    Ok(())
+}
+
 fn key(hex: &str) -> services::auth_sig::KeySpec {
     services::auth_sig::KeySpec::of(core::unhex(hex).unwrap().into())
 }

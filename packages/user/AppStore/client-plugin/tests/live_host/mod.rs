@@ -22,6 +22,143 @@ thread_local! {
     static ITEMS: RefCell<BTreeMap<u64, Vec<Live>>> = RefCell::default();
     static ENDED: RefCell<BTreeMap<u64, String>> = RefCell::default();
     static STORE: RefCell<BTreeMap<(String, Vec<u8>), Vec<u8>>> = RefCell::default();
+    static FILES: RefCell<Files> = RefCell::default();
+}
+
+/// THE FILES APP'S PLUGIN AND THE HOST'S SHARED TRANSACTIONS, played: what
+/// Files' plugin answers the store's plugin, what it was asked, and what
+/// became of each transaction the store's plugin opened.
+#[derive(Debug, Clone)]
+pub struct Files {
+    /// What `app_grant_into` answers: the bytes granted (then `ipfs.grant`
+    /// is in the transaction), or a failure as its plugin words it.
+    pub grant: Result<u64, String>,
+    /// What `app_revoke_into` answers; `Ok(true)`: it added `ipfs.revoke`.
+    pub revoke: Result<bool, String>,
+    /// Every call of Files' plugin: (method, transaction, app, min).
+    pub asked: Vec<(String, u64, String, u64)>,
+    /// The transactions that are open: handle -> the actions in it.
+    pub open: BTreeMap<u64, Vec<String>>,
+    /// The transactions that were submitted: the actions of each.
+    pub submitted: Vec<Vec<String>>,
+    /// How many were dropped unsent.
+    pub dropped: usize,
+    /// What the chain says to the next submit, if it refuses it.
+    pub refuses: Option<String>,
+    next: u64,
+}
+
+impl Default for Files {
+    fn default() -> Files {
+        Files {
+            grant: Ok(262_144),
+            revoke: Ok(true),
+            asked: Vec::new(),
+            open: BTreeMap::new(),
+            submitted: Vec::new(),
+            dropped: 0,
+            refuses: None,
+            next: 100,
+        }
+    }
+}
+
+/// What the played Files plugin and the transactions are now.
+pub fn files() -> Files {
+    FILES.with(|f| f.borrow().clone())
+}
+
+/// Changes what the played Files plugin answers.
+pub fn files_set(change: impl FnOnce(&mut Files)) {
+    FILES.with(|f| change(&mut f.borrow_mut()))
+}
+
+/// Serves the shared transactions and the calls of Files' plugin the
+/// store's plugin sent; whether there was any.
+fn serve_files() -> bool {
+    let mut any = false;
+    for e in take("tx_open") {
+        any = true;
+        let handle = FILES.with(|f| {
+            let mut f = f.borrow_mut();
+            f.next += 1;
+            let handle = f.next;
+            f.open.insert(handle, Vec::new());
+            handle
+        });
+        reply(e.request, OK, psio::to_pssz(&handle));
+    }
+    for e in take("tx_add") {
+        any = true;
+        let add = psio::from_pssz::<args::tx_add>(&e.body).unwrap();
+        FILES.with(|f| {
+            let mut f = f.borrow_mut();
+            let actions = f.open.get_mut(&add.handle).expect("an open transaction");
+            actions.extend(add.actions.into_iter().map(|a| a.method));
+        });
+        reply(e.request, OK, Vec::new());
+    }
+    for method in ["app_grant_into", "app_revoke_into"] {
+        for e in take(method) {
+            any = true;
+            assert_eq!(e.to, "ipfs", "asked of the Files app's plugin");
+            let answer: Result<Vec<u8>, String> = FILES.with(|f| {
+                let mut f = f.borrow_mut();
+                if method == "app_grant_into" {
+                    let (tx, app, min): (u64, String, u64) = psio::from_pssz(&e.body).unwrap();
+                    f.asked.push((method.to_string(), tx, app, min));
+                    let granted = f.grant.clone()?;
+                    f.open
+                        .get_mut(&tx)
+                        .expect("an open transaction")
+                        .push("ipfs.grant".into());
+                    Ok(psio::to_pssz(&granted))
+                } else {
+                    let (tx, app): (u64, String) = psio::from_pssz(&e.body).unwrap();
+                    f.asked.push((method.to_string(), tx, app, 0));
+                    if f.revoke.clone()? {
+                        f.open
+                            .get_mut(&tx)
+                            .expect("an open transaction")
+                            .push("ipfs.revoke".into());
+                    }
+                    Ok(Vec::new())
+                }
+            });
+            match answer {
+                Ok(body) => reply(e.request, OK, body),
+                Err(why) => reply(e.request, ERROR, psio::to_pssz(&why)),
+            }
+        }
+    }
+    for e in take("tx_submit") {
+        any = true;
+        let handle = psio::from_pssz::<args::tx_submit>(&e.body).unwrap().handle;
+        let refused = FILES.with(|f| {
+            let mut f = f.borrow_mut();
+            let actions = f.open.remove(&handle).expect("an open transaction");
+            let refused = f.refuses.take();
+            if refused.is_none() {
+                f.submitted.push(actions);
+            }
+            refused
+        });
+        match refused {
+            None => reply(e.request, OK, psio::to_pssz(&host::Applied::default())),
+            Some(why) => reply(e.request, ERROR, psio::to_pssz(&why)),
+        }
+    }
+    for e in take("tx_drop") {
+        any = true;
+        let handle = psio::from_pssz::<args::tx_drop>(&e.body).unwrap().handle;
+        FILES.with(|f| {
+            let mut f = f.borrow_mut();
+            f.open.remove(&handle).expect("an open transaction");
+            f.dropped += 1;
+        });
+        reply(e.request, OK, Vec::new());
+    }
+    any
 }
 
 fn query_text(e: &Envelope) -> String {
@@ -129,6 +266,7 @@ pub fn start(user: &str) {
     ITEMS.with(|i| i.borrow_mut().clear());
     ENDED.with(|x| x.borrow_mut().clear());
     STORE.with(|s| s.borrow_mut().clear());
+    FILES.with(|f| *f.borrow_mut() = Files::default());
     login(user);
 }
 
@@ -297,12 +435,17 @@ impl Prepared {
 
 /// A call of this app's own view, as request `request`.
 pub fn call(request: u64, method: &str, body: Vec<u8>) {
+    call_from(request, VIEW, APP, method, body)
+}
+
+/// A call from `from` (a view `<app>/view`, or an app's plugin `<app>`), on a chain `origin`'s view started.
+pub fn call_from(request: u64, from: &str, origin: &str, method: &str, body: Vec<u8>) {
     rt::deliver(
         Envelope {
             instance: rt::instance(),
             request,
-            from: VIEW.to_string(),
-            origin: Some(APP.to_string()),
+            from: from.to_string(),
+            origin: Some(origin.to_string()),
             method: method.to_string(),
             body,
             ..Envelope::default()
@@ -338,7 +481,15 @@ pub fn card(account: &str, name: &str, added: u64, pre_added: bool) -> String {
 /// An app's page as the store's query service writes it.
 pub fn page(card: &str, mine: bool, my_review: &str) -> String {
     format!(
-        r#"{{"card":{card},"developerName":"Makers","control":{{"kind":"","owner":null,"service":"auth-sig"}},"about":"It keeps a list.","shots":[1],"worksWith":[],"source":"","terms":"","mine":{mine},"rating":{{"reviews":0,"average":"","bars":[0,0,0,0,0]}},"myReview":{my_review}}}"#
+        r#"{{"card":{card},"developerName":"Makers","control":{{"kind":"","owner":null,"service":"auth-sig"}},"about":"It keeps a list.","shots":[1],"worksWith":[],"source":"","terms":"","mine":{mine},"rating":{{"reviews":0,"average":"","bars":[0,0,0,0,0]}},"myReview":{my_review},"minQuota":0,"quotaFault":""}}"#
+    )
+}
+
+/// What the store's query service says an app's listing states of a
+/// person's files: the members the plugin reads before an add.
+pub fn stated(name: &str, min_quota: u64, quota_fault: &str) -> String {
+    format!(
+        r#""app":{{"card":{{"name":"{name}"}},"minQuota":{min_quota},"quotaFault":"{quota_fault}"}}"#
     )
 }
 
@@ -355,7 +506,7 @@ pub fn review(account: &str, stars: u8, text: &str) -> String {
 pub fn serve_with(node: &dyn Fn(&str) -> Result<String, String>) -> Vec<String> {
     let mut asked = Vec::new();
     for _ in 0..40 {
-        let mut any = false;
+        let mut any = serve_files();
         for e in take("submit") {
             any = true;
             reply(e.request, OK, psio::to_pssz(&host::Applied::default()));

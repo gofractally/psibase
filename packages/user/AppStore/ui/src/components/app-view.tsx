@@ -107,9 +107,16 @@ export const AppView = ({ page, address, user, busy, onAdd, onRemove, onSignIn, 
                             Sign in to add
                         </Button>
                     ) : (
-                        <Button className="h-11 rounded-full px-7 text-base" disabled={busy || user === undefined} onClick={onAdd} data-testid="add-app">
+                        <Button className="h-11 rounded-full px-7 text-base" disabled={busy || user === undefined || !page.fits} onClick={onAdd} data-testid="add-app">
                             {busy ? "Adding…" : "Add app"}
                         </Button>
+                    )}
+                    {/* WHAT ADDING IT GIVES IT (gofractally/psibase#2624): said before the press, in the plugin's words; an app
+                        that cannot be given what it asks for is not added, and this says why. */}
+                    {!page.mine && page.storage_says && (
+                        <p className={`max-w-xs text-sm sm:text-right ${page.fits ? "text-muted-foreground" : "text-destructive"}`} role="note" data-testid="storage-says" data-fits={page.fits}>
+                            {page.storage_says}
+                        </p>
                     )}
                 </div>
             </header>

@@ -610,9 +610,19 @@ fn the_plugins_own_command_is_read_again_only_where_the_events_are_not_followed(
     let asked = serve_with(&after);
     assert_eq!(
         answered(20),
-        Some(Ok(psio::to_pssz(&"Added to your dock".to_string())))
+        Some(Ok(psio::to_pssz(
+            &"Added to your dock. To do may keep up to 256 KB in your files.".to_string()
+        )))
     );
-    assert_eq!(asked.len(), 1, "the page, once: {asked:?}");
+    assert_eq!(
+        asked.len(),
+        2,
+        "what the listing states, before the add; then the page, once: {asked:?}"
+    );
+    assert_eq!(
+        files().submitted,
+        vec![vec!["add".to_string(), "ipfs.grant".to_string()]]
+    );
     assert_eq!(
         app_page.read(&last(a).expect("the page").answer)["data"]["app"]["mine"],
         json!(true)

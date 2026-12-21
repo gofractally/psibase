@@ -3,8 +3,16 @@
 //!
 //! It reads the store's own query service (the host attaches the
 //! person's session) and sends actions of the store's own service: `add`
-//! and `remove`, `review` and `removeReview`. It asks nothing of any
-//! other app.
+//! and `remove`, `review` and `removeReview`.
+//!
+//! ONE THING IS ASKED OF ANOTHER APP (gofractally/psibase#2624): an app
+//! is added WITH its place in the person's files, and removed with the
+//! end of it, in one transaction. The grant is the file store's action,
+//! so it is the Files app's plugin that builds it and the person who
+//! allows it, in Files' own page: this plugin opens the transaction, adds
+//! its own `add`, hands Files' plugin the handle and what the listing
+//! states (`app_grant_into`), and submits. It never names the number
+//! that is granted and never asks the person about it.
 
 pub use appstore_client_api as api;
 
@@ -12,6 +20,7 @@ pub mod live;
 
 use api::{events, ApiHandler, AppPage, Card, Rating, Review, WorksWith};
 use appstore::Wrapper as Service;
+use ipfs_client_api::apps::{self as files, size_says};
 use psibase::ServiceWrapper;
 use psibase_client_plugin::{
     apps, envelope, host, kind, Connection, Edge, Error, Notify, Page, PageInfo, Result,
@@ -19,6 +28,59 @@ use psibase_client_plugin::{
 use serde::Deserialize;
 
 pub struct Store;
+
+fn files() -> files::api::Proxy<psibase_client_plugin::Remote> {
+    files::api::Proxy(psibase_client_plugin::Remote::new(ipfs_client_api::SERVICE))
+}
+
+/// The name people know an app by: the network's own list, else the name
+/// its listing gives, else its account.
+fn shown_name<'a>(account: &'a str, listed: &'a str) -> &'a str {
+    match apps::name_of(account) {
+        name if name != account => name,
+        _ if !listed.is_empty() => listed,
+        _ => account,
+    }
+}
+
+/// What a listing page says of an app's place in a person's files, and
+/// whether the app can be added. `min`: the bytes its listing states it
+/// needs (0: nothing); `fault`: why that could not be read ("": it
+/// could). What is granted is the file store's rule
+/// (`ipfs::apps::added_quota`), read here only to SAY it: the grant
+/// itself is built by Files' plugin.
+pub fn storage_says(name: &str, min: u64, fault: &str) -> (String, bool) {
+    if !fault.is_empty() {
+        return (
+            format!("{name} cannot be added: its listing does not say how much of your files it needs in a way the store can read ({fault})."),
+            false,
+        );
+    }
+    match ipfs::apps::added_quota(min) {
+        None => (
+            format!(
+                "{name} asks for {} of your files. That is more than any app may be given ({}), so it cannot be added.",
+                size_says(min),
+                size_says(ipfs::apps::MAX_QUOTA)
+            ),
+            false,
+        ),
+        Some(quota) if min > ipfs::apps::ADDED_QUOTA => (
+            format!(
+                "{name} needs up to {} of your files to work. You are asked before it is added.",
+                size_says(quota)
+            ),
+            true,
+        ),
+        Some(quota) => (
+            format!(
+                "{name} may keep up to {} in your files. You are asked before it is added.",
+                size_says(quota)
+            ),
+            true,
+        ),
+    }
+}
 
 fn own_view_only() -> Result<()> {
     if host::origin() == host::service() && envelope::is_view(&host::sender()) {
@@ -311,6 +373,8 @@ impl ApiHandler for Store {
             mine: bool,
             rating: RatingJson,
             my_review: Option<ReviewJson>,
+            min_quota: u64,
+            quota_fault: String,
         }
         #[derive(Deserialize)]
         struct RatingJson {
@@ -323,14 +387,21 @@ impl ApiHandler for Store {
             app: Option<PageJson>,
         }
         let data: Data = ask(format!(
-            "query {{ app(account: \"{account}\") {{ card {{ {CARD} }} developerName control {{ kind owner service }} about shots worksWith {{ account name reason }} source terms mine rating {{ reviews average bars }} myReview {{ {REVIEW} }} }} }}"
+            "query {{ app(account: \"{account}\") {{ card {{ {CARD} }} developerName control {{ kind owner service }} about shots worksWith {{ account name reason }} source terms mine rating {{ reviews average bars }} myReview {{ {REVIEW} }} minQuota quotaFault }} }}"
         ))
         .await?;
         let Some(page) = data.app else {
             return Ok(None);
         };
         let version = page.card.version.clone();
+        let (storage_says, fits) = storage_says(
+            shown_name(&account, &page.card.name),
+            page.min_quota,
+            &page.quota_fault,
+        );
         Ok(Some(AppPage {
+            storage_says,
+            fits,
             developer_name: page.developer_name,
             control_says: control_says(
                 &page.control.kind,
@@ -490,21 +561,101 @@ async fn change(app: &str, add: bool) -> Result<String> {
     let name = account(app)?;
     let number = psibase::AccountNumber::from_exact(&name)
         .map_err(|_| Error::new("that is not an account"))?;
-    let action = if add {
-        Service::pack().add(number)
+    // What the listing states is read BEFORE anything is opened: a
+    // listing that cannot be read adds nothing.
+    let stated = if add {
+        Some(stated(&name).await?)
     } else {
-        Service::pack().remove(number)
+        None
     };
-    let mut transaction = host::transaction();
-    transaction.add(action.method.to_string(), action.rawData.to_vec());
-    transaction.submit().await?;
+    // ONE TRANSACTION: the store's own action, and the file store's,
+    // which its own plugin adds.
+    let tx = host::open_transaction().await?;
+    let said = match with_its_place(&tx, &name, number, stated).await {
+        Ok(said) => said,
+        Err(why) => {
+            // Nothing is sent. (Why it was not built is what the caller
+            // is told, whatever the host says of forgetting it.)
+            let _ = tx.drop().await;
+            return Err(why);
+        }
+    };
+    tx.submit().await?;
     live::own_command(&name, false);
     events::api::Proxy(Notify::views()).changed(name);
-    Ok(if add {
-        "Added to your dock".to_string()
-    } else {
-        "Removed from your dock".to_string()
-    })
+    Ok(said)
+}
+
+/// What the listing of `app` states: the bytes it needs (0: nothing, also
+/// for an app with no listing, as a pre-added one may be) and the name
+/// it gives. A listing whose statement cannot be read is refused here.
+async fn stated(app: &str) -> Result<(u64, String)> {
+    #[derive(Deserialize)]
+    struct CardName {
+        name: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Stated {
+        card: CardName,
+        min_quota: u64,
+        quota_fault: String,
+    }
+    #[derive(Deserialize)]
+    struct Data {
+        app: Option<Stated>,
+    }
+    let data: Data = ask(format!(
+        "query {{ app(account: \"{app}\") {{ card {{ name }} minQuota quotaFault }} }}"
+    ))
+    .await?;
+    let Some(listing) = data.app else {
+        return Ok((0, String::new()));
+    };
+    if !listing.quota_fault.is_empty() {
+        return Err(Error::new(
+            storage_says(shown_name(app, &listing.card.name), 0, &listing.quota_fault).0,
+        ));
+    }
+    Ok((listing.min_quota, listing.card.name))
+}
+
+/// Builds the transaction of adding (`stated`: what the listing states)
+/// or removing `app`: the store's action, then the file store's, added
+/// by ITS plugin. The sentence that says what was done, once it is
+/// applied. A failure of Files' plugin is passed on AS IT IS (its kind,
+/// and for `needs-user` the app and the request's id, are how the host
+/// and a caller tell a question that waits from a no).
+async fn with_its_place(
+    tx: &host::SharedTransaction,
+    app: &str,
+    number: psibase::AccountNumber,
+    stated: Option<(u64, String)>,
+) -> Result<String> {
+    match stated {
+        Some((min, listed)) => {
+            let action = Service::pack().add(number);
+            tx.add(action.method.to_string(), action.rawData.to_vec())
+                .await?;
+            let quota = files()
+                .app_grant_into(tx.handle(), app.to_string(), min)
+                .await?;
+            Ok(format!(
+                "Added to your dock. {} may keep up to {} in your files.",
+                shown_name(app, &listed),
+                size_says(quota)
+            ))
+        }
+        None => {
+            let action = Service::pack().remove(number);
+            tx.add(action.method.to_string(), action.rawData.to_vec())
+                .await?;
+            files()
+                .app_revoke_into(tx.handle(), app.to_string())
+                .await?;
+            Ok("Removed from your dock. Its files stay in your files until you delete them in Files.".to_string())
+        }
+    }
 }
 
 /// The cards of these apps (each an account's name, well formed), in

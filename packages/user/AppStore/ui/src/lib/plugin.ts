@@ -50,6 +50,10 @@ export type AppPage = {
     rating: Rating;
     /** The signed-in account's own review, if it wrote one. */
     my_review: Review | null;
+    /** The sentence that says what the app may keep in a person's files once added, or why it cannot be added. */
+    storage_says: string;
+    /** Whether that can be granted. False: the app is not added, and `storage_says` says why. */
+    fits: boolean;
 };
 
 /**

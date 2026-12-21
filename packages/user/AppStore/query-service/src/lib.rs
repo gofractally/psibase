@@ -166,6 +166,12 @@ mod service {
         rating: RatingSummary,
         /// The asker's own review of it, if it wrote one.
         my_review: Option<ReviewNode>,
+        /// The bytes of a person's files the app states it needs
+        /// (`minQuota` of its `profile.json`); 0: it states nothing.
+        min_quota: u64,
+        /// Why what it states cannot be read, in words; "": it can.
+        /// With a fault `min_quota` is 0 and means nothing.
+        quota_fault: String,
     }
 
     struct Query {
@@ -421,7 +427,10 @@ mod service {
                     reason: reason.clone(),
                 })
                 .collect();
+            let stated = listing::min_quota(&row);
             Some(AppPage {
+                min_quota: stated.unwrap_or(0),
+                quota_fault: stated.err().unwrap_or("").to_string(),
                 developer_name: listing::display_name(account),
                 control: listing::control(account),
                 about: listing::about(&row),

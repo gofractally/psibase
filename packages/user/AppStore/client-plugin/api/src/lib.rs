@@ -143,6 +143,14 @@ pub struct AppPage {
     /// The signed-in account's own review of it, if it wrote one. (It
     /// may have one and no longer have the app.)
     pub my_review: Option<Review>,
+    /// The sentence that says what the app may keep in a person's files
+    /// once it is added (262,144 bytes, or what its listing states it
+    /// needs if that is more), or why it cannot be added.
+    pub storage_says: String,
+    /// Whether that can be granted. False: the app is not added (its
+    /// listing states more than any app may be given, or states it in a
+    /// way that cannot be read), and `storage_says` says which.
+    pub fits: bool,
 }
 
 /// A LIVE QUERY'S ANSWERS (`live(query)`, gofractally/psibase#2583): what
@@ -228,10 +236,36 @@ interface! {
         /// (Home's README, decision 17).
         fn my_apps() -> Vec<Card>;
 
-        /// Adds the app to the signed-in account's dock, or removes it:
-        /// one transaction each. The answer is a sentence saying what was
-        /// done.
+        /// ADDS THE APP to the signed-in account's dock AND GIVES IT ITS
+        /// PLACE IN THE ACCOUNT'S FILES, in one transaction or not at all
+        /// (gofractally/psibase#2624): the store's `add`, and the file
+        /// store's `grant` of 262,144 bytes (or what the app's listing
+        /// states it needs, if more) for the folder `apps/<app>`. The
+        /// grant is the Files app's plugin's to build and the person's to
+        /// allow: this plugin asks it (`ipfs.apps` `app_grant_into`) and
+        /// names no number of its own. What a caller gets:
+        ///
+        /// - a sentence saying what was done ("Added to your dock. Chat
+        ///   may keep up to 256 KB in your files."): added;
+        /// - a failure of the kind `needs-user`, whose text begins
+        ///   `ipfs add-<app>: `: the person has not answered Files' one
+        ///   question yet; nothing was sent. The host shows that question
+        ///   where it can and delivers the call again when it is
+        ///   answered; a caller that is answered this at once (the dock's
+        ///   own channel) calls again after the person answered;
+        /// - a failure of the kind `declined`: they said no; nothing was
+        ///   added. Heard once: the next call asks again;
+        /// - a failure of no kind (the plugin's own sentence): the app
+        ///   cannot be added, and why (what its listing states is more
+        ///   than any app may be given, or cannot be read; it is not in
+        ///   the store; nobody is signed in is `not-signed-in`).
         fn add(account: String) -> String;
+        /// REMOVES THE APP from the dock AND ENDS ITS GRANT, in one
+        /// transaction: the store's `remove` and the file store's
+        /// `revoke` (`ipfs.apps` `app_revoke_into`; nobody is asked). The
+        /// files in `apps/<app>` stay the person's until they delete them
+        /// in Files; the app can no longer write there. The answer is a
+        /// sentence saying what was done.
         fn remove(account: String) -> String;
 
         /// The reviews of an app, newest first, at most 20 at a time.

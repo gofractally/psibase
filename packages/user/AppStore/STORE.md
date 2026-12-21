@@ -50,7 +50,8 @@ over, so the folder may say more than the store reads.
     "category": "productivity",
     "links": {
         "source": "https://github.com/gofractally/psibase/tree/main/examples/todo"
-    }
+    },
+    "minQuota": 3145728
 }
 ```
 
@@ -60,6 +61,17 @@ over, so the folder may say more than the store reads.
 | `summary` | One line about it. At most 100 bytes |
 | `category` | One of: `games`, `productivity`, `money`, `social`, `tools`, `media`, `developer`, `network` |
 | `links.source` | Where the source code is. `https` to an ordinary host name, at most 200 characters; anything else is not shown |
+| `minQuota` | The bytes of a person's files the app needs to work, where the 262,144 every added app is given are not enough. A whole number, at most 1,099,511,627,776 (the file store's largest grant). Absent: what every app is given is enough. See "Adding an app" |
+
+`minQuota` is CHECKED WHEN THE LISTING IS MADE by the command line
+(`psibase files deploy` / `list` refuse a folder whose `profile.json` states
+something that is not such a number, before anything is sent). It is not an
+argument of `list`: like the rest of `profile.json` it is read from the listed
+folder by the store's queries. So nobody trusts it afterwards either. A
+`minQuota` the store cannot read (a fraction, a negative number, text) is a
+FAULT of the listing, shown on the app's page in words, and the app cannot be
+added; it is never read as "states nothing". One above the largest grant is
+shown as what it is, and the app cannot be added.
 
 "Works with" on the app's page is read from `dependencies` of the manifest
 (the accounts, and each one's `reason`): at most 16.
@@ -216,6 +228,58 @@ appstore.add(app)       appstore.remove(app)       sent by the account itself
 - Adding is public, as using an app is. It is what a dock is built
   from, and what says who may review an app.
 
+### An added app's place in your files (gofractally/psibase#2624)
+
+Adding an app GIVES IT ITS FOLDER in the person's files, `apps/<app>`, in the
+SAME transaction: `appstore.add(app)` and `ipfs.grant(app, quota)`, both sent
+by the person, applied together or not at all. `quota` is the larger of
+262,144 bytes and the listing's `minQuota`. After it the app's first write
+through the Files plugin asks nothing.
+
+Who does what (the pattern of Supervisor/SHARED-TRANSACTION.md):
+
+1. The store's plugin (`add(account)`, its own view only) reads what the
+   listing states (`app(account) { minQuota quotaFault }`), opens a
+   transaction, adds its own `add`, and hands the Files app's plugin the
+   handle, the app and the stated number (`ipfs.apps` `app_grant_into`).
+2. Files' plugin decides the number and asks the person ONE question, in
+   Files' own page: "Add @chat? It may keep up to 256 KB in your files."
+   with "Add app" and "Don't add". On their yes it adds `grant` with its
+   word that they allowed it (`Allowed::Once`, used up by that one add).
+3. The store's plugin submits. Nobody is asked again.
+
+The store's page never names the number and never says the person agreed:
+a page is untrusted, the plugin passes on only what the chain's listing
+states, and Files makes the grant.
+
+What `add` answers, which is how a caller (this app's page, the dock) tells
+the four ends apart:
+
+| Answer | Meaning |
+|---|---|
+| `"Added to your dock. Chat may keep up to 256 KB in your files."` | added, with its grant |
+| failure `needs-user: ipfs add-<app>: …` | Files' question waits for the person; nothing was sent. Where the host can show the question (an app's page in the dock) it does, holds the call and delivers it again after the answer. On the dock's OWN channel to this plugin (`intent`) the host shows nothing and the call ends at once with this: the caller calls `add` again after the person answered in Files |
+| failure `declined: You did not let Chat keep files for you, so it was not added.` | the person said no; nothing was added. Heard once: the next `add` asks again |
+| failure with no kind (the plugin's sentence) | the app cannot be added: what its listing states is more than any app may be given, or cannot be read |
+
+BEFORE the press, the app's page says what adding gives it
+(`AppPage.storageSays`), and whether it can be given (`fits`): "Chat may keep
+up to 256 KB in your files. You are asked before it is added."; "Album needs
+up to 3.0 MB of your files to work. …"; or, with Add app off, "Hog asks for
+1.5 TB of your files. That is more than any app may be given (1.0 TB), so it
+cannot be added." FREE SPACE IS NOT MEASURED: the file store keeps no total
+for a person, so the only bound is its largest grant. A total is not built.
+
+`remove(app)` ENDS THE GRANT in the same transaction (`ipfs.revoke`, added by
+Files' plugin, `app_revoke_into`; nobody is asked). The files in `apps/<app>`
+stay the person's: they are served and counted as before, and the person
+deletes them in Files. The app can no longer write or remove there.
+
+A PRE-ADDED app is in every dock with no `add`, so no transaction carries a
+grant for it: its first write asks in Files as before, unless the network set
+a default for it (`ipfs.setDefault`: `profiles` today). Taking a removed
+pre-added app back is an `add`, and goes as above.
+
 ### Pre-added apps
 
 A short list (at most 24) that everybody has without a row each:
@@ -359,7 +423,9 @@ store is a public app: "A visitor", below):
   `search` is the start of a name; at most 48 at a time), `app(account)`
   (the card, the developer's Profile name, control, the description, the
   screenshots there are, works-with, the source link, the terms' text, and whether the asker has the
-  app, the app's rating and the asker's own review), `rating(app)` (the count, the average in
+  app, the app's rating and the asker's own review; `minQuota`, the bytes of a person's files its
+  `profile.json` states it needs, 0 for nothing, and `quotaFault`, why that could not be read, ""
+  where it could), `rating(app)` (the count, the average in
   tenths and as "4.6", the five bars), `reviews(app, first, after)` (newest first, at most 20 at a
   time; each with its author's Profile name if it has one; public), `myReview(app)`; a card carries
   `reviews` and `rating` (tenths), so a list shows "★ 4.6 (212)" with no further request.
