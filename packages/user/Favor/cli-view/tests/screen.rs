@@ -82,7 +82,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// A tie as the plugin holds it, of a row of these tests (what can flow
 /// is not held: the plugin works it out).
-fn held_tie(tie: &live::Tie, block: u32) -> (held::TieKey, held::Tie) {
+fn held_tie(tie: &live::Tie, block: u32, entry: u64) -> (held::TieKey, held::Tie) {
     (
         (tie.unit, account(&tie.peer).value),
         held::Tie {
@@ -94,6 +94,7 @@ fn held_tie(tie: &live::Tie, block: u32) -> (held::TieKey, held::Tie) {
             their_forwarding: tie.their_forwarding,
             standing: tie.shown_by_you as i64 - tie.shown_to_you as i64,
             events_from: block + 1,
+            entry,
         },
     )
 }
@@ -211,14 +212,21 @@ impl World {
     fn read(&mut self) {
         self.block += 1;
         let block = self.block;
+        // (The number of alice's newest entry: what is read is as of it.)
+        let entry = self.entries.iter().map(|entry| entry.id).max().unwrap_or(0);
         picture::as_new();
         picture::user_is(self.user());
         picture::held(|held| {
             held.take(
                 vec![
                     Brought::Ties {
-                        rows: self.ties.iter().map(|tie| held_tie(tie, block)).collect(),
+                        rows: self
+                            .ties
+                            .iter()
+                            .map(|tie| held_tie(tie, block, entry))
+                            .collect(),
                         more: false,
+                        entry,
                     },
                     Brought::Settings {
                         request_only: self.settings.request_only,
@@ -233,6 +241,7 @@ impl World {
                         rows: self.entries.iter().map(held_entry).collect(),
                         more: false,
                         before: String::new(),
+                        entry,
                     },
                 ],
                 (block, block),
@@ -1624,13 +1633,14 @@ fn a_tie_changed_by_the_other_side_shows_with_no_key_pressed() {
 fn a_favor_recorded_for_you_shows_in_the_open_history_with_no_key_pressed() {
     let mut w = world().open();
     w.key("h");
-    assert!(w.row_begins("9 ") && !w.row_begins("12 "));
+    assert!(w.row_begins("9 ") && !w.row_begins("10 "));
     w.asked.clear();
     let frames = w.frames;
-    // bob records a favor of 1.5 hours that alice showed him.
+    // bob records a favor of 1.5 hours that alice showed him: her next
+    // entry (the newest she has is her 9th).
     w.chain_says(FavorUi::Recorded {
         account: account("alice"),
-        id: 12,
+        id: 10,
         unit: favor_core::Unit(HOUR),
         time: i64::from(NOW) + 60,
         from: Some(account("bob")),
@@ -1646,7 +1656,7 @@ fn a_favor_recorded_for_you_shows_in_the_open_history_with_no_key_pressed() {
     let screen = w.flat();
     assert!(
         screen.contains(
-            "12 2026-12-17 14:06 UTC You showed @bob a favor of 1.50 HOUR “tea and a talk”"
+            "10 2026-12-17 14:06 UTC You showed @bob a favor of 1.50 HOUR “tea and a talk”"
         ),
         "{screen}"
     );
@@ -1656,7 +1666,7 @@ fn a_favor_recorded_for_you_shows_in_the_open_history_with_no_key_pressed() {
             .unwrap_or_else(|| panic!("{row}: {screen}"))
     };
     assert!(
-        at("12 2026-12-17 14:06") < at("9 2026-12-17 14:05"),
+        at("10 2026-12-17 14:06") < at("9 2026-12-17 14:05"),
         "the newest is first"
     );
     assert!(w.commands().is_empty(), "{:?}", w.commands());

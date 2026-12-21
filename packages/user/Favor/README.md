@@ -354,6 +354,7 @@ another service's proxy is answered as nobody.
 | `people(first, last, before, after)` | Your ties, by the unit's code and then account. |
 | `tie(peer, unit)` | One tie, or null. |
 | `settings` | `requestOnly`, `routingReady`, `serverTime`. |
+| `newestEntry` | The number of your newest history entry (0: none yet). Asked in the same query as your ties or your history, it says which of your entries those already have in them: the plugin puts the events of later entries into what it holds, each once, by this number. |
 | `history(first, last, before, after)` | What was recorded for you, oldest first. An entry's `id` is its number among your own (1, 2, 3, no gap): a number, as every 64-bit number here. |
 | `requests(first, last, before, after)` | Your requests that are still there (usable, or run out and not withdrawn), by name (`hash`, 32 bytes): `hash`, `unit`, `amount`, `expiresAt`, `from`. |
 | `quote(payee, unit, amount, reference, requestSecret)` | A sealed way to record a favor. `reference` is 16 bytes and `requestSecret` 32: bytes, as an entry's `kind` is a number. |

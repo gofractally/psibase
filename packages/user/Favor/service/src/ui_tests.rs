@@ -750,6 +750,14 @@ fn an_action_emits_no_more_than_its_top_and_a_refused_one_nothing() {
 /// is what a fresh read of the query service gives: the ties, the
 /// settings, the requests and the history. So a live query answered
 /// from what is held says what the same question asked of the node would.
+///
+/// THE ENTRY NUMBERS TOO. The fold adds what moved by the account's own
+/// entry number: the event of the next entry is folded, and a gap marks
+/// the part as to be read. That is right only if EVERY entry that takes a
+/// number for an account is said to that account in an event the fold
+/// sees. Here that is held on the real service: after every action the
+/// number the fold has reached is the `newestEntry` the query service
+/// answers, for the ties and for the history, and no part was marked.
 mod replay {
     use super::*;
     use crate::answers;
@@ -760,6 +768,8 @@ mod replay {
     fn read(f: &Fixture, user: AccountNumber, block: u32) -> State {
         let page = psibase_client_plugin::Page::first(50);
         let fields = [
+            // (The account's newest entry, in the same answer.)
+            answers::NEWEST_ENTRY.to_string(),
             answers::people(&page),
             "settings { requestOnly routingReady }".to_string(),
             answers::requests(&page),
@@ -775,6 +785,7 @@ mod replay {
             answers::requests_of(&data, 0).unwrap(),
             answers::history_of(&data, 0).unwrap(),
         );
+        let entry = answers::the_newest_entry(&data).expect("the newest entry's number");
         let mut names = Vec::new();
         let mut state = State {
             user: Some(user),
@@ -786,10 +797,11 @@ mod replay {
                     rows: ties
                         .edges
                         .iter()
-                        .map(|edge| held::tie_held(&edge.node, block, &mut names))
+                        .map(|edge| held::tie_held(&edge.node, block, entry, &mut names))
                         .collect::<Result<_, _>>()
                         .expect("ties with accounts"),
                     more: ties.page_info.has_next_page,
+                    entry,
                 },
                 Brought::Settings {
                     request_only: data["settings"]["requestOnly"].as_bool().unwrap(),
@@ -816,6 +828,7 @@ mod replay {
                         .expect("entries of Favor's kinds"),
                     more: history.page_info.has_next_page,
                     before: history.page_info.end_cursor.clone(),
+                    entry,
                 },
             ],
             (block, block),
@@ -823,7 +836,11 @@ mod replay {
         state
     }
 
-    /// What a query is answered from, without the blocks it is as of.
+    /// What a query is answered from, without the blocks it is as of;
+    /// and the entry number the ties and the history are as of, with
+    /// whether any part was marked as to be read. (A tie's own entry is
+    /// left out: a fresh read has every tie as of the newest entry, the
+    /// fold has each as of the last entry that moved it.)
     fn shown(state: &State) -> String {
         let ties: Vec<_> = state
             .ties
@@ -833,20 +850,28 @@ mod replay {
                     *key,
                     held::Tie {
                         events_from: 0,
+                        entry: 0,
                         ..*tie
                     },
                 )
             })
             .collect();
+        let as_of = |part: held::Part| state.meta[part as usize].entry;
+        let marked: Vec<held::Part> = held::PARTS
+            .into_iter()
+            .filter(|part| state.needs_whole(*part))
+            .collect();
         format!(
-            "ties {ties:?} more {}\nsettings {} {}\nrequests {:?} more {}\nhistory {:?} more {}",
+            "ties {ties:?} more {}\nsettings {} {}\nrequests {:?} more {}\nhistory {:?} more {}\nas of entry {} (ties) {} (history), to be read {marked:?}",
             state.ties_more,
             state.request_only,
             state.ready,
             state.requests,
             state.requests_more,
             state.history,
-            state.history_more
+            state.history_more,
+            as_of(held::Part::Ties),
+            as_of(held::Part::History),
         )
     }
 
@@ -940,9 +965,14 @@ mod replay {
         }
         assert_eq!(held[3].requests.len(), 1);
         // Each account's entries are numbered for itself, with no gap:
-        // the newest is as many as it has.
+        // the newest is as many as it has, and it is the number the fold
+        // has reached for the ties and for the history, by the events
+        // alone (nothing was read since the first read).
         for state in &held {
             assert_eq!(state.history[0].id, state.history.len() as u64);
+            for part in [held::Part::Ties, held::Part::History] {
+                assert_eq!(state.meta[part as usize].entry, state.history[0].id);
+            }
         }
         // A fault in the fold is seen: one event left out, and the two differ.
         let mut lame = read(&f, B, block);

@@ -7,6 +7,29 @@
 //!
 //! An account is held by its NUMBER, a unit by its code, an amount as a
 //! whole number, a request by its 32 bytes.
+//!
+//! WHAT MOVED IS ADDED ONCE, BY THE ACCOUNT'S OWN ENTRY NUMBER. The
+//! service numbers each account's history entries 1, 2, 3 with no gap
+//! (`next_entry`), and EVERY entry that takes a number is said to the
+//! account it is of, in an event that carries the number:
+//! - a favor recorded (`pay`): an entry for each account on its way, said
+//!   to that account as `Recorded { account, id, .. }`;
+//! - an invite's favor: an entry for the newcomer and one for the
+//!   inviter, each said to its account as `Invited { account, id, .. }`;
+//! - a favor returned (`settle`): an entry for each of the two, each said
+//!   to its account as `Returned { account, id, .. }`.
+//! No other place takes a number. So the ties and the history are each
+//! held AS OF AN ENTRY NUMBER, which the node says in the same answer
+//! they are read from (`newestEntry`), and of these three events the one
+//! whose number is the NEXT is folded, one that is NOT NEWER is dropped
+//! (the read had it, or it was folded before: an event given twice
+//! changes nothing the second time), and a GAP means an event was missed:
+//! the part is marked and read. A tie says for itself which entry it is as
+//! of ([`Tie::entry`]): the pages of the ties, and a tie asked for by
+//! itself, are answers of different blocks.
+//!
+//! `Extended` is of no entry and carries no number: it says a tie WHOLE,
+//! and is held against the tie's block as before ([`Tie::events_from`]).
 
 use crate::api;
 use favor_core::entry::{Kind, NO_SUCH_KIND};
@@ -58,6 +81,11 @@ pub struct Meta {
     /// The block of the latest event about it that was folded or dropped
     /// since it was last read (0: none).
     pub heard: u32,
+    /// The ties and the history: the account's newest entry number that
+    /// what is held of the part has in it (the read's `newestEntry`, or
+    /// the number of the last event folded). The event of the next number
+    /// is folded; of the others, see the module's words.
+    pub entry: u64,
 }
 
 /// A tie as it is held: the account's own side, the other's, and how it
@@ -72,10 +100,13 @@ pub struct Tie {
     pub their_forwarding: bool,
     /// How far it stands in the account's favor (negative: in the other's).
     pub standing: i64,
-    /// The first block whose events are not yet in this: the block after
-    /// the one it was read at, or the block of the last event put into it
-    /// (more of that block may follow).
+    /// The first block whose `Extended` is not yet in this: the block
+    /// after the one it was read at, or the block of the last one put
+    /// into it (more of that block may follow).
     pub events_from: u32,
+    /// The account's newest entry number that how it stands has in it:
+    /// what moved by a later entry is added, once, and by no other.
+    pub entry: u64,
 }
 
 /// How many single ties are held beyond the ties held ([`Single`]).
@@ -94,9 +125,11 @@ pub struct Single {
     /// until an event for the key says otherwise.
     pub tie: Option<Tie>,
     /// Of a tie that is none: the first block whose events are not in the
-    /// node's word that there is none. (A tie that is there says its own,
-    /// [`Tie::events_from`].)
+    /// node's word that there is none, and the account's newest entry
+    /// number at that word. (A tie that is there says its own,
+    /// [`Tie::events_from`] and [`Tie::entry`].)
     pub none_from: u32,
+    pub none_entry: u64,
     /// The latest block it is as of: the read's, or a later event's.
     pub block: u32,
     /// It may have missed a change: the node is asked for it again before
@@ -361,6 +394,9 @@ pub enum Brought {
     Ties {
         rows: Vec<(TieKey, Tie)>,
         more: bool,
+        /// The account's newest entry number in the answer of the first
+        /// page (the least of the pages': each row says its own).
+        entry: u64,
     },
     Settings {
         request_only: bool,
@@ -376,6 +412,8 @@ pub enum Brought {
         rows: Vec<Entry>,
         more: bool,
         before: String,
+        /// The account's newest entry number in the same answer.
+        entry: u64,
     },
 }
 
@@ -408,11 +446,13 @@ pub(crate) fn named_if_any(
     named(names, text, what).map(Some)
 }
 
-/// A tie of an answer of `block`, as it is held. One whose peer is no
-/// account's name is the failure of the read that brought it.
+/// A tie of an answer of `block`, in which the account's newest entry
+/// number was `entry`, as it is held. One whose peer is no account's name
+/// is the failure of the read that brought it.
 pub(crate) fn tie_held(
     row: &api::Tie,
     block: u32,
+    entry: u64,
     names: &mut Vec<(u64, String)>,
 ) -> Result<(TieKey, Tie), String> {
     let peer = named(names, &row.peer, "a tie's peer")?;
@@ -428,6 +468,7 @@ pub(crate) fn tie_held(
             // (Of the two at most one is not zero.)
             standing: amount(row.shown_by_you) - amount(row.shown_to_you),
             events_from: block + 1,
+            entry,
         },
     ))
 }
@@ -520,10 +561,14 @@ impl State {
     }
 
     /// Puts what the node answered of the one tie `key` at `block` (none:
-    /// there is no such tie) into what is held. Whether anything held
-    /// changed. Where an event about the key of a later block was heard
-    /// while the node was asked, the answer is held and asked for again.
-    pub fn take_single(&mut self, key: TieKey, tie: Option<Tie>, block: u32) -> bool {
+    /// there is no such tie), in an answer in which the account's newest
+    /// entry number was `entry`, into what is held. Whether anything held
+    /// changed. The answer is held and ASKED FOR AGAIN where it may lack
+    /// what was already said here: an `Extended` about the key of a later
+    /// block was heard while the node was asked, or the events of later
+    /// entries than the answer's were folded already (whether one of them
+    /// moved this tie is not known any more).
+    pub fn take_single(&mut self, key: TieKey, tie: Option<Tie>, block: u32, entry: u64) -> bool {
         let heard = self.asking.remove(&key).unwrap_or(0);
         // The ties themselves hold it now (an event began it, they were
         // read again), or all of them are held: theirs is the answer.
@@ -532,10 +577,11 @@ impl State {
         }
         self.next += 1;
         let single = Single {
-            tie,
+            tie: tie.map(|tie| Tie { entry, ..tie }),
             none_from: block + 1,
+            none_entry: entry,
             block,
-            stale: heard > block,
+            stale: heard > block || entry < self.meta[Part::Ties as usize].entry,
             asked: self.next,
         };
         let before = self.singles.insert(key, single);
@@ -552,6 +598,7 @@ impl State {
         let figures = |tie: Option<Tie>| {
             tie.map(|tie| Tie {
                 events_from: 0,
+                entry: 0,
                 ..tie
             })
         };
@@ -638,9 +685,13 @@ impl State {
                 events_from: least + 1,
                 stale: again,
                 heard: 0,
+                entry: match &brought {
+                    Brought::Ties { entry, .. } | Brought::History { entry, .. } => *entry,
+                    _ => 0,
+                },
             };
             match brought {
-                Brought::Ties { rows, more } => {
+                Brought::Ties { rows, more, .. } => {
                     let rows: BTreeMap<TieKey, Tie> = rows.into_iter().collect();
                     changed |= self.ties != rows || self.ties_more != more;
                     self.ties = rows;
@@ -671,7 +722,9 @@ impl State {
                     self.requests_more = more;
                     self.requests_time = time;
                 }
-                Brought::History { rows, more, before } => {
+                Brought::History {
+                    rows, more, before, ..
+                } => {
                     changed |= self.history != rows || self.history_more != more;
                     self.history = rows;
                     self.history_more = more;
@@ -710,7 +763,9 @@ impl State {
             FavorUi::Extended { .. } => &[Part::Ties],
             FavorUi::Recorded { .. } => &[Part::Ties, Part::History, Part::Requests],
             FavorUi::Returned { .. } => &[Part::Ties, Part::History],
-            FavorUi::Invited { .. } => &[Part::History],
+            // (An invite's entry moves no tie: the tie is said whole,
+            // before. It takes a number, which the ties are as of too.)
+            FavorUi::Invited { .. } => &[Part::Ties, Part::History],
             FavorUi::Receiving { .. } | FavorUi::Ready {} => &[Part::Settings],
             FavorUi::Asked { .. } | FavorUi::Withdrawn { .. } => &[Part::Requests],
         }
@@ -748,18 +803,43 @@ impl State {
         }
     }
 
-    /// Adds what moved to the tie with `peer`, once: a tie that is held
-    /// (among the ties, or as a single tie) and is as of an earlier
-    /// block. A tie that is not held is not made by what moved (its two
-    /// sides are not in the event).
-    pub fn moved(&mut self, unit: u16, peer: AccountNumber, by: i64, block: u32) -> bool {
+    /// The number of the account's own entry an event is about: the
+    /// three events that are sent for an entry that took a number, each
+    /// to the account the entry is of. None: it is about no entry of
+    /// `user`'s.
+    pub fn entry_of(event: &FavorUi, user: AccountNumber) -> Option<u64> {
+        match event {
+            FavorUi::Recorded { account, id, .. }
+            | FavorUi::Returned { account, id, .. }
+            | FavorUi::Invited { account, id, .. }
+                if *account == user =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        }
+    }
+
+    /// Adds what moved by the account's entry `number` to the tie with
+    /// `peer`, ONCE: a tie that is held (among the ties, or as a single
+    /// tie) and is as of an earlier entry. A tie that is as of that entry
+    /// or a later one has it (the answer it was read from did). A tie
+    /// that is not held is not made by what moved (its two sides are not
+    /// in the event).
+    pub fn moved(
+        &mut self,
+        unit: u16,
+        peer: AccountNumber,
+        by: i64,
+        number: u64,
+        block: u32,
+    ) -> bool {
         let key = (unit, peer.value);
-        self.heard_of(key, block);
         let tie = match self.ties.get_mut(&key) {
             Some(tie) => Some(tie),
             None => match self.singles.get_mut(&key) {
                 Some(single) if single.tie.is_some() => {
-                    if block >= single.events_from() {
+                    if single.tie.is_some_and(|tie| number > tie.entry) {
                         single.block = single.block.max(block);
                     }
                     single.tie.as_mut()
@@ -769,7 +849,7 @@ impl State {
                     // there: it is there now, and how it stands is the
                     // node's to say. (That is a change: the query that
                     // asks about it is evaluated again, and asks.)
-                    if block >= single.none_from && !single.stale {
+                    if number > single.none_entry && !single.stale {
                         single.stale = true;
                         return true;
                     }
@@ -778,11 +858,11 @@ impl State {
                 None => None,
             },
         };
-        let Some(tie) = tie.filter(|tie| block >= tie.events_from) else {
+        let Some(tie) = tie.filter(|tie| number > tie.entry) else {
             return false;
         };
         tie.standing = tie.standing.saturating_add(by);
-        tie.events_from = block;
+        tie.entry = number;
         by != 0
     }
 
@@ -819,6 +899,28 @@ impl State {
         if !self.meta[at].held || block < self.meta[at].events_from {
             return false;
         }
+        // THE ACCOUNT'S OWN ENTRY NUMBER (the ties and the history): the
+        // event of the next entry is folded. One that is not newer than
+        // what is held is dropped: the read had it, or it was folded
+        // before. A GAP means the event of an entry between was missed:
+        // nothing of this one is put into what is held, the part is
+        // marked, and the queries that select it read it.
+        let number = match part {
+            Part::Ties | Part::History => Self::entry_of(event, user),
+            _ => None,
+        };
+        if let Some(number) = number {
+            let held = self.meta[at].entry;
+            if number <= held {
+                return false;
+            }
+            if number > held + 1 {
+                self.mark(part);
+                return true;
+            }
+            self.meta[at].entry = number;
+        }
+        let number = number.unwrap_or(0);
         let changed = match (part, event) {
             (
                 Part::Ties,
@@ -877,6 +979,9 @@ impl State {
                         balance.saturating_neg()
                     },
                     events_from: block,
+                    // (Said whole, after every entry whose event came
+                    // before this one.)
+                    entry: self.meta[at].entry,
                 };
                 // (A tie held by itself, beyond the ties held, is
                 // replaced where it is held.)
@@ -890,6 +995,7 @@ impl State {
                 before.is_none_or(|before| {
                     Tie {
                         events_from: block,
+                        entry: tie.entry,
                         ..before
                     } != tie
                 })
@@ -908,10 +1014,18 @@ impl State {
             ) if *account == user => {
                 // What reached the account, it showed the one it came
                 // from; what went on, the one it went to showed it.
-                let came =
-                    from.is_some_and(|from| self.moved(unit.0, from, amount(*received), block));
-                let went = to.is_some_and(|to| self.moved(unit.0, to, -amount(*sent), block));
-                came || went
+                if from.is_some() && from == to {
+                    // (One entry moves a tie once: both halves at once.)
+                    let net = amount(*received).saturating_sub(amount(*sent));
+                    from.is_some_and(|peer| self.moved(unit.0, peer, net, number, block))
+                } else {
+                    let came = from.is_some_and(|from| {
+                        self.moved(unit.0, from, amount(*received), number, block)
+                    });
+                    let went =
+                        to.is_some_and(|to| self.moved(unit.0, to, -amount(*sent), number, block));
+                    came || went
+                }
             }
             (
                 Part::Ties,
@@ -928,9 +1042,9 @@ impl State {
                 // account: the other's is not this account's to add.)
                 // What `to` has shown `by` is that much less.
                 if *to == user {
-                    self.moved(unit.0, *by, -amount(*returned), block)
+                    self.moved(unit.0, *by, -amount(*returned), number, block)
                 } else if *by == user {
-                    self.moved(unit.0, *to, amount(*returned), block)
+                    self.moved(unit.0, *to, amount(*returned), number, block)
                 } else {
                     false
                 }
@@ -1098,6 +1212,8 @@ mod tests {
     const CAROL: AccountNumber = account!("carol");
     const USD: u16 = 840;
 
+    /// Every part held as it was read at `block`, when the account's
+    /// newest entry was its 4th: the next entry is the 5th.
     fn held(block: u32) -> State {
         let mut s = State {
             user: Some(ME),
@@ -1109,6 +1225,7 @@ mod tests {
                 read_at: block,
                 block,
                 events_from: block + 1,
+                entry: 4,
                 ..Meta::default()
             };
         }
@@ -1175,10 +1292,16 @@ mod tests {
         let entry = &s.history[0];
         assert_eq!((entry.id, entry.kind), (5, Kind::PassedOn));
         assert_eq!((entry.incoming, entry.outgoing), (Some(BOB), Some(CAROL)));
-        // An event of a block the tie already has is not added again.
-        assert!(!s.apply(Part::Ties, &recorded(4, Some((BOB, 9)), None), 11));
+        // The event of an entry the ties already have is not added
+        // again: an older one, or the same one a second time.
+        assert!(!s.apply(Part::Ties, &recorded(4, Some((BOB, 9)), None), 12));
+        assert!(!s.apply(
+            Part::Ties,
+            &recorded(5, Some((BOB, 101)), Some((CAROL, 100))),
+            12
+        ));
         assert_eq!(s.ties[&(USD, BOB.value)].standing, 71);
-        // A second event of the same block is.
+        // The next entry's, of the same block, is.
         assert!(s.apply(Part::Ties, &recorded(6, Some((BOB, 9)), None), 12));
         assert_eq!(s.ties[&(USD, BOB.value)].standing, 80);
         // The same entry is never held twice.
@@ -1229,7 +1352,7 @@ mod tests {
     fn an_invites_entry_is_the_records_for_the_newcomer_and_for_the_inviter() {
         let invited = |account, newcomer, inviter| FavorUi::Invited {
             account,
-            id: 3,
+            id: 5,
             unit: Unit(USD),
             time: 1_800_000_000,
             newcomer,
@@ -1307,6 +1430,7 @@ mod tests {
             vec![Brought::Ties {
                 rows: vec![],
                 more: false,
+                entry: 0,
             }],
             (11, 11),
         );
@@ -1315,6 +1439,7 @@ mod tests {
             vec![Brought::Ties {
                 rows: vec![],
                 more: false,
+                entry: 0,
             }],
             (12, 12),
         );
@@ -1342,11 +1467,13 @@ mod tests {
         assert_eq!(s.ties[&(USD, BOB.value)].standing, 0);
         // (The history is not being read: it has both at once.)
         assert_eq!(s.history.len(), 2);
+        // (The node's answer, of block 13: it has the 5th entry.)
         let row = Tie {
             you_extend: 500,
             they_extend: 7,
             standing: 10,
             events_from: 14,
+            entry: 5,
             ..Tie::default()
         };
         s.reading.remove(&Part::Ties);
@@ -1354,6 +1481,7 @@ mod tests {
             vec![Brought::Ties {
                 rows: vec![((USD, BOB.value), row)],
                 more: false,
+                entry: 5,
             }],
             (13, 13),
         ));
@@ -1382,45 +1510,56 @@ mod tests {
         s.ties_more = true;
         assert!(s.single_needed(key));
         s.asking.insert(key, 0);
-        assert!(s.take_single(key, Some(row(10, 20)), 20));
+        // (The node's answer of block 20, when the newest entry was the 4th.)
+        assert!(s.take_single(key, Some(row(10, 20)), 20, 4));
         assert!(!s.single_needed(key) && s.asking.is_empty());
-        // An event of a block the answer had is not added; a later one
-        // is, once; the tie said whole replaces it.
-        assert!(!s.apply(Part::Ties, &recorded(5, Some((BOB, 9)), None), 20));
-        assert!(s.apply(Part::Ties, &recorded(6, Some((BOB, 5)), None), 21));
+        // The event of an entry the answer had is not added; the next
+        // entry's is, once; the tie said whole replaces it.
+        assert!(!s.apply(Part::Ties, &recorded(4, Some((BOB, 9)), None), 20));
+        assert!(s.apply(Part::Ties, &recorded(5, Some((BOB, 5)), None), 21));
+        assert!(!s.apply(Part::Ties, &recorded(5, Some((BOB, 5)), None), 21));
         assert_eq!(s.single(key).unwrap().unwrap().standing, 15);
         assert!(s.hears(&extended(ME, BOB, 900, 40), 22));
         let tie = s.single(key).unwrap().unwrap();
-        assert_eq!((tie.you_extend, tie.standing), (900, 40));
+        assert_eq!((tie.you_extend, tie.standing, tie.entry), (900, 40, 5));
         // (It is not put among the ties: it is held where it was.)
         assert!(s.ties.is_empty() && s.singles[&key].block == 22);
         assert!(!s.single_needed(key));
-        // Heard while the node is asked for it again, of a later block
-        // than the node's answer: the answer is held, and asked for again.
+        // The tie said whole is heard while the node is asked for it
+        // again, of a later block than the node's answer: the answer is
+        // held, and asked for again.
         s.asking.insert(key, 0);
-        s.hears(&recorded(7, Some((BOB, 1)), None), 25);
-        s.take_single(key, Some(row(40, 23)), 23);
+        s.hears(&extended(ME, BOB, 900, 41), 25);
+        s.take_single(key, Some(row(40, 23)), 23, 5);
         assert!(s.single_needed(key));
-        // Of a block the answer has: it is not asked for again.
+        // The event of a later entry than the answer's was folded while
+        // the node was asked (whether it moved this tie, the answer does
+        // not say): asked for again.
         s.asking.insert(key, 0);
-        s.hears(&recorded(8, Some((BOB, 1)), None), 26);
-        s.take_single(key, Some(row(42, 26)), 26);
+        s.apply(Part::Ties, &recorded(6, Some((BOB, 1)), None), 26);
+        s.take_single(key, Some(row(41, 25)), 25, 5);
+        assert!(s.single_needed(key));
+        // An answer as of that entry: it is not asked for again, and the
+        // entry's event given once more adds nothing.
+        s.asking.insert(key, 0);
+        s.take_single(key, Some(row(42, 26)), 26, 6);
         assert!(!s.single_needed(key));
+        assert!(!s.apply(Part::Ties, &recorded(6, Some((BOB, 1)), None), 26));
         assert_eq!(s.single(key).unwrap().unwrap().standing, 42);
 
         // The node said there is no such tie: that is held, and not asked
         // again, until an event for the key says otherwise.
         let none = (USD, CAROL.value);
         s.asking.insert(none, 0);
-        assert!(s.take_single(none, None, 26));
+        assert!(s.take_single(none, None, 26, 6));
         assert_eq!(s.single(none), Some(None));
         assert!(!s.single_needed(none));
         // Something moved over it: it is there now, and how it stands is
-        // the node's to say.
-        assert!(s.apply(Part::Ties, &recorded(9, Some((CAROL, 3)), None), 27));
+        // the node's to say. That is a change (the query is evaluated).
+        assert!(s.apply(Part::Ties, &recorded(7, Some((CAROL, 3)), None), 27));
         assert!(s.single_needed(none));
         s.asking.insert(none, 0);
-        s.take_single(none, None, 27);
+        s.take_single(none, None, 27, 7);
         // The tie said whole: held from the event alone.
         assert!(s.hears(&extended(CAROL, ME, 77, 0), 28));
         assert_eq!(s.single(none).unwrap().unwrap().they_extend, 77);
@@ -1438,23 +1577,176 @@ mod tests {
             vec![Brought::Ties {
                 rows: vec![(key, row(42, 30))],
                 more: true,
+                entry: 7,
             }],
             (30, 30),
         ));
         assert!(!s.singles.contains_key(&key) && s.singles.contains_key(&none));
         assert!(s.single_needed(none) && !s.single_needed(key));
         // An answer that was on its way meanwhile is held, and asked for again.
-        s.take_single(none, None, 29);
+        s.take_single(none, None, 29, 7);
         assert!(s.single_needed(none));
         // All the ties are held: none is held by itself.
         s.take(
             vec![Brought::Ties {
                 rows: vec![(key, row(42, 31))],
                 more: false,
+                entry: 7,
             }],
             (31, 31),
         );
         assert!(s.singles.is_empty() && !s.single_needed(none));
+    }
+
+    /// WHAT MOVED IS ADDED BY THE ACCOUNT'S OWN ENTRY NUMBER. One event of
+    /// each kind that carries an entry's number, in a row, with no read:
+    /// each is folded, once. The same event given a second time changes
+    /// nothing. A gap (the event of an entry between was never said)
+    /// folds nothing and marks the ties and the history as to be read.
+    #[test]
+    fn one_of_each_kind_in_a_row_is_folded_once_and_a_gap_marks_the_part() {
+        // (As of the account's 4th entry.)
+        let mut s = held(10);
+        s.hears(&extended(ME, BOB, 500, 0), 11);
+        // The 5th: a favor recorded, which reached the account from bob.
+        let fifth = recorded(5, Some((BOB, 40)), None);
+        // The 6th: an invite's favor (it moves no tie, and takes a number).
+        let sixth = FavorUi::Invited {
+            account: ME,
+            id: 6,
+            unit: Unit(USD),
+            time: 1_800_000_000,
+            newcomer: CAROL,
+            inviter: ME,
+            amount: 200,
+        };
+        // The 7th: bob returned 15 of the favors the account has shown him.
+        let seventh = FavorUi::Returned {
+            account: ME,
+            id: 7,
+            unit: Unit(USD),
+            time: 1_800_000_000,
+            by: BOB,
+            to: ME,
+            amount: 15,
+        };
+        // All three of one block, as one transaction after another.
+        for event in [&fifth, &sixth, &seventh] {
+            assert!(s.hears(event, 12));
+        }
+        assert_eq!(s.ties[&(USD, BOB.value)].standing, 25);
+        assert_eq!(s.ties[&(USD, BOB.value)].entry, 7);
+        let ids: Vec<u64> = s.history.iter().map(|entry| entry.id).collect();
+        assert_eq!(ids, [7, 6, 5]);
+        let as_of = |s: &State, part: Part| s.meta[part as usize].entry;
+        assert_eq!((as_of(&s, Part::Ties), as_of(&s, Part::History)), (7, 7));
+        // NOTHING WAS READ FOR IT, and nothing is to be.
+        assert!(PARTS.iter().all(|part| !s.needs_whole(*part)));
+        assert!(s.reading.is_empty() && s.missed.is_empty());
+
+        // Each of them given a second time, in the same block or a later
+        // one and in any order, changes nothing: not what is held, and
+        // not the entry it is as of (an older event does not take the
+        // parts back to its number, after which the next entry's event
+        // would look like a gap, and a tie said whole meanwhile would
+        // take an entry it has a second time).
+        for block in [12, 13] {
+            for event in [&seventh, &sixth, &fifth] {
+                assert!(!s.hears(event, block));
+                assert_eq!((as_of(&s, Part::Ties), as_of(&s, Part::History)), (7, 7));
+            }
+        }
+        assert_eq!(s.ties[&(USD, BOB.value)].standing, 25);
+        assert_eq!(s.history.len(), 3);
+        assert!(PARTS.iter().all(|part| !s.needs_whole(*part)));
+        // The 8th is the next, and is folded: no part is marked for it.
+        assert!(s.hears(&recorded(8, Some((BOB, 3)), None), 13));
+        assert_eq!(s.ties[&(USD, BOB.value)].standing, 28);
+        assert!(PARTS.iter().all(|part| !s.needs_whole(*part)));
+
+        // The 10th, and the 9th was never said: an event was missed.
+        // Nothing of the 10th is put into what is held; the ties and the
+        // history are marked, and are read before they are answered from.
+        assert!(s.hears(&recorded(10, Some((BOB, 1)), None), 14));
+        assert_eq!(s.ties[&(USD, BOB.value)].standing, 28);
+        assert_eq!(s.history.len(), 4);
+        assert!(s.needs_whole(Part::Ties) && s.needs_whole(Part::History));
+        assert!(!s.needs_whole(Part::Settings) && !s.needs_whole(Part::Requests));
+        // The read brings both (as of the 10th), and what follows is folded.
+        s.take(
+            vec![
+                Brought::Ties {
+                    rows: vec![(
+                        (USD, BOB.value),
+                        Tie {
+                            you_extend: 500,
+                            they_extend: 7,
+                            standing: 29,
+                            events_from: 15,
+                            entry: 10,
+                            ..Tie::default()
+                        },
+                    )],
+                    more: false,
+                    entry: 10,
+                },
+                Brought::History {
+                    rows: vec![],
+                    more: false,
+                    before: String::new(),
+                    entry: 10,
+                },
+            ],
+            (14, 14),
+        );
+        assert!(!s.needs_whole(Part::Ties) && !s.needs_whole(Part::History));
+        assert!(!s.hears(&recorded(10, Some((BOB, 1)), None), 14));
+        assert!(s.hears(&recorded(11, Some((BOB, 2)), None), 15));
+        assert_eq!(s.ties[&(USD, BOB.value)].standing, 31);
+    }
+
+    /// The pages of the ties are answers of different blocks: a tie of a
+    /// later page has the entries made meanwhile in it, and their events,
+    /// which are folded into the ties of the earlier page, are not added
+    /// to it again.
+    #[test]
+    fn a_tie_of_a_later_page_has_the_entries_made_meanwhile_and_takes_them_no_more() {
+        let mut s = State {
+            user: Some(ME),
+            ..State::default()
+        };
+        let tie = |standing: i64, read_at: u32, entry: u64| Tie {
+            you_extend: 500,
+            they_extend: 500,
+            standing,
+            events_from: read_at + 1,
+            entry,
+            ..Tie::default()
+        };
+        // Page one at block 20, as of the 4th entry: the tie with bob.
+        // Page two at block 21, as of the 5th (a favor by way of the
+        // account, from bob to carol, was recorded in block 21): the tie
+        // with carol, which has it.
+        s.take(
+            vec![Brought::Ties {
+                rows: vec![
+                    ((USD, BOB.value), tie(0, 20, 4)),
+                    ((USD, CAROL.value), tie(-100, 21, 5)),
+                ],
+                more: false,
+                entry: 4,
+            }],
+            (20, 21),
+        );
+        // The 5th entry's event: added to the tie with bob, and not a
+        // second time to the tie with carol.
+        assert!(s.hears(&recorded(5, Some((BOB, 101)), Some((CAROL, 100))), 21));
+        assert_eq!(s.ties[&(USD, BOB.value)].standing, 101);
+        assert_eq!(s.ties[&(USD, CAROL.value)].standing, -100);
+        // The 6th moves both.
+        assert!(s.hears(&recorded(6, Some((BOB, 1)), Some((CAROL, 1))), 22));
+        assert_eq!(s.ties[&(USD, BOB.value)].standing, 102);
+        assert_eq!(s.ties[&(USD, CAROL.value)].standing, -101);
     }
 
     /// At most [`MAX_SINGLES`] single ties are held: the one asked about
@@ -1464,12 +1756,12 @@ mod tests {
         let mut s = held(10);
         s.ties_more = true;
         for peer in 1..=MAX_SINGLES as u64 {
-            s.take_single((USD, peer), None, 20);
+            s.take_single((USD, peer), None, 20, 4);
         }
         assert_eq!(s.singles.len(), MAX_SINGLES);
         // The first is asked about; then one more is held.
         assert_eq!(s.single((USD, 1)), Some(None));
-        s.take_single((USD, 1000), None, 20);
+        s.take_single((USD, 1000), None, 20, 4);
         assert_eq!(s.singles.len(), MAX_SINGLES);
         assert!(s.singles.contains_key(&(USD, 1)) && !s.singles.contains_key(&(USD, 2)));
     }
@@ -1507,14 +1799,14 @@ mod tests {
         assert_eq!(s.pending.len(), 1);
         assert_eq!(s.ties[&(USD, BOB.value)].standing, 40);
         assert!(s.history.is_empty());
-        let said = returned(ME, 9);
+        let said = returned(ME, 5);
         assert!(change.is(ME, &said));
         assert!(s.hears(&said, 12));
         assert!(s.pending.is_empty());
         assert_eq!(s.ties[&(USD, BOB.value)].standing, 25);
         assert_eq!(
             (s.history[0].id, s.history[0].kind),
-            (9, Kind::ReturnRecorded)
+            (5, Kind::ReturnRecorded)
         );
         // Somebody else's return of the same size is not this change.
         let other = FavorUi::Returned {
@@ -1539,6 +1831,7 @@ mod tests {
             vec![Brought::Ties {
                 rows: vec![],
                 more: false,
+                entry: 0,
             }],
             (20, 20),
         );
@@ -1548,6 +1841,7 @@ mod tests {
                 rows: vec![],
                 more: false,
                 before: String::new(),
+                entry: 0,
             }],
             (21, 21),
         );

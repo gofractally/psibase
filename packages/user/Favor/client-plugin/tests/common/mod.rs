@@ -33,6 +33,9 @@ pub struct Node {
     pub requests: Vec<Value>,
     /// The oldest first, as the service keeps them.
     pub history: Vec<Value>,
+    /// The number of the account's newest entry, where a test's history
+    /// rows do not say it (`newestEntry` answers the greater of the two).
+    pub entry: u64,
 }
 
 /// A tie as the query service gives it: its figures are `favor_core`'s.
@@ -248,6 +251,17 @@ impl Host {
                 row["peer"].as_str() == Some(peer) && row["unit"].as_u64() == Some(unit)
             });
             data.insert("tie".into(), row.cloned().unwrap_or(Value::Null));
+        }
+        // (The number of the account's newest entry, at this block.)
+        if query.contains("newestEntry") {
+            let listed = self
+                .node
+                .history
+                .iter()
+                .filter_map(|row| row["id"].as_u64())
+                .max()
+                .unwrap_or(0);
+            data.insert("newestEntry".into(), json!(self.node.entry.max(listed)));
         }
         if asked(query, "settings").is_some() {
             data.insert(

@@ -49,10 +49,17 @@
 //!
 //! WHAT MOVED IS ADDED ONCE. `Recorded` and `Returned` carry what moved,
 //! not how a tie stands, so each is put into a tie exactly once:
-//! - a tie that was read is as of the block it was read at, and takes the
-//!   events of later blocks only ([`Tie::events_from`]). An answer the
-//!   host did not stamp with its block is as of none: it is a failure,
-//!   and nothing of it is held ([`UNSTAMPED`]);
+//! - BY THE ACCOUNT'S OWN ENTRY NUMBER. The ties and the history are read
+//!   with the number of the account's newest entry IN THE SAME ANSWER
+//!   (`newestEntry`): they are as of that entry. Of the events that carry
+//!   an entry's number (`Recorded`, `Returned`, `Invited`) the next one is
+//!   folded, one that is not newer is dropped, and a gap marks the part
+//!   as to be read (see `crate::held`'s words on why that holds);
+//! - a tie that was read is as of the block it was read at, and takes an
+//!   `Extended` (the tie said whole, which has no number) of later
+//!   blocks only ([`Tie::events_from`]). An answer the host did not stamp
+//!   with its block is as of none: it is a failure, and nothing of it is
+//!   held ([`UNSTAMPED`]);
 //! - while a part is being read, the events about it wait
 //!   ([`State::waiting`]) and are folded into what the read brought, those
 //!   of later blocks than the read's;
@@ -464,7 +471,13 @@ async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result
         // block (`settings`' `serverTime`, in the one `settings` field
         // the query has).
         let with_time = parts.contains(&Part::Requests);
+        // The ties and the history are asked for WITH THE NUMBER OF THE
+        // ACCOUNT'S NEWEST ENTRY at that block: what they are as of.
+        let numbered = parts.contains(&Part::Ties) || parts.contains(&Part::History);
         let mut fields = Vec::new();
+        if numbered {
+            fields.push(answers::NEWEST_ENTRY.to_string());
+        }
         for part in parts {
             match part {
                 Part::Ties => fields.push(answers::people(&page(ROWS))),
@@ -476,6 +489,11 @@ async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result
         }
         let (data, block) = ask(fields.join(" ")).await?;
         note(block);
+        let entry = if numbered {
+            answers::the_newest_entry(&data)?
+        } else {
+            0
+        };
         // The chain's own time at the block of this answer.
         let mut chain_time = 0;
         if with_time {
@@ -492,21 +510,29 @@ async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result
                 Part::Ties => {
                     let mut read = answers::people_of(&data, 0)?;
                     let mut ties = Vec::new();
-                    let mut at = block;
+                    // (Each page is an answer of its own block, with the
+                    // account's newest entry at that block: its rows are
+                    // as of those.)
+                    let (mut at, mut as_of) = (block, entry);
                     loop {
-                        ties.extend(rows(&read, "people", |row| tie_held(row, at, &mut names))?);
+                        ties.extend(rows(&read, "people", |row| {
+                            tie_held(row, at, as_of, &mut names)
+                        })?);
                         if !read.page_info.has_next_page || ties.len() >= api::live::MAX_TIES {
                             break;
                         }
                         let next = pcp::Page::after(ROWS as u32, &read.page_info.end_cursor);
-                        let (data, block) = ask(answers::people(&next)).await?;
+                        let fields =
+                            format!("{} {}", answers::NEWEST_ENTRY, answers::people(&next));
+                        let (data, block) = ask(fields).await?;
                         note(block);
-                        at = block;
+                        (at, as_of) = (block, answers::the_newest_entry(&data)?);
                         read = answers::people_of(&data, 0)?;
                     }
                     brought.push(Brought::Ties {
                         rows: ties,
                         more: read.page_info.has_next_page,
+                        entry,
                     });
                 }
                 Part::Settings => {
@@ -556,6 +582,7 @@ async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result
                         rows: entries(&read, &mut names)?,
                         more: read.page_info.has_next_page,
                         before: read.page_info.end_cursor,
+                        entry,
                     });
                 }
             }
@@ -677,12 +704,16 @@ async fn read_singles(keys: &[(TieKey, String)]) -> Result<bool> {
     let epoch = with(|s| s.epoch);
     let mut changed = false;
     for (key, name) in keys {
-        let (data, block) = ask(answers::tie(name, key.0)).await?;
+        // (With the account's newest entry in the same answer: what the
+        // tie is as of.)
+        let fields = format!("{} {}", answers::NEWEST_ENTRY, answers::tie(name, key.0));
+        let (data, block) = ask(fields).await?;
+        let entry = answers::the_newest_entry(&data)?;
         let mut names = Vec::new();
         let tie = match answers::the_tie(&data)? {
             None => None,
             Some(row) => {
-                let (said, tie) = tie_held(&row, block, &mut names)
+                let (said, tie) = tie_held(&row, block, entry, &mut names)
                     .map_err(|why| Error::new(format!("the favor service's answer, tie: {why}")))?;
                 if said != *key {
                     return Err(Error::new(format!(
@@ -697,7 +728,7 @@ async fn read_singles(keys: &[(TieKey, String)]) -> Result<bool> {
                 return false;
             }
             s.names.extend(names);
-            s.take_single(*key, tie, block)
+            s.take_single(*key, tie, block, entry)
         });
     }
     Ok(changed)

@@ -73,7 +73,9 @@ fn rows(query: &Prepared, answer: &[u8], field: &str) -> Vec<Value> {
 fn the_ties_are_read_once_and_then_follow_what_the_service_says() {
     let mut host = Host::start();
     // Alice has shown bob 30, extends him 500, and he extends her 200.
+    // Her newest entry is her 6th.
     host.node.ties.push(tie_row("bob", USD, 30, 500, 200));
+    host.node.entry = 6;
     let ties = Prepared::new(TIES);
     let page = host.open(ties.request("{}"));
     let item = host.item(page);
@@ -151,6 +153,7 @@ fn the_ties_are_read_once_and_then_follow_what_the_service_says() {
 fn what_the_person_does_shows_at_once_and_is_replaced_by_the_chains_word() {
     let mut host = Host::start();
     host.node.ties.push(tie_row("bob", USD, 30, 500, 200));
+    host.node.entry = 11;
     let ties = Prepared::new(TIES);
     let page = host.open(ties.request("{}"));
     host.item(page);
@@ -771,6 +774,7 @@ fn an_answer_the_host_did_not_stamp_fails_and_nothing_of_it_is_held() {
     // node has it: alice has shown bob 50.
     host.node.block = 41;
     host.node.ties.push(tie_row("bob", USD, 50, 500, 200));
+    host.node.entry = 7;
     host.unstamped = true;
     let ties = Prepared::new(TIES);
     let page = host.open(ties.request("{}"));
@@ -914,9 +918,11 @@ fn a_tie_beyond_the_ties_held_is_asked_for_by_itself_and_follows_the_events() {
     for name in &names {
         host.node.ties.push(tie_row(name, USD, 0, 100, 100));
     }
-    // One beyond the 500 that are held: alice has shown it 30.
+    // One beyond the 500 that are held: alice has shown it 30. Her
+    // newest entry is her 6th.
     let far = names[510].as_str();
     host.node.ties[510] = tie_row(far, USD, 30, 500, 200);
+    host.node.entry = 6;
     let tie = Prepared::new(TIE);
     let asked = |peer: &str| tie.request(&json!({"peer": peer, "unit": USD}).to_string());
     let page = host.open(asked(far));
@@ -951,6 +957,7 @@ fn a_tie_beyond_the_ties_held_is_asked_for_by_itself_and_follows_the_events() {
     );
     assert_eq!(item.block, 42);
     // What moves over it is added, once.
+    host.node.entry = 7;
     host.block(43, vec![said(recorded(7, far, 20, None))]);
     let row = &tie.read(&host.item(page).answer)["data"]["tie"];
     assert_eq!(whole(&row["shownByYou"]), 50);
@@ -963,6 +970,7 @@ fn a_tie_beyond_the_ties_held_is_asked_for_by_itself_and_follows_the_events() {
     assert_eq!(host.reads.len(), 12, "{:?}", host.reads);
     // The query is evaluated again (another tie changed, and the answer
     // is as of that block now): the node is not asked again.
+    host.node.entry = 8;
     host.block(44, vec![said(recorded(8, far, 1, None))]);
     assert_eq!(
         whole(&tie.read(&host.item(page).answer)["data"]["tie"]["shownByYou"]),
@@ -1012,6 +1020,7 @@ fn a_favor_over_a_tie_held_as_none_has_the_node_asked_again() {
     // The tie is there now, and bob's favor of 20 moved over it. Only
     // the favor's event is heard.
     host.node.ties.push(tie_row("nobody", USD, 20, 0, 77));
+    host.node.entry = 1;
     host.block(42, vec![said(recorded(1, "nobody", 20, None))]);
     let row = &tie.read(&host.item(none).answer)["data"]["tie"];
     assert_eq!(
@@ -1176,4 +1185,94 @@ fn another_account_signs_in_and_is_not_followed_until_its_own_subscription_is() 
     }
     assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
     assert_eq!(host.subscriptions.len(), 2);
+}
+
+/// WHAT MOVED IS ADDED BY THE ACCOUNT'S OWN ENTRY NUMBER. The ties and the
+/// history are read with the number of the account's newest entry in the
+/// same answer. One event of each kind that carries an entry's number, in
+/// a row: each is folded, and NOTHING IS READ. The same events sent again
+/// change nothing. A gap (an entry whose event never came) folds nothing:
+/// the ties and the history are read.
+///
+/// Fault caught: what moved was guarded by its block alone, so an event
+/// given twice was added twice, and a missed one was never noticed.
+#[test]
+fn one_event_of_each_kind_in_a_row_is_folded_once_with_no_read_and_a_gap_is_read() {
+    const BOTH: &str =
+        "{ ties { rows { peer shownByYou } more } history(first: 20) { rows { id kind } more } }";
+    let mut host = Host::start();
+    host.node.ties.push(tie_row("bob", USD, 0, 500, 200));
+    host.node.history = (1..=4).map(|id| entry_row(id, "bob", id)).collect();
+    let both = Prepared::new(BOTH);
+    let page = host.open(both.request("{}"));
+    host.item(page);
+    // One read: the ties and the history, with the newest entry's number.
+    assert_eq!(host.reads.len(), 1, "{:?}", host.reads);
+    assert!(host.reads[0].contains("newestEntry"), "{}", host.reads[0]);
+    let seen = |answer: &[u8]| -> (u64, Vec<u64>) {
+        let read = both.read(answer);
+        assert!(read["errors"].is_null(), "{read}");
+        (
+            whole(&read["data"]["ties"]["rows"][0]["shownByYou"]),
+            read["data"]["history"]["rows"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{read}"))
+                .iter()
+                .map(|row| whole(&row["id"]))
+                .collect(),
+        )
+    };
+    // Her 5th entry: a favor bob recorded (40). Her 6th: an invite's
+    // favor (it moves no tie). Her 7th: bob returned 15. One block.
+    let events = || {
+        vec![
+            said(recorded(5, "bob", 40, None)),
+            said(FavorUi::Invited {
+                account: account("alice"),
+                id: 6,
+                unit: Unit(USD),
+                time: 1_800_000_000,
+                newcomer: account("carol"),
+                inviter: account("alice"),
+                amount: 200,
+            }),
+            said(FavorUi::Returned {
+                account: account("alice"),
+                id: 7,
+                unit: Unit(USD),
+                time: 1_800_000_000,
+                by: account("bob"),
+                to: account("alice"),
+                amount: 15,
+            }),
+        ]
+    };
+    host.block(42, events());
+    assert_eq!(
+        seen(&host.item(page).answer),
+        (25, vec![7, 6, 5, 4, 3, 2, 1])
+    );
+    // The same three again, as that block's and as a later block's:
+    // nothing changes, nothing is said, nothing is read.
+    host.block(42, events());
+    host.block(43, events());
+    assert!(host.items(page).is_empty());
+    assert_eq!(host.reads.len(), 1, "{:?}", host.reads);
+
+    // Her 9th entry's event, and the 8th's never came. The node has both
+    // (bob recorded 2 and then 1). Nothing of the 9th is added to what is
+    // held: the ties and the history are read, once, and say the node's.
+    host.node.ties[0] = tie_row("bob", USD, 28, 500, 200);
+    host.node.history = (1..=9).map(|id| entry_row(id, "bob", id)).collect();
+    host.node.block = 44;
+    host.block(44, vec![said(recorded(9, "bob", 1, None))]);
+    assert_eq!(
+        seen(&host.item(page).answer),
+        (28, vec![9, 8, 7, 6, 5, 4, 3, 2, 1])
+    );
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+    // And from there on by the number again.
+    host.block(45, vec![said(recorded(10, "bob", 2, None))]);
+    assert_eq!(seen(&host.item(page).answer).0, 30);
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
 }
