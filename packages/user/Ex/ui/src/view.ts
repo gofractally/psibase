@@ -4,7 +4,7 @@ import { createContext, useContext } from "react";
 
 import type { AutoState, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
 import { type Said, failureSaid } from "./lib/failure";
-import { amount, fixed, gridNumber, marketPrice, priceText, ratioNumber } from "./lib/num";
+import { amount, gridNumber, marketPrice, priceText, ratioNumber } from "./lib/num";
 
 /** A limit order sent and not yet answered: shown in Open orders as pending. */
 export type Pending = { key: number; market: MarketId; side: Side; price: Price; base: Quantity };
@@ -106,16 +106,16 @@ export const marketsAlike = (markets: Market[]): Set<MarketId> =>
  */
 export function prices(m: Market) {
     const bp = m.base.precision, qp = m.quote.precision; // prettier-ignore
-    const { pool, last, decimals: d, text: shown } = marketPrice(m);
+    const { pool, last, decimals: d, text: shown, write } = marketPrice(m);
     return {
         /** `shown`: the market's price as its price line writes it (`marketPrice`). */
         bp, qp, pool, last, shown, decimals: d, typed: Math.max(qp, d),
         num: (p: Price) => gridNumber(p, bp, qp),
         ratio: (r: Ratio) => ratioNumber(r, bp, qp),
-        text: (v: number) => fixed(v, d),
+        text: write,
         /** Where an order rests, from the plugin's own text of it: written as every price of the page is. */
         rests: (shown: string) => priceText(shown, d),
-        grid: (p: Price) => fixed(gridNumber(p, bp, qp), d),
+        grid: (p: Price) => write(gridNumber(p, bp, qp)),
         base: (q: Quantity, places = bp) => amount(q, bp, places),
         quote: (q: Quantity, places = qp) => amount(q, qp, places),
     }; // prettier-ignore

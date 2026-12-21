@@ -87,17 +87,20 @@ export const ratioNumber = (r: Ratio | Pair, basePrecision: number, quotePrecisi
 export const priceDecimals = (price: number): number => (price >= 100 ? 2 : price >= 1 ? 3 : price > 0 ? Math.min(18, Math.max(5, 3 - Math.floor(Math.log10(price)))) : 5);
 /**
  * A MARKET'S PRICE AS ITS PRICE LINE WRITES IT: the price of its last trade (its pool's, where nothing traded yet),
- * with the places a price of that size is read with. THE ONE ROUNDING OF A MARKET'S PRICE: `text` is the figure the
- * market's strip shows, and whatever is worked out "at the market's price" (the amount a second market of the same
- * two tokens is proposed) is worked out from `scaled`, that same text as a whole number of its last place
- * (`decimals`). `pool`, `last`: the two prices as numbers, for drawing.
+ * with the places a price of that size is read with. THE ONE PLACE A PRICE OF A MARKET GETS ITS PLACES AND ITS
+ * ROUNDING: `write` is how the market's line writes a price of it (`text`: the figure the strip shows), and whatever
+ * is counted "at a price as written" (the amounts a second market of the same two tokens is proposed, at the pool's
+ * price) is counted from `scale`: that same text as a whole number of its last place (`decimals`). `pool`, `last`:
+ * the two prices as numbers; `pool` is 0 where the pool holds nothing.
  */
-export function marketPrice(m: { pool: Pair; last: Ratio | null; base: { precision: number }; quote: { precision: number } }): { pool: number; last: number; decimals: number; text: string; scaled: bigint } {
+export function marketPrice(m: { pool: Pair; last: Ratio | null; base: { precision: number }; quote: { precision: number } }): {
+    pool: number; last: number; decimals: number; text: string; write: (price: number) => string; scale: (price: number) => bigint;
+} {
     const pool = ratioNumber(m.pool, m.base.precision, m.quote.precision);
     const last = m.last ? ratioNumber(m.last, m.base.precision, m.quote.precision) : pool;
-    const decimals = priceDecimals(last || pool), text = fixed(last, decimals); // prettier-ignore
-    return { pool, last, decimals, text, scaled: BigInt(text.replace(/\D/g, "") || "0") };
-}
+    const decimals = priceDecimals(last || pool), write = (price: number) => fixed(price, decimals); // prettier-ignore
+    return { pool, last, decimals, text: write(last), write, scale: (price) => BigInt(write(price).replace(/\D/g, "") || "0") };
+} // prettier-ignore
 export const pct = (ppm: number): string => (ppm / 1e4).toFixed(2) + "%";
 
 // TIMES ARE THE PERSON'S OWN: every time shown is in the device's time zone and written the device's way (a day as

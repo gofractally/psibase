@@ -393,7 +393,7 @@ describe("a new market of two tokens a pool already prices: the one amount follo
         const f = pairFill(3, 5, [M])!;
         expect([f.one, f.toBase(100_000_000n), f.toQuote(85_714_284n)]).toEqual(["quote", 85_714_284n, 99_999_998n]);
     });
-    it("the two tokens of a market there is: that market's price as its price line writes it, either way round, and never the pool's own ratio; of two such markets the one whose pool holds more of the token priced in", () => {
+    it("the two tokens of a market there is: that market's pool's price, written as its price line writes a price, either way round, and never the pool's bare ratio; without a pool the last trade's; of two such markets the one whose pool holds more of the token priced in", () => {
         const same = pairFill(3, 2, [M])!, turned = pairFill(2, 3, [M])!; // prettier-ignore
         // the pool's ratio is 333.3333(3…); the price line writes 333.33, and that is the price: 1 of token 3 is 333.33 of token 2
         expect([same.one, same.toQuote(100_000_000n), same.toBase(3_333_300n), turned.toQuote(3_333_300n), turned.toBase(100_000_000n)]).toEqual(["base", 3_333_300n, 100_000_000n, 100_000_000n, 3_333_300n]);
@@ -401,15 +401,20 @@ describe("a new market of two tokens a pool already prices: the one amount follo
         expect([same.toBase(10_000n), turned.toQuote(10_000n), same.toQuote(1n)]).toEqual([300_003n, 300_003n, 0n]);
         // (that is a proposal: a market of the same two tokens may start at a price of its maker's own)
         expect([same.lock, turned.lock]).toEqual([false, false]);
-        // A market that has traded: its price line is its last trade's price, 100,625.00. Its pool stands a hair beside
-        // it (100,624.9999 a token), and half a token is 50,312.5 all the same; the other way round, 50,312.5 is half a token.
+        // A pool a hair beside the price the page shows (100,624.9999 a token; the last trade was at 100,625.00): written
+        // as the line writes a price it is 100,625.00, ROUNDED and not cut, and half a token is 50,312.5; the other way
+        // round, 50,312.5 is half a token. So too where nothing has traded yet.
         const traded: Market = { ...market(4, 3, 2, 7, { base: 1_000_000_000n, quote: 10_062_499_990n, shares: 1n }), last: { quote: 1_006_250_000n, base: 100_000_000n } };
         expect([pairFill(3, 2, [traded])!.toQuote(50_000_000n), pairFill(2, 3, [traded])!.toQuote(503_125_000n)]).toEqual([503_125_000n, 50_000_000n]);
-        // Nothing traded yet: the price line writes the pool's price, ROUNDED as it writes every price (100,625.00, not 100,624.99).
         expect(pairFill(3, 2, [{ ...traded, last: null }])!.toQuote(50_000_000n)).toBe(503_125_000n);
-        // Where the pool stands elsewhere (63,990.12) than the last trade (64,000.00), it is the price line's all the same.
+        // THE POOL'S PRICE, NOT THE LAST TRADE'S: the pool at 63,990.12 and the last trade at 64,000.00, one token is 63,990.12.
         const apart: Market = { ...market(5, 3, 2, 8, { base: 1_000_000_000n, quote: 6_399_012_000n, shares: 1n }), last: { quote: 640_000_000n, base: 100_000_000n } };
-        expect(pairFill(3, 2, [apart])!.toQuote(100_000_000n)).toBe(640_000_000n);
+        expect(pairFill(3, 2, [apart])!.toQuote(100_000_000n)).toBe(639_901_200n);
+        // No pool to read a price from: the last trade's price as the line writes it, either way round; with neither, nothing.
+        const poolless: Market = { ...apart, id: 8, pool: { ...apart.pool, base: 0n, quote: 0n, shares: 0n } };
+        expect([pairFill(3, 2, [poolless])!.toQuote(100_000_000n), pairFill(2, 3, [poolless])!.toBase(100_000_000n), pairFill(3, 2, [{ ...poolless, last: null }])]).toEqual([640_000_000n, 640_000_000n, null]);
+        // (a market that has a pool goes before one that has none, wherever it stands in the list)
+        expect([pairFill(3, 2, [poolless, apart])!.market.id, pairFill(3, 2, [apart, poolless])!.market.id]).toEqual([5, 5]);
         // A price far under 1 is written with the places that say it (0.000007500): a million of the token is 7.5 of the other.
         const cheap = market(6, 3, 2, 9, { base: 100_000_000_000_000n, quote: 75_000n, shares: 1n });
         expect([pairFill(3, 2, [cheap])!.toQuote(100_000_000_000_000n), pairFill(3, 2, [cheap])!.toBase(75_000n)]).toEqual([75_000n, 100_000_000_000_000n]);
