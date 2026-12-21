@@ -53,3 +53,19 @@
 
 /* ---- the settings (settings.tsx) ---- */
 .fs-settings { display: grid; gap: 14px; }
+
+/* ---- choosing a unit (units.tsx): a field that filters, and the rows to pick from ---- */
+.fs-units { margin: 0 0 14px; }
+.fs-units .field { margin-bottom: 8px; }
+.fs-unit-chosen { margin-left: 8px; font-weight: 400; color: var(--dim); }
+.fs-unit-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 6px; }
+/* A row: as tall as any control (44 on a phone), the whole of it to press. */
+.fs-unit-row { display: flex; align-items: center; gap: 7px; min-width: 0; min-height: var(--control); padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); cursor: pointer; -webkit-user-select: none; user-select: none; }
+.fs-unit-row b { flex: none; font-size: 0.85em; font-weight: 700; letter-spacing: 0.06em; }
+.fs-unit-row span { min-width: 0; overflow: hidden; color: var(--dim); font-size: 0.85em; text-overflow: ellipsis; white-space: nowrap; }
+.fs-unit-row:hover { background: var(--soft); }
+.fs-unit-row[aria-selected="true"] { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
+.fs-unit-row[aria-selected="true"] span { color: inherit; opacity: 0.85; }
+/* The row the arrows are on, while the keyboard is in the field. */
+.fs-units:focus-within .fs-unit-row.fs-at { outline: 2px solid var(--accent); outline-offset: 1px; }
+.fs-units .quiet { margin: 6px 0 0; }
