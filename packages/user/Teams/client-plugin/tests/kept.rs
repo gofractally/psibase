@@ -3141,3 +3141,135 @@ fn what_a_member_stored_between_a_looks_question_and_its_list_and_the_network_un
         assert_eq!(said(&me, &team), ["One".to_string()].into());
     });
 }
+
+// ------- the person's own file of a team is stored while a look is under way
+
+#[test]
+fn a_look_that_was_under_way_when_the_person_wrote_in_a_channel_does_not_put_back_what_was_held_before(
+) {
+    each(|cast| {
+        let Scene {
+            world: _world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        bobby.write(minute(1), &team, "general", says("Hello"));
+        me.refresh(&team);
+        bobby.write(minute(2), &team, "general", says("More"));
+
+        // A LOOK IS UNDER WAY: it asked for the folders' ids, and the question is not answered yet (its
+        // answer says the id the person's own folder has NOW). THE PERSON WRITES IN THE CHANNEL MEANWHILE;
+        // then the question is answered.
+        me.clock(minute(3));
+        let refresh = psio::to_pssz(&(team.clone(),));
+        let send = psio::to_pssz(&(team.clone(), "general".to_string(), says("Mine")));
+        let (look, sent) = me.on(move |host| {
+            host.park = Some(("ipfs", "app_ids_of"));
+            let look = host.begin("refresh", refresh);
+            let sent = host.begin("send", send);
+            let sent = host.answered(sent).is_some_and(|sent| sent.is_ok());
+            host.release();
+            (host.answered(look), sent)
+        });
+        assert!(sent);
+        // WHAT THE LOOK WAS TOLD IS NOT APPLIED: the person's own file was stored while it read, and it
+        // would put back what that file held before they wrote (its folder had the id still that the look
+        // held: nothing of it was listed). THE LOOK READS THE TEAM AGAIN, from its question on: what the
+        // person wrote is shown, and what bobby wrote.
+        assert_eq!(look, Some(Ok(psio::to_pssz(&true))));
+        assert_eq!(
+            said(&me, &team),
+            ["Hello".to_string(), "More".to_string(), "Mine".to_string()].into()
+        );
+        // (Nothing is left for the next look to find.)
+        assert!(!me.refresh(&team));
+    });
+}
+
+#[test]
+fn a_look_that_was_under_way_when_the_persons_storing_in_a_channel_ended_does_not_put_back_what_was_held_before(
+) {
+    each(|cast| {
+        let Scene {
+            world: _world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        bobby.write(minute(1), &team, "general", says("Hello"));
+        me.refresh(&team);
+        bobby.write(minute(2), &team, "general", says("More"));
+
+        // THE PERSON WRITES IN THE CHANNEL, and the storing is under way: Files does not have it yet. A LOOK
+        // BEGINS MEANWHILE. It is told the id the person's own folder has BEFORE the storing, and is held
+        // back at the list of bobby's folder. THE STORING ENDS; then the look goes on.
+        me.clock(minute(3));
+        let refresh = psio::to_pssz(&(team.clone(),));
+        let send = psio::to_pssz(&(team.clone(), "general".to_string(), says("Mine")));
+        let (look, sent) = me.on(move |host| {
+            host.hold_store = true;
+            let sent = host.begin("send", send);
+            host.park = Some(("ipfs", "app_folder_of"));
+            let look = host.begin("refresh", refresh);
+            host.store_held();
+            let sent = host.answered(sent).is_some_and(|sent| sent.is_ok());
+            host.release();
+            (host.answered(look), sent)
+        });
+        assert!(sent);
+        // WHAT THE LOOK WAS TOLD IS NOT APPLIED: the person's file was stored while it read (a storing
+        // counts where it ENDS), and what the look holds of that file is what it held before. It reads the
+        // team again: the person's line is shown, and what bobby wrote.
+        assert_eq!(look, Some(Ok(psio::to_pssz(&true))));
+        assert_eq!(
+            said(&me, &team),
+            ["Hello".to_string(), "More".to_string(), "Mine".to_string()].into()
+        );
+        assert!(!me.refresh(&team));
+    });
+}
+
+#[test]
+fn a_look_that_ended_while_the_person_was_storing_leaves_no_id_of_their_folder_that_is_older_than_the_storing(
+) {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let under = format!("t/{team}/");
+        bobby.write(minute(1), &team, "general", says("Hello"));
+        me.refresh(&team);
+        let before = stored_under(&world, cast.me, &under);
+
+        // THE PERSON WRITES IN THE CHANNEL, and the storing is under way. A LOOK BEGINS AND ENDS MEANWHILE:
+        // the person's folder has the id still that it had BEFORE the storing, and is held under it. Then
+        // the storing ends.
+        me.clock(minute(2));
+        let refresh = psio::to_pssz(&(team.clone(),));
+        let send = psio::to_pssz(&(team.clone(), "general".to_string(), says("Mine")));
+        let sent = me.on(move |host| {
+            host.hold_store = true;
+            let sent = host.begin("send", send);
+            let look = host.begin("refresh", refresh);
+            assert!(host.answered(look).is_some_and(|look| look.is_ok()));
+            host.store_held();
+            host.answered(sent).is_some_and(|sent| sent.is_ok())
+        });
+        assert!(sent);
+        assert_eq!(
+            said(&me, &team),
+            ["Hello".to_string(), "Mine".to_string()].into()
+        );
+
+        // THE NETWORK UNDID THE STORING: the person's folder has the id again that the look held it under.
+        put_back(&world, cast.me, &under, &before);
+        // Looked at again, what was undone is shown no more: the id of the folder is NOT KNOWN from the end
+        // of a storing on, whatever a look held of it meanwhile, so the folder is listed.
+        assert!(me.refresh(&team));
+        assert_eq!(said(&me, &team), ["Hello".to_string()].into());
+    });
+}

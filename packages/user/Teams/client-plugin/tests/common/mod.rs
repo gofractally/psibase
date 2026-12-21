@@ -314,6 +314,12 @@ pub struct Host {
     /// until `release`: a read of a file there, or a question for ids that names such a place.
     pub park_read: Option<&'static str>,
     parked: Vec<Parked>,
+    /// ONCE: THE NEXT FILE THE PLUGIN STORES IS NOT STORED YET. Its storing
+    /// is under way (a transaction the chain has not applied): whoever
+    /// asks Files meanwhile is answered what was there before it. It is
+    /// stored, and the plugin is told so, at `store_held`.
+    pub hold_store: bool,
+    held_stores: Vec<Envelope>,
     /// WHILE IT IS SET: every request the plugin makes of this (whom, method) fails, and the world's log
     /// says "fail <whom> <method>" for each.
     pub failing: Option<(&'static str, &'static str)>,
@@ -362,6 +368,8 @@ impl Host {
             park_skip: 0,
             park_read: None,
             parked: Vec::new(),
+            hold_store: false,
+            held_stores: Vec::new(),
             failing: None,
             fail_under: None,
             fail_ids: false,
@@ -658,6 +666,11 @@ impl Host {
                     self.reply(id, Err("it could not be read just now".to_string()));
                     continue;
                 }
+                if self.hold_store && method == ("ipfs", "app_write") {
+                    self.hold_store = false;
+                    self.held_stores.push(envelope);
+                    continue;
+                }
                 let answer = self.answer(&envelope);
                 if envelope.to == "ipfs" {
                     self.world.lock().unwrap().traffic.push((
@@ -698,6 +711,21 @@ impl Host {
     pub fn release(&mut self) {
         for (id, answer) in std::mem::take(&mut self.parked) {
             self.reply(id, answer);
+        }
+        self.serve();
+    }
+
+    /// THE STORING THAT WAS UNDER WAY ENDS ([`Host::hold_store`]): the file
+    /// is stored now, and the plugin is told so.
+    pub fn store_held(&mut self) {
+        for envelope in std::mem::take(&mut self.held_stores) {
+            let answer = self.answer(&envelope);
+            self.world.lock().unwrap().traffic.push((
+                envelope.method.clone(),
+                envelope.body.len(),
+                answer.as_ref().map_or(0, Vec::len),
+            ));
+            self.reply(envelope.request, answer);
         }
         self.serve();
     }

@@ -180,6 +180,12 @@ struct Held {
     /// where this is what it was when the read's question was asked
     /// ([`read_conversation_direct_now`]).
     direct_changes: BTreeMap<String, u64>,
+    /// HOW OFTEN THE PERSON'S OWN FILE OF THE TEAM WAS STORED FROM HERE
+    /// (counted when a storing ends: [`stored_own`]). A read of the team
+    /// applies its answer only where this is what it was when the read
+    /// began ([`read_team_now`]): else what it read of the person's file
+    /// is older than what is held.
+    own_changes: u64,
     read: bool,
     /// How far each conversation was read, as the device holds it ([`kept::Marks`]).
     /// A conversation that is not here was not asked for yet.
@@ -1023,9 +1029,36 @@ async fn read_team(team: &Joined) -> Result<bool> {
     once(Reading::Team(team.id.clone()), || read_team_now(team)).await
 }
 
+/// Reads the team ([`read_team_once`]), AND AGAIN WHERE THE PERSON'S OWN
+/// FILE OF IT WAS STORED WHILE IT WAS READ (they wrote in a channel): what
+/// the read was told of that file is older than what is held then, and to
+/// apply it would take the person's line away until something made the
+/// plugin look. It is read again because something changed, never because
+/// time passed, and from its question on. After [`READS`] times it fails,
+/// as a team that could not be read: the next look reads it. (As a
+/// conversation is: [`read_conversation_direct_now`].)
 async fn read_team_now(team: &Joined) -> Result<bool> {
     let user = host::user();
+    for again in 0..READS {
+        // (Another account signed in meanwhile: nothing is read on for this one.)
+        if again > 0 && held_of() != user {
+            return Ok(false);
+        }
+        if let Some(changed) = read_team_once(team, &user).await? {
+            return Ok(changed);
+        }
+    }
+    Err(Error::new("it changed while it was read: look again"))
+}
+
+/// One read of every member's file of the team. The answer: whether what
+/// is held changed; NONE: the person's own file was stored while this
+/// read, and nothing of the read was applied.
+async fn read_team_once(team: &Joined, user: &str) -> Result<Option<bool>> {
+    let user = user.to_string();
     let device = store().await;
+    // (How often the person's own file was stored, as this read begins: `Held::own_changes`.)
+    let began = with_held(&team.id, |held| held.own_changes);
     let mut known: BTreeSet<String> = team.members.iter().cloned().collect();
     known.insert(user.clone());
     // WHAT IS HELD of each member's file, or kept on the device: it names the members there were when it was
@@ -1107,7 +1140,14 @@ async fn read_team_now(team: &Joined) -> Result<bool> {
         .collect();
     // (Who is named is named in the order of the accounts' numbers, never of their texts.)
     failed.sort_by_key(|account| fold::number(account));
+    let mut again = false;
     let changed = held_mut(&user, &team.id, |held| {
+        // THE PERSON'S OWN FILE WAS STORED WHILE THIS READ: its answer is not applied (it holds of that file
+        // what was held before the storing).
+        if held.own_changes != began {
+            again = true;
+            return None;
+        }
         for (account, (before, folder)) in behind {
             read.insert(account.clone(), before);
             if let Some(folder) = folder {
@@ -1125,15 +1165,19 @@ async fn read_team_now(team: &Joined) -> Result<bool> {
         held.folders = folders;
         held.unread_from = failed;
         held.read = true;
-        (
+        Some((
             changed,
             noticed,
             held.parts
                 .keys()
                 .filter_map(|a| fold::number(a))
                 .collect::<Vec<u64>>(),
-        )
-    });
+        ))
+    })
+    .flatten();
+    if again {
+        return Ok(None);
+    }
     // (What is held as it was read is found in memory from here on: what the device kept of it when the store
     // was opened is held no longer.)
     if let Some((_, _, read)) = &changed {
@@ -1155,7 +1199,7 @@ async fn read_team_now(team: &Joined) -> Result<bool> {
     }
     // (What a teammate wrote may wait for the person.)
     badge::look();
-    Ok(changed)
+    Ok(Some(changed))
 }
 
 async fn ensure_read(team: &Joined) -> Result<()> {
@@ -1207,6 +1251,31 @@ fn members_of(team: &Joined) -> Vec<String> {
     })
 }
 
+/// THE PERSON STORED PARTS OF THEIR OWN FILE OF THE TEAM: what was stored
+/// is held from here on.
+///
+/// THE FOLDER'S ID IS NOT KNOWN FROM HERE ON: a storing answers none, and
+/// whatever id is held of the folder is older than the storing (the one
+/// it had when it was last read, or the one a look that ended WHILE the
+/// parts were being stored held it under). It is dropped, so that what is
+/// held is never taken for what is stored because the folder has an old
+/// id again (a storing that the network undid). The device needs no word
+/// of it: its file's row names each kept part by its id, and a part that
+/// was stored here is another (`kept`).
+///
+/// AND THE STORING COUNTS ([`Held`]): a read of the team that was under
+/// way was told what the file held BEFORE it, and does not put that back
+/// ([`read_team_now`]). It counts here, where it ends: until then what is
+/// held is what was held before, and a read may apply that.
+fn stored_own(user: &str, team: &str, mine: Vec<Part<Stored, Id>>) {
+    held_mut(user, team, |held| {
+        held.files.insert(user.to_string(), whole(&mine));
+        held.parts.insert(user.to_string(), mine);
+        held.folders.remove(user);
+        held.own_changes += 1;
+    });
+}
+
 /// Adds to the person's own file of the team and stores the part it went
 /// in (`f` is given that part: the last one, or a new one). Read again
 /// first, so that what another device of theirs stored is not written over.
@@ -1227,11 +1296,6 @@ async fn change(team: &Joined, f: impl FnOnce(&mut Stored) -> Result<()>) -> Res
     let mine = parts::read(&store, &held).await?;
     let before = mine.len();
     let lines = lines_of(team);
-    // THE FOLDER'S ID IS NOT KNOWN FROM HERE ON: a storing answers none. What is held of it is dropped BEFORE
-    // the storing, so that what is held is never taken for what is stored because the folder has its old id
-    // again (a storing that the network undid). The device needs no word of it: its file's row names each
-    // kept part by its id, and the part that is stored here is another (`kept`).
-    held_mut(&user, &team.id, |held| held.folders.remove(&user));
     let mine = parts::write(&store, mine, Stored::default(), |part| {
         // What is past its channel's limit is left out of the part that is stored anyway: no transaction of
         // its own. (A message with pictures waits for the person's press, `free_space`, which takes the
@@ -1248,10 +1312,7 @@ async fn change(team: &Joined, f: impl FnOnce(&mut Stored) -> Result<()>) -> Res
     if mine.len() != before {
         store.keep_file(None, &mine).await;
     }
-    held_mut(&user, &team.id, |held| {
-        held.files.insert(user.clone(), whole(&mine));
-        held.parts.insert(user.clone(), mine);
-    });
+    stored_own(&user, &team.id, mine);
     live::say();
     emit().changed(team.id.clone());
     tell(
@@ -1653,8 +1714,8 @@ fn direct_places(team: &Joined, user: &str, peer: &str) -> [files::Place; 2] {
     ]
 }
 
-/// How often a conversation is read in one go: once, and again each time
-/// what is held of it was changed while it was read.
+/// How often a conversation, or a team, is read in one go: once, and again
+/// each time what is held of it was changed while it was read.
 const READS: usize = 4;
 
 /// Reads the conversation ([`read_conversation_once`]), AND AGAIN WHERE
@@ -2842,8 +2903,6 @@ impl ApiHandler for Teams {
                 };
                 let (held, _) = held_file(&joined, &user);
                 let mut mine = parts::read(&store, &held).await?;
-                // (The folder's id is not known from here on: as in `change`.)
-                held_mut(&user, &team, |held| held.folders.remove(&user));
                 for n in 0..mine.len() {
                     // The parts that hold something of THIS conversation past its limit; what they hold of
                     // other channels past theirs goes in the same storing.
@@ -2865,10 +2924,8 @@ impl ApiHandler for Teams {
                         full,
                     };
                 }
-                held_mut(&user, &team, |held| {
-                    held.files.insert(user.clone(), whole(&mine));
-                    held.parts.insert(user.clone(), mine);
-                });
+                // (The folder's id is not known from here on, and the storing counts: as in `change`.)
+                stored_own(&user, &team, mine);
             }
         }
         // The pictures that went with what was taken out: nothing else names them.
