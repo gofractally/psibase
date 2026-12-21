@@ -280,6 +280,7 @@ fn pool_record(p: &PoolRow, time: u32) -> crate::index::Record {
         line: crate::index::LINE_NONE,
         order: 0,
         pooled: None,
+        loan: None,
     }
 }
 
@@ -732,12 +733,16 @@ pub struct Act<'a, W: World> {
     seq: Option<u64>,
     /// The SENDER's own line for the index service (`index::Record.line`):
     /// a take or a placing that traded, or proceeds paid to them.
-    line: u8,
+    pub(crate) line: u8,
     /// The order of that line: the one a placing left resting, or the one
     /// a claim or a cancel paid. 0: none, and the orders of a `cancelAll`.
     line_order: u64,
+    /// The side of a line that is of no trade (a margin placing that only
+    /// borrowed: the resting order's).
+    line_side: u8,
     /// The proceeds this action paid the sender from PAID: (base, quote).
-    paid: (u64, u64),
+    /// (Of a move: the atoms moved, under the token moved.)
+    pub(crate) paid: (u64, u64),
     /// What the sender's entry paid into the pool, or their exit was paid
     /// out of it: (base, quote). Their line (`index::LINE_ENTERED`,
     /// `LINE_EXITED`).
@@ -779,6 +784,7 @@ impl<'a, W: World> Act<'a, W> {
             seq: None,
             line: crate::index::LINE_NONE,
             line_order: 0,
+            line_side: 0,
             paid: (0, 0),
             pooled: (0, 0),
             dry: false,
@@ -1059,12 +1065,32 @@ impl<'a, W: World> Act<'a, W> {
     /// changed, the levels' events, and E4.
     pub fn done(mut self) -> R<()> {
         let mut pool_changed = false;
+        // Margin: the line's margin part, and the two lines a margin
+        // action leaves where stage 1's rules leave none: a placing that
+        // traded nothing and borrowed, and a claim or a cancel that paid
+        // no proceeds out and only paid a loan back.
+        let loan = self.loan_line();
+        if let (Some(l), true) = (
+            &loan,
+            self.tape.is_none() && self.line == crate::index::LINE_NONE,
+        ) {
+            if self.margin_mode() && l.borrowed > 0 {
+                self.line = crate::index::LINE_BORROWED;
+            } else if !self.margin_mode() && l.repaid > 0 {
+                self.line = crate::index::LINE_PAID;
+            }
+        }
+        // A line that rides no trade and no pool line.
+        let line_only = matches!(
+            self.line,
+            crate::index::LINE_PAID | crate::index::LINE_BORROWED | crate::index::LINE_MOVED
+        );
         // A record goes to the index service when the action traded or
-        // changed the pool's figures, or paid the sender proceeds (their
-        // line): counted in the row before it is written.
+        // changed the pool's figures, or left the sender such a line:
+        // counted in the row before it is written.
         if !self.dry
             && (self.tape.is_some()
-                || self.line == crate::index::LINE_PAID
+                || line_only
                 || (self.p.x, self.p.y, self.p.t, self.p.fx, self.p.fy)
                     != (
                         self.before.x,
@@ -1157,21 +1183,24 @@ impl<'a, W: World> Act<'a, W> {
                     },
                     order: if took { self.line_order } else { 0 },
                     pooled: self.pooled_line().filter(|_| entered),
+                    loan: loan.filter(|_| took),
                     ..pool_record(&self.p, time)
                 };
                 self.w.index(r);
             }
-        } else if (pool_changed || self.line == crate::index::LINE_PAID) && !self.dry {
+        } else if (pool_changed || line_only) && !self.dry {
             let mut r = pool_record(&self.p, self.w.now());
-            if self.line == crate::index::LINE_PAID {
-                // Proceeds were paid to the sender: their line. Where the
-                // action changed nothing the index keeps of the market, the
-                // record is for the line alone.
+            if line_only {
+                // Proceeds were paid to the sender, or it borrowed for an
+                // order that rests, or it moved funds: their line. Where
+                // the action changed nothing the index keeps of the market,
+                // the record is for the line alone.
                 if !pool_changed {
                     r.kind = crate::index::PAID;
                 }
                 (r.traded_base, r.traded_quote) = self.paid;
                 (r.sender, r.line, r.order) = (self.sender, self.line, self.line_order);
+                (r.side, r.loan) = (self.line_side, loan);
             } else if let Some(pooled) = self.pooled_line() {
                 // An entry that converted nothing, or an exit: their line.
                 (r.sender, r.line, r.pooled) = (self.sender, self.line, Some(pooled));
@@ -1805,6 +1834,7 @@ impl<'a, W: World> Act<'a, W> {
                 false => None,
             };
             let id = self.rest(plan, kind)?;
+            (self.line_order, self.line_side) = (id, o.side);
             if let Some(lent) = lent {
                 self.margin_posted(pays, lent)?;
             }
@@ -1868,7 +1898,7 @@ impl<'a, W: World> Act<'a, W> {
             out.returned = 0;
             out.rests_at = Some(g);
             out.order = self.rest(plan, kind)?;
-            self.line_order = out.order;
+            (self.line_order, self.line_side) = (out.order, o.side);
         }
         self.traded(o.side, &l);
         if let Some(lent) = lent {

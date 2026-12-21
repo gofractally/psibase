@@ -401,7 +401,35 @@ mod service {
         per_share_quote: Ratio,
     }
 
+    /// A token's debt row of a market (`ex`'s `DebtRow`, whole, as event
+    /// 11 says it). The five 128-bit figures are decimal digits.
     #[derive(SimpleObject)]
+    struct Debt {
+        token: u32,
+        sd: String,
+        shares: String,
+        rate: String,
+        rate_time: u32,
+        time: u32,
+        earned: String,
+        residual: String,
+        steps: u32,
+    }
+
+    /// What the person owes in one market (`ex`'s `PositionRow`, as event
+    /// 10 says it). `units`: decimal digits.
+    #[derive(SimpleObject)]
+    struct Position {
+        market: u32,
+        token: u32,
+        units: String,
+        step: i32,
+        principal: u64,
+        cost: u64,
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(complex)]
     struct Market {
         id: u32,
         base: u32,
@@ -431,6 +459,31 @@ mod service {
         clock: Option<Clock>,
         surcharge_pot: Pot,
         params: Params,
+    }
+
+    #[ComplexObject]
+    impl Market {
+        /// The market's debt rows, the base token's first: one for each
+        /// of its two tokens that has one. Two rows of `ex` read by their
+        /// keys (market, token), and only where this field is asked.
+        async fn debts(&self) -> Vec<Debt> {
+            let rows = DebtTable::with_service(EX);
+            [self.base, self.quote]
+                .iter()
+                .filter_map(|token| rows.get_index_pk().get(&(self.id, *token)))
+                .map(|d| Debt {
+                    token: d.token,
+                    sd: d.sd.to_string(),
+                    shares: d.shares.to_string(),
+                    rate: d.rate.to_string(),
+                    rate_time: d.rate_time,
+                    time: d.time,
+                    earned: d.earned.to_string(),
+                    residual: d.residual.to_string(),
+                    steps: d.steps,
+                })
+                .collect()
+        }
     }
 
     #[derive(SimpleObject)]
@@ -467,6 +520,17 @@ mod service {
         Entered,
         /// The person left the market's pool.
         Exited,
+        /// A margin placing of the person's traded nothing and borrowed.
+        Borrowed,
+        /// The person moved funds into or out of a margin account.
+        Moved,
+    }
+    /// Where a move went.
+    #[derive(Enum, Copy, Clone, Eq, PartialEq)]
+    enum Destination {
+        Margin,
+        Spot,
+        Wallet,
     }
     /// One line of the person's own history: `ex+2`'s row of the account
     /// (`ex_index::person`). `n`: the line's number, from 0, over every
@@ -477,6 +541,15 @@ mod service {
     /// order paid, none: the orders of a `cancelAll`, summed. ENTERED,
     /// EXITED: `base` and `quote` are what was paid into the pool for the
     /// shares, or out of it for them. The tokens are the market's.
+    /// BORROWED: `side` and `order` are the resting order's, `borrowed`
+    /// what it borrowed; `base`, `quote`, `fee` 0. MOVED: `base` or `quote`
+    /// is the atoms moved, under the token moved; `to` says where to.
+    /// `mode`: MARGIN where the action paid from or into the person's
+    /// margin account, or moved funds. `borrowed`, `repaid`: the action's
+    /// transfers that were a loan, and those that paid one back, summed;
+    /// `interest`: the part of `repaid` that was interest; `loanToken`:
+    /// the token those three are atoms of, null: neither borrowed nor paid
+    /// back. (`ex::index::Loan`.)
     #[derive(SimpleObject)]
     struct HistoryLine {
         n: u64,
@@ -492,6 +565,12 @@ mod service {
         px: Px,
         order: Option<u64>,
         seq: u64,
+        mode: Mode,
+        borrowed: u64,
+        repaid: u64,
+        interest: u64,
+        loan_token: Option<u32>,
+        to: Option<Destination>,
     }
     /// A market's records for the index service: handed over by `ex`, and
     /// indexed by `ex+2`. Both are read as of the block the query is
@@ -518,7 +597,10 @@ mod service {
         id: u64,
         market: u32,
         side: Side,
+        /// The kind as placed.
         kind: OrderKind,
+        /// MARGIN: the order pays from and into the owner's margin account.
+        mode: Mode,
         price: Price,
         generation: i32,
         shares: String,
@@ -797,6 +879,11 @@ mod service {
             market: o.market,
             side: side_of(o.side),
             kind: kind_of(o.kind),
+            mode: if o.kind >= ex::margin::KIND_ORDER {
+                Mode::Margin
+            } else {
+                Mode::Spot
+            },
             price: price(math::Price::from_rank(o.rank)),
             generation: o.g as i32,
             shares: o.s.to_string(),
@@ -1450,6 +1537,8 @@ mod service {
                             ex::index::LINE_TOOK => LineKind::Took,
                             ex::index::LINE_ENTERED => LineKind::Entered,
                             ex::index::LINE_EXITED => LineKind::Exited,
+                            ex::index::LINE_BORROWED => LineKind::Borrowed,
+                            ex::index::LINE_MOVED => LineKind::Moved,
                             _ => LineKind::Paid,
                         },
                         time: l.time,
@@ -1463,16 +1552,65 @@ mod service {
                         px: px(l.px.into()),
                         order: (l.order != 0).then_some(l.order),
                         seq: l.seq,
+                        mode: if l.mode == 0 {
+                            Mode::Spot
+                        } else {
+                            Mode::Margin
+                        },
+                        borrowed: l.borrowed,
+                        repaid: l.repaid,
+                        interest: l.interest,
+                        loan_token: (l.loan_token != 0).then_some(l.loan_token),
+                        to: match l.to {
+                            ex::index::TO_MARGIN => Some(Destination::Margin),
+                            ex::index::TO_SPOT => Some(Destination::Spot),
+                            ex::index::TO_WALLET => Some(Destination::Wallet),
+                            _ => None,
+                        },
                     });
                 }
             }
             page
         }
 
-        /// STAGE 2: always empty.
-        async fn margin(&self, market: u32) -> Vec<u64> {
-            let _ = market;
-            Vec::new()
+        /// What the person owes: one row for each market in which they
+        /// owe, by market; no row for a margin account that only holds
+        /// funds. Rows of `ex`'s positions by a range of their OWN key
+        /// (account, market), the account that asks: no index is added
+        /// and no row is read that is not answered. A cursor is the
+        /// market's id.
+        async fn margin(
+            &self,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Result<Connection<String, Position>> {
+            let size = page_size(first);
+            let from = cursor::<u32>(&after)?.map_or(Some(0), |id| id.checked_add(1));
+            let mut rows: Vec<PositionRow> = match from {
+                None => Vec::new(),
+                Some(from) => PositionTable::with_service(EX)
+                    .get_index_pk()
+                    .range((self.user, from)..=(self.user, u32::MAX))
+                    .take(size + 1)
+                    .collect(),
+            };
+            let more = rows.len() > size;
+            rows.truncate(size);
+            let mut connection = Connection::new(after.is_some(), more);
+            connection.edges.extend(rows.iter().map(|p| {
+                Edge::new(
+                    p.market.to_string(),
+                    Position {
+                        market: p.market,
+                        token: p.token,
+                        units: p.units.to_string(),
+                        step: p.step,
+                        principal: p.principal,
+                        cost: p.cost,
+                    },
+                )
+            }));
+            Ok(connection)
         }
     }
 

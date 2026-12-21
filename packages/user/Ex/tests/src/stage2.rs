@@ -454,6 +454,10 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
             ));
         }
     }
+    // Margin: what is read back, held to the file's own events and steps.
+    if stated & two::part::MARGIN != 0 {
+        super::margin_reads::check(&run, vector, day)?;
+    }
     Ok(())
 }
 

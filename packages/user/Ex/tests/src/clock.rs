@@ -531,3 +531,49 @@ fn set_params_of_a_market_steps_its_clock_with_the_old_figures(chain: Chain) -> 
     );
     Ok(())
 }
+
+/// Rule 21, margin part 2: THE RATE'S PERIODS THAT HAVE PASSED ARE STEPPED
+/// WITH THE OLD FIGURES TOO, then the new ones are kept. Nothing is owed,
+/// so use is 0 and each whole period lowers the stored rate by the most
+/// one step may: 50,000 millionths with the figures a market starts with,
+/// 10,000 with the new ones. Five periods on, the two differ, and the row
+/// holds the rate the model's `catch_up` gives with the OLD figures.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn set_params_of_a_market_steps_its_rate_with_the_old_figures(chain: Chain) -> Result<(), Error> {
+    let (mut b, _alice, bob, market) = market(chain);
+    let base = b.market(market).base;
+    assert_eq!(b.set_open(EX, 3).refused, None);
+    let day = day_after(&b);
+    b.chain.start_block_at(BlockTime::from_ticks(day));
+    // The first clock step with the part open makes the debt rows.
+    assert_eq!(b.poke(bob, market).refused, None);
+    let before = b.debt(market, base).expect("a debt row");
+    let old = b.params(market).unwrap();
+    assert_eq!((old.ratePeriod, old.rateMaxStepPpm), (3_600, 50_000));
+    let new = MarginParams {
+        rateMaxStepPpm: 10_000,
+        ..old
+    };
+    let now = day + 5 * 3_600 + 7;
+    b.chain.start_block_at(BlockTime::from_ticks(now));
+    assert_eq!(b.set_params(EX, market, new).refused, None);
+    let after = b.debt(market, base).expect("a debt row");
+    let periods = ((now - before.rate_time) / 3_600) as u64;
+    assert_eq!(periods, 5);
+    let by = |p: &MarginParams| {
+        ex_model::margin::catch_up(
+            before.rate,
+            0,
+            periods,
+            false,
+            &p.model().pos,
+            ex_model::Faults::NONE,
+        )
+    };
+    assert_ne!(by(&old), by(&new));
+    assert!(by(&old) < before.rate);
+    assert_eq!(after.rate, by(&old), "the old figures");
+    assert_eq!(after.rate_time, before.rate_time + 5 * 3_600);
+    assert_eq!(b.params(market), Some(new));
+    Ok(())
+}

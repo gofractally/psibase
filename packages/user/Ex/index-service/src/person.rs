@@ -21,10 +21,12 @@
 //! PersonRow { account: AccountNumber, written: u64 }               key (account)        the head
 //! LineRow   { account: AccountNumber, slot: u16, line: Line }      key (account, slot)  one line
 //! Line      { seq: u64, time: u32, kind: u8, market: u32, side: u8, px: TapePx,
-//!             base: u64, quote: u64, fee: u64, order: u64 }        55 bytes
+//!             base: u64, quote: u64, fee: u64, order: u64,
+//!             borrowed: u64, repaid: u64, interest: u64,
+//!             loan_token: u32, mode: u8, to: u8 }                  85 bytes
 //! ```
 //!
-//! `Line` is a fixed-layout record (`definition_will_not_change`), 55 bytes
+//! `Line` is a fixed-layout record (`definition_will_not_change`), 85 bytes
 //! whatever it holds. A row holds its key, as every table's does.
 //!
 //! THE RING IS IN THE KEYS: the account's line number k (from 0) is the
@@ -54,8 +56,8 @@ use crate::tape::TapePx;
 /// The lines kept of one account.
 pub const LINES: usize = 148;
 
-/// One line. `kind`: `ex::index::LINE_TOOK`, `LINE_PAID`, `LINE_ENTERED`
-/// or `LINE_EXITED`.
+/// One line. `kind`: `ex::index::LINE_TOOK`, `LINE_PAID`, `LINE_ENTERED`,
+/// `LINE_EXITED`, `LINE_BORROWED` or `LINE_MOVED`.
 ///
 /// TOOK: the account traded as the taker. `seq`, `side`, `base`, `quote`,
 /// `fee` and `px` are the trade's own (event 3's, as on the tape); `order`
@@ -68,6 +70,14 @@ pub const LINES: usize = 148;
 /// ENTERED, EXITED: the account entered or left the market's pool. `base`
 /// and `quote` are what was paid into the pool for the shares, or paid out
 /// of it for them. `seq`, `side`, `fee`, `px` and `order` are 0.
+///
+/// BORROWED: a margin placing of the account's traded nothing and
+/// borrowed. `side` and `order` are the resting order's; `borrowed` is the
+/// loan. `seq`, `base`, `quote`, `fee` and `px` are 0.
+///
+/// MOVED: the account moved funds into or out of a margin account. `base`
+/// or `quote` is the atoms moved, under the token moved; `to` says where
+/// to. `seq`, `side`, `fee`, `px` and `order` are 0.
 #[derive(
     Debug,
     Clone,
@@ -93,6 +103,14 @@ pub struct Line {
     pub quote: u64,
     pub fee: u64,
     pub order: u64,
+    /// The line's margin part (`ex::index::Loan`). `mode`: 0 SPOT, 1
+    /// MARGIN. `loan_token`: 0: none. `to`: 0: no move.
+    pub borrowed: u64,
+    pub repaid: u64,
+    pub interest: u64,
+    pub loan_token: u32,
+    pub mode: u8,
+    pub to: u8,
 }
 
 /// The slot of the account's line number `k` (from 0).
