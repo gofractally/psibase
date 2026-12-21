@@ -1,11 +1,16 @@
-// stage-c.mjs: Chat's stage C in a headless Chromium, through the Home dock, against the scratch chain
-// (~/agents/app/forum-build/chat/notes/README.md): DIRECT CHANNELS between devices (a WebRTC data channel that the
+// stage-c.mjs: Chat's stage C, through Home: DIRECT CHANNELS between devices (a WebRTC data channel that the
 // dock's introducer introduces, verified by the plugin's hello and proof), what goes over them with no transaction
 // (messages, delivered and read marks, typing, a large picture), the mailbox when the other side is away, two
 // devices of one account that become equal, two accounts that are not contacts, and the one fallback: a
 // connection introduced by the chain's signal.
 //
-//   /opt/homebrew/opt/node@22/bin/node packages/user/Chat/e2e/stage-c.mjs
+// NOT PORTED YET, AND NOT RUN SINCE THE PAGE MOVED TO LIVE QUERIES: the steps below are still written for the
+// scratch chain this walk was made on (its sign-in pages, its dock's sheets, reads of the chain by somebody who is
+// not signed in). What it shares with the other older walks now comes from chat-lib.mjs beside it, which has no
+// `signIn` (a second device of one account coming in through the sign-in page) yet: the walk stops where it needs
+// one. Its pictures go to the run folder (chat-lib.mjs).
+//
+//   PSIBASE_HOST=<host> PSIBASE_CA=<the directory that holds ca.pem> node packages/user/Chat/e2e/stage-c.mjs <https-port>
 //
 // Four NEW accounts each run, five browser contexts. Everything is pressed and typed in the app's frame and read
 // from what the frame shows; the chain is asked directly where a step says so. PASS / FAIL lines; exit 1 on FAIL.
@@ -20,7 +25,7 @@
 // what it does in any dock without one. A LARGE DESCRIPTION (C5) likewise: a script of the walk's makes the
 // browser's own `localDescription` longer by lines no browser reads.
 // "ZERO TRANSACTIONS" is said from a quiet chain: every block made meanwhile holds none, no device pushed one,
-// and nobody's fuel moved. Pictures: ~/agents/app/forum-build/chat/logs/stage-c/.
+// and nobody's fuel moved.
 //
 // ONE MACHINE: every device here is a context of one browser, so the candidates are this machine's own addresses
 // and nothing is said of two networks, a NAT, STUN or TURN.
@@ -29,11 +34,10 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
 
-import { launch, newDevice, signUp, signIn, openApp, appFrame, fund, testName, until, sleep, originOf } from "/Users/dlarimer/agents/app/forum-build/chat/notes/e2e/chat-lib.mjs";
+import { appFrame, launch, newDevice, openApp, originOf, runFolder, signUp, sleep, testName, until } from "./chat-lib.mjs";
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
-const SHOTS = process.env.SHOTS ?? "/Users/dlarimer/agents/app/forum-build/chat/logs/stage-c";
-fs.mkdirSync(SHOTS, { recursive: true });
+const SHOTS = runFolder("stage-c");
 const UPTO = Number(process.env.UPTO ?? 99);
 
 let failed = 0;
@@ -353,7 +357,7 @@ const settled = async (d) => {
 
 // ------------------------------------------------------------------ the walk
 
-const [alice, bob, carol, dave] = [process.argv[2] ?? testName("chatal"), process.argv[3] ?? testName("chatbo"), process.argv[4] ?? testName("chatca"), process.argv[5] ?? testName("chatda")];
+const [alice, bob, carol, dave] = [testName("a"), testName("b"), testName("c"), testName("d")];
 console.log(`accounts: ${alice}, ${bob}, ${carol}, ${dave}   chain: ${originOf("home")}   pictures: ${SHOTS}`);
 const browser = await launch({ args: (process.env.CHROME_ARGS ?? "").split(" ").filter(Boolean) });
 const A = await device(browser, { label: "alice" });
