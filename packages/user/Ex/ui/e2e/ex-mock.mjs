@@ -1,10 +1,16 @@
 // THE WALK over the mock build (mock-dist/index.html), headless.
 //
-//   yarn mock && node e2e/ex-mock.mjs
+//   yarn mock && EX_PLAYWRIGHT=<folder> EX_SERVE=<file> node e2e/ex-mock.mjs
 //   EX_ENGINES=chromium,webkit  EX_SIZES=1280x800,390x844  EX_SCHEMES=light,dark  EX_PORT=8898  EX_SHOTS=<folder>
 //   EX_FILE=<another build of the page>
 //
-// It serves the one built file over https on loopback (mock-loop/serve.mjs),
+// TWO THINGS OF THE MACHINE IT RUNS ON ARE TOLD TO IT, and neither is guessed:
+//   EX_PLAYWRIGHT   the node_modules folder that holds playwright-core
+//   EX_SERVE        the script that serves one file over https on loopback: `node <it> <file> <port>`, which
+//                   prints a line with "up " once it listens (the mock loop's serve.mjs)
+// One that is not set, or names nothing that is there, is said by name and the walk ends.
+//
+// It serves the one built file over https on loopback (EX_SERVE),
 // and stops that server by its own pid. A walk PRESSES ONLY WHAT A PERSON
 // CAN SEE: before every press the control must be shown, inside the window,
 // on top at its own centre, and (narrow) at least 44 px high and wide.
@@ -15,9 +21,16 @@ import { createRequire } from "node:module";
 import path from "node:path";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
-const require = createRequire(process.env.EX_PLAYWRIGHT ?? "/Users/dlarimer/agents/social/demo/e2e/node_modules/");
+/** A place of this machine: told, there, or the walk ends saying which is missing. */
+const told = (name, what) => {
+    const at = process.env[name];
+    if (at && fs.existsSync(at)) return at;
+    console.error(`ex-mock: ${name} ${at ? `names ${at}, which is not there` : "is not set"}: ${what}`);
+    process.exit(2);
+};
+const require = createRequire(path.join(told("EX_PLAYWRIGHT", "the node_modules folder that holds playwright-core"), path.sep));
 const pw = require("playwright-core");
-const SERVE = process.env.EX_SERVE ?? "/Users/dlarimer/agents/social/mock-loop/serve.mjs";
+const SERVE = told("EX_SERVE", "the script that serves one file over https on loopback");
 const FILE = process.env.EX_FILE ?? path.join(here, "..", "mock-dist", "index.html");
 const PORT = Number(process.env.EX_PORT ?? 8898);
 const ENGINES = (process.env.EX_ENGINES ?? "chromium,webkit").split(",");

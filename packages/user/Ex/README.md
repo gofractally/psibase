@@ -39,7 +39,10 @@ is not there stops the packing.
 
 - With the tools of `build/env.sh` only (no cmake build): `bash site.sh`
   builds the site, `bash tests/run.sh [filter]` calls it, packs `Ex.psi`
-  and runs the chain tests in psitest.
+  and runs the chain tests in psitest. `site.sh` finds the tree from where
+  it lies and names no folder of a machine: where the `node` found first is
+  not the tree's (`.nvmrc`), `EX_NODE_BIN` in `build/env.sh` names the
+  folder of the right one.
 - With cmake: the targets `Ex_js` (the page) and `ExClientPlugin` (the two
   modules) are dependencies of the package `Ex` (the block of `Ex` in the
   root `CMakeLists.txt`). These lines were written and never run here.
@@ -54,7 +57,10 @@ is not there stops the packing.
 | ex model | in `model`: `cargo test --target <host>`, then `ex-vec check`, `faults`, `coverage` | the rules alone; the vectors are its output |
 
 The page with the dummy hooks, in one file: `yarn mock` in `ui`
-(`mock-dist/index.html`); its headless walk is `node e2e/ex-mock.mjs`.
+(`mock-dist/index.html`); its headless walk is `node e2e/ex-mock.mjs`,
+which is told two places of the machine and guesses neither:
+`EX_PLAYWRIGHT` (the `node_modules` folder that holds `playwright-core`)
+and `EX_SERVE` (a script that serves one file over https on loopback).
 The mock has an entry of its own (`src/main-mock.tsx`): it is on no
 network, has no Home, and is handed nowhere. `?markets=none` is a network
 with no market yet, `?show=nowallet` a wallet that has not been shown.
