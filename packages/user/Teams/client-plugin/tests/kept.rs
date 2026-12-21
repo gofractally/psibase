@@ -4810,3 +4810,37 @@ fn a_freeing_asks_for_the_list_of_the_files_folder_and_stores_the_part_it_change
         );
     });
 }
+
+#[test]
+fn a_start_holds_that_the_persons_folder_for_a_teammate_had_no_first_part_and_lists_nothing() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        // THE PERSON WROTE TO BOBBY until their file for him had a second part; THE NETWORK UNDID THE
+        // STORINGS OF THE FIRST PART; and this device looked: the folder was listed, and has no part 0.
+        two_parts_for(&world, &me, &team, cast.bobby);
+        let place = (cast.me.to_string(), format!("d/{team}/{}/0", cast.bobby));
+        assert!(world.shared(|world| world.files.remove(&place)).is_some());
+        me.refresh(&team);
+
+        // STARTED AGAIN: the device kept that the folder had no first part under this id. ONE QUESTION,
+        // and nothing is listed; nothing is shown.
+        let asked = world.asked();
+        let me = again(&world, me);
+        assert_eq!(
+            (
+                said_alone(&me, &team, cast.bobby),
+                asked_of(&world, asked, &team, "d/")
+            ),
+            (vec![], vec![every_conversation(cast)])
+        );
+        // THE LOOK AFTER THE START: the one question again, and no more.
+        let asked = world.asked();
+        me.refresh(&team);
+        assert_eq!(
+            asked_of(&world, asked, &team, "d/"),
+            [conversations(cast.me, &[cast.bobby, cast.carol])]
+        );
+    });
+}
