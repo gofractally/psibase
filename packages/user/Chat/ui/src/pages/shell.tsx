@@ -17,7 +17,7 @@
 // no sentence is drawn. What came meanwhile is looked for when the person
 // does something: opens Chat, comes back to the list (`refresh`, here),
 // opens a conversation (`opened`, pages/conversation.tsx). NEVER BY A TIMER.
-import { MessageCircle, MessageSquarePlus, UsersRound } from "lucide-react";
+import { Compass, MessageCircle, MessageSquarePlus, MessagesSquare, UsersRound } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
 
@@ -29,7 +29,7 @@ import { ConversationList } from "@/pages/list";
 const UNFOLLOWED = "What others send does not arrive by itself right now.";
 
 export const Shell = () => {
-    const { narrow, behind, reads } = useChat();
+    const { narrow, behind, reads, rooms } = useChat();
     const { pathname } = useLocation();
     const list = useConversations();
     const atList = pathname === "/";
@@ -39,7 +39,7 @@ export const Shell = () => {
         if (atList || !came.current) reads.refresh();
         came.current = true;
     }, [reads, atList]);
-    const inConversation = pathname.startsWith("/c/");
+    const inConversation = pathname.startsWith("/c/") || pathname.startsWith("/r/");
     const unread = list.lines.reduce((n, line) => n + line.unread, 0);
     const requests = list.requests.length;
     const notLive = behind || (list.unfollowed ? UNFOLLOWED : "");
@@ -57,6 +57,11 @@ export const Shell = () => {
                     <aside className="side" data-testid="pane-list">
                         <div className="side-top">
                             <h1>Chats</h1>
+                            {rooms && (
+                                <Link to="/rooms" className="icon-btn" title="Find rooms" aria-label="Find rooms" data-testid="nav-rooms">
+                                    <Compass aria-hidden />
+                                </Link>
+                            )}
                             {!narrow && (
                                 <nav aria-label="Chat" className="side-nav">
                                     <Link to="/new" className="icon-btn" title="New message" aria-label="New message" data-testid="nav-new">
@@ -65,6 +70,11 @@ export const Shell = () => {
                                     <Link to="/new-group" className="icon-btn" title="New group" aria-label="New group" data-testid="nav-new-group">
                                         <UsersRound aria-hidden />
                                     </Link>
+                                    {rooms && (
+                                        <Link to="/new-room" className="icon-btn" title="New room" aria-label="New room" data-testid="nav-new-room">
+                                            <MessagesSquare aria-hidden />
+                                        </Link>
+                                    )}
                                 </nav>
                             )}
                         </div>
@@ -91,6 +101,12 @@ export const Shell = () => {
                         <UsersRound aria-hidden />
                         <span>New group</span>
                     </Link>
+                    {rooms && (
+                        <Link to="/new-room" aria-current={pathname === "/new-room" ? "page" : undefined} data-testid="nav-new-room">
+                            <MessagesSquare aria-hidden />
+                            <span>New room</span>
+                        </Link>
+                    )}
                 </nav>
             )}
         </div>

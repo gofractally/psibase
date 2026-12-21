@@ -1302,6 +1302,369 @@ button.person:disabled,
     background: #000;
 }
 
+/* ------------------------------------------------------------ public rooms
+   A ROOM'S PICTURE is round like a group's, with a glyph at its edge that a group has not: a globe, or a megaphone
+   where only those who keep the room write in it. */
+.room-face {
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    color: #fff;
+    font-weight: 650;
+    letter-spacing: 0.01em;
+}
+.room-glyph {
+    position: absolute;
+    right: -3px;
+    bottom: -3px;
+    display: grid;
+    place-items: center;
+    width: 19px;
+    height: 19px;
+    border-radius: 50%;
+    background: var(--background);
+    color: var(--link);
+    border: 1px solid var(--border);
+}
+.room-glyph svg {
+    width: 12px;
+    height: 12px;
+}
+.side .room-glyph {
+    background: var(--sidebar);
+}
+.muted-mark {
+    width: 14px;
+    height: 14px;
+    color: var(--muted-foreground);
+    flex: none;
+    align-self: center;
+}
+.unread.quiet {
+    background: var(--muted-foreground);
+}
+.title-words {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.row-writer {
+    color: var(--foreground);
+}
+.handle {
+    color: var(--link);
+    font-size: 14px;
+    white-space: nowrap;
+}
+.room-about {
+    max-width: 100%;
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.35;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.found-room .person-line {
+    align-items: baseline;
+    max-width: 100%;
+}
+.list-search {
+    margin: 8px 10px 4px;
+}
+.found-in-list .found-room {
+    padding: 8px 12px;
+}
+/* THE HEAD OF A ROOM: one control, which opens the room's sheet. */
+.room-head {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 3px 4px;
+    margin: -3px 0;
+    border-radius: 10px;
+}
+.room-head:hover {
+    background: var(--muted);
+}
+.head-info {
+    width: 19px;
+    height: 19px;
+    flex: none;
+    margin: 0 6px;
+    color: var(--muted-foreground);
+}
+.pin-bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 46px;
+    padding: 5px 14px;
+    text-align: left;
+    border-bottom: 1px solid var(--border);
+    background: var(--card);
+    cursor: pointer;
+}
+.pin-bar:hover {
+    background: var(--muted);
+}
+.pin-bar > svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    color: var(--link);
+}
+.pin-text {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    padding-left: 9px;
+    border-left: 2px solid var(--link);
+}
+.pin-text strong {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--link);
+}
+.pin-text span {
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+/* A MESSAGE IN A ROOM: the writer's picture beside what they wrote, their name and what they are in the room above it. */
+.room-msg {
+    grid-template-columns: 32px minmax(0, auto) auto;
+    column-gap: 6px;
+    align-items: end;
+}
+.room-msg.mine {
+    grid-template-columns: minmax(0, auto) auto;
+    column-gap: 2px;
+}
+.room-msg.lead {
+    margin-top: 6px;
+}
+.room-writer-face {
+    width: 32px;
+    height: 32px;
+}
+.room-msg .from {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+}
+.writer {
+    font-weight: 600;
+    font-size: 13px;
+    color: var(--link);
+}
+.tag {
+    font-size: 11px;
+    white-space: nowrap;
+    color: var(--muted-foreground);
+}
+.quote-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.room-msg.found {
+    animation: found-held 1.6s;
+}
+@keyframes found-held {
+    from {
+        opacity: 1;
+    }
+    to {
+        opacity: 1;
+    }
+}
+/* WHAT CAN BE DONE TO A MESSAGE: a menu under it. */
+.menu {
+    grid-column: 1 / -1;
+    order: 3;
+    justify-self: start;
+    display: flex;
+    flex-direction: column;
+    min-width: 210px;
+    margin: 4px 0 6px 38px;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--popover);
+    color: var(--popover-foreground);
+    box-shadow: 0 6px 24px rgb(0 0 0 / 0.16);
+}
+.msg.mine > .menu {
+    justify-self: end;
+    margin-left: 0;
+}
+.menu-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 36px;
+    padding: 0 10px;
+    border-radius: 8px;
+    font-size: 14px;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.menu-item:hover {
+    background: var(--muted);
+}
+.menu-item svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    color: var(--muted-foreground);
+}
+.menu-item.danger,
+.menu-item.danger svg {
+    color: var(--destructive);
+}
+/* WHAT IS BEFORE THE MESSAGES HELD, at their top: always as high, so that nothing below it moves when it changes. */
+.earlier-top {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+.held-from {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 2px 0 12px;
+    border-radius: 99px;
+    background: var(--muted);
+}
+.held-from > svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
+}
+.held-from .icon-btn {
+    width: 32px;
+    min-height: 32px;
+    border-radius: 50%;
+}
+.held-from .icon-btn svg {
+    width: 15px;
+    height: 15px;
+}
+.room-created {
+    padding: 2px 10px;
+    border-radius: 99px;
+    background: var(--muted);
+}
+.dots {
+    display: inline-flex;
+    gap: 5px;
+}
+.dots i {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--muted-foreground);
+    animation: dot 1.1s infinite ease-in-out;
+}
+.dots i:nth-child(2) {
+    animation-delay: 0.18s;
+}
+.dots i:nth-child(3) {
+    animation-delay: 0.36s;
+}
+@keyframes dot {
+    0%,
+    80%,
+    100% {
+        opacity: 0.25;
+        transform: scale(0.8);
+    }
+    40% {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .dots i {
+        animation: none;
+        opacity: 0.6;
+    }
+}
+/* WHERE THE FIELD TO WRITE IN WOULD BE, for somebody who does not write here. */
+.join-bar .wide-btn {
+    width: 100%;
+    max-width: 560px;
+    align-self: center;
+}
+.stand-bar {
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    min-height: 58px;
+    margin: 0;
+    font-size: 14px;
+    color: var(--muted-foreground);
+}
+.stand-bar > svg {
+    width: 20px;
+    height: 20px;
+    flex: none;
+    color: var(--destructive);
+}
+.stand-bar strong {
+    display: block;
+    font-weight: 600;
+    color: var(--foreground);
+}
+.stand-bar small {
+    display: block;
+    font-size: 13px;
+}
+.switch {
+    position: relative;
+    flex: none;
+    width: 44px;
+    height: 26px;
+    border-radius: 99px;
+    background: var(--input);
+    cursor: pointer;
+    transition: background 0.15s;
+}
+.switch i {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.3);
+    transition: transform 0.15s;
+}
+.switch[aria-checked="true"] {
+    background: var(--ok);
+}
+.switch[aria-checked="true"] i {
+    transform: translateX(18px);
+}
+.switch:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
 /* ------------------------------------------------------------ a phone (the dock's "narrow")
    One pane at a time (pages/shell.tsx). What is pressed is 44 pt at least and what is read is 17 px
    (Apple's Human Interface Guidelines); the edges keep clear of the device's own strips. */
@@ -1367,6 +1730,18 @@ button.person:disabled,
     }
     .more {
         opacity: 1;
+    }
+    .menu-item {
+        min-height: 44px;
+        font-size: 16px;
+    }
+    .held-from .icon-btn {
+        width: 44px;
+        min-height: 44px;
+    }
+    .pin-text span,
+    .room-about {
+        font-size: 15px;
     }
 }
 

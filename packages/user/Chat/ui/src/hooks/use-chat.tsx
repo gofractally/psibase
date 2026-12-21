@@ -16,6 +16,7 @@ import { sameAccount } from "@/lib/account";
 import { type Asked, Chain, type OpenPage, type Shown, WAITING } from "@/lib/chain";
 import type { CallLine, ChatPlugin, ConvInfo, ConvLine, EventName, Events, Hex, MessageLine, Person } from "@/plugin";
 import type { ChatReads, ListName, Live, Numbered, Place } from "@/reads";
+import type { Rooms } from "@/rooms";
 import type { Rtc } from "@/rtc/types";
 
 /** The dock calls a frame this wide or narrower "narrow": a phone. One pane at a time, the navigation at the bottom. */
@@ -65,6 +66,8 @@ type Chat = {
     setLookup: (lookup: Lookup) => void;
     /** The one button of a request another app must decide, on a page of its own (common-lib `proceed`). */
     proceed: (hop: string) => void;
+    /** Public rooms (../rooms.ts); null: the page was given none, and draws nothing of them. */
+    rooms: Rooms | null;
 };
 
 const Context = createContext<Chat | null>(null);
@@ -93,6 +96,7 @@ export const ChatProvider = ({
     behind,
     owed,
     proceed,
+    rooms = null,
     children,
 }: {
     plugin: ChatPlugin;
@@ -103,6 +107,7 @@ export const ChatProvider = ({
     /** The work that waits for a transaction (the standing's `pending`): what it is when this is first drawn is done at once. */
     owed: number;
     proceed: (hop: string) => void;
+    rooms?: Rooms | null;
     children: ReactNode;
 }) => {
     const narrow = useNarrow();
@@ -157,8 +162,8 @@ export const ChatProvider = ({
     useEffect(() => rtc.start(plugin, user), [rtc, plugin, user]);
 
     const chat = useMemo<Chat>(
-        () => ({ plugin, reads, user, me: (account) => account !== null && sameAccount(account, user), rtc, narrow, behind, person: (account) => people.get(account), calls, dismissCall, lookup, setLookup, proceed }),
-        [plugin, reads, user, rtc, narrow, behind, people, calls, dismissCall, lookup, proceed],
+        () => ({ plugin, reads, user, me: (account) => account !== null && sameAccount(account, user), rtc, narrow, behind, person: (account) => people.get(account), calls, dismissCall, lookup, setLookup, proceed, rooms }),
+        [plugin, reads, user, rtc, narrow, behind, people, calls, dismissCall, lookup, proceed, rooms],
     );
     return <Context.Provider value={chat}>{children}</Context.Provider>;
 };

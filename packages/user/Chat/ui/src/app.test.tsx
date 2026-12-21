@@ -2139,10 +2139,10 @@ describe("every field that takes text", () => {
             expect(text, file).not.toMatch(/contentEditable/);
         }
         expect(found).toEqual([]);
-        // And the shared ones themselves: three, each with what tells a manager it is nobody's sign-in.
+        // And the shared ones themselves: six (three of them a public room's: a search of a list, a handle, what a room is for), each with what tells a manager it is nobody's sign-in.
         const fields = fs.readFileSync(path.join(src, "components/fields.tsx"), "utf8");
-        expect(Array.from(fields.matchAll(/^\s*(?:return )?<(input|textarea)\b/gm), (m) => m[1])).toEqual(["input", "input", "textarea"]);
-        expect(fields.match(/\{\.\.\.QUIET\}/g)).toHaveLength(3);
+        expect(Array.from(fields.matchAll(/^\s*(?:return )?<(input|textarea)\b/gm), (m) => m[1])).toEqual(["input", "input", "input", "input", "textarea", "textarea"]);
+        expect(fields.match(/\{\.\.\.QUIET\}/g)).toHaveLength(6);
     });
 
     it("says nothing a password manager reads as a sign-in's, on every screen that has one", async () => {

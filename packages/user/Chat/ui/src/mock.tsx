@@ -8,6 +8,12 @@
 //
 // WHO IS SIGNED IN is the address's `as` (…/index.html?as=<account>, any
 // account but the sample's own); "alice" where it names none.
+// DARK OR LIGHT is the address's `scheme` (dark, light, or auto: the
+// device's own, followed when it changes); light where it names none.
+// PUBLIC ROOMS are in this page only (./mock/rooms-mock.ts: the page a node
+// serves is given none). `show` opens one of their states as it stands
+// (`SHOW` below lists them); `net=manual` leaves earlier messages to be
+// brought from outside (`window.chatMock.rooms`), for the walk.
 // WHAT OTHERS DO is said from outside, through `window.chatMock`: the walk
 // says it, and a person at the page says it in the browser's console.
 // NOTHING OF THE SAMPLE HAPPENS BY ITSELF, but one thing: a message the
@@ -19,6 +25,7 @@ import { createHashRouter } from "react-router-dom";
 import { isAccountName } from "@shared/lib/account-form";
 
 import { App, routes } from "@/app";
+import { MockRooms } from "@/mock/rooms-mock";
 import type { Methods } from "@/plugin";
 import { noRtc } from "@/rtc/none";
 import { FakePlugin, hex16, worded } from "@/test/fake-plugin";
@@ -43,7 +50,19 @@ class MockPlugin extends FakePlugin {
     }
 }
 
-const asked = new URLSearchParams(location.search).get("as") ?? "";
+const params = new URLSearchParams(location.search);
+const asked = params.get("as") ?? "";
+
+// ---- dark or light ----
+const scheme = params.get("scheme") ?? "light";
+const device = window.matchMedia("(prefers-color-scheme: dark)");
+const paint = () => {
+    const dark = scheme === "dark" || (scheme === "auto" && device.matches);
+    document.documentElement.classList.toggle("dark", dark);
+    document.documentElement.dataset.scheme = dark ? "dark" : "light";
+};
+paint();
+device.addEventListener("change", paint);
 const plugin = new MockPlugin(isAccountName(asked) ? asked : "alice").ready();
 const me = plugin.me;
 const now = Date.now();
@@ -78,8 +97,37 @@ plugin.conv(hex16(3)).read_to = now;
 plugin.dm(4, "erin", { request: true });
 plugin.say(4, "erin", "Hello! Bob gave me your name. May I ask you about the plot next to yours?", now - 5 * MINUTE);
 
+// ---- public rooms (made up: ./mock/rooms-mock.ts) ----
+const rooms = new MockRooms(me, now, params.get("net") !== "manual");
+/** The states of the rooms that `?show=` opens as they stand: where, and what is put there first. */
+const SHOW: Record<string, { at: string; set?: () => void }> = {
+    list: { at: "/" },
+    search: { at: "/?find=ch" },
+    find: { at: "/rooms" },
+    room: { at: "/r/travel" },
+    join: { at: "/r/chess" },
+    owner: { at: "/r/balcony" },
+    moderator: { at: "/r/sourdough" },
+    announce: { at: "/r/citynews" },
+    removed: { at: "/r/nightowls" },
+    info: { at: "/r/travel/info" },
+    "info-owner": { at: "/r/balcony/info" },
+    "info-moderator": { at: "/r/sourdough/info" },
+    "new-room": { at: "/new-room" },
+    "earlier-arriving": { at: "/r/travel", set: () => rooms.outside.hold("travel", 30, "arriving") },
+    "earlier-none": { at: "/r/balcony", set: () => rooms.outside.hold("balcony", 20, "none") },
+    "earlier-start": { at: "/r/sourdough", set: () => rooms.outside.hold("sourdough", 1000, "start") },
+};
+const show = SHOW[params.get("show") ?? ""];
+if (show) {
+    show.set?.();
+    location.hash = `#${show.at}`;
+}
+
 // ---- what others do, said from outside ----
 const chatMock = {
+    /** What others do in a room, and what the page said to the rooms (./mock/rooms-mock.ts `outside`). */
+    rooms: rooms.outside,
     /** A line somebody else wrote arrives in conversation `n` of the sample. */
     arrives: (n: number, from: string, text: string) => {
         plugin.say(n, from, text, (plugin.now = Math.max(plugin.now + 1000, Date.now())));
@@ -108,6 +156,6 @@ window.chatMock = chatMock;
 const none = { read: async () => ({ kind: "none" as const }), save: async () => undefined };
 createRoot(document.getElementById("root")!).render(
     <StrictMode>
-        <App plugin={plugin} reads={plugin} rtc={noRtc()} router={createHashRouter(routes)} seeds={() => none} onProceed={() => undefined} />
+        <App plugin={plugin} reads={plugin} rtc={noRtc()} router={createHashRouter(routes)} seeds={() => none} onProceed={() => undefined} rooms={rooms} />
     </StrictMode>,
 );
