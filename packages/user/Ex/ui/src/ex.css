@@ -248,6 +248,19 @@ dialog select{width:100%;min-height:46px;border-radius:8px;border:1px solid var(
 .close{min-height:44px;padding:0 18px;border-radius:8px;background:var(--accent);color:var(--accent-ink);font-weight:650}
 th.grp{text-align:center;border-bottom:0;padding-bottom:0}
 
+/* A WINDOW SHORTER THAN THE PAGE, three columns: the chart and the book give way, down to their least (300), so that
+   the trades and the account pane end at the window's edge when the exchange opens (`--strip`: the strip's height,
+   measured; 32px: the gaps and the page's edges). The panes under them keep their height: the Pool tab draws its
+   charts in no less (366 is its least at this width), and only where the chart is at its least do they give the few
+   points down to that. A window shorter still scrolls. The row of the chart is of that height whatever the form
+   beside it needs: a form taller than both rows makes the page longer under the panes, and moves none of them. A
+   window of 908 or more is as before: 440 over 380. */
+@media (min-width:1101px){
+  #app{--rows:calc(100vh - var(--strip,58px) - 32px);--top:clamp(300px,calc(var(--rows) - 380px),440px);grid-template-rows:auto var(--top) auto auto}
+  #chart,#book{height:var(--top)}
+  #account,#trades{max-height:clamp(366px,calc(var(--rows) - var(--top)),380px)}
+}
+
 @media (max-width:1100px) and (min-width:701px){
   #app{grid-template-columns:minmax(0,1fr) 300px;
     grid-template-areas:"strip strip" "chart form" "book form" "trades trades" "account account" "details details"}
@@ -371,6 +384,17 @@ td.wrap{white-space:normal}
 .tok .nm{min-width:0;max-width:var(--tokw,14ch);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* an amount and the token it is of, in a line of more than one: never on two lines */
 .of{white-space:nowrap}
+/* HISTORY: A FIGURE AND ITS TOKEN ARE ONE LINE, in every column (`Of`); a line of two such (what a pool took or gave)
+   breaks between the two and nowhere else. IN ITS LINES, where the table is short of room, the day goes over the time
+   of day, and then it is the NAMES that give way, in every column alike (cut with "…"; the whole of a name shows at a
+   press or under the pointer): the table is never wider than its pane, and no figure is cut. A SHORT name (token.tsx
+   `short`) is never cut: "B…" says nothing. (A name that may be cut to any length is a name that may break anywhere,
+   of which one line is shown.) In the orders that rest above the lines it is the market's column that gives way. */
+#hlines td .of{display:inline-flex;align-items:center;gap:.3em;min-width:0;max-width:100%;vertical-align:middle}
+#hlines td .tok .nm:not(.short){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;white-space:normal;word-break:break-all}
+#hlines td :is(.tok:has(>.nm.short),.nm.short){flex:none}
+#acct #hlines td.tk{max-width:none;width:auto;white-space:nowrap}
+@media (min-width:1101px) and (max-width:1499px){ #hlines td[data-time]{width:1%} }
 .tok.full{gap:.5em;white-space:normal}
 .tok.full .nh{display:flex;flex-direction:column;min-width:0;line-height:1.2}
 .tok.full .nm{max-width:100%;font-weight:600}

@@ -1,12 +1,12 @@
 // THE MARKET'S OWN PANELS: the strip with the market picker, the chart
 // panel, the order book, the trades, and Details (the one place where the
 // plumbing is said).
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { LendingMarket, Level, MarginMarket, Market, Order, OrderExtra, Stamp } from "../hooks";
 import { about, clock, fixed, pct, shortStamp, trim, units } from "../lib/num";
 import { levelBase } from "../lib/pool";
-import { useLive, useNarrow } from "../lib/use";
+import { useLive, useNarrow, useSize } from "../lib/use";
 import { marketsAlike, prices, tokenLabel, usePage } from "../view";
 import { Pair, Tok } from "./token";
 import { DepthChart, PoolChart, PriceChart, ZOOMS, zoomName, zoomStep } from "./charts";
@@ -26,8 +26,23 @@ export function Strip({ market, stamp, punit }: { market: Market; stamp: Stamp |
     const change = market.last && was ? Math.round((px.last / was - 1) * 1e6) : 0, up = change >= 0; // prettier-ignore
     const high = day ? px.ratio(day.high) : null, low = day ? px.ratio(day.low) : null, volume = day ? units(day.base, px.bp) : 0; // prettier-ignore
     const size = 2 * (punit ? units(market.pool.base, px.bp) : units(market.pool.quote, px.qp));
+    // (the strip's height is told to the page's rows: ex.css `--strip`. Long names make it two lines high, and the
+    // panes under it are sized so that they end at the window's edge)
+    const strip = useRef<HTMLElement>(null);
+    useLayoutEffect(() => {
+        const el = strip.current;
+        if (!el) return;
+        const tell = () => document.documentElement.style.setProperty("--strip", `${el.offsetHeight}px`);
+        tell();
+        const sized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(tell);
+        sized?.observe(el);
+        return () => {
+            sized?.disconnect();
+            document.documentElement.style.removeProperty("--strip");
+        };
+    }, []);
     return (
-        <section className="panel" id="strip">
+        <section className="panel" id="strip" ref={strip}>
             <button id="pick" aria-haspopup="listbox" aria-expanded={picking} onClick={() => setPicking(!picking)}>
                 <span id="pair"><Pair m={market} full plain /></span>
                 <span className="car" />
@@ -117,8 +132,13 @@ export function ChartPanel(props: {
 }
 
 // ------------------------------------------------------------------- book
+/** The height of one level of the book (ex.css `.lv`). */
+const LEVEL_HIGH = 22;
 export function Book({ market, book, mine, onPick }: { market: Market; book: Level[]; mine: Order[]; onPick: (level: Level) => void }) {
-    const px = prices(market), n = useNarrow() ? 6 : 7; // prettier-ignore
+    // THE BOOK SHOWS THE LEVELS THAT FIT, each whole: where its panel is shorter (a short window), fewer on each side,
+    // never one cut through at the panel's edge. (Narrow: the panel is as high as its levels; six on each side.)
+    const asks = useRef<HTMLDivElement>(null), room = useSize(asks).h, narrow = useNarrow(); // prettier-ignore
+    const px = prices(market), n = narrow ? 6 : room > 0 ? Math.max(1, Math.min(7, Math.floor(room / LEVEL_HIGH))) : 7; // prettier-ignore
     const own = useMemo(() => new Set(mine.filter((o) => o.market === market.id && o.remaining > 0n).map((o) => `${o.side}:${o.price.m}:${o.price.x}`)), [mine, market.id]);
     const rows = (side: "BUY" | "SELL") => {
         let cum = 0;
@@ -145,7 +165,7 @@ export function Book({ market, book, mine, onPick }: { market: Market; book: Lev
             <div className="phead"><h2>Order book</h2></div>
             <div className="cols"><span id="bk-p">Price <Tok t={market.quote} m={market} /></span><span id="bk-a">Amount <Tok t={market.base} m={market} /></span><span>Total</span></div>
             <div id="bookrows">
-                <div className="side asks" id="asks">{rows("SELL")}</div>
+                <div className="side asks" id="asks" ref={asks}>{rows("SELL")}</div>
                 <div id="spread"><b>{px.text(px.last)}</b>{a && b && <small>Spread {px.text(sp)} · {((sp / px.last) * 100).toFixed(2)}%</small>}</div>
                 <div className="side bids" id="bids">{rows("BUY")}</div>
             </div>

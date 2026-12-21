@@ -50,6 +50,8 @@ const Handle = ({ text, alone }: { text: string; alone?: boolean }) => (
     <span className={alone ? "hd alone" : "hd"}>{text.length <= WHOLE ? text : pieces(text).map((part, i) => <Fragment key={i}>{i > 0 && <wbr />}{part}</Fragment>)}</span>
 ); // prettier-ignore
 
+/** The most letters of a name that is short: where names give way to make room (ex.css, History's lines), such a name is never cut. */
+const SHORT = 5;
 /** What a press on a token is not: a press on the control the token stands in. */
 const CONTROL = "button,a,label,summary,[role=option]";
 
@@ -95,7 +97,7 @@ export function Tok({ t, m, full }: { t: TokenInfo; m?: Within | null; full?: bo
     return (
         <span ref={ref} className={"tok" + (full ? " full" : "") + (at ? " turned" : "")} data-tok={t.id} title={full ? undefined : whole} onClick={press}>
             <Coin t={t} />
-            {full ? <span className="nh">{label !== s.handle && <span className="nm">{label}</span>}<Handle text={s.handle} alone={label === s.handle} /></span> : <><span className="nm">{s.name}</span>{mark}</>}
+            {full ? <span className="nh">{label !== s.handle && <span className="nm">{label}</span>}<Handle text={s.handle} alone={label === s.handle} /></span> : <><span className={s.name.length > SHORT ? "nm" : "nm short"}>{s.name}</span>{mark}</>}
             {at && !full && <span className="whole" role="tooltip" style={at}>{label !== s.handle && <b>{label}</b>}<Handle text={s.handle} /></span>}
         </span>
     ); // prettier-ignore

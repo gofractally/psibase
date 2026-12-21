@@ -537,6 +537,85 @@ describe("the Close sheet: all of a position, and what stands after", () => {
     });
 });
 
+/**
+ * A MARKET ORDER'S TOTAL. The best offer of the book stands at one price and the pool trades at another: the Total box
+ * is the plugin's figure of the trade (its quote's), never the amount at the best offer's price. The stand-in of the
+ * plugin here trades at a price that rises with the size and can be moved; the test reads its figures back.
+ */
+describe("a market order's Total is the quote's figure of the trade, in both forms", () => {
+    const takes = said<Quote>("quote-margin-takes", "quote");
+    const offer = [{ side: "SELL" as const, price: market.best_ask!, remaining: 50_000_000n }];
+    const forms: [string, string, (m: typeof import("./components/margin"), f: typeof import("./components/form")) => React.ReactNode][] = [
+        ["margin", "type=market&side=buy", (m) => <m.MarginForm market={market} book={offer} position={undefined} margin={side} orders={[]} setMode={() => undefined} picked={null} onPending={() => undefined} onPlaced={() => undefined} open={() => undefined} />],
+        ["spot", "", (_m, f) => <f.OrderForm market={market} book={offer} balances={[]} marginBalances={[]} orderCount={0} mode="SPOT" setMode={() => undefined} picked={null} onPending={() => undefined} onLendPreview={() => undefined} onPlaced={() => undefined} />],
+    ]; // prettier-ignore
+    /** What `amount` of the base token trades for (quote atoms): about 1.99 a token, more with the size; `moved`: the market since. */
+    const tradesFor = (a: bigint, moved = 0n) => (a * (19_900n + moved + a / 50_000n)) / 1_000_000n;
+    const market_ = () => {
+        const asks = new Set<[OrderInput, (v: Quote) => void]>();
+        let moved = 0n;
+        const answer = (o: OrderInput): Quote => {
+            const trade = tradesFor(o.amount, moved), fee = (trade * 3n) / 1000n; // prettier-ignore
+            return { ...takes, base: trade > 0n ? o.amount : 0n, quote: trade, fee, at_most: trade + fee, returned: 0n, surcharge: 0n, margin: null };
+        };
+        const hooks = { quote: (o: OrderInput) => (h: (v: Quote) => void) => { const ask: [OrderInput, (v: Quote) => void] = [o, h]; asks.add(ask); h(answer(o)); return () => void asks.delete(ask); } } as unknown as Partial<ExHooks>; // prettier-ignore
+        return { hooks, move: (by: bigint) => act(async () => ((moved = by), [...asks].forEach(([o, h]) => h(answer(o))))) };
+    };
+    const box = (id: string) => (document.querySelector(id) as HTMLInputElement).value;
+    const figure = (atoms: bigint) => String(+units(atoms, 2).toFixed(2));
+    const tab = (name: string) => act(async () => ([...document.querySelectorAll(".types button")].find((b) => b.textContent === name) as HTMLElement).click());
+
+    for (const [name, query, draw] of forms) {
+        it(`the ${name} form: with the amount typed the box is what the quote says the order trades for, and follows it as the market moves; with the total typed the amount is what that total trades for at the quote's own price; a limit order's total is its price times its amount`, async () => {
+            const at = market_();
+            await mount(query, LIVE, at.hooks, draw);
+            if (name === "spot") await tab("Market");
+            // THE AMOUNT TYPED: 150 of the base token, which the best offer would price at over 307
+            await type("#amount", "150");
+            await settle();
+            const trade = tradesFor(1_500_000n);
+            expect([box("#total"), Number(box("#total")) < 300, text("#est")]).toEqual([figure(trade), true, `≈ ${amount(trade + (trade * 3n) / 1000n, 2, 2)} issuer.#2`]);
+            // (the market moves: the box is the new quote's figure)
+            await at.move(700n);
+            await settle();
+            expect([box("#total"), tradesFor(1_500_000n, 700n) > trade]).toEqual([figure(tradesFor(1_500_000n, 700n)), true]);
+            await at.move(0n);
+            // THE TOTAL TYPED: 100 of the quote token; the amount is what trades for it, to a cent
+            await type("#total", "100");
+            await settle();
+            const bought = BigInt(Math.round(Number(box("#amount")) * 10_000));
+            expect([box("#total"), bought > 0n, tradesFor(bought) <= 10_000n, 10_000n - tradesFor(bought) <= 1n]).toEqual(["100", true, true, true]);
+            // (and an amount typed after it is the amount's again)
+            await type("#amount", "20");
+            await settle();
+            expect(box("#total")).toBe(figure(tradesFor(200_000n)));
+            // A LIMIT ORDER: its price times its amount, from the press of Limit on; and the market order's again when Market is pressed
+            await tab("Limit");
+            await settle();
+            expect([Number(box("#price")) > 0, box("#total")]).toEqual([true, String(+(20 * Number(box("#price"))).toFixed(2))]);
+            await type("#price", "2");
+            await settle();
+            expect(box("#total")).toBe("40");
+            await tab("Market");
+            await settle();
+            expect(box("#total")).toBe(figure(tradesFor(200_000n)));
+            // (a total typed, then Limit and Market again: the amount it made stays the order's amount)
+            await type("#total", "100");
+            await settle();
+            const made = box("#amount");
+            await tab("Limit");
+            await settle();
+            await tab("Market");
+            await settle();
+            expect([box("#amount"), box("#total")]).toEqual([made, figure(tradesFor(BigInt(Math.round(Number(made) * 10_000))))]);
+            // (nothing typed: nothing in the box)
+            await type("#amount", "");
+            await settle();
+            expect(box("#total")).toBe("");
+        });
+    }
+});
+
 describe("the spot form, over the plugin's answers of the play to a forced cover", () => {
     const spotIn = (market: Market) => (_m: unknown, f: typeof import("./components/form")) => <f.OrderForm market={market} book={[]} balances={[]} marginBalances={[]} orderCount={0} mode="SPOT" setMode={() => undefined} picked={null} onPending={() => undefined} onLendPreview={() => undefined} onPlaced={() => undefined} />;
     /** The form with an order typed: at the market, or at a price; a purchase, or a sale. */

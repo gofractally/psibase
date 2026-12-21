@@ -32,7 +32,7 @@ import { baseFloor, quoteCeil } from "../lib/price";
 import { useKept, useLive } from "../lib/use";
 import { type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
 import { Answer, type Answered, calmly, useUnread } from "./answer";
-import { EXPIRIES, FeeLines, dateTyped, expiryTime, useKeptBox, useShown } from "./form";
+import { EXPIRIES, FeeLines, dateTyped, expiryTime, useKeptBox, useMarketTotal, useShown } from "./form";
 import { Of, Pair, Tok } from "./token";
 
 import "../margin.css";
@@ -158,6 +158,8 @@ export function MarginForm(props: {
     const [adv, setAdv] = useState(false);
     /** (An amount the address gave has its total once the price is known.) */
     const given = useRef(amountText !== "");
+    /** Which of the amount and the total the person gave last: the other is worked out from it. */
+    const last = useRef<"amount" | "total" | null>(amountText !== "" ? "amount" : null);
     const [expires, setExpires] = useState(settings.default_expiry === null ? "none" : String(settings.default_expiry));
     const [expAt, setExpAt] = useState("");
     const [msg, setMsg] = useState<Answered>("");
@@ -239,22 +241,40 @@ export function MarginForm(props: {
         const a = Number(amountText) || 0;
         if (a && type !== "stop") setTotal(totalField(a * (Number(v) || 0)));
     };
+    // (a market order's total is its quote's, `useMarketTotal`: the page works none out at the best offer's price)
     const typeAmount = (text: string) => {
         const v = clean(text, px.bp);
+        last.current = "amount";
         setAmount(v); setMsg(""); // prettier-ignore
-        setTotal(totalField((Number(v) || 0) * refPrice()));
+        if (type !== "market") setTotal(totalField((Number(v) || 0) * refPrice()));
+        else if (!(Number(v) > 0)) setTotal("");
     };
     const typeTotal = (text: string) => {
-        const v = clean(text, px.qp), p = refPrice(); // prettier-ignore
+        const v = clean(text, px.qp), p = refPrice(), traded = type === "market" && q && q.base > 0n && q.quote > 0n ? q : null; // prettier-ignore
+        last.current = "total";
         setTotal(v); setMsg(""); // prettier-ignore
-        setAmount(p ? fieldText(parseAmount(String(((Number(v) || 0) / p).toFixed(Math.min(px.bp, 8))), px.bp), px.bp) : "");
+        // (a market order: at the average price of the quote in hand, where there is one; the quote of that amount then says it better)
+        const a = traded ? (parseAmount(v, px.qp) * traded.base) / traded.quote : p ? parseAmount(String(((Number(v) || 0) / p).toFixed(Math.min(px.bp, 8))), px.bp) : 0n;
+        setAmount(traded ? (a > 0n ? fieldText(a, px.bp) : "") : p ? fieldText(a, px.bp) : "");
     };
     /** An amount of the base token into the field (a refusal's most, Max). */
     const fillAmount = (v: Quantity) => {
         const text = v > 0n ? fieldText(v, px.bp) : "";
+        last.current = "amount";
         setAmount(text); setMsg(""); // prettier-ignore
-        setTotal(totalField((Number(text) || 0) * refPrice()));
+        if (type !== "market" || !text) setTotal(totalField((Number(text) || 0) * refPrice()));
     };
+    const typeWas = useRef(type);
+    useEffect(() => {
+        if (typeWas.current === type) return;
+        typeWas.current = type;
+        const a = Number(amountText) || 0;
+        if (!a || type === "stop") return;
+        last.current = "amount";
+        if (type === "limit") setTotal(totalField(a * (Number(price) || 0)));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [type]);
+    useMarketTotal(type === "market", q, { last, amount, total, bp: px.bp, qp: px.qp, write: totalField, setAmount, setTotal });
 
     /**
      * THE MOST OF THE TAB (`features.order_most`: the mock-up's; the plugin says the most in a refusal, and the page
@@ -271,7 +291,7 @@ export function MarginForm(props: {
     useEffect(() => {
         if (!given.current || !known || type === "stop" || !refPrice()) return;
         given.current = false;
-        setTotal(totalField((Number(amountText) || 0) * refPrice()));
+        if (type !== "market") setTotal(totalField((Number(amountText) || 0) * refPrice()));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [known, price]);
     // (`?amount=max`: the address presses Max once the account and the book are known)

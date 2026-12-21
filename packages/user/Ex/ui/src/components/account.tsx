@@ -4,12 +4,12 @@ import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, 
 
 import type { Balance, Entry, HistoryState, LendingMarket, MarginBalance, Market, Mode, Order, OrderExtra, OrderId, Position, Quantity, Seq, Stage2Position, Stop, TokenInfo } from "../hooks";
 import type { HistoryPage, HistoryPages } from "../lib/history";
-import { about, amount, pct, shortStamp, stamp, units } from "../lib/num";
+import { about, amount, dayText, pct, shortStamp, stamp, timeText, units } from "../lib/num";
 import { carried, poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
 import { useLive, useSize } from "../lib/use";
 import { type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, prices, repaidAlone, stopWords, tokensAlike, usePage } from "../view";
-import { Pair, Tok } from "./token";
+import { Of, Pair, Tok } from "./token";
 import { PoolChart } from "./charts";
 import { RatioBar } from "./form";
 import { MarginPositions, type MarginSheet, OrderLoanRow, cancelRepays, marginOf, openPositions } from "./margin";
@@ -476,8 +476,8 @@ function History(props: { tail: Entry[]; /** The newest rows were answered. */ k
                                     <td className="tk most"><Pair m={m} /> <span className="dim">#{String(o.id)}</span><span className="show-n l2">{side}</span></td>
                                     <td className="hide-n">{side}</td>
                                     <td className="hide-n">{px.grid(o.price)}</td>
-                                    <td className="wrap">{px.base(left)} <Tok t={m.base} m={m} /></td>
-                                    <td className="wrap">{o.claimable > 0n ? <>{amount(o.claimable, gets.precision, 6)} <Tok t={gets} m={m} /></> : "—"}</td>
+                                    <td className="wrap"><Of>{px.base(left)} <Tok t={m.base} m={m} /></Of></td>
+                                    <td className="wrap">{o.claimable > 0n ? <Of>{amount(o.claimable, gets.precision, 6)} <Tok t={gets} m={m} /></Of> : "—"}</td>
                                 </tr>
                             ); // prettier-ignore
                         })}
@@ -493,16 +493,17 @@ function History(props: { tail: Entry[]; /** The newest rows were answered. */ k
                         {rows.map((e) => {
                             const m = M(e.market), known = page.markets.flatMap((x) => [x.base, x.quote]); // prettier-ignore
                             const t = known.find((x) => x.id === e.token), loan = e.loan_token !== null ? known.find((x) => x.id === e.loan_token) : undefined; // prettier-ignore
-                            const own: ReactNode = t ? <>{amount(e.amount, t.precision)} <Tok t={t} m={m} /></> : String(e.amount);
+                            // (A FIGURE AND ITS TOKEN ARE ONE: `Of` keeps them on one line, whatever room the table has)
+                            const own: ReactNode = t ? <Of>{amount(e.amount, t.precision)} <Tok t={t} m={m} /></Of> : String(e.amount);
                             let amt: ReactNode = own, price = "—", fee: ReactNode = "—", what = WHAT[e.what] ?? e.what, cls = ""; // prettier-ignore
                             if (m) {
                                 const px = prices(m), b = <Tok t={m.base} m={m} />, q = <Tok t={m.quote} m={m} />; // prettier-ignore
-                                const both = e.base || e.quote ? <>{e.base ? <>{px.base(e.base)} {b}</> : null}{e.base && e.quote ? " + " : null}{e.quote ? <>{px.quote(e.quote)} {q}</> : null}</> : null;
+                                const both = e.base || e.quote ? <>{e.base ? <Of>{px.base(e.base)} {b}</Of> : null}{e.base && e.quote ? " + " : null}{e.quote ? <Of>{px.quote(e.quote)} {q}</Of> : null}</> : null;
                                 if (e.what === "FILL" && e.base && e.quote) {
                                     const sell = e.side === "SELL";
                                     [what, cls] = sell ? ["Sold", "s"] : ["Bought", "b"];
-                                    amt = <>{px.base(e.base)} {b}</>;
-                                    if (e.fee) fee = sell ? <>{px.base(e.fee)} {b}</> : <>{px.quote(e.fee)} {q}</>;
+                                    amt = <Of>{px.base(e.base)} {b}</Of>;
+                                    if (e.fee) fee = sell ? <Of>{px.base(e.fee)} {b}</Of> : <Of>{px.quote(e.fee)} {q}</Of>;
                                 } else if (e.what === "PAYOUT") {
                                     // (Of one order; or of the orders one "Cancel all" cancelled, summed: the longer
                                     // words may take two lines where the table is short of room.)
@@ -514,7 +515,7 @@ function History(props: { tail: Entry[]; /** The newest rows were answered. */ k
                                     // it: the line's amount is what was sold, and its price the cover's own)
                                     const [sold, of] = coverSold(e, m);
                                     cls = "warn";
-                                    amt = <>{amount(sold, of.precision)} <Tok t={of} m={m} /></>;
+                                    amt = <Of>{amount(sold, of.precision)} <Tok t={of} m={m} /></Of>;
                                 }
                                 // THE PERSON'S PRICE is the average of the trade, by the one text function: never the tape's.
                                 if (e.avg) price = px.text(px.ratio(e.avg));
@@ -523,13 +524,14 @@ function History(props: { tail: Entry[]; /** The newest rows were answered. */ k
                             // alone): the terminal's words; a payment alone has what was paid back as its amount.
                             const line = marginLine(e);
                             if (line) [what, cls] = [line.word, line.word.length > 16 ? "long" : ""];
-                            if (repaidAlone(e) && loan) amt = <>{amount(e.repaid ?? 0n, loan.precision)} <Tok t={loan} m={m} /></>;
+                            if (repaidAlone(e) && loan) amt = <Of>{amount(e.repaid ?? 0n, loan.precision)} <Tok t={loan} m={m} /></Of>;
                             const charge = coverCharge(e), charged = charge ? known.find((x) => x.id === charge[1]) : undefined; // prettier-ignore
                             const under: [string, Quantity, TokenInfo][] = [...(loan ? loanLines(e).map(([word, atoms]): [string, Quantity, TokenInfo] => [word, atoms, loan]) : []), ...(charge && charged ? [["Charge", charge[0], charged] as [string, Quantity, TokenInfo]] : [])];
                             return (
                                 <Fragment key={String(e.seq)}>
                                 <tr data-seq={String(e.seq)} data-final={String(e.final)} data-what={e.what}>
-                                    <td className="dim">{shortStamp(e.time)}</td>
+                                    {/* (the day and the time of day are each one, and stand on two lines where the table is short of room) */}
+                                    <td className="dim wrap" data-time><Of>{dayText(e.time)},</Of> <Of>{timeText(e.time)}</Of></td>
                                     <td className="wrap" style={{ textAlign: "left" }}><span className={"tag " + cls}>{what}</span>{(e.what === "PAYOUT" || line?.order) && e.order !== null && <> <span className="dim" data-order>#{String(e.order)}</span></>}</td>
                                     {/* (the market's column gives way: two long names are cut in it, and the table is never wider than its pane) */}
                                     <td className="hide-n wrap tk">{m ? <Pair m={m} /> : "—"}</td>
@@ -544,7 +546,7 @@ function History(props: { tail: Entry[]; /** The newest rows were answered. */ k
                                         <td />
                                         <td className="wrap dim" style={{ textAlign: "left" }}>{word}</td>
                                         <td className="hide-n" />
-                                        <td className="wrap">{amount(atoms, of.precision)} <Tok t={of} m={m} /></td>
+                                        <td className="wrap"><Of>{amount(atoms, of.precision)} <Tok t={of} m={m} /></Of></td>
                                         <td className="hide-n" />
                                         <td className="hide-n" />
                                     </tr>

@@ -3,6 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
+//   EX_ONLY=opens,total,history (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -15,6 +16,15 @@
 //   - THE ORDER BUTTON IS ALWAYS IN VIEW, in each state of the margin form (a position, the take profit line, the
 //     tallest refusal, an expiry set, Advanced open, ...): its bottom edge is within the window and nothing lies on
 //     top of it at its centre; and in Spot too.
+//   - "opens": THE PANES END AT THE WINDOW'S EDGE WHEN THE EXCHANGE OPENS (three columns; also at 1280x800 and in
+//     the frame under Home's bar): the past trades and the account pane are whole within the window, the page not
+//     scrolled, in Spot and in Margin, with a form taller than the panes beside it and with a strip of two lines;
+//   - "total": A MARKET ORDER'S TOTAL IS THE TRADE'S OWN FIGURE, in both forms: with the amount typed, the Total, the
+//     fee and "You pay" / "You get" agree, and the total is not the amount at the best offer's price; with the total
+//     typed, the amount is what trades for it;
+//   - "history": IN HISTORY A FIGURE AND ITS TOKEN ARE ONE LINE (the lines and the orders that rest above them), a
+//     pool's two amounts break only between the two, a short name is never cut, a name that is cut says the whole of
+//     itself to the pointer, the time of day is never broken, and no table is wider than its pane;
 //   - the strip is the same one row in Margin as in Spot;
 //   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
 //     is open, each form leads to the other, and a market whose margin is not open offers no switch;
@@ -45,6 +55,9 @@ const FILE = process.env.EX_FILE ?? path.join(here, "..", "mock-dist", "index.ht
 const ENGINES = (process.env.EX_ENGINES ?? "chromium,webkit").split(",");
 // (EX_KEPT=1: only the measure of the kept box, at every size)
 const ONLY_KEPT = !!process.env.EX_KEPT;
+// (EX_ONLY: only the parts it names; a part with a name is otherwise walked wherever the kept box is not all there is)
+const ONLY = process.env.EX_ONLY ? process.env.EX_ONLY.split(",") : null;
+const part = (name) => (ONLY ? ONLY.includes(name) : !ONLY_KEPT);
 // (the third of a size: true = only the measure of the kept box is walked there. 1280x800: the window the fault was
 // found in. 844x390: a phone on its side, where the form's own fields are more than what is left above the box.)
 const SIZES = [[1280, 900], [1280, 800, true], [844, 390, true], [390, 844]]; // prettier-ignore
@@ -111,6 +124,198 @@ for (const engine of ENGINES) {
             await page.click(selector);
             await page.waitForTimeout(350);
         };
+
+        /** A press of what a person can see (scrolled to first, as a person would), with no wait of a fixed time. */
+        const tap = async (page, selector) => {
+            await page.locator(selector).first().scrollIntoViewIfNeeded();
+            const it = await seen(page, selector);
+            ok(it.there && it.under <= 0 && it.top >= 0 && it.onTop, `${selector} is pressed but is not in view`, it);
+            if (it.there) await page.locator(selector).first().click();
+        };
+        /** A page of the mock at an address, as soon as its form is there (no wait of a fixed time). `high`: in a window of that height. */
+        const fresh = async (query, { tab = "order", high = height } = {}) => {
+            const page = await context.newPage();
+            page.on("pageerror", (e) => ok(false, `a page error at ${query}`, e.message));
+            if (high !== height) await page.setViewportSize({ width, height: high });
+            await page.goto(`file://${FILE}?tick=off&${query}${narrow ? `&tab=${tab}` : ""}`);
+            await page.waitForSelector("#form #go", { state: "attached" });
+            return page;
+        };
+        /** The first figure a text says. */
+        const num = (text) => Number((/[\d,]*\.?\d+/.exec(text ?? "") ?? ["NaN"])[0].replaceAll(",", ""));
+
+        // ---- "opens": THE PANES END AT THE WINDOW'S EDGE WHEN THE EXCHANGE OPENS. Three columns: the past trades and the
+        // account pane are whole within the window with the page not scrolled, in Spot and in Margin, whatever the form
+        // beside them needs (a margin form with a position is taller than both rows of panes) and whatever the strip's
+        // height (long names make it two lines); and in the frame under Home's bar, 44 px shorter (with a strip of one
+        // line: two lines and the bar are more than a window of 800 has room for, and the page is longer by a little).
+        // The chart keeps a height it can be read at, the panes stand under the chart and the book and not over them,
+        // THE POOL TAB STILL DRAWS ITS CHARTS, whole within the window (it is the chart above that gave way), and THE
+        // BOOK SHOWS THE LEVELS THAT FIT, each whole: none is cut through at the panel's edge.
+        if (part("opens") && width > 1100) {
+            for (const [state, query, frame] of [["Spot", "", true], ["Margin, nothing owed", "margin=none", true], ["Margin, a position", "margin=long", true], ["History, a position", "margin=long&atab=history", true], ["the Pool tab", "atab=pool", true], ["long names", "tokens=long", false], ["long names, a position", "margin=long&tokens=long", false]]) {
+                for (const high of frame ? [height, height - 44] : [height]) {
+                    const page = await fresh(query, { high });
+                    await page.waitForFunction(() => document.querySelectorAll("#traderows .tr").length > 3);
+                    if (query === "atab=pool") await page.waitForSelector("#poolsize");
+                    const at = await page.evaluate(() => {
+                        const box = (s) => { const e = document.querySelector(s), b = e?.getBoundingClientRect(); return b ? { top: Math.round(b.top), bottom: Math.round(b.bottom) } : null; }; // prettier-ignore
+                        const trades = document.querySelector("#trades").getBoundingClientRect();
+                        const rows = [...document.querySelectorAll("#traderows .tr")].filter((r) => r.getBoundingClientRect().bottom <= Math.min(trades.bottom, innerHeight) + 0.5).length;
+                        // (the book's levels: each whole within its side of the book)
+                        const cut = [], levels = [];
+                        for (const side of document.querySelectorAll("#asks, #bids")) {
+                            const edge = side.getBoundingClientRect(), all = [...side.querySelectorAll(".lv")]; // prettier-ignore
+                            levels.push(all.length);
+                            for (const level of all) { const b = level.getBoundingClientRect(); if (b.top < edge.top - 0.5 || b.bottom > edge.bottom + 0.5) cut.push(level.textContent); } // prettier-ignore
+                        }
+                        return { window: innerHeight, scrolled: Math.round(scrollY), strip: box("#strip"), chart: box("#chart"), book: box("#book"), trades: box("#trades"), account: box("#account"), form: box("#form"), rows, pool: box("#poolchart svg"), cut, levels };
+                    });
+                    ok(at.scrolled === 0 && at.trades.bottom <= at.window && at.account.bottom <= at.window, `as the exchange opens, the trades or the account pane end below the window's edge: ${state}, ${high} high`, at);
+                    ok(at.chart.bottom - at.chart.top >= 300 && at.trades.bottom - at.trades.top >= 220 && at.rows >= 3 && at.trades.top >= at.book.bottom && at.account.top >= at.chart.bottom, `as the exchange opens, the chart or the trades have no height to be read at, or the panes are not under them: ${state}, ${high} high`, at);
+                    if (query === "atab=pool") ok(!!at.pool && at.pool.bottom - at.pool.top >= 160 && at.pool.bottom <= at.account.bottom, `as the exchange opens on the Pool tab, its charts are not drawn whole: ${high} high`, at);
+                    ok(at.cut.length === 0 && at.levels.length === 2 && at.levels.every((l) => l >= 3 && l <= 7), `as the exchange opens, a level of the book is cut at the panel's edge, or a side has fewer than three: ${state}, ${high} high`, { cut: at.cut, levels: at.levels, book: at.book });
+                    await page.close();
+                }
+            }
+            // (THE WALK'S OWN PREMISES: in a window of 800 the margin form with a position is taller than both rows of
+            // panes, and long names make the strip higher than one line; else the two faults these states are for
+            // would not be seen)
+            const page = await fresh("margin=long&tokens=long");
+            await page.waitForFunction(() => document.querySelectorAll("#traderows .tr").length > 3);
+            const premise = await page.evaluate(() => ({ form: Math.round(document.querySelector("#form").getBoundingClientRect().bottom), panes: Math.round(document.querySelector("#trades").getBoundingClientRect().bottom), strip: Math.round(document.querySelector("#strip").getBoundingClientRect().height) }));
+            ok((height > 800 || premise.form > premise.panes) && premise.strip > 70, "the walk's premise: the margin form is no taller than the panes, or long names leave the strip one line", premise);
+            await page.close();
+        }
+
+        // ---- "total": A MARKET ORDER'S TOTAL IS THE TRADE'S OWN FIGURE, in both forms. The amount typed: a buy pays the
+        // Total and the fee, to the cent ("You pay"); the Total is the amount at the average price the form says, and it
+        // is NOT the amount at the best offer's price (the pool trades before the book: that the two differ here is the
+        // walk's premise). A sale gets the Total ("You get"). The total typed: the box keeps what was typed, and the
+        // amount is what trades for it, to the cent. (Half a cent is the most a box of two places can differ by.)
+        if (part("total") && !keptOnly) {
+            for (const [form, query, typed, sum] of [["Spot", "", "0.2", "500"], ["Margin", "margin=none", "0.01", "300"]]) {
+                const page = await fresh(query);
+                const read = () =>
+                    page.evaluate(() => {
+                        const text = (s) => document.querySelector(s)?.textContent ?? null, best = document.querySelector("#asks .lv:last-child span")?.textContent ?? null; // prettier-ignore
+                        return { amount: document.querySelector("#amount").value, total: document.querySelector("#total")?.value ?? null, avg: text("#avg"), est: text("#est"), word: text("#l-est"), fee: text("#fee"), best };
+                    });
+                // (settled: two looks a moment apart read the same, and the form has an answer)
+                const settled = () =>
+                    page.waitForFunction(() => {
+                        const now = [document.querySelector("#amount").value, document.querySelector("#total")?.value, document.querySelector("#est")?.textContent, document.querySelector("#avg")?.textContent].join("|"), same = globalThis.walkWas === now; // prettier-ignore
+                        globalThis.walkWas = now;
+                        return same && !now.includes("—");
+                    }, null, { polling: 300 }); // prettier-ignore
+                await tap(page, ".types button:nth-child(2)");
+                await page.waitForSelector("#r-avg");
+                await page.fill("#amount", typed);
+                await settled();
+                const buy = await read(), T = num(buy.total), F = num(buy.fee), E = num(buy.est), A = num(buy.avg), B = num(buy.best), N = Number(typed); // prettier-ignore
+                ok(buy.word === "You pay" && Math.abs(T + F - E) <= 0.0051, `${form}, a market buy: the Total and the fee are not what "You pay" says`, buy);
+                ok(Math.abs(T - A * N) <= 0.011 + N * 0.005, `${form}, a market buy: the Total is not the amount at the average price the form says`, buy);
+                ok(Math.abs(B * N - T) > 0.05, `${form}: the walk's premise, the trade's total differs from the amount at the best offer's price`, buy);
+                // the total typed
+                await page.fill("#total", sum);
+                await settled();
+                const paid = await read();
+                ok(paid.total === sum && Math.abs(num(paid.est) - num(paid.fee) - Number(sum)) <= 0.005 && paid.amount !== typed && num(paid.amount) > 0, `${form}, a market buy with the total typed: the amount is not what trades for it`, paid);
+                // a sale gets the total
+                await tap(page, ".sides .s");
+                await page.fill("#amount", typed);
+                await settled();
+                const sale = await read();
+                ok(sale.word === "You get" && Math.abs(num(sale.total) - num(sale.est)) <= 0.0051 && num(sale.total) > 0, `${form}, a market sale: the Total is not what "You get" says`, sale);
+                await page.close();
+            }
+        }
+
+        // ---- "history": IN HISTORY A FIGURE AND ITS TOKEN ARE ONE LINE, in the lines and in the orders that rest above
+        // them: the figure whole, its token right after it on the same line, both within their cell and the pane. What a
+        // pool took or gave is two such, on one line or two, never more. A SHORT NAME IS NEVER CUT, and is whole within
+        // its cell; a name that is cut says the whole of itself to the pointer. The time of day is never broken. No
+        // table is wider than the pane, which does not scroll sideways. Where names are cut (three columns), neither the
+        // time's column nor the market's has room to spare. (The premises: the short-names state has a pool's line, an
+        // order that rests and a name of more than five letters; with long names a name is cut.)
+        if (part("history") && !keptOnly) {
+            for (const [state, query, long] of [["short names", "atab=history", false], ["a position", "margin=long&atab=history", false], ["long names", "tokens=long&atab=history", true], ["long names, a cover", "margin=covered&tokens=long&atab=history", true]]) {
+                const page = await fresh(query, { tab: "account" });
+                await page.waitForSelector("#hlines tbody tr");
+                await page.evaluate(() => document.fonts.ready.then(() => true));
+                const read = await page.evaluate(() => {
+                    const pane = document.querySelector("#acct"), edge = pane.getBoundingClientRect();
+                    const boxes = (node) => { const r = document.createRange(); r.selectNodeContents(node); return [...r.getClientRects()].filter((b) => b.width > 0); }; // prettier-ignore
+                    const mid = (b) => (b.top + b.bottom) / 2;
+                    const split = [], out = [], shortCut = [], untold = [], broken = [], pool = [];
+                    let amounts = 0, cut = 0, longNames = 0;
+                    for (const tok of pane.querySelectorAll("#hlines td .tok, #hresting td .tok")) {
+                        const t = tok.getBoundingClientRect(), cell = tok.closest("td").getBoundingClientRect(), name = tok.querySelector(".nm"), text = name?.textContent ?? ""; // prettier-ignore
+                        if (!t.width || !name) continue;
+                        // (the name: cut or whole)
+                        const n = name.getBoundingClientRect(), isCut = name.scrollWidth > name.clientWidth + 1 || name.scrollHeight > name.clientHeight + 1; // prettier-ignore
+                        if (text.length > 5) longNames++;
+                        if (isCut) cut++;
+                        if (text.length <= 5 && (isCut || n.left < cell.left - 0.5 || n.right > cell.right + 0.5)) shortCut.push(tok.closest("td").textContent);
+                        if (isCut && !tok.title.includes(text)) untold.push(`${text}: ${tok.title}`);
+                        // (the figure the token is of: the text right before it; the two tokens of a market's name have none)
+                        let before = tok.previousSibling;
+                        while (before && !(before.nodeType === 3 && /\d/.test(before.textContent))) before = before.nodeType === 3 ? before.previousSibling : null;
+                        if (!before) continue;
+                        amounts++;
+                        const f = boxes(before), says = before.textContent + " " + text;
+                        if (f.length !== 1 || Math.abs(mid(f[0]) - mid(t)) > 6 || f[0].right > t.left + 1) split.push(says);
+                        else if (f[0].left < cell.left - 0.5 || t.right > cell.right + 0.5 || t.right > edge.right + 0.5 || f[0].left < edge.left - 0.5) out.push(says);
+                    }
+                    // (the time of day: one piece)
+                    for (const cell of pane.querySelectorAll("#hlines tbody td:first-child")) {
+                        const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+                        for (let node = walk.nextNode(); node; node = walk.nextNode()) if (/\d:\d\d/.test(node.textContent) && boxes(node).length !== 1) broken.push(node.textContent);
+                    }
+                    // (the room a column has over what stands in it: the time's, over the wider of its two pieces; the
+                    // market's, over the widest of its names as they are drawn)
+                    const inner = (cell) => { const c = getComputedStyle(cell); return cell.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight); }; // prettier-ignore
+                    let timeSpare = null, marketSpare = null, twoLines = false;
+                    for (const cell of pane.querySelectorAll("#hlines tbody td:first-child")) {
+                        const pieces = [...cell.children].map((e) => e.getBoundingClientRect());
+                        if (pieces.length !== 2) continue;
+                        twoLines ||= pieces[1].top > pieces[0].top + 6;
+                        timeSpare = Math.min(timeSpare ?? Infinity, Math.round(inner(cell) - Math.max(pieces[0].width, pieces[1].width)));
+                    }
+                    for (const cell of pane.querySelectorAll("#hlines tbody td:nth-child(3)")) {
+                        const names = cell.querySelector(".pair")?.getBoundingClientRect();
+                        if (names?.width) marketSpare = Math.min(marketSpare ?? Infinity, Math.round(inner(cell) - names.width));
+                    }
+                    // (a pool's line: the lines its two amounts stand on)
+                    for (const row of pane.querySelectorAll('#hlines tr[data-what="ENTER"], #hlines tr[data-what="EXIT"]')) {
+                        // (the lines of the cell: the middles of its pieces, each amount with its token and the sign between
+                        // them; a new line where one is 10 px lower)
+                        const mids = [...row.children[3].childNodes].flatMap((piece) => (piece.nodeType === 3 ? boxes(piece) : [piece.getBoundingClientRect()])).filter((b) => b.width > 0).map(mid).sort((a, b) => a - b); // prettier-ignore
+                        pool.push({ tokens: row.children[3].querySelectorAll(".tok").length, lines: mids.filter((m, i) => i === 0 || m - mids[i - 1] > 10).length, high: Math.round(row.getBoundingClientRect().height) });
+                    }
+                    const tables = [...pane.querySelectorAll("table")].map((t) => Math.ceil(t.getBoundingClientRect().width));
+                    return { split, out, shortCut, untold, broken: [...new Set(broken)], pool, amounts, cut, longNames, timeSpare, marketSpare, twoLines, resting: pane.querySelectorAll("#hresting tbody tr").length, tables, pane: pane.clientWidth, scrolls: pane.scrollWidth - pane.clientWidth };
+                });
+                ok(read.amounts > 5 && read.split.length === 0, `History, ${state}: a figure and its token are not on one line`, read.split.slice(0, 4));
+                ok(read.out.length === 0, `History, ${state}: a figure or its token is outside its cell or the pane`, read.out.slice(0, 4));
+                ok(read.shortCut.length === 0, `History, ${state}: a short name is cut`, read.shortCut.slice(0, 4));
+                ok(read.untold.length === 0, `History, ${state}: a name that is cut does not say the whole of itself to the pointer`, read.untold.slice(0, 4));
+                ok(read.broken.length === 0, `History, ${state}: the time of day is broken over two lines`, read.broken.slice(0, 4));
+                ok(read.pool.every((l) => l.tokens === 2 && l.lines <= 2), `History, ${state}: a pool's line is not its two amounts on one line or two`, read.pool);
+                ok(read.tables.every((t) => t <= read.pane) && read.scrolls <= 0, `History, ${state}: a table is wider than the pane`, { tables: read.tables, pane: read.pane, scrolls: read.scrolls });
+                // (three columns, where the table is short of room: the time stands on two lines in a column of no more
+                // than they need, and the market's column has no more than its names need: the room goes to the names)
+                if (width > 1100 && width < 1500 && read.cut > 0) ok(read.twoLines && read.timeSpare !== null && read.timeSpare <= 2 && read.marketSpare !== null && read.marketSpare <= 2, `History, ${state}: names are cut while the time's or the market's column has room to spare`, { time: read.timeSpare, market: read.marketSpare, twoLines: read.twoLines });
+                if (long) ok(read.cut > 0, `History, ${state}: the walk's premise, a long name is cut`, read);
+                else if (state === "short names") ok(read.pool.length > 0 && read.resting > 0 && read.longNames > 0, `History, ${state}: the walk's premise, a pool's line, an order that rests and a name of more than five letters`, read);
+                await page.close();
+            }
+        }
+        if (ONLY) {
+            results.push(`done  ${where}: ${checks} checks`);
+            await context.close();
+            continue;
+        }
 
         // ---- NO CONTROL OF THE FORM UNDER THE KEPT BOX. The order button's box stays at the window's bottom edge; what is
         // in view ends at its top edge. A control brought into view (scrolled to, from above and from below; or tabbed
