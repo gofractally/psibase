@@ -46,16 +46,15 @@
 //! for an account whose name is hashed those are different texts of one
 //! account (`#...` and the name). So what is held is the number, the
 //! person is the member with THEIR number, and a name is written only
-//! where an answer is made ([`groups`], [`invites`]: `names::written`,
+//! where an answer is made ([`groups`], [`invites`]: `kept::written`,
 //! the host's spelling, which whoever words the answer has asked for all
-//! its accounts together, `names::worded_now`). Nothing is read from the
+//! its accounts together, `kept::worded_now`). Nothing is read from the
 //! node for a name.
 
 use crate::api::live::{Group, Invite, Invited, Person, Sends, Waiting, APPROVE, PROPOSE};
-use crate::names;
 use auth_multi_core::ui::AuthMultiUi;
 use psibase::{AccountNumber, UiEvents};
-use psibase_client_plugin::{self as pcp, host, kind, Error, Result, Signal};
+use psibase_client_plugin::{self as pcp, host, kind, names::kept, Error, Result, Signal};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -234,7 +233,7 @@ fn of_user(s: &mut State, user: u64) {
 /// The person's shared accounts as they are held, with the approvals
 /// given here laid over them, and whether any such approval shows.
 ///
-/// EVERY ACCOUNT IS WRITTEN BY ITS NAME (`names::written`), and the list is
+/// EVERY ACCOUNT IS WRITTEN BY ITS NAME (`kept::written`), and the list is
 /// BY NAME, as the schema says of it: not by number, which is the order
 /// of what is held and of the node's tables, nor by the text of a number.
 /// `user` is the person's number: what is theirs is found by it.
@@ -248,12 +247,12 @@ pub fn groups(user: u64) -> (Vec<Group>, bool) {
             .accounts
             .iter()
             .map(|(number, account)| Group {
-                account: names::written(*number),
+                account: kept::written(*number),
                 people: account
                     .members
                     .iter()
                     .map(|(member, level)| Person {
-                        account: names::written(*member),
+                        account: kept::written(*member),
                         level: *level,
                     })
                     .collect(),
@@ -284,19 +283,19 @@ pub fn groups(user: u64) -> (Vec<Group>, bool) {
                         any |= pending;
                         Waiting {
                             id: proposal.id,
-                            proposer: names::written(proposal.proposer),
+                            proposer: kept::written(proposal.proposer),
                             reason: proposal.reason.clone(),
                             expires: proposal.expires,
                             control: proposal.control,
                             approved: proposal
                                 .approved
                                 .iter()
-                                .map(|member| names::written(*member))
+                                .map(|member| kept::written(*member))
                                 .collect(),
                             rejected: proposal
                                 .rejected
                                 .iter()
-                                .map(|member| names::written(*member))
+                                .map(|member| kept::written(*member))
                                 .collect(),
                             needed,
                             yours: !has && account.approver(user),
@@ -305,7 +304,7 @@ pub fn groups(user: u64) -> (Vec<Group>, bool) {
                                 .methods
                                 .iter()
                                 .map(|(service, method)| Sends {
-                                    service: names::written(*service),
+                                    service: kept::written(*service),
                                     method: method.clone(),
                                 })
                                 .collect(),
@@ -319,9 +318,9 @@ pub fn groups(user: u64) -> (Vec<Group>, bool) {
                         .invites
                         .iter()
                         .map(|(person, level, by)| Invited {
-                            account: names::written(*person),
+                            account: kept::written(*person),
                             level: *level,
-                            by: names::written(*by),
+                            by: kept::written(*by),
                         })
                         .collect();
                     invited.sort_by(|a, b| a.account.cmp(&b.account));
@@ -356,14 +355,14 @@ pub fn invites(user: u64) -> (Vec<Invite>, bool) {
                 let (accepting, declining) = (said(true), said(false));
                 any |= accepting | declining;
                 Invite {
-                    account: names::written(*account),
-                    by: names::written(invite.by),
+                    account: kept::written(*account),
+                    by: kept::written(invite.by),
                     level: invite.level,
                     people: invite
                         .members
                         .iter()
                         .map(|(member, level)| Person {
-                            account: names::written(*member),
+                            account: kept::written(*member),
                             level: *level,
                         })
                         .collect(),
@@ -538,12 +537,12 @@ pub fn parse(answer: &[u8]) -> Result<Read> {
     };
     let list = |value: &Value, name: &str| value[name].as_array().cloned().unwrap_or_default();
     let account = |value: &Value, name: &str| -> u64 {
-        value[name].as_str().and_then(names::number_of).unwrap_or(0)
+        value[name].as_str().and_then(kept::number_of).unwrap_or(0)
     };
     let accounts_of = |value: &Value, name: &str| -> Vec<u64> {
         list(value, name)
             .iter()
-            .filter_map(|v| v.as_str().and_then(names::number_of))
+            .filter_map(|v| v.as_str().and_then(kept::number_of))
             .collect()
     };
     let members = |value: &Value| -> Vec<(u64, u32)> {
@@ -697,7 +696,7 @@ async fn read_node(user: &str) -> Result<bool> {
         Ok(read) => (read.body, read.block.map(|block| block.number)),
         Err(_) => (host::query(asked).await?.into_bytes(), None),
     };
-    Ok(adopt(parse(&body)?, block, true, names::me()))
+    Ok(adopt(parse(&body)?, block, true, kept::me()))
 }
 
 /// Has the person's shared accounts held and not stale: from the
@@ -716,7 +715,7 @@ pub async fn ensure() -> Result<()> {
     loop {
         let said = READ.with(Signal::wait);
         let next = with(|s| {
-            of_user(s, names::me());
+            of_user(s, kept::me());
             if s.held.is_some() && !s.stale {
                 Next::Done
             } else if s.awaiting_answer || s.reading {
@@ -1042,7 +1041,7 @@ async fn follow() -> Result<()> {
         let user = host::user();
         let mut said = false;
         if !user.is_empty() {
-            let me = names::me();
+            let me = kept::me();
             with(|s| of_user(s, me));
             // The block of this subscription's answer, once it came.
             let mut answered = None;
@@ -1054,7 +1053,7 @@ async fn follow() -> Result<()> {
                 // that is not read from its number, for those of one update
                 // together. A host that does not say is no reason to tell
                 // nobody: such an account is then told as the text of its number.)
-                let _ = names::learn_of(
+                let _ = kept::learn_of(
                     update
                         .events
                         .iter()
