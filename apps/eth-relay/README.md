@@ -4,7 +4,7 @@
 something happened on Ethereum (the Ethereum bridge). A service other apps
 depend on; it has no page.
 
-Owner: unassigned. State: live. Not installed by default.
+Owner: btc-eth session. State: live. Not installed by default.
 
 ```
 apps/eth-relay/
@@ -15,6 +15,7 @@ apps/eth-relay/
   core/               SSZ, BLS, RLP and trie proofs; shared with the relayer
     fixtures/           test evidence, and saved mainnet evidence
     examples/           make_fixture, dev_beacon (a TEST beacon chain)
+    tests/fixture.rs    the test evidence is what make_fixture writes now
   offchain/relayer/   submits proofs (see below); NOT deployed
   tests/walk.sh       the first-time walk on a real chain, from the command line
   build.sh            ./build.sh makes eth-relay.app/; ./build.sh test; ./build.sh relayer
@@ -23,12 +24,40 @@ apps/eth-relay/
 ```sh
 ./build.sh                       # the relay and its validator, then eth-relay.app/
 ./build.sh test                  # core's proofs natively, and 3 tests on a simulated chain
+./build.sh fixture               # writes core/fixtures/relay-fixture.json again (see below)
 ../../tools/check-app eth-relay  # the four checks, on a fresh chain
 ```
 
 The wasm build of the validator compiles `blst` (C), so it needs the
 wasi-sdk's compiler: `build.sh` takes it from the build tree's
 configuration, or from `WASI_SDK_PREFIX`.
+
+## The test evidence
+
+`core/fixtures/relay-fixture.json` is what the tests here and the bridge's
+tests read. It is made in the tree, in two steps, and one command runs
+both:
+
+```sh
+../eth-bridge/build.sh fixtures
+```
+
+1. The bridge's generator (`apps/eth-bridge/offchain/fixtures`) runs the
+   checked-in vault in an EVM and writes the blocks, the receipt proofs and
+   the vault's account proof to
+   `apps/eth-bridge/core/fixtures/vault-fixture.json`. The headers, the
+   roots and the proofs are real (that app's README says how).
+2. `core/examples/make_fixture.rs` wraps those blocks in a TEST beacon
+   chain: a sync committee of one known key, 512 times, on a test network.
+   The BLS signatures are real signatures of that key. Each beacon header
+   commits to a block's hash, parent, roots and number, and to nothing
+   else. `./build.sh fixture` runs this step alone.
+
+`./build.sh test` fails when the checked-in file is not, byte for byte,
+what `make_fixture` writes now (`core/tests/fixture.rs`).
+
+`core/fixtures/mainnet-bootstrap.json` and `mainnet-finality.json` are
+evidence saved from Ethereum mainnet. Nothing here makes them again.
 
 ## Evidence and objective state
 

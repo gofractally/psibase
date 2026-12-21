@@ -2,12 +2,14 @@
 # chain (service, query) and the rules both share with the tests (core).
 # The client plugin (client-plugin/) and the terminal view (cli/) are
 # workspaces of their own: they are built for another target and link none
-# of the chain's crates.
+# of the chain's crates. So is the generator of the Ethereum test evidence
+# (offchain/fixtures/): a native program with an EVM in it, which nothing
+# here depends on.
 
 [workspace]
 resolver = "2"
 members = ["service", "query", "core"]
-exclude = ["client-plugin", "cli"]
+exclude = ["client-plugin", "cli", "offchain/fixtures"]
 
 [workspace.package]
 version = "0.29.0"

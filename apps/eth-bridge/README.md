@@ -3,7 +3,7 @@
 `ethbridge`: ETH held in a 2-of-3 vault on Ethereum, a token here, every
 deposit and payment proven through the Ethereum relay.
 
-Owner: unassigned. State: needs work (see the end). Not installed by default.
+Owner: btc-eth session. State: needs work (see the end). Not installed by default.
 Brought from `claude/ethbridge-stack-4` (3a94d28640) onto today's ledger.
 
 ```
@@ -12,13 +12,15 @@ apps/eth-bridge/
   service/            ethbridge: deposits, withdrawals, batches   -> server/service.wasm
     src/tests.rs        tests on a simulated chain, with the relay and signing beside it
   query/              ethbridge+1: GraphQL (and the REST answers)  -> server/query.wasm
-  core/               amounts, the EIP-712 digest, calldata; fixtures/
+  core/               amounts, the EIP-712 digest, calldata
+    fixtures/           vault-fixture.json: the Ethereum test evidence (see below)
   client-plugin/      the client plugin (its own workspace)        -> client/client-plugin.wasm.br
     api/                its interface: what a view links
     tests/bridge.rs     the plugin against a scripted host
   cli/                the terminal view (its own workspace)        -> cli/cli.wasm.br
   site/               the page: plain files, a view of the plugin
   offchain/contracts/ EthVault.sol, its build record and runtime hash; NOT deployed here
+  offchain/fixtures/  makes the test evidence: the vault run in an EVM (its own workspace; native, NOT deployed)
   tests/walk.sh       the first-time walk on a real chain, from the command line
   tests/page.mjs      the page's browser test as it was on the source branch; NOT run yet
   build.sh            ./build.sh makes eth-bridge.app/; ./build.sh test
@@ -26,7 +28,8 @@ apps/eth-bridge/
 
 ```sh
 ./build.sh                        # everything, then eth-bridge.app/
-./build.sh test                   # core, the plugin (23), the terminal view (6), 2 tests on a simulated chain
+./build.sh test                   # core, the test evidence (16), the plugin (23), the terminal view (6), 2 tests on a simulated chain
+./build.sh fixtures               # writes the Ethereum test evidence again (see below)
 ../../tools/check-app eth-bridge  # the four checks; deploys signing and eth-relay first
 ```
 
@@ -105,6 +108,82 @@ audit. Custody/governance trust remains comparable to the BTC 2-of-3 design.
 The token retains bridge mint administration and is unrecallable; do not describe
 it as an immutable-admin margin asset.
 
+## The Ethereum test evidence
+
+The tests have no Ethereum node. They read `core/fixtures/vault-fixture.json`
+and, made from it, `../eth-relay/core/fixtures/relay-fixture.json`. One
+command writes both again:
+
+```sh
+./build.sh fixtures
+```
+
+`offchain/fixtures` makes the first file. It needs nothing from outside the
+tree but its Rust crates. It runs the checked-in vault
+(`offchain/contracts/EthVault.json`) in an EVM (`revm`) on a small test
+chain of its own, chain ID 1337:
+
+- block 1: the vault is created for the three test providers' addresses
+  (seeds `01..`, `02..`, `03..`; the signing app's keys 1, 2, 3; child 0/0);
+- block 2: `deposit` of 1,000,000 units for `alice`, named by the number
+  the account has today (computed by `psibase_names`);
+- block 3: `execute` of batch 0, 800,000 units, signed by providers 1 and 2.
+
+Every transaction is signed. Every block has a Shanghai header whose hash
+is the keccak-256 of its RLP. Its `state_root`, `transactions_root` and
+`receipts_root` are the roots of the tries of the accounts after the block,
+of its transactions and of their receipts (`alloy-trie` builds the tries
+and the proofs). Before a proof is written, the validator's own code
+(`ethrelay_core`) must accept it. The digest in the file is the vault's own
+answer (`digest`), and the call data is encoded by the general ABI rule, so
+the bridge's Rust is not checked against itself.
+
+The relay's `core/examples/make_fixture.rs` then wraps the three blocks in
+its TEST beacon chain (one known key, 512 times). That part is synthetic.
+
+`./build.sh test` fails when a checked-in file is not, byte for byte, what
+its generator writes now, and when `offchain/contracts/runtime.keccak` is
+not the keccak-256 of the checked-in `runtime`. It also asks the vault's
+code for its rules (deposit units, who may sign, replay, claims).
+
+`revm` is linked into `offchain/fixtures` only: a workspace of its own,
+with its own lock file. The service, the query service, the client plugin
+and the terminal view do not depend on it.
+
+### The one step by hand: compiling the vault
+
+`offchain/contracts/EthVault.json` is not made here. It is what the
+Solidity compiler **0.8.30** (`0.8.30+commit.73712a01`) makes of
+`offchain/contracts/EthVault.sol` with the EVM version `shanghai`, the
+optimizer on at 200 runs and no metadata hash. The file records those
+settings. The compiler is its own JavaScript build, run by Node with
+nothing from npm: `soljson-v0.8.30+commit.73712a01.js` from
+`https://binaries.soliditylang.org/bin/` (sha256
+`81475c98b6d2094a821fd9d7b6278556d8095ccc23e0b8a1029b1c08a89cd4b2`, as that
+site's `list.json` says). Keep the download in a folder of its own.
+
+```sh
+node offchain/contracts/compile.mjs <soljson.js> --check   # is EthVault.json what the compiler makes?
+node offchain/contracts/compile.mjs <soljson.js>           # prints the record anew
+```
+
+The check was run on 20 December 2026: the compiler makes the checked-in
+`bytecode` and `runtime` byte for byte. The record printed has `compiler`,
+`settings`, `abi`, `bytecode` and `runtime` as `EthVault.json` has them.
+Then:
+
+```sh
+(cd offchain/fixtures && cargo run -- runtime-keccak)
+```
+
+prints the keccak-256 of that `runtime`. Write it into
+`offchain/contracts/runtime.keccak`, and with `0x` before it into
+`runtimeKeccak` of `EthVault.json`. Then run `./build.sh fixtures`, and
+`./build.sh test`.
+
+A change of the vault's code changes its code hash, which the service
+accepts by `runtime.keccak`: it is a change of the bridge, not of a test.
+
 ## What changed in bringing it over
 
 - `tokens2` is `tokens`: a transfer has `flags` and `terms`; the held
@@ -125,7 +204,8 @@ it as an immutable-admin margin asset.
   command-line walk of the money flow instead.
 - **From a browser a proof cannot be published** (the host carries no
   evidence yet); the page says so. The terminal client or the relayer does.
-- **The vault and an Ethereum node are outside programs.** The walk uses the
-  fixture's private development EVM (saved proofs) and a TEST beacon chain.
+- **The vault and an Ethereum node are outside programs.** The walk has no
+  Ethereum node: it uses the test chain's blocks and proofs (above) and a
+  TEST beacon chain.
 - **Not launch-ready**: no live vault, no independent providers, no keeper;
   a mainnet launch needs an audit of the vault and of the proof binding.

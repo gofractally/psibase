@@ -1,10 +1,11 @@
 //! TESTS, on a simulated chain (`cargo psibase test -p ethrelay`).
 //!
 //! The evidence is `core/fixtures/relay-fixture.json`: real BLS signatures
-//! of a TEST committee around real receipts and account proofs of a private
-//! development EVM (`core/examples/make_fixture.rs`). The package the tests
-//! install gives the validator its `isVerify` flag, as a network's
-//! producers would.
+//! of a TEST committee (`core/examples/make_fixture.rs`) around real
+//! receipts and account proofs of the bridge's test chain (the checked-in
+//! vault run in an EVM, `apps/eth-bridge/offchain/fixtures`). The package
+//! the tests install gives the validator its `isVerify` flag, as a
+//! network's producers would.
 //!
 //! What is tested is what the relay PROMISES an app that reads it: nothing
 //! is believed without a proof the validator checked; the proof must be of
@@ -59,9 +60,7 @@ fn push(chain: &Chain, actions: Vec<Action>, proofs: &[Value]) -> TransactionTra
 /// The chain's clock at a slot of the fixture's test beacon chain.
 fn at(chain: &Chain, slot: u64) {
     chain.start_block_at(
-        TimePointSec::from_ticks((1_700_000_000 + slot * 12) as i64)
-            .to_unit::<psibase::psio::time::Micros>()
-            .unwrap(),
+        psibase::block_time_from_seconds((1_700_000_000 + slot * 12) as i64).unwrap(),
     );
 }
 fn init(f: &Value, sender: AccountNumber) -> Action {

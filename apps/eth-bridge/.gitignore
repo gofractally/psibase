@@ -2,6 +2,7 @@
 /target/
 /client-plugin/target/
 /cli/target/
+/offchain/fixtures/target/
 /client-plugin/dist/
 /eth-bridge.app/
 /eth-bridge.app.new/

@@ -6,6 +6,9 @@
 #   ./build.sh relayer  build the relayer (offchain/relayer) and the test
 #                       beacon (core's example dev_beacon): native programs,
 #                       not part of the folder
+#   ./build.sh fixture  write core/fixtures/relay-fixture.json again from the
+#                       bridge's test chain (../eth-bridge/build.sh fixtures
+#                       makes that chain's file first, then runs this)
 #
 # It needs, on PATH: cargo (with the target wasm32-wasip1), node 22, unzip,
 # and psibase's own tools `cargo-psibase` and `psitest`. Two settings, both
@@ -13,7 +16,7 @@
 #
 #   PSIBASE_SRC     a psibase checkout that CMake has configured
 #   PSIBASE_BUILD   its build tree (cargo-psibase and psitest are in there)
-#   WASI_SDK_PREFIX a wasi-sdk (default: the one the build tree was configured with)
+#   WASI_SDK_PREFIX a wasi-sdk (default: the one the build tree was configured with, or downloaded)
 set -eu
 cd "$(dirname "$0")"
 PSIBASE_BUILD=${PSIBASE_BUILD:-$(cd ../.. && pwd)-build}
@@ -21,6 +24,11 @@ PATH="$PSIBASE_BUILD/rust/release:$PSIBASE_BUILD:$PATH"
 export PATH
 if [ -z "${WASI_SDK_PREFIX:-}" ] && [ -f "$PSIBASE_BUILD/CMakeCache.txt" ]; then
     WASI_SDK_PREFIX=$(sed -n 's/^WASI_SDK_PREFIX:[A-Z]*=//p' "$PSIBASE_BUILD/CMakeCache.txt")
+fi
+# A build tree that was not given a wasi-sdk downloaded its own, and its
+# cache does not name it: that one is used then.
+if [ -z "${WASI_SDK_PREFIX:-}" ] && [ -x "$PSIBASE_BUILD/wasi-sdk-prefix/src/wasi-sdk/bin/clang" ]; then
+    WASI_SDK_PREFIX=$PSIBASE_BUILD/wasi-sdk-prefix/src/wasi-sdk
 fi
 
 # The tester `cargo psibase` runs: `psitest` of the build tree, or, where the
@@ -43,17 +51,23 @@ if [ -n "${WASI_SDK_PREFIX:-}" ]; then
     CC_wasm32_wasip1=${CC_wasm32_wasip1:-$WASI_SDK_PREFIX/bin/clang}
     AR_wasm32_wasip1=${AR_wasm32_wasip1:-$WASI_SDK_PREFIX/bin/llvm-ar}
     export CC_wasm32_wasip1 AR_wasm32_wasip1
+    echo "wasi-sdk: $WASI_SDK_PREFIX"
 fi
 
 case "${1:-}" in
 test)
     [ -n "${CARGO_PSIBASE_PSITEST:-}" ] || need psitest "Set PSIBASE_BUILD to a psibase build tree."
     # The proofs themselves (SSZ, BLS, tries), natively: the test
-    # fixture, tampered copies of it, and saved mainnet evidence.
+    # fixture, tampered copies of it, and saved mainnet evidence; and that
+    # the test fixture is what its generator writes now.
     cargo test -p ethrelay-core --features bls
     # The relay and its validator: on a simulated chain
     # (service/src/tests.rs).
     cargo psibase test -p ethrelay
+    exit 0
+    ;;
+fixture)
+    cargo run -p ethrelay-core --features bls --example make_fixture
     exit 0
     ;;
 relayer)

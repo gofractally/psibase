@@ -1,7 +1,27 @@
-//! Public synthetic beacon commitments around real local-EVM execution evidence.
+//! Writes `core/fixtures/relay-fixture.json`: a TEST beacon chain (a sync
+//! committee of one known key, 512 times) around the Ethereum blocks of the
+//! bridge's test chain.
+//!
+//! The blocks, their receipt proofs and the vault's account proof are read
+//! from `apps/eth-bridge/core/fixtures/vault-fixture.json`, which the
+//! bridge's generator makes (`apps/eth-bridge/offchain/fixtures`).
+//! `apps/eth-bridge/build.sh fixtures` makes both files; `./build.sh fixture`
+//! here makes this one from that one.
+//!
+//! The beacon side is synthetic and says so: each header commits to a
+//! block's hash, parent, roots and number and to nothing else, and the
+//! signatures are real BLS signatures of the known test key.
 use blst::min_pk::*;
 use ethrelay_core::*;
 use serde_json::{json, Value};
+/// Where the bridge's generator leaves the test chain's blocks and proofs.
+pub(crate) const VAULT_FIXTURE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../eth-bridge/core/fixtures/vault-fixture.json"
+);
+/// What `main` writes.
+pub(crate) const RELAY_FIXTURE: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/relay-fixture.json");
 fn subtree(index: u64, depth: u32, leaves: &[(u64, Hash)]) -> Hash {
     if let Some((_, v)) = leaves.iter().find(|(i, _)| *i == index) {
         return *v;
@@ -108,11 +128,23 @@ pub(crate) fn update(
         execution,
     }
 }
-fn main() {
-    let evm: Value = serde_json::from_str(
-        &std::fs::read_to_string("packages/deprecated/EthBridge/demo/vault-fixture.json").unwrap(),
-    )
-    .unwrap();
+/// The same JSON with every object's members in the order of their names:
+/// the file's bytes do not depend on how `serde_json` was built (it keeps
+/// the written order with one feature and the sorted order without it).
+fn sorted(value: Value) -> Value {
+    match value {
+        Value::Object(members) => {
+            let mut members: Vec<(String, Value)> = members.into_iter().collect();
+            members.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(members.into_iter().map(|(k, v)| (k, sorted(v))).collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
+        other => other,
+    }
+}
+/// The bytes of `relay-fixture.json` for the test chain `evm` (the
+/// bridge's `vault-fixture.json`). The same input gives the same bytes.
+pub(crate) fn build(evm: Value) -> String {
     let network = Network {
         genesis_root: "01".repeat(32),
         genesis_time: 1_700_000_000,
@@ -182,10 +214,10 @@ fn main() {
         result["proofs"][name] =
             json!({"witness":witness,"fact":fact,"claim":hex(fact.commitment())});
     }
-    std::fs::write(
-        "packages/user/EthRelay/core/fixtures/relay-fixture.json",
-        serde_json::to_string_pretty(&result).unwrap() + "\n",
-    )
-    .unwrap();
-    println!("Generated real EVM receipt/account proofs and synthetic signed beacon fixtures");
+    serde_json::to_string_pretty(&sorted(result)).unwrap() + "\n"
+}
+fn main() {
+    let evm = serde_json::from_str(&std::fs::read_to_string(VAULT_FIXTURE).unwrap()).unwrap();
+    std::fs::write(RELAY_FIXTURE, build(evm)).unwrap();
+    println!("wrote apps/eth-relay/core/fixtures/relay-fixture.json");
 }
