@@ -2,16 +2,22 @@
 // nothing is served and no port is used.
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
-//   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>
+//   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
 //
-// WHAT IT MEASURES, at 1280x900 and at 390x844:
+// WHAT IT MEASURES, at 1280x900 and at 390x844 (the first of these also at 1280x800 and at 844x390, a phone on its side):
+//   - NO CONTROL OF THE FORM IS UNDER THE KEPT BOX of the order button, in Spot and in Margin, in each state that
+//     shows more controls (Advanced open, each choice of Expires, a market order, a stop, Margin's lines, what a
+//     refusal offers): scrolled to or tabbed to, each control is wholly above the box with itself at its centre; what
+//     a press or a choice opens is so at once; a press at the place of the date field of "A date" is the field's.
 //   - THE ORDER BUTTON IS ALWAYS IN VIEW, in each state of the margin form (a position, the take profit line, the
 //     tallest refusal, an expiry set, Advanced open, ...): its bottom edge is within the window and nothing lies on
 //     top of it at its centre; and in Spot too.
 //   - the strip is the same one row in Margin as in Spot;
+//   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
+//     is open, each form leads to the other, and a market whose margin is not open offers no switch;
 //   - the History table is no wider than its pane, with long token names; and History, the selected tab of the
 //     account pane, is whole within its row of tabs (narrow: the row has moved to bring it there);
 //   - two markets of the same two tokens: the Positions row names its market with its fee, within the window;
@@ -33,7 +39,11 @@ if (!at || !fs.existsSync(at)) {
 const pw = createRequire(path.join(at, path.sep))("playwright-core");
 const FILE = process.env.EX_FILE ?? path.join(here, "..", "mock-dist", "index.html");
 const ENGINES = (process.env.EX_ENGINES ?? "chromium,webkit").split(",");
-const SIZES = [[1280, 900], [390, 844]]; // prettier-ignore
+// (EX_KEPT=1: only the measure of the kept box, at every size)
+const ONLY_KEPT = !!process.env.EX_KEPT;
+// (the third of a size: true = only the measure of the kept box is walked there. 1280x800: the window the fault was
+// found in. 844x390: a phone on its side, where the form's own fields are more than what is left above the box.)
+const SIZES = [[1280, 900], [1280, 800, true], [844, 390, true], [390, 844]]; // prettier-ignore
 if (!fs.existsSync(FILE)) throw new Error("no mock build: run `yarn mock` first");
 
 /** The states of the margin form the button is measured in: a name, and the mock's address for it. */
@@ -53,8 +63,11 @@ const STATES = [
 const results = [];
 let failed = 0;
 for (const engine of ENGINES) {
+    // (the key that goes from control to control: WebKit, as Safari does unless told otherwise, goes with Tab alone
+    // only to fields, and with Option to every control)
+    const TAB = engine === "webkit" ? "Alt+Tab" : "Tab";
     const browser = await pw[engine].launch({ headless: true });
-    for (const [width, height] of SIZES) {
+    for (const [width, height, keptOnly = ONLY_KEPT] of SIZES) {
         const narrow = width <= 700, where = `${engine} ${width}x${height}`; // prettier-ignore
         const context = await browser.newContext({ viewport: { width, height }, hasTouch: narrow, locale: "en-US" });
         let checks = 0;
@@ -94,6 +107,235 @@ for (const engine of ENGINES) {
             await page.click(selector);
             await page.waitForTimeout(350);
         };
+
+        // ---- NO CONTROL OF THE FORM UNDER THE KEPT BOX. The order button's box stays at the window's bottom edge; what is
+        // in view ends at its top edge. A control brought into view (scrolled to, from above and from below; or tabbed
+        // to) stands wholly within the window and above the box, itself on top at its own centre; what a press or a
+        // choice opens (Advanced's fields, the date of "A date", the fields of an order type) stands so at once, the
+        // walk not scrolling; and a press at the date field's place goes to the date field, never to the button.
+        {
+            /** The controls of the form that are drawn, each marked to be found again. */
+            const controls = (page) =>
+                page.evaluate(() =>
+                    [...document.querySelectorAll("#form input, #form select, #form button")]
+                        .filter((e) => e.getBoundingClientRect().width > 0)
+                        .map((e, i) => {
+                            e.setAttribute("data-walk", String(i));
+                            return { at: `#form [data-walk="${i}"]`, name: e.id || e.getAttribute("aria-label") || e.textContent.trim().slice(0, 24), off: e.disabled };
+                        }),
+                );
+            /** Where a control is: wholly within the window and above the kept box (or in it), and itself on top at its centre. */
+            const measure = (s) => {
+                const e = document.querySelector(s), kept = document.querySelector("#gobox").getBoundingClientRect(); // prettier-ignore
+                if (!e) return { there: false, whole: false, itself: false };
+                const b = e.getBoundingClientRect(), top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2), inBox = !!e.closest("#gobox"); // prettier-ignore
+                // (a narrow window keeps the row of the page's tabs at its top edge: what is in view begins under it)
+                const row = document.querySelector("#ntabs")?.getBoundingClientRect(), begins = row && row.height > 0 ? Math.max(0, row.bottom) : 0; // prettier-ignore
+                return {
+                    there: true, top: Math.round(b.top), bottom: Math.round(b.bottom), begins: Math.round(begins), box: Math.round(kept.top), window: window.innerHeight, moved: Math.round(window.scrollY),
+                    whole: b.height > 0 && b.top >= begins - 0.5 && b.bottom <= window.innerHeight + 0.5 && (inBox || b.bottom <= kept.top + 0.5),
+                    itself: !!top && (e === top || e.contains(top)), on: top ? top.id || top.tagName.toLowerCase() : null,
+                };
+            }; // prettier-ignore
+            const place = (page, selector) => page.evaluate(measure, selector);
+            /**
+             * The same of the control that took the focus, once the window stands still (a browser brings what has the
+             * focus a moment after the key, WebKit does): read when it has stood right for two frames, or wrong and
+             * unmoved for twelve.
+             */
+            const focused = async (page, selector) => {
+                await page.waitForFunction(([read, s]) => {
+                    const at = (0, eval)(`(${read})`)(s), stands = `${s} ${at.top} ${at.moved}`, w = window; // prettier-ignore
+                    w.walkStill = w.walkStands === stands ? w.walkStill + 1 : 0;
+                    w.walkStands = stands;
+                    return w.walkStill >= (at.there && at.whole && at.itself ? 1 : 12);
+                }, [measure.toString(), selector], { timeout: 1500, polling: "raf" }).catch(() => {}); // prettier-ignore
+                return place(page, selector);
+            };
+            /** Scrolled to, as far as it needs and no further: what a person's scrolling ends at once the control is seen. */
+            const bring = async (page, selector) => {
+                await page.evaluate((s) => document.querySelector(s)?.scrollIntoView({ block: "nearest" }), selector);
+                return place(page, selector);
+            };
+            const right = (at) => at.there && at.whole && at.itself;
+            let hidden = 0, crossed = 0; // prettier-ignore
+            /** Every control of the form as it stands: scrolled to going down, scrolled to going up, and tabbed to. */
+            const sweep = async (page, state) => {
+                const all = await controls(page), bad = [];
+                await page.evaluate(() => window.scrollTo(0, 0));
+                for (const c of all) {
+                    // (at the page's top, before anything is scrolled to: is it under the box, or below the window?)
+                    const before = await place(page, c.at);
+                    if (before.there && !before.whole) hidden++;
+                    const at = await bring(page, c.at);
+                    if (!right(at)) bad.push(["down", c.name, at]);
+                }
+                await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+                for (const c of [...all].reverse()) {
+                    const at = await bring(page, c.at);
+                    if (!right(at)) bad.push(["up", c.name, at]);
+                }
+                ok(all.length >= 9 && bad.length === 0, `a control scrolled to is not wholly above the kept box, itself at its centre: ${state}`, bad.length ? bad.slice(0, 4) : all.length);
+                // (tabbed to: from the form's first control on, to the last; each as the browser brings it)
+                await page.evaluate(() => window.scrollTo(0, 0));
+                const can = all.filter((c) => !c.off), reached = [], under = [];
+                await page.focus(can[0].at);
+                for (let i = 0; i < can.length + 4; i++) {
+                    const on = await page.evaluate(() => { const e = document.activeElement; return e && e.closest("#form") ? `#form [data-walk="${e.getAttribute("data-walk")}"]` : null; }); // prettier-ignore
+                    if (!on) break;
+                    reached.push(on);
+                    const at = await focused(page, on);
+                    if (!right(at)) under.push([can.find((c) => c.at === on)?.name ?? on, at]);
+                    await page.keyboard.press(TAB);
+                }
+                ok(reached.length === can.length && can.every((c) => reached.includes(c.at)), `tabbing does not reach every control of the form that is on: ${state}`, { reached: reached.length, on: can.length, not: can.filter((c) => !reached.includes(c.at)).map((c) => c.name) });
+                // (and tabbed back, from the last to the first, the window at its end)
+                await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+                await page.focus(can[can.length - 1].at);
+                for (let i = 0; i < can.length + 4; i++) {
+                    const on = await page.evaluate(() => { const e = document.activeElement; return e && e.closest("#form") ? `#form [data-walk="${e.getAttribute("data-walk")}"]` : null; }); // prettier-ignore
+                    if (!on) break;
+                    const at = await focused(page, on);
+                    if (!right(at)) under.push(["back", can.find((c) => c.at === on)?.name ?? on, at]);
+                    await page.keyboard.press("Shift+" + TAB);
+                }
+                ok(under.length === 0, `a control tabbed to is not wholly above the kept box, itself at its centre: ${state}`, under.slice(0, 4));
+                await page.evaluate(() => window.scrollTo(0, 0));
+            };
+            /** What a press or a choice has just opened: each of them stands right, the walk not having scrolled. */
+            const opened = async (page, selectors, what) => {
+                const at = [];
+                for (const s of selectors) at.push([s, await place(page, s)]);
+                ok(at.every(([, a]) => right(a)), `${what}: what it opened is not wholly in view above the kept box at once`, at.filter(([, a]) => !right(a)));
+            };
+            /** A press of a control the way a person does it: scrolled to until it is seen, and then pressed. */
+            const reach = async (page, selector) => {
+                const at = await bring(page, selector);
+                ok(right(at), `${selector} is pressed but could not be brought into view above the kept box`, at);
+                await page.click(selector);
+            };
+            for (const mode of ["Spot", "Margin"]) {
+                const spot = mode === "Spot";
+                // (the Spot form takes nothing from the address: what the walk needs in it is typed)
+                const begin = async (query) => {
+                    const page = await open(query);
+                    if (spot) {
+                        await reach(page, "#modes button:first-child");
+                        await page.waitForFunction(() => document.querySelector("#form").getAttribute("data-mode") !== "margin");
+                    }
+                    ok(((await page.getAttribute("#form", "data-mode")) === "margin") === !spot, `the form is not in ${mode}`);
+                    return page;
+                };
+                // -- a limit order: closed, Advanced opened, and each choice of Expires
+                let page = await begin("margin=none&type=limit");
+                await reach(page, "#amount");
+                await page.fill("#amount", "0.01");
+                await page.waitForFunction(() => !document.querySelector("#go").disabled);
+                await sweep(page, `${mode}, a limit order`);
+                await reach(page, "#adv");
+                await page.waitForFunction(() => document.querySelector("#expires"));
+                await opened(page, ["#kind", "#kindinfo", "#expires"], `${mode}, Advanced pressed`);
+                for (const choice of await page.evaluate(() => [...document.querySelectorAll("#expires option")].map((o) => o.value))) {
+                    await reach(page, "#expires");
+                    await page.selectOption("#expires", choice);
+                    if (choice === "custom") {
+                        // THE DATE FIELD, RIGHT AFTER "A date" IS CHOSEN: there at once, and a press at its place is its own
+                        await page.waitForFunction(() => document.querySelector("#expat"));
+                        await opened(page, ["#expat", "#expires"], `${mode}, "A date" chosen`);
+                        const date = await page.evaluate(() => { const b = document.querySelector("#expat").getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; }); // prettier-ignore
+                        ok(!(await page.isDisabled("#go")), `${mode}: the order's button is off, and a press that reached it would not be told from one that did not`, await page.textContent("#go"));
+                        await page.mouse.click(date.x, date.y);
+                        const after = await page.evaluate(() => ({ focus: document.activeElement?.id ?? null, amount: document.querySelector("#amount").value, toast: document.querySelector("#toast")?.textContent ?? null }));
+                        ok(after.focus === "expat" && after.amount === "0.01" && after.toast === null, `${mode}: a press at the date field's place did not go to the date field (an order left, or the field has no focus)`, after);
+                        // (A FIELD HALF UNDER THE BOX, PRESSED WHERE IT IS SEEN: once the press is over it is wholly above. The
+                        // window is put so that the box's top edge crosses the date field, where it can be.)
+                        const half = await page.evaluate(() => {
+                            document.activeElement?.blur();
+                            const edge = () => document.querySelector("#gobox").getBoundingClientRect().top, field = () => document.querySelector("#expat").getBoundingClientRect(); // prettier-ignore
+                            window.scrollBy(0, field().top + field().height / 2 - edge());
+                            const b = field();
+                            return { crossed: b.top < edge() - 8 && b.bottom > edge() + 8, x: b.left + b.width / 2, y: b.top + 6 };
+                        });
+                        if (half.crossed) {
+                            crossed++;
+                            await page.mouse.click(half.x, half.y);
+                            const at = await focused(page, "#expat");
+                            ok(right(at) && (await page.evaluate(() => document.activeElement?.id)) === "expat", `${mode}: a field pressed where it was seen, half under the kept box, is not wholly above it once the press is over`, at);
+                        }
+                    }
+                    await sweep(page, `${mode}, Advanced open, Expires ${choice}`);
+                }
+                await page.close();
+                // -- a market order with Advanced open (the worst price, all or nothing); then the order types' own fields
+                page = await begin("margin=none&type=limit");
+                await reach(page, ".types button:nth-child(2)");
+                await reach(page, "#amount");
+                await page.fill("#amount", "0.01");
+                await reach(page, "#adv");
+                await page.waitForFunction(() => document.querySelector("#whole"));
+                await opened(page, ["#worst", "#whole"], `${mode}, a market order, Advanced pressed`);
+                await sweep(page, `${mode}, a market order, Advanced open`);
+                // (Limit again, Advanced still open: its fields are the limit order's)
+                await reach(page, ".types button:nth-child(1)");
+                await page.waitForFunction(() => document.querySelector("#expires"));
+                await opened(page, ["#kind", "#expires"], `${mode}, Limit pressed with Advanced open`);
+                if ((await page.locator(".types button:nth-child(3):not(:disabled)").count()) === 1) {
+                    await reach(page, ".types button:nth-child(3)");
+                    await page.waitForFunction(() => !document.querySelector("#adv"));
+                    if (!spot) await opened(page, ["#worst"], `${mode}, Stop pressed`);
+                    await sweep(page, `${mode}, a stop`);
+                    await reach(page, ".types button:nth-child(1)");
+                    await page.waitForFunction(() => document.querySelector("#adv"));
+                    await opened(page, ["#total", "#adv"], `${mode}, Limit pressed after a stop`);
+                } else ok(spot, `${mode}: the Stop tab is not there to be walked`);
+                await page.close();
+                // -- the same change of order type with Advanced closed: what a stop leaves out comes back in view
+                page = await begin("margin=none&type=limit");
+                if ((await page.locator(".types button:nth-child(3):not(:disabled)").count()) === 1) {
+                    await reach(page, ".types button:nth-child(3)");
+                    await page.waitForFunction(() => !document.querySelector("#adv"));
+                    if (!spot) await opened(page, ["#worst"], `${mode}, Stop pressed, Advanced closed`);
+                    await reach(page, ".types button:nth-child(1)");
+                    await page.waitForFunction(() => document.querySelector("#adv"));
+                    await opened(page, ["#total", "#adv"], `${mode}, Limit pressed after a stop, Advanced closed`);
+                }
+                await page.close();
+            }
+            // -- Margin's own lines and what a refusal offers: the box is taller with them, and is measured again
+            for (const [state, query] of [["a position, what the order does to it", "margin=long&type=limit&amount=0.01"], ["the take profit line", "margin=edge&type=limit&side=sell&price=70000&amount=0.05"], ["the tallest refusal", "margin=long&type=limit&side=sell&price=70000&amount=0.2"], ["a refusal that offers the most", "margin=long&type=market&amount=1"]]) {
+                const page = await open(query);
+                if (state === "the take profit line") ok((await page.locator("#totp").count()) === 1, "the take profit line is not there");
+                if (state === "a refusal that offers the most") ok((await page.locator("#gobox #o-most").count()) === 1, "the refusal's offer is not in the kept box");
+                await reach(page, "#adv");
+                await page.waitForFunction(() => document.querySelector("#advbox input, #advbox select"));
+                await sweep(page, `Margin, ${state}, Advanced open`);
+                await page.close();
+            }
+            // -- a refusal that comes while the amount is typed: the box grows with what it offers after the last press, and
+            // what is in view ends at the box as it then is
+            {
+                const page = await open("margin=long&type=market");
+                await reach(page, "#adv");
+                await page.waitForFunction(() => document.querySelector("#whole"));
+                const before = await page.evaluate(() => document.querySelector("#gobox").getBoundingClientRect().height);
+                await reach(page, "#amount");
+                await page.fill("#amount", "1");
+                await page.waitForFunction(() => document.querySelector("#gobox #o-most"));
+                const grown = await page.evaluate(() => document.querySelector("#gobox").getBoundingClientRect().height);
+                ok(grown > before + 20, "the kept box did not grow with what the refusal offers: the walk did not measure a box that changes", { before, grown });
+                await sweep(page, "Margin, a refusal come while typing, Advanced open");
+                await page.close();
+            }
+            // (the measure means something only where a control stood under the box, or below the window, before it was brought)
+            ok(hidden > 0, "no control was ever out of view before it was scrolled to: the walk did not measure a kept box that covers", hidden);
+            // (a wide window 900 high has the date field above the box as the page opens: there is nothing to cross there)
+            if (height <= 800 || narrow) ok(crossed > 0, "the kept box never crossed the date field: the walk did not measure a press on a field half under it", crossed);
+        }
+        if (keptOnly) {
+            results.push(`done  ${where}: ${checks} checks`);
+            await context.close();
+            continue;
+        }
 
         // ---- the order button, in each state
         let taller = 0;
@@ -146,6 +388,26 @@ for (const engine of ENGINES) {
             const spot = await tall();
             ok(margin === spot && (await page.locator("#marginbox, #ratebox").count()) === 0, "the strip is not the same row in Margin as in Spot", { margin, spot });
             await page.close();
+        }
+
+        // ---- THE WAY INTO MARGIN, with the flags a network has (`flags=network`: nothing of stage 2). Where the market's
+        // margin is open the Spot form offers Spot / Margin, in view, and each form leads to the other; where it is not
+        // open, no switch is offered at all.
+        {
+            const mode = (page) => page.evaluate(() => document.querySelector("#form").getAttribute("data-mode"));
+            const page = await open("margin=long&flags=network");
+            ok((await mode(page)) === "margin" && (await page.getAttribute("#app", "data-stage2")) === "off", "with a network's flags the form does not open in Margin, or stage 2 is on the page");
+            await press(page, "#modes button:first-child");
+            await page.waitForFunction(() => document.querySelector("#form").getAttribute("data-mode") !== "margin");
+            const offered = await page.evaluate(() => [...document.querySelectorAll("#form #modes button")].map((b) => [b.textContent, b.getAttribute("aria-pressed"), b.disabled]));
+            ok(JSON.stringify(offered) === JSON.stringify([["Spot", "true", false], ["Margin", "false", false]]), "the Spot form of a market whose margin is open does not offer Spot / Margin", offered);
+            await press(page, "#modes button:nth-child(2)");
+            ok((await mode(page)) === "margin", "Margin was pressed in the Spot form and the margin form is not there", await mode(page));
+            await page.close();
+            const other = await open("margin=long&flags=network&market=2");
+            const side = await other.evaluate(() => new Promise((done) => globalThis.exMock.margin_market(2)((v) => done(v ? v.open : null))));
+            ok(side === false && (await mode(other)) !== "margin" && (await other.locator("#modes").count()) === 0, "a market whose margin is not open offers Spot / Margin", { open: side, switches: await other.locator("#modes").count() });
+            await other.close();
         }
 
         // ---- the History table is no wider than its pane, with long token names

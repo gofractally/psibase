@@ -168,8 +168,12 @@ tr[data-mark]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 /* THE ORDER BUTTON IS ALWAYS IN VIEW. Where the form is taller than what is left of the window, the button (with
    what it offers in place and the line under it) stays at the window's bottom edge and the form scrolls under it;
    where the form fits, nothing is different. (The panel clips without being a scroller, so the window is what the
-   button sticks to.) */
+   button sticks to.)
+   WHAT IS IN VIEW ENDS AT THAT BOX: the window's scroll padding is the box's real height (`--kept`, measured by the
+   form: form.tsx `useKeptBox`), so a control that takes the focus, or that is scrolled to, stands wholly above the
+   box and never under it. */
 @supports (overflow:clip){
+  html{scroll-padding-bottom:var(--kept,0px)}
   #form{overflow:clip}
   #form .gobox{position:sticky;bottom:0;z-index:3;background:var(--panel);padding-bottom:12px;margin-bottom:-12px}
   /* (the "Details" of the line under the button, on a touch screen: their press area ends where the kept box does,
@@ -257,6 +261,9 @@ th.grp{text-align:center;border-bottom:0;padding-bottom:0}
   #strip .wideonly{display:none}
   #live{margin-left:auto}
   #ntabs{display:flex;position:sticky;top:0;z-index:10;background:var(--panel);border-bottom:1px solid var(--line)}
+  /* (what is in view begins under that kept row, as it ends at the kept box of the order button: its height, the
+     buttons' 46 and the line) */
+  html{scroll-padding-top:47px}
   #ntabs button{flex:1;min-height:46px;font-weight:550;color:var(--ink2);border-bottom:2px solid transparent;font-size:13px}
   #ntabs button[aria-pressed=true]{color:var(--ink);border-bottom-color:var(--accent)}
   #app[data-ntab=chart]>.panel:not(#strip):not(#chart):not(#details),

@@ -261,6 +261,36 @@ describe("a trade back after the mock-up's forced cover (`?margin=covered`)", ()
     });
 });
 
+describe("the way into Margin, with the flags a network has (`?flags=network`: only what the live hooks switch on)", () => {
+    /** The switch of the form that is drawn: each button's word, whether it is the pressed one, whether it is off. */
+    const modes = (doc: Document) => [...doc.querySelectorAll("#form #modes button")].map((b) => [b.textContent, b.getAttribute("aria-pressed"), (b as HTMLButtonElement).disabled]);
+    const inMargin = (doc: Document) => doc.querySelector("#form")?.getAttribute("data-mode") === "margin";
+    it("where the plugin says the market's margin is open, the Spot form offers Spot / Margin (no flag of the build is asked), and each form leads to the other", async () => {
+        const doc = await page("margin=long&flags=network");
+        await until("the margin form", () => inMargin(doc));
+        // (a network's flags: nothing of stage 2 is on the page, and margin is)
+        expect([one(doc, "#app").getAttribute("data-stage2"), (await first(mock().features)).margin, (await first(mock().margin_market(1)))?.open]).toEqual(["off", true, true]);
+        await press(doc, "#modes button:first-child");
+        await until("the spot form", () => !!doc.querySelector("#form") && !inMargin(doc));
+        expect(modes(doc)).toEqual([["Spot", "true", false], ["Margin", "false", false]]);
+        await press(doc, "#modes button:nth-child(2)");
+        await until("the margin form again", () => inMargin(doc));
+        expect(modes(doc)).toEqual([["Spot", "false", false], ["Margin", "true", false]]);
+    });
+    it("where the market's margin is not open (the plugin says so of that market; or of every market), no switch is offered at all", async () => {
+        // (market 2 of the mock-up has no margin side; and without `margin=` no market of it has one)
+        for (const [query, market] of [["margin=long&flags=network&market=2", 2], ["flags=network", 1]] as [string, number][]) {
+            const doc = await page(query);
+            await until("the form", () => !!doc.querySelector("#form #go"));
+            const side = await first(mock().margin_market(market));
+            await act(async () => new Promise((r) => setTimeout(r, 30)));
+            expect([query, side?.open ?? false, inMargin(doc), doc.querySelector("#modes")]).toEqual([query, false, false, null]);
+            await act(async () => root?.unmount());
+            root = null;
+        }
+    });
+});
+
 describe("two markets of the same two tokens (`?markets=twin`): the margin tables tell them apart by the fee, as the page's own tables do", () => {
     const cell = (e: Element | null | undefined) => e?.textContent?.replace(/\s+/g, " ").trim() ?? null;
     /** A market's name in a place: its words, and the fee as the piece of its own after the two names (null: no fee is written). */
