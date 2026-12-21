@@ -241,7 +241,6 @@ const Sidebar = ({
                     <Summary wallet={wallet} user={user} />
                     <Banner wallet={wallet} user={user} />
                     <YourTokens
-                        wallet={wallet}
                         user={user}
                         list={list.data}
                         failed={list.isError}
