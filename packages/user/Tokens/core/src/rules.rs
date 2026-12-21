@@ -14,7 +14,7 @@
 
 use crate::actions::{self, Action, SweepItem};
 use crate::events::{Audience, Event};
-use crate::ledger::{Addr, Ask, Config, Ledger, Reply, Row, Token, Totals};
+use crate::ledger::{Addr, Ask, Config, Ledger, Reply, Row, Token, Totals, Words};
 use crate::model::fuzz::{
     handler, likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, SAVINGS,
     TRADING,
@@ -3262,6 +3262,10 @@ enum Key {
     Token(Tid),
     Totals(Tid),
     Icon(Tid),
+    Words(Tid),
+    Mark(Account),
+    KindName(Account, u8),
+    Halves(Tid),
     Name(Tid),
     Named(Account, TokenName),
     Row(Tid, Addr),
@@ -3340,6 +3344,38 @@ impl Ledger for Counting<'_> {
     fn set_icon(&mut self, token: Tid, handle: Option<Handle>) {
         self.writes.push(Key::Icon(token));
         self.l.set_icon(token, handle)
+    }
+    fn words(&self, token: Tid) -> Option<Words> {
+        self.read(Key::Words(token));
+        self.l.words(token)
+    }
+    fn set_words(&mut self, token: Tid, words: Option<&Words>) {
+        self.writes.push(Key::Words(token));
+        self.l.set_words(token, words)
+    }
+    fn mark(&self, issuer: Account) -> Option<Handle> {
+        self.read(Key::Mark(issuer));
+        self.l.mark(issuer)
+    }
+    fn set_mark(&mut self, issuer: Account, handle: Option<Handle>) {
+        self.writes.push(Key::Mark(issuer));
+        self.l.set_mark(issuer, handle)
+    }
+    fn kind_name(&self, trustee: Account, kind: u8) -> Option<String> {
+        self.read(Key::KindName(trustee, kind));
+        self.l.kind_name(trustee, kind)
+    }
+    fn set_kind_name(&mut self, trustee: Account, kind: u8, name: Option<&str>) {
+        self.writes.push(Key::KindName(trustee, kind));
+        self.l.set_kind_name(trustee, kind, name)
+    }
+    fn halves(&self, token: Tid) -> Option<(Tid, Tid)> {
+        self.read(Key::Halves(token));
+        self.l.halves(token)
+    }
+    fn set_halves(&mut self, token: Tid, halves: Option<(Tid, Tid)>) {
+        self.writes.push(Key::Halves(token));
+        self.l.set_halves(token, halves)
     }
     fn file_size(&self, handle: &Handle) -> Option<u64> {
         self.read(Key::FileSize(*handle));
@@ -3972,8 +4008,8 @@ fn each_case_reads_and_writes_what_the_design_says() {
                     items: rest
                 }
             ),
-            (2 + n + 1, n + 2, 0),
-            "sweep: the rest and the record (its icon is looked for; its name's row stays and is not read)"
+            (2 + n + 3, n + 2, 0),
+            "sweep: the rest and the record (its icon, its words and its halves are looked for; its name's row stays and is not read)"
         );
     }
     // The issuer sets an icon: the token's record and the icon's row are
@@ -4010,6 +4046,111 @@ fn each_case_reads_and_writes_what_the_design_says() {
             "setIcon: too large"
         );
         assert_eq!(l.icon(p), Some(icon_handle(1)));
+    }
+    // THE DISPLAY DATA (gofractally/psibase#2987), each by its own rows
+    // and nothing else. `describe` and `setHalves`: the token's record
+    // and the one row (the halves are two more records read); `setMark`:
+    // the mark's row, and THE CONTENT STORE ASKED ONCE where the handle
+    // changes; `nameKind`: the one row, and no token's record at all.
+    // The same again: the reads, and nothing written.
+    {
+        let mut l = l.clone();
+        let counts = |l: &mut MemLedger, sender: Account, action: Action| {
+            let (result, gets, writes, calls) = counted(l, sender, &action);
+            (result, (gets, writes, calls))
+        };
+        use crate::actions::Done::Nothing;
+        use crate::model::icon_handle;
+        let say = |rim: &str| Action::Describe {
+            token: p,
+            display_name: "Gold".into(),
+            description: "An ounce".into(),
+            rim: rim.into(),
+        };
+        assert_eq!(
+            counts(&mut l, ISSUER, say("2026")),
+            (Ok(Nothing), (2, 1, 0)),
+            "describe"
+        );
+        assert_eq!(
+            counts(&mut l, ISSUER, say("2026")),
+            (Ok(Nothing), (2, 0, 0)),
+            "describe: the same"
+        );
+        assert_eq!(
+            counts(&mut l, ISSUER, say("seventeen bytes!!")),
+            (Err(Error::RimTooLong), (0, 0, 0)),
+            "describe: too long, before anything is read"
+        );
+        let mark = |handle| Action::SetMark { handle };
+        assert_eq!(
+            counts(&mut l, BEN, mark(icon_handle(1))),
+            (Ok(Nothing), (1, 1, 1)),
+            "setMark"
+        );
+        assert_eq!(
+            counts(&mut l, BEN, mark(icon_handle(1))),
+            (Ok(Nothing), (1, 0, 0)),
+            "setMark: the same"
+        );
+        assert_eq!(
+            counts(&mut l, BEN, mark(icon_handle(7))),
+            (Err(Error::MarkNotStored), (1, 0, 1)),
+            "setMark: not stored"
+        );
+        assert_eq!(
+            counts(&mut l, BEN, Action::RemoveMark),
+            (Ok(Nothing), (1, 1, 0)),
+            "removeMark"
+        );
+        let kind = |name: &str| Action::NameKind {
+            kind: TRADING,
+            name: name.into(),
+        };
+        assert_eq!(
+            counts(&mut l, EXCHANGE, kind("Trading balance")),
+            (Ok(Nothing), (1, 1, 0)),
+            "nameKind"
+        );
+        assert_eq!(
+            counts(&mut l, EXCHANGE, kind("Trading balance")),
+            (Ok(Nothing), (1, 0, 0)),
+            "nameKind: the same"
+        );
+        let halves = |a, b| Action::SetHalves { token: p, a, b };
+        assert_eq!(
+            counts(&mut l, ISSUER, halves(t, 0)),
+            (Err(Error::BadHalves), (3, 0, 0)),
+            "setHalves: a half that is no token"
+        );
+        let third = l
+            .push(
+                BEN,
+                &Action::Create {
+                    precision: 0,
+                    max_issued: 1,
+                    flags: 0,
+                    may_proxy: 0,
+                },
+            )
+            .unwrap()
+            .token()
+            .unwrap();
+        assert_eq!(
+            counts(&mut l, ISSUER, halves(t, third)),
+            (Ok(Nothing), (4, 1, 0)),
+            "setHalves"
+        );
+        assert_eq!(
+            counts(&mut l, ISSUER, halves(t, third)),
+            (Ok(Nothing), (4, 0, 0)),
+            "setHalves: the same"
+        );
+        assert_eq!(
+            counts(&mut l, ISSUER, halves(0, 0)),
+            (Ok(Nothing), (2, 1, 0)),
+            "setHalves: none"
+        );
     }
     // The issuer records something for an account: the token row, the
     // record; the account must exist.
@@ -4117,6 +4258,154 @@ fn each_case_reads_and_writes_what_the_design_says() {
         },
         (5, 1, 0),
     );
+}
+
+/// NO TRANSFER, AND NO ACTION BUT ITS OWN, TOUCHES THE DISPLAY DATA
+/// (gofractally/psibase#2987): with a token's words and halves, its
+/// issuer's mark and a trustee's kind names all set, thousands of
+/// actions of every kind are run through the counting ledger. Only the
+/// five actions of the display data read or write those rows, and a
+/// sweep that removes a token's record (its words and halves go with
+/// it). The fault this catches: a transfer, a mint, an acceptance or any
+/// other action made to read what a token is called, so that every
+/// movement of funds pays for display.
+#[test]
+fn only_its_own_actions_and_the_sweep_of_a_record_touch_the_display_data() {
+    let display = |key: &Key| {
+        matches!(
+            key,
+            Key::Words(_) | Key::Mark(_) | Key::KindName(..) | Key::Halves(_)
+        )
+    };
+    let (mut others, mut transfers, mut own, mut sweeps) = (0, 0, 0, 0);
+    for seed in 1..=60u64 {
+        let mut r = Rng(seed * 0x9E37_79B9_7F4A_7C15);
+        let (mut l, t) = world();
+        let second = l
+            .push(
+                BEN,
+                &Action::Create {
+                    precision: 0,
+                    max_issued: 1_000,
+                    flags: 0,
+                    may_proxy: 0,
+                },
+            )
+            .unwrap()
+            .token()
+            .unwrap();
+        let mut tokens = vec![t, second];
+        // Everything there is to read, set: so that an action that
+        // looked would find it.
+        for (sender, action) in [
+            (
+                ISSUER,
+                Action::Describe {
+                    token: t,
+                    display_name: "Gold".into(),
+                    description: "An ounce".into(),
+                    rim: "2026".into(),
+                },
+            ),
+            (
+                BEN,
+                Action::SetHalves {
+                    token: second,
+                    a: t,
+                    b: 0,
+                },
+            ),
+        ] {
+            // (The second is refused: one half is no token. It is here
+            // so that the list below reads as what is set.)
+            let _ = l.push(sender, &action);
+        }
+        for account in [ISSUER, TRUSTEE, BEN, STRANGER, EXCHANGE] {
+            l.push(
+                account,
+                &Action::SetMark {
+                    handle: crate::model::icon_handle(1),
+                },
+            )
+            .unwrap();
+            l.push(
+                account,
+                &Action::NameKind {
+                    kind: TRADING,
+                    name: "Trading balance".into(),
+                },
+            )
+            .unwrap();
+        }
+        for _ in 0..300 {
+            let (sender, action) = match (r.below(3) != 0)
+                .then(|| likely_action(&mut r, &CAST, &l))
+                .flatten()
+            {
+                Some(chosen) => chosen,
+                None => random_action(&mut r, &CAST, &tokens),
+            };
+            let before = l.state.clone();
+            let (emitted, proven, count) = (l.events.len(), l.proofs.len(), l.count);
+            let service = l.service;
+            l.depth = 0;
+            l.entered_at = l.writes;
+            let mut counting = Counting {
+                l: &mut l,
+                reads: RefCell::new(BTreeMap::new()),
+                writes: Vec::new(),
+                before_asking: Vec::new(),
+            };
+            let result = actions::execute(&mut counting, service, sender, &action);
+            let touched =
+                counting.reads.borrow().keys().any(display) || counting.writes.iter().any(display);
+            if result.is_err() {
+                l.state = before;
+                l.events.truncate(emitted);
+                l.proofs.truncate(proven);
+                l.count = count;
+            }
+            match &action {
+                Action::Describe { .. }
+                | Action::SetMark { .. }
+                | Action::RemoveMark
+                | Action::NameKind { .. }
+                | Action::SetHalves { .. } => own += usize::from(touched),
+                Action::Sweep { items, .. } if items.contains(&SweepItem::Record) => {
+                    sweeps += usize::from(touched)
+                }
+                _ => {
+                    assert!(!touched, "{action:?} touched the display data");
+                    others += 1;
+                    if matches!(
+                        action,
+                        Action::Transfer { .. } | Action::Mint { .. } | Action::Burn { .. }
+                    ) && result.is_ok()
+                    {
+                        transfers += 1;
+                    }
+                }
+            }
+            if let Ok(done) = result {
+                if let Some(id) = done.token() {
+                    if tokens.len() < 7 {
+                        tokens.push(id);
+                    }
+                }
+            }
+        }
+    }
+    // The run did what it is for: many other actions, many transfers
+    // that moved funds, and the display data's own actions and record
+    // sweeps did reach their rows (so the count of none above is not
+    // the count of a ledger that never says what is touched).
+    assert!(others > 10_000, "only {others} other actions");
+    assert!(transfers > 2_000, "only {transfers} transfers moved funds");
+    assert!(
+        own > 50,
+        "the display actions reached their rows {own} times"
+    );
+    assert!(sweeps > 0, "no sweep of a record reached the rows");
 }
 
 #[test]
