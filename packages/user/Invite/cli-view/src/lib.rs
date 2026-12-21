@@ -206,7 +206,8 @@ fn gives_of(fuel: &str, gift: &str, label: &str) -> String {
 fn about(invite: &api::Invite) -> String {
     match invite.state.as_str() {
         // (A favor is said only where one came of the invite: a host's
-        // sign-up records none, "0" or "0.00000000".)
+        // sign-up records none: "0", or "0.0000" as the invite service's
+        // query writes it, with every place of the favor's unit.)
         "used"
             if invite
                 .favor
@@ -806,7 +807,7 @@ mod tests {
             "Made @bob. A favor of 200 PSI is on record."
         );
         // A host's sign-up: no favor came of it, and none is spoken of.
-        for none in ["0", "0.00000000", ""] {
+        for none in ["0", "0.0000", ""] {
             let said = about(&used(none));
             assert_eq!(said, "Made @bob.", "{none:?}");
             assert!(!said.to_lowercase().contains("favor"));

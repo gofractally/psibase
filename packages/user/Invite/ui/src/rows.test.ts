@@ -128,8 +128,8 @@ describe("the list of one's own invites", () => {
     it("says a favor is on record only where one is: a host's invite records none", () => {
         expect(hasFavor("200")).toBe(true);
         expect(hasFavor("0")).toBe(false);
-        expect(hasFavor("0.00000000")).toBe(false);
-        const used = rowOf(invite({ state: "used", account: "newaccount", favor: "0.00000000", favor_symbol: "PSI", secret: "" }), day);
+        expect(hasFavor("0.0000")).toBe(false);
+        const used = rowOf(invite({ state: "used", account: "newaccount", favor: "0.0000", favor_symbol: "PSI", secret: "" }), day);
         expect(used.about).toBe("Made @newaccount.");
         expect(used.about).not.toMatch(/favor/i);
         expect(rowOf(invite({ state: "used", account: "newaccount", favor: "200", favor_symbol: "PSI", secret: "" }), day).about).toBe("Made @newaccount. A favor of 200 PSI is on record.");
