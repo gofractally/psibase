@@ -3,6 +3,7 @@
 // worth, and the pool's curve with the orders stacked on it (the depth
 // chart's series).
 import type { Level, Market, Pair, Pool, PoolEntry, PoolPoint, Ppm, Price, Quantity, Ratio, TokenId } from "../hooks";
+import { marketPrice, pow10 } from "./num";
 import { baseFloor, compare, gridRatio, restsAt, step } from "./price";
 
 const M = 1_000_000n;
@@ -176,10 +177,16 @@ export const sharesWorth = (pool: Reserves, shares: Quantity): Pair =>
  * other. (1) Shares of a market's pool against one of that pool's two tokens: a share is worth twice its part of
  * either side (`sharesWorth`, the figure the Pool tab shows as a share's worth). THAT IS ARITHMETIC, and the pair is
  * `lock`ed to it: one amount is the person's, the other is what it is worth. (2) The two tokens of a market there
- * is (a market of the same two at another fee is a market of its own): that pool's price; of several, the pool that
- * holds the most of the token priced in. THAT IS A PROPOSAL (`lock` false): the other amount is filled at it and may
- * be typed over, and the new market then starts at a price of its maker's own. `toQuote`, `toBase`: the other
- * amount, ROUNDED DOWN to its own token's atoms, so the pair never asks more than was typed. `one`: which of the two
+ * is (a market of the same two at another fee is a market of its own): THAT MARKET'S POOL'S PRICE, WRITTEN AS ITS
+ * PRICE LINE WRITES A PRICE (`marketPrice`: its places and its rounding, and no other; never the pool's bare ratio,
+ * which is a hair beside what the page shows: half a token at 100,625.00 is 50,312.5 and not 50,312.4999). THE
+ * POOL'S, NOT THE LAST TRADE'S: a second pool opened at a last trade that the first pool has left behind is traded
+ * against at once by whoever sees the two stand apart, and a default must not cost the person who takes it. Where
+ * that market has no pool to read a price from, its last trade's price as the line writes it; where neither,
+ * nothing is proposed. Of several such markets, the one whose pool holds the most of the token priced in. THAT IS A
+ * PROPOSAL (`lock` false): the other amount is filled at it and may be typed over, and the new market then starts at
+ * a price of its maker's own. `toQuote`, `toBase`: the other amount, ROUNDED DOWN to its own token's atoms, so the
+ * pair never asks more than was typed. `one`: which of the two
  * the price line counts one of (the shares; without shares the token). Null: no pool prices this pair, and nothing
  * is filled.
  */
@@ -192,15 +199,19 @@ export function pairFill(base: TokenId, quote: TokenId, markets: Market[]): Pair
         const worth = (shares: Quantity) => 2n * sharesWorth(m.pool, shares)[of], sharesFor = (amount: Quantity) => (amount * m.pool.shares) / (2n * m.pool[of]); // prettier-ignore
         return base === m.share_token ? { market: m, one: "base", lock: true, toQuote: worth, toBase: sharesFor } : { market: m, one: "quote", lock: true, toQuote: sharesFor, toBase: worth };
     }
-    let best: PairFill | null = null, most = 0n; // prettier-ignore
+    let best: PairFill | null = null, most = -1n; // prettier-ignore
     for (const m of markets) {
         const same = m.base.id === base && m.quote.id === quote, turned = m.base.id === quote && m.quote.id === base; // prettier-ignore
-        if ((!same && !turned) || m.pool.base <= 0n || m.pool.quote <= 0n) continue;
-        // (as the new market has them: the reserve of its Token, and of what it is priced in)
-        const B = same ? m.pool.base : m.pool.quote, Q = same ? m.pool.quote : m.pool.base; // prettier-ignore
-        if (Q <= most) continue;
+        if (!same && !turned) continue;
+        // (of what the new market is priced in, how much that market's pool holds; a pool that holds nothing has no price)
+        const pooled = m.pool.base > 0n && m.pool.quote > 0n, Q = !pooled ? 0n : same ? m.pool.quote : m.pool.base; // prettier-ignore
+        const price = marketPrice(m), scaled = price.scale(pooled ? price.pool : m.last ? price.last : 0), decimals = price.decimals; // prettier-ignore
+        // (that market's own way round: so many atoms of its quote token for an atom of its base, at that price as written)
+        const up = scaled * pow10(m.quote.precision), down = pow10(decimals + m.base.precision); // prettier-ignore
+        if (Q <= most || scaled <= 0n) continue;
         most = Q;
-        best = { market: m, one: "base", lock: false, toQuote: (x) => (x * Q) / B, toBase: (y) => (y * B) / Q };
+        const quoteOf = (x: Quantity) => (x * up) / down, baseOf = (y: Quantity) => (y * down) / up; // prettier-ignore
+        best = { market: m, one: "base", lock: false, toQuote: same ? quoteOf : baseOf, toBase: same ? baseOf : quoteOf };
     }
     return best;
 }

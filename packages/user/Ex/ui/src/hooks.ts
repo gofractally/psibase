@@ -282,6 +282,12 @@ export type Quote = {
     refusal: Refusal | null;
     /** A MARGIN order that would be accepted: what it does to the margin account. Null: a spot order, a refused one, or the account is not known. */
     margin: MarginQuote | null;
+    /**
+     * THE READING COULD NOT BE HAD (then `refused` is `not read` and every figure is nought): what failed the read, as
+     * it came. The page says such a reading by its kind and writes this text nowhere but behind "Details"
+     * (`lib/failure.ts`, `unreadSaid`). Absent: the reading was had.
+     */
+    unread?: string;
 };
 /**
  * WHY A MARGIN ACTION WOULD BE REFUSED NOW: the plugin's kind (`view.ts`, `REFUSALS`, has each kind's sentence) and

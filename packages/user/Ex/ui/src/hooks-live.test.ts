@@ -307,9 +307,9 @@ describe("a live query", () => {
         // (An answer that cannot be read at all.)
         for (const query of host.opened) query.onItem({ block: 9, pending: false, followed: true, answer: new Uint8Array([2]) });
         expect(quotes.length).toBe(1);
-        // (the refusal says that it was not read and nothing of what failed it: the form writes a quote's refusal on its button)
-        expect(quotes[0].refused).toBe("not read");
-        expect({ ...quotes[0], refused: null }).toEqual({ base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, least_take: 0n, reach: null, refused: null, surcharge: 0n, refusal: null, margin: null });
+        // (the refusal says that it was not read; what failed the read is beside it, for the page to keep behind Details, and is no part of the refusal)
+        expect([quotes[0].refused, typeof quotes[0].unread, (quotes[0].unread ?? "").length > 0]).toEqual(["not read", "string", true]);
+        expect({ ...quotes[0], unread: "" }).toEqual({ base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, least_take: 0n, reach: null, refused: "not read", unread: "", surcharge: 0n, refusal: null, margin: null });
         expect(prices).toEqual([null]);
         // (And the plugin's own answers are what they were.)
         host.opened[0].onItem({ block: 9, pending: false, followed: true, answer: bytes(cases.quote.answer) });

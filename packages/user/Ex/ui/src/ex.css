@@ -400,6 +400,13 @@ span.tok>span.whole>*{text-align:left}
 .pair{display:inline-flex;align-items:center;gap:.25em;min-width:0;max-width:100%;vertical-align:middle;white-space:nowrap}
 .pair.full{flex-wrap:wrap;gap:.2em .6em}
 .pair .sl{color:var(--ink3)}
+/* THE FEE THAT TELLS A MARKET (or its pool's shares) FROM ANOTHER OF THE SAME TWO TOKENS: after the name, small, and
+   never cut off with it. After a market's two names it goes under them where the two do not fit on one line: the
+   names are not cut short to make room for it. */
+.pair-fee{display:inline-flex;flex-wrap:wrap;align-items:center;gap:0 .35em;min-width:0;max-width:100%;vertical-align:middle}
+.pair-fee>.fee,.tok>.fee{font-size:max(11px,.85em);font-weight:500;color:var(--ink2)}
+/* (a row of the menu that says of which market it is the side pool: those words take a second line where they would run under the row's price) */
+#picker .row .sidetag{white-space:normal;text-align:left}
 #pair .tok.full .hd{font-size:12px}
 /* a unit after a field's number leaves the number its room */
 .inp em{flex:none;max-width:50%;min-width:0}
@@ -412,6 +419,7 @@ dialog #dmsg.why{color:var(--ink2)}
 #msg.calm,dialog #dmsg.calm{color:var(--ink2)}
 .det,.det:hover{background:none}
 .det{min-height:0;margin:0 0 0 4px;padding:0 6px;font-size:12px;font-weight:500;color:var(--ink2);text-decoration:underline}
+.det:first-child{margin-left:-6px}
 .raw{display:block;margin-top:6px;font-size:12px;color:var(--ink3);white-space:normal;overflow-wrap:anywhere}
 @media (pointer:coarse),(max-width:700px){
   .det{min-height:44px;margin:-13px 0 -13px 4px}

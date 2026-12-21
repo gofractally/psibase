@@ -29,10 +29,10 @@ export function Strip({ market, stamp, punit }: { market: Market; stamp: Stamp |
     return (
         <section className="panel" id="strip">
             <button id="pick" aria-haspopup="listbox" aria-expanded={picking} onClick={() => setPicking(!picking)}>
-                <span id="pair"><Pair m={market} full /></span>
+                <span id="pair"><Pair m={market} full plain /></span>
                 <span className="car" />
             </button>
-            <div id="last" className={up ? "up" : "down"}>{px.text(px.last)}</div>
+            <div id="last" className={up ? "up" : "down"}>{px.shown}</div>
             <div className="stat" id="today" title={"Since " + shortStamp(since)}><small>Today</small><b id="chg" className={up ? "up" : "down"}>{(up ? "▲ +" : "▼ ") + (change / 1e4).toFixed(2) + "%"}</b></div>
             <div className="stat wideonly"><small>High</small><b id="hi">{high === null ? "—" : px.text(high)}</b></div>
             <div className="stat wideonly"><small>Low</small><b id="lo">{low === null ? "—" : px.text(low)}</b></div>
@@ -55,9 +55,10 @@ export function Strip({ market, stamp, punit }: { market: Market; stamp: Stamp |
                         const p = prices(m), of = m.side_pool_of !== null ? page.markets.find((x) => x.id === m.side_pool_of) : undefined; // prettier-ignore
                         return (
                             <button key={m.id} className="row" role="option" aria-selected={m.id === market.id} aria-current={m.id === market.id} data-mk={m.id} onClick={() => { setPicking(false); page.go(m.id); }}>
-                                <b><Pair m={m} full={alike.has(m.id)} />{of && <span className="sidetag">Side pool of <Pair m={of} /></span>}</b>
+                                <b><Pair m={m} full={alike.has(m.id)} plain />{of && <span className="sidetag">Side pool of <Pair m={of} /></span>}</b>
                                 <span>{p.text(p.last)}</span>
-                                <span className="dim">{pct(m.fee_ppm)}</span>
+                                {/* (every row says its market's fee: two markets of the same two tokens are told apart by it here) */}
+                                <span className="dim fee">{pct(m.fee_ppm)}</span>
                             </button>
                         ); // prettier-ignore
                     })}

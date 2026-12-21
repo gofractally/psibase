@@ -10,9 +10,10 @@ import type { Balance, Level, MarginBalance, Market, Mode, OrderInput, OrderKind
 import { clean, fieldText, parseAmount, pct, shortStamp, stamp, typedStamp, typedTime } from "../lib/num";
 import { quoteCeil, quoteFloor, withinReach } from "../lib/price";
 import { first } from "../lib/history";
+import { unreadSaid } from "../lib/failure";
 import { useKept, useLive } from "../lib/use";
 import { type Pending, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, stopWords, tokenLabel, usePage, words } from "../view";
-import { Answer, type Answered, calmly } from "./answer";
+import { Answer, type Answered, calmly, useUnread } from "./answer";
 import { Tok } from "./token";
 
 type OrderType = "limit" | "market" | "stop";
@@ -212,6 +213,8 @@ export function OrderForm(props: {
      * before the reading had come is answered with the same. They are short: the button says them on one line.
      */
     const whyNot = (does: Quote, fits: Quote | null): string | null => {
+        // (a reading that could not be had says nothing of the order: the page's words for what failed the read)
+        if (does.unread !== undefined) return unreadSaid(does.unread).text;
         const small = tooSmall(does);
         if (small || !does.refused) return small;
         if (does.refused === "insufficient funds") return `Not enough ${buy ? quote : base}`;
@@ -251,6 +254,11 @@ export function OrderForm(props: {
     const says: [string | null, boolean] | undefined = read === undefined ? undefined : read === null ? priceAsked : type === "stop" ? [null, false] : !q || (q.refused === "filled too little" && !part) ? undefined : [whyNot(q, part ?? null), causeFolded(q)];
     const scope = `${page.user}:${market.id}:${mode}:${side}:${type}:${kind}:${amount === 0n}`;
     const verdict = useKept(scope, says?.[0]), verdictFolded = useKept(scope, says?.[1]); // prettier-ignore
+    // A READING THAT COULD NOT BE HAD: the button says so in the page's words for that kind of failure (`whyNot`), and
+    // what failed the read stands under the button behind "Details" for as long as the button says it (kept between
+    // two keys as the button's words are).
+    const unread = useUnread(scope, q);
+    const unreadDetails = useMemo(() => (unread?.raw ? { ...unread, text: "" } : null), [unread]);
     const trade = action === "trade";
     const [off, offFolded]: [string | null, boolean] = !trade ? [null, false] : full ? ["Order limit reached", false] : amount === 0n ? ["Enter an amount", false] : !priceText ? priceAsked : [verdict ?? null, !!verdict && !!verdictFolded];
 
@@ -325,7 +333,7 @@ export function OrderForm(props: {
     };
 
     const ratio = mq?.ratio_after ?? null, limitRatio = 1e6 / 1.25; // prettier-ignore
-    const answered: Answered = trade ? (msg === off ? "" : msg) : msg || (q && tooSmall(q)) || "";
+    const answered: Answered = trade ? (msg === off || msg === "" ? (unread && unreadDetails && off === unread.text ? unreadDetails : "") : msg) : msg || (q && tooSmall(q)) || "";
     return (
         <section className="panel" id="form">
             {features.stage2 && props.marginOpen !== false && (

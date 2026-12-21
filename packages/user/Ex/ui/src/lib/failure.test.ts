@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Undecided } from "../hooks";
-import { KINDS, brokeOff, failureSaid, kindOf, undecidedWords } from "./failure";
+import { KINDS, brokeOff, failureSaid, kindOf, undecidedWords, unreadQuote, unreadSaid } from "./failure";
 
 // What the wallet's question came back as on the demo, when it was closed: the page printed all of it.
 const ASKED = "needs-user: tokens c8c6aa01f3: Wallet needs your OK: @ex wants to move 0.00197838 ex.#5.";
@@ -67,6 +67,25 @@ describe("how a failure is said", () => {
         expect(Object.fromEntries(rest.map((k) => [k, said(`${k}: ${TEXT}`).text]))).toEqual(WORDS);
         for (const k of rest) expect(said(`${k}: ${TEXT}`)).toEqual({ text: WORDS[k], calm: false, raw: `${k}: ${TEXT}` });
         expect(said("timed out")).toEqual({ text: "No answer came. Check before trying again", calm: false, raw: "timed out" });
+    });
+
+    it("a reading that could not be had is said by the kind of what failed the read, never by its text, which is behind Details; where it names no kind of its own words, only that it is not to be had", () => {
+        const TEXT = "quote 41 of alice42 could not be read at node-7";
+        // no kind named; nothing said at all
+        expect(unreadSaid(TEXT)).toEqual({ text: "Not available now", calm: false, raw: TEXT });
+        expect(unreadSaid("")).toEqual({ text: "Not available now", calm: false, raw: null });
+        // a kind whose text would be a sentence for a press, or whose words speak of what a press sent: nobody pressed
+        const OF_A_PRESS = ["chain: no row 41", "needs-user: tokens c8c6", "declined: by alice42", "declined", `host: ${TEXT}`, `unknown-outcome: ${TEXT}`, "timed out"];
+        expect(OF_A_PRESS.map((why) => unreadSaid(why))).toEqual(OF_A_PRESS.map((raw) => ({ text: "Not available now", calm: false, raw })));
+        // a kind that has its own few words says them, as a press that failed so does
+        expect([unreadSaid(`lost: ${TEXT}`), unreadSaid(`too-slow: ${TEXT}`), unreadSaid(`out-of-fuel: ${TEXT}`)]).toEqual([
+            { text: "Connection lost", calm: false, raw: `lost: ${TEXT}` },
+            { text: "Connection too slow", calm: false, raw: `too-slow: ${TEXT}` },
+            { text: "Out of fuel", calm: false, raw: `out-of-fuel: ${TEXT}` },
+        ]);
+        for (const k of KINDS.filter((k) => !["chain", "needs-user", "declined", "host", "unknown-outcome"].includes(k))) expect(unreadSaid(`${k}: ${TEXT}`).text).toBe(failureSaid(`${k}: ${TEXT}`, null, sentence).text);
+        // the reading itself: every figure nought, the refusal that says it was not read, and what failed the read as it came
+        expect(unreadQuote(TEXT)).toEqual({ base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, least_take: 0n, reach: null, refused: "not read", unread: TEXT, surcharge: 0n, refusal: null, margin: null });
     });
 
     it("a press that broke off in the page itself says so in two words, and what broke is behind Details", () => {

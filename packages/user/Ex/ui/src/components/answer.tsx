@@ -2,14 +2,28 @@
 // under the order form's button): the page's own few words for it (`lib/failure.ts`). The text as it came is
 // written nowhere until "Details" beside those words is pressed: then it stands under them, for somebody who has
 // to quote it. It is never in the word at the foot of the page.
-import { useState } from "react";
+// (An answer with no words of its own is a reason the control beside it already says, the order form's button: then
+// "Details" stands alone.)
+import { useMemo, useState } from "react";
 
-import type { Said } from "../lib/failure";
+import type { Quote } from "../hooks";
+import { type Said, unreadSaid } from "../lib/failure";
+import { useKept } from "../lib/use";
 
 /** A line's answer: the page's words for a failure, or words the form or the sheet found itself. */
 export type Answered = Said | string;
 /** Said as a reason is said, not as an error: the person said no, or nobody answered. */
 export const calmly = (answer: Answered): boolean => typeof answer !== "string" && answer.calm;
+
+/**
+ * A READING THAT COULD NOT BE HAD (`Quote.unread`), as the page says it (`unreadSaid`); null: it was had. Between two
+ * keys, while no reading has come, it stays as the last reading left it (`scope`: what the reading is of). It is the
+ * same answer for as long as the same text stands: "Details" that were opened stay open from one key to the next.
+ */
+export function useUnread(scope: string, q: Quote | null | undefined): Said | null {
+    const text = useKept(scope, q ? (q.unread ?? null) : undefined);
+    return useMemo(() => (text == null ? null : unreadSaid(text)), [text]);
+}
 
 export function Answer({ answer }: { answer: Answered }) {
     /** The answer whose text is shown: "Details" opens one answer, and the next one comes closed. */
@@ -18,7 +32,7 @@ export function Answer({ answer }: { answer: Answered }) {
     const open = shown === answer;
     return (
         <>
-            <span className="said">{answer.text}</span>
+            {answer.text && <span className="said">{answer.text}</span>}
             {answer.raw !== null && <button type="button" className="mini det" aria-expanded={open} onClick={() => setShown(open ? null : answer)}>Details</button>}
             {answer.raw !== null && open && <span className="raw">{answer.raw}</span>}
         </>

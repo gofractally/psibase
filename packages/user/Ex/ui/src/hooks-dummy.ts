@@ -20,6 +20,7 @@ import {
     type Acct, type Rules, collateral as collateralOf, costPerDay, free as freeNow, level as levelOf, liqPrice, maxMarket, maxWaiting, moved as movedBy, owed as owedOf, plan as marginPlan,
     profit as profitOf, standing, step as stepOf,
 } from "./lib/margin"; // prettier-ignore
+import { unreadQuote } from "./lib/failure";
 import { isShortName } from "./lib/names";
 import { priceDecimals } from "./lib/num";
 import { buyRoom, enter, fee as feeOf, poolEntry, sellRoom } from "./lib/pool";
@@ -55,8 +56,10 @@ export type DummyOptions = {
     /**
      * "none": a network on which no market has been made yet (the person has tokens in the wallet, nothing at the exchange).
      * "alike": one market more, which reads as the first does (BTC/USD) and is not it: its dollar is the look-alike.
+     * "twin": one market more of the first market's two tokens, at another fee (0.30%); the person has an order in it,
+     * shares of its pool and a trade.
      */
-    markets?: "none" | "alike";
+    markets?: "none" | "alike" | "twin";
     stage2?: boolean;
     scheme?: Scheme;
     /** Milliseconds between an intent and its being applied; 0: the next microtask. */
@@ -76,6 +79,8 @@ export type DummyOptions = {
     index?: "behind" | "failed";
     /** Every intent fails so (`Dummy.fail`, with no end). */
     fail?: { refused: string; undecided?: Undecided };
+    /** What an order would do cannot be read (`Dummy.unreadable`): what fails the read, as it would come. */
+    unread?: string;
 };
 export type Dummy = ExHooks & {
     /**
@@ -84,6 +89,12 @@ export type Dummy = ExHooks & {
      * (absent: one; 0: none any more).
      */
     fail(refused: string, undecided?: Undecided, times?: number): void;
+    /**
+     * WHAT AN ORDER WOULD DO CANNOT BE READ from now on: every reading asked for is answered as the live hooks answer
+     * one whose read failed, with this as what failed it (`kind: text`, or a text that names no kind). Null: readings
+     * are had again.
+     */
+    unreadable(why: string | null): void;
     /** How often a page of history older than the newest was asked for (tests and the walk). */
     asked: { history: string[] };
     /** One trade by somebody else, now. */
@@ -207,6 +218,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         shareToken(12, 8),
         shareToken(13, 4),
         ...(options.markets === "alike" ? [shareToken(14, 8)] : []),
+        ...(options.markets === "twin" ? [shareToken(15, 8)] : []),
     ];
     const tok = (id: TokenId) => tokens.find((t) => t.id === id)!;
     // (`tokens: "long"`: the margin market's quote token by a long label of the person's own; its base token's short name is at the limit, below)
@@ -220,6 +232,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         5: { base: 11, quote: 10, price: 64100, vol: 0.0014, size: 0.4 }, // between the two longest handles
         6: { base: 9, quote: 2, price: 1.0002, vol: 0.0004, size: 9000 }, // the look-alike against what it looks like
         7: { base: 3, quote: 9, price: 63950, vol: 0.0018, size: 0.3 }, // (`markets: "alike"`) the first market's coin against the look-alike dollar
+        8: { base: 3, quote: 2, price: 64010, vol: 0.0016, size: 0.2 }, // (`markets: "twin"`) the first market's two tokens again, at another fee
     };
     // THE SHORT NAMES the maker of each sample market gave its two tokens. The look-alike's maker called both "USD":
     // what tells the two apart is their coins, and their handles where the page writes them whole.
@@ -231,6 +244,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         5: { base: "BTCS", quote: "USD27" },
         6: { base: "USD", quote: "USD" },
         7: { base: "BTC", quote: "USD" }, // its maker's names are the first market's: the two read alike in a list
+        8: { base: "BTC", quote: "USD" },
     };
     if (options.tokens === "long") NAMES[1] = { base: "BTCONPSI", quote: "USD" };
     type Pr = { base: TokenId; quote: TokenId };
@@ -292,9 +306,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         id, base: s.base, quote: s.quote, fee, share, names, X, Y, FX: 0n, FY: 0n, T: X, K: X * Y, spec: s, bids: [], asks: [], trades: [], candles: new Map(), points: new Map(),
         taken: { base: 0n, quote: 0n }, borrowed: { base: 0n, quote: 0n }, utilisation: { base: 0, quote: 0 }, rate: { base: 0, quote: 0 }, edge: { bid: null, ask: null },
     }); // prettier-ignore
-    for (const id of options.markets === "alike" ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5, 6]) {
+    for (const id of options.markets === "alike" ? [1, 2, 3, 4, 5, 6, 7] : options.markets === "twin" ? [1, 2, 3, 4, 5, 6, 8] : [1, 2, 3, 4, 5, 6]) {
         const s = SPEC[id], pb = s.size * 70; // prettier-ignore
-        const m = newMarket(id, s, [0, 1000, 1500, 3000][id] || 1000, B(pb * unit(s.base)), B(pb * s.price * unit(s.quote)), id <= 4 ? 4 + id : 7 + id, NAMES[id]);
+        const m = newMarket(id, s, id === 8 ? 3000 : [0, 1000, 1500, 3000][id] || 1000, B(pb * unit(s.base)), B(pb * s.price * unit(s.quote)), id <= 4 ? 4 + id : 7 + id, NAMES[id]);
         // (the two markets of the long and the look-alike handles draw from a seed of their own: what the others are is as it was)
         const save = seed;
         if (id > 4) seed = 7000 + id;
@@ -436,6 +450,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             const base = B(cover.sold * unit(3)), quote = B(cover.got * unit(2)); // prettier-ignore
             log("FORCED_COVER", { market: MARGIN_MARKET, side: "SELL", token: 2, amount: B(cover.repaid * unit(2)), incoming: false, base, quote, fee: B(cover.charge * unit(2)), avg: { quote, base } }, cover.time);
         }
+        if (options.markets === "twin") log("FILL", { market: 8, side: "BUY", token: 3, amount: 2_000_000n, incoming: true, base: 2_000_000n, quote: 12_802_000n, fee: 38_406n }, NOW - 2000);
     }
     seeding = false;
     /** A record is final when its time is not after that of the last final block: here, two seconds back. */
@@ -454,6 +469,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             // (this one the person asked to be asked about: its permission is withdrawn)
             Object.assign(orders[0], { expires: NOW + 3, autoOn: false });
         }
+        if (options.markets === "twin") { orders.push(makeOrder(9115n, 8, "BUY", 4, 0.03, 0, false, null)); spot.set(15, 40_000_000n); } // prettier-ignore
         if (show === "busy") for (let i = orders.length; i < MAX_ORDERS; i++) orders.push(makeOrder(9200n + BigInt(i), 1, i % 2 ? "SELL" : "BUY", 6 + ((i >> 1) % 60), 0.002 + (i % 7) * 0.001, 0, false, NOW + (2 + (i % 5)) * 86400));
         if (stage2) stops = [{ id: "s311", market: 1, side: "SELL", trigger: ratioOf(61000, SPEC[1]), amount: 10_000_000n, worst_price: ratioOf(60500, SPEC[1]), at_least: 0n, state: "ARMED", made: NOW - 7200, device: "this", here: true, watching: true, tx: null, refused: null }];
         // the person's own orders are part of the book's levels
@@ -700,6 +716,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     };
     /** An intent: applied a moment later. `apply` returns the service's words of refusal, or nothing, or what its receipt says beside. */
     let failing: { refused: string; undecided?: Undecided; left: number } | null = options.fail ? { ...options.fail, left: Infinity } : null;
+    let unread: string | null = options.unread ?? null;
     const send = (wait: number, apply: () => string | void | { more: boolean }, ...parts: Part[]): Promise<Receipt> =>
         new Promise((done) =>
             later(wait, () => {
@@ -1107,7 +1124,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             return { behind: unsaidNow && options.index === "behind", failed: user && (show === "unread" || (unsaidNow && options.index === "failed")) ? UNREAD_WORDS : null };
         }),
         has_permission: () => open<Permission>(["SESSION"], () => ({ read: !!user, deposit: false })),
-        quote: (order, atLeast) => open<Quote>(["POOL", "BOOK", "BALANCES", "ORDERS"], () => plan(order, atLeast).q),
+        quote: (order, atLeast) => open<Quote>(["POOL", "BOOK", "BALANCES", "ORDERS"], () => (unread !== null ? unreadQuote(unread) : plan(order, atLeast).q)),
         pool_entry: (market, base, quote) => open<PoolEntry>(["POOL", "BALANCES"], () => {
             const m = markets.get(market), e = poolEntry(m ? poolOf_(m) : { base: 0n, quote: 0n, fee_base: 0n, fee_quote: 0n, shares: 0n }, base, quote, m?.fee ?? 0, m?.K ?? 0n); // prettier-ignore
             const refused = !m ? "no market" : base <= 0n && quote <= 0n ? "zero amount" : user && (get(spot, m.base) < base || get(spot, m.quote) < quote) ? "insufficient funds" : e.shares <= 0n ? "too few shares" : null;
@@ -1126,6 +1143,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // ---------------------------------------------- plugin.schema: intents
         // (`show=nowallet`: the wallet has not let this app read yet. No wallet to ask here: what is asked is taken as allowed.)
         fail: (refused, undecided, times = 1) => void (failing = times > 0 ? { refused, undecided, left: times } : null),
+        unreadable: (why) => void (unread = why),
         request_read: () => send(0, () => void (reads = true), "SESSION", "BALANCES"),
         deposit,
         withdraw: (token, amount) => send(delay, () => {

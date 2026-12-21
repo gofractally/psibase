@@ -3,8 +3,8 @@
 import { createContext, useContext } from "react";
 
 import type { AutoState, Entry, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Refusal, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
-import { type Said, failureSaid } from "./lib/failure";
-import { amount, fixed, gridNumber, priceDecimals, priceText, ratioNumber } from "./lib/num";
+import { NOT_READ, type Said, failureSaid, unreadSaid } from "./lib/failure";
+import { amount, gridNumber, marketPrice, pct, priceText, ratioNumber } from "./lib/num";
 
 /** A limit order sent and not yet answered: shown in Open orders as pending. */
 export type Pending = { key: number; market: MarketId; side: Side; price: Price; base: Quantity };
@@ -56,9 +56,23 @@ export const usePage = (): Page => {
  *
  * A POOL'S SHARES are drawn as the two tokens of their pool, half a coin each (`halves`), and where no market's maker
  * named them they are called by their pool: the wallet's own word for such a token (an issuer and a number) says
- * nothing to a person and is written nowhere.
+ * nothing to a person and is written nowhere. `mark`: where another pool is of the same two tokens, the pool's fee
+ * (`feeMark`), written after the name the pool gave them ("BTC/USD Pool 0.30%") and never cut off with it; null: no
+ * other such pool, or somebody named the shares. (Their handle, which is the pool's too, ends with it as well.)
  */
-export type Shown = { name: string; handle: string; coin: string | null; letter: string; hue: number; back: string | null; backLetter: string | null; halves: [TokenInfo, TokenInfo] | null };
+export type Shown = { name: string; mark: string | null; handle: string; coin: string | null; letter: string; hue: number; back: string | null; backLetter: string | null; halves: [TokenInfo, TokenInfo] | null };
+/**
+ * TWO MARKETS OF THE SAME TWO TOKENS, the same way round, ARE TOLD APART BY THEIR FEE: it is what differs between
+ * them (the exchange makes one market of two tokens at a fee). The fee as it is written beside such a market's name
+ * ("0.30%"), wherever a row could otherwise read as the other market's: a market's cell in a table, the name of its
+ * pool's shares. Null: of the markets the page knows no other is of these two tokens, and the market keeps its plain
+ * name. THE ONE RULE, which every such place asks here. A market is never told apart by a number of its own or of a
+ * token's.
+ */
+export const feeMark = (m: Pick<Market, "id" | "base" | "quote" | "fee_ppm">, markets: readonly Market[]): string | null =>
+    markets.some((x) => x.id !== m.id && x.base.id === m.base.id && x.quote.id === m.quote.id) ? pct(m.fee_ppm) : null;
+/** A name with the mark that tells it from another of the same name. */
+const marked = (name: string, mark: string | null): string => (mark ? `${name} ${mark}` : name);
 /** A market as far as its names go: its two tokens and the short names its maker gave them. */
 export type Within = Pick<Market, "base" | "quote" | "base_name" | "quote_name">;
 const letterOf = (text: string): string | null => (/[a-z0-9]/i.exec(text) ?? [null])[0];
@@ -66,17 +80,22 @@ export function tokenShown(token: TokenInfo, markets: Market[], within?: Within 
     const of = depth < 4 ? markets.find((m) => m.share_token === token.id) : undefined;
     const given = !within ? null : within.base.id === token.id ? within.base_name : within.quote.id === token.id ? within.quote_name : null;
     const pool = (how: (t: TokenInfo, m: Market) => string, m: Market) => `${how(m.base, m)}/${how(m.quote, m)} Pool`;
-    const handle = of ? pool((t) => tokenShown(t, markets, null, depth + 1).handle, of) : (token.name ?? `Token ${token.id}`);
-    const name = token.own_name || given || (of ? pool((t, m) => tokenShown(t, markets, m, depth + 1).name, of) : token.issuer_name || handle);
+    const fee = of ? feeMark(of, markets) : null, called = token.own_name || given; // prettier-ignore
+    const handle = of ? marked(pool((t) => tokenShown(t, markets, null, depth + 1).handle, of), fee) : (token.name ?? `Token ${token.id}`); // prettier-ignore
+    const name = called || (of ? pool((t, m) => tokenLabel(t, markets, m, depth + 1), of) : token.issuer_name || handle);
     // (a handle is its issuer's, a dot, the token's own name: the disc's letter is the first of the token's own, the other side's the issuer's)
     const dot = handle.lastIndexOf(".");
     return {
-        name, handle, coin: (!of && token.coin) || null, letter: letterOf(handle.slice(dot + 1)) ?? "#", hue: (token.id * 137) % 360,
+        name, mark: called ? null : fee, handle, coin: (!of && token.coin) || null, letter: letterOf(handle.slice(dot + 1)) ?? "#", hue: (token.id * 137) % 360,
         back: (!of && token.issuer_coin) || null, backLetter: of || dot < 0 ? null : letterOf(handle.slice(0, dot)), halves: of ? [of.base, of.quote] : null,
     }; // prettier-ignore
 }
-/** A token in words alone (a line of text, a title): its short name. */
-export const tokenLabel = (token: TokenInfo, markets: Market[], within?: Within | null): string => tokenShown(token, markets, within).name;
+/** A token's short name with its mark, in words alone. */
+export const labelOf = (shown: Pick<Shown, "name" | "mark">): string => marked(shown.name, shown.mark);
+/** A token in words alone (a line of text, a title): its short name (a pool's shares that are one of two such: with the pool's fee). */
+export function tokenLabel(token: TokenInfo, markets: Market[], within?: Within | null, depth = 0): string {
+    return labelOf(tokenShown(token, markets, within, depth));
+}
 /** A market in words alone: its two tokens' short names. */
 export const pairName = (m: Market, markets: Market[]): string => `${tokenLabel(m.base, markets, m)}/${tokenLabel(m.quote, markets, m)}`;
 
@@ -85,7 +104,8 @@ export const pairName = (m: Market, markets: Market[]): string => `${tokenLabel(
  * list which is something else (`what`: what the row stands for). Those rows, and only those, are written with
  * their handles small under their names, as the market's strip writes its two tokens: THE ONE RULE, which every list
  * of tokens or of markets asks here and none answers for itself. (Two rows of the same thing are not told apart by a
- * handle, which is the same for both: two markets of the same two tokens differ by their fee, which their rows say.)
+ * handle, which is the same for both: two markets of the same two tokens differ by their fee, which their rows say:
+ * `feeMark`.)
  */
 export function readAlike<T>(rows: readonly T[], reads: (row: T) => string, what: (row: T) => string | number): Set<T> {
     const things = new Map<string, Set<string | number>>();
@@ -106,17 +126,16 @@ export const marketsAlike = (markets: Market[]): Set<MarketId> =>
  */
 export function prices(m: Market) {
     const bp = m.base.precision, qp = m.quote.precision; // prettier-ignore
-    const pool = ratioNumber(m.pool, bp, qp);
-    const last = m.last ? ratioNumber(m.last, bp, qp) : pool;
-    const d = priceDecimals(last || pool);
+    const { pool, last, decimals: d, text: shown, write } = marketPrice(m);
     return {
-        bp, qp, pool, last, decimals: d, typed: Math.max(qp, d),
+        /** `shown`: the market's price as its price line writes it (`marketPrice`). */
+        bp, qp, pool, last, shown, decimals: d, typed: Math.max(qp, d),
         num: (p: Price) => gridNumber(p, bp, qp),
         ratio: (r: Ratio) => ratioNumber(r, bp, qp),
-        text: (v: number) => fixed(v, d),
+        text: write,
         /** Where an order rests, from the plugin's own text of it: written as every price of the page is. */
         rests: (shown: string) => priceText(shown, d),
-        grid: (p: Price) => fixed(gridNumber(p, bp, qp), d),
+        grid: (p: Price) => write(gridNumber(p, bp, qp)),
         base: (q: Quantity, places = bp) => amount(q, bp, places),
         quote: (q: Quantity, places = qp) => amount(q, qp, places),
     }; // prettier-ignore
@@ -150,8 +169,8 @@ const WORDS: Record<string, string> = {
     "too many orders": "Order limit reached",
     "over the margin limit": "Over the margin limit",
     "would breach maintenance margin": "Over the margin limit",
-    // (the page's own: what an order would do could not be read, `hooks-live.ts`)
-    "not read": "Not available now",
+    // (the page's own: what an order would do could not be read, where no more is known of it than that; `lib/failure.ts`)
+    [NOT_READ]: unreadSaid("").text,
 };
 // What this app does later with no press, in the contract's words (plugin.schema, LIMIT (i)).
 export const WHILE_ANY_DEVICE = "while this app is open on one of your devices";

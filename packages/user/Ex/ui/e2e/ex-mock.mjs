@@ -157,12 +157,12 @@ function walker(page, narrow) {
         toast: (text) => w.until(`toast "${text}"`, async () => (await w.count("#toast")) > 0 && (await w.text("#toast")).includes(text)),
         /**
          * THE ORDER AS TYPED WOULD NOT GO: the form's button is off and `reason` is its own words, with no press; nothing
-         * stands under it. The button is in the window as the window stands (`scrolled`: after the person has scrolled
+         * stands under it (but "Details", where `details`). The button is in the window as the window stands (`scrolled`: after the person has scrolled
          * down to it: a form made longer by an order's time is longer than a low window), its words are on one line
          * and none of them cut off, and it is drawn as one that cannot be pressed: not in the colour it has when it
          * can. Answers the words.
          */
-        async refused(reason, { scrolled = false } = {}) {
+        async refused(reason, { scrolled = false, details = false } = {}) {
             const says = typeof reason === "string" ? (text) => text === reason : (text) => reason.test(text);
             await w.until(`the button off, saying: ${reason}`, async () => says(await w.text("#go")) && (await page.isDisabled("#go")));
             if (scrolled) await page.locator("#go").scrollIntoViewIfNeeded();
@@ -180,7 +180,8 @@ function walker(page, narrow) {
             });
             ok(r.go, "the button that is off and says why is not in the window");
             ok(r.lines === 1 && !r.cut, `the off button's words are not on one line inside it: "${await w.text("#go")}" (${r.lines} lines${r.cut ? ", cut off" : ""})`);
-            ok(r.under === "", `the reason is said a second time under the button: "${r.under}"`);
+            // (`details`: a reading that could not be had; what failed it is behind "Details" there, closed, and no word beside it)
+            ok(r.under === (details ? "Details" : ""), `${details ? "not Details alone, closed, under the button" : "the reason is said a second time under the button"}: "${r.under}"`);
             ok(r.off !== r.on && r.cursor === "not-allowed", `the button that is off is drawn as one to press (${r.off}; to press: ${r.on}; pointer ${r.cursor})`);
             return w.text("#go");
         },
@@ -1167,6 +1168,15 @@ async function young(context, narrow, tag) {
 // its button asks again. (What came back on a node when the wallet's question was closed was printed whole.)
 const ASKED = "needs-user: tokens c8c6aa01f3: Wallet needs your OK: @ex wants to move 0.00197838 ex.#5.";
 const SENDING = "host: request 41 of alice42 at node-7";
+/** What fails a reading of what an order would do, naming no kind; and the words of each kind that has its own, for a reading. */
+const UNREAD = "quote 41 of alice42 could not be read at node-7";
+const UNREAD_KINDS = [
+    ["instance-ended", "Interrupted. Try again"], ["not-signed-in", "Sign in"], ["no-place", "The network is busy"], ["lost", "Connection lost"], ["too-slow", "Connection too slow"],
+    ["reset", "Out of date. Try again"], ["refused", "Not available now"], ["key-replaced", "Sign in again"], ["out-of-fuel", "Out of fuel"], ["not-allowed", "Not allowed"],
+    ["vault-locked", "Locked. Unlock with your passkey"], ["vault-apart", "Not available on this page"], ["other-passkey", "Another passkey is needed"],
+    // (kinds whose words are a press's: nobody pressed)
+    ["host", "Not available now"], ["unknown-outcome", "Not available now"], ["declined", "Not available now"], ["chain", "Not available now"], ["needs-user", "Not available now"],
+]; // prettier-ignore
 const CAME = /needs-user|c8c6|Wallet needs|@ex|0\.00197838|ex\.#5|request 41|alice42|node-7/;
 async function failures(context, narrow, tag) {
     const w = await open(context, "tick=off", narrow);
@@ -1189,7 +1199,7 @@ async function failures(context, narrow, tag) {
         at.className = was;
         return now !== plain;
     }, id);
-    const details = async (id, where) => {
+    const details = async (id, where, came = ASKED) => {
         ok((await page.getAttribute(`${id} .det`, "aria-expanded")) === "false" && (await w.count(`${id} .raw`)) === 0, `${where}: Details are open before they are pressed`);
         await w.press(`${id} .det`);
         const r = await page.evaluate((id) => {
@@ -1197,7 +1207,7 @@ async function failures(context, narrow, tag) {
             const det = document.querySelector(`${id} .det`).getBoundingClientRect();
             return raw ? { text: raw.textContent, under: b.top - det.bottom } : null;
         }, id);
-        ok(r !== null && r.text === ASKED, `${where}: Details pressed do not show the text as it came ("${r?.text}")`);
+        ok(r !== null && r.text === came, `${where}: Details pressed do not show the text as it came ("${r?.text}")`);
         ok(r.under >= -0.5, `${where}: the press of Details lies over the text under it (${(-r.under).toFixed(0)} px)`);
         await unseen(`${where}, Details open`, `${id} .raw`);
     };
@@ -1252,6 +1262,41 @@ async function failures(context, narrow, tag) {
     await shot(w, `${tag} a failed order and its details`);
     await w.press("#go");
     await w.toast("Order placed");
+
+    // ---- A READING THAT COULD NOT BE HAD (what the order typed would do). Nobody pressed: the button is off and says
+    // so, in the page's words for the kind of what failed the read; that text is under the button behind Details, and
+    // nowhere else. Had again, the button is to press and nothing stands under it.
+    const unreadable = (why) => page.evaluate((why) => window.exMock.unreadable(why), why);
+    await unreadable(UNREAD);
+    await w.type("#price", "60000");
+    await w.type("#amount", "0.02");
+    await w.refused("Not available now", { details: true });
+    ok((await w.count("#msg .said")) === 0, "the button's words are said a second time under it");
+    await unseen("a reading that could not be had");
+    await w.targets("the form, a reading that could not be had");
+    await details("#msg", "the form, a reading that could not be had", UNREAD);
+    await shot(w, `${tag} a reading not had and its details`);
+    // each kind's words are the button's own: on one line, none cut off, and the Details of each come closed
+    for (const [i, [kind, says]] of UNREAD_KINDS.entries()) {
+        await unreadable(`${kind}: request 41 of alice42 at node-7`);
+        await w.type("#amount", i % 2 ? "0.02" : "0.03");
+        await w.refused(says, { details: true });
+    }
+    await unseen("a reading that could not be had, by its kind");
+    await shot(w, `${tag} a reading not had by its kind`);
+    // (had again: the form says what the order would cost, which only a reading says)
+    await unreadable(null);
+    await w.type("#amount", "0.01");
+    await w.until("what the order would cost is read again", async () => /^[\d,.]+ USD$/.test(await w.text("#est")));
+    await w.goes("0.01 BTC at 60,000");
+    // IN A SHEET (pool shares sold): it is the reason the sheet's button is off, with Details beside it.
+    await w.atab("pool");
+    await w.press('[data-pool="sell"]');
+    await unreadable(UNREAD);
+    await w.type("#s-amt", "1");
+    await w.until("the sheet says Not available now, its button off", async () => (await w.count("#dlg #dmsg .said")) === 1 && (await w.text("#dlg #dmsg .said")) === "Not available now" && (await page.isDisabled("#ok")));
+    await details("#dlg #dmsg", "the sheet, a reading that could not be had", UNREAD);
+    await shot(w, `${tag} a sheet's reading not had and its details`);
     await done(w, `${tag} failures`);
 
     // ---- THE MOCK'S ADDRESS plays a failure of every press (for a look at it): `?fail=`.
@@ -1266,6 +1311,64 @@ async function failures(context, narrow, tag) {
     await m.press("#ok");
     await m.until("the second press fails as the first", async () => (await m.count('dialog[open] #dmsg .det[aria-expanded="false"]')) === 1);
     await done(m, `${tag} failures by the address`);
+    // (and `?unread=` a reading that cannot be had, by its kind)
+    const u = await open(context, "tick=off&unread=lost", narrow);
+    await u.section("order");
+    await u.type("#price", "60000");
+    await u.type("#amount", "0.01");
+    await u.refused("Connection lost", { details: true });
+    await done(u, `${tag} a reading not had by the address`);
+}
+
+// ------------------------------------------------ two markets of one pair
+// TWO MARKETS OF THE SAME TWO TOKENS ARE TOLD APART BY THEIR FEE (`?markets=twin`: one market more of BTC and USD, at
+// 0.30%; the first is at 0.10%). The menu's two rows differ by the fee each row says; a market's cell in the open
+// orders, and the name of each pool's shares in the balances, have the fee after the name: a piece of its own, shown
+// whole inside its cell however short the name before it is cut.
+async function twins(context, narrow, tag) {
+    const w = await open(context, "tick=off&markets=twin", narrow);
+    const { page } = w;
+    /** The fees written after names (`selector`), as drawn: each one's words, and whether it is shown whole inside its cell. */
+    const fees = async (where, selector, want) => {
+        const got = await page.evaluate((selector) => [...document.querySelectorAll(selector)].map((f) => {
+            const b = f.getBoundingClientRect(), box = f.closest("td").getBoundingClientRect(); // prettier-ignore
+            return { text: f.textContent.trim(), whole: b.width > 0 && b.height > 0 && b.left >= box.left - 0.5 && b.right <= box.right + 0.5 && b.left >= -0.5 && b.right <= innerWidth + 0.5 };
+        }), selector);
+        const texts = got.map((f) => f.text).sort();
+        ok(JSON.stringify(texts) === JSON.stringify(want), `${where}: the fees after the names are ${JSON.stringify(texts)}`);
+        ok(got.every((f) => f.whole), `${where}: a fee after a name is not shown whole inside its cell`);
+    };
+    // THE MENU: every row's fee is in view inside the row; the two rows of BTC/USD differ by theirs; the market that is
+    // the side pool of one of the two says of which, by its fee, and its row is no wider for it.
+    await w.press("#pick");
+    const rows = await page.evaluate(() => [...document.querySelectorAll("#picker [data-mk]")].map((r) => {
+        const fee = r.querySelector(":scope > .fee"), b = fee?.getBoundingClientRect(), box = r.getBoundingClientRect(); // prettier-ignore
+        const tag = r.querySelector(".sidetag"), words = document.createRange(), price = r.querySelector(":scope > span:not(.fee)").getBoundingClientRect(); // prettier-ignore
+        if (tag) words.selectNodeContents(tag);
+        return { name: [...r.querySelectorAll("b > .pair .nm")].map((n) => n.textContent).join("/"), fee: fee ? fee.innerText.trim() : null, shown: !!b && b.width > 0 && b.height > 0 && b.left >= box.left - 0.5 && b.right <= box.right + 0.5, side: tag?.innerText.replace(/\s+/g, "") ?? null, under: !!tag && words.getBoundingClientRect().right > price.left + 0.5 };
+    }));
+    const two = rows.filter((r) => r.name === "BTC/USD").map((r) => r.fee).sort();
+    ok(JSON.stringify(two) === '["0.10%","0.30%"]', `the menu's two rows of BTC/USD say the fees ${JSON.stringify(two)}`);
+    ok(rows.every((r) => r.shown), `a row of the menu does not have its fee in view inside it: ${rows.filter((r) => !r.shown).map((r) => r.name).join(", ")}`);
+    // (its words as they are drawn, whatever their lines: the engines differ in what they call the space a line broke at)
+    const side = rows.filter((r) => r.side !== null).map((r) => r.side);
+    ok(JSON.stringify(side) === '["SidepoolofBTC/USD0.10%"]', `the side pool's row says ${JSON.stringify(side)} (its words without their spaces)`);
+    ok(!rows.some((r) => r.under), "the side pool's words run under its row's price");
+    await shot(w, `${tag} two markets of one pair in the menu`);
+    await w.press('#picker [data-mk="8"]');
+    await w.until("the second market is shown, at its fee", async () => (await w.text("#feestat")) === "0.30%" && (await w.pair()) === "BTC/USD");
+    // HER OPEN ORDERS: three in the first, one in the second (and one in ETH/USD, which is the only market of its two tokens).
+    await w.atab("orders");
+    await fees("open orders", "#acct tr[data-mark] .pair-fee > .fee", ["0.10%", "0.10%", "0.10%", "0.30%"]);
+    // (the two names are whole beside their fee: it went under them where the column is tight)
+    const cut = await page.evaluate(() => [...document.querySelectorAll("#acct tr[data-mark] .pair-fee .nm")].filter((n) => n.scrollWidth > n.clientWidth + 1).map((n) => n.textContent));
+    ok(cut.length === 0, `open orders: a name is cut short beside its market's fee: ${cut.join(", ")}`);
+    await shot(w, `${tag} two markets of one pair in the open orders`);
+    // HER BALANCES: the shares of each of the two pools.
+    await w.atab("balances");
+    await fees("balances", "#acct tr[data-token] .held .tok > .fee", ["0.10%", "0.30%"]);
+    await shot(w, `${tag} two pools of one pair in the balances`);
+    await done(w, `${tag} two markets of one pair`);
 }
 
 async function firstMarket(context, narrow, tag) {
@@ -1426,6 +1529,7 @@ try {
             await run("the first market", "dark", (c) => firstMarket(c, narrow, tag));
             await run("a young market's chart", "light", (c) => young(c, narrow, tag));
             await run("a press that failed", "dark", (c) => failures(c, narrow, tag));
+            await run("two markets of one pair", "light", (c) => twins(c, narrow, tag));
             for (const scheme of SCHEMES) await run(`tokens, ${scheme}`, scheme === "dark" ? "light" : "dark", (c) => tokens(c, narrow, scheme, `${tag}-${scheme}`));
             await run("stage 2 switch on", "light", (c) => stage2(c, narrow, tag));
             if (!narrow) await run("a wide device that is touched", "light", (c) => touched(c, tag), true);

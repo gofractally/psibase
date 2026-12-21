@@ -9,6 +9,7 @@
 //                                                 exchange has not said them; the read of them did not come)
 //   ?markets=none                                 a network with no market yet
 //   ?markets=alike                                one market more that reads as the first does (BTC/USD) and is another
+//   ?markets=twin                                 one market more of the first market's two tokens, at another fee
 //   ?stage2=on                                    margin, lending and stops (dummy data)
 //   ?show=position | risk                         (with stage2) something borrowed; near its limit
 //   ?margin=none | empty | small | long | edge | risk | short | waiting | stops | covered
@@ -30,6 +31,9 @@
 //                                                 plugin library (declined, needs-user, host, unknown-outcome, lost,
 //                                                 out-of-fuel, ...), or how the wallet's question ended with no answer
 //                                                 (closed | busy | blocked | cannot-show)
+//   ?unread=<kind>                                what an order would do cannot be read: what fails the read names that
+//                                                 kind of the plugin library (lost, too-slow, ...; any other word, as
+//                                                 "plain", is no kind)
 //   ?market=1..  ?tab=chart|book|trades|order|account  ?view=price|depth|pool|rate
 import type { Scheme, Undecided } from "./hooks";
 import { MARGIN_SHOWS, type MarginShow, type Show, makeDummy, pace } from "./hooks-dummy";
@@ -50,13 +54,14 @@ export const hooks = makeDummy({
     stage2: query.get("stage2") === "on",
     margin,
     tokens: query.get("tokens") === "long" ? "long" : undefined,
-    markets: query.get("markets") === "none" ? "none" : query.get("markets") === "alike" ? "alike" : undefined,
+    markets: query.get("markets") === "none" ? "none" : query.get("markets") === "alike" ? "alike" : query.get("markets") === "twin" ? "twin" : undefined,
     scheme: scheme === "dark" || scheme === "light" ? (scheme as Scheme) : "auto",
     delay: 250,
     tick: pace(query.get("tick")),
     index: query.get("index") === "behind" ? "behind" : query.get("index") === "failed" ? "failed" : undefined,
     ...(/^\d+$/.test(query.get("candles") ?? "") ? { candles: Number(query.get("candles")) } : {}),
     fail: failing(query.get("fail")),
+    ...(query.get("unread") ? { unread: `${query.get("unread")}: request 41 of alice42 at node-7` } : {}),
 });
 // (For the walk: how often an older page of history was asked for.)
 (globalThis as { exMock?: unknown }).exMock = hooks;
