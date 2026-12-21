@@ -464,6 +464,8 @@ type Sub = {
     told: number;
     /** When its query was answered (the host's clock). */
     at?: number;
+    /** What its plugin asked for, as the plugin made the request (`sameAs`): how the same query asked again is known. */
+    request: string;
     /** The query as this host compiled it for a service that takes pql (pql.ts): how its answer is read. */
     compiled?: Compiled;
     /** Messages queued behind a directory lookup on this subscription. */
@@ -473,6 +475,20 @@ type Sub = {
 
 /** A subscription that lasted this long after its answer was of use to its plugin (`letGo`). */
 export const KEPT_MS = 1000;
+/**
+ * HOW MANY subscriptions in a row an app's plugin may let go of as soon as each was answered, each for another query,
+ * before the app's next ones are held WHATEVER they ask (`letGo`): the eighth holds them. A page that opens asks part
+ * by part, and each part replaces the subscription before it; a plugin that changes its query in every turn would
+ * otherwise ask the node in every turn. One that was kept (`KEPT_MS`) ends the row.
+ */
+export const SHORT_ROW = 8;
+/**
+ * A plugin's request to subscribe, AS THE PLUGIN MADE IT: its content type and its body, compared exactly. Two
+ * requests of an app are the same query when these are equal. (What this host makes of a request, the query compiled
+ * for a service that takes pql, is known only after it was decided whether the request is held, and follows from
+ * the text and the service's schema: it tells no more apart.)
+ */
+export const sameAs = (request: { content_type: string; body: string }): string => `${request.content_type}\n${request.body}`;
 /** Whether a subscription was answered and has been kept since for `KEPT_MS`. */
 export const keptLong = (sub: { head: boolean; at?: number }, now: number): boolean => !sub.head && sub.at !== undefined && now - sub.at >= KEPT_MS;
 
@@ -595,10 +611,13 @@ export class ClientHost {
     /** The apps whose plugin has subscribed to its service in this host. */
     private subscribers = new Set<string>();
     /**
-     * Subscriptions that came to nothing, by app: how many in a row, when the last one did, and (`passed`) whether a
-     * moment of the app's has come since, after the wait (`passOn`). Until one has, the app's subscriptions are HELD.
+     * Subscriptions that came to nothing, by app: how many in a row (`count`), when the last one did, and (`passed`)
+     * whether a moment of the app's has come since, after the wait (`passOn`). Until one has, subscriptions of the
+     * app's are HELD (`due`): ALL of them, or, where `same` is there, ONLY THOSE THAT ASK ONE OF THESE REQUESTS AGAIN
+     * (each a request the plugin let go of as soon as it was answered: `letGo`, `sameAs`). `short`: how many of the
+     * row were answered and let go of at once (`SHORT_ROW`).
      */
-    private failedSubs = new Map<string, { count: number; at: number; passed?: true }>();
+    private failedSubs = new Map<string, { count: number; at: number; passed?: true; short: number; same?: Set<string> }>();
     /**
      * THE SUBSCRIPTIONS THAT ARE HELD (`due`): a plugin's `subscribe` call that is open and was not passed on → its
      * app, and what passes it on. One is here until a moment of its app passes it on (`passOn`), its plugin lets go
@@ -2620,23 +2639,53 @@ export class ClientHost {
     }
 
     /**
-     * THE PLUGIN LET GO OF A SUBSCRIPTION. One it lets go of as soon as it was answered (`KEPT_MS`) came to nothing
-     * as much as one the node refused: the service answered, and the answer was no use to the plugin (a GraphQL
-     * answer that carries the service's refusal has status 200). It counts as failed, so that the plugin's next
-     * subscription is held (`due`) like any other after one that came to nothing. Without this a plugin that keeps
-     * its subscription up asked again at once, for ever, with a request to the node and an event to its pages in each
-     * turn (seen 2026-12-14: a wallet's query that its service refuses). One that was kept is the end of the count.
+     * THE PLUGIN LET GO OF A SUBSCRIPTION. One it lets go of as soon as it was answered (`KEPT_MS`) says ONE thing:
+     * THAT QUERY's answer was not what the plugin keeps. So THE SAME QUERY, asked again by that app, is held (`due`,
+     * `sameAs`) like the next subscription after one the node refused: without this a plugin that keeps its
+     * subscription up asked again at once, for ever, with a request to the node and an event to its pages in each
+     * turn (seen 2026-12-14: a wallet's query that its service refuses inside a GraphQL answer, status 200).
+     *
+     * A DIFFERENT QUERY IS NOT HELD FOR IT: it is another question, and is passed on at once. A plugin that keeps
+     * ONE subscription for all it follows opens it anew, wider, each time a view asks for one more part, and lets go
+     * of the one before, answered a moment ago and of use. SEEN ON A NODE, 2026-12-21, as an exchange's page opened:
+     * four subscribe calls within 0.2 s (its list of markets; that and the person's orders; those and the first
+     * market; those and the market the address named), each replacing the one before. The second was answered and
+     * let go of at once; held for that, the third and the fourth never reached the node, and the page stood still,
+     * said to be live, until the person's next action a minute later. The answer was no failure: nothing was refused.
+     *
+     * THE ROW HAS A BOUND, so that a plugin which changes its query in every turn does not ask the node in every
+     * turn: at `SHORT_ROW` in a row (the eighth) the app's next subscriptions are held whatever they ask, like after
+     * a refusal, until a moment after the wait. One that was KEPT is the end of the row and of the count. (While a
+     * failure that holds every query of the app's still waits for its moment, this one changes nothing of that.)
+     *
+     * THE WAIT (`retryAfter`) GROWS WITH WHAT WAS HELD AND CAME TO NOTHING AGAIN: the first of a row counts, and so
+     * does a query let go of that was let go of before in this row (the loop: 2 s, 4 s, ... as ever), and one after
+     * a failure that held them all. A replacement by a query not yet let go of in the row does not lengthen it: so
+     * the same query asked again waits 2 s whatever was replaced meanwhile, and so does the first hold at the bound.
      */
     private letGo(sub: Sub) {
         if (sub.head || sub.at === undefined) return;
-        if (keptLong(sub, this.deps.now())) this.failedSubs.delete(sub.app);
-        else this.subFailed(sub.app);
+        if (keptLong(sub, this.deps.now())) return void this.failedSubs.delete(sub.app);
+        const before = this.failedSubs.get(sub.app);
+        const short = (before?.short ?? 0) + 1;
+        const all = short >= SHORT_ROW || (before !== undefined && !before.passed && before.same === undefined);
+        const grows = before === undefined || before.same === undefined || before.same.has(sub.request);
+        this.failedSubs.set(sub.app, {
+            count: (before?.count ?? 0) + (grows ? 1 : 0),
+            at: this.deps.now(),
+            short,
+            ...(all ? {} : { same: new Set(before?.same).add(sub.request) }),
+        });
     }
 
-    /** A subscription of `app`'s came to nothing: counted, and from now the app's subscriptions are held (`due`). */
+    /**
+     * A subscription of `app`'s came to nothing that its plugin did not let go of itself (the node refused it; its
+     * query could not be made ready; nobody is signed in): counted, and from now EVERY subscription of the app's is
+     * held (`due`), whatever it asks.
+     */
     private subFailed(app: string) {
         const before = this.failedSubs.get(app);
-        this.failedSubs.set(app, { count: (before?.count ?? 0) + 1, at: this.deps.now() });
+        this.failedSubs.set(app, { count: (before?.count ?? 0) + 1, at: this.deps.now(), short: before?.short ?? 0 });
     }
     /**
      * THE WAIT of an app whose subscriptions keep coming to nothing: how long from now before a moment of the app
@@ -2651,8 +2700,14 @@ export class ClientHost {
     }
 
     /**
-     * `call` IS A SUBSCRIPTION OF ITS APP'S, and `pass` passes it on (has it asked for). AT ONCE; but AFTER ONE OF
-     * THE APP'S CAME TO NOTHING IT IS HELD, until a moment of the app that comes after the wait (`passOn`).
+     * `call` IS A SUBSCRIPTION OF ITS APP'S, `request` what it asks (`sameAs`), and `pass` passes it on (has it asked
+     * for). AT ONCE; but AFTER ONE OF THE APP'S CAME TO NOTHING IT IS HELD, until a moment of the app that comes
+     * after the wait (`passOn`):
+     *   - after one the node refused, one whose query could not be made ready, a guest's, and at the bound of a row
+     *     of short-lived ones (`SHORT_ROW`): WHATEVER IT ASKS;
+     *   - after one its plugin let go of as soon as it was answered (`letGo`): ONLY IF IT ASKS THE SAME AGAIN. A
+     *     different query is another question and goes on at once (the exchange's page of 2026-12-21, at `letGo`:
+     *     its plugin's wider subscription, held for the narrower one it replaced, was never asked for).
      *
      * AN APP WHOSE SUBSCRIPTION FAILED IS NOT ASKED FOR AGAIN BECAUSE TIME PASSED. A plugin that keeps its
      * subscription up subscribes again the moment one ends (or after a pause of its own). The host used to pass that
@@ -2668,9 +2723,9 @@ export class ClientHost {
      * pql.ts `ask`, a request in every turn, as fast as the browser could turn), and one that is answered and let go
      * of at once (`letGo`). Each is failed, its plugin subscribes again at once, and that one is held: one turn.
      */
-    private due(call: HostCall, pass: () => void) {
+    private due(call: HostCall, request: string, pass: () => void) {
         const failed = this.failedSubs.get(call.app);
-        if (failed && !failed.passed) this.held.set(call.id, { app: call.app, pass });
+        if (failed && !failed.passed && (failed.same === undefined || failed.same.has(request))) this.held.set(call.id, { app: call.app, pass });
         else pass();
     }
 
@@ -2697,15 +2752,16 @@ export class ClientHost {
             // The chain's head, which is on the socket for everybody:
             // nothing is asked of the node for it.
             this.events().start();
-            this.subs.set(sub, { call: call.id, app: call.app, answered: this.head, head: true, told: this.head });
+            this.subs.set(sub, { call: call.id, app: call.app, answered: this.head, head: true, told: this.head, request: "" });
             return this.reply(call.id, "next", { block: this.head, answer: "", events: [] });
         }
+        const asks = sameAs(request);
         if (!this.deps.user) {
             // The node tells a guest of blocks only, and closes the socket of one that asks a service's query. So
             // it is not sent: it is failed here, AT ONCE the first time, and that is a subscription that came to
             // nothing. So the next one of a plugin that asks again at once is HELD like any other (`due`: it does
             // not spin, and no timer is set for it), and failed in the same words when a moment passes it on.
-            return this.due(call, () => {
+            return this.due(call, asks, () => {
                 this.subFailed(call.app);
                 this.fail(call.id, failure("not-signed-in", "sign in to follow this live: the network tells a guest of blocks only"));
             });
@@ -2720,7 +2776,7 @@ export class ClientHost {
         // GraphQL text for a service that takes pql is compiled here, as for a read (pql.ts): the
         // compiled query goes to `/pql`, and its answer is read back into a GraphQL answer when it comes.
         let compiled: Compiled | undefined;
-        const start = () => this.subscribeWith(call, sub, query, queryDoor, compiled);
+        const start = () => this.subscribeWith(call, sub, asks, query, queryDoor, compiled);
         if (!to && this.deps.pql) {
             const text = query as string;
             const pql = this.deps.pql;
@@ -2729,7 +2785,7 @@ export class ClientHost {
             // made ready) is failed at once, and a plugin that keeps its subscription up subscribes
             // again at once: not held, that was a loop with a request in it, as fast as the browser
             // could turn (seen 2026-12-10: pql.ts, `ask`).
-            return this.due(call, () => void pql.compile(call.app, text).then(
+            return this.due(call, asks, () => void pql.compile(call.app, text).then(
                 (made) => {
                     if (this.ended) return;
                     if (made) {
@@ -2749,7 +2805,7 @@ export class ClientHost {
         start();
     }
 
-    private subscribeWith(call: HostCall, sub: number, query: string | Uint8Array, queryDoor: { target: string; contentType: string } | undefined, compiled: Compiled | undefined) {
+    private subscribeWith(call: HostCall, sub: number, asks: string, query: string | Uint8Array, queryDoor: { target: string; contentType: string } | undefined, compiled: Compiled | undefined) {
         // Remembered for the next time this app's plugin is started (see `plugin`).
         if (this.deps.user && !this.subscribers.has(call.app)) {
             this.subscribers.add(call.app);
@@ -2757,12 +2813,12 @@ export class ClientHost {
         }
         const send = () => {
             if (this.ended) return;
-            this.subs.set(sub, { call: call.id, app: call.app, answered: undefined, head: false, told: 0, ...(compiled ? { compiled } : {}) });
+            this.subs.set(sub, { call: call.id, app: call.app, answered: undefined, head: false, told: 0, request: asks, ...(compiled ? { compiled } : {}) });
             if (queryDoor) this.events().subscribe(sub, call.app, query, queryDoor);
             else this.events().subscribe(sub, call.app, query as string);
         };
         // (Held, and on no timer, after a subscription of the app's came to nothing: `due`.)
-        const begin = () => this.due(call, send);
+        const begin = () => this.due(call, asks, send);
         // The floor holds for a subscription as for a read: its first answer is the state as of the node's
         // head, so it is not asked for while the head is below the block of the user's last transaction
         // (a host started right after one: the answer would be the state before the user's own write, and
