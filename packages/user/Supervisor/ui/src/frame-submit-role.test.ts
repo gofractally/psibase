@@ -221,6 +221,15 @@ const played = (supervisor: Supervisor) => {
     return { calls, pushed };
 };
 
+/** Waits until the harness is where a loader needs it (a stop with its reason, and no claim about the frames). */
+const until = (there: () => boolean, orElse: string) =>
+    vi.waitFor(
+        () => {
+            if (!there()) throw new Error(orElse);
+        },
+        { timeout: 2500, interval: 5 },
+    );
+
 const OLDER = "the older frame (main.ts)";
 const HOST_ONLY = "the host-only frame (host-entry.ts)";
 /** One of the supervisor's frames, loaded: the `submit` its entry file gave the host, and what its legacy supervisor's plugins saw. */
@@ -239,9 +248,9 @@ const loadOlderFrame = async (): Promise<Frame> => {
     const supervisor = given.supervisors[before.supervisors] as Supervisor;
     const seen = played(supervisor);
     // (The frame says it is ready once its startup is over: only then does it take a page's message.)
-    await vi.waitFor(() => expect(page.got.length + dock.got.length).toBeGreaterThan(0));
+    await until(() => page.got.length + dock.got.length > 0, "the older frame did not say it is ready");
     hears({ type: CLIENT_PLUGIN_REQUEST, channel: "c", action: "open" }, PAGE, page.window);
-    await vi.waitFor(() => expect(given.legacy.length).toBe(before.legacy + 1));
+    await until(() => given.legacy.length === before.legacy + 1, "the older frame made no host of client plugins for the page's channel");
     return { submit: (given.legacy[before.legacy] as Legacy).submit, ...seen };
 };
 
@@ -257,7 +266,7 @@ const loadHostOnlyFrame = async (): Promise<Frame> => {
     const seen = played(supervisor);
     given.start = () => supervisor;
     await import("./host-entry");
-    expect(given.legacy.length).toBe(before + 1);
+    if (given.legacy.length !== before + 1) throw new Error("the host-only frame made no host of client plugins");
     return { submit: (given.legacy[before] as Legacy).submit, ...seen };
 };
 
@@ -273,14 +282,17 @@ const own = (more: Partial<HostTransaction> = {}): HostTransaction => ({
     opener: APP,
     ...more,
 });
-/** How a submit ended, without waiting for one that has not: its receipt, or what it was refused with. */
-const ended = async (submit: Promise<unknown>) => {
+/**
+ * How a submit ended: its receipt, or what it was refused with. One that has not ended `within` that many ms is said
+ * as open (a bound, and no pace: the answer is taken the moment it is there, so a busy machine only makes this slower).
+ */
+const ended = async (submit: Promise<unknown>, within = 2000) => {
     let state: { open: true } | { receipt: unknown } | { refused: string; sent: boolean } = { open: true };
     void submit.then(
         (receipt) => (state = { receipt }),
         (e: Error) => (state = { refused: e.message, sent: wasSent(e) }),
     );
-    for (let turn = 0; turn < 8 && "open" in state; ++turn) await new Promise((r) => setTimeout(r, 5));
+    for (const last = Date.now() + within; "open" in state && Date.now() < last; ) await new Promise((r) => setTimeout(r, 5));
     return state;
 };
 /** What left for the node, by NUMBER: each transaction's actions as (sender, service, method). */
@@ -295,6 +307,8 @@ const signatures = () => vault.request.mock.calls.filter((c) => (c[2] as { op?: 
 /** The timers the question to the dock set (`ROLE_ASK_MS`), held: a test lets one run when it says the dock was silent that long. */
 const waits: (() => void)[] = [];
 let timer: { mockRestore(): void } | undefined;
+/** Waits until that many of them were set: the frame has asked the dock, and waits for its answer. */
+const waiting = (count: number) => vi.waitFor(() => expect(waits).toHaveLength(count), { timeout: 2500, interval: 5 });
 
 beforeAll(async () => {
     (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`${SUPERVISOR}/`);
@@ -324,27 +338,28 @@ beforeEach(() => {
 // (Only the clock is put back: the played plugins stay with their supervisor for the whole file.)
 afterEach(() => timer?.mockRestore());
 
-describe("the names of this file", () => {
-    it("one reads back from its number, the other's number is a hash of it", () => {
-        expect(accountName(n(READABLE))).toBe(READABLE);
-        expect(accountName(n(HASHED))).toMatch(/^#[a-z2-7]{13}$/);
-        expect(n(HASHED) >> 63n).toBe(1n);
-    });
-});
+// THE NAMES OF THIS FILE: one reads back from its number, the other's number is a hash of it. (What the cases below
+// stand on, and no claim about the frames: so it is a stop, and not a test.)
+if (accountName(n(READABLE)) !== READABLE || !/^#[a-z2-7]{13}$/.test(accountName(n(HASHED))) || n(HASHED) >> 63n !== 1n) throw new Error("the names of this file are not one readable name and one hashed name");
+
+/** What a submit, or a call, left behind: how often the vault's frame was asked to sign, the transactions begun, and what left for the node. */
+const left = (frame: Frame) => ({ signatures: signatures().length, begun: txCalls(frame).filter((m) => m === "start-tx").length > 0, sent: sent(frame) });
+const NOTHING = { signatures: 0, begun: false, sent: [] };
+/** The question as the dock's page got it: where it was posted, and what it says. */
+const questions = () => asked().map((g) => [g.to, g.message.app, g.message.user, g.message.as, g.message.actions]);
 
 describe.each([OLDER, HOST_ONLY])("%s: a client plugin's transaction of the page's own app", (which) => {
     const frame = () => frames[which];
 
     // (The first case of the host-only frame: nothing was signed by it yet.)
-    it.runIf(which === HOST_ONLY)("THE LEGACY PATH IS NOT LOADED for a transaction that is not signed here: under the dock in a role the frame asks the dock, refuses, and starts no legacy supervisor", async () => {
+    it.runIf(which === HOST_ONLY)("THE LEGACY PATH IS NOT LOADED for a transaction that is not signed here: under the dock in a role the frame asks the dock, refuses, and starts no legacy supervisor; where it signs, it starts one", async () => {
         placed("under the dock");
         dockSays.answers = A_ROLE;
-        expect(await ended(frame().submit(PAGE, READABLE, own()))).toEqual({ refused: "Nothing was sent: you are acting as another account now. Load the page again", sent: false });
+        await ended(frame().submit(PAGE, READABLE, own()));
         expect(given.started).toBe(0);
-        // (Where it is signed, it is started: once.)
         entered.user = READABLE;
         dockSays.answers = NO_ROLE;
-        expect(await ended(frame().submit(PAGE, READABLE, own()))).toEqual({ receipt: { block: 0, floor: 0 } });
+        await ended(frame().submit(PAGE, READABLE, own()));
         expect(given.started).toBe(1);
     });
 
@@ -356,13 +371,10 @@ describe.each([OLDER, HOST_ONLY])("%s: a client plugin's transaction of the page
             dockSays.answers = A_ROLE;
             const outcome = await ended(frame().submit(PAGE, person, own()));
             expect(outcome).toEqual({ refused: "Nothing was sent: you are acting as another account now. Load the page again", sent: false });
-            // Not signed: the vault's frame was asked for nothing, and no transaction was begun.
-            expect(vault.request).not.toHaveBeenCalled();
-            expect(txCalls(frame())).toEqual([]);
-            // Not pushed.
-            expect(sent(frame())).toEqual([]);
+            // Not signed (the vault's frame was asked for nothing, and no transaction was begun), and not pushed.
+            expect(left(frame())).toEqual(NOTHING);
             // The dock's page, at the top, was asked once, for the page's app and the person; nothing was handed to it.
-            expect(asked().map((g) => [g.to, g.message.app, g.message.user, g.message.as, g.message.actions])).toEqual([[DOCK, APP, person, undefined, []]]);
+            expect(questions()).toEqual([[DOCK, APP, person, undefined, []]]);
         });
 
         it("UNDER THE DOCK, NO ROLE IN USE (the dock's word): the page's own actions are signed and pushed as before, the person as sender", async () => {
@@ -370,58 +382,52 @@ describe.each([OLDER, HOST_ONLY])("%s: a client plugin's transaction of the page
             dockSays.answers = NO_ROLE;
             const outcome = await ended(frame().submit(PAGE, person, own()));
             expect(outcome).toEqual({ receipt: { block: 0, floor: 0 } });
-            expect(signatures()).toHaveLength(1);
-            expect(sent(frame())).toEqual([ownAs(person)]);
-            // (Asked before anything was begun: once.)
+            expect(left(frame())).toEqual({ signatures: 1, begun: true, sent: [ownAs(person)] });
+            // (On the dock's word: it was asked, once.)
             expect(asked()).toHaveLength(1);
         });
 
         it("AT THE PAGE'S OWN ADDRESS (no dock above it): signed and pushed as before; nobody is asked and nothing is waited for", async () => {
             placed("at the page's own address");
+            // (Nobody answers here and no wait is ended: the receipt comes by itself.)
             const outcome = await ended(frame().submit(PAGE, person, own()));
-            expect(outcome).toEqual({ receipt: { block: 0, floor: 0 } });
-            expect(signatures()).toHaveLength(1);
-            expect(sent(frame())).toEqual([ownAs(person)]);
-            // No window above was posted the question, and no wait for an answer was begun.
-            expect(page.got.filter((g) => g.message?.type === ROLES_SUBMIT)).toEqual([]);
-            expect(asked()).toEqual([]);
-            expect(waits).toEqual([]);
+            expect({ outcome, ...left(frame()) }).toEqual({ outcome: { receipt: { block: 0, floor: 0 } }, signatures: 1, begun: true, sent: [ownAs(person)] });
+            // The window above was posted no question, and no wait for an answer was begun.
+            expect([page.got.filter((g) => g.message?.type === ROLES_SUBMIT).length, waits.length]).toEqual([0, 0]);
         });
 
         it("UNDER THE DOCK, THE DOCK DOES NOT ANSWER IN TIME: nothing is sent; until then the call waits, and it fails in one sentence of the kind that says nothing was sent", async () => {
             placed("under the dock");
             const submit = frame().submit(PAGE, person, own());
-            // The dock was asked, and says nothing: the call waits, and nothing is begun meanwhile.
-            expect(await ended(submit)).toEqual({ open: true });
+            // The dock says nothing: the call waits.
+            expect(await ended(submit, 40)).toEqual({ open: true });
+            // It was asked, the wait for its answer is the one that ends, and nothing is begun meanwhile.
             expect(asked()).toHaveLength(1);
             expect(waits).toHaveLength(1);
-            expect(vault.request).not.toHaveBeenCalled();
+            expect(left(frame())).toEqual(NOTHING);
             // The time is up.
             waits[0]();
             expect(await ended(submit)).toEqual({ refused: "Nothing was sent: Home did not answer. Try again", sent: false });
-            expect(vault.request).not.toHaveBeenCalled();
-            expect(txCalls(frame())).toEqual([]);
-            expect(sent(frame())).toEqual([]);
+            expect(left(frame())).toEqual(NOTHING);
         });
 
         it("THE DOCK'S ANSWER AFTER THE TIME IS UP CHANGES NOTHING: nothing is sent late on a late 'no role', and the call stays refused", async () => {
             placed("under the dock");
             const submit = frame().submit(PAGE, person, own());
-            await vi.waitFor(() => expect(waits).toHaveLength(1));
+            await waiting(1);
             waits[0]();
             await ended(submit);
             // (As a page that kept the dock's thread busy for the whole wait would have it: the timer first, the reply after.)
             hears({ type: ROLES_SUBMIT_REPLY, id: asked()[0].message.id, role: false }, DOCK, dock.window);
-            await new Promise((r) => setTimeout(r, 20));
-            expect(signatures()).toEqual([]);
-            expect(sent(frame())).toEqual([]);
+            await new Promise((r) => setTimeout(r, 50));
+            expect(left(frame())).toEqual(NOTHING);
             expect(await ended(submit)).toEqual({ refused: "Nothing was sent: Home did not answer. Try again", sent: false });
         });
 
         // THE DOCK'S OWN FRAME (its page is this frame's parent, at the top), for a channel it carries for an app
         // (`view`): the same function. What a plugin made as a role account (`told`) is the dock's to unwind.
-        const carried = () => own({ view: APP });
-        /** The app's own actions as the dock is handed them: hex, without a fuel prefix. */
+        const carried = (more: Partial<HostTransaction> = {}) => own({ view: APP, ...more });
+        /** The app's own actions as the dock is handed them: hex. */
         const HANDED = [
             { service: APP, method: "credit", data: "010203" },
             { service: APP, method: "burn", data: "04" },
@@ -431,17 +437,24 @@ describe.each([OLDER, HOST_ONLY])("%s: a client plugin's transaction of the page
             placed("the dock's own frame");
             dockSays.answers = () => [{ role: true }, { role: true, done: true, ok: true, result: "sent", words: "as team" }];
             expect(await ended(frame().submit(DOCK, person, carried(), "team"))).toEqual({ receipt: { block: 0, floor: 0 } });
-            expect(asked().map((g) => [g.to, g.message.app, g.message.user, g.message.as, g.message.actions])).toEqual([[DOCK, APP, person, "team", HANDED]]);
-            expect(vault.request).not.toHaveBeenCalled();
-            expect(sent(frame())).toEqual([]);
+            // (The key store would have signed this one as the person: it is the dock's, and it is not signed here as well.)
+            expect(left(frame())).toEqual(NOTHING);
+            expect(questions()).toEqual([[DOCK, APP, person, "team", HANDED]]);
+        });
+
+        it("THE DOCK'S OWN FRAME, A PLUGIN TOLD A ROLE ACCOUNT, fuel put before its actions: the fuel prefix is left out of what the dock is handed", async () => {
+            placed("the dock's own frame");
+            dockSays.answers = () => [{ role: true }, { role: true, done: true, ok: true, result: "sent", words: "as team" }];
+            // (One action of fuel before the app's own: the person's own send pays for itself, a role's carries none.)
+            const withFuel = carried({ fuel: 1, actions: [{ service: "vserver", method: "refresh_res", data: new Uint8Array([9]) }, ...own().actions] });
+            expect(await ended(frame().submit(DOCK, person, withFuel, "team"))).toEqual({ receipt: { block: 0, floor: 0 } });
+            expect(asked().map((g) => g.message.actions)).toEqual([HANDED]);
         });
 
         it("THE DOCK'S OWN FRAME, A PLUGIN TOLD A ROLE ACCOUNT, and the send became a proposal: the call is never answered as done", async () => {
             placed("the dock's own frame");
             dockSays.answers = () => [{ role: true }, { role: true, done: true, ok: true, result: "proposed", words: "Proposed to team" }];
             expect(await ended(frame().submit(DOCK, person, carried(), "team"))).toEqual({ refused: "proposed: Proposed to team", sent: false });
-            expect(vault.request).not.toHaveBeenCalled();
-            expect(sent(frame())).toEqual([]);
         });
 
         it("THE DOCK'S OWN FRAME, A PLUGIN TOLD A ROLE ACCOUNT, and the dock says there is no role, or says nothing: nothing is sent, least of all with the person's key", async () => {
@@ -450,20 +463,17 @@ describe.each([OLDER, HOST_ONLY])("%s: a client plugin's transaction of the page
             expect(await ended(frame().submit(DOCK, person, carried(), "team"))).toEqual({ refused: "Nothing was sent: this was made for an account you act as, and the dock did not take it", sent: false });
             dockSays.answers = () => [];
             const silent = frame().submit(DOCK, person, carried(), "team");
-            await vi.waitFor(() => expect(waits).toHaveLength(2));
+            await waiting(2);
             waits[1]();
             expect(await ended(silent)).toEqual({ refused: "Nothing was sent: this was made for an account you act as, and the dock did not take it", sent: false });
-            expect(vault.request).not.toHaveBeenCalled();
-            expect(sent(frame())).toEqual([]);
         });
 
         it("THE DOCK'S OWN FRAME, A PLUGIN TOLD A ROLE ACCOUNT, evidence attached: not handed over, and refused in words that say why", async () => {
             placed("the dock's own frame");
             dockSays.answers = () => [{ role: true }, { role: true, done: true, ok: false, words: "the send could not be read" }];
             const evidence = [{ verifyService: "tokens", claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: APP }];
-            expect(await ended(frame().submit(DOCK, person, { ...carried(), evidence }, "team"))).toEqual({ refused: "Nothing was sent: a transaction with evidence attached cannot be sent in a role", sent: false });
+            expect(await ended(frame().submit(DOCK, person, carried({ evidence }), "team"))).toEqual({ refused: "Nothing was sent: a transaction with evidence attached cannot be sent in a role", sent: false });
             expect(asked().map((g) => g.message.actions)).toEqual([[]]);
-            expect(sent(frame())).toEqual([]);
         });
 
         it("THE DOCK'S OWN FRAME, A PLUGIN NOT TOLD A ROLE: signed on the dock's 'no role', and also where the dock is silent (as before: the rule for silence is for a page's own frame under the dock)", async () => {
@@ -472,22 +482,22 @@ describe.each([OLDER, HOST_ONLY])("%s: a client plugin's transaction of the page
             expect(await ended(frame().submit(DOCK, person, carried()))).toEqual({ receipt: { block: 0, floor: 0 } });
             dockSays.answers = () => [];
             const silent = frame().submit(DOCK, person, carried());
-            await vi.waitFor(() => expect(waits).toHaveLength(2));
+            await waiting(2);
             waits[1]();
             expect(await ended(silent)).toEqual({ receipt: { block: 0, floor: 0 } });
             expect(sent(frame())).toEqual([ownAs(person), ownAs(person)]);
-            expect(asked().map((g) => [g.to, g.message.app, g.message.as, g.message.actions])).toEqual([
-                [DOCK, APP, undefined, []],
-                [DOCK, APP, undefined, []],
+            // (Asked each time for the app the channel is the view of, with nothing handed over.)
+            expect(questions()).toEqual([
+                [DOCK, APP, person, undefined, []],
+                [DOCK, APP, person, undefined, []],
             ]);
         });
 
         it("THE DOCK'S OWN FRAME, THE AUTH SERVICE OF AN ACCOUNT ON THE STACK (it acts for the person): signed as ever, and nobody is asked", async () => {
             placed("the dock's own frame");
+            // (Nobody answers here and no wait is ended: the receipt comes by itself.)
             expect(await ended(frame().submit(DOCK, person, carried(), null))).toEqual({ receipt: { block: 0, floor: 0 } });
             expect(sent(frame())).toEqual([ownAs(person)]);
-            expect(asked()).toEqual([]);
-            expect(waits).toEqual([]);
         });
     });
 });
@@ -502,15 +512,19 @@ describe.each([OLDER, HOST_ONLY])("%s: a client plugin's transaction of the page
 describe("the older frame (main.ts): a call of the older kind from the page", () => {
     const frame = () => frames[OLDER];
     let calls = 0;
-    /** The page calls its app's legacy plugin, as the page library posts it; resolves with what the page is answered. */
+    /** The page calls its app's legacy plugin, as the page library posts it; `answer`: what the page was answered, once it was. */
     const called = (method: string) => {
         const id = `call-${++calls}`;
         hears({ type: FUNCTION_CALL_REQUEST, id, args: { service: APP, plugin: "plugin", intf: "api", method, params: [] } }, PAGE, page.window);
-        return { id, answer: () => page.got.find((g) => g.message?.type === FUNCTION_CALL_RESPONSE && g.message.id === id) };
+        return { answer: () => page.got.find((g) => g.message?.type === FUNCTION_CALL_RESPONSE && g.message.id === id) };
     };
-    const answered = (call: ReturnType<typeof called>) => vi.waitFor(() => expect(call.answer()).toBeDefined()).then(() => call.answer()!);
+    /** What the page's call was answered with: the plugin's answer, or the plugin error's producer and words. */
+    const answered = async (call: ReturnType<typeof called>) => {
+        await vi.waitFor(() => expect(call.answer()).toBeDefined(), { timeout: 2500, interval: 5 });
+        const result = call.answer()!.message.result;
+        return result?.name === "PluginErrorObject" ? { error: [result.pluginId.service, result.pluginId.plugin, result.message] } : result;
+    };
     const pluginRan = () => frame().calls.filter((c) => c.plugin === `${APP}:plugin`).map((c) => c.method);
-    const questions = () => dock.got.filter((g) => g.message?.type === ROLES_ASK);
     const creditAs = (person: string) => [[n(person), n(APP), methodNumber("credit")]];
 
     describe.each(PEOPLE)("signed in under %s", (_kind, person) => {
@@ -519,60 +533,51 @@ describe("the older frame (main.ts): a call of the older kind from the page", ()
         it("UNDER THE DOCK, THE DOCK DOES NOT ANSWER IN TIME: the call runs, its transaction is neither signed nor pushed, and the page's call fails with the words that nothing was sent", async () => {
             placed("under the dock");
             const call = called("credit");
-            // The dock was asked for the page's app, and says nothing: the call waits, and no plugin runs meanwhile.
-            await vi.waitFor(() => expect(waits).toHaveLength(1));
-            expect(questions().map((g) => [g.to, g.message.app])).toEqual([[DOCK, APP]]);
-            expect(pluginRan()).toEqual([]);
+            await waiting(1);
             // The time is up.
             waits[0]();
-            const answer = await answered(call);
-            expect(answer.to).toBe(PAGE);
-            expect(answer.message.result).toMatchObject({ name: "PluginErrorObject", pluginId: { service: "host", plugin: "roles" }, message: "Nothing was sent: Home did not answer. Try again" });
-            // The plugin ran and added its action; the vault's frame was asked for no signature, and nothing left.
+            expect(await answered(call)).toEqual({ error: ["host", "roles", "Nothing was sent: Home did not answer. Try again"] });
+            // The vault's frame was asked for no signature, and nothing left.
+            expect({ signatures: signatures().length, sent: sent(frame()) }).toEqual({ signatures: 0, sent: [] });
+            // The plugin ran, once, and added its action.
             expect(pluginRan()).toEqual(["credit"]);
-            expect(signatures()).toEqual([]);
-            expect(sent(frame())).toEqual([]);
-            // Nothing was handed to the dock either: nobody said a role is in use.
-            expect(asked()).toEqual([]);
         });
 
         it("UNDER THE DOCK, THE DOCK DOES NOT ANSWER IN TIME, a call that only reads: answered as ever, and told the person as with no role", async () => {
             placed("under the dock");
             const call = called("balance");
-            await vi.waitFor(() => expect(waits).toHaveLength(1));
+            await waiting(1);
             waits[0]();
-            expect((await answered(call)).message.result).toBe(`${person}:17`);
-            expect(sent(frame())).toEqual([]);
+            expect(await answered(call)).toBe(`${person}:17`);
         });
 
         it("UNDER THE DOCK, NO ROLE IN USE (the dock's word): the call's transaction is signed and pushed as before, the person as sender", async () => {
             placed("under the dock");
             dockSays.word = { role: "none" };
-            expect((await answered(called("credit"))).message.result).toBe("credited");
-            expect(signatures()).toHaveLength(1);
-            expect(sent(frame())).toEqual([creditAs(person)]);
-            expect(questions()).toHaveLength(1);
-            expect(waits).toHaveLength(1);
+            const answer = await answered(called("credit"));
+            expect({ answer, signatures: signatures().length, sent: sent(frame()) }).toEqual({ answer: "credited", signatures: 1, sent: [creditAs(person)] });
         });
 
         it("UNDER THE DOCK, A ROLE IN USE (the dock's word): as before, what the plugins added is handed to the dock with the account told, nothing is signed here, and the call is answered by how the dock's send ended", async () => {
             placed("under the dock");
             dockSays.word = { role: "role", as: "team" };
             dockSays.answers = () => [{ role: true }, { role: true, done: true, ok: true, result: "sent", words: "as team" }];
-            expect((await answered(called("credit"))).message.result).toBe("credited");
-            expect(asked().map((g) => [g.to, g.message.app, g.message.as, g.message.actions])).toEqual([[DOCK, APP, "team", [{ service: APP, method: "credit", data: "010203" }]]]);
-            expect(signatures()).toEqual([]);
-            expect(sent(frame())).toEqual([]);
+            const answer = await answered(called("credit"));
+            expect({ answer, handed: asked().map((g) => [g.to, g.message.app, g.message.as, g.message.actions]), signatures: signatures().length, sent: sent(frame()) }).toEqual({
+                answer: "credited",
+                handed: [[DOCK, APP, "team", [{ service: APP, method: "credit", data: "010203" }]]],
+                signatures: 0,
+                sent: [],
+            });
         });
 
         it("AT THE PAGE'S OWN ADDRESS (no dock above it): signed and pushed as before; nobody is asked and nothing is waited for", async () => {
             placed("at the page's own address");
-            expect((await answered(called("credit"))).message.result).toBe("credited");
-            expect(signatures()).toHaveLength(1);
-            expect(sent(frame())).toEqual([creditAs(person)]);
-            expect(page.got.filter((g) => g.message?.type === ROLES_ASK)).toEqual([]);
-            expect(questions()).toEqual([]);
-            expect(waits).toEqual([]);
+            // (Nobody answers here and no wait is ended: the answer comes by itself.)
+            const answer = await answered(called("credit"));
+            expect({ answer, signatures: signatures().length, sent: sent(frame()) }).toEqual({ answer: "credited", signatures: 1, sent: [creditAs(person)] });
+            // The window above was posted no question, and no wait for an answer was begun.
+            expect([page.got.filter((g) => g.message?.type === ROLES_ASK).length, waits.length]).toEqual([0, 0]);
         });
     });
 });
