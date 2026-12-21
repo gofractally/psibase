@@ -91,9 +91,9 @@ describe("the margin screens name a token one way: the page's component", () => 
         await until("the reason", () => (one(doc, "#go") as HTMLButtonElement).disabled && /owe/.test(one(doc, "#go").textContent ?? ""));
         expect(one(doc, "#go").textContent).toBe("You owe My dollar savings in this market: repay it first");
         doc = await page("margin=waiting&tokens=long&type=limit&amount=0.01");
-        await until("the reason", () => (one(doc, "#go") as HTMLButtonElement).disabled && /collateral/.test(one(doc, "#go").textContent ?? ""));
+        await until("the reason", () => (one(doc, "#go") as HTMLButtonElement).disabled && /smallest order/.test(one(doc, "#go").textContent ?? ""));
         // (the most this account could borrow is under the smallest order at that price: said so, with the token's short name)
-        expect(one(doc, "#go").textContent).toBe("Too little collateral for the smallest order (0.00122101 BTCONPSI)");
+        expect(one(doc, "#go").textContent).toBe("Too little in margin for the smallest order (0.00122101 BTCONPSI)");
     });
 
     it("the Positions row and its three sheets: the market, the position, what is held and owed, a waiting order's loan, every amount of a sheet and its title, each by the component", async () => {
@@ -216,7 +216,7 @@ describe("the account pane's row of tabs", () => {
 describe("Max and the parts of it, in the mock-up", () => {
     it("are off, and no Max is written, where they would fill nothing that passes (too little collateral for the smallest order; a small collateral whose loan would be under the least loan), with an amount typed and with none; where an amount passes they are on", async () => {
         const parts = (doc: Document) => [...doc.querySelectorAll<HTMLButtonElement>("#form .pct button")].map((b) => b.disabled);
-        for (const [query, says] of [["margin=waiting&type=limit&amount=0.01", "Too little collateral for the smallest order (0.00122101 BTC)"], ["margin=small&type=market&amount=0.01", "0.002125 BTC more collateral needed"], ["margin=waiting&type=limit", "Enter an amount"], ["margin=small&type=market", "Enter an amount"]]) {
+        for (const [query, says] of [["margin=waiting&type=limit&amount=0.01", "Too little in margin for the smallest order (0.00122101 BTC)"], ["margin=small&type=market&amount=0.01", "0.002125 BTC more collateral needed"], ["margin=waiting&type=limit", "Enter an amount"], ["margin=small&type=market", "Enter an amount"]]) {
             const doc = await page(query);
             await until("the button's reason: " + query, () => one(doc, "#go").textContent === says);
             expect([query, parts(doc), one(doc, "#mmax").textContent]).toEqual([query, [true, true, true, true], "—"]);

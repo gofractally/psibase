@@ -127,9 +127,9 @@ describe("a position, on a network", () => {
         // THE LOAN'S COST IS ITS RATE, the plugin's (`rate_ppm`), said as interest and as an APR; the cell holds the loan
         // and that, and nothing else: no money a day.
         expect([text(".pos [data-borrowed] .cost"), [...document.querySelector(".pos [data-borrowed]")!.children].map((e) => e.className || Object.keys((e as HTMLElement).dataset).join())]).toEqual([`interest ${apr(owes.rate_ppm)}`, ["owed", "cost"]]);
-        // THE FORCED-COVER PRICE IS THE PLUGIN'S (`at`), and under it the same a day on (`in_a_day`): each that figure,
-        // written as a price of this market; they are two figures.
-        expect([isPrice(text(".pos [data-liq]"), owes.at!, market), isPrice(text(".pos [data-drift]"), owes.in_a_day!, market), /^≈ [\d,.]+ in a day$/.test(text(".pos [data-drift]") ?? ""), text(".pos [data-drift]")!.startsWith(text(".pos [data-liq]")!)]).toEqual([true, true, true, false]);
+        // THE FORCED-COVER PRICE IS THE PLUGIN'S (`at`), and under it the plugin's price a day on (`in_a_day`): each that
+        // figure, written as a price of this market; they are two figures. THE SECOND SAYS WHAT MOVES IT: a day's interest.
+        expect([isPrice(text(".pos [data-liq]"), owes.at!, market), isPrice(text(".pos [data-drift]"), owes.in_a_day!, market), /^≈ [\d,.]+ after a day's interest$/.test(text(".pos [data-drift]") ?? ""), text(".pos [data-drift]")!.startsWith(text(".pos [data-liq]")!)]).toEqual([true, true, true, false]);
         // THE MARGIN LEVEL is the plugin's figure, read (never a sum of the page's), and its bar is full well before it.
         expect([text(".pos .plevel .lvl b"), (document.querySelector(".pos .plevel .lb i") as HTMLElement).style.width, owes.level > 2_000_000]).toEqual([times(owes.level), "100%", true]);
         // WHAT THE PLUGIN HAS NO ANSWER FOR is not there: profit and loss, stops.
@@ -149,7 +149,7 @@ describe("a position, on a network", () => {
         expect([text(".pos .plevel"), (document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled, text(".pos .pwhy")]).toEqual(["Margin level1.18xUnder 1.25x", true, "Withdraw: 1.25x needed"]);
         expect((document.querySelector(".pos .plevel .lb i") as HTMLElement).style.width).toBe("18%");
         // (25,000.00 of the quote token for 10.0000 of the base token: 2,500 for one)
-        expect([text(".pos [data-liq]"), text(".pos [data-drift]"), text(".pos [data-borrowed] .cost")]).toEqual(["≈ 2,500.00", "≈ 2,400.00 in a day", "interest 12.34% APR"]);
+        expect([text(".pos [data-liq]"), text(".pos [data-drift]"), text(".pos [data-borrowed] .cost")]).toEqual(["≈ 2,500.00", "≈ 2,400.00 after a day's interest", "interest 12.34% APR"]);
         // THE PLUGIN'S LARGEST FIGURE stands for itself and anything over: said so, and the bar no fuller than full.
         await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[{ ...position, owes: { ...owes, level: 4_294_967_295 } }]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
         expect([text(".pos .plevel .lvl b"), (document.querySelector(".pos .plevel .lb i") as HTMLElement).style.width]).toEqual(["over 4,294x", "100%"]);
@@ -188,6 +188,9 @@ describe("the margin order form, on a network", () => {
         expect([text("#mlevel b"), text("#mafter b")]).toEqual([times(owes.level), times(rests.level_after!)]);
         expect(rests.level_after).not.toBe(owes.level);
         expect([isPrice(text("#mliqnow"), owes.at!, market), isPrice(text("#mliq"), rests.at_after!, market), isPrice(text("#mliq"), owes.at!, market), text("#r-liq span")]).toEqual([true, true, false, "Liq. price"]);
+        // THE HEAD SAYS THE LIQ. PRICE ALONE: the plugin has the price a day on (the Positions row says it, with its
+        // cause), and the head, where it would stand beside the price as a second price with no word, does not draw it.
+        expect([owes.in_a_day !== null, document.querySelector("[data-drift]"), document.querySelector("#mliqnow")!.closest("div")!.textContent]).toEqual([true, null, "Liq. price" + text("#mliqnow")]);
         expect([(document.querySelector("#go") as HTMLButtonElement).disabled, text("#go")]).toEqual([false, "Sell issuer.#1"]);
         await press("#go");
         await settle();
@@ -326,11 +329,11 @@ describe("the margin order form, on a network", () => {
         // (what the plugin answered: the smallest order and no most; another figure for the purchase; neither where the loan refuses)
         expect([[sale.kind, sale.most, sale.least_order], [buy.kind, buy.most, buy.least_order], [small.kind, small.most, small.least_order, small.more! > 0n]]).toEqual([["UNDER_OPENING", null, 18n], ["UNDER_OPENING", null, 49n], ["UNDER_OPENING", null, null, true]]);
         let calls = await mount("type=limit&side=sell&price=225&amount=100", LIVE, quoting("quote-least-order"), form);
-        expect([go().disabled, text("#go"), document.querySelector("#o-most"), document.querySelector("#offers")]).toEqual([true, `Too little collateral for the smallest order (${coin(sale.least_order!, 1)})`, null, null]);
+        expect([go().disabled, text("#go"), document.querySelector("#o-most"), document.querySelector("#offers")]).toEqual([true, `Too little in margin for the smallest order (${coin(sale.least_order!, 1)})`, null, null]);
         await press("#go");
         expect(calls).toEqual([]);
         calls = await mount("type=market&side=buy&amount=100", LIVE, quoting("quote-least-order-buy"), form);
-        expect([go().disabled, text("#go"), document.querySelector("#o-most"), document.querySelector("#offers")]).toEqual([true, `Too little collateral for the smallest order (${coin(buy.least_order!, 1)})`, null, null]);
+        expect([go().disabled, text("#go"), document.querySelector("#o-most"), document.querySelector("#offers")]).toEqual([true, `Too little in margin for the smallest order (${coin(buy.least_order!, 1)})`, null, null]);
         // the loan refuses the smallest order: how much more collateral, and the press that adds it
         calls = await mount("type=limit&side=sell&price=225&amount=100", LIVE, quoting("quote-small-collateral"), form);
         expect([go().disabled, text("#go"), document.querySelector("#o-most"), document.querySelector("#offers"), (document.querySelector("#mmove") as HTMLButtonElement).disabled]).toEqual([true, `${coin(small.more!, 2)} more collateral needed`, null, null, false]);
@@ -922,7 +925,7 @@ describe("a refusal is a kind with figures: the one table", () => {
         expect(refusalSays("x", { ...none, kind: "INSUFFICIENT", most: 7n }, amount, name)!.most).toBeNull();
         // NO AMOUNT PASSES, FOR THE SMALLEST ORDER IS TOO LARGE: that sentence whatever the kind, with the smallest order
         // in the token an order's amount is counted in (no token of the refusal's), and nothing offered
-        for (const kind of ["UNDER_OPENING", "DEBT_LIMIT", "RISK_GROUP_FULL"]) expect([kind, refusalSays("x", { ...none, kind, more: 3n, least_order: 18n }, amount, name)]).toEqual([kind, { says: "Too little collateral for the smallest order (18 of null)", most: null, borrows: null, below: null, above: null, none_passes: true }]);
+        for (const kind of ["UNDER_OPENING", "DEBT_LIMIT", "RISK_GROUP_FULL"]) expect([kind, refusalSays("x", { ...none, kind, more: 3n, least_order: 18n }, amount, name)]).toEqual([kind, { says: "Too little in margin for the smallest order (18 of null)", most: null, borrows: null, below: null, above: null, none_passes: true }]);
         // (no most and no smallest order on a kind that says how much more: the kind's sentence, nothing offered)
         expect(refusalSays("x", { ...none, kind: "UNDER_OPENING", more: 3n }, amount, name)).toEqual({ says: "3 of 2 more collateral needed", most: null, borrows: null, below: null, above: null, none_passes: true });
         // (an amount passes, or the refusal is not of the amount: not said)
@@ -931,7 +934,7 @@ describe("a refusal is a kind with figures: the one table", () => {
         // are asked for whole; what is missing is an amount for reading
         const marks = (v: bigint, token: number | null, whole?: boolean) => `${v}${whole ? " whole" : ""} of ${token}`;
         expect([refusalSays("x", { ...none, kind: "BORROW_TOO_SMALL", least: 5n, token: 1 }, marks, name)!.says, refusalSays("x", { ...none, kind: "UNDER_OPENING", more: 3n, least_order: 18n }, marks, name)!.says, refusalSays("x", { ...none, kind: "UNDER_OPENING", more: 3n }, marks, name)!.says])
-            .toEqual(["The least loan is 5 whole of 1", "Too little collateral for the smallest order (18 whole of null)", "3 of 2 more collateral needed"]); // prettier-ignore
+            .toEqual(["The least loan is 5 whole of 1", "Too little in margin for the smallest order (18 whole of null)", "3 of 2 more collateral needed"]); // prettier-ignore
         // AN UNKNOWN KIND, and a refusal without a kind: the plugin's own text, never nothing; no refusal: nothing
         expect([refusalSays("a new rule of the exchange", { ...none, kind: "NOT_A_KIND_YET" }, amount, name)!.says, refusalSays("market closed", null, amount, name)!.says, refusalSays(null, null, amount, name)]).toEqual(["A new rule of the exchange", "Market closed", null]);
     });
@@ -1057,10 +1060,11 @@ describe("a transfer, on a network", () => {
         expect([typed(), document.querySelector('#mv-token [aria-pressed="true"]')?.textContent]).toEqual(["", "issuer.#2"]);
     });
 
-    it("the button is off while the dialog knows the transfer would be refused, with the reason in its line: nothing entered; more than the wallet has; what the plugin says; and nothing is sent", async () => {
+    it("the button is off while the dialog knows the transfer would be refused, with the reason in its line: more than the wallet has; what the plugin says; with nothing entered it is off and no words are said; and nothing is sent", async () => {
         const held = said<MoveQuote>("move-in-use", "marginMove");
         let calls = await mount("", LIVE, moving("move-in-use"), sheet("out", 2));
-        expect([ok().disabled, text("#dmsg")]).toEqual([true, "Enter an amount"]);
+        // (an empty field: the button is off, and the line, which is for what would be refused, says nothing)
+        expect([ok().disabled, text("#dmsg")]).toEqual([true, ""]);
         await type("#mv-amt", "189000");
         await settle();
         expect([ok().disabled, text("#dmsg"), text("#mv-avail")]).toEqual([true, "Your collateral is backing your loan", figure(held.most!, 2)]);
