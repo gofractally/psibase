@@ -8,7 +8,7 @@
 //! app's own view lists, grants and ends.
 
 use ipfs_client_plugin::__dispatcher as plugin;
-use ipfs_client_plugin::api::apps::{AppFolder, GrantRequest, Usage};
+use ipfs_client_plugin::api::apps::{AppEntry, AppFolder, GrantRequest, Place, Usage};
 use ipfs_core::{self as core, Cid, Digest};
 use psibase::AccountNumber;
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
@@ -40,6 +40,12 @@ struct Host {
     presented: Vec<(String, String)>,
     dismissed: Vec<String>,
     next: u64,
+    /// Other accounts' files, by the account's NUMBER: full path -> the content id.
+    others: BTreeMap<u64, BTreeMap<String, String>>,
+    /// Every query the plugin sent, in order.
+    asked: Vec<String>,
+    /// Where set: what the node answers (`data`) to the next query that has the first text in it.
+    forced: Option<(String, String)>,
 }
 
 fn arg(query: &str, name: &str) -> String {
@@ -86,8 +92,96 @@ impl Host {
         )
     }
 
+    /// The files of the account a query names: found by its NUMBER.
+    fn files_of(&self, account: &str) -> Option<&BTreeMap<String, String>> {
+        let number = AccountNumber::from_exact(account).unwrap();
+        if number == AccountNumber::from_exact("alice").unwrap() {
+            Some(&self.files)
+        } else {
+            self.others.get(&number.value)
+        }
+    }
+
+    /// The entries of the folder at `path` of these files, as the store
+    /// has them: a folder's id is `core::folder_id` of its entries, so it
+    /// covers everything under it.
+    fn children(&self, files: &BTreeMap<String, String>, path: &str) -> Vec<core::Entry> {
+        let prefix = format!("{path}/");
+        let names: std::collections::BTreeSet<&str> = files
+            .keys()
+            .filter_map(|file| file.strip_prefix(&prefix))
+            .map(|rest| rest.split('/').next().unwrap())
+            .collect();
+        let mut entries: Vec<core::Entry> = names
+            .into_iter()
+            .map(|name| {
+                let mut entry = self.entry(files, &format!("{prefix}{name}")).unwrap();
+                entry.name = name.to_string();
+                entry
+            })
+            .collect();
+        core::sort_entries(&mut entries);
+        entries
+    }
+
+    /// What is at `path` of these files: a file, a folder, or nothing.
+    fn entry(&self, files: &BTreeMap<String, String>, path: &str) -> Option<core::Entry> {
+        if let Some(id) = files.get(path) {
+            let cid = Cid::parse(id).unwrap();
+            return Some(core::Entry {
+                name: String::new(),
+                cid,
+                tsize: self.chunks[&cid.digest].len() as u64,
+                kind: core::FILE,
+                encoding: core::PLAIN,
+            });
+        }
+        let entries = self.children(files, path);
+        if entries.is_empty() {
+            return None;
+        }
+        let (cid, tsize) = core::folder_id(&entries);
+        Some(core::Entry {
+            name: String::new(),
+            cid,
+            tsize,
+            kind: core::FOLDER,
+            encoding: core::PLAIN,
+        })
+    }
+
+    /// A file in ANOTHER account's files (no transaction of alice's puts it there).
+    fn put_of(&mut self, account: &str, path: &str, bytes: &[u8]) {
+        let cid = Cid::of_chunk(bytes);
+        self.chunks.insert(cid.digest, bytes.to_vec());
+        self.others
+            .entry(AccountNumber::from_exact(account).unwrap().value)
+            .or_default()
+            .insert(path.to_string(), cid.to_string());
+    }
+
     fn query(&self, query: &str) -> String {
-        let data = if query.contains("appFolder(") {
+        let data = if let Some((_, data)) = self
+            .forced
+            .as_ref()
+            .filter(|(marker, _)| query.contains(marker))
+        {
+            data.clone()
+        } else if query.contains(" ids(") {
+            // Each place is looked up where it is asked: the answers are in the order of the question.
+            let answers: Vec<String> = query
+                .split("{account: \"")
+                .skip(1)
+                .map(|place| {
+                    let account = place.split('"').next().unwrap();
+                    let path = arg(place, "path");
+                    self.files_of(account)
+                        .and_then(|files| self.entry(files, &path))
+                        .map_or("null".to_string(), |entry| format!(r#""{}""#, entry.cid))
+                })
+                .collect();
+            format!(r#"{{"ids":[{}]}}"#, answers.join(","))
+        } else if query.contains("appFolder(") {
             assert_eq!(arg(query, "user"), "alice");
             format!(r#"{{"appFolder":{}}}"#, self.folder(&arg(query, "app")))
         } else if query.contains("appFolders(") {
@@ -126,7 +220,7 @@ impl Host {
         } else if query.contains("resolve(") {
             let account = arg(query, "account");
             let path = arg(query, "path");
-            match self.files.get(&path).filter(|_| account == "alice") {
+            match self.files_of(&account).and_then(|files| files.get(&path)) {
                 Some(handle) => format!(
                     r#"{{"resolve":{{"kind":"file","handle":"{handle}","contentType":"application/octet-stream","encoding":""}}}}"#
                 ),
@@ -134,15 +228,32 @@ impl Host {
             }
         } else if query.contains("folder(") {
             let path = arg(query, "path");
-            let prefix = format!("{path}/");
-            let entries: Vec<String> = self.files.keys().filter_map(|file| file.strip_prefix(&prefix)).filter(|name| !name.contains('/')).map(|name| format!(r#"{{"name":"{name}","kind":"file","size":3,"contentType":"","handle":"","encoding":""}}"#)).collect();
-            if entries.is_empty() {
-                r#"{"folder":null}"#.to_string()
-            } else {
-                format!(
-                    r#"{{"folder":{{"id":"x","hasNextPage":false,"endCursor":"","entries":[{}]}}}}"#,
-                    entries.join(",")
-                )
+            let files = self.files_of(&arg(query, "account"));
+            match files
+                .and_then(|files| self.entry(files, &path))
+                .filter(|entry| entry.kind == core::FOLDER)
+            {
+                None => r#"{"folder":null}"#.to_string(),
+                Some(folder) => {
+                    let entries: Vec<String> = self
+                        .children(files.unwrap(), &path)
+                        .iter()
+                        .map(|entry| {
+                            format!(
+                                r#"{{"name":"{}","kind":"{}","size":{},"contentType":"","handle":"{}","encoding":""}}"#,
+                                entry.name,
+                                if entry.kind == core::FILE { "file" } else { "folder" },
+                                entry.tsize,
+                                entry.cid
+                            )
+                        })
+                        .collect();
+                    format!(
+                        r#"{{"folder":{{"id":"{}","hasNextPage":false,"endCursor":"","entries":[{}]}}}}"#,
+                        folder.cid,
+                        entries.join(",")
+                    )
+                }
             }
         } else if query.contains("have(") {
             r#"{"have":[]}"#.to_string()
@@ -259,7 +370,9 @@ impl Host {
                                 .unwrap()
                                 .request
                         };
-                        let answer = self.query(&String::from_utf8(request.body).unwrap());
+                        let text = String::from_utf8(request.body).unwrap();
+                        let answer = self.query(&text);
+                        self.asked.push(text);
                         psio::to_pssz(&Stamped {
                             body: answer.into_bytes(),
                             block: Some(Stamp {
@@ -419,6 +532,58 @@ impl Host {
             .iter()
             .filter(|(handle, _, _)| *handle == tx)
             .map(|(_, how, action)| (*how, action.method.clone()))
+            .collect()
+    }
+    fn list(&mut self, app: &str, path: &str) -> Option<Vec<AppEntry>> {
+        psio::from_pssz(
+            &self
+                .app(app, "app_list", psio::to_pssz(&(path.to_string(),)))
+                .unwrap(),
+        )
+        .unwrap()
+    }
+    fn list_of(
+        &mut self,
+        app: &str,
+        account: &str,
+        path: &str,
+    ) -> Result<Option<Vec<AppEntry>>, String> {
+        self.app(
+            app,
+            "app_list_of",
+            psio::to_pssz(&(account.to_string(), path.to_string())),
+        )
+        .map(|answer| psio::from_pssz(&answer).unwrap())
+    }
+    /// `app_ids_of`, the places as (account, path).
+    fn ids_of(
+        &mut self,
+        app: &str,
+        places: &[(&str, &str)],
+    ) -> Result<Vec<Option<[u8; 36]>>, String> {
+        let places: Vec<Place> = places
+            .iter()
+            .map(|(account, path)| Place {
+                account: account.to_string(),
+                path: path.to_string(),
+            })
+            .collect();
+        self.app(app, "app_ids_of", psio::to_pssz(&(places,)))
+            .map(|answer| psio::from_pssz(&answer).unwrap())
+    }
+    fn id_of(&mut self, app: &str, account: &str, path: &str) -> Result<Option<[u8; 36]>, String> {
+        self.app(
+            app,
+            "app_id_of",
+            psio::to_pssz(&(account.to_string(), path.to_string())),
+        )
+        .map(|answer| psio::from_pssz(&answer).unwrap())
+    }
+    /// The queries sent since `from` that ask for the ids of places.
+    fn id_queries(&self, from: usize) -> Vec<&String> {
+        self.asked[from..]
+            .iter()
+            .filter(|query| query.contains(" ids("))
             .collect()
     }
     fn read(&mut self, app: &str, path: &str) -> Option<Vec<u8>> {
@@ -958,5 +1123,480 @@ fn a_joined_write_or_remove_names_only_the_calling_apps_own_folder_whatever_path
     assert_eq!(
         host.read("shop", "settings.dat").as_deref(),
         Some(&b"the shop's"[..])
+    );
+}
+
+// ---- content ids (gofractally/psibase#2914) ----
+
+/// The id the store has for a file of these bytes, in binary.
+fn id_of_bytes(bytes: &[u8]) -> [u8; 36] {
+    Cid::of_chunk(bytes).to_bytes()
+}
+
+/// An account whose name is hashed, as it is written: the text of its number.
+const HASHED: &str = "#lahl5g6q6hxia";
+
+#[test]
+fn a_list_carries_the_content_id_of_each_file_and_each_folder() {
+    let mut host = Host::start();
+    host.grants.insert("shop".into(), 10_000);
+    host.write("shop", "a.dat", b"the first").unwrap();
+    host.write("shop", "parts/one", b"part one").unwrap();
+    let top = host.list("shop", "").unwrap();
+    assert_eq!(
+        top.iter()
+            .map(|e| (e.name.as_str(), e.kind.as_str(), e.size))
+            .collect::<Vec<_>>(),
+        // (A folder's size is the bytes of everything under it, its own block included.)
+        vec![
+            ("a.dat", "file", 9),
+            (
+                "parts",
+                "folder",
+                host.entry(&host.files, "/apps/shop/parts").unwrap().tsize
+            )
+        ]
+    );
+    // A file's id: the id of its bytes, whose last 32 bytes are their SHA-256.
+    assert_eq!(top[0].id, id_of_bytes(b"the first"));
+    assert_eq!(top[0].id[..4], [1, 0x55, 0x12, 0x20]);
+    assert_eq!(top[0].id[4..], core::sha256(b"the first"));
+    // A folder's id: the id of the folder as stored (a node, not a chunk), and not a file's.
+    let parts = host.entry(&host.files, "/apps/shop/parts").unwrap().cid;
+    assert_eq!(top[1].id, parts.to_bytes());
+    assert_eq!(top[1].id[..4], [1, 0x70, 0x12, 0x20]);
+    assert_ne!(top[1].id, id_of_bytes(b"part one"));
+    // The folder's own list: its file, with that file's id.
+    let inside = host.list("shop", "parts").unwrap();
+    assert_eq!(inside.len(), 1);
+    assert_eq!(inside[0].id, id_of_bytes(b"part one"));
+    // An entry the node names by something that is not a content id is a fault, not an entry.
+    host.forced = Some((
+        "folder(".into(),
+        r#"{"folder":{"id":"x","hasNextPage":false,"endCursor":"","entries":[{"name":"a.dat","kind":"file","size":9,"contentType":"","handle":"not-an-id","encoding":""}]}}"#.into(),
+    ));
+    assert!(host
+        .app("shop", "app_list", psio::to_pssz(&(String::new(),)))
+        .unwrap_err()
+        .contains("not a content id"));
+}
+
+#[test]
+fn a_folders_id_is_another_when_a_file_two_levels_down_changes_and_the_same_when_nothing_under_it_does(
+) {
+    let mut host = Host::start();
+    host.grants.insert("mail".into(), 10_000);
+    host.write("mail", "kept/2026/letter", b"first text")
+        .unwrap();
+    host.write("mail", "kept/index", b"index").unwrap();
+    host.write("mail", "drafts/one", b"draft").unwrap();
+    let ids = |host: &mut Host| -> Vec<[u8; 36]> {
+        host.ids_of(
+            "mail",
+            &[
+                ("alice", ""),
+                ("alice", "kept"),
+                ("alice", "kept/2026"),
+                ("alice", "kept/2026/letter"),
+                ("alice", "kept/index"),
+                ("alice", "drafts"),
+            ],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|id| id.expect("there"))
+        .collect()
+    };
+    let before = ids(&mut host);
+    // The list of the top says the same id for `kept` as the question by place.
+    let listed = host.list("mail", "").unwrap();
+    let kept = listed.iter().find(|e| e.name == "kept").unwrap();
+    assert_eq!((kept.kind.as_str(), kept.id), ("folder", before[1]));
+
+    // A file OUTSIDE `kept` changes: the top's id is another; `kept`'s and everything under it are the same.
+    host.write("mail", "drafts/one", b"draft, again").unwrap();
+    let outside = ids(&mut host);
+    assert_ne!(outside[0], before[0], "the app's folder changed");
+    assert_ne!(outside[5], before[5], "drafts changed");
+    assert_eq!(outside[1..5], before[1..5], "nothing under kept changed");
+
+    // The same bytes written again two levels down: nothing changed, and no id did.
+    host.write("mail", "kept/2026/letter", b"first text")
+        .unwrap();
+    assert_eq!(ids(&mut host), outside);
+
+    // The file two levels down changes: `kept`'s id is another, and so is every folder above the file.
+    host.write("mail", "kept/2026/letter", b"second text")
+        .unwrap();
+    let after = ids(&mut host);
+    assert_ne!(after[1], outside[1], "kept: a file two levels down changed");
+    assert_ne!(after[2], outside[2], "kept/2026");
+    assert_eq!(after[3], id_of_bytes(b"second text"));
+    assert_ne!(after[0], outside[0]);
+    // What did not change under it keeps its id; so does the folder beside it.
+    assert_eq!(after[4], outside[4], "kept/index");
+    assert_eq!(after[5], outside[5], "drafts");
+    let listed = host.list("mail", "").unwrap();
+    let kept = listed.iter().find(|e| e.name == "kept").unwrap();
+    assert_eq!(kept.id, after[1]);
+
+    // Back to the first bytes: the first id again (an id is of the content, not of the write).
+    host.write("mail", "kept/2026/letter", b"first text")
+        .unwrap();
+    assert_eq!(ids(&mut host)[1], before[1]);
+}
+
+#[test]
+fn ids_are_answered_in_the_order_asked_with_misses_and_repeats_in_one_request() {
+    let mut host = Host::start();
+    host.grants.insert("mail".into(), 10_000);
+    host.write("mail", "out/a", b"letter a").unwrap();
+    host.write("mail", "out/b", b"letter b").unwrap();
+    host.put_of("bob", "/apps/mail/out/a", b"bob's a");
+    host.put_of("bob", "/apps/shop/secret", b"shop's");
+    let folder = host.entry(&host.files, "/apps/mail/out").unwrap().cid;
+    let from = host.asked.len();
+    let answer = host
+        .ids_of(
+            "mail",
+            &[
+                ("alice", "out/b"),
+                ("bob", "out/a"),
+                ("alice", "out/missing"),
+                ("alice", "out/a"),
+                ("carol", "out/a"),
+                ("alice", "out/b"),
+                ("alice", "out"),
+                ("bob", "out/b"),
+                ("alice", "out/a"),
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        answer,
+        vec![
+            Some(id_of_bytes(b"letter b")),
+            Some(id_of_bytes(b"bob's a")),
+            None,
+            Some(id_of_bytes(b"letter a")),
+            // (An account with no files: nothing is there.)
+            None,
+            // Asked twice, answered twice.
+            Some(id_of_bytes(b"letter b")),
+            // A folder is answered by its id.
+            Some(folder.to_bytes()),
+            None,
+            Some(id_of_bytes(b"letter a")),
+        ]
+    );
+    // ONE request to the node, for the ids alone: no file was read, no folder listed.
+    assert_eq!(host.id_queries(from).len(), 1, "{:?}", &host.asked[from..]);
+    assert_eq!(host.asked.len(), from + 1, "{:?}", &host.asked[from..]);
+
+    // One place: the same answers.
+    assert_eq!(
+        host.id_of("mail", "bob", "out/a").unwrap(),
+        Some(id_of_bytes(b"bob's a"))
+    );
+    assert_eq!(host.id_of("mail", "bob", "out/none").unwrap(), None);
+    assert_eq!(host.asked.len(), from + 3);
+    // No places: no answers, and nothing to ask the node.
+    assert_eq!(host.ids_of("mail", &[]).unwrap(), vec![]);
+    assert_eq!(host.asked.len(), from + 3);
+}
+
+#[test]
+fn a_place_that_cannot_be_one_refuses_the_whole_call_and_nothing_is_asked_or_answered() {
+    let mut host = Host::start();
+    host.grants.insert("mail".into(), 10_000);
+    host.write("mail", "out/a", b"letter a").unwrap();
+    host.put_of("bob", "/apps/shop/secret", b"shop's");
+    let from = host.asked.len();
+    let seventeen = ["n"; 17].join("/");
+    for (bad, why) in [
+        (("alice", "../shop/secret"), ". or .."),
+        (("alice", "out/./a"), ". or .."),
+        (("bob", "out/../../shop/secret"), ". or .."),
+        (("alice", seventeen.as_str()), "at most 16 names"),
+        (("Not An Account", "out/a"), "is not an account"),
+        (("", "out/a"), "is not an account"),
+    ] {
+        // The place that cannot be one is among places that are there: none of them is answered.
+        let refusal = host
+            .ids_of("mail", &[("alice", "out/a"), bad, ("alice", "out/a")])
+            .unwrap_err();
+        assert!(refusal.contains(why), "{bad:?}: {refusal}");
+        assert!(refusal.contains("place 2"), "{bad:?}: {refusal}");
+        // The same for one place, and for a list of another account's folder.
+        assert!(
+            host.id_of("mail", bad.0, bad.1).unwrap_err().contains(why),
+            "{bad:?}"
+        );
+        assert!(
+            host.list_of("mail", bad.0, bad.1)
+                .unwrap_err()
+                .contains(why),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(
+        host.asked.len(),
+        from,
+        "nothing was asked of the node: {:?}",
+        &host.asked[from..]
+    );
+    // (The places that are there, alone: answered.)
+    assert_eq!(
+        host.ids_of("mail", &[("alice", "out/a")]).unwrap(),
+        vec![Some(id_of_bytes(b"letter a"))]
+    );
+}
+
+#[test]
+fn at_most_64_places_a_call_and_more_is_refused_not_cut() {
+    let mut host = Host::start();
+    host.grants.insert("mail".into(), 10_000);
+    host.write("mail", "out/a", b"letter a").unwrap();
+    let paths: Vec<String> = (0..65).map(|i| format!("out/{i}")).collect();
+    let mut places: Vec<(&str, &str)> = paths.iter().map(|path| ("alice", path.as_str())).collect();
+    places[63] = ("alice", "out/a");
+    let from = host.asked.len();
+    // 64: answered, each at its place, in one request.
+    let answer = host.ids_of("mail", &places[..64]).unwrap();
+    assert_eq!(answer.len(), 64);
+    assert_eq!(answer[63], Some(id_of_bytes(b"letter a")));
+    assert!(answer[..63].iter().all(Option::is_none));
+    assert_eq!(host.asked.len(), from + 1);
+    // 65: refused, the first 64 not answered and nothing asked.
+    let refusal = host.ids_of("mail", &places).unwrap_err();
+    assert!(refusal.contains("at most 64"), "{refusal}");
+    assert_eq!(host.asked.len(), from + 1);
+}
+
+#[test]
+fn an_account_whose_name_is_hashed_is_the_account_of_a_place_and_of_a_list() {
+    let mut host = Host::start();
+    let hashed = AccountNumber::from_exact(HASHED).unwrap();
+    assert!(hashed.is_hashed() && hashed.to_string() == HASHED);
+    host.put_of(HASHED, "/apps/mail/out/a", b"from the hashed");
+    host.put_of(
+        HASHED,
+        "/apps/mail/out/#lahl5g6q6hxib",
+        b"to another hashed",
+    );
+    host.put_of("bob", "/apps/mail/out/a", b"bob's a");
+    let from = host.asked.len();
+    assert_eq!(
+        host.ids_of(
+            "mail",
+            &[
+                (HASHED, "out/a"),
+                ("bob", "out/a"),
+                (HASHED, "out/#lahl5g6q6hxib"),
+                (HASHED, "out/missing"),
+            ]
+        )
+        .unwrap(),
+        vec![
+            Some(id_of_bytes(b"from the hashed")),
+            Some(id_of_bytes(b"bob's a")),
+            Some(id_of_bytes(b"to another hashed")),
+            None
+        ]
+    );
+    // The account goes to the node as the text of its number, whole (the node reads the number from it).
+    let query = host.id_queries(from)[0].clone();
+    assert_eq!(
+        query
+            .matches(&format!(r#"{{account: "{HASHED}", path: "#))
+            .count(),
+        3,
+        "{query}"
+    );
+    assert_eq!(
+        host.id_of("mail", HASHED, "out/a").unwrap(),
+        Some(id_of_bytes(b"from the hashed"))
+    );
+    let listed = host.list_of("mail", HASHED, "out").unwrap().unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|e| (e.name.as_str(), e.id))
+            .collect::<Vec<_>>(),
+        vec![
+            ("#lahl5g6q6hxib", id_of_bytes(b"to another hashed")),
+            ("a", id_of_bytes(b"from the hashed")),
+        ]
+    );
+    // A `#` with something that is no number's text after it is not an account.
+    assert!(host
+        .id_of("mail", "#not a number", "out/a")
+        .unwrap_err()
+        .contains("is not an account"));
+}
+
+#[test]
+fn another_accounts_folder_of_the_same_app_is_listed_with_ids_and_a_file_or_nothing_is_none() {
+    let mut host = Host::start();
+    host.put_of("bob", "/apps/mail/out/a", b"bob's a");
+    host.put_of("bob", "/apps/mail/out/deep/b", b"bob's b");
+    host.put_of("bob", "/apps/shop/secret", b"shop's");
+    let top = host.list_of("mail", "bob", "").unwrap().unwrap();
+    let files = host.others[&AccountNumber::from_exact("bob").unwrap().value].clone();
+    assert_eq!(
+        top.iter()
+            .map(|e| (e.name.as_str(), e.kind.as_str(), e.id))
+            .collect::<Vec<_>>(),
+        vec![(
+            "out",
+            "folder",
+            host.entry(&files, "/apps/mail/out").unwrap().cid.to_bytes()
+        )]
+    );
+    let out = host.list_of("mail", "bob", "out").unwrap().unwrap();
+    assert_eq!(
+        out.iter()
+            .map(|e| (e.name.as_str(), e.kind.as_str(), e.size, e.id))
+            .collect::<Vec<_>>(),
+        vec![
+            ("a", "file", 7, id_of_bytes(b"bob's a")),
+            (
+                "deep",
+                "folder",
+                host.entry(&files, "/apps/mail/out/deep").unwrap().tsize,
+                host.entry(&files, "/apps/mail/out/deep")
+                    .unwrap()
+                    .cid
+                    .to_bytes()
+            ),
+        ]
+    );
+    // No such folder; a path that names a file; an account with no files: none.
+    assert_eq!(host.list_of("mail", "bob", "nothing").unwrap(), None);
+    assert_eq!(host.list_of("mail", "bob", "out/a").unwrap(), None);
+    assert_eq!(host.list_of("mail", "carol", "").unwrap(), None);
+}
+
+#[test]
+fn the_folder_is_the_calling_apps_by_the_hosts_word_whatever_place_is_named() {
+    let mut host = Host::start();
+    host.grants.insert("shop".into(), 10_000);
+    host.write("shop", "settings.dat", b"sealed bytes").unwrap();
+    host.put_of("bob", "/apps/shop/settings.dat", b"bob's shop");
+    host.put_of("bob", "/apps/thief/settings.dat", b"bob's thief");
+    // The app itself: there.
+    assert_eq!(
+        host.ids_of(
+            "shop",
+            &[("alice", "settings.dat"), ("bob", "settings.dat")]
+        )
+        .unwrap(),
+        vec![
+            Some(id_of_bytes(b"sealed bytes")),
+            Some(id_of_bytes(b"bob's shop"))
+        ]
+    );
+    // ANOTHER APP names the same places: they are places of ITS folder, where shop's files are not.
+    let from = host.asked.len();
+    assert_eq!(
+        host.ids_of(
+            "thief",
+            &[
+                ("alice", "settings.dat"),
+                ("bob", "settings.dat"),
+                ("alice", "")
+            ]
+        )
+        .unwrap(),
+        vec![None, Some(id_of_bytes(b"bob's thief")), None]
+    );
+    assert_eq!(host.id_of("thief", "alice", "settings.dat").unwrap(), None);
+    assert_eq!(host.list_of("thief", "alice", "").unwrap(), None);
+    assert_eq!(
+        host.list_of("thief", "bob", "")
+            .unwrap()
+            .unwrap()
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        vec![id_of_bytes(b"bob's thief")]
+    );
+    // Every path the node was asked about is under apps/thief.
+    assert!(host.asked.len() > from);
+    for query in &host.asked[from..] {
+        assert!(!query.contains("shop"), "{query}");
+        assert_eq!(
+            query.matches(r#"path: "/apps/thief"#).count(),
+            query.matches("path: ").count(),
+            "{query}"
+        );
+    }
+    // No way out of it by a path, for any of the three.
+    assert!(host
+        .ids_of("thief", &[("alice", "../shop/settings.dat")])
+        .unwrap_err()
+        .contains(". or .."));
+    assert!(host
+        .id_of("thief", "alice", "../shop/settings.dat")
+        .unwrap_err()
+        .contains(". or .."));
+    assert!(host
+        .list_of("thief", "alice", "../shop")
+        .unwrap_err()
+        .contains(". or .."));
+    // A view is not an app: the Files page itself has no app's folder to ask about.
+    let place = vec![Place {
+        account: "alice".into(),
+        path: "settings.dat".into(),
+    }];
+    for (method, body) in [
+        ("app_ids_of", psio::to_pssz(&(place,))),
+        (
+            "app_id_of",
+            psio::to_pssz(&("alice".to_string(), "settings.dat".to_string())),
+        ),
+        (
+            "app_list_of",
+            psio::to_pssz(&("alice".to_string(), String::new())),
+        ),
+    ] {
+        assert!(
+            host.view(method, body)
+                .unwrap_err()
+                .contains("that app's own plugin"),
+            "{method}"
+        );
+    }
+}
+
+#[test]
+fn what_the_node_answers_about_ids_is_checked_and_a_bad_answer_is_a_fault_not_a_miss() {
+    let mut host = Host::start();
+    host.grants.insert("mail".into(), 10_000);
+    host.write("mail", "out/a", b"letter a").unwrap();
+    let places = [("alice", "out/a"), ("alice", "out/b")];
+    for (answer, why) in [
+        // Fewer answers than places, and more.
+        (
+            r#"{"ids":["bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy"]}"#,
+            "does not match the question",
+        ),
+        (r#"{"ids":[null,null,null]}"#, "does not match the question"),
+        // Something that is not a content id.
+        (r#"{"ids":["out/a",null]}"#, "not a content id"),
+        (r#"{"ids":["",null]}"#, "not a content id"),
+        (r#"{"ids":[7,null]}"#, "not a content id"),
+        // No list at all.
+        (r#"{"ids":null}"#, "does not match the question"),
+        (r#"{"other":[null,null]}"#, "does not match the question"),
+    ] {
+        host.forced = Some((" ids(".into(), answer.into()));
+        let refusal = host.ids_of("mail", &places).unwrap_err();
+        assert!(refusal.contains(why), "{answer}: {refusal}");
+    }
+    host.forced = None;
+    assert_eq!(
+        host.ids_of("mail", &places).unwrap(),
+        vec![Some(id_of_bytes(b"letter a")), None]
     );
 }
