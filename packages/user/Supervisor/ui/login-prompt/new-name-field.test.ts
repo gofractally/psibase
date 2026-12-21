@@ -12,7 +12,8 @@
 // Held here, ON THE ELEMENTS THE PROMPT DRAWS: its one text field says what the library has such a field say
 // (common-lib quiet-field.ts), has no `name`, has none of a manager's words in its id, its placeholder, what a
 // screen reader is told or any label of the form, has an example for a placeholder that the form itself takes as
-// the name of an account to make; and the field is left as the key's step takes the form's place.
+// the name of an account to make; no label element and nothing empty is drawn where a label would be; and the field is
+// left as the key's step takes the form's place.
 //
 // What a real password manager draws is not something happy-dom has, and no engine here is Safari.
 import { act, createElement } from "react";
@@ -21,6 +22,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } from "../../../CommonApi/common/packages/common-lib/src/quiet-field";
 import { CreatePrompt } from "../../../Host/LoginPrompt/ui/src/create-prompt";
+import { useAppForm } from "../../../../shared-ui/components/form/app-form";
 
 /** What the prompt's hooks were asked: the accounts it had made. */
 const asked = vi.hoisted(() => ({ made: [] as string[] }));
@@ -44,11 +46,11 @@ vi.mock("@shared/components/branded-glowing-card", async () => {
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: Root | null = null;
-const draw = async () => {
+const draw = async (what: Parameters<typeof createElement>[0] = CreatePrompt, props: Record<string, unknown> = {}) => {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
-    await act(async () => root!.render(createElement(CreatePrompt)));
+    await act(async () => root!.render(createElement(what, props)));
 };
 afterEach(async () => {
     await act(async () => root?.unmount());
@@ -108,6 +110,52 @@ describe("the field that takes the name a new account is to have", () => {
         await create();
         expect(asked.made).toEqual([example]);
         expect(document.querySelector<HTMLElement>("#save-key")?.dataset.for).toBe(example);
+    });
+});
+
+// THE SHARED TEXT FIELD (shared-ui components/form/internal/text-field.tsx) DREW A LABEL WHETHER OR NOT IT WAS GIVEN ONE:
+// with none given, an empty <label> in a row of its own, and the row's gap above the field. This field is given none
+// (what a name may be is said above it), so the prompt showed that empty row.
+describe("the field has no label of its own, and nothing empty stands where one would be", () => {
+    /** Every element drawn BEFORE the field inside the form: the earlier siblings of the field and of each box around it. */
+    const before = () => {
+        const found: Element[] = [];
+        for (let at: Element = field(); at.tagName !== "FORM"; at = at.parentElement!) for (let earlier = at.previousElementSibling; earlier; earlier = earlier.previousElementSibling) found.push(earlier);
+        return found;
+    };
+    /** Whether an element shows a person anything: words, a control or a picture. */
+    const shows = (one: Element) => (one.textContent ?? "").trim() !== "" || one.matches("input, textarea, select, button, img, svg") || one.querySelector("input, textarea, select, button, img, svg") !== null;
+
+    it("has no label element drawn in the form", async () => {
+        await draw();
+        expect(document.querySelectorAll("form label")).toHaveLength(0);
+    });
+    it("has nothing empty drawn before it in the form: what stands above the field says something", async () => {
+        await draw();
+        expect(before().length).toBeGreaterThan(0);
+        expect(before().filter((one) => !shows(one)).map((one) => one.outerHTML)).toEqual([]);
+    });
+});
+
+// (The other side of the same change, on the shared field drawn by itself in a form of one field: a label that IS given
+// is drawn, once, above the field. Every other caller of the shared field gives one.)
+describe("the shared text field with a label given", () => {
+    const Labelled = ({ label }: { label?: string }) => {
+        const form = useAppForm({ defaultValues: { one: "" } });
+        return createElement("form", null, createElement(form.AppField, { name: "one", children: (one: { TextField: (props: { label?: string }) => ReturnType<typeof createElement> }) => createElement(one.TextField, { label }) } as never));
+    };
+    it("draws the label, once, before the field", async () => {
+        await draw(Labelled, { label: "Private key" });
+        const drawn = [...document.querySelectorAll("form label")];
+        expect(drawn.map((label) => label.textContent)).toEqual(["Private key"]);
+        expect(drawn[0].compareDocumentPosition(field()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+    it("draws no label and nothing at all before the field when none is given", async () => {
+        await draw(Labelled);
+        expect(document.querySelectorAll("form label")).toHaveLength(0);
+        let earlier = 0;
+        for (let at: Element = field(); at.tagName !== "FORM"; at = at.parentElement!) for (let one = at.previousElementSibling; one; one = one.previousElementSibling) earlier++;
+        expect(earlier).toBe(0);
     });
 });
 
