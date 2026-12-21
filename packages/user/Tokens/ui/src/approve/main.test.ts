@@ -21,6 +21,8 @@ const lib = vi.hoisted(() => ({
     asked: [] as string[],
 }));
 
+// (The page is played as a frame of Home's, where it stays: `onlyInHome` answers false. That it hands the tab to Home
+// at the top of a tab, and starts nothing there, is entry.test.ts, with the library's own `onlyInHome`.)
 vi.mock("@psibase/common-lib", () => {
     const state = { status: "ready", user: "alice" };
     const call = (method: string) => {
@@ -28,6 +30,7 @@ vi.mock("@psibase/common-lib", () => {
         return Promise.reject(new Error("no call is expected"));
     };
     return {
+        onlyInHome: () => false,
         clientPlugin: () => ({
             state: () => state,
             onState: (handler: (s: typeof state) => void) => (handler(state), () => {}),

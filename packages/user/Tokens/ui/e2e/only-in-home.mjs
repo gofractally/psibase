@@ -10,10 +10,14 @@
 //   4. A LINK FROM THE WALLET TO ANOTHER APP (a payment request of that app's, declined: the page's one link back to
 //      the app's own site): the Wallet's page moves nobody, the press is handed to Home, and Home shows that app at
 //      the place the link names, in the same tab;
-//   5. somebody who is NOT signed in types the Wallet's address: no page of the Wallet is drawn for them there;
-//   6. after "Sign out" in Home, the Wallet's own address names nobody (gofractally/psibase#2831's open half, as
+//   5. THE QUESTION'S SHEET (`/approve.html`), its own address typed: a page at its own address like any other. The
+//      tab ends at Home at the same place; at the top of the tab the sheet changed nothing of its page (what its
+//      file shows before any line of it runs is all there was), made no frame and asked nobody; in Home nothing of
+//      a request is shown for an id nobody stored;
+//   6. somebody who is NOT signed in types the Wallet's address: no page of the Wallet is drawn for them there;
+//   7. after "Sign out" in Home, the Wallet's own address names nobody (gofractally/psibase#2831's open half, as
 //      far as the page goes: it does not draw there; the session at the Wallet's host is the host's);
-//   7. nothing was said in error on the page's console.
+//   8. nothing was said in error on the page's console.
 //
 //   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<ca.pem> node only-in-home.mjs <port>
 //
@@ -36,8 +40,10 @@ console.log(`only-in-home.mjs on ${root}: ${kindOf(A)}`);
 const errors = [];
 /**
  * WHAT THE WALLET'S OWN DOCUMENT DID AS THE TOP OF A TAB, said by the document itself from before its first line
- * ran: that it was loaded there, anything added under `#root` (drawn), any frame made. And what it asked: every
- * request of the kinds a page asks with, made while it was the tab's document.
+ * ran: that it was loaded there, anything added under `#root` (drawn), anything of its body shown, hidden or
+ * otherwise changed by a script (an attribute of an element under `<body>`: the question's sheet is drawn that
+ * way, its parts being in its file; the file's own reading makes no such change), any frame made. And what it
+ * asked: every request of the kinds a page asks with, made while it was the tab's document.
  */
 const watch = async (p, which) => {
     const seen = { loaded: 0, drew: [], frames: 0, asked: [] };
@@ -54,12 +60,15 @@ const watch = async (p, which) => {
         say("loaded");
         new MutationObserver((records) => {
             for (const record of records)
-                for (const node of record.addedNodes) {
-                    if (node.nodeType !== 1) continue;
-                    if (node.tagName === "IFRAME" || node.querySelector?.("iframe")) say("frame");
-                    if (node.closest?.("#root") && node.id !== "root") say("drew", node.tagName);
-                }
-        }).observe(document, { childList: true, subtree: true });
+                if (record.type === "attributes") {
+                    if (record.target.closest?.("body")) say("drew", `${record.target.id || record.target.tagName}[${record.attributeName}]`);
+                } else
+                    for (const node of record.addedNodes) {
+                        if (node.nodeType !== 1) continue;
+                        if (node.tagName === "IFRAME" || node.querySelector?.("iframe")) say("frame");
+                        if (node.closest?.("#root") && node.id !== "root") say("drew", node.tagName);
+                    }
+        }).observe(document, { childList: true, attributes: true, subtree: true });
     });
     const tab = p.page;
     const walletIsTop = () => {
@@ -186,6 +195,24 @@ await step(p, `A LINK FROM THE WALLET TO ANOTHER APP: ${OTHER} asks to be paid a
     check(p.context.pages().length === tabs, `${p.context.pages().length - tabs} tab(s) were opened`);
     await page.screenshot({ path: `${shots}/link-to-another-app.png` });
     return `${is.href} → ${page.url()}`;
+});
+
+await step(p, "THE QUESTION'S SHEET, its own address typed (for a request nobody made): the tab ends at Home at the same place; at its own address the sheet changed nothing of its page, made no frame and asked nobody; in Home nothing of a request is shown", async () => {
+    seen.loaded = 0;
+    // (An id of the right form that the Wallet's plugin never stored, and the account the tab is entered as.)
+    const typed = `/approve.html?request=${"5e".repeat(16)}&user=${A}`;
+    await page.goto(`${APP}${typed}`).catch(() => {});
+    const want = `${HOME}/@tokens${typed}`;
+    await until("the tab's address", () => page.url() === want || `at ${page.url()}, not ${want}`);
+    // Home shows the sheet's address in a frame of its own page; the sheet there says what it knows, which is nothing.
+    const sheet = () => page.frames().find((f) => f.parentFrame() === page.mainFrame() && !f.isDetached() && f.url() === `${APP}${typed}`);
+    await until("the sheet in a frame of Home's page", () => !!sheet() || `the frames: ${page.frames().map((f) => f.url()).join(", ")}`);
+    await sheet().getByText("This request is not known here").waitFor({ timeout: T });
+    const says = (await sheet().locator("body").innerText()).replace(/\s+/g, " ").trim();
+    check(!/Approve|Decline|100\.0000|balance/i.test(says), `the sheet shows more than that it knows no such request: ${says}`);
+    check(new URL(page.url()).host === `home.${root}`, `the tab is at ${page.url()}`);
+    await page.screenshot({ path: `${shots}/sheet-typed.png` });
+    return `${APP}${typed} → ${page.url()}; in Home: "${says.slice(0, 90)}"; ${quiet(seen)}`;
 });
 
 const v = await person(DESK);
