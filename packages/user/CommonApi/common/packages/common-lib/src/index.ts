@@ -42,4 +42,4 @@ export { type AppNotice, type Badge, type BadgeChannel, type BadgeFollower, type
 // An account's name as its number and back (psibase::AccountNumber). A page that must not depend on the chain's copy of this library imports the file by its path.
 export { accountName, accountNumber } from "./account-number";
 // Whether what a press lands on has stood still: a page that asks a person to decide takes a press on a button only when its buttons have stood where they are for a time (standing.ts).
-export { type Standing, type StandingButton, type StandingParts, type StandingWindow, standing, standingParts } from "./standing";
+export { type Standing, type StandingButton, type StandingParts, type StandingWindow, STANDING_MS, standing, standingParts } from "./standing";
