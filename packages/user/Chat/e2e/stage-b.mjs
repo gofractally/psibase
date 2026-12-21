@@ -1,7 +1,12 @@
-// stage-b.mjs: Chat's stages A and B (and D as far as the mailbox carries it) in a headless Chromium, through
-// the Home dock, against the scratch chain (~/agents/app/forum-build/chat/notes/README.md; chain-up.sh).
+// stage-b.mjs: Chat's stages A and B (and D as far as the mailbox carries it), through Home.
 //
-//   /opt/homebrew/opt/node@22/bin/node packages/user/Chat/e2e/stage-b.mjs
+// NOT PORTED YET, AND NOT RUN SINCE THE PAGE MOVED TO LIVE QUERIES: the steps below are still written for the
+// scratch chain this walk was made on (its sign-in pages, its dock's sheets, reads of the chain by somebody who is
+// not signed in). What it shares with the other older walks now comes from chat-lib.mjs beside it, which has no
+// `signIn` (a second device of one account coming in through the sign-in page) yet: the walk stops where it needs
+// one. Its pictures go to the run folder (chat-lib.mjs).
+//
+//   PSIBASE_HOST=<host> PSIBASE_CA=<the directory that holds ca.pem> node packages/user/Chat/e2e/stage-b.mjs <https-port>
 //
 // Three NEW accounts each run. Everything is pressed and typed in the app's frame and read from what the frame
 // shows; the chain is asked directly where a step says so (pql-cli.mjs). PASS / FAIL / SKIP lines; exit 1 on FAIL.
@@ -11,18 +16,16 @@
 // that has both pages open measures THAT (its COST line says DIRECT, from what was counted). The mailbox's own
 // costs are measured in one step (B3m) with the other side AWAY each time, which is when the mailbox is used:
 // those lines say MAILBOX, and the step fails if no transaction was counted.
-// Pictures: ~/agents/app/forum-build/chat/logs/stage-b/.
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
 
-import { launch, newDevice, signUp, signIn, openApp, appFrame, fund, testName, until, sleep, originOf } from "/Users/dlarimer/agents/app/forum-build/chat/notes/e2e/chat-lib.mjs";
+import { appFrame, launch, newDevice, openApp, originOf, runFolder, signUp, sleep, testName, until } from "./chat-lib.mjs";
 import { openSettingsAt, leaveSettings } from "../../Home/ui/e2e/settings-steps.mjs";
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
-const SHOTS = process.env.SHOTS ?? "/Users/dlarimer/agents/app/forum-build/chat/logs/stage-b";
-fs.mkdirSync(SHOTS, { recursive: true });
+const SHOTS = runFolder("stage-b");
 const UPTO = Number(process.env.UPTO ?? 99);
 
 let failed = 0;
@@ -249,7 +252,7 @@ const gateOf = async (d) => (await F(d)?.locator('[data-testid^="gate-"]').first
 
 // ------------------------------------------------------------------ the walk
 
-const [alice, bob, carol] = [process.argv[2] ?? testName("chatal"), process.argv[3] ?? testName("chatbo"), process.argv[4] ?? testName("chatca")];
+const [alice, bob, carol] = [testName("a"), testName("b"), testName("c")];
 console.log(`accounts: ${alice}, ${bob}, ${carol}   chain: ${originOf("home")}   pictures: ${SHOTS}`);
 const browser = await launch();
 const A = await device(browser, { label: "alice" });
