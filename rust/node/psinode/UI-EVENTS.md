@@ -38,7 +38,9 @@ front end reads again.
   nothing else: not `emitEvent`'s argument, its check or a block's count
   of events, and not who is sent the event on a socket. By itself it tells
   nobody anything new; it makes the event eligible for the node's
-  notifier (#2854), which is not on this path. Both nodes do the same
+  notifier (#2854), which is not on this path: a marked event reaches it
+  when its block is irreversible ("Marked events leave the node when
+  their block is irreversible", below). Both nodes do the same
   (`ui_events.rs` `event_kept_mark`, `UiEvent.hpp` `eventKeptMark`), and their
   tests expect the same types of the same events.
 * A page has ONE socket per browser, to the node-local service `x-events`
@@ -219,8 +221,9 @@ once per client message), `ConsumerProgress` and `ui_events::Counters` (written 
 consumer: what it took, frames, resets, blocks taken back, subscribers
 shed). The bound on the channel is the difference of the two ends' counts:
 no counter is written by two threads. (Before: `UiEventHub::waiting`, an
-atomic both threads wrote with `SeqCst`, per block.) Nothing reads them yet
-but the tests (`/native/admin/perf` has no event section in the Rust node).
+atomic both threads wrote with `SeqCst`, per block.) Nothing reads them
+but the tests, except the hand-off's (the member `marked` of
+`/native/admin/perf`, below).
 
 ### Trial runs
 
@@ -229,6 +232,110 @@ Not delivered, in either node. The hook would be
 (the speculative run), with a kind of item of its own in the channel so that
 a consumer can tell "a trial said" from "a block has". Not built: the
 trial-run code is another session's.
+
+## Marked events leave the node when their block is irreversible
+
+(#2856. The Rust node only: the C++ node has no outlet, #2857. It holds
+the rule of the row below and does nothing else.)
+
+A UI event that carries the notify mark is sent to the sockets like any
+other. It is also the one kind of event that may leave the node for
+somebody who has no page open, and what has left cannot be taken back. So
+the wait for final is here, in the node, and nowhere after it:
+
+```
+executing thread          dispatch thread                 node's thread
+  block N is the head  ->   outbox keeps N's marked events
+  commit point is N    ->   N is the block kept? release ->  x-notify::marked(N)
+```
+
+* **The outbox** (`psinode-native/src/ui_events.rs`, `Outbox`) is the
+  dispatch thread's. It keeps ONE chain: the blocks that became the head
+  since the last irreversible block it knows, each the next of the one
+  before by id (a block's header names its parent), with the events of
+  each that carry the mark and name readers. A block that is not the next
+  of the newest one replaces what is at and above its number; if what is
+  left does not end in its parent, all that is kept is taken back.
+* **Irreversible is the node's own commit point**, with that block's id:
+  `ForkDb::commit` tells the hub when `commit_index` moves
+  (`UiEventHub::committed`). It is NOT a block header's `commitNum`: with
+  BFT and more than one producer that is one producer's word, which the
+  node does not act on (it commits on its own count of confirmations,
+  `bft.rs`). The blocks of the chain up to the committed number are
+  released when the chain's block of that number IS the committed block.
+  If it is another block, the chain kept is of a fork that lost: all of it
+  is taken back. A commit point that is said before its block has come
+  through (it happens: a single producer) is settled when the block comes.
+* **The outlet** (`psinode-http/src/marked.rs`, `Handoff`): one job for
+  the node's thread per released block that has a marked event. That
+  thread calls the node-local service `x-notify`, action
+  `marked(block: MarkedBlock)`, in `rpc` mode, with no sender, as it calls
+  a timer's callback. `MarkedBlock{block, id, time, events}`;
+  `MarkedEvent{service, type, readers, data}` (`rust/psibase/src/ui_events.rs`,
+  `UiEvent.hpp`): the type as a subscriber is sent it, with the how-soon
+  step in it, and the accounts the service named. A service that takes
+  this action must refuse a call that has a sender.
+* **Off unless a row says on.** `MarkedOutletRow{on}` (`nativeSubjective`,
+  table 29, one row). A put or a removal of it is taken from the code of
+  the LOCAL service `x-notify` and from nobody else ("Only x-notify may
+  turn the hand-off of marked events on or off"); both nodes hold that
+  rule, so that one set of packages boots on both. The Rust node reads
+  the row when it begins to serve and whenever it is written, on whichever
+  thread ran the request. Off: no outbox, the executing thread does not
+  say where its commit point is (one borrow and one load per commit),
+  nothing is called. A node without `x-notify`, or where nobody has a
+  device registered, does no work for this.
+* **What the executing thread pays when it is on:** one item on the
+  channel per move of the commit point (a number and an id). It is not
+  sent when the dispatch thread is 64 blocks behind. The marked events
+  ride in the block the thread hands over anyway. It never waits.
+* **Bounds,** all named in one place with what each means
+  (`ui_events.rs`, `marked_bounds`): the outbox keeps at most 1,024
+  blocks, 16,384 marked events and 4 MiB of their data (the oldest go);
+  at most 256 released blocks wait for the node's thread (one more is not
+  taken); the commit point is not said while the dispatch thread is 64
+  blocks behind. They are constants: an option for one has to be taken
+  by both nodes' option parsers, and none is. What goes over a bound is
+  dropped and counted. A call that fails is counted, logged (the
+  first, then at each doubling) and not made again; it does not turn the
+  hand-off off.
+* **Once.** A block leaves the outbox when it is released, so nothing is
+  handed over twice by a running node, and nothing that was taken back is
+  handed over at all.
+* **What is NOT handed over** (so `x-notify` must not count on every
+  marked event): the blocks the node did not execute one at a time as its
+  head (a node that catches up, and it should not notify about the past
+  anyway; a fork switch over more than one block), blocks dropped on the
+  way to a dispatch thread that is too far behind, what is over a bound,
+  and the marked events that waited for final in a node that stopped (the
+  outbox is memory). The first kinds are counted as taken back or dropped
+  where the hub can see them; the last is not counted anywhere.
+* **Counters**, the member `marked` of `/native/admin/perf` (absent on a
+  node without a hub): `on`; `waiting` (marked events in the outbox);
+  `handed`, `blocks` (released); `takenBack`; `dropped`; `lag`, `lagMax`
+  (how many blocks the newest block was ahead of the block handed over,
+  at the last hand-over and at most: the wait for final in blocks);
+  `callsWaiting`, `calls`, `delivered`, `failed` (the node's thread).
+  Each counter has one writer.
+
+How long a marked event waits for final, measured in the consensus
+simulation (`consensus_sim/marked.rs`; one block a second, a marked event
+in every block, the wait in blocks as `lag` counts it; the same for five
+seeds):
+
+| chain | links | wait, blocks |
+|---|---|---|
+| CFT, 1 producer | - | 0 |
+| BFT, 1 producer | - | 0 |
+| CFT, 4 producers | 30 ms | 0 on the leader, 1 on the others |
+| CFT, 4 producers | 900 ms | 1 on the leader, 2 on the others |
+| BFT, 4 producers | 30 ms | 0 |
+| BFT, 4 producers | 900 ms | 1 or 2 |
+
+(0: handed over before the next block is the head. CFT: the leader has a
+block irreversible one round trip after it is made, the others learn of it
+from the next block's header. BFT: every producer by its own count, three
+link times after the block is made.) Not measured: real machines.
 
 ## The browser side (read, not changed)
 
@@ -349,6 +456,31 @@ median from the answer to the event under 250 ms).
   chain in `rust/test_contract`. The C++ node's twins are in
   `UiEventsTests.cpp` and `packages/psibase_tests/test/test_emitted_events.cpp`
   under the same name, with the same types and the same packed bytes.
+* The hand-off of marked events (#2856):
+  `psinode-native/src/ui_events.rs`, 10 unit tests of the outbox (off
+  until turned on; once, when irreversible, and how long it waited; only
+  what carries the mark and names somebody; a commit point said before its
+  block; a block forked away; a block not built on what is kept; the
+  bounds; an outlet that takes nothing; turned off; through the hub's own
+  thread). `psinode-native/tests/ui_event_publish.rs`,
+  `a_marked_event_leaves_the_node_when_the_fork_database_commits_its_block`:
+  a real fork database. `psinode-http/src/marked.rs`, 3 unit tests (the
+  bound on waiting calls, a stopped node, the perf member).
+  `psinode-http/tests/marked.rs`, 2 tests on a real node with the C++ test
+  service `MarkedOutletWriter` as `x-notify`: the row turns it on from
+  whichever thread, another local service turns nothing on or off, a
+  block is given once with exactly its marked events (the service decodes
+  what the node packed), a fork, a call that fails, off, and a node that
+  starts with the row on. `psinode/tests/consensus_sim/marked.rs`, 6
+  tests on real nodes under the real consensus code: what every node
+  hands over is its irreversible chain, in order and once, through 30
+  random partitions with CFT and with BFT and through a leader killed and
+  started again three times; and the waits of the table above. The rule
+  of the row in both nodes: `packages/psibase_tests/test/test_subjective.cpp`,
+  "only x-notify's own code writes or removes the row of the marked
+  events' outlet", run by the C++ tester and by the Rust tester.
+  Not tested: real machines; the real `x-notify` (#2854), which is not
+  written yet.
 * `psinode-native/tests/ui_event_publish.rs`, 3 tests on real block
   contexts and a real fork database, with a `transact` that emits for every
   transaction: an execution that is not committed publishes nothing, ever

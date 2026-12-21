@@ -660,8 +660,16 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
     checked.map_err(|e| Error::msg(format!("state delta: native table {table}: {e}")))
 }
 
-/// `verifyWriteSubjective`: a write to `nativeSubjective`.
-fn verify_write_subjective(db: &Database, key: &[u8], value: &[u8]) -> Result<()> {
+/// `verifyWriteSubjective`: a write to `nativeSubjective` by the service
+/// whose code is `writer` (`writer_is_local`: the node's own code, not the
+/// chain's).
+fn verify_write_subjective(
+    db: &Database,
+    writer: AccountNumber,
+    writer_is_local: bool,
+    key: &[u8],
+    value: &[u8],
+) -> Result<()> {
     check_as(
         key.len() >= 2,
         Cause::Argument,
@@ -695,12 +703,59 @@ fn verify_write_subjective(db: &Database, key: &[u8], value: &[u8]) -> Result<()
             db.set_callback_flags(DatabaseCallbacks::RUN_QUEUE_FLAG);
         }
         Ok(())
+    } else if table == nt::MARKED_OUTLET_TABLE {
+        check_marked_outlet_writer(writer, writer_is_local)?;
+        check_as(
+            strict::<nt::MarkedOutletRow>(value),
+            Cause::Argument,
+            "MarkedOutletRow has invalid format",
+        )?;
+        check_as(
+            key == psio::to_key(&nt::marked_outlet_key()).as_slice(),
+            Cause::Argument,
+            "MarkedOutletRow has incorrect key",
+        )?;
+        db.set_callback_flags(DatabaseCallbacks::MARKED_OUTLET_FLAG);
+        Ok(())
     } else {
         Err(Error::caused(
             Cause::Argument,
             "Unrecognized key in nativeSubjective",
         ))
     }
+}
+
+/// The local service that is handed the marked UI events of irreversible
+/// blocks (gofractally/psibase#2856).
+pub const NOTIFY_SERVICE: AccountNumber = psibase::account!("x-notify");
+
+/// C++ `checkMarkedOutletWriter`: who may write or remove the
+/// `MarkedOutletRow`, the row that turns the hand-off of marked events on
+/// and off. It is taken from the code of the local service `x-notify`
+/// only: any local service that is privileged can hold a handle to
+/// `nativeSubjective`, and a chain service that has the name is not the
+/// node's `x-notify`.
+pub fn check_marked_outlet_writer(writer: AccountNumber, writer_is_local: bool) -> Result<()> {
+    check(
+        writer_is_local && writer == NOTIFY_SERVICE,
+        "Only x-notify may turn the hand-off of marked events on or off",
+    )
+}
+
+/// `verifyRemoveSubjective`: a removal from `nativeSubjective`. The one
+/// row whose removal the node acts on is the `MarkedOutletRow`: taking it
+/// away turns the hand-off off, and is its writer's alone.
+fn verify_remove_subjective(
+    db: &Database,
+    writer: AccountNumber,
+    writer_is_local: bool,
+    key: &[u8],
+) -> Result<()> {
+    if key.len() >= 2 && native_table_of(key) == nt::MARKED_OUTLET_TABLE {
+        check_marked_outlet_writer(writer, writer_is_local)?;
+        db.set_callback_flags(DatabaseCallbacks::MARKED_OUTLET_FLAG);
+    }
+    Ok(())
 }
 
 /// The local service whose check says that a request is an admin's.
@@ -1396,7 +1451,13 @@ fn kv_put_impl(
                 tc.storage_usage.set(usage);
             }
         } else if bucket_db == DbId::NativeSubjective {
-            verify_write_subjective(&database, &full_key, value)?;
+            verify_write_subjective(
+                &database,
+                host.code.codeNum,
+                host.is_local(),
+                &full_key,
+                value,
+            )?;
             if write {
                 admit_stored_code(tc, &full_key, value, true)?;
                 crate::usage_meter::note_run_posted(&tc.block_context, &full_key);
@@ -1468,6 +1529,9 @@ fn kv_remove_key(
                     psibase::storage_cost(full_key.len() as u64, existing.len() as u64);
                 tc.storage_usage.set(usage);
             }
+        }
+        if bucket_db == DbId::NativeSubjective {
+            verify_remove_subjective(&database, host.code.codeNum, host.is_local(), full_key)?;
         }
         bucket_db
     };
