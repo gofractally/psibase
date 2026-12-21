@@ -1077,3 +1077,14 @@ the hand-over's room. The book test is untouched.
   counts though the pool pays nothing for it: `place-pool-edge` step 1). `LegWithinNever` and
   `LegWithinLastAtom`, which no vector reached while only a remainder asked, are of the family
   `place` now (`place-least-pool` steps 3 and 1).
+- **Where the test is written again.** Besides this crate and the service (`service/src/math.rs`,
+  `service/src/rules.rs` `plan`), in ONE place: the page's dummy (`ui/src/hooks-dummy.ts`, post
+  only, with `buyLegWithin`, `leastPaidSale` and `sellLegWithin` in `ui/src/lib/pool.ts`). It asked
+  the hand-over's room; it asks the pool leg now, with this crate's figures typed in
+  `ui/src/lib/pool.test.ts` and the pool's edge in `ui/src/hooks-dummy.test.ts` (65,536,000 :
+  660,002 and no order: a post-only ask at 659/65,536 and a bid at 661/65,536 are `would cross`, at
+  660/65,536 each rests). No test held the dummy's pool question for post only before: the one
+  refusal it tested came from the book. A plain order's remainder in the dummy never asked the
+  pool and rests on both sides, as it did. The plugin's preview, the mock backends and the stress
+  driver answer from this crate itself; the terminal view and the page hold only the words shown
+  for `would cross`.

@@ -17,7 +17,7 @@ import type {
     Unread,
 } from "./hooks"; // prettier-ignore
 import { fixed, priceDecimals } from "./lib/num";
-import { buyRoom, enter, fee as feeOf, poolEntry, sellRoom } from "./lib/pool";
+import { buyLegWithin, enter, fee as feeOf, poolEntry, sellLegWithin } from "./lib/pool";
 import { baseCeil, baseFloor, compare, gridRatio, leastTake, minimumBase, parsePrice, quoteCeil, quoteFloor, rank, reach, restsAt, samePrice, step, stopReached, tooSmall } from "./lib/price";
 import { type TakenOf, take } from "./lib/take";
 
@@ -578,8 +578,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             const at = gridRatio(g);
             if (order.kind === "POST_ONLY") {
                 const top = book[0] ? gridRatio(book[0].price) : null;
-                // (it crosses the pool where a pool leg of one atom would be made before it)
-                const crosses = buy ? (!!top && compare(top, at) <= 0) || (m.X > 1n && buyRoom(m.X, m.K, at) > 0n) : (!!top && compare(top, at) >= 0) || sellRoom(m.X, m.Y, m.K, at) > 0n;
+                // (refused exactly where the same order placed plain would trade at once: the book, or a pool leg the take would make within the price)
+                const crosses = buy ? (!!top && compare(top, at) <= 0) || buyLegWithin(m.X, m.Y, m.K, at) : (!!top && compare(top, at) >= 0) || sellLegWithin(m.X, m.Y, m.K, at);
                 if (crosses) refuse("would cross");
                 else Object.assign(q, { rests_at: g, rests: order.amount, returned: 0n });
             } else {
