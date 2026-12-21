@@ -599,7 +599,9 @@ for (const engine of ENGINES) {
         // base token and, of the quote token, two hundredths less than the pool's proportion asks for it: the sheet says
         // the little it converts (under four places). After the press the newest of the past trades is a new row, a
         // sale, whose amount is the sheet's figure and not 0, drawn inside its own column and clear of the price before
-        // it and of the time after it.
+        // it and of the time after it. EVERY ROW HAS THE SAME THREE COLUMNS, AND THE HEADING HAS THEM: a row's own text
+        // widens none of them (the little amount of ten characters is the widest an amount of four places or of a
+        // token's eight is written with).
         if (part("tape") && !keptOnly) {
             const page = await fresh("market=1&atab=pool", { tab: "account" });
             await page.waitForSelector('[data-pool="join"]');
@@ -620,11 +622,15 @@ for (const engine of ENGINES) {
             const row = await page.evaluate((had) => {
                 const drawn = (e) => { const r = document.createRange(); r.selectNodeContents(e); const b = r.getBoundingClientRect(); return [b.left, b.right]; }; // prettier-ignore
                 const rows = [...document.querySelectorAll("#traderows .tr")], top = rows[0], [price, amount, time] = top.children, cell = amount.getBoundingClientRect(), pane = document.querySelector("#trades").getBoundingClientRect(); // prettier-ignore
-                return { fresh: !had.includes(top.dataset.seq), under: rows.slice(1, 1 + had.length).map((r) => r.dataset.seq), says: [price.textContent, amount.textContent, time.textContent], sale: price.classList.contains("down"), cell: [cell.left, cell.right], amount: drawn(amount), price: drawn(price), time: drawn(time), pane: [pane.left, pane.right], inView: pane.width > 0 && cell.width > 0 };
+                const columns = (line) => [...line.children].slice(0, 3).map((c) => { const b = c.getBoundingClientRect(); return [b.left, b.right]; }); // prettier-ignore
+                return { fresh: !had.includes(top.dataset.seq), under: rows.slice(1, 1 + had.length).map((r) => r.dataset.seq), says: [price.textContent, amount.textContent, time.textContent], sale: price.classList.contains("down"), cell: [cell.left, cell.right], amount: drawn(amount), price: drawn(price), time: drawn(time), pane: [pane.left, pane.right], inView: pane.width > 0 && cell.width > 0, columns: rows.map(columns), heading: columns(document.querySelector("#trades .cols")) };
             }, before.rows);
-            ok(came && row.fresh && row.sale && row.says[1] === figure && Number(row.says[1]) > 0, "an entry's row among the past trades: the newest row is not a new one, not a sale, or its amount is not what the sheet said the entry converts", { figure, ...row });
+            const { columns, heading, ...drawn } = row;
+            const alike = (one) => one.length === 3 && one.every((c, i) => Math.abs(c[0] - columns[0][i][0]) <= 0.1 && Math.abs(c[1] - columns[0][i][1]) <= 0.1);
+            ok(came && row.fresh && row.sale && row.says[1] === figure && Number(row.says[1]) > 0, "an entry's row among the past trades: the newest row is not a new one, not a sale, or its amount is not what the sheet said the entry converts", { figure, ...drawn });
             ok(row.under.join() === before.rows.slice(0, row.under.length).join() && row.under.length >= before.rows.length - 1, "an entry's row among the past trades: the rows under it are not the past trades as they stood", { had: before.rows.slice(0, 3), under: row.under.slice(0, 3) });
-            ok(row.inView && row.amount[0] >= row.cell[0] - 0.5 && row.amount[1] <= row.cell[1] + 0.5 && row.price[1] <= row.amount[0] && row.amount[1] <= row.time[0] && row.price[0] >= row.pane[0] && row.time[1] <= row.pane[1], "an entry's row among the past trades: its amount is not drawn inside its own column, clear of the price and of the time", row);
+            ok(row.inView && row.amount[0] >= row.cell[0] - 0.5 && row.amount[1] <= row.cell[1] + 0.5 && row.price[1] <= row.amount[0] && row.amount[1] <= row.time[0] && row.price[0] >= row.pane[0] && row.time[1] <= row.pane[1], "an entry's row among the past trades: its amount is not drawn inside its own column, clear of the price and of the time", drawn);
+            ok(columns.length > 1 && columns.every(alike) && alike(heading), "an entry's row among the past trades: its three columns are not those of the rows under it and of the heading", { entry: columns[0], other: columns.find((one) => !alike(one)) ?? null, heading });
             await page.close();
         }
         if (ONLY) {
