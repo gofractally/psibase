@@ -38,6 +38,7 @@ const setup = () => {
     const opened: { channel: Channel; id: number; query: Uint8Array }[] = [];
     const stopped: { channel: Channel; id: number }[] = [];
     const detached: Channel[] = [];
+    const fronts: Channel[] = [];
     const gone = new Map<string, () => void>();
     const connect = serveHost(
         async () =>
@@ -46,6 +47,7 @@ const setup = () => {
                 detach: (c: Channel) => void detached.push(c),
                 live: (channel: Channel, id: number, query: Uint8Array) => void opened.push({ channel, id, query }),
                 liveStop: (channel: Channel, id: number) => void stopped.push({ channel, id }),
+                pageFront: (channel: Channel) => void fronts.push(channel),
                 notBelow: () => undefined,
                 end: () => undefined,
             }) as unknown as ClientHost,
@@ -57,7 +59,7 @@ const setup = () => {
     const got: Payload[] = [];
     const page: Channel = { app: "board", send: (payload) => void got.push(payload) };
     frame.attach(page);
-    return { frame, page, got, opened, stopped, detached, gone, crossed: ports.crossed };
+    return { frame, page, got, opened, stopped, detached, fronts, gone, crossed: ports.crossed, toHost: ports.frame };
 };
 
 describe("a page's live query between a frame and the shared host (remote.ts)", () => {
@@ -120,5 +122,22 @@ describe("a page's live query between a frame and the shared host (remote.ts)", 
         frame.liveStop(page, 4);
         await new Promise((r) => setTimeout(r, 60));
         expect(got.filter((p) => p.kind === "live-end")).toEqual([{ kind: "live-end", id: 3, message: "the host could not start: no broker" }]);
+    });
+});
+
+describe("a page's window that came to the front, between a frame and the shared host (remote.ts)", () => {
+    it("is said to the host for the frame's page, with nothing but the page's channel; for a channel the frame does not have, nothing is said and nothing is heard", async () => {
+        const s = setup();
+        s.frame.live(s.page, 3, BYTES);
+        s.frame.pageFront(s.page);
+        // (A channel this frame never attached is not named to the host at all.)
+        s.frame.pageFront({ app: "board", send: () => undefined });
+        await turns();
+        expect(s.crossed.toHost.filter((m) => m.t === "front")).toEqual([{ t: "front", ch: (s.crossed.toHost.find((m) => m.t === "attach") as { ch: string }).ch }]);
+        expect(s.fronts).toEqual([s.opened[0].channel]);
+        // And a name the host does not know for this frame (another frame's page, or one that closed) is nobody's.
+        s.toHost.post({ t: "front", ch: "not-a-channel" });
+        await turns();
+        expect(s.fronts).toHaveLength(1);
     });
 });
