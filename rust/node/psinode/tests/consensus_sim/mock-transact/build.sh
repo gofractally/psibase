@@ -1,6 +1,12 @@
 #!/bin/sh
-# Rebuilds ../MockTransact.wasm. Needs the wasm32-wasip1 target.
+# Rebuilds ../MockTransact.wasm and ../MockTransactMarked.wasm (the same
+# with the feature `marked`). Needs the wasm32-wasip1 target.
+# `build.sh marked` rebuilds the second only.
 set -e
 cd "$(dirname "$0")"
-cargo build --release --target wasm32-wasip1
-cp target/wasm32-wasip1/release/mock_transact.wasm ../MockTransact.wasm
+if [ "$1" != marked ]; then
+    cargo build --release --target wasm32-wasip1
+    cp target/wasm32-wasip1/release/mock_transact.wasm ../MockTransact.wasm
+fi
+cargo build --release --target wasm32-wasip1 --features marked
+cp target/wasm32-wasip1/release/mock_transact.wasm ../MockTransactMarked.wasm

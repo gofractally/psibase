@@ -276,6 +276,51 @@ describe("your own files", () => {
     });
 });
 
+describe("a name that begins with # or has one in it", () => {
+    // "#" begins a URL's fragment. The page's own address has a FOLDER's names in it (a file has no address of the
+    // page: it is downloaded through the plugin), so a folder named with one is the case that could be cut.
+    const hashed = () =>
+        new FakePlugin("alice")
+            .file("alice", "/to/#lahl5g6q6hxia", 12)
+            .file("alice", "/to/a#b", 7)
+            .file("alice", "/to/#box/inner.txt", 3);
+
+    it("is listed, opened as a folder at an address that is not cut, and read again from that address", async () => {
+        const plugin = hashed();
+        await show(plugin, "/@alice/to/");
+        expect([...rows()].sort()).toEqual(["#box", "#lahl5g6q6hxia", "a#b"]);
+        // Enter on the folder's row opens it: the name is in the address as %23, and nothing is after a "#".
+        await act(async () => { row("#box").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+        await settle();
+        expect([window.location.pathname, window.location.hash]).toEqual(["/@alice/to/%23box/", ""]);
+        expect(plugin.made("open_folder").pop()).toEqual({ account: "alice", path: "/to/#box" });
+        expect(rows()).toEqual(["inner.txt"]);
+        // The address, loaded again (a reload, a link followed), is the same folder.
+        const address = window.location.pathname;
+        await act(async () => root.unmount());
+        const again = hashed();
+        await show(again, address);
+        expect(again.made("open_folder").pop()).toEqual({ account: "alice", path: "/to/#box" });
+        expect(rows()).toEqual(["inner.txt"]);
+    });
+
+    it("is renamed to, renamed from and unpinned by its name as it is", async () => {
+        const plugin = hashed();
+        await show(plugin, "/@alice/to/");
+        await act(async () => { row("#lahl5g6q6hxia").dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true })); });
+        await settle();
+        await type(document.querySelector<HTMLInputElement>('[data-testid="name-field"]')!, "#mbcd5g6q6hxia");
+        expect(plugin.made("move_to")).toEqual([{ from: "/to/#lahl5g6q6hxia", to: "/to/#mbcd5g6q6hxia" }]);
+        expect(rows()).toContain("#mbcd5g6q6hxia");
+        await act(async () => { row("a#b").dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true })); });
+        await settle();
+        expect(document.querySelector('[data-testid="unpin-dialog"]')!.textContent).toContain('Unpin "a#b"?');
+        await press(document.querySelector('[data-testid="confirm-unpin"]'));
+        expect(plugin.made("unpin")).toEqual([{ path: "/to/a#b" }]);
+        expect([...rows()].sort()).toEqual(["#box", "#mbcd5g6q6hxia"]);
+    });
+});
+
 describe("the apps that keep files for you", () => {
     const at = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
     it("are listed with your own files, and stopped from there", async () => {
@@ -348,5 +393,46 @@ describe("nobody signed in", () => {
         expect(rows()).toEqual(["img", "index.html"]);
         expect(document.querySelector('[data-testid="header-sign-in"]')).toBeTruthy();
         expect(document.querySelector('[data-testid="upload-files"]')).toBeNull();
+    });
+});
+
+describe("an account whose name is hashed (gofractally/psibase#2718)", () => {
+    // `tkbznonku` is a name that does not fit an account's number: the number's own text is "#lahl5g6q6hxia", which
+    // is what the plugin answers as the account opened, whichever of the two it was asked by. The page writes the
+    // account it was answered into its addresses. THE FAULT THIS CATCHES: written as it is, `/@#lahl5g6q6hxia/docs/`
+    // is the path `/@` and a fragment, and read again it is NO account: the page opens the signed-in user's own files.
+    const theirs = () =>
+        new FakePlugin("alice")
+            .file("alice", "/mine.txt", 1)
+            .file("#lahl5g6q6hxia", "/docs/deep/a.txt", 5)
+            .file("#lahl5g6q6hxia", "/docs/b.txt", 5);
+    const tree = () =>
+        Array.from(document.querySelectorAll<HTMLElement>('[data-testid="tree-folder"]'), (el) => el.dataset.path);
+
+    for (const written of ["tkbznonku", "%23lahl5g6q6hxia"])
+        it(`is opened at /@${written}/, and a folder of its files has an address that reads back to it`, async () => {
+            const plugin = theirs();
+            await show(plugin, `/@${written}/`);
+            expect(plugin.made("open_folder").pop()).toEqual({ account: decodeURIComponent(written), path: "/" });
+            expect(rows()).toEqual(["docs"]);
+            await act(async () => { row("docs").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+            await settle();
+            expect([...rows()].sort()).toEqual(["b.txt", "deep"]);
+            // The account is in the address escaped: nothing is after a "#".
+            expect([window.location.pathname, window.location.hash]).toEqual(["/@%23lahl5g6q6hxia/docs/", ""]);
+            // The address, loaded again (a reload, a link followed), is the same account's folder.
+            const address = window.location.pathname;
+            await act(async () => root.unmount());
+            const again = theirs();
+            await show(again, address);
+            expect(again.made("open_folder").pop()).toEqual({ account: "#lahl5g6q6hxia", path: "/docs" });
+            expect([...rows()].sort()).toEqual(["b.txt", "deep"]);
+            expect(text()).not.toContain("mine.txt");
+        });
+
+    it("keeps the folders above in the tree when it is opened by its name, deep (the account is one, by number)", async () => {
+        await show(theirs(), "/@tkbznonku/docs/deep/");
+        expect(rows()).toEqual(["a.txt"]);
+        expect(tree()).toEqual(["/", "/docs", "/docs/deep"]);
     });
 });
