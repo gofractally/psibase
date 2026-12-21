@@ -1186,6 +1186,105 @@ fn an_order_off_the_coarser_grid_is_refused() {
     assert_eq!(told("grid-closed", 1, Faults::NONE), None);
 }
 
+/// AN ORDER RESTING PAST THE POOL'S STOP (found by the service's builder), by hand. Carol's
+/// ask at 110 rests further out than the pool goes at any band's rate. The pool's part of
+/// bob's buy is the take `band-beyond-toward` begins with, to the atom; the ask is then
+/// taken whole with the pool standing at its limit: 5,000,000 at 110 is 550,000,000, and
+/// the market's fee on top of it ceil(550,000,000 * 1,000 / 999,000) = 550,551.
+#[test]
+fn an_order_past_the_pools_stop_is_taken_with_the_pool_at_its_limit() {
+    let take = |name: &str, step: usize, f: Faults| {
+        let v = vector::write(&file(name), f).unwrap();
+        let r = result(&v, step);
+        ["base", "quote", "fee", "levels", "stopped", "surcharge"].map(|k| num(&r[k]))
+    };
+    let pool = take("band-beyond-toward", 1, Faults::NONE);
+    assert_eq!(
+        pool,
+        [24_688_797, 2_531_376_354, 61_303_008, 0, 3, 58_710_334]
+    );
+    let on_top = (550_000_000u128 * 1_000).div_ceil(999_000);
+    assert_eq!(
+        take("band-level-past-stop", 4, Faults::NONE),
+        [
+            pool[0] + 5_000_000,
+            pool[1] + 550_000_000,
+            pool[2] + on_top,
+            1,
+            3,
+            pool[5]
+        ]
+    );
+    // PLANTED (LevelLegStopsAfterCut): the take ends where the pool stops, carol not reached.
+    let cut = Faults::one(Fault::LevelLegStopsAfterCut);
+    assert_eq!(take("band-level-past-stop", 4, cut), pool);
+    // The sell in market 2 (fee 1,001). The plant leaves the pool's part alone: base up to
+    // the reserve 1,025,313,763. On it dave's bid at 90 whole: 5,000,000 for 450,000,000,
+    // and the market's fee in base, ceil(5,000,000 * 1,001 / 998,999) = 5,011.
+    let pool = take("band-level-past-stop", 5, cut);
+    assert_eq!(
+        [pool[0], pool[1], pool[3], pool[4]],
+        [25_313_763, 2_468_879_665, 0, 3]
+    );
+    let on_top = (5_000_000u128 * 1_001).div_ceil(998_999);
+    assert_eq!(
+        take("band-level-past-stop", 5, Faults::NONE),
+        [
+            pool[0] + 5_000_000,
+            pool[1] + 450_000_000,
+            pool[2] + on_top,
+            1,
+            3,
+            pool[5]
+        ]
+    );
+}
+
+/// A TAKE THE LEVEL LIMIT ENDS WITH BASE LEFT says `stopped` 1 (found by the service's
+/// builder), by hand. Protections closed, K = 10^20, asks of 1,000,000 at 101 and at 102,
+/// two levels a take. The pool is left for an ask at p at the base reserve isqrt(floor(K /
+/// p)) + 1: 995,037,191, then 990,147,543. After the second ask the take ends: the pool gave
+/// 1,000,000,000 - 990,147,543 base for ceil(K / 990,147,543) - 100,000,000,000 quote, carol
+/// 2,000,000 for 101,000,000 + 102,000,000: 11,852,457 base for 1,198,049,382.
+#[test]
+fn a_take_the_level_limit_ends_says_so() {
+    let k = 100_000_000_000_000_000_000u128;
+    let root = |v: u128, l: u128| (l - 1) * (l - 1) <= v && v < l * l;
+    assert!(root(k / 102, 990_147_543));
+    let take = |name: &str, f: Faults| {
+        let v = vector::write(&file(name), f).unwrap();
+        let r = result(&v, 3);
+        ["base", "quote", "levels", "stopped"].map(|k| num(&r[k]))
+    };
+    let paid = |reserve: u128| k.div_ceil(reserve) - 100_000_000_000 + 203_000_000;
+    let ended = [1_000_000_000 - 990_147_543 + 2_000_000, paid(990_147_543)];
+    assert_eq!(
+        take("stopped-level-limit", Faults::NONE),
+        [ended[0], ended[1], 2, 1]
+    );
+    assert_eq!(
+        at("stopped-level-limit", 4, Faults::NONE).markets[&1].x,
+        990_147_543
+    );
+    // PLANTED (LevelLimitNotSaid): the same take, and `stopped` 0.
+    assert_eq!(
+        take("stopped-level-limit", Faults::one(Fault::LevelLimitNotSaid)),
+        [ended[0], ended[1], 2, 0]
+    );
+    // With the 32 levels a configuration begins with, the pool goes on after the second ask,
+    // to the reserve 989,000,000: the take is whole, 13,000,000 for 1,315,234,581.
+    let whole = [13_000_000, paid(989_000_000), 2, 0];
+    assert_eq!(take("stopped-level-limit-enough", Faults::NONE), whole);
+    // PLANTED (LevelLimitOffByOne): two levels a take are three, and the first is whole too.
+    assert_eq!(
+        take(
+            "stopped-level-limit",
+            Faults::one(Fault::LevelLimitOffByOne)
+        ),
+        whole
+    );
+}
+
 /// The state by hand of the two tests below: `proportion-enter-clock` as carol's first entry
 /// finds it (alice waits with 50,000,000 shares, ten minutes are due), with the queue's count
 /// of retired shares put at the end of a u64. No play makes it (the count is under the

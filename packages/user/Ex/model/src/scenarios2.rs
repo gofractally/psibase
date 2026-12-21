@@ -125,6 +125,7 @@ pub fn all() -> Vec<(String, Value)> {
     out.extend(margins());
     out.extend(surcharge());
     out.extend(grid());
+    out.extend(found_by_the_service());
     out
 }
 
@@ -528,6 +529,32 @@ fn clock_and_band() -> Vec<(String, Value)> {
 }
 
 // ----- part 1 (c): the surcharge by bands, its pot, event 9 -------------------------------
+
+/// Two takes the service's builder found no file for (20 Dec): an order resting past the
+/// pool's stop, and a take the level limit ends.
+fn found_by_the_service() -> Vec<(String, Value)> {
+    let two_asks = |v: V| {
+        v.usual()
+            .step("carol", post(1, SELL, 1_000_000, p(808)))
+            .step("carol", post(1, SELL, 1_000_000, p(816)))
+            .step("bob", take(1, BUY, 13_000_000, ANY_BUY, 0))
+            .done()
+    };
+    vec![
+        s2("band-level-past-stop", &["9b", "I14", "9"], "Found by the service's builder (a fault planted there that every file passed): AN ORDER RESTING PAST THE POOL'S STOP. Carol's ask at 110 and dave's bid at 90 rest further out than the pool goes in a take: its limit is at 105.127 and 95.123 (the default 50,000), and near the limit the pool charges up to 3% on top, so an order within about 8% of the average is handed over BEFORE the pool stops (`band-level-beyond`, orders at 106 and 94) and one further out only after. Bob's buy of 40,000,000 takes the pool to its limit, to the atom the take `band-beyond-toward` begins with (24,688,797 base for 2,531,376,354, fee 61,303,008 of which 58,710,334 surcharge; the quote reserve at 102,531,376,354), and THEN carol's ask whole with the pool standing there: 5,000,000 for 550,000,000 and the market's fee on it, 550,551. The take says 29,688,797 base for 3,081,376,354, fee 61,853,559, levels 1, `stopped` 3; the other 10,311,203 cannot be bought. In market 2 (fee 1,001) the same on the sell side: the pool takes 25,313,763 base (its base reserve at 1,025,313,763) for 2,468,879,665, then dave's bid whole, 5,000,000 for 450,000,000: 30,313,763 base for 2,918,879,665, levels 1, `stopped` 3.", BAND)
+            .people()
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000))
+            .same()
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1001))
+            .step("carol", post(1, SELL, 5_000_000, p(880)))
+            .step("dave", post(2, BUY, 5_000_000, p(720)))
+            .step("bob", take(1, BUY, 40_000_000, ANY_BUY, 0))
+            .step("bob", take(2, SELL, 40_000_000, ANY_SELL, 0))
+            .done(),
+        two_asks(s2("stopped-level-limit", &["9"], "Found by the service's builder (a fault planted there that every file passed): A TAKE THE LEVEL LIMIT ENDS WITH BASE LEFT says `stopped` 1. The protections are closed, the configuration allows two levels a take (`max_levels` 2), carol's asks of 1,000,000 rest at 101 and at 102. Bob's buy of 13,000,000 takes the pool up to 101 (its base reserve at 995,037,191), the first ask, the pool up to 102 (990,147,543), the second ask, and ends there: 11,852,457 of the 13,000,000 for 1,198,049,382 (995,049,382 to the pool, 203,000,000 to carol), fee 1,199,252, levels 2, `stopped` 1. The other 1,147,543 are not bought.", 0).max_levels(2)),
+        two_asks(s2("stopped-level-limit-enough", &["9"], "The take of `stopped-level-limit` with the 32 levels a configuration begins with: after the second ask the pool goes on (its base reserve to 989,000,000) and the take is whole: 13,000,000 for 1,315,234,581, fee 1,316,555, levels 2, `stopped` 0. The level limit is this model's own rule (stage 1's): the tested model has none, and it is this take, at 32 levels and on the tested model's own pool, that the judge runs beside it (`tested/tested-two-orders-on-the-way`).", 0)),
+    ]
+}
 
 /// Part 1 (d): the grid far from the slow average.
 fn grid() -> Vec<(String, Value)> {

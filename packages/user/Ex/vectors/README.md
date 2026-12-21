@@ -6,6 +6,15 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-20: TWO TAKES NO FILE HELD, found by the service's builder (two faults planted in the
+  service that every file passed). Three new files in `stage2/`, no other file moved.
+  `band-level-past-stop`: an order resting further out than the pool can go in the take (more
+  than about 8% from the average) is taken AFTER the pool has stopped at its limit, with the
+  pool standing there: levels 1, `stopped` 3. `stopped-level-limit` (family `stopped`, new): a
+  take the level limit ends with base left says `stopped` 1; `stopped-level-limit-enough`: the
+  same take with 32 levels is whole, `stopped` 0. Two more of the tested model's own answers in
+  `tested/`: `tested-order-past-the-stop` and `tested-two-orders-on-the-way` (the tested model
+  has no level limit: it is the 32-level take that stands beside it).
 - 2026-12-20: THE MARKET'S SHORT NAMES (family `names`, 6 files). `createMarket` has two more
   fields at its end, `baseName` and `quoteName`, each optional: 0 to 8 characters, each a capital
   letter A to Z or a digit. A key not written (an older caller) and the empty text are the same:
@@ -292,7 +301,7 @@ The same driver exports any run as vectors for a chain driver to replay
 **20 Dec: the old stage 2 margin left the model, and its files left with it.** What `stage2/`
 holds now: the families of 2b (the clock and the band), 2f (the exit queue) and of rules 19 to
 21: `open-bits`, `params`, `clock`, `band`, `exit-queue`, `exit-net`, `exit-claim`, `timeless-2`,
-`events-2`, `bounds`, `proportion-enter`, `surcharge`, `grid`: 54 files. Gone with their rules, and readable at commit
+`events-2`, `bounds`, `proportion-enter`, `surcharge`, `grid`, `stopped`: 57 files. Gone with their rules, and readable at commit
 46ddd102b8: `m-*`, `wall`, `borrow`, `creation`, `repay`, `interest`, `rate`, `line`, `payback`,
 `cover-*`, `hold`, `loss`, `least`, `ahead`, `turn`, `lend-*`, `role`, `threshold`, `notice`,
 `due`, `tie-*`, `shares-2`, `rounding-2`, `open-bits-missing-part` and the `proportion` files

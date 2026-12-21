@@ -9201,3 +9201,72 @@ notes took both sides whole (ours, then part 1's two sections on the names). One
 `tests/margin.rs` gives the test market the two new fields, empty. The eight margin vectors
 were written again by the merged model and MOVE IN EVENT 0 ALONE (its two trailing fields,
 `""` and `""`); nothing else of them moves.
+
+## 20 Dec, 22:09: TWO TAKES NO FILE HELD (found by the service's builder): a file, a planted fault and a stream beside the tested model for each
+
+The service's builder played the stage 2 files through the service and planted faults of its
+own there; two of them every file passed. Each now has its file, its planted fault in THIS
+model's table (caught by the new file and by no other), its figures by hand, and a stream
+the judge runs beside `T/`. No declared shape changed and no rule was added: the model did
+both takes rightly already. No existing file moved: three new files in `stage2/`, two in
+`tested/`.
+
+1. AN ORDER RESTING PAST THE POOL'S STOP. `stage2/band-level-past-stop` (rules 9b, I14,
+9): the head of `band-level-beyond` (two markets of 1,000,000,000 and 100,000,000,000, fee
+1,000 and 1,001, the protections open), carol's ask of 5,000,000 at 110 and dave's bid for
+5,000,000 at 90. The pool's limit is at 105.127 and 95.123, and near it the pool charges up
+to 3% on top: an order within about 8% of the average is handed over BEFORE the pool stops
+(that is `band-level-beyond`, its orders at 106 and 94), one further out only after.
+- Bob's buy of 40,000,000 in market 1: the pool's part, to the atom the take
+  `band-beyond-toward` begins with (24,688,797 base for 2,531,376,354, fee 61,303,008 of
+  which 58,710,334 surcharge, the quote reserve at 102,531,376,354); then the ask whole with
+  the pool standing at its limit, 550,000,000 with 550,551 on top (ceil(550,000,000 * 1,000
+  / 999,000)). The take: 29,688,797 base for 3,081,376,354, fee 61,853,559, levels 1,
+  `stopped` 3, surcharge 58,710,334.
+- His sell of 40,000,000 in market 2: the pool takes 25,313,763 base (its base reserve at
+  1,025,313,763) for 2,468,879,665; then the bid whole, 5,000,000 for 450,000,000 with
+  5,011 base on top (ceil(5,000,000 * 1,001 / 998,999)). The take: 30,313,763 base for
+  2,918,879,665, fee 618,104, levels 1, `stopped` 3, surcharge 587,149.
+- PLANTED `LevelLegStopsAfterCut` (family `band`): once the limit has cut the pool leg the
+  take ends, though an order rests further out. `ex-vec faults`: 1 vector fails, 1 of its
+  family, `band-level-past-stop`. (`band-level-beyond` passes under it: there the order is
+  taken before the cut.)
+- THE JUDGE, stream `tested-order-past-the-stop` on the tested model's own pool
+  (1,000,000,000 and 150,000,000,000, average 150): an ask of 5,000,000 at 164, a buy of
+  40,000,000; ten minutes; a bid for 5,000,000 at 136, a sell of 60,000,000. EQUAL TO `T/`
+  AT EVERY STEP in every figure compared (the answer, the fee, the surcharge in it, every
+  balance, the pool, the fee pots, the surcharge pots, the average). The buy: 29,688,797
+  base for 4,617,064,531, fee 92,775,330, 24,688,797 of the base through the pool. The sell:
+  38,919,974 base for 5,849,075,802, fee 39,164, 33,919,974 through the pool. With the fault
+  planted the stream differs, first at its buy: here the pool's part alone (test
+  `an_order_past_the_pools_stop_is_taken_as_the_tested_model_takes_it`).
+
+2. A TAKE THE LEVEL LIMIT ENDS WITH BASE LEFT. `stage2/stopped-level-limit` (rule 9, the
+protections closed, `config.max_levels` 2): asks of 1,000,000 at 101 and at 102, a buy of
+13,000,000. The pool up to 101 (its base reserve at 995,037,191), the first ask, the pool up
+to 102 (990,147,543), the second ask, and the take ends: 11,852,457 base for 1,198,049,382
+(995,049,382 to the pool, 203,000,000 to the maker), fee 1,199,252, levels 2, `stopped` 1.
+`stage2/stopped-level-limit-enough`: the same steps with the 32 levels a configuration
+begins with: the pool goes on to 989,000,000 and the take is whole, 13,000,000 for
+1,315,234,581, fee 1,316,555, levels 2, `stopped` 0.
+- PLANTED `LevelLimitNotSaid` (family `stopped`, new): a take the level limit ended says
+  `stopped` 0. `ex-vec faults`: 1 vector fails, 1 of its family, `stopped-level-limit`.
+- THE JUDGE: `T/` HAS NO LEVEL LIMIT. Its take goes on while base is left, and nothing in
+  its configuration counts the orders passed. So the two-level ending cannot stand beside
+  it: it is stage 1's rule, this model's alone, and `stopped` 1 has no figure there to be
+  compared with. What stands beside `T/` is the same kind of take at 32 levels on its own
+  pool, stream `tested-two-orders-on-the-way` (asks of 1,000,000 at 151.5 and at 153, a buy
+  of 13,000,000): EQUAL AT EVERY STEP, the buy 13,000,000 base for 1,972,851,871, fee
+  26,422,842, 11,000,000 through the pool. Test `the_level_limit_is_this_models_alone`
+  holds both halves: with two levels a take this model ends at 7,298,133 base for
+  1,103,453,037 (no longer the tested answer), and with one level more planted
+  (`LevelLimitOffByOne`) it gives the tested answer again.
+
+BY HAND, `tests/hand2.rs`: `an_order_past_the_pools_stop_is_taken_with_the_pool_at_its_limit`
+(the pool's part taken from `band-beyond-toward`, the order's part and its fee computed;
+each plant's figures) and `a_take_the_level_limit_ends_says_so` (the two reserves from the
+kept product; `stopped` 1; the plant's 0; the whole take at 32 levels).
+
+THE JUDGE'S COUNTS after the two streams: twelve further streams, none differs at any step;
+the bands and the limit are each compared against the tested model's own at 41 steps (33
+before), the deviation at 13 of its clock steps (12).
