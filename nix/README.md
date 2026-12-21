@@ -129,7 +129,7 @@ The sandbox has no network, so Nix supplies what CMake would download, through t
 - The WASI SDK is the flake's `wasi-sdk`, passed as `WASI_SDK_PREFIX`.
 - `.#cargo-vendor` — crates for every `Cargo.lock` in the tree, fetched by the checksums in the lockfiles; crates from git are fetched at the commits the lockfiles name. It needs no hash, and a new or changed `Cargo.lock` is picked up on its own.
 - `.#yarn-cache` — packages for `yarn.lock`, including optional packages for Linux x64 and arm64 (glibc). Nix verifies each npm archive independently and Yarn applies its built-in patches offline.
-- `external/psio/js` — `pkgs.importNpmLock.buildNodeModules` reads `package-lock.json` directly, so no manual hash is needed.
+- Standalone npm projects (`external/psio/js` and `packages/user/Favor/ui`) — `pkgs.importNpmLock.buildNodeModules` reads each `package-lock.json` directly. The sandbox's `npm ci` selects the matching dependencies by lockfile content, even in a copied build directory. Add new standalone release projects to `npmRoots` in `nix/release.nix`; no manual hashes are needed.
 - Submodules come from the flake's `self` (`self.submodules = true`, requiring Nix 2.27+), so run `git submodule update --init --recursive` first.
 
 For ordinary dependency changes, `nix build .#yarn-cache` reads checksums directly from `yarn.lock`. Yarn omits checksums for platform-specific optional packages. If you change those packages, run `nix run .#update-yarn-hashes` from the repo root. This downloads the supported optional packages from npm; review and commit the generated `nix/yarn-optional.json` changes alongside `yarn.lock`. There is no whole-cache hash to update.

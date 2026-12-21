@@ -90,23 +90,29 @@ let
   ucc = fetchContentSource "ucc";
   psizam = fetchContentSource "psizam";
 
-  # importNpmLock reads psio's package-lock.json directly, so no extra hash needs pinning.
-  psioJsNodeModules = pkgs.importNpmLock.buildNodeModules {
-    npmRoot = psio + "/js";
-    nodejs = nodejs24;
-  };
-
-
-  # web-apps.cmake runs `${PSIBASE_NPM} ci` in build/psio-js before `npm run build`.
-  # Link the pre-built node_modules instead so the sandbox needs no network and
-  # node_modules/.bin scripts already have patched shebangs.
-  psioNpm = pkgs.writeShellScript "psibase-psio-npm" ''
-    if [ "''${1:-}" = "ci" ]; then
-      rm -rf node_modules
-      ln -s ${psioJsNodeModules}/node_modules node_modules
-      exit 0
+  # PSIO builds in a copy of its source. Match npm ci by lockfile, not cwd.
+  npmRoots = [ (psio + "/js") (src + "/packages/user/Favor/ui") ];
+  npmCase = npmRoot:
+    let
+      lockHash = builtins.hashFile "sha256" (npmRoot + "/package-lock.json");
+      modules = pkgs.importNpmLock.buildNodeModules { inherit npmRoot; nodejs = nodejs24; };
+    in ''
+      ${lockHash}) modules=${modules}/node_modules ;;
+    '';
+  offlineNpm = pkgs.writeShellScriptBin "npm" ''
+    set -eu
+    if [ "''${1:-}" != ci ]; then
+      exec ${nodejs24}/bin/npm "$@"
     fi
-    exec ${nodejs24}/bin/npm "$@"
+    hash=$(sha256sum package-lock.json)
+    case "''${hash%% *}" in
+      ${lib.concatMapStrings npmCase npmRoots}
+      *) echo "Unknown npm lockfile in $PWD; add its source to npmRoots in nix/release.nix" >&2; exit 1 ;;
+    esac
+    # Favor writes a lock marker inside node_modules after npm ci.
+    rm -rf node_modules
+    cp -R "$modules" node_modules
+    chmod -R u+w node_modules
   '';
 
   # psio fetches simdjson itself (cpp/CMakeLists.txt), at a release and hash it pins.
@@ -288,6 +294,8 @@ let
       export YARN_ENABLE_IMMUTABLE_INSTALLS=1
       export YARN_ENABLE_TELEMETRY=0
       export PSIREBUILD=true
+      # Some pages spawn npm directly rather than using CMake's PSIBASE_NPM.
+      export PATH=${offlineNpm}/bin:$PATH
       export npm_config_offline=true
       export npm_config_update_notifier=false
       export npm_config_cache=$TMPDIR/npm-cache
@@ -315,7 +323,7 @@ let
         -DFETCHCONTENT_SOURCE_DIR_UCC=${ucc} \
         -DFETCHCONTENT_SOURCE_DIR_PSIZAM=${psizam} \
         -DFETCHCONTENT_SOURCE_DIR_SIMDJSON=${simdjson} \
-        -DPSIBASE_NPM=${psioNpm} \
+        -DPSIBASE_NPM=${offlineNpm}/bin/npm \
         -DFORCE_COLORED_OUTPUT=OFF
 
       runHook postConfigure
