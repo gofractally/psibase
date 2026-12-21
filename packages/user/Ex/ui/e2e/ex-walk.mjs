@@ -34,8 +34,8 @@ import path from "node:path";
 import { act as walletAct, heldFor } from "../../../Tokens/ui/e2e/groups.mjs";
 import { HOST, OUT, PORT, ROOT, handOff, keeper, originOf, pushAsProducer, cli } from "./chain-lib.mjs";
 import {
-    ENGINE, HOME, T, ZONE, askNode, check, closeBrowser, counts, frameOf, freeName, homeScreen, homeState, hostOf, inView, note, notes, openApp, person, press, red, reds,
-    shot, signIn, signOut, signUp, step, storeList, type, until, words, scrolled,
+    ENGINE, HOME, T, ZONE, askNode, check, choose, closeBrowser, counts, frameOf, freeName, homeScreen, homeState, hostOf, inView, note, notes, openApp, person, press, red,
+    reds, shot, signIn, signOut, signUp, step, storeList, type, until, words, scrolled,
 } from "./walk-lib.mjs"; // prettier-ignore
 
 const EX_VEC = process.env.EX_VEC;
@@ -124,20 +124,26 @@ const addFromStore = async (p) => {
 const takeToken = async (p, token) => {
     const { page } = p;
     const frame = await openApp(p, "tokens");
+    // (SET-UP, IN THE WALLET, WHICH IS NOT WHAT THIS WALK WALKS: the presses of this function and of `inWallet` are the
+    // tool's own clicks, which scroll to the thing and wait for it by themselves, under none of the rules of a press.
+    // The wallet's pages have their own walk, Tokens ui/e2e.)
     await frame.locator('[data-testid="tabbar"]').getByRole("link", { name: "Activity", exact: true }).first().click();
     const row = frame.locator(`main [data-testid="waiting-for-you"] [data-testid="waiting"][data-token="${token}"]`);
     await row.first().waitFor({ timeout: T });
+    // (The tool's own click, as above.)
     await row.first().locator('[data-testid="review-token"]').click();
     const first = heldFor(frame.locator("main"), "prod", { what: "waiting" });
     await first.first().waitFor({ timeout: T });
     const label = (await first.first().getByRole("button").allInnerTexts()).find((t) => /terms to claim/.test(t));
     check(label, `the wallet's row offers ${JSON.stringify(await first.first().getByRole("button").allInnerTexts())}`);
+    // (The wallet's walk's own way through its sheet, Tokens ui/e2e/groups.mjs: the tool's own clicks, as above.)
     await walletAct(frame, first.first(), label.trim(), { submit: "Accept token and claim" });
     await frame.locator("[data-sonner-toast]").filter({ hasText: "It is in your balance" }).first().waitFor({ timeout: 90000 });
 };
 /** The wallet's own figure of a token, on its first screen, as atoms. */
 const inWallet = async (p, token) => {
     const frame = await openApp(p, "tokens");
+    // (The tool's own click, as in `takeToken`: the wallet's own pages are not walked here.)
     await frame.locator('[data-testid="tabbar"]').getByRole("link", { name: "Wallet", exact: true }).first().click();
     const row = frame.locator(`main [data-testid="token-row"][data-token="${token}"]`);
     await row.waitFor({ timeout: T });
@@ -205,11 +211,8 @@ const ex = (p, page, scope) => {
     const x = {
         p, page, scope, narrow,
         press: (selector, what) => press(p, page, x.scope, selector, what, { scroll: true }),
-        type: async (selector, text, what) => {
-            await press(p, page, x.scope, selector, what, { scroll: true });
-            await x.scope.locator(selector).first().fill("");
-            await page.keyboard.type(text, { delay: 10 });
-        },
+        // (Typed only into a field that took the press and has the keys: press.mjs, `type`.)
+        type: (selector, text, what) => type(p, page, x.scope, selector, text, what, { scroll: true }),
         text: async (selector) => ((await x.scope.locator(selector).count()) ? words(await x.scope.locator(selector).first().innerText().catch(() => "")) : ""),
         value: (selector) => x.scope.locator(selector).first().inputValue(),
         count: (selector) => x.scope.locator(selector).count(),
@@ -220,10 +223,8 @@ const ex = (p, page, scope) => {
             await x.section("account");
             if ((await x.scope.locator(`#atabs [data-atab="${name}"]`).getAttribute("aria-pressed")) !== "true") await x.press(`#atabs [data-atab="${name}"]`, `the account's tab: ${name}`);
         },
-        choose: async (selector, value, what) => {
-            await x.press(selector, what);
-            await x.scope.locator(selector).first().selectOption(value);
-        },
+        // (Chosen only from a list that took the press: press.mjs, `choose`.)
+        choose: (selector, value, what) => choose(p, page, x.scope, selector, value, what, { scroll: true }),
         toast: (text, ms = T) => until(`the page says "${text}"`, async () => (await x.text("#toast")).includes(text), ms),
         /** A press that sends. (What the page said of the press before it has gone first: its words are not this one's.) */
         send: async (selector, what) => {

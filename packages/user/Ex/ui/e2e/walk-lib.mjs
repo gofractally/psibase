@@ -8,9 +8,11 @@
 //
 // THE DEVICE'S TIME ZONE is not UTC (`ZONE`): a time typed is typed as the device has it.
 //
-// A PRESS is made where the thing is drawn: shown, inside the window without scrolling, on top at its own centre.
-// One that is not is a RED (said, counted, and the walk fails at its end), and the walk goes on by scrolling to it,
-// so that one run says every such place. Nothing is pressed twice: a press that was not taken is a failure.
+// A PRESS is made where the thing is drawn, and only where a person could make it: the rules are press.mjs's (in the
+// window, on top, in the app's own frame, not cut off, not off), which this file hands on with the walk's own count
+// and waits. One that is not in the window is a RED and is scrolled to; one that something else is drawn over, or
+// that is off, IS NOT PRESSED: the step fails, saying what is in the way. Nothing is pressed twice: a press that was
+// not taken is a failure.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -22,9 +24,11 @@ import { isHashed } from "../../../Tokens/ui/e2e/names.mjs";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
 import { CA, HOST, ONLY_THIS_MACHINE, OUT, PORT, PROXY, PROXY_PORT, ROOT, handOff, originOf } from "./chain-lib.mjs";
+import { T, check, counts, keysInto, press, type, until, words } from "./press.mjs";
+
+export { PATIENCE, T, check, choose, counts, inView, keysInto, note, notes, press, red, reds, scrolled, type, until, words } from "./press.mjs";
 
 export const ENGINE = process.env.ENGINE === "webkit" ? "webkit" : "chromium";
-export const T = 60000;
 export const HOME = originOf("home");
 export const WWW = originOf("www");
 export const SHOTS = path.join(OUT, "shots");
@@ -33,7 +37,6 @@ export const SHOTS = path.join(OUT, "shots");
  * that a time a page shows or reads as UTC's is seen.
  */
 export const ZONE = "Pacific/Kiritimati";
-export const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
 const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
 /**
  * A free name: four characters or more, with a digit, and OF THE READABLE KIND (Tokens ui/e2e/names.mjs: an
@@ -69,33 +72,6 @@ export const launch = async () => {
     return browser;
 };
 export const closeBrowser = () => browser?.close().catch(() => {});
-
-// ------------------------------------------------------------------ the walk's own count
-export const counts = { ok: 0, fail: 0 };
-export const reds = [];
-export const check = (ok, what) => {
-    if (!ok) throw new Error(what);
-};
-export const red = (tag, what) => {
-    reds.push(`${tag} ${what}`);
-    console.log(`     RED  ${tag} ${what}`);
-};
-/** A finding that is said and does not fail the walk (it is in the report). */
-export const notes = [];
-export const note = (tag, what) => {
-    notes.push(`${tag} ${what}`);
-    console.log(`     NOTE ${tag} ${what}`);
-};
-export const until = async (what, fn, ms = T) => {
-    const end = Date.now() + ms;
-    let last;
-    for (;;) {
-        const got = await fn().catch((e) => void (last = e?.message));
-        if (got) return got;
-        check(Date.now() < end, `${what}: not in ${ms / 1000} s${last ? ` (${String(last).slice(0, 300)})` : ""}`);
-        await new Promise((next) => setTimeout(next, 100));
-    }
-};
 
 // ------------------------------------------------------------------ a person
 /**
@@ -153,72 +129,6 @@ export const person = async (label, { width, height, scheme = "light" }) => {
     return p;
 };
 
-// ------------------------------------------------------------------ looking, then pressing where it is drawn
-const inWindow = (box, vp) => !!box && box.y >= 0 && box.y + box.height <= vp.height + 0.5 && box.x >= 0 && box.x + box.width <= vp.width + 0.5;
-const atRest = async (page, loc) => {
-    let box = await loc.boundingBox();
-    for (const end = Date.now() + 3000; Date.now() < end; ) {
-        await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
-        const next = await loc.boundingBox();
-        const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
-        box = next;
-        if (still) break;
-    }
-    return box;
-};
-/**
- * A press. `scope`: the window's page, or an app's frame under the dock (the box is then the window's all the same).
- * `page`: the window. What is pressed must be on top at its centre in its own document, and, in a frame, the frame
- * must be what the window shows there (nothing of the dock over it).
- */
-export const scrolled = new Set();
-export const press = async (p, page, scope, selector, what, { scroll = false } = {}) => {
-    const loc = typeof selector === "string" ? scope.locator(selector).first() : selector;
-    await loc.waitFor({ state: "visible", timeout: T });
-    const label = words(await loc.innerText().catch(() => "")) || (await loc.getAttribute("aria-label").catch(() => "")) || "(no words)";
-    let box = await atRest(page, loc);
-    // (`scroll`: a long page, which a person scrolls. Where it was needed is kept, and said once at the end.)
-    if (scroll && !inWindow(box, page.viewportSize())) {
-        scrolled.add(`${p.view}: ${what}`);
-        await loc.scrollIntoViewIfNeeded().catch(() => {});
-        box = await atRest(page, loc);
-    }
-    if (!inWindow(box, page.viewportSize())) {
-        red(p.tag, `NOT IN THE WINDOW without scrolling: ${what}: "${label}" at y ${Math.round(box?.y ?? -1)} to ${Math.round((box?.y ?? 0) + (box?.height ?? 0))} of ${page.viewportSize().height}`);
-        await loc.scrollIntoViewIfNeeded().catch(() => {});
-        box = await atRest(page, loc);
-    }
-    check(box, `${what}: "${label}" is not drawn`);
-    const x = box.x + box.width / 2, y = box.y + box.height / 2;
-    // (What is on top at its centre, said by its tag, id and class where it is not the thing itself.)
-    const over = await loc.evaluate((el) => {
-        const r = el.getBoundingClientRect();
-        const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
-        if (at && (el === at || el.contains(at) || at.contains(el))) return "";
-        const named = at?.closest("[id]") ?? at;
-        return at ? `${at.tagName.toLowerCase()}${at.id ? `#${at.id}` : ""}${typeof at.className === "string" && at.className ? `.${at.className.trim().split(/\s+/).join(".")}` : ""}${named && named !== at ? ` in #${named.id}` : ""}` : "nothing of the page";
-    }).catch(() => "not known");
-    const framed = scope !== page;
-    const frameThere = !framed || (await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.tagName === "IFRAME", [x, y]));
-    if (over || !frameThere) red(p.tag, `SOMETHING ELSE IS DRAWN OVER IT: ${what}: "${label}" (on top: ${over || "not the app's frame"})`);
-    await page.mouse.click(x, y);
-    return label;
-};
-/** Typed where the field is drawn: a press on it, then the keys. */
-export const type = async (p, page, scope, selector, text, what) => {
-    await press(p, page, scope, selector, what);
-    const loc = scope.locator(selector).first();
-    await loc.fill("");
-    await page.keyboard.type(text, { delay: 10 });
-};
-/** A thing that is only looked at: drawn, with a size, inside the window. */
-export const inView = async (page, loc, what) => {
-    check(await loc.isVisible().catch(() => false), `${what} is not drawn`);
-    const box = await atRest(page, loc);
-    check(box && box.width > 0 && box.height > 0, `${what} has no size`);
-    check(inWindow(box, page.viewportSize()), `${what} is not in the window: at x ${Math.round(box.x)}, y ${Math.round(box.y)}, ${Math.round(box.width)}x${Math.round(box.height)}`);
-    return box;
-};
 export const hostOf = (page) => {
     try {
         return new URL(page.url()).host;
@@ -395,7 +305,7 @@ export const signUp = async (p, name) => {
         throw new Error(`the sign-up service handed no invite in ${((Date.now() - asked) / 1000).toFixed(1)} s; the tab is at ${tab.url().slice(0, 140)} and says "${words(await tab.locator("body").innerText().catch(() => "")).slice(0, 300)}"; ${p.log.slice(-5).join(" | ")} (${e.message.split("\n")[0]})`);
     });
     await tab.locator("form #handle:not([disabled])").waitFor({ state: "visible", timeout: T });
-    await press(p, tab, tab, "form #handle", "the invite's page: the name");
+    await keysInto(p, tab, tab, "form #handle", "the invite's page: the name");
     await tab.keyboard.type(name, { delay: 15 });
     await tab.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), name, { timeout: T });
     p.lastOpened = undefined;
@@ -415,7 +325,8 @@ export const signUp = async (p, name) => {
             const title = words(await v.locator("#title").innerText().catch(() => ""));
             if (title !== "The account was not created" && (await v.locator("#act:not([hidden])").isVisible().catch(() => false))) {
                 const label = words(await v.locator("#act").innerText().catch(() => ""));
-                if (`${title}/${label}` !== acted) {
+                // (Pressed once it is ON, as a person presses it: while the window works its button is off, and is looked at again.)
+                if (`${title}/${label}` !== acted && (await v.locator("#act").isEnabled().catch(() => false))) {
                     acted = `${title}/${label}`;
                     await press(p, v, v, "#act", `the vault's window, "${title}"`);
                 }
@@ -456,16 +367,19 @@ export const signIn = async (p, name) => {
             throw new Error(`Home says ${name} is in and has drawn neither its home screen's icons nor an app`);
         }
         const go = page.locator("button.si-btn", { hasText: `Log in as ${name}` });
+        // (Each is pressed ONCE. One that could not be pressed, something drawn over it or the button off, is not
+        // counted as pressed: it is looked at again, and when this wait runs out its failure says what was in the way.)
         if (!did.has("log in") && (await go.isVisible().catch(() => false))) {
-            did.add("log in");
             await press(p, page, page, go, `the sign-in page: Log in as ${name}`);
+            did.add("log in");
         } else if (!did.has("name") && (await page.locator("#view-welcome:not([hidden]) #start-name").isVisible().catch(() => false))) {
-            did.add("name");
             await type(p, page, page, "#start-name", name, "the sign-in page: the name");
             await press(p, page, page, "#btn-create", "the sign-in page: its button");
+            did.add("name");
         } else if (!did.has(`vault ${page.url()}`) && (await page.locator("#act:not([hidden])").isVisible().catch(() => false))) {
-            did.add(`vault ${page.url()}`);
+            const at = page.url();
             await press(p, page, page, "#act", "the vault's page: its button");
+            did.add(`vault ${at}`);
         }
         return false;
     }, 90000);
