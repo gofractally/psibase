@@ -997,6 +997,12 @@ describe("a forced cover among the past trades, as the plugin says it", () => {
         expect([...priced(rows()[at]).slice(0, 2), mark(rows()[at])]).toEqual(["up", "▲", word]);
     });
 
+    it("a trade too small for the list's four places is not written as 0: the eleven atoms an entry to the pool converted are a trade of 0.00000011; a larger trade keeps its four places", async () => {
+        const trades = tape.filter((t) => !t.cover);
+        await pageWith([{ ...trades[0], seq: trades[0].seq + 3n, base: 11n, quote: 46n }, { ...trades[0], seq: trades[0].seq + 2n, base: 2_814_567n }, ...trades]);
+        expect(rows().slice(0, 2).map((row) => row.querySelectorAll("span")[1].textContent)).toEqual(["0.00000011", "0.0281"]);
+    });
+
     it("a cover's row moves nothing else on the page: with a cover as the newest row of the tape, at three times the market's price, the strip (the last price, the day's change, high, low and volume), the chart and the book's last price are what they were without it", async () => {
         const trades = tape.filter((t) => !t.cover);
         const drawn = await pageWith(trades);

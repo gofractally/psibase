@@ -3,7 +3,7 @@
 // plumbing is said).
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import type { LendingMarket, Level, MarginMarket, Market, Order, OrderExtra, Stamp } from "../hooks";
+import type { LendingMarket, Level, MarginMarket, Market, Order, OrderExtra, Quantity, Stamp } from "../hooks";
 import { about, clock, fixed, pct, shortStamp, trim, units } from "../lib/num";
 import { levelBase } from "../lib/pool";
 import { useLive, useNarrow, useSize } from "../lib/use";
@@ -175,6 +175,14 @@ export function Book({ market, book, mine, onPick }: { market: Market; book: Lev
 
 // ----------------------------------------------------------------- trades
 /**
+ * A trade's amount in the list: four places. A REAL AMOUNT IS NEVER WRITTEN AS 0: one too small for four places (the
+ * little an entry to the pool converted is a trade, and is on the tape) is written with the places it needs.
+ */
+const traded = (atoms: Quantity, places: number) => {
+    const size = units(atoms, places), four = trim(size, 4); // prettier-ignore
+    return atoms > 0n && Number(four) === 0 ? about(size, places) : four;
+};
+/**
  * THE PAST TRADES, as the plugin's tape says them, newest first: every row it says, in its order (a row's number is
  * its key and nothing else: the numbers have gaps). A FORCED COVER's row is marked in History's words; its colour is
  * its side's, as the plugin says it (a sale where the quote token was owed, a purchase where the base was); its
@@ -192,7 +200,7 @@ export function Trades({ market }: { market: Market }) {
                 {trades.length ? trades.map((t) => (
                     <div className={t.cover ? "tr cover" : "tr"} key={String(t.seq)} data-seq={String(t.seq)}>
                         <span className={t.side === "SELL" ? "down" : "up"}>{t.side === "SELL" ? "▼" : "▲"} {px.text(px.ratio(t))}</span>
-                        <span>{trim(units(t.base, px.bp), 4)}</span>
+                        <span>{traded(t.base, px.bp)}</span>
                         <span className="dim">{clock(t.time)}</span>
                         {t.cover && <span className="tag" data-cover>{FORCED_COVER}</span>}
                     </div>
