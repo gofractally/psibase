@@ -130,14 +130,14 @@ receipts are of kinds of their own (6 for the newcomer, 7 for the inviter:
 see "A receipt's kind") and carry no note. No note is reserved: an invite's
 favor is told by its kind, and by nothing a person could write.
 
-THE INVITE SERVICE DOES NOT PASS PSI'S OWN PLACES YET. `invite_favor` records
-the number it is given, in `PSI`'s smallest steps, which are the token's
-(4 places). Invite.cpp still scales an invite's favor up to 8 places (its
-`favorDecimals`), so until it passes the token's own number an invite's favor
-of 200 PSI is recorded as 2,000,000 PSI. That line is the invite service's to
-change. Favor does not scale to suit it, and the chain tests that read an
-amount the real invite service passed are skipped by name until it does
-("Building, testing, packaging" lists them).
+`invite_favor` records the number it is given, in `PSI`'s smallest steps,
+which are the token's (4 places): 200 PSI is 2,000,000. Favor scales nothing.
+The scaling is the invite service's: its `favorDecimals` is the places of
+`PSI` in Favor's table of units, so it passes a token of 4 places as it is,
+scales one of fewer places up to them exactly, and makes no gift invite in a
+token of more (nothing is rounded). The chain tests that read an amount the
+real invite service passed need an `InviteService` package built with that
+("Building, testing, packaging" names them).
 
 ## The service (`favor`)
 
@@ -755,14 +755,16 @@ cargo test -p favor-cli-view
 (On a Mac, where the workspace's default target is wasm, add
 `--target aarch64-apple-darwin` to the native ones.)
 
-### Skipped until the invite service passes PSI's own 4 places
+### The tests that read what the real invite service passed
 
-Six chain tests of `service/src/invite_tests.rs` read an amount the REAL
-invite service passed or printed, and Invite.cpp still scales an invite's
-favor up to 8 places (`favorDecimals`) where `PSI` has the token's own 4.
-Each is skipped by name, with `#[ignore = "waits for Invite to pass PSI's own
-4 places"]`, and is otherwise as it was: it expects the token's own number
-(200 PSI is 2,000,000; the preview says `200.0000`).
+Seven chain tests of `service/src/invite_tests.rs` read an amount the REAL
+invite service passed or printed. They expect the token's own number (200 PSI
+is 2,000,000; the preview says `200.0000`, a host's invite `0.0000`), which is
+what the invite service passes since its `favorDecimals` became the 4 places
+of `PSI`. They take `InviteService` from the tools folder's packages
+(`PSIBASE_DATADIR`), so that package has to be one built from a tree with that
+change: with an older one, six read an amount 10,000 times too large and the
+seventh `0.00000000`.
 
 - `a_gift_invite_creates_a_funded_account_and_records_the_favor`
 - `an_inviter_uses_its_own_invite_at_once`
@@ -770,11 +772,9 @@ Each is skipped by name, with `#[ignore = "waits for Invite to pass PSI's own
 - `after_an_invite_both_are_told_the_favor_and_good_will_flows_back`
 - `a_chain_booted_from_prod_default_signs_up_by_invite`
 - `a_chain_booted_from_priv_default_signs_up_by_invite`
+- `a_host_invite_creates_a_funded_account_and_records_no_favor`
 
-WHAT LIFTS THE SKIP: the invite service passing `invite_favor` the token's own
-amount (and saying the favor with 4 places in its preview). Then the six
-attributes come off and nothing else changes. Nothing in Favor lifts it:
-Favor does not scale to suit Invite.
+Nothing in Favor scales to suit Invite, and nothing here is skipped.
 
 The other twelve tests with the real invite service read no such amount and
 pass, and so does every test of an invite's favor that sends what the invite
