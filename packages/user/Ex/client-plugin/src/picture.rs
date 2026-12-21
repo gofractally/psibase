@@ -118,6 +118,11 @@ pub enum Ev {
     },
     /// 11: a token's debt in a market, the row whole.
     DebtChanged { market: u32, token: u32, debt: Debt },
+    /// 15, sent to its account alone: a forced cover touched that
+    /// account's loan in `market`, in an action of anybody's. Its figures
+    /// are the history line's to say (the exchange's index keeps it): what
+    /// is taken from the event is that the line exists, and of which market.
+    Covered { account: u64, market: u32 },
     /// 16: a market's parameters, whole.
     ParamsChanged { market: u32, params: MarginParams },
     /// 17: the parts that are open.

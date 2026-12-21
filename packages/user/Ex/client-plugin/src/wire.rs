@@ -56,6 +56,7 @@ pub mod index {
     pub const SURCHARGE_CHANGED: u8 = 9;
     pub const POSITION_CHANGED: u8 = 10;
     pub const DEBT_CHANGED: u8 = 11;
+    pub const COVERED: u8 = 15;
     pub const PARAMS_CHANGED: u8 = 16;
     pub const OPEN_CHANGED: u8 = 17;
 }
@@ -186,6 +187,19 @@ pub struct ChaseChanged {
     pub top: i64,
     pub low: i64,
     pub since: u32,
+}
+/// 15, sent to its account alone (margin part 3): a forced cover touched
+/// that account's loan in `market`. `sold`: atoms of the other token that
+/// left its margin account, the charge in it; `repaid`: atoms of `token`
+/// (the token owed) it owes less; `charge`: atoms of the token sold.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct Covered {
+    pub account: AccountNumber,
+    pub market: u32,
+    pub token: u32,
+    pub sold: u64,
+    pub repaid: u64,
+    pub charge: u64,
 }
 /// 11: a token's debt row in a market, whole.
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
@@ -442,6 +456,13 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
                     cost: e.cost,
                 }),
                 ratio: wide(e.ratio),
+            }
+        }
+        index::COVERED => {
+            let e = psio::from_pssz::<Covered>(data).ok()?;
+            Ev::Covered {
+                account: e.account.value,
+                market: e.market,
             }
         }
         index::DEBT_CHANGED => {

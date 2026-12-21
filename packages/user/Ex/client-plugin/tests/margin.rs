@@ -2291,6 +2291,34 @@ fn her_covers(out: &Outcome, owed: u32) -> Vec<(u64, u64, u64)> {
         .collect()
 }
 
+/// Her covers (`her_covers`) of one action made at chain time `at`, as her
+/// history's lines of them, newest first. `side`: SELL, BTC was sold for
+/// the USD owed; BUY, BTC was bought back with her USD.
+fn cover_lines(hers: &[(u64, u64, u64)], at: u32, side: &str) -> Vec<Value> {
+    let (owed, sold_token) = if side == "SELL" {
+        (QUOTE, BASE)
+    } else {
+        (BASE, QUOTE)
+    };
+    hers.iter()
+        .rev()
+        .map(|&(sold, repaid, charge)| {
+            let (base, quote) = if side == "SELL" {
+                (sold, repaid)
+            } else {
+                (repaid, sold)
+            };
+            json!({
+                "what": "FORCED_COVER", "market": 1, "side": side, "order": null, "token": owed,
+                "amount": repaid, "incoming": false, "base": base, "quote": quote, "fee": charge,
+                "feeToken": sold_token, "avg": { "quote": quote, "base": base }, "mode": "MARGIN",
+                "borrowed": 0, "repaid": repaid, "interest": null, "loanToken": owed, "to": null,
+                "time": at,
+            })
+        })
+        .collect()
+}
+
 /// A FORCED COVER IS A LINE OF THE COVERED PERSON'S HISTORY, though she
 /// did nothing: another person's action made the cover. Play (a), long and
 /// short, to her first cover (another's trade), and five minutes on a
@@ -2312,26 +2340,7 @@ fn a_forced_cover_is_a_line_of_the_covered_persons_history() {
         opens(&mut host, name);
         assert_eq!(host.latest(&history)["history"], json!([]), "{name}");
         let had = row(&host, "alice", sold_token);
-        // (Newest first, as the history is.)
-        let said = |hers: &[(u64, u64, u64)], at: u32| -> Vec<Value> {
-            hers.iter()
-                .rev()
-                .map(|&(sold, repaid, charge)| {
-                    let (base, quote) = if side == "SELL" {
-                        (sold, repaid)
-                    } else {
-                        (repaid, sold)
-                    };
-                    json!({
-                        "what": "FORCED_COVER", "market": 1, "side": side, "order": null, "token": owed,
-                        "amount": repaid, "incoming": false, "base": base, "quote": quote, "fee": charge,
-                        "feeToken": sold_token, "avg": { "quote": quote, "base": base }, "mode": "MARGIN",
-                        "borrowed": 0, "repaid": repaid, "interest": null, "loanToken": owed, "to": null,
-                        "time": at,
-                    })
-                })
-                .collect()
-        };
+        let said = |hers: &[(u64, u64, u64)], at: u32| cover_lines(hers, at, side);
 
         // ANOTHER'S TRADE covers her.
         let (_, out) = to_her_first_cover(&mut host, name);
@@ -2381,4 +2390,71 @@ fn a_forced_cover_is_a_line_of_the_covered_persons_history() {
         let failed = wire::lines(without.to_string().as_bytes()).unwrap_err();
         assert!(failed.contains("history.loanToken"), "{name}: {failed}");
     }
+}
+
+/// A FORCED COVER'S LINE THAT THE INDEX HAS NOT TAKEN: THE HISTORY SAYS IT
+/// MAY BE MISSING, as it does of a line of her own action. The plugin
+/// hears of the cover by the exchange's own event to her (15), which names
+/// the market: her lines are read as of that block WITH how the index
+/// stands in that market. Her first cover (another's trade) the index
+/// took: its line is there and nothing is behind. Then the index stands
+/// still and another's poke covers her again: that action's record is the
+/// one the index has not taken, the lines are those of before and the
+/// history says it is behind. Nothing asks again by itself; when she asks,
+/// the index has caught up, both lines are there and nothing is behind.
+#[test]
+fn a_forced_cover_whose_record_the_index_has_not_taken_leaves_the_history_behind() {
+    let mut host = play_world();
+    let _view = host.open(POSITION);
+    let history = host.open(COVERS);
+    opens(&mut host, "long");
+    let mut said = host.latest(&history);
+    let current = json!({ "behind": false, "failed": null });
+    assert_eq!(said, json!({ "history": [], "historyState": current }));
+    // (The newest answer; the one before while no other came.)
+    let mut now = |host: &mut Host| {
+        if let Some((_, _, answer)) = host.answers(&history).pop() {
+            said = answer["data"].clone();
+        }
+        said.clone()
+    };
+
+    // Another's trade covers her, and the index takes that action's record.
+    let (_, out) = to_her_first_cover(&mut host, "long");
+    let first_at = host.chain.time;
+    host.block();
+    let first = her_covers(&out, QUOTE);
+    assert!(!first.is_empty(), "the trade covered her");
+    let before = cover_lines(&first, first_at, "SELL");
+    assert_eq!(
+        now(&mut host),
+        json!({ "history": before, "historyState": current })
+    );
+
+    // The index stands still: it takes no record. Another's poke covers her again.
+    host.block_after(300);
+    host.chain.index_stopped = true;
+    let out = host
+        .act("carol", Action::Two(Action2::Poke { market: 1 }))
+        .unwrap();
+    let poke_at = host.chain.time;
+    host.block();
+    let second = her_covers(&out, QUOTE);
+    assert!(!second.is_empty(), "the poke covered her");
+    assert_eq!(
+        now(&mut host),
+        json!({ "history": before, "historyState": { "behind": true, "failed": null } }),
+        "read as of the cover's block, and the index has not taken that action's record"
+    );
+
+    // The index catches up in a block this device hears nothing of; she asks.
+    host.chain.index_stopped = false;
+    host.chain.next_block(host.chain.time + 1);
+    assert!(host.view("refresh", psio::to_pssz(&())).is_ok());
+    let mut lines = cover_lines(&second, poke_at, "SELL");
+    lines.extend(before);
+    assert_eq!(
+        now(&mut host),
+        json!({ "history": lines, "historyState": current })
+    );
 }
