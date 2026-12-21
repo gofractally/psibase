@@ -301,6 +301,55 @@ impl<T> AsOf<T> {
     }
 }
 
+thread_local! {
+    /// The lowest block the node stamped an answer with, of the reads
+    /// [`read_as_of`] took while the read now running ran ([`with_seen`]):
+    /// `None`, none was taken; 0, the node stamped one with no block.
+    static SEEN: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// A read that [`with_seen`] runs, with the lowest block noted while it
+/// ran so far.
+struct Seeing<F> {
+    read: std::pin::Pin<Box<F>>,
+    seen: Option<u32>,
+}
+
+impl<F: std::future::Future> std::future::Future for Seeing<F> {
+    type Output = (F::Output, Option<u32>);
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        // (What is noted is this read's ONLY WHILE IT RUNS: another task
+        // that runs between two steps of it notes into its own.)
+        let this = &mut *self;
+        let outer = SEEN.with(|seen| seen.replace(this.seen));
+        let step = this.read.as_mut().poll(cx);
+        this.seen = SEEN.with(|seen| seen.replace(outer));
+        step.map(|answer| (answer, this.seen))
+    }
+}
+
+/// THE BLOCK THE NODE ANSWERED AT, of every read [`read_as_of`] takes
+/// while `read` runs: what `read` answers, and the LOWEST of those blocks
+/// (`None`: it took nothing of the node; 0: the node stamped an answer
+/// with no block, or the read named none, so its block is not known).
+///
+/// So that what is made of several reads of the node (a balance beside
+/// its token's details; a page of history beside the tokens it names)
+/// cannot leave one out: the block is noted where every such read is
+/// made, and nowhere else. Several reads run by turns (one for each open
+/// query): each has its own note, put in place while it runs.
+pub(crate) async fn with_seen<T>(read: impl std::future::Future<Output = T>) -> (T, Option<u32>) {
+    Seeing {
+        read: Box::pin(read),
+        seen: None,
+    }
+    .await
+}
+
 /// THE READ OF THE NODE MADE FOR A BLOCK: a read that is made because of
 /// something of a block (an event; the user's own applied command; the
 /// block the tables are at) is made with this.
@@ -338,8 +387,16 @@ pub(crate) async fn read_as_of(
     query: String,
     at_least: u32,
 ) -> Result<AsOf<(String, Option<u32>)>> {
+    // (The block of an answer that is TAKEN is noted for whoever runs
+    // this read to know what it is of: `with_seen`. 0: not known.)
+    let taken = |block: Option<u32>| {
+        let block = block.unwrap_or(0);
+        SEEN.with(|seen| seen.set(Some(seen.get().map_or(block, |low| low.min(block)))));
+    };
     if at_least == 0 {
-        return Ok(AsOf::Taken((host::query(query).await?, None)));
+        let answer = host::query(query).await?;
+        taken(None);
+        return Ok(AsOf::Taken((answer, None)));
     }
     let read = host::read_at(query, at_least).await?;
     if read
@@ -349,10 +406,11 @@ pub(crate) async fn read_as_of(
     {
         return Ok(AsOf::Behind);
     }
-    Ok(AsOf::Taken((
-        String::from_utf8(read.body).map_err(|_| Error::new("the wallet's answer is not text"))?,
-        read.block.map(|stamp| stamp.number),
-    )))
+    let block = read.block.map(|stamp| stamp.number);
+    let answer =
+        String::from_utf8(read.body).map_err(|_| Error::new("the wallet's answer is not text"))?;
+    taken(block);
+    Ok(AsOf::Taken((answer, block)))
 }
 
 /// A token's details: from the tables if the wallet mentions it, otherwise

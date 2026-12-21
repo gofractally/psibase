@@ -67,6 +67,43 @@
 //! none yet (nobody signed in; no first answer), it names none (0), and
 //! whatever the node answers is taken: there is nothing to hold it to.
 //!
+//! THE BLOCK AN ANSWER IS STAMPED WITH (`Live.block`,
+//! gofractally/psibase#2985): NO ROW OF THE ANSWER IS OLDER THAN IT. An
+//! answer is made of several reads, and each is of a block of its own
+//! ([`Held`] keeps it beside the read):
+//! - what the wallet's tables say is of the block the tables were whole
+//!   as of when it was read (`state::shown_block`: the block last written
+//!   out and announced, which is behind `state::block` while an update is
+//!   being taken);
+//! - what the node answered is of the block the node stamped it with
+//!   (`plugin::with_seen`: the lowest, where a read asks the node more
+//!   than once), and of the tables' block where that is lower;
+//! - a read the node answered from BEHIND is answered from what was taken
+//!   before, which is of the block THAT was of; where nothing was taken
+//!   before, the field is null, and the answer is of just under the block
+//!   the read was made for;
+//! - a read that names no block, or that the node stamped with none, is
+//!   of NO block (0), and so is every answer made of it.
+//!
+//! The stamp is the block the tables were whole as of when the evaluation
+//! BEGAN, lowered to the lowest block of the reads the answer was made
+//! of. (Not the block the tables are at when it ends: a block folded
+//! while a read was on its way is not in what was read before it.)
+//!
+//! A ROW THAT NOTHING WAS SAID TO HAVE CHANGED STANDS AT THE BLOCK THE
+//! TABLES CAME TO: a read that is still held when the next evaluation
+//! begins (nothing was announced since it was made) is counted as of the
+//! block the tables are whole as of then. That is so only of what THIS
+//! PLUGIN ANNOUNCES EVERY CHANGE OF: what was read of the wallet's tables
+//! alone, and of the node the two reads another app's plugin makes of
+//! the person's own ([`Need::told`]: what an app holds for the user, and
+//! the user's balance of a token). Every other read of the node stays of
+//! the block it was read at until it is read again: some change with
+//! nothing announced here (a token's running totals, a token the tables
+//! do not hold, a custodian's offer), and of the rest not every member
+//! is among the wallet's rows (whether an address the user keeps for
+//! another is frozen). A read of no block stays of none.
+//!
 //! WHO MAY OPEN ONE, AND WHAT EACH IS ANSWERED. The wallet's own view, or
 //! another app's plugin (`callers::Caller::Live`, held before the query is
 //! read). Every field then has ONE rule, which is the rule of the call the
@@ -186,6 +223,10 @@ const NOT_HELD: u64 = u64::MAX;
 /// answered from it meanwhile), for one answer only: the read is made
 /// again with the next.
 const BEHIND: u64 = u64::MAX - 1;
+
+/// The block of a read that says nothing of the chain as of any block (a
+/// failure's words; "not yet"): it lowers no answer's stamp.
+const OF_NONE: u32 = u32::MAX;
 
 /// What a read answered, as it is held: its accounts written by their
 /// names (`named`), as they are known when this is called.
@@ -331,6 +372,39 @@ impl Need {
         }
     }
 
+    /// WHETHER THE PLUGIN ANNOUNCES EVERY CHANGE OF WHAT THIS READ ASKS OF
+    /// THE NODE ([`announce`], [`announce_moves`]): such a read is still
+    /// what the chain has at a later block for as long as nothing was
+    /// announced; any other stays of the block it was read at (see the
+    /// module, on an answer's block). What a read takes of the wallet's
+    /// TABLES is always so, and is not asked here.
+    ///
+    /// THE TWO READS ANOTHER APP'S PLUGIN MAKES OF THE PERSON'S OWN, and
+    /// waits on after its own action (gofractally/psibase#2985):
+    /// - the rows an app holds for the user (`heldBy`): an amount and its
+    ///   terms change by a movement that names the user, and every such
+    ///   movement is announced ([`announce_moves`]), whatever it changed
+    ///   here; a row opened or frozen with no movement is a change of
+    ///   the wallet's own row of it, which is announced. (Of the rows
+    ///   the wallet's lists reach: the first `tokens_core::view::PAGE`
+    ///   held for the user. A row past them that is opened or frozen is
+    ///   announced to nobody, and the read is not made again for it
+    ///   either: the wallet's own limit, of before this rule.);
+    /// - the user's own balance of a token (`userBalances`): it changes
+    ///   only by such a movement.
+    ///
+    /// NOTHING ELSE, though much of it is the user's too: a read is
+    /// listed here only where EVERY member it answers is known to be
+    /// announced. An address's state says whether it is frozen, which
+    /// the wallet's rows keep of what is held for the user and not of
+    /// what the user keeps for others or of a transfer that waits; a
+    /// token's running totals move with every transfer of anybody's; a
+    /// token the tables do not hold changes with nothing said here. (No
+    /// reader waits on those for a block.)
+    fn told(&self) -> bool {
+        matches!(self, Need::HeldBy(_) | Need::UserBalance(_))
+    }
+
     /// Whether the read is of the user's own lists, which the wallet's one
     /// subscription fills: before its first answer there is nothing to say.
     fn of_the_wallet(&self) -> bool {
@@ -350,14 +424,28 @@ impl Need {
 /// What a read answered: its value, or the failure's words.
 type Read = std::result::Result<Rc<dyn Any>, String>;
 
-/// The reads one open query has made, each with the count of changes
-/// ([`data`]) it was made at.
+/// One read as an open query holds it.
+struct Kept {
+    /// The count of changes it was made at ([`Need::count`]).
+    at: u64,
+    /// THE BLOCK IT IS OF: no row of it is older (see the module, on an
+    /// answer's block). 0: of none that is known. [`OF_NONE`]: it says
+    /// nothing of the chain.
+    of: u32,
+    /// Whether it STANDS at a later block for as long as nothing is
+    /// announced: it was read of the wallet's tables alone, or the
+    /// plugin announces every change of it ([`Need::told`]).
+    stands: bool,
+    read: Read,
+}
+
+/// The reads one open query has made.
 ///
 /// And, of each read the node last answered from before the block it was
 /// made for ([`Outcome::Behind`]): the count of changes and the block it
 /// was made for, which it is made for again while that count stands.
 #[derive(Default)]
-pub struct Held(BTreeMap<Need, (u64, Read)>, BTreeMap<Need, (u64, u32)>);
+pub struct Held(BTreeMap<Need, Kept>, BTreeMap<Need, (u64, u32)>);
 
 fn connection<T>(page: pcp::Connection<T>) -> Connection<T> {
     let (previous, next) = (
@@ -534,6 +622,9 @@ pub struct Root<'a> {
     held: &'a Held,
     /// What this run selected and is not held.
     needs: RefCell<Vec<Need>>,
+    /// The lowest block of the held reads this run was answered from
+    /// ([`OF_NONE`]: it looked at none that is of a block).
+    lowest: Cell<u32>,
 }
 
 impl<'a> Root<'a> {
@@ -542,6 +633,7 @@ impl<'a> Root<'a> {
             asker,
             held,
             needs: RefCell::default(),
+            lowest: Cell::new(OF_NONE),
         }
     }
 
@@ -574,8 +666,15 @@ impl<'a> Root<'a> {
     fn get<T: Clone + 'static>(&self, need: Need) -> std::result::Result<Option<T>, String> {
         match self.held.0.get(&need) {
             // (What is not of the read's type is "not yet": see `evaluate`.)
-            Some((_, Ok(value))) => Ok(value.downcast_ref::<T>().cloned()),
-            Some((_, Err(why))) => Err(why.clone()),
+            Some(Kept {
+                of,
+                read: Ok(value),
+                ..
+            }) => {
+                self.lowest.set(self.lowest.get().min(*of));
+                Ok(value.downcast_ref::<T>().cloned())
+            }
+            Some(Kept { read: Err(why), .. }) => Err(why.clone()),
             None => {
                 self.needs.borrow_mut().push(need);
                 Ok(None)
@@ -1010,27 +1109,43 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
     // was TAKEN of each read that is made again is kept aside: it is what
     // the query is answered from if the node answers the new read from
     // before the block it is made for.
-    let mut before: BTreeMap<Need, Read> = BTreeMap::new();
-    held.0.retain(|need, (at, read)| {
-        let current = *at == need.count() && read.is_ok();
-        if !current && *at != NOT_HELD && read.is_ok() {
-            before.insert(need.clone(), read.clone());
+    //
+    // THE BLOCK THE ANSWER IS OF, to begin with: the block the tables are
+    // whole as of now. A read that is still held was not said to have
+    // changed up to it, so (where every change of it is announced:
+    // `Kept::stands`) it is of this block too; one that is made again
+    // keeps, beside what was taken of it, the block THAT was of.
+    let start = state::shown_block();
+    let mut before: BTreeMap<Need, (u32, Read)> = BTreeMap::new();
+    held.0.retain(|need, entry| {
+        let current = entry.at == need.count() && entry.read.is_ok();
+        if current {
+            // (A read of no block stays of none: nothing followed it.)
+            if entry.stands && entry.of != 0 && entry.of != OF_NONE {
+                entry.of = entry.of.max(start);
+            }
+        } else if entry.at != NOT_HELD && entry.read.is_ok() {
+            before.insert(need.clone(), (entry.of, entry.read.clone()));
         }
         current
     });
     // (Each round makes the reads the round before noted; a query selects
     // a fixed set of them, so the second round has them all.)
     for _ in 0..3 {
-        let (answer, needs) = {
+        let (answer, needs, lowest) = {
             let root = Root::new(asker, held);
             let answer =
                 psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
-            (answer, root.needs.take())
+            (answer, root.needs.take(), root.lowest.get())
         };
         if needs.is_empty() {
             let liveness = state::liveness();
             return Ok(Live {
-                block: state::block(),
+                // (No row is older than this: the block the tables were
+                // whole as of when the evaluation began, or the lowest
+                // block of the reads this answer was made of where one
+                // is lower.)
+                block: start.min(lowest),
                 // (The wallet shows nothing before the chain has said it.)
                 pending: false,
                 followed: matches!(liveness.state.as_str(), api::live::LIVE | api::live::SILENT),
@@ -1039,7 +1154,7 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
         }
         // (What this round's reads answered, each with the count it was
         // read at: held once their accounts are named, below.)
-        let mut taken: Vec<(Need, u64, Worded)> = Vec::new();
+        let mut taken: Vec<(Need, u64, u32, bool, Worded)> = Vec::new();
         let mut made: BTreeSet<Need> = BTreeSet::new();
         for need in needs {
             if held.0.contains_key(&need) || !made.insert(need.clone()) {
@@ -1055,29 +1170,65 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
                 Some((at, floor)) if at == now => floor,
                 _ => state::read_floor(),
             };
-            let read = match read(&need, floor).await {
+            // (The block the tables are whole as of as the read is made:
+            // what it takes of them is of this block, or of a later one.)
+            let tables = state::shown_block();
+            let (outcome, seen) = plugin::with_seen(read(&need, floor)).await;
+            let nothing = || Ok(Rc::new(()) as Rc<dyn Any>);
+            let entry = match outcome {
                 Ok(Outcome::Taken(worded)) => {
-                    taken.push((need, now, worded));
+                    // (What it is of: the tables' block, or the lowest
+                    // block the node answered it at where that is lower;
+                    // 0 where the node said none. And whether it stands
+                    // while nothing is announced: what asked the node
+                    // nothing is the tables', which the events keep.)
+                    let of = seen.map_or(tables, |node| node.min(tables));
+                    let stands = seen.is_none() || need.told();
+                    taken.push((need, now, of, stands, worded));
                     continue;
                 }
                 // (Not yet: null for this answer, and not held: it is
                 // asked again with the next, which the wallet's first
                 // answer brings.)
-                Ok(Outcome::NotYet) => (NOT_HELD, Ok(Rc::new(()) as Rc<dyn Any>)),
+                Ok(Outcome::NotYet) => Kept {
+                    at: NOT_HELD,
+                    of: OF_NONE,
+                    stands: false,
+                    read: nothing(),
+                },
                 // (An answer of before the block the read was made for:
-                // what was taken before stands for this answer, or null
-                // where nothing was; either way it is not held, and the
-                // read is made again with the next run.)
+                // what was taken before stands for this answer, with the
+                // block THAT is of; or null where nothing was, and the
+                // answer is then of before the block the read is for.
+                // Either way it is not held, and the read is made again
+                // with the next run.)
                 Ok(Outcome::Behind) => {
                     held.1.insert(need.clone(), (now, floor));
                     match before.remove(&need) {
-                        Some(was) => (BEHIND, was),
-                        None => (NOT_HELD, Ok(Rc::new(()) as Rc<dyn Any>)),
+                        // (It is not held, so it is never counted as
+                        // of a later block: `stands` says nothing here.)
+                        Some((of, was)) => Kept {
+                            at: BEHIND,
+                            of,
+                            stands: false,
+                            read: was,
+                        },
+                        None => Kept {
+                            at: NOT_HELD,
+                            of: floor.saturating_sub(1),
+                            stands: false,
+                            read: nothing(),
+                        },
                     }
                 }
-                Err(e) => (now, Err(e.text().to_string())),
+                Err(e) => Kept {
+                    at: now,
+                    of: OF_NONE,
+                    stands: false,
+                    read: Err(e.text().to_string()),
+                },
             };
-            held.0.insert(need, read);
+            held.0.insert(need, entry);
         }
         // THE ACCOUNTS OF WHAT WAS READ, BY THEIR NAMES: all the reads of
         // the round are named together, so the host is asked once (for
@@ -1088,19 +1239,35 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
         let named = pcp::names::kept::worded_now(|| {
             taken
                 .iter()
-                .map(|(_, _, worded)| worded())
+                .map(|(_, _, _, _, worded)| worded())
                 .collect::<Vec<_>>()
         })
         .await;
         match named {
             Ok(named) => {
-                for ((need, now, _), value) in taken.into_iter().zip(named) {
-                    held.0.insert(need, (now, Ok(value)));
+                for ((need, at, of, stands, _), value) in taken.into_iter().zip(named) {
+                    held.0.insert(
+                        need,
+                        Kept {
+                            at,
+                            of,
+                            stands,
+                            read: Ok(value),
+                        },
+                    );
                 }
             }
             Err(e) => {
-                for (need, now, _) in taken {
-                    held.0.insert(need, (now, Err(e.text().to_string())));
+                for (need, at, _, _, _) in taken {
+                    held.0.insert(
+                        need,
+                        Kept {
+                            at,
+                            of: OF_NONE,
+                            stands: false,
+                            read: Err(e.text().to_string()),
+                        },
+                    );
                 }
             }
         }
@@ -1110,9 +1277,10 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
 
 /// Serves the live query the running task was asked: see the module.
 ///
-/// An item's `block` is the block the wallet's tables were as of when this
-/// answer was FIRST given: an answer that is the same as the one before
-/// is the same item, and is not sent again because blocks went by.
+/// An item's `block` is the block this answer was of when it was FIRST
+/// given (see the module, on an answer's block): an answer that is the
+/// same as the one before is the same item, and is not sent again
+/// because blocks went by.
 pub async fn serve(query: Vec<u8>) -> Result<Live> {
     // Who asks, by the broker's stamps on the request this task serves.
     let asker = if callers::own_view() {

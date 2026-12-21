@@ -1305,6 +1305,20 @@ pub fn block() -> u32 {
     STATE.with(|s| s.borrow().view.as_ref().map_or(0, |v| v.block))
 }
 
+/// THE BLOCK THE TABLES' ROWS ARE WHOLE AS OF: the block of the view that
+/// was last written out to them and said (`publish`). 0: none yet.
+///
+/// It is [`block`] but for the time an update is being taken: the view
+/// is brought to the update's block FIRST, and only then are its rows
+/// written and what changed said. In between, [`block`] names a block
+/// whose changes are in no row yet and were announced to nobody. So
+/// whoever says WHAT BLOCK A ROW IS OF (a live answer's stamp,
+/// `live::evaluate`) goes by this one: a row read from the tables is
+/// never older than it, and everything of it and before was announced.
+pub fn shown_block() -> u32 {
+    STATE.with(|s| s.borrow().shown.as_ref().map_or(0, |shown| shown.block))
+}
+
 /// THE FLOOR OF A READ OF THE NODE made because something changed: the
 /// block its answer must be of, or later. The block of the last event the
 /// tables took (what they are current as of), or of the user's own last
