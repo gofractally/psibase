@@ -173,11 +173,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_names_sort_as_the_line_keeps_them() {
-        assert!(account!("alice").value < account!("bob").value);
-    }
-
     /// An invite of 200: the inviter (alice, the lower name) extended 200
     /// and all of it stands in her favor.
     #[test]

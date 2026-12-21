@@ -11,7 +11,7 @@
 //! What the person did here and the chain has not yet said is laid over
 //! what is held, here, and marked (`pending`).
 
-use crate::api::live::{self, Entry, History, Request, Requests, Settings, Tie, Ties};
+use crate::api::live::{self, Entry, History, NotFollowed, Request, Requests, Settings, Tie, Ties};
 use crate::picture::{self, Change, Part, Reads, TieKey};
 use favor_core::entry::Kind;
 use psibase::AccountNumber;
@@ -32,6 +32,9 @@ pub struct Root {
     pub unnamed: RefCell<BTreeSet<u64>>,
     /// Whether the answer includes what the chain has not yet said.
     pub pending: Cell<bool>,
+    /// What this run selects of the picture could not be had (the words
+    /// of the failure): every field that selects of it fails with them.
+    pub failed: Option<String>,
 }
 
 impl Root {
@@ -43,6 +46,18 @@ impl Root {
             needs_secrets: Cell::new(false),
             unnamed: RefCell::default(),
             pending: Cell::new(false),
+            failed: None,
+        }
+    }
+
+    /// The root of an answer that says a failure: what the query selects
+    /// of the picture could not be had now, for `why`. Each field that
+    /// selects of the picture fails with those words (after "nobody is
+    /// signed in", which comes first), and nothing is noted as selected.
+    pub fn failing(user: String, why: String) -> Root {
+        Root {
+            failed: Some(why),
+            ..Root::new(user, None)
         }
     }
 
@@ -50,6 +65,9 @@ impl Root {
     fn selects(&self, part: Part) -> Result<(), String> {
         if picture::account(&self.user).is_none() {
             return Err(live::NOT_SIGNED_IN.to_string());
+        }
+        if let Some(why) = &self.failed {
+            return Err(why.clone());
         }
         self.reads.borrow_mut().parts.insert(part);
         Ok(())
@@ -82,38 +100,33 @@ impl Root {
         for change in picture::pending(Part::Ties) {
             // (It is pending whether or not there is a row to show it in.)
             self.pending.set(true);
-            let key = match &change {
-                Change::Extend { peer, unit, .. } | Change::Return { peer, unit, .. } => {
-                    (*unit, peer.value)
-                }
-                _ => continue,
+            let Some(key) = tie_changed(&change) else {
+                continue;
             };
             // A tie that is not held is not made here: what the other
             // side of a new tie is is the service's to say.
             let Some((_, tie, pending)) = rows.iter_mut().find(|(held, ..)| *held == key) else {
                 continue;
             };
-            match change {
-                Change::Extend {
-                    amount,
-                    fee_ppm,
-                    forwarding,
-                    ..
-                } => {
-                    tie.you_extend = amount;
-                    tie.your_fee_ppm = fee_ppm;
-                    tie.your_forwarding = forwarding;
-                }
-                Change::Return { amount, .. } => {
-                    tie.standing = tie
-                        .standing
-                        .saturating_sub(i64::try_from(amount).unwrap_or(i64::MAX));
-                }
-                _ => {}
-            }
+            lay_over(tie, &change);
             *pending = true;
         }
         (rows, more)
+    }
+
+    /// The tie `key` that is held by itself, beyond the ties held, with
+    /// the person's own pending changes over it and whether it has one.
+    /// None: it is not held (yet), or the node said there is no such tie.
+    fn single_now(&self, key: TieKey) -> Option<(picture::Tie, bool)> {
+        let mut tie = picture::single(key)??;
+        let mut pending = false;
+        for change in picture::pending(Part::Ties) {
+            if tie_changed(&change) == Some(key) {
+                lay_over(&mut tie, &change);
+                pending = true;
+            }
+        }
+        Some((tie, pending))
     }
 
     /// A tie as a view is given it. The four figures are
@@ -179,6 +192,38 @@ impl Root {
     }
 }
 
+/// The tie a pending change of the person's own shows in, if it shows in one.
+fn tie_changed(change: &Change) -> Option<TieKey> {
+    match change {
+        Change::Extend { peer, unit, .. } | Change::Return { peer, unit, .. } => {
+            Some((*unit, peer.value))
+        }
+        _ => None,
+    }
+}
+
+/// Lays a pending change of the person's own over the tie it shows in.
+fn lay_over(tie: &mut picture::Tie, change: &Change) {
+    match change {
+        Change::Extend {
+            amount,
+            fee_ppm,
+            forwarding,
+            ..
+        } => {
+            tie.you_extend = *amount;
+            tie.your_fee_ppm = *fee_ppm;
+            tie.your_forwarding = *forwarding;
+        }
+        Change::Return { amount, .. } => {
+            tie.standing = tie
+                .standing
+                .saturating_sub(i64::try_from(*amount).unwrap_or(i64::MAX));
+        }
+        _ => {}
+    }
+}
+
 // THE `///` LINES OF THE RESOLVERS BELOW ARE PUBLISHED: each is its field's
 // description for whoever reads this plugin's query schema. Notes on how
 // it is answered are `//`.
@@ -203,14 +248,29 @@ impl Root {
     /// signed in.
     fn tie(&self, peer: String, unit: u16) -> Result<Option<Tie>, String> {
         self.selects(Part::Ties)?;
-        let Some(peer) = picture::account(peer.trim().trim_start_matches('@')) else {
+        let name = peer.trim().trim_start_matches('@');
+        let Some(account) = picture::account(name) else {
             return Err(format!("{peer} is not an account's name"));
         };
-        let (rows, _) = self.ties_now();
-        Ok(rows
-            .iter()
-            .find(|(key, ..)| *key == (unit, peer.value))
-            .map(|(key, tie, pending)| self.tie_of(*key, tie, *pending)))
+        let key = (unit, account.value);
+        let (rows, more) = self.ties_now();
+        if let Some((key, tie, pending)) = rows.iter().find(|(held, ..)| *held == key) {
+            return Ok(Some(self.tie_of(*key, tie, *pending)));
+        }
+        // All the account's ties are held, and this is none of them.
+        if !more {
+            return Ok(None);
+        }
+        // There are more ties than are held: this one is asked for by
+        // itself. It is noted, and answered from what is held of it
+        // (nothing, for the moment, where the node was not asked yet).
+        self.reads
+            .borrow_mut()
+            .singles
+            .insert(key, name.to_string());
+        Ok(self
+            .single_now(key)
+            .map(|(tie, pending)| self.tie_of(key, &tie, pending)))
     }
 
     /// Your receiving setting, and whether the network is set up for
@@ -330,6 +390,18 @@ impl Root {
                 })
                 .collect(),
             more,
+            chain_time: picture::requests_time(),
+        })
+    }
+
+    /// Why what you are answered does not follow the chain by itself
+    /// now: what the subscription to the service's events ended with, as
+    /// the host said it. Null while the chain is followed. It is about
+    /// nobody's records, and is answered signed in or not.
+    fn not_followed(&self) -> Option<NotFollowed> {
+        picture::not_followed().map(|why| NotFollowed {
+            kind: why.kind,
+            text: why.text,
         })
     }
 }

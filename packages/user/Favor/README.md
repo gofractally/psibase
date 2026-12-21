@@ -354,6 +354,7 @@ another service's proxy is answered as nobody.
 | `people(first, last, before, after)` | Your ties, by the unit's code and then account. |
 | `tie(peer, unit)` | One tie, or null. |
 | `settings` | `requestOnly`, `routingReady`, `serverTime`. |
+| `newestEntry` | The number of your newest history entry (0: none yet). Asked in the same query as your ties or your history, it says which of your entries those already have in them: the plugin puts the events of later entries into what it holds, each once, by this number. |
 | `history(first, last, before, after)` | What was recorded for you, oldest first. An entry's `id` is its number among your own (1, 2, 3, no gap): a number, as every 64-bit number here. |
 | `requests(first, last, before, after)` | Your requests that are still there (usable, or run out and not withdrawn), by name (`hash`, 32 bytes): `hash`, `unit`, `amount`, `expiresAt`, `from`. |
 | `quote(payee, unit, amount, reference, requestSecret)` | A sealed way to record a favor. `reference` is 16 bytes and `requestSecret` 32: bytes, as an entry's `kind` is a number. |
@@ -633,7 +634,9 @@ failure (`unknown-outcome`: no reply came; `instance-ended`; `host`;
 `plugin`; a kind this plugin does not know) the transaction is taken as one
 that may have applied all the same: the secret STAYS and the failure is
 passed on as it is. If the request is there after all, the next `requests`
-gives it with its secret; if it never appears, the secret goes when the
+gives it with its secret (while the events are not followed the open
+queries read their requests once for it); if it never appears, the secret
+goes when the
 chain's time is past its expiry. (Keeping a secret too long costs nothing;
 erasing the secret of a request that was made cannot be undone.)
 
@@ -644,20 +647,28 @@ sends a query prepared against the plugin's schema
 (`client-plugin/api/schema.bin`, as text `schema.graphql`; its types are
 `favor_client_api::live`) and is answered at once, and again whenever what
 that query selects changed. It is for the app's own views; with nobody
-signed in every field fails with `not-signed-in`.
+signed in every field but `notFollowed` fails with `not-signed-in`.
 
 | Field | Answers |
 | --- | --- |
 | `ties` | The people the account has a tie with, by unit and then account: the rows (at most 500) and whether there are more. |
-| `tie(peer, unit)` | One of them, or null. |
+| `tie(peer, unit)` | One of them, or null. One beyond the 500 held is asked of the node by itself, once, and held (at most 64 such; a query that asks for more at once fails with words). |
 | `settings` | Requests only or not, and whether favors can be recorded on this network. |
 | `history(first)` | What was recorded, the newest first: the newest 50, or as many as `first` asks for (at most 200), and whether there are older ones. An entry's `id` is the account's own number of it. |
-| `requests` | The account's requests that the chain lists (at most 200): one that can be used, or one that ran out and was not withdrawn. Each with its secret where this device made it and still keeps it. One that was used or withdrawn is not listed. |
+| `requests` | The account's requests that the chain lists (at most 200): one that can be used, or one that ran out and was not withdrawn. Each with its secret where this device made it and still keeps it. One that was used or withdrawn is not listed. `chainTime` is the chain's own time the list was read at: a request whose `expiresAt` is before it has run out; of the others it does not say. |
+| `notFollowed` | Null while the service's events are followed. Otherwise why what is answered does not follow the chain by itself now: the kind and the words of what the subscription ended with, as the host said it (`lost`, `too-slow`, `reset`, `no-place`, or another), or that another account signed in and its own subscription has not begun. It is about nobody's records, and is answered signed in or not. |
 
 A kind is a number (`favor_client_api::live::kind`), a unit its code, an
 amount a whole number and a request's name its bytes. An account is its
 name, because a view shows it: the plugin holds numbers and asks the host
 for a name only to word an answer.
+
+A FIELD THAT COULD NOT BE ANSWERED NOW (the node refused the read it needs,
+the host could not say what an account is called, the device's table could
+not be read) fails with the words of that failure, and THE QUERY STAYS
+OPEN: it is answered again when something it selects changes, which is when
+it asks again. No failure is dropped, and none is answered as an empty list
+or a name left out.
 
 WHAT AN ANSWER IS MADE FROM. The plugin holds the signed-in account's
 picture of the service (`client-plugin/src/held.rs`, which asks nothing of
@@ -667,21 +678,40 @@ selects it; from then on the service's UI events keep it current. An
 `Extended` replaces the tie or begins it; a `Recorded` or `Returned` adds
 what moved to a tie that is held and is dropped for one that is not; an
 event of a block a part was already read at is not added a second time; an
-event that arrives while a part is being read waits for that read. An event
+event that arrives while a part is being read waits for that read.
+WHAT MOVED IS ADDED ONCE, BY THE ACCOUNT'S OWN ENTRY NUMBER: the ties and
+the history are read with `newestEntry` in the same answer; of the events
+that carry an entry's number (`Recorded`, `Returned`, `Invited`: every entry
+that takes a number is said to its account in one of them) the next is
+folded, one that is not newer is dropped (an event given twice changes
+nothing), and a gap, which means an event was missed, marks the part as to
+be read. An `Extended` has no number and is held against the block the tie
+was read at. AN ANSWER OF THE NODE SAYS ITS BLOCK: one the host did not
+stamp is a failure, and nothing of it is held; one of an earlier block than
+an event already folded, or, while the events are followed, than the
+subscription's answer (the events come from the block after it), is not
+taken, and the node is asked again. An event
 that is an entry of a history (`Recorded`, `Returned`, `Invited`) is folded
 only by the account it names, under that account's own number; a request
 that was used (the `Recorded` of the one it was for names it) or withdrawn
 (`Withdrawn`) is taken out of what is held, as the chain deleted its row. No event
 makes the plugin read again, it has no timer, it does not sleep and it
 never reads "to be sure". While the chain's events do not arrive
-(`followed` is false in the answer) a part is read again when it is asked
-about.
+(`followed` is false in the answer, and `notFollowed` says why) a part is
+read again when it is asked about. When another account signs in, its
+picture carries nothing of the subscription made as the account before: it
+is not followed until the node sends the events of its own.
 
 WHAT THE PERSON JUST DID. `extend`, `set_receiving`, `create_request`,
 `revoke_request` and `record_return` change what a query is answered at
 once: the row or the setting has `pending` true (and so has the answer)
 until the chain's own word of it arrives, which is the service's event or a
 read made after the block it was applied in; a refused one is taken back.
+NO OUTCOME IS GUESSED: one whose failure does not say that nothing was
+applied (no reply came), or that the host says was applied in no block it
+names, shows no more, and what it shows in is the chain's to say: by the
+service's event while the events are followed, and otherwise by one read
+of the parts it shows in, made by the queries that select them.
 A request withdrawn here is not listed from that moment (the answer has
 `pending` true until the chain's word), and is listed again if the chain
 refuses.
@@ -729,17 +759,20 @@ not on a timer.
   500 and 200) and are scrolled. The history is the newest 50; `m` asks for
   50 more (the query is opened for more, at most 200).
 - There is no "read again" while the plugin follows the chain. While it does
-  not, the view says "Not updating by itself right now. r reads again.", and
-  `r` opens the view's queries anew, which is when the plugin reads.
-- The time on the settings screen, and whether a request is said to have run
-  out, are from this device's clock: a hint. The chain decides.
+  not, the view says "Not updating by itself right now. r reads again." and,
+  after it, why in the plugin's words (`notFollowed`); `r` opens the view's
+  queries anew, which is when the plugin reads.
+- NO CLOCK OF THIS DEVICE IS ASKED. Whether a request ran out is said by the
+  chain's own time its list was read at (`chainTime`), and by nothing else.
 
-The Requests screen lists the requests that are still there, each "open" or
-"ran out" (said by this device's clock, the hint of the line above: whether
-a request can still be used is the chain's to decide). A used or withdrawn
-request is not listed
+The Requests screen lists the requests that are still there, each with when
+it runs out. "ran out" stands before that only where the chain's own time
+the list was read at, which the heading says, is past it; of the others the
+screen says when, and nothing of whether (the chain's time now is that or
+later, and whether a request can still be used is the chain's to decide). A
+used or withdrawn request is not listed
 (the chain deletes it; a used one's trace is the favor in History), and `v`
-withdraws whichever is chosen, open or run out.
+withdraws whichever is chosen, run out or not.
 
 An amount is shown by ONE RULE (`shown` of `favor-core`, which every
 sentence of the plugin and every row of the view calls): at least two
@@ -913,6 +946,10 @@ cargo test -p favor --lib
 cargo test -p r-favor -p favor-client-plugin -p favor-client-api
 cargo test -p favor-cli-view
 ```
+
+`favor-cli-view`'s `tests/wasm.rs` reads the BUILT view
+(`client-plugin/dist/cli/cli.wasm`): build the view first, as above. Without
+the file the test fails, and says how it is built.
 
 (On a Mac, where the workspace's default target is wasm, add
 `--target aarch64-apple-darwin` to the native ones.)

@@ -5,8 +5,12 @@
 //! and the web terminal). A dependency that links `psibase` into a view
 //! does exactly that, and nothing else in this crate's tests would say so.
 //!
-//! The file is the build's: where there is none (a tree in which the view
-//! was not built), there is nothing to hold and the test says so.
+//! The file is the build's. WHERE THERE IS NONE THE TEST FAILS, and says
+//! how the view is built: a test that is green with nothing to read holds
+//! nothing. So the view is built before this crate's tests are run (the
+//! CMake target `ClientPlugins`, or the two commands the failure says).
+//! The test reads the file that is there: it does not build it, and does
+//! not know whether it was built from the sources as they are now.
 
 use std::path::Path;
 
@@ -84,10 +88,17 @@ fn imports(wasm: &[u8]) -> Vec<String> {
 #[test]
 fn the_built_view_imports_what_its_host_gives_and_nothing_else() {
     let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../client-plugin/dist/cli/cli.wasm");
-    let Ok(wasm) = std::fs::read(&built) else {
-        eprintln!("NOT HELD: no built view at {}", built.display());
-        return;
-    };
+    let wasm = std::fs::read(&built).unwrap_or_else(|why| {
+        panic!(
+            "no built view at {} ({why}): there is nothing to hold. Build the view first \
+             (the CMake target ClientPlugins, or from packages/user):\n  \
+             cargo build -r --target wasm32-unknown-unknown -p favor-cli-view\n  \
+             mkdir -p Favor/client-plugin/dist/cli\n  \
+             cp $CARGO_TARGET_DIR/wasm32-unknown-unknown/release/favor_cli_view.wasm \
+             Favor/client-plugin/dist/cli/cli.wasm",
+            built.display()
+        )
+    });
     let more: Vec<String> = imports(&wasm)
         .into_iter()
         .filter(|import| !["psi.send", "psi.log", "psi.now_ms"].contains(&import.as_str()))

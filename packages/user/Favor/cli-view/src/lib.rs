@@ -149,12 +149,17 @@ struct Ui {
     requests: Vec<Request>,
     more_requests: bool,
     requests_known: bool,
+    /// The chain's own time the requests are as of, as their answer says
+    /// it (0: not known yet).
+    chain_time: u32,
     chosen_request: usize,
     /// The request to point at once the answer has it: the one just made.
     choose: Option<[u8; 32]>,
     settings: Option<Settings>,
     /// The plugin's answers do not follow the chain by themselves now.
     not_followed: bool,
+    /// Why not, as the plugin says it ([`why_not`]); empty: it says none.
+    why_not: String,
     fields: Vec<String>,
     focus: usize,
     /// The quote that waits for a yes, and the note it will carry.
@@ -214,6 +219,16 @@ pub const PENDING: &str = "waiting for the chain";
 /// themselves: `r` opens the view's queries anew, which is when the plugin
 /// reads then.
 pub const NOT_FOLLOWED: &str = "Not updating by itself right now. r reads again.";
+/// Why the plugin's answers do not follow the chain, in the plugin's
+/// words (the kind and the text of what its subscription ended with), as
+/// it stands after [`NOT_FOLLOWED`] on the same line.
+pub fn why_not(kind: &str, text: &str) -> String {
+    if kind.is_empty() {
+        format!(" ({text})")
+    } else {
+        format!(" ({kind}: {text})")
+    }
+}
 /// The plugin's schema is no longer the one this view's queries were prepared with.
 const UPDATED: &str = "Favor was updated: close this view and open it again.";
 
@@ -373,12 +388,6 @@ pub fn kept_on_the_way(entry: &Entry, units: &Units) -> String {
     }
 }
 
-/// The view's own clock, in seconds since 1970. What it is used for is a
-/// hint only (whether a request ran out is the chain's to decide).
-fn now() -> u32 {
-    u32::try_from(pcp::now_ms() / 1000).unwrap_or(u32::MAX)
-}
-
 /// The first of a request's name, to tell requests apart on a line.
 fn short(name: &[u8]) -> String {
     hex(&name[..name.len().min(6)])
@@ -393,14 +402,19 @@ fn waiting(pending: bool) -> String {
     }
 }
 
-/// A request that is listed can be used ("open") or has run out, by the
-/// chain's time (`now`; 0: not known yet). One that was used or withdrawn
-/// is not listed at all: the chain deletes it.
-fn state_of(request: &Request, now: u32) -> &'static str {
-    if now != 0 && request.expires_at < now {
-        "ran out"
+/// When a listed request runs out, as its row says it. "ran out" is said
+/// ONLY where the chain's own time is past the request's last moment:
+/// `chain_time`, the time the plugin's answer of the requests says they
+/// are as of (the chain's time now is that or later; 0: not known yet).
+/// Otherwise WHEN it runs out is said, and nothing of whether it has.
+/// NO CLOCK OF THIS DEVICE IS ASKED: the chain decides, by its own time.
+/// (One that was used or withdrawn is not listed at all: the chain
+/// deletes it.)
+pub fn runs_out(expires_at: u32, chain_time: u32) -> String {
+    if expires_at < chain_time {
+        format!("ran out {}", when(expires_at))
     } else {
-        "open"
+        when(expires_at)
     }
 }
 
@@ -534,22 +548,21 @@ fn redraw() {
                 }
                 Mode::Requests => {
                     list = true;
-                    // (This device's clock: a hint. The chain decides whether a request ran out.)
-                    let now = now();
+                    // (The chain's own time, as the answer of the requests says it: a request "ran out" by that and by nothing else.)
+                    let as_of = if ui.chain_time == 0 { String::new() } else { format!(" (the chain's time when read: {})", when(ui.chain_time)) };
                     lines.push(Line::styled("Requests", head));
                     lines.push(Line::styled("  Whoever holds a request's secret may record one favor you showed them.", dim));
                     lines.push(Line::from(""));
-                    lines.push(Line::styled(format!("  {:<14} {:<9} {:<16} {:<16} {}", "Request", "State", "Amount", "For", "Good until"), dim));
+                    lines.push(Line::styled(format!("  {:<14} {:<16} {:<16} {}{as_of}", "Request", "Amount", "For", "Runs out"), dim));
                     let first = (ui.chosen_request + 1).saturating_sub(room);
                     for (row, request) in ui.requests.iter().enumerate().skip(first).take(room) {
                         let text = format!(
-                            "{} {:<14} {:<9} {:<16} {:<16} {}{}",
+                            "{} {:<14} {:<16} {:<16} {}{}",
                             if row == ui.chosen_request { ">" } else { " " },
                             short(&request.name),
-                            state_of(request, now),
                             if request.amount == 0 { format!("any {}", ui.units.letters(request.unit)) } else { ui.units.say(request.amount, request.unit) },
                             if request.from.is_empty() { "anybody".to_string() } else { format!("@{}", request.from) },
-                            when(request.expires_at),
+                            runs_out(request.expires_at, ui.chain_time),
                             waiting(request.pending),
                         );
                         lines.push(if row == ui.chosen_request { Line::styled(text, bold) } else { Line::from(text) });
@@ -586,8 +599,6 @@ fn redraw() {
                                 "  Recording favors  {}",
                                 if settings.routing_ready { "ready" } else { "not set up on this network yet: ties, favors returned and requests work" }
                             )));
-                            lines.push(Line::from(format!("  The time here      {}", when(now()))));
-                            lines.push(Line::styled("  (This device's clock. When a request runs out is the chain's to decide.)", dim));
                         }
                         None => lines.push(Line::styled("  Not known yet.", dim)),
                     }
@@ -631,7 +642,7 @@ fn redraw() {
                 }
             }
             if ui.not_followed && !matches!(ui.mode, Mode::Form(_) | Mode::Quoted) {
-                lines.push(Line::styled(format!("  {NOT_FOLLOWED}"), dim));
+                lines.push(Line::styled(format!("  {NOT_FOLLOWED}{}", ui.why_not), dim));
             }
             if list {
                 let rows = (lines.len() as u16 + 1).min(area.height);
@@ -724,6 +735,11 @@ fn people(item: std::result::Result<live::Live, String>) {
     let failed = match read!(people, item) {
         Ok((followed, Some(data), errors)) => with(|ui| {
             ui.not_followed = !followed;
+            ui.why_not = data
+                .not_followed
+                .as_ref()
+                .map(|why| why_not(&why.kind, &why.text))
+                .unwrap_or_default();
             let first = errors.first().map(|error| error.message.clone());
             let mut failed = None;
             match data.ties {
@@ -840,6 +856,7 @@ fn requests(item: std::result::Result<live::Live, String>) {
                     })
                     .collect();
                 (ui.more_requests, ui.requests_known) = (requests.more, true);
+                ui.chain_time = requests.chain_time;
                 ui.chosen_request = ui.chosen_request.min(ui.requests.len().saturating_sub(1));
                 choose(ui);
                 // A request made here that is not on the whole list was used
@@ -930,6 +947,7 @@ fn sync() {
         let before = with(|ui| {
             ui.requests.clear();
             (ui.requests_known, ui.more_requests, ui.chosen_request) = (false, false, 0);
+            ui.chain_time = 0;
             ui.requesting.take()
         });
         drop(before);
