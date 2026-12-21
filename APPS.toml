@@ -41,7 +41,8 @@ owner = "btc-eth session"
 path = "apps/ethereum"
 account = "eth"
 tier = "optional"
-state = "live"
+state = "needs work"
+reason = "the bridge and the relay are followed live, and the page is walked in a browser inside Home with the terminal view beside it; moving in still needs an Ethereum wallet outside the app and a proof somebody else publishes: the wallet, the person's own proofs, the servers' settings and ERC20 coins are the stages to come"
 owner = "btc-eth session"
 needs = ["signing", "eth-relay"]
 
