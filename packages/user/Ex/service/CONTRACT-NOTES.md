@@ -1307,6 +1307,27 @@ figures, and why the mend is this one. Here, what the service does.
   - a buy's leg judged by the pool as it stands (`math.rs`): the same test,
     `!buy_leg_within(x, y, k, bid)` at 99,647,864,874 : 1,003,533,795.
 
+### Post only is refused exactly where the plain order would trade (2026-12-21)
+
+The ruling and what moved in the vectors: the model's section of the same name. Here:
+
+- `rules.rs`, `plan`: THE POOL is asked whether the take would make a pool leg within the price
+  (`math::buy_leg_within`, `math::sell_leg_within`). Post only asks that alone; a remainder
+  (`after_take`) only where the hand-over leaves room as well. `math::bid_crosses_pool` and
+  `math::ask_crosses_pool` have that one caller left; `math::tests` holds them as it did.
+- TESTS: the vectors through the driver: `place-least-pool` (step 3 `would cross`),
+  `place-pool-edge` (new) and `rest-pool-at-limit` (its two post-only steps rest): 180 tests.
+- PLANTED in the service's own code, each run alone (`tests/run.sh <the file's test>`) and put
+  back, each red:
+  - post only by the hand-over's room alone (`rules.rs`): `place-least-pool` step 3 `succeeded,
+    expected the refusal would cross`; `place-pool-edge` step 1 and `rest-pool-at-limit` step 5
+    `refused would cross, expected to succeed`;
+  - post only never refused for the pool (`rules.rs`): `place-least-pool` step 3 and
+    `place-pool-edge` step 2 `succeeded, expected the refusal would cross`;
+  - a sell's least leg taken to be one atom (`math.rs`): `place-pool-edge` step 1 `refused would
+    cross, expected to succeed`, and for a remainder `rest-pool-at-limit` step 13 `refused
+    nothing done, expected to succeed`.
+
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the

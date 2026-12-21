@@ -601,10 +601,10 @@ under which it is dearer than a bid at `p`. A buy's pool leg before an ask takes
 `X - base_limit` (`buy_room`); a sell's before a bid hands in at most `ceil(k / quote_limit) - X`,
 and nothing unless `Y > quote_limit` (`sell_room`). (It was the largest leg after which the
 pool's price, by its reserves, had not passed the level's.) `bid_crosses_pool` and
-`ask_crosses_pool` are the same test with room for one atom: POST ONLY rests by it. (That is
-NOT exactly where a take would not touch the pool, by the rounding of the coarser token: a
-REMAINDER is asked one thing more since 2026-12-21, "A remainder rests at its price, on both
-sides" at the end of this file.)
+`ask_crosses_pool` are the same test with room for one atom. (That is NOT exactly where a take
+would not touch the pool, by the rounding of the coarser token. Since 2026-12-21 a REMAINDER is
+asked one thing more, and POST ONLY is asked that one thing alone: the last two sections of this
+file.)
 
 WITH NO ORDER AHEAD the tested model's limit is 1: the pool's last atom. For a buy that is N6 as
 it stood (the last base atom is not for sale). FOR A SELL IT IS NEW HERE: the pool leg hands in
@@ -1013,8 +1013,9 @@ whatever a base atom is worth in quote atoms; a remainder the level limit cut is
   no action (the planted fault `LegWithinNever` fails no vector; its function is held by
   `tests/math.rs`). It is kept for what ends a take besides the order's own limit, which stage 1
   does not have.
-- **POST ONLY IS AS IT WAS**, by the hand-over's test alone, and so differs from a plain order at
-  two edges. Both are pinned or flagged, neither is mended here. (1) At the pool's edge a post-only
+- **POST ONLY IS AS IT WAS** in this commit (RULED AND MENDED in the next section, the same day),
+  by the hand-over's test alone, and so differs from a plain order at two edges. Both are pinned
+  or flagged, neither is mended here. (1) At the pool's edge a post-only
   order is `would cross` where the same order placed plain trades nothing and rests whole
   (`rest-pool-at-limit`, steps 4 and 5, 10 and 11). Asking post only the same two things moves no
   existing file (tried: only those pinned steps turn). (2) `place-least-pool`, step 3: a post-only
@@ -1028,3 +1029,51 @@ whatever a base atom is worth in quote atoms; a remainder the level limit cut is
   `LegWithinNever`, `LegWithinLastAtom`. The post-only steps are failed by `PostOnlyCrosses`. On the
   model as it was before this commit the file differs at step 1 the same way, at step 7, and at step
   13 (`nothing done`).
+
+### Post only is refused exactly where the plain order would trade (2026-12-21)
+
+The coordinator's ruling (stage 1's own rule, recorded as changeable): a post-only order is
+refused `would cross` EXACTLY where the same order placed plain would trade something at once
+(book or pool, by the take's own bound on the reserves as they stand), and accepted exactly where
+it would trade nothing. So post only asks the pool ONE thing, the second half of a remainder's
+test: would the take make a pool leg within its price (`buy_leg_within`, `sell_leg_within`). Not
+the hand-over's room. The book test is untouched.
+
+- **The price is the one it rests at.** A post-only order with a limit between two grid prices rests
+  BACK at `g`, and the question is asked at `g`: "the same order placed plain" is that order with
+  `g` as its limit. (Placed plain with the typed limit it may trade between `g` and the limit; post
+  only never trades, so it is not asked there.)
+- **The two edges of the section above, both closed.** (1) Where the hand-over found room and the
+  take trades nothing, post only rests now: `rest-pool-at-limit` steps 5 and 11 (they were `would
+  cross`), and the new file `place-pool-edge`, three markets made standing at the edge of a grid
+  price: 65,536,000 : 660,002 (a sell of 99 atoms would be paid nothing, of 100 would leave the pool
+  under 660/65,536: an ask there rests; at 659/65,536 it is `would cross`), 1,002,509,414 :
+  99,749,686,740 (an ask at 99.5 rests, at 99.375 `would cross`), 99,647,864,874 : 1,003,533,795 (a
+  bid at 660/65,536 rests, at 661/65,536 `would cross`). The hand-over's room at the three resting
+  prices is 100, 1 and 21 atoms. (2) Where the hand-over found none and the take buys an atom, post
+  only is refused now: `place-least-pool` step 3, the bid at 2 on 2 : 1 that keeps 2 (one atom costs
+  1 and leaves 1 : 2, exactly 2). That is what the file's note has said all along; the note stands,
+  the file follows it.
+- **What moved in `place-least-pool`, worked again by hand** (`tests/hand.rs`,
+  `post_only_is_refused_where_the_plain_order_would_trade`). Step 3: it was accepted as order 2 with
+  200 quote in the bid's row at 2; it is `would cross` and nothing is sent. Step 4 (post only at
+  1023/512, rests offering 200): the same, as order 2 where it was 3, in the market's generation 0
+  where it was 1. Step 5 (the plain bid at 2: one atom for 1 and a fee of 1, the other 99 rest
+  offering 198): the same take, as order 3 where it was 4; the bid's level at 2 holds 198 and one
+  order where it held 398 and two, generation 1 where it was 0. Step 6 (post only at 2 with the pool
+  at its last base atom): rests as order 4 where it was 5; the level holds 398 and two orders where
+  it held 598 and three. At the end the bid's row at 2 holds 398 (598) and bob's quote row 200 more.
+  Nothing else of the file moved, and its note not at all.
+- **Every other file is as it was**: of the 101 only `place-least-pool` and `rest-pool-at-limit`
+  (its two post-only steps, the orders' numbers after them, and its note) moved; `place-pool-edge`
+  is new: 102 files. No hand test went red but the two that pinned post only at these corners.
+- **`bid_crosses_pool` and `ask_crosses_pool` have one caller left**, the first half of a
+  remainder's test (`Model::rest_crosses`); `tests/math.rs` `the_least_pool` and `the_hand_over`
+  hold them as they did.
+- **Planted faults**, family `place`: `PostOnlyByHandOver` (the pool by the hand-over's room alone:
+  `place-least-pool` step 3 accepted, `place-pool-edge` step 1 and `rest-pool-at-limit` step 5
+  `would cross`), `PostOnlyPoolNeverMet` (never refused for the pool: `place-least-pool` step 3,
+  `place-pool-edge` step 2, `place-refusals` step 14), `PostOnlyPaidNothing` (a sell of one atom
+  counts though the pool pays nothing for it: `place-pool-edge` step 1). `LegWithinNever` and
+  `LegWithinLastAtom`, which no vector reached while only a remainder asked, are of the family
+  `place` now (`place-least-pool` steps 3 and 1).

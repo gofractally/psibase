@@ -102,23 +102,7 @@
       "args": {
         "order": { "market": 2, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "2", "base": "1" }, "kind": 1 }
       },
-      "expect": {
-        "refused": null,
-        "result": { "order": "2", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 512, "x": -8 }, "rested": "100", "returned": "0" },
-        "transfers": [
-          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.8593605120", "amount": "200", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 2, "s": 0, "m": 512, "x": -8, "o": "2" } }
-        ],
-        "events": [
-          {
-            "name": "levelChanged",
-            "fields": [2, 0, 512, -8, 0, "200", "200", "0", true, "0", 1]
-          },
-          {
-            "name": "orderChanged",
-            "fields": ["bob", "2", 2, 0, 512, -8, 0, "200", "0", 1, true]
-          }
-        ]
-      }
+      "expect": { "refused": "would cross" }
     },
     {
       "time": 1004,
@@ -129,18 +113,18 @@
       },
       "expect": {
         "refused": null,
-        "result": { "order": "3", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 1023, "x": -9 }, "rested": "100", "returned": "0" },
+        "result": { "order": "2", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 1023, "x": -9 }, "rested": "100", "returned": "0" },
         "transfers": [
-          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.8593540095", "amount": "200", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 2, "s": 0, "m": 1023, "x": -9, "o": "3" } }
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.8593540095", "amount": "200", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 2, "s": 0, "m": 1023, "x": -9, "o": "2" } }
         ],
         "events": [
           {
             "name": "levelChanged",
-            "fields": [2, 0, 1023, -9, 1, "200", "200", "0", true, "0", 1]
+            "fields": [2, 0, 1023, -9, 0, "200", "200", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "3", 2, 0, 1023, -9, 1, "200", "0", 1, true]
+            "fields": ["bob", "2", 2, 0, 1023, -9, 0, "200", "0", 1, true]
           }
         ]
       }
@@ -154,11 +138,11 @@
       },
       "expect": {
         "refused": null,
-        "result": { "order": "4", "base": "1", "quote": "1", "fee": "1", "restsAt": { "m": 512, "x": -8 }, "rested": "99", "returned": "0" },
+        "result": { "order": "3", "base": "1", "quote": "1", "fee": "1", "restsAt": { "m": 512, "x": -8 }, "rested": "99", "returned": "0" },
         "transfers": [
-          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.2", "amount": "2", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 2, "s": 0, "o": "4", "b": "1", "q": "1", "f": "1", "t": "25769803776" } },
-          { "token": 1, "from": "ex.ex.18.2", "to": "ex.bob.16.0", "amount": "1", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 2, "s": 0, "o": "4", "b": "1", "q": "1", "t": "25769803776" } },
-          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.8593605120", "amount": "198", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 2, "s": 0, "m": 512, "x": -8, "o": "4", "t": "25769803776" } }
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.2", "amount": "2", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 2, "s": 0, "o": "3", "b": "1", "q": "1", "f": "1", "t": "25769803776" } },
+          { "token": 1, "from": "ex.ex.18.2", "to": "ex.bob.16.0", "amount": "1", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 2, "s": 0, "o": "3", "b": "1", "q": "1", "t": "25769803776" } },
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.8593605120", "amount": "198", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 2, "s": 0, "m": 512, "x": -8, "o": "3", "t": "25769803776" } }
         ],
         "events": [
           {
@@ -167,11 +151,11 @@
           },
           {
             "name": "levelChanged",
-            "fields": [2, 0, 512, -8, 0, "398", "398", "0", true, "0", 2]
+            "fields": [2, 0, 512, -8, 1, "198", "198", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "4", 2, 0, 512, -8, 0, "198", "0", 0, true]
+            "fields": ["bob", "3", 2, 0, 512, -8, 1, "198", "0", 0, true]
           },
           {
             "name": "traded",
@@ -200,18 +184,18 @@
       },
       "expect": {
         "refused": null,
-        "result": { "order": "5", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 512, "x": -8 }, "rested": "100", "returned": "0" },
+        "result": { "order": "4", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 512, "x": -8 }, "rested": "100", "returned": "0" },
         "transfers": [
-          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.8593605120", "amount": "200", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 2, "s": 0, "m": 512, "x": -8, "o": "5" } }
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.8593605120", "amount": "200", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 2, "s": 0, "m": 512, "x": -8, "o": "4" } }
         ],
         "events": [
           {
             "name": "levelChanged",
-            "fields": [2, 0, 512, -8, 0, "598", "598", "0", true, "0", 3]
+            "fields": [2, 0, 512, -8, 1, "398", "398", "0", true, "0", 2]
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "5", 2, 0, 512, -8, 0, "200", "0", 1, true]
+            "fields": ["bob", "4", 2, 0, 512, -8, 1, "200", "0", 1, true]
           }
         ]
       }
@@ -224,7 +208,7 @@
       { "address": "ex.alice.16.0", "token": 3, "amount": "1", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 4, "amount": "2", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 1, "amount": "10000000000001", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 2, "amount": "9999999998800", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 2, "amount": "9999999999000", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
@@ -235,7 +219,7 @@
       { "address": "ex.ex.18.2", "token": 2, "amount": "3", "terms": 33 },
       { "address": "ex.ex.19.4298703360", "token": 2, "amount": "400", "terms": 1 },
       { "address": "ex.ex.19.8593540095", "token": 2, "amount": "200", "terms": 1 },
-      { "address": "ex.ex.19.8593605120", "token": 2, "amount": "598", "terms": 1 }
+      { "address": "ex.ex.19.8593605120", "token": 2, "amount": "398", "terms": 1 }
     ],
     "queries": [
       {
@@ -297,10 +281,10 @@
             "book": {
               "edges": [
                 {
-                  "node": { "side": "BUY", "price": { "m": 512, "x": -8 }, "generation": 0, "remaining": "598", "shares": "598", "acc": "0" }
+                  "node": { "side": "BUY", "price": { "m": 512, "x": -8 }, "generation": 1, "remaining": "398", "shares": "398", "acc": "0" }
                 },
                 {
-                  "node": { "side": "BUY", "price": { "m": 1023, "x": -9 }, "generation": 1, "remaining": "200", "shares": "200", "acc": "0" }
+                  "node": { "side": "BUY", "price": { "m": 1023, "x": -9 }, "generation": 0, "remaining": "200", "shares": "200", "acc": "0" }
                 }
               ]
             }
@@ -325,16 +309,13 @@
                   "node": { "id": "1", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 512, "x": -7 }, "generation": 0, "shares": "400", "acc0": "0", "remaining": "400", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "2", "market": 2, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 512, "x": -8 }, "generation": 0, "shares": "200", "acc0": "0", "remaining": "200", "claimable": "0", "open": true }
+                  "node": { "id": "2", "market": 2, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 1023, "x": -9 }, "generation": 0, "shares": "200", "acc0": "0", "remaining": "200", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "3", "market": 2, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 1023, "x": -9 }, "generation": 1, "shares": "200", "acc0": "0", "remaining": "200", "claimable": "0", "open": true }
+                  "node": { "id": "3", "market": 2, "side": "BUY", "kind": "STANDARD", "price": { "m": 512, "x": -8 }, "generation": 1, "shares": "198", "acc0": "0", "remaining": "198", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "4", "market": 2, "side": "BUY", "kind": "STANDARD", "price": { "m": 512, "x": -8 }, "generation": 0, "shares": "198", "acc0": "0", "remaining": "198", "claimable": "0", "open": true }
-                },
-                {
-                  "node": { "id": "5", "market": 2, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 512, "x": -8 }, "generation": 0, "shares": "200", "acc0": "0", "remaining": "200", "claimable": "0", "open": true }
+                  "node": { "id": "4", "market": 2, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 512, "x": -8 }, "generation": 1, "shares": "200", "acc0": "0", "remaining": "200", "claimable": "0", "open": true }
                 }
               ]
             }

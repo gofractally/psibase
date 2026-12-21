@@ -1311,14 +1311,18 @@ impl<'a, W: World> Act<'a, W> {
     /// The checks of a resting order of `base` at `price` (TS 6 with A2,
     /// A4), funds apart. Nothing is written.
     ///
-    /// THE POOL. Post only: the hand-over's test. A REMAINDER (`after_take`,
-    /// rule 6): only where BOTH hold, the hand-over leaves room AND the take
-    /// would make a pool leg within `price` on the reserves as they stand
-    /// (`math::buy_leg_within`, `math::sell_leg_within`). A take that the
-    /// order's own limit ended leaves no such leg, whatever a base atom is
-    /// worth in quote atoms: its remainder rests, a buy's and a sell's
-    /// alike. (The hand-over counts from the kept product and may count
-    /// what the limit refused; alone it sent such a remainder back.)
+    /// THE POOL is asked whether the take would make a pool leg within
+    /// `price` on the reserves as they stand (`math::buy_leg_within`,
+    /// `math::sell_leg_within`: the take's own bound, and its rule that a
+    /// leg paid nothing is not made). POST ONLY asks that alone: it is
+    /// refused exactly where the same order placed plain would trade
+    /// something at once, and rests exactly where that one would trade
+    /// nothing. A REMAINDER (`after_take`, rule 6) meets the pool only where
+    /// the hand-over leaves room as well (`math::bid_crosses_pool`,
+    /// `math::ask_crosses_pool`), so that nothing that rested before is
+    /// returned now. A take that the order's own limit ended leaves no leg
+    /// within the price, whatever a base atom is worth in quote atoms: its
+    /// remainder rests, a buy's and a sell's alike.
     fn plan(&mut self, side: u8, price: Price, base: u64, after_take: bool) -> R<Rest> {
         let offered = if side == BID {
             math::quote_ceil(base, price).ok_or(OVERFLOW)?
@@ -1329,14 +1333,14 @@ impl<'a, W: World> Act<'a, W> {
         let other = self.w.best(self.id(), side ^ 1);
         let rank = price.rank();
         if side == BID {
-            let pool = math::bid_crosses_pool(x, k, price)
-                && (!after_take || math::buy_leg_within(x, y, k, price));
+            let pool = (!after_take || math::bid_crosses_pool(x, k, price))
+                && math::buy_leg_within(x, y, k, price);
             if pool || other.is_some_and(|ask| rank >= ask) {
                 return Err(CROSS);
             }
         } else {
-            let pool = math::ask_crosses_pool(x, y, k, price)
-                && (!after_take || math::sell_leg_within(x, y, k, price));
+            let pool = (!after_take || math::ask_crosses_pool(x, y, k, price))
+                && math::sell_leg_within(x, y, k, price);
             if pool || other.is_some_and(|bid| rank <= bid) {
                 return Err(CROSS);
             }

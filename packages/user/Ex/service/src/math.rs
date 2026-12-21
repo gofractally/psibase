@@ -594,8 +594,8 @@ pub fn sell_within(x: u64, y: u64, k: u128, dx: u64, l: Ratio) -> bool {
 /// (N6), and after it the pool is not dearer than the grid price `p`. This
 /// is the take's own bound ([`buy_within`]) at that price, so a take that the
 /// order's own limit ended in the pool leaves it untrue at every price
-/// scale. Rule 6 asks it of a REMAINDER beside the hand-over's test
-/// ([`bid_crosses_pool`]).
+/// scale. Post only asks it alone; rule 6 asks it of a REMAINDER beside the
+/// hand-over's test ([`bid_crosses_pool`]).
 pub fn buy_leg_within(x: u64, y: u64, k: u128, p: Price) -> bool {
     x > MIN_RESERVE && buy_leaves_within(x, y, k, 1, price_sides(p))
 }
@@ -656,14 +656,18 @@ pub fn pool_better_than_limit(x: u64, y: u64, l: Ratio) -> bool {
     cmp_mul(y as u128, l.base as u128, x as u128, l.quote as u128) == Ordering::Greater
 }
 
-/// TS A2: a bid at `p` crosses the pool when a buy's pool leg of one atom
-/// before an ask at `p` is possible (the same test as the hand-over).
+/// THE HAND-OVER'S ROOM for one atom: a buy's pool leg of one atom before an
+/// ask at `p` is possible (the same test as the hand-over). Rule 6 asks it
+/// of a REMAINDER, as the first half of its test ([`buy_leg_within`] is the
+/// second). Post only asked it alone until 2026-12-21 and asks only the
+/// second now.
 pub fn bid_crosses_pool(x: u64, k: u128, p: Price) -> bool {
     x > MIN_RESERVE && buy_room(x, k, p) > 0
 }
 
-/// An ask at `p` crosses the pool when a sell's pool leg of one atom before
-/// a bid at `p` is possible.
+/// The same for an ask: a sell's pool leg of one atom before a bid at `p` is
+/// possible. The first half of a remainder's test ([`sell_leg_within`] is
+/// the second).
 pub fn ask_crosses_pool(x: u64, y: u64, k: u128, p: Price) -> bool {
     x < u64::MAX && sell_room(x, y, k, p) > 0
 }

@@ -6,6 +6,15 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-21 (2): POST ONLY is refused `would cross` exactly where the same order placed plain
+  would trade something at once, and rests exactly where that one would trade nothing: it asks
+  the pool whether the take would make a pool leg within its price (not the hand-over's room).
+  `place-least-pool` moved: step 3, a post-only bid at 2 on the 2 : 1 pool, is `would cross` (as
+  the file's note has always said; it was accepted), and the three steps after it have the same
+  figures with one order less before them. `rest-pool-at-limit` moved: its two post-only steps
+  rest where they were `would cross`. One file is new, `place-pool-edge`: 102 files. Planted
+  faults of the family `place`: `PostOnlyByHandOver`, `PostOnlyPoolNeverMet`,
+  `PostOnlyPaidNothing`, and `LegWithinNever`, `LegWithinLastAtom`.
 - 2026-12-21: A REMAINDER RESTS, on both sides and at every price scale (rule 6, TS A2, the
   model's note 11). After its own take a plain order's remainder does not meet the pool: the take
   has just gone as far as the order's limit lets it. It was tested against the pool by the
@@ -15,8 +24,8 @@ driver reads the same files and reports the first difference. Rules are those of
   done`), at 0.01 nearly every such BUY. Now the pool is met only where the hand-over leaves room
   AND the take would make a pool leg within the remainder's price on the reserves as they stand
   (a buy of one base atom; a sell of the fewest base atoms the pool pays anything for). The book
-  test, the level limit (TS K1) and the minimum are as they were; POST ONLY IS AS IT WAS (the
-  hand-over's test alone). One file is new, `rest-pool-at-limit`: 101 files; no other file moved.
+  test, the level limit (TS K1) and the minimum are as they were; post only was as it was in
+  that commit (the entry above). One file is new, `rest-pool-at-limit`: 101 files; no other file moved.
   Planted faults of the family `rest`: `RestAskByHandOver`, `RestBidByHandOver`,
   `LegWithinByPriceNow`, `SellLegWithinOneAtom`.
 - 2026-12-20: SHOWN = PAID. `levelChanged` has two fields more at its end, `due` and `n`: what the
@@ -108,7 +117,7 @@ kind, m, x, market, counts) are numbers.
 |---|---|---|
 | `open` | rule 0: opens once, idempotent, `no token` | open on other terms than 0x23 |
 | `create` | rule 3: every refusal in order; first shares; listing rule; `market exists` in both orientations; several fees | `T` taken from the quote amount |
-| `place` | rule 6 post-only and standard: every refusal in order; joining a generation; TS A4's nearly empty generation | minimum computed in atoms, not by N5 |
+| `place` | rule 6 post-only and standard: every refusal in order; joining a generation; TS A4's nearly empty generation; post only refused exactly where the same order placed plain would trade at once, at the pool's edge on both sides and where a sell would be paid nothing | minimum computed in atoms, not by N5; post only tested against the pool by the hand-over's room alone |
 | `back` | N3: a typed price between two grid prices rests below (buy) and above (sell); on a grid price exactly; out of range | rounding to the nearest |
 | `take-pool` | rule 9 pool legs, the pinned numbers, the Ratio bound hit exactly, one atom either side of it | bound compared by division |
 | `take-level` | rule 9 level legs, TS G1, H2, N1, Q1, X2; `due` grows by exactly what the level is paid; a bid taken whole is paid the base its whole quote buys, at its bound and one atom under it | fee added to a reserve instead of the pot |

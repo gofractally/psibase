@@ -65,9 +65,13 @@ faults! {
     RestBidByHandOver = "rest", "a buy's remainder is tested against the pool by the hand-over alone: where the order's own limit ended the take, the atoms that limit refused count as room and the remainder is returned";
     LegWithinByPriceNow = "rest", "whether a pool leg is within a price is judged by the pool as it stands, not as the least leg would leave it";
     SellLegWithinOneAtom = "rest", "a sell's least leg is taken to be one base atom where the pool pays nothing for one: a remainder is returned although the take makes no such leg";
-    LegWithinLastAtom = "", "the pool's last base atom counts as a leg a buy would make";
-    LegWithinNever = "", "no pool leg is ever within a price: a remainder never meets the pool";
+    LegWithinLastAtom = "place", "the pool's last base atom counts as a leg a buy would make";
+    LegWithinNever = "place", "no pool leg is ever within a price: nothing placed ever meets the pool";
     PostOnlyCrosses = "place", "post only does not test crossing";
+    // Post only asks the pool one thing: would the take make a pool leg within the price.
+    PostOnlyByHandOver = "place", "post only is tested against the pool by the hand-over's room alone: refused where the same order placed plain trades nothing, accepted where it buys the pool's one atom within the price";
+    PostOnlyPoolNeverMet = "place", "post only is never refused for the pool";
+    PostOnlyPaidNothing = "place", "post only is refused where a sell of one base atom is within the price though the pool pays nothing for it";
     NearlyEmptyJoined = "place", "TS A4's nearly empty generation is joined";
     DueNotGrown = "take-level", "due not grown by a level leg";
     DueNotReduced = "claim", "due not lowered by a claim";

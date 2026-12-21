@@ -665,8 +665,9 @@ fn a_pool_leg_within_a_price() {
 
     // The two tests the other way round: 2 : 1 that keeps 2, a bid at 2. One
     // atom costs ceil(2 / 1) - 1 = 1 and leaves 1 : 2, exactly 2: within.
-    // The hand-over has no room there (`the_least_pool`), and rule 6 rests a
-    // remainder unless BOTH say the pool is met.
+    // The hand-over has no room there (`the_least_pool`). Post only asks
+    // this alone and is refused (`place-least-pool`, step 3); rule 6 rests
+    // a remainder unless BOTH say the pool is met.
     let two = Price { m: 512, x: -8 };
     assert!(buy_leg_within(2, 1, 2, two, NONE));
     assert!(!buy_leg_within(2, 1, 2, two, never));

@@ -257,14 +257,22 @@ fn a_remainder_rests_where_its_own_limit_ended_the_take() {
         transfers(&v, 4),
         vec![t("ex.dave.16.0", "ex.ex.19.4315743004", 1, "1000000")]
     );
-    // POST ONLY is as it was, by the hand-over's test alone (one atom of room).
-    assert_eq!(refused(&v, 5), "would cross");
+    // POST ONLY is refused exactly where the plain order would trade
+    // something: the same sell as post only rests too.
+    assert_eq!(
+        rests(5),
+        ([0, 0, 0], (Some(796), Some(-3)), [1_000_000, 0, 3])
+    );
+    assert_eq!(
+        transfers(&v, 5),
+        vec![t("ex.dave.16.0", "ex.ex.19.4315743004", 1, "1000000")]
+    );
     assert_eq!(
         pool(&v),
         [1_002_509_414, 99_749_686_740, 2_512, 99_600, 1_000_000_000]
     );
-    // 3,490,587 - 1,000,000 + 1,000,000 base wait in the level's row.
-    assert_eq!(row(&v, "ex.ex.19.4315743004", 1), "3490587");
+    // 3,490,587 - 1,000,000 + 1,000,000 + 1,000,000 base wait in the level's row.
+    assert_eq!(row(&v, "ex.ex.19.4315743004", 1), "4490587");
 
     // 100,000,000,000 : 1,000,000,000 at 2,000 ppm, a buy of 600,000,001 up
     // to 660 / 65,536 = 0.01007080078125. The pool sells 352,135,126:
@@ -277,7 +285,7 @@ fn a_remainder_rests_where_its_own_limit_ended_the_take() {
         (
             [352_135_126, 3_533_795, 7_082],
             (Some(660), Some(-16)),
-            [247_864_875, 0, 3]
+            [247_864_875, 0, 4]
         )
     );
     // The bid holds the quote for 247,864,875 at that price, rounded up:
@@ -312,18 +320,26 @@ fn a_remainder_rests_where_its_own_limit_ended_the_take() {
     // 100,000,000 * 660 / 65,536 = 1,007,080.08 rounded up.
     assert_eq!(
         rests(10),
-        ([0, 0, 0], (Some(660), Some(-16)), [100_000_000, 0, 4])
+        ([0, 0, 0], (Some(660), Some(-16)), [100_000_000, 0, 5])
     );
     assert_eq!(
         transfers(&v, 10),
         vec![t("ex.bob.16.0", "ex.ex.19.8593080980", 2, "1007081")]
     );
-    assert_eq!(refused(&v, 11), "would cross");
+    // And the same buy as post only.
+    assert_eq!(
+        rests(11),
+        ([0, 0, 0], (Some(660), Some(-16)), [100_000_000, 0, 6])
+    );
+    assert_eq!(
+        transfers(&v, 11),
+        vec![t("ex.bob.16.0", "ex.ex.19.8593080980", 2, "1007081")]
+    );
     // The pool's row is its reserves and the fees: the take's and no other.
     assert_eq!(row(&v, "ex.ex.18.2", 1), "99648065275");
     assert_eq!(row(&v, "ex.ex.18.2", 2), "1003540877");
-    // 2,496,198 - 1,007,080 + 1,007,081 quote wait in the bid's row.
-    assert_eq!(row(&v, "ex.ex.19.8593080980", 2), "2496199");
+    // 2,496,198 - 1,007,080 + 1,007,081 + 1,007,081 quote wait in the bid's row.
+    assert_eq!(row(&v, "ex.ex.19.8593080980", 2), "3503280");
 
     // 65,536,000 : 660,002, a hair above 660 / 65,536. A sell down to that
     // price could hand in 99 base atoms within it and be paid nothing; the
@@ -332,7 +348,7 @@ fn a_remainder_rests_where_its_own_limit_ended_the_take() {
     // market 3, a sell, 3 * 2^32 + 2^24 + 48 * 2^16 + 660.
     assert_eq!(
         rests(13),
-        ([0, 0, 0], (Some(660), Some(-16)), [1_000_000, 0, 5])
+        ([0, 0, 0], (Some(660), Some(-16)), [1_000_000, 0, 7])
     );
     assert_eq!(
         transfers(&v, 13),
@@ -340,6 +356,100 @@ fn a_remainder_rests_where_its_own_limit_ended_the_take() {
     );
     assert_eq!(row(&v, "ex.ex.18.3", 1), "65536000");
     assert_eq!(row(&v, "ex.ex.18.3", 2), "660002");
+}
+
+/// POST ONLY and the pool (TS A2): refused exactly where the same order
+/// placed plain would trade something at once, and resting exactly where
+/// that one would trade nothing. The two edges, by hand: where the
+/// hand-over's room said "no" and the take buys an atom, and where it said
+/// "yes" and the take trades nothing.
+#[test]
+fn post_only_is_refused_where_the_plain_order_would_trade() {
+    let rests = |v: &Value, step: usize| {
+        let r = result(v, step);
+        (
+            [num(&r["base"]), num(&r["quote"]), num(&r["fee"])],
+            (r["restsAt"]["m"].as_u64(), r["restsAt"]["x"].as_i64()),
+            [num(&r["rested"]), num(&r["returned"]), num(&r["order"])],
+        )
+    };
+    let v = run("place-least-pool");
+    // Market 2 holds 2 base : 1 quote and keeps 2. One atom costs
+    // ceil(2 / 1) - 1 = 1 and leaves 1 : 2, exactly 2: a plain bid at 2
+    // would buy it, so the post-only bid at 2 is refused.
+    assert_eq!(refused(&v, 3), "would cross");
+    // One grid position under 2, 1023 / 512: that atom would leave the pool
+    // over the price. It rests, offering 100 * 1023 / 512 = 199.8 rounded
+    // up. Its row: market 2, a buy, 2 * 2^32 + 55 * 2^16 + 1023.
+    assert_eq!(
+        rests(&v, 4),
+        ([0, 0, 0], (Some(1023), Some(-9)), [100, 0, 2])
+    );
+    assert_eq!(
+        transfers(&v, 4),
+        vec![t("ex.bob.16.0", "ex.ex.19.8593540095", 2, "200")]
+    );
+    // The plain bid at 2 buys the atom for 1 and a fee of
+    // ceil(1 * 2,000 / 998,000) = 1, and rests the other 99 at 2, offering
+    // 198: 2 * 2^32 + 56 * 2^16 + 512.
+    assert_eq!(rests(&v, 5), ([1, 1, 1], (Some(512), Some(-8)), [99, 0, 3]));
+    assert_eq!(
+        transfers(&v, 5),
+        vec![
+            t("ex.bob.16.0", "ex.ex.18.2", 2, "2"),
+            t("ex.ex.18.2", "ex.bob.16.0", 1, "1"),
+            t("ex.bob.16.0", "ex.ex.19.8593605120", 2, "198"),
+        ]
+    );
+    // The pool is at its last base atom, which is not for sale: a
+    // post-only bid at 2 rests now, beside the 99.
+    assert_eq!(
+        rests(&v, 6),
+        ([0, 0, 0], (Some(512), Some(-8)), [100, 0, 4])
+    );
+    assert_eq!(row(&v, "ex.ex.19.8593605120", 2), "398");
+    assert_eq!(row(&v, "ex.ex.18.2", 1), "1");
+    assert_eq!(row(&v, "ex.ex.18.2", 2), "3");
+
+    let v = run("place-pool-edge");
+    // 65,536,000 : 660,002, an ask at 660 / 65,536: 99 atoms are within the
+    // price and paid nothing, the 100 that are paid a quote atom leave
+    // 65,536,100 : 660,001, under it. Nothing would trade: it rests.
+    // 2^32 + 2^24 + 48 * 2^16 + 660.
+    assert_eq!(
+        rests(&v, 1),
+        ([0, 0, 0], (Some(660), Some(-16)), [1_000_000, 0, 1])
+    );
+    assert_eq!(
+        transfers(&v, 1),
+        vec![t("ex.bob.16.0", "ex.ex.19.4314890900", 1, "1000000")]
+    );
+    // At 659 / 65,536 those 100 atoms are within: 660,001 * 65,536 =
+    // 43,253,825,536 against 65,536,100 * 659 = 43,188,289,900.
+    assert_eq!(refused(&v, 2), "would cross");
+    // 1,002,509,414 : 99,749,686,740, an ask at 99.5: one atom is paid 99
+    // and leaves 99.4999998. It rests: 2 * 2^32 + 2^24 + 61 * 2^16 + 796.
+    assert_eq!(
+        rests(&v, 4),
+        ([0, 0, 0], (Some(796), Some(-3)), [1_000_000, 0, 2])
+    );
+    assert_eq!(
+        transfers(&v, 4),
+        vec![t("ex.carol.16.0", "ex.ex.19.8610710300", 1, "1000000")]
+    );
+    assert_eq!(refused(&v, 5), "would cross");
+    // 99,647,864,874 : 1,003,533,795, a bid at 660 / 65,536: one atom costs
+    // a quote atom and leaves the pool over the price. It rests, offering
+    // 1,007,081: 3 * 2^32 + 48 * 2^16 + 660.
+    assert_eq!(
+        rests(&v, 7),
+        ([0, 0, 0], (Some(660), Some(-16)), [100_000_000, 0, 3])
+    );
+    assert_eq!(
+        transfers(&v, 7),
+        vec![t("ex.dave.16.0", "ex.ex.19.12888048276", 2, "1007081")]
+    );
+    assert_eq!(refused(&v, 8), "would cross");
 }
 
 /// POINT 6, (a), by hand: a sell's leg at a bid. The seller who has the
