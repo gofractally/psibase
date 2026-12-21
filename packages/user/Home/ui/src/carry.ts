@@ -45,6 +45,10 @@ import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // `signed-allow`, `signed-deny`). On its own channel too it asks what the person was not told of (`signed-missed`) and
 // says what they were shown (`signed-told`). WHAT THE FRAME'S HELLO DOES NOT NAME IS NOT SENT TO IT (`frameUp`): the
 // list and the switches only where it names `signed`, those two only where it names `signed-elsewhere`.
+// AND THAT THIS DEVICE CANNOT ACT FOR THE ACCOUNT (`SIGN_IN_REQUIRED`: the account's vault is locked, it keeps no key
+// the network takes, or the node refused the frame for want of a session). The frame says it to the page above it, on
+// no channel, as it says it to a legacy page; here that page is the dock, which is told (`signInAgain`) and takes the
+// person through the passkey round itself (sign-in-again.ts). No page is told, and the frame is answered nothing.
 //
 // WHO THE DOCK IS ENTERED AS ON THIS DEVICE. The dock's account is the
 // node's word (the session cookie at the dock's host). What an app's page
@@ -108,6 +112,8 @@ import { TOLD_MAX, elsewhereOf, isSentId, linesOf, missedOf, signedAskedOf, sign
 export const REQUEST = "CLIENT_PLUGIN_REQUEST";
 export const MESSAGE = "CLIENT_PLUGIN_MESSAGE";
 export const READY = "CLIENT_HOST_READY";
+/** What the supervisor's frame says to the page above it when this device cannot act for the account (Supervisor guest-session.ts `requestSignIn`). */
+export const SIGN_IN_REQUIRED = "PSIBASE_SIGN_IN_REQUIRED";
 export const PROTOCOL = 1;
 /** The id the page library gives its frame of the supervisor's host, and looks for (common-lib client-plugin.ts `HOST_FRAME`). */
 export const HOST_FRAME_ID = "iframe-client-host";
@@ -474,6 +480,11 @@ export const carrier = (deps: {
     unpublished(why: string): void;
     /** Something the supervisor's frame said was not taken, and why, in words: for the log. Nothing of it is shown. */
     dropped?(why: string): void;
+    /**
+     * THE SUPERVISOR'S FRAME SAYS THAT THIS DEVICE CANNOT ACT FOR THE ACCOUNT (`SIGN_IN_REQUIRED`). `enter`: what the
+     * message carried under that name, as it came (a request of the vault's frame, or nothing; nothing here reads it).
+     */
+    signInAgain?(enter: unknown): void;
 }): Carrier => {
     /** The channel as the supervisor's frame knows it → the page it was opened by and the page's own name for it. */
     const channels = new Map<string, { page: PageId; app: string; own: string; terminal: boolean }>();
@@ -1091,6 +1102,8 @@ export const carrier = (deps: {
         },
         back(data) {
             const m = data as { type?: unknown; channel?: unknown; payload?: { kind?: unknown; app?: unknown; request?: unknown } } | null;
+            // THIS DEVICE CANNOT ACT FOR THE ACCOUNT: for the dock alone (no page is told, and nothing is sent back).
+            if (m && m.type === SIGN_IN_REQUIRED) return deps.signInAgain?.((data as { enter?: unknown }).enter);
             if (!m || m.type !== MESSAGE || typeof m.channel !== "string" || !m.payload || typeof m.payload.kind !== "string") return;
             // BACKGROUND TRANSACTIONS, for the dock alone (no page is told any of it). An app submitted one: taken on
             // whichever channel it came, its app read from the message. A question or its end: only on the channel of a

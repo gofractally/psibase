@@ -73,6 +73,7 @@ import { type PressHold, pressHold } from "./press-hold";
 import { settingsView } from "./settings";
 import { type SectionId, settingsAddress, settingsAt, settingsStoreFor, shownFor } from "./settings-core";
 import { sheetTurns } from "./sheet-turns";
+import { signInAgain } from "./sign-in-again";
 import { mountNotices, mountSigned } from "./signed";
 import { signedSwitchesWhileShown } from "./signed-core";
 import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
@@ -2312,6 +2313,25 @@ const placeForRound = () => roundPlace(tabKeeper(), hereNow(), Date.now());
     const back = location.hash.length < 2 ? takeFragment(tabKeeper(), `${location.pathname}${location.search}`, Date.now()) : "";
     if (back) history.replaceState(history.state, "", `${location.pathname}${location.search}${back}`);
 }
+// THIS DEVICE CANNOT ACT FOR THE ACCOUNT, said by the dock's own frame of the supervisor's host (heard from that frame
+// alone: carry.ts): the dock takes the tab through the passkey round and back to this same place, by the rule of
+// sign-in-again.ts. The app in front is one in a frame the dock holds; "Account & keys" is not one (it is the page of
+// the account's keys itself, where the person mends this by hand, and the tab is not taken from under it).
+const cannotAct = signInAgain({
+    origin: originOf("supervisor", here),
+    who: () => knownWho(answered, who),
+    inFront: () => active !== undefined && active !== KEYS_APP && frames.has(active),
+    here: hereNow,
+    keeper: tabKeeper,
+    now: () => Date.now(),
+    pressed: () => pressedNow(navigator),
+    go: (address) => location.assign(address),
+});
+// (Shown again as it was while leaving, Back from that round in a browser that kept this page: they are where they
+// were, and what fails next is heard.)
+window.addEventListener("pageshow", (event) => {
+    if (event.persisted) cannotAct.shown();
+});
 const networkLabel = () => brand.name ?? networkName ?? NETWORK;
 // (The network's profile was read, or is another: the bar, the landing page and what pwa.ts says are drawn again.)
 brand.onChange(() => {
@@ -5107,6 +5127,7 @@ const start = (account_: string | null) => {
         hostState: onHostState,
         // (What the supervisor's frame said that the dock did not take, a question about background transactions on a channel that is not its app's page: said where somebody looking can read it.)
         dropped: (why) => console.warn(`dock: ${why}`),
+        signInAgain: cannotAct.heard,
     });
     // THE DOCK'S HOOKS ask through this one supervisor. (What a plugin tells of by itself - the account paid, its
     // balance moved, it added or removed an app, its contacts changed - comes with what is watched: hooks-live.ts.)
