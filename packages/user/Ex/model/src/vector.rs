@@ -3,7 +3,7 @@
 //! model, and comparing a vector with what the model gives.
 
 use crate::check::{check_invariants, check_state};
-use crate::fault::Faults;
+use crate::fault::{Fault, Faults};
 use crate::ledger::{flags, terms, Address, Ledger, Token};
 use crate::math::{Pair, Price, Ratio, ASK, BID, BUY};
 use crate::model::*;
@@ -556,7 +556,9 @@ fn side_name(side: u8) -> &'static str {
 }
 
 /// The rows of Tokens and the answers of the queries a driver compares at the end.
-pub fn finals(m: &Model) -> Value {
+/// `stage2`: the file is a stage 2 vector, whose `me.orders` query asks an
+/// order's `mode` too (SPOT or MARGIN, after `kind`).
+pub fn finals(m: &Model, stage2: bool) -> Value {
     let rows: Vec<Value> = m
         .ledger
         .rows
@@ -629,12 +631,45 @@ pub fn finals(m: &Model) -> Value {
                 let (remaining, _) = m.order_figures(*id).unwrap();
                 let claimable = m.order_pays(*id);
                 let open = m.levels[&(o.market, o.side, o.price.rank())].gens[&o.g].open;
-                json!({ "node": { "id": s(id), "market": o.market, "side": side_name(o.side), "kind": if o.kind == 0 { "STANDARD" } else { "POST_ONLY" }, "price": price(o.price), "generation": o.g,
-                    "shares": s(o.s), "acc0": s(o.acc0), "remaining": s(remaining), "claimable": s(claimable.unwrap_or(u64::MAX)), "open": open } })
+                // `kind` is the kind AS PLACED, whatever number the row keeps for a
+                // margin order; the mode is said apart.
+                let (kind, margin) = crate::margin::placed_kind(o.kind);
+                let f = m.faults;
+                // PLANTED (MgFinalKindOfRow): the row's own number, anything but 0 POST_ONLY.
+                // PLANTED (MgFinalKindStandard): every margin order STANDARD.
+                let kind = if f.has(Fault::MgFinalKindOfRow) {
+                    o.kind
+                } else if f.has(Fault::MgFinalKindStandard) && margin {
+                    0
+                } else {
+                    kind
+                };
+                // PLANTED (MgFinalModeSpot): SPOT, whatever the order.
+                let margin = margin && !f.has(Fault::MgFinalModeSpot);
+                let mut node = Map::new();
+                node.insert("id".into(), s(id));
+                node.insert("market".into(), json!(o.market));
+                node.insert("side".into(), json!(side_name(o.side)));
+                node.insert(
+                    "kind".into(),
+                    json!(if kind == 0 { "STANDARD" } else { "POST_ONLY" }),
+                );
+                if stage2 {
+                    node.insert("mode".into(), json!(if margin { "MARGIN" } else { "SPOT" }));
+                }
+                node.insert("price".into(), price(o.price));
+                node.insert("generation".into(), json!(o.g));
+                node.insert("shares".into(), s(o.s));
+                node.insert("acc0".into(), s(o.acc0));
+                node.insert("remaining".into(), s(remaining));
+                node.insert("claimable".into(), s(claimable.unwrap_or(u64::MAX)));
+                node.insert("open".into(), json!(open));
+                json!({ "node": node })
             })
             .collect();
+        let mode = if stage2 { " mode" } else { "" };
         queries.push(json!({
-            "query": format!("me(user: \"{owner}\") {{ orders {{ edges {{ node {{ id market side kind price {{ m x }} generation shares acc0 remaining claimable open }} }} }} }}"),
+            "query": format!("me(user: \"{owner}\") {{ orders {{ edges {{ node {{ id market side kind{mode} price {{ m x }} generation shares acc0 remaining claimable open }} }} }} }}"),
             "answer": { "me": { "orders": { "edges": nodes } } }
         }));
     }
@@ -725,7 +760,7 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
         };
         out["steps"][i]["expect"] = expect(&r, stage2);
     }
-    out["final"] = finals(&m);
+    out["final"] = finals(&m, stage2);
     if stage2 {
         let mut more = vec![];
         crate::vector2::finals(&m, &mut more);

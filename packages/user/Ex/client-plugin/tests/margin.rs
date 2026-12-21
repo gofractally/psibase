@@ -2827,3 +2827,179 @@ fn the_pages_of_the_tape_cross_a_forced_cover_and_a_number_without_a_row() {
     let failed = wire::trades(without.to_string().as_bytes()).unwrap_err();
     assert!(failed.contains("cover"), "{failed}");
 }
+
+/// A name the coding of an account does not hold (its number's text is `#`
+/// and 13 characters): names.rs. The tape is everybody's; the person
+/// signed in is the one whose device keeps its pages.
+const HASHED: &str = "tkbznonku";
+
+/// The page of the tape under `before`, as a view asks it.
+fn older(before: u64) -> String {
+    format!("{{ trades(market: 1, last: 100, before: \"{before}\") {{ seq side base quote px {{ m x }} time cover }} }}")
+}
+
+/// Bob's small trades, `n` of them, three a block: each is one row of the tape.
+fn small_trades(host: &mut Host, n: u32) {
+    for i in 0..n {
+        let action = if i % 2 == 0 {
+            take(1, SELL, 1_000, 1, 1_000)
+        } else {
+            take(1, BUY, 1_000, 1_000, 1)
+        };
+        host.act("bob", action).unwrap();
+        if i % 3 == 2 {
+            host.block();
+        }
+    }
+    host.block();
+}
+
+/// THE ONE PAGE THE DEVICE KEEPS (`ClosedPage`): its key in the device's
+/// table, and the page, read by the library.
+fn kept_page(host: &Host) -> (Vec<u8>, ex_client_plugin::ClosedPage) {
+    let rows = &host.store.tables["ClosedPage"];
+    let (key, row) = rows.iter().next().expect("a kept page");
+    (key.clone(), psio::from_pssz(row).expect("the kept row"))
+}
+
+/// A page of the tape AS AN EARLIER FORM OF THE READ SAID IT: its rows
+/// without the mark.
+fn unmarked(text: &str, body: String) -> String {
+    if !text.contains("trades(") {
+        return body;
+    }
+    let mut body: Value = serde_json::from_str(&body).unwrap();
+    for row in body["data"]["public"]["trades"]
+        .as_array_mut()
+        .expect("the page's rows")
+    {
+        row.as_object_mut()
+            .expect("a row")
+            .remove("cover")
+            .expect("the mark");
+    }
+    body.to_string()
+}
+
+/// The page the device keeps is put back as an earlier form of the read
+/// kept it (`unmarked`), by the library.
+fn keep_unmarked(host: &mut Host) {
+    let (key, mut page) = kept_page(host);
+    page.body = unmarked("trades(", String::from_utf8(page.body).unwrap()).into_bytes();
+    host.store
+        .tables
+        .get_mut("ClosedPage")
+        .unwrap()
+        .insert(key, psio::to_pssz(&page));
+}
+
+/// A PAGE OF OLDER TRADES KEPT ON THE DEVICE THAT IS NO ANSWER ANY MORE IS
+/// DROPPED AND ASKED OF THE NODE AGAIN, ONCE. A kept page is never read
+/// again; one kept under an earlier form of the read (here: rows without
+/// the mark of a forced cover) would so fail on that device for good.
+///
+/// More rows than a page on the chain. The device reads the page under the
+/// newest 100 and keeps it. That page is then on the device as the earlier
+/// form kept it, and the module starts anew: the page asked again is the
+/// older rows, as the node says them now, and what the node said is kept in
+/// the other's place. Then the same, where THE NODE ITSELF ANSWERS IN THE
+/// EARLIER FORM: the page is that query's failure, in the reader's words;
+/// the node was asked ONCE; and the device keeps neither page. For a person
+/// signed in under a name the coding holds and under one it does not.
+#[test]
+fn a_kept_page_of_the_tape_that_is_no_answer_any_more_is_dropped_and_asked_again_once() {
+    for user in ["alice", HASHED] {
+        let mut host = play_world();
+        small_trades(&mut host, 130);
+        let chains = chains_tape(&host.chain);
+        let oldest = chains[99].0;
+        host.sign_in(user);
+        let tape = host.open(TAPE);
+        host.latest(&tape);
+        host.now(&older(oldest));
+        let (key, _) = kept_page(&host);
+        let as_the_node_said = host.store.get("ClosedPage", &key);
+
+        // KEPT UNDER AN EARLIER FORM, and the module as new over the same device.
+        keep_unmarked(&mut host);
+        host.sign_in(user);
+        let tape = host.open(TAPE);
+        host.latest(&tape);
+        assert_eq!(
+            tape_said(&host.now(&older(oldest))),
+            chains[100..],
+            "{user}: the older rows, asked of the node again"
+        );
+        assert_eq!(
+            host.store.get("ClosedPage", &key),
+            as_the_node_said,
+            "{user}: and what the node said is kept in the other's place"
+        );
+
+        // THE SAME, AND THE NODE ANSWERS IN THE EARLIER FORM TOO.
+        keep_unmarked(&mut host);
+        host.sign_in(user);
+        host.reform = Some(unmarked);
+        let tape = host.open(TAPE);
+        host.latest(&tape);
+        host.reads_taken();
+        let page = host.open(&older(oldest));
+        let said = host.latest_response(&page);
+        assert!(
+            said["data"]["trades"].is_null()
+                && said["errors"][0]["message"]
+                    .as_str()
+                    .is_some_and(|words| words.contains("cover")),
+            "{user}: the page is that query's failure: {said}"
+        );
+        let asked: Vec<String> = host
+            .reads_taken()
+            .into_iter()
+            .filter(|r| r.contains("trades("))
+            .collect();
+        assert_eq!(
+            asked,
+            [format!(
+                "query {{ public {{ trades(market: 1, last: 100, before: {oldest}) {{ seq side base quote px {{ m x }} time cover }} }} }}"
+            )],
+            "{user}: the node was asked once"
+        );
+        assert_eq!(
+            host.store.get("ClosedPage", &key),
+            None,
+            "{user}: and the device keeps neither page"
+        );
+    }
+}
+
+/// "THE NODE HAS NONE OLDER" IS SAID ANEW WHEN A RELOAD REPLACES THE TAPE.
+/// A market opened with fewer rows than a page has none older at the node,
+/// and the node is not asked. That was said of THAT tape: after a reload
+/// puts the newest 100 in its place, the rows under them are the node's to
+/// give.
+///
+/// The device opens the market with five rows on its tape. It then hears
+/// nothing (its subscription is lost) while more rows than a page are
+/// made. The person refreshes: the newest 100 take the tape's place. The
+/// page under the oldest of them is the older rows, as the exchange's
+/// events say them. For a person signed in under a name the coding holds
+/// and under one it does not.
+#[test]
+fn none_older_is_said_anew_when_a_reload_replaces_the_tape() {
+    for user in ["alice", HASHED] {
+        let mut host = play_world();
+        small_trades(&mut host, 5);
+        host.sign_in(user);
+        let tape = host.open(TAPE);
+        host.latest(&tape);
+        host.end_subscriptions("lost");
+        small_trades(&mut host, 130);
+        host.view("refresh", psio::to_pssz(&())).unwrap();
+        let chains = chains_tape(&host.chain);
+        assert_eq!(
+            tape_said(&host.now(&older(chains[99].0))),
+            chains[100..],
+            "{user}: the rows under the newest 100 are asked of the node"
+        );
+    }
+}

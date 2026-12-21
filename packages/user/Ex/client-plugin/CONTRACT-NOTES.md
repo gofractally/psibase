@@ -2070,6 +2070,34 @@ each a capital letter or a digit.
   names, the market's row, the query's answer. Here that is
   `api::ShortName`: what the plugin packs into the action and what it
   reads event 0 with. The mock declares the same.
+- NO NAME IS NONE IN EVENT 0 (21 Dec). The service keeps none for no
+  name and for the empty text alike (its `name_of`), and its event
+  carries what it keeps. The packing leaves out a last field that is
+  none, so the record of a market without names ends at
+  `quotePrecision`, as the record of before the names did (27 bytes,
+  the first saying a fixed part of 26; with AURUM and ARGENT, 42). THE
+  MOCK SAID IT OTHERWISE UNTIL NOW: the same declared type, and for a
+  name not given `Some` of an empty text, which is two places and two
+  empty texts more. Found by the join with the real service ("the
+  chain's events are not the model's", at the first market made
+  without names). Nothing a view was told differed, since the plugin
+  reads none and an empty text alike as no name; the mock's bytes did,
+  and its events are held byte for byte to the service's. NOW the mock
+  says none (`mock-backends/src/ex.rs`, `short`): with both names, with
+  one, with neither, its record is what the library packs of the
+  declared record. The model's event holds the two names as plain
+  texts, "" for none, and packs nothing: unchanged. Test:
+  `client-plugin/tests/intents.rs`,
+  `a_name_a_market_was_not_given_is_none_in_its_event_and_the_list_says_the_market`
+  (four markets: no names, both, the base's alone, the quote's alone;
+  each record byte for byte the declared record's packing with none
+  where no name was given; the list a view watches says each market
+  by that event; under a readable and a hashed signed-in name), red
+  under each of six faults: the mock carrying a name not given as an
+  empty text; carrying no name; carrying each name as the other's;
+  carrying a quote name not given as an empty text beside a base
+  name, and the base's so beside a quote name; the plugin not taking
+  an event 0 that carries no name.
 - WHY THE BOUND IS PART OF THE SHAPE, MEASURED. The five older
   arguments alone pack with a one-byte header (29 bytes). With two
   optional strings of NO bound after them the header is four bytes (32
@@ -2735,16 +2763,15 @@ read's `cover`.
   1. A PAGE OF OLDER ROWS KEPT ON THE DEVICE BEFORE THIS STEP
      (`ClosedPage`, key `t/<market>/<before>`: kept as the node gave
      it and never read again) has rows without `cover`, which is no
-     answer the plugin takes: that older page fails on that device
-     until its cache is erased (`forget`). No second way of reading
-     was built (no chain with the exchange is meant to live yet). Said
-     to the coordinator.
+     answer the plugin takes: that older page failed on that device
+     until its cache was erased (`forget`). MENDED, 22.8: such a page
+     is dropped and asked of the node again, once. (Still no second
+     way of reading: the earlier form is not read, it is replaced.)
   2. NOT OF THIS STEP, found by its tests: "the node has none older"
-     (`Reached.trades`) is set where a market is opened with fewer
-     than 100 rows and is not cleared when a later reload puts the
-     newest 100 in the tape's place; rows the node still has under
-     them are then not asked for. Not changed here; said to the
-     coordinator.
+     (`Reached.trades`) was set where a market is opened with fewer
+     than 100 rows and was not cleared when a later reload put the
+     newest 100 in the tape's place; rows the node still had under
+     them were then not asked for. MENDED, 22.9.
   3. THE JOIN WITH THE REAL SERVICES (`tests/`, not run): the read's
      text now asks `cover`, event 13's bytes end with `seq`, and a
      trade's `seq` after a cover in its block is one more: it is red
@@ -2813,3 +2840,119 @@ read's `cover`.
     view is told after a real reload of the subscription (the fold is
     held to a fresh read of the node by the plugin's own reader
     instead).
+
+### 22.7 The model's margin sums a caller uses (21 Dec)
+
+The covers model's `4c6b29f07b` (merged here) writes each rule a
+service calls as ONE function of `ex_model::margin`: `loan_units`,
+`paid_part`, `fetched`, `fetched_at`, `rate_periods`, `lent`,
+`placed_kind`. Ordered by the coordinator: where the plugin had its
+own copy of one of these sums it calls the model's function.
+
+- FOUND, ONE: an order's kind read back from its row's number (a
+  margin order's row says its kind two up). It was written three
+  times here (`query.rs` the kind's word, `picture.rs` whether the
+  order is of the margin account, the mock's read) and once the other
+  way (`wire.rs`: the read's two words made into the row's number).
+  NOW: `placed_kind` is called where the row's number arrives, the
+  order's event (`picture.rs`, `Mine::apply`), and in the mock's read
+  (`mock-backends/src/ex.rs`, `order`). The picture's order keeps the
+  two APART (`MyOrder.kind`: as placed; `MyOrder.margin`), as the read
+  says them, so nothing here makes a row's number any more and
+  `KIND_MARGIN` is named nowhere in the plugin or the mock.
+- NO COPY OF THE OTHER SIX. A quote before a press plays the model's
+  own run on the picture's rows (18.2), so a loan's units, what a loan
+  fetched or will fetch at an order's price, a payment's part of what
+  a position cost and the rate's periods are the model's lines by
+  construction; what the pool has lent is `Book::lent` (the preview's
+  pool row), which the model says keeps its form. The history's lines
+  are the exchange's transfers and events as they are (18.6): no sum.
+- NOTHING A VIEW IS TOLD CHANGED: `Order.kind` and `Order.mode` are
+  as they were.
+- GUARDED BY THE TESTS THAT WERE THERE
+  (`the_picture_folded_event_by_event_is_the_picture_a_reload_reads`,
+  `a_margin_order_borrows_at_its_posting_and_the_quote_says_so_before_the_press`),
+  red under each of five faults, one at a time: an order heard of by
+  its event taken for a spot order; such an order keeping its row's
+  number for its kind; the read's margin order taken for a spot order;
+  the mock saying every order's mode SPOT; the mock saying the kind by
+  the row's number.
+
+### 22.8 A kept page that is no answer any more (21 Dec)
+
+Ordered by the coordinator, on limit 1 of 22.6.
+
+- WHAT. A page of closed records is kept on the device as the node
+  gave it and is never read again (`ClosedPage`). One kept under an
+  earlier form of the read can not be read by this plugin: such a page
+  is now DROPPED AND ASKED OF THE NODE AGAIN, ONCE. What the node then
+  says is the answer: a page that can be read is kept in the other's
+  place; one that cannot is that query's failure, in the reader's
+  words, and nothing is kept of it. Nothing is asked a second time by
+  itself: the failure stands, like every failed read, until the person
+  refreshes or a view opens a query (10).
+- WHERE. `lib.rs`, `closed_page`, which now takes the page's reader and
+  answers its rows: kept page readable, its rows; else erase, one
+  read, read it, keep it. A PAGE THE NODE GIVES IS NOW KEPT ONLY IF IT
+  CAN BE READ (before: kept first, read after, so a page that could
+  not be read stayed and failed for good).
+- THE SAME FUNCTION SERVES THE TWO SERIES (older candles, older pool
+  points: keys `c/…`, `p/…`), so they go the same way. There is one
+  way of keeping a closed page, not one for the tape and another
+  beside it.
+- COST. One row by its key, as before; where the kept page cannot be
+  read, one erase by key and one read of the node. Nothing scanned,
+  nothing on a clock.
+- THE TEST HOST can now answer a read in another form than it is
+  asked in (`Host::reform`, tests/common/mod.rs): a node whose
+  services are of another version.
+- TEST (`client-plugin/tests/margin.rs`,
+  `a_kept_page_of_the_tape_that_is_no_answer_any_more_is_dropped_and_asked_again_once`;
+  for a person signed in under a name the coding holds and under one
+  it does not). More rows than a page on the chain; the device reads
+  the page under the newest 100 and keeps it. The kept page is put
+  back as the earlier form kept it (its rows without `cover`), by the
+  library, and the module starts anew over the same device: the page
+  asked again is the older rows as the exchange's events say them, and
+  the device keeps what the node said. Then the same where the node
+  itself answers in the earlier form: the page is that query's
+  failure, the node was asked once (the one read's text), and the
+  device keeps neither page.
+- Red under each of seven faults, one at a time (`lib.rs`): a kept
+  page that cannot be read being the query's failure with nothing
+  asked again; the page asked again after a drop not kept; the kept
+  page that cannot be read left on the device; what the node says kept
+  before it is read; a node's page that cannot be read asked for once
+  more; the tape's page that failed shown as no rows; (and no page
+  kept at all, red where the test first looks for the kept page).
+- NOT TESTED: the two series' older pages going this way (the
+  function is the tape's; no test puts back an earlier form of a
+  candle's or a point's page); a kept ROW the library cannot unpack
+  (it fails the read, as before).
+
+### 22.9 "None older" is said anew when a reload replaces the tape (21 Dec)
+
+Ordered by the coordinator, on limit 2 of 22.6.
+
+- WHAT. A market opened with fewer rows than a page has none older at
+  the node, and the node is not asked for a page under them. That was
+  said of the tape that answer made. WHEN A RELOAD PUTS ANOTHER TAPE IN
+  ITS PLACE, IT IS SAID ANEW by that answer: fewer than 100 rows, none
+  older; a whole page, the node may have older rows, and a page under
+  the oldest held is asked of it again.
+- WHERE. `lib.rs`, `take`, at the open market's answer: the market is
+  put into or taken out of `Reached.trades` by that answer's own
+  tape. Cost: one key of a set.
+- TEST (`client-plugin/tests/margin.rs`,
+  `none_older_is_said_anew_when_a_reload_replaces_the_tape`; for a
+  person signed in under a name the coding holds and under one it does
+  not): the device opens the market with five rows on its tape, hears
+  nothing while more rows than a page are made (its subscription is
+  lost), and the person refreshes; the page under the oldest of the
+  newest 100 is the older rows as the exchange's events say them. Red
+  under each of two faults: none older, once said of a market,
+  standing after the reload; the reload saying anew of another market.
+- FOUND, NOT CHANGED, the same in the two series: `Reached.candles` and
+  `Reached.points` are set where a series is read with fewer than 500
+  rows and are not taken out when a later read of the same series (a
+  reload makes one) gives a whole page. Said to the coordinator.

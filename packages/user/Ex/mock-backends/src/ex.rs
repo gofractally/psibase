@@ -9,7 +9,7 @@ use crate::tokens::MockTokens;
 use event_wire::Audience;
 use ex_model::cover::CoverEvent;
 use ex_model::fault::Faults;
-use ex_model::margin::{MarginEvent, KIND_MARGIN};
+use ex_model::margin::{placed_kind, MarginEvent};
 use ex_model::math::{min_base, Px, ASK, BID};
 use ex_model::params::{bit, MarginParams};
 use ex_model::stage2::{event_place, Event2};
@@ -68,9 +68,17 @@ struct MarketCreated {
     side_pool_of: u32,
     quote_precision: u8,
     /// The two short names as the service declares them where they are packed: optional, bounded to 8
-    /// bytes; always carried, empty when none.
+    /// bytes. NO NAME IS NONE, as the service says it (it keeps none for no name and for the empty text
+    /// alike: [`short`]), never an empty text.
     base_name: Option<psio::pssz::BoundedString<8>>,
     quote_name: Option<psio::pssz::BoundedString<8>>,
+}
+
+/// A market's short name as event 0 carries it: none where the market was given none. (The packing
+/// leaves out a last field that is none, so the event of a market without names ends at
+/// `quote_precision`, as the event of before the names did.)
+fn short(name: &str) -> Option<psio::pssz::BoundedString<8>> {
+    (!name.is_empty()).then(|| psio::pssz::BoundedString(name.to_string()))
 }
 #[derive(PsszPack)]
 struct PoolChanged {
@@ -539,8 +547,8 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
                 base_precision: *base_precision,
                 side_pool_of: *side_pool_of,
                 quote_precision: *quote_precision,
-                base_name: Some(psio::pssz::BoundedString(base_name.clone())),
-                quote_name: Some(psio::pssz::BoundedString(quote_name.clone())),
+                base_name: short(base_name),
+                quote_name: short(quote_name),
             }),
         ),
         Event::PoolChanged {
@@ -1820,10 +1828,11 @@ impl MockEx {
         // paid all the generation is due, which the figure by its shares may be an atom under.)
         let claimable = self.model.order_pays(id);
         let gen = &self.model.levels[&(o.market, o.side, o.price.rank())].gens[&o.g];
-        // (A margin order's row holds its kind two up: `KIND_MARGIN`. Assumed of the query service: the
-        // kind as it was placed, and the mode beside it.)
-        let kind = ["STANDARD", "POST_ONLY"][(o.kind % KIND_MARGIN) as usize];
-        let mode = mode_word((o.kind >= KIND_MARGIN) as u8);
+        // (The row says the kind as placed and whether it was placed from margin in one number: the
+        // model reads it back, and the read says the two apart, as the query service does.)
+        let (placed, margin) = placed_kind(o.kind);
+        let kind = ["STANDARD", "POST_ONLY"][placed as usize];
+        let mode = mode_word(margin as u8);
         json!({
             "id": id, "market": o.market, "side": side_word(o.side), "kind": kind, "mode": mode,
             "price": price(o.price), "generation": o.g, "shares": o.s.to_string(), "acc0": o.acc0.to_string(),

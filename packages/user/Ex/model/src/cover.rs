@@ -958,9 +958,10 @@ impl Run {
                 };
                 let key = (who.clone(), mk);
                 let pos = self.m.s2.margin.positions.get_mut(&key).expect("filed");
-                let part = |v: u64| mul_div(v as u128, u0 - u1, *u0) as u64;
-                pos.principal -= part(pos.principal);
-                pos.cost -= part(pos.cost);
+                // What the loan cost falls as at a payment of the units covered
+                // (`margin::paid_part`, the one writing of that rule).
+                pos.principal -= margin::paid_part(pos.principal, u0 - u1, *u0, f);
+                pos.cost -= margin::paid_part(pos.cost, u0 - u1, *u0, f);
                 pos.units = *u1;
                 if *u1 == 0 {
                     self.m.s2.margin.positions.remove(&key);

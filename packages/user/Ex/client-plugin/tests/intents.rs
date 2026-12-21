@@ -1418,3 +1418,111 @@ fn a_markets_short_names_are_sent_kept_and_said_and_one_that_is_no_name_is_refus
     );
     assert_eq!(host.chain.model.markets.len(), 3);
 }
+
+/// A name the coding of an account does not hold (its number's text is `#`
+/// and 13 characters): names.rs.
+const HASHED: &str = "tkbznonku";
+
+/// EVENT 0 SAYS A NAME A MARKET WAS NOT GIVEN AS NONE, as the service says
+/// it: the service keeps none for no name and for the empty text alike, and
+/// its event carries what it keeps. Never an empty text: the two are
+/// different bytes (the packing leaves out a last field that is none, so
+/// the event of a market without names ends where the event of before the
+/// names ended), and the exchange's events are held byte for byte to the
+/// service's.
+///
+/// Carol makes four markets, one a block: with no names, with both, with
+/// the base's alone, with the quote's alone. The record of each event 0
+/// the chain sends is, BYTE FOR BYTE, what the library packs of the
+/// declared record (`wire::MarketCreated`: the service's declaration of
+/// event 0, field for field, its two last fields each an optional text
+/// bounded to 8 bytes) with each name as it was given and NONE where none
+/// was. And the plugin reads it: the list a view watches says each market
+/// by that event, "" where it has no name. The same for a person signed in
+/// under a name the coding holds and under one it does not (the event is
+/// everybody's).
+#[test]
+fn a_name_a_market_was_not_given_is_none_in_its_event_and_the_list_says_the_market() {
+    use ex_client_plugin::wire;
+    use ex_model::Event;
+    for user in ["alice", HASHED] {
+        let mut host = Host::start();
+        host.sign_in(user);
+        let markets = host.open(MARKET_NAMES);
+        let mut said = Vec::new();
+        for (id, (pair, fee_ppm, names)) in [
+            ((BASE, QUOTE), 3000, ("", "")),
+            ((BASE, OTHER), 3000, ("AURUM", "ARGENT")),
+            ((QUOTE, OTHER), 3000, ("AURUM", "")),
+            ((BASE, QUOTE), 1000, ("", "ARGENT")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let out = host
+                .act(
+                    "carol",
+                    Action::CreateMarket {
+                        base: pair.0,
+                        quote: pair.1,
+                        base_amount: 10_000_000,
+                        quote_amount: 5_000_000,
+                        fee_ppm,
+                        base_name: names.0.into(),
+                        quote_name: names.1.into(),
+                    },
+                )
+                .unwrap();
+            let event = out
+                .events
+                .iter()
+                .find(|e| matches!(e, Event::MarketCreated { .. }))
+                .expect("the market's event 0");
+            let body = ex_mock_backends::ex::body(event, None).expect("an event of everybody's");
+            let (_, number, data) = event_wire::unpack_body(&body).expect("an event's body");
+            assert_eq!(number, wire::index::MARKET_CREATED);
+            let Event::MarketCreated {
+                market,
+                base,
+                quote,
+                fee_ppm,
+                share_token,
+                base_precision,
+                side_pool_of,
+                quote_precision,
+                ..
+            } = event.clone()
+            else {
+                unreachable!()
+            };
+            let given = |name: &str| {
+                (!name.is_empty())
+                    .then(|| api::ShortName::try_from_string(name.to_string()).unwrap())
+            };
+            let declared = wire::MarketCreated {
+                market,
+                base,
+                quote,
+                fee_ppm,
+                share_token,
+                base_precision,
+                side_pool_of,
+                quote_precision,
+                base_name: given(names.0),
+                quote_name: given(names.1),
+            };
+            assert_eq!(
+                data,
+                psio::to_pssz(&declared),
+                "{user}: the record of event 0 of a market made with {names:?}"
+            );
+            host.block();
+            said.push(json!({ "id": id + 1, "baseName": names.0, "quoteName": names.1 }));
+            assert_eq!(
+                host.latest(&markets)["markets"],
+                json!(said),
+                "{user}: the list after a market made with {names:?}"
+            );
+        }
+    }
+}

@@ -532,6 +532,10 @@ pub struct Host {
     slow: Vec<(u64, u32, String)>,
     /// This many more reads are answered; then the connection is gone (`fail_reads`).
     pub fail_after: Option<usize>,
+    /// THE NODE ANSWERS A READ IN ANOTHER FORM THAN IT IS ASKED IN (a node whose services are of another
+    /// version than the plugin): the body of a read the node answers is passed through this before it is
+    /// sent (the query's text, the body). A subscription's answer is not.
+    pub reform: Option<fn(&str, String) -> String>,
     /// The device takes no write (its store is full, or gone): a table's write fails.
     pub fail_writes: bool,
     /// Every transaction that was applied, and every one the chain refused.
@@ -872,6 +876,7 @@ impl Host {
             reads: Vec::new(),
             fail_reads: false,
             fail_after: None,
+            reform: None,
             fail_writes: false,
             applied: Vec::new(),
             refused: Vec::new(),
@@ -1002,6 +1007,10 @@ impl Host {
         let (status, body) = self
             .chain
             .answered(self.reader().map(str::to_string).as_deref(), text);
+        let body = match self.reform {
+            Some(reform) if status == 200 => reform(text, body),
+            _ => body,
+        };
         let mut block = self.stamp();
         if at_least >= self.chain.block || of_the_index_alone(text) {
             let finished = self.chain.block - 1;
