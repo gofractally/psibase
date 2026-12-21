@@ -144,6 +144,16 @@ describe("whether a question's buttons have stood still", () => {
         expect(p.watch.still()).toBe(false);
     });
 
+    it("a scroll holds them though each button stayed where it was in the window", () => {
+        const p = play();
+        p.pass(MS);
+        // Buttons that stay at the window's foot while the page under them is scrolled.
+        p.shown.scrollY = 52;
+        p.fire("scroll");
+        expect(p.told).toEqual(["still", "moved"]);
+        expect(p.watch.still()).toBe(false);
+    });
+
     it("a change of the document's size is looked at", () => {
         const p = play();
         p.pass(MS);
@@ -225,5 +235,16 @@ describe("whether a question's buttons have stood still", () => {
         p.watch.look();
         p.pass(5 * MS);
         expect(p.told).toEqual(["still"]);
+    });
+
+    it("stopped while the time still runs, the armed timer is taken away and still is never told", () => {
+        const p = play();
+        p.pass(400);
+        expect(p.timers()).toBe(1);
+        p.watch.stop();
+        expect(p.timers()).toBe(0);
+        p.pass(5 * MS);
+        expect(p.told).toEqual([]);
+        expect(p.watch.still()).toBe(false);
     });
 });
