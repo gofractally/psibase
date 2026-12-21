@@ -2832,33 +2832,33 @@ fn a_take_handing_under_ten_thousand_atoms_is_refused_by_both() {
     );
 }
 
+/// THE GRID FAR FROM THE AVERAGE is the tested model's since part 1 (d): an ask at 631/4,
+/// 5.2% over the average, may have seven significant bits and is refused by both; at 632/4
+/// it rests in both. 636/4 has eight: refused by both, and with one bit too many planted
+/// here it rests here.
 #[test]
-fn finding_far_from_the_average_an_order_must_be_on_a_coarser_grid_there() {
-    // An ask at 631/4, 5.2% over the average. There: refused; one step on, at 632/4, taken.
+fn far_from_the_average_an_order_must_be_on_a_coarser_grid_in_both() {
     let far = |m| tested_vector("x", "", &[], &[Op::Ask(MAKER, m, 300_000)], None, true);
-    let e = far(631).expect_err("it rests there");
-    assert!(
-        e.contains("post: the price is not on the grid at this distance from the average"),
-        "refused, but as: {e}"
-    );
+    for m in [631, 636] {
+        let e = far(m).expect_err("it rests there");
+        assert!(
+            e.contains("post: the price is not on the grid at this distance from the average"),
+            "refused, but as: {e}"
+        );
+    }
     far(632).expect("an order on the grid");
-    // Here it rests, and a buy that goes past the limit takes it.
-    let here = |faults| {
-        let mut ours = Ours::new(faults, true, None);
-        let rests = ours.step(Op::Ask(MAKER, 631, 300_000)).answer;
-        (rests, ours.step(Op::Buy(TAKER, 30_000_000)).answer)
+    let here = |m, faults| {
+        let side = Ours::new(faults, true, None).step(Op::Ask(MAKER, m, 300_000));
+        (side.answer, side.words)
     };
-    assert_eq!(
-        here(Faults::NONE),
-        (
-            "rests".to_string(),
-            take_answer(24_988_797, 3_844_389_531, 92_001_883, 24_688_797)
-        )
+    let refused = (
+        "refused".to_string(),
+        Some("not on the grid at this distance from the average".to_string()),
     );
-    assert_ne!(
-        here(Faults::one(Fault::TakeSkipsLevels)),
-        here(Faults::NONE)
-    );
+    assert_eq!(here(631, Faults::NONE), refused);
+    assert_eq!(here(636, Faults::NONE), refused);
+    assert_eq!(here(632, Faults::NONE).0, "rests");
+    assert_eq!(here(636, Faults::one(Fault::GridOneBitMore)).0, "rests");
 }
 
 /// THE DEVIATION'S ARITHMETIC IS THE TESTED MODEL'S. This model's `Deviation` is fed the

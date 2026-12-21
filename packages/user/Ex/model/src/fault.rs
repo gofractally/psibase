@@ -149,6 +149,9 @@ faults! {
     SurchargeEventNotSent = "surcharge", "event 9 is not sent when the surcharge pot moved";
     HandOverByPrice = "surcharge", "a take's pool leg is left for an order by the price alone, whatever its band charges";
     EnterHandOverByPrice = "surcharge", "an entry's conversion is left for an order by the price alone, whatever its band charges";
+    GridFromPool = "grid", "the grid's distance measured from the pool's own price instead of the average";
+    GridOneBitMore = "grid", "an order's price may have one significant bit more than its distance from the average allows";
+    GridNearToo = "grid", "near the average too an order's price may not use its last bit";
     ExitNoCarry = "exit-queue", "paying by whole shares with no carried fraction";
     EntrantMintedTwice = "exit-net", "the entrant's shares minted twice";
     BurnAtSlice = "exit-claim", "burning at the slice instead of at the claim";

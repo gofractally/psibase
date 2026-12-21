@@ -306,6 +306,10 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("cancelExit", "not open"),
     ("cancelExit", "no exit"),
     ("poke", "no market"),
+    (
+        "placeLimit",
+        "not on the grid at this distance from the average",
+    ),
     ("setOpen", "not owner"),
     ("setOpen", "not built"),
     ("setOpen", "missing part"),

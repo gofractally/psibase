@@ -493,6 +493,34 @@ impl Run {
         Ok(())
     }
 
+    /// Part 1 (d), the grid: whether an order may be placed at `g` in market `mk` now.
+    pub(crate) fn on_grid2(&self, mk: u32, g: crate::math::Price) -> bool {
+        let Some(m2) = self.m.s2.markets.get(&mk) else {
+            return true;
+        };
+        if !self.is_open(bit::BAND) {
+            return true;
+        }
+        let f = self.f();
+        // PLANTED (GridFromPool): the distance measured from the pool's own price.
+        let slow = if f.has(Fault::GridFromPool) {
+            let m = &self.m.markets[&mk];
+            clock::slow_at(m.x, m.y)
+        } else {
+            m2.slow
+        };
+        let mut bits = clock::grid_bits(g, slow);
+        // PLANTED (GridOneBitMore): one bit more than the distance allows.
+        if f.has(Fault::GridOneBitMore) {
+            bits += 1;
+        }
+        // PLANTED (GridNearToo): near the average too, the last bit may not be used.
+        if f.has(Fault::GridNearToo) {
+            bits = bits.min(clock::GRID_BITS - 1);
+        }
+        clock::on_grid(g, bits)
+    }
+
     /// 9b: what bounds a pool leg of market `mk` whose pool stands at `(x, y)`.
     pub(crate) fn band2(&self, mk: u32, x: u64, y: u64) -> Band {
         let Some(m2) = self.m.s2.markets.get(&mk) else {
