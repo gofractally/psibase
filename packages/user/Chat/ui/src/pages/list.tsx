@@ -10,6 +10,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { Account } from "@/components/account";
 import { Drawn, NoRow } from "@/components/drawn";
 import { Face, GroupFace } from "@/components/face";
+import { HuddleMark } from "@/components/huddle";
 import { type Conversations, useChat } from "@/hooks/use-chat";
 import { sameAccount } from "@/lib/account";
 import { listTime } from "@/lib/format";
@@ -51,6 +52,7 @@ const Row = ({ line, open }: { line: ConvLine; open: boolean }) => {
                             ) : null}
                             {line.last_text}
                         </span>
+                        {line.huddle && <HuddleMark huddle={line.huddle} />}
                         {line.safety_changed && <ShieldAlert className="warn-mark" role="img" aria-label="Safety info changed" />}
                         {line.waiting && (
                             <span className="hint" data-testid="waiting" title="Something you sent waits on this device: until they open Chat for the first time, or until they are online">

@@ -1,136 +1,115 @@
-// A CALL, as the plugin tells it (`call` events) and as the carriers'
-// module has its media (../rtc/types.ts). The state, who is in it and
-// whether it is VERIFIED are the plugin's and nothing else's: "verified" is
-// said only from the event's `verified`. "direct" / "relayed" is said only
-// from what the rtc module read of the connection, and nothing is said
-// where it has not. The buttons press the module's callbacks; the module
-// puts the pictures and the sound into the element handed to `attach`.
-import { Mic, MicOff, Phone, PhoneOff, ShieldCheck, Video, VideoOff, X } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+// THE SMALL BAR OF A HUDDLE, at the top of every screen but one: a call
+// the person is in (or that rings here) is drawn in full in its own
+// conversation (./huddle.tsx `HuddlePanel`), and while they look at
+// anything else it stays here, small: whose conversation it is, who is in
+// it, Mute and Leave, and a press on it leads back. A huddle goes on while
+// the person reads another conversation.
+//
+// The call's state and who is in it are the plugin's `call` event; what is
+// muted is the carriers' module's (../rtc/types.ts). THE SOUND of every
+// call is the module's too, and it is handed its element HERE, where it
+// stays whichever screen is shown.
+import { Headphones, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Link, useLocation } from "react-router-dom";
 
-import { Account } from "@/components/account";
 import { Drawn } from "@/components/drawn";
-import { useChat } from "@/hooks/use-chat";
-import { type CallLine, why } from "@/plugin";
+import { Controls, Faces, headOf, inIt, known, miniId, reasonsOf, seatsOf } from "@/components/huddle";
+import { useChat, useRtc } from "@/hooks/use-chat";
+import { Title } from "@/pages/list";
+import type { CallLine, ConvLine, Hex } from "@/plugin";
 
-const SAID: Record<CallLine["state"], (video: boolean) => string> = {
-    "ringing-out": (video) => (video ? "Video calling…" : "Calling…"),
-    "ringing-in": (video) => (video ? "Incoming video call" : "Incoming call"),
-    connecting: () => "Connecting…",
-    active: (video) => (video ? "Video call" : "Call"),
-    ended: () => "Call ended",
+/** Where the module puts a call's sound (its own elements), for as long as the call is told of. */
+const Sound = ({ call }: { call: Hex }) => {
+    const { rtc } = useChat();
+    const into = useRef<HTMLDivElement>(null);
+    useEffect(() => (into.current ? rtc.attach(call, into.current) : undefined), [rtc, call]);
+    return <div ref={into} className="call-sound" data-call-media={call} hidden />;
 };
 
-/**
- * Whether the page has words for a call. The event's `state` is text, and the plugin may come to say a word this
- * page does not know (the event's other fields are typed: a call with no `peers` is not an event at all). Such a
- * call is not drawn.
- */
-const known = (call: CallLine) => Object.prototype.hasOwnProperty.call(SAID, call.state);
-
-const Call = ({ call }: { call: CallLine }) => {
-    const { rtc, me, dismissCall } = useChat();
-    // (A change of any call's media draws this one again: a number that moves is all the store is asked for.)
-    const stamp = useRef(0);
-    useSyncExternalStore(
-        (changed) =>
-            rtc.subscribe(() => {
-                stamp.current++;
-                changed();
-            }),
-        () => stamp.current,
-    );
-    const media = rtc.media(call.call);
+const Mini = ({ call, line }: { call: CallLine; line: ConvLine | undefined }) => {
+    const rtc = useRtc();
+    const { me, user, endCall, dismissCall } = useChat();
     const [error, setError] = useState("");
-    const stage = useRef<HTMLDivElement>(null);
-    useEffect(() => (stage.current ? rtc.attach(call.call, stage.current) : undefined), [rtc, call.call]);
+    const media = rtc.media(call.call);
+    const live = inIt(call);
+    const seats = seatsOf(call, media, me, user, null);
+    // (The one control here that a device can hold back is Mute: why is said in this bar, in place of the call's state.)
+    const held = live ? reasonsOf(rtc.access(), miniId(call.call)).find((reason) => reason.devices.includes("microphone")) : undefined;
+    const said = held?.words ?? (call.state === "ended" ? call.reason : live && media.offline ? "No connection" : call.state === "ringing-out" ? "Ringing…" : call.state === "connecting" ? "Connecting…" : "");
     const press = (run: () => Promise<unknown>) => () => {
         setError("");
-        run().catch((e) => setError(why(e)));
+        run().catch((e) => setError(e instanceof Error ? e.message : String(e)));
     };
-    // (Who else is in it: the person's own account is known by its number, however the plugin words it.)
-    const others = [call.from, ...call.peers.map((p) => p.account)].filter((a, i, all) => !me(a) && all.indexOf(a) === i);
-    const live = call.state === "ringing-out" || call.state === "connecting" || call.state === "active";
     return (
-        <section className="call" data-testid="call" data-call={call.call} data-state={call.state} aria-label="Call">
-            <div className="call-line">
-                <span className="call-who">
-                    <b>{SAID[call.state](call.video)}</b>
-                    {others.map((account) => (
-                        <Account key={account} name={account} />
-                    ))}
-                    {call.state === "ended" && call.reason && <span className="muted">{call.reason}</span>}
+        <section className="huddle-mini" id={miniId(call.call)} data-testid="huddle-mini" data-call={call.call} data-state={call.state} aria-label="Huddle">
+            <Link to={`/c/${call.conv}`} className="huddle-back" data-testid="huddle-back">
+                <Headphones aria-hidden />
+                <Faces accounts={seats.filter((seat) => !seat.me).map((seat) => seat.account)} />
+                <span className="huddle-mini-words">
+                    {/* (A huddle the person is in is known by its mark and its conversation: no word more.) */}
+                    {(!live || !line) && <b>{headOf(call)}</b>}{" "}
+                    {line && (
+                        <span className="huddle-mini-title">
+                            <Title line={line} />
+                        </span>
+                    )}
                 </span>
-                {call.verified && call.state !== "ended" && (
-                    <span className="badge ok" data-testid="call-verified">
-                        <ShieldCheck aria-hidden /> verified
-                    </span>
-                )}
-                {media.route && call.state === "active" && (
-                    <span className="badge" data-testid="call-route">
-                        {media.route}
-                    </span>
-                )}
-                <span className="grow" />
-                {call.state === "ringing-in" && (
-                    <>
-                        <button type="button" className="btn ok" onClick={press(() => rtc.accept(call.call))}>
-                            <Phone aria-hidden /> Accept
-                        </button>
-                        <button type="button" className="btn danger" onClick={press(() => rtc.decline(call.call))}>
-                            <PhoneOff aria-hidden /> Decline
-                        </button>
-                    </>
-                )}
-                {live && (
-                    <>
-                        <button type="button" className="btn" aria-pressed={media.muted} onClick={() => rtc.setMuted(call.call, !media.muted)}>
-                            {media.muted ? <MicOff aria-hidden /> : <Mic aria-hidden />} {media.muted ? "Unmute" : "Mute"}
-                        </button>
-                        {call.video && (
-                            <button type="button" className="btn" aria-pressed={media.camera} onClick={() => rtc.setCamera(call.call, !media.camera)}>
-                                {media.camera ? <Video aria-hidden /> : <VideoOff aria-hidden />} {media.camera ? "Camera off" : "Camera on"}
-                            </button>
-                        )}
-                        <button type="button" className="btn danger" onClick={press(() => rtc.hangup(call.call))}>
-                            <PhoneOff aria-hidden /> Hang up
-                        </button>
-                    </>
-                )}
-                {call.state === "ended" && (
-                    <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => dismissCall(call.call)}>
-                        <X aria-hidden />
+            </Link>
+            {said && (
+                <span className="muted huddle-mini-said" id={held?.id} data-testid="huddle-mini-said">
+                    {said}
+                </span>
+            )}
+            {call.state === "ringing-in" && (
+                <span className="huddle-answer">
+                    <button type="button" className="btn ok" data-testid="huddle-join" onClick={press(() => rtc.accept(call.call))}>
+                        <Headphones aria-hidden /> Join
                     </button>
-                )}
-            </div>
+                    <button type="button" className="btn danger" data-testid="huddle-decline" onClick={press(() => endCall(call.call, "decline"))}>
+                        Decline
+                    </button>
+                </span>
+            )}
+            {live && <Controls call={call.call} small held={held?.id} onError={setError} />}
+            {call.state === "ended" && (
+                <button type="button" className="icon-btn" aria-label="Dismiss" data-testid="huddle-dismiss" onClick={() => dismissCall(call.call)}>
+                    <X aria-hidden />
+                </button>
+            )}
             {error && (
-                <p role="alert" className="error">
+                <p role="alert" className="error" data-testid="huddle-error">
                     {error}
                 </p>
             )}
-            {/* The module's own elements go here. */}
-            <div ref={stage} className="call-stage" data-call-media={call.call} />
         </section>
     );
 };
 
-export const CallBar = () => {
+/** `lines`: the conversations the list shows, for the name of the one a call is in. */
+export const CallBar = ({ lines }: { lines: ConvLine[] }) => {
     const { calls } = useChat();
+    const { pathname } = useLocation();
     const drawn = calls.filter(known);
     if (!drawn.length) return null;
+    // (A call whose conversation is the screen shown is drawn there, in full.)
+    const small = drawn.filter((call) => pathname !== `/c/${call.conv}`);
     return (
-        <div className="calls">
+        <div className="calls" data-testid="calls">
             {drawn.map((call) => (
+                <Sound key={call.call} call={call.call} />
+            ))}
+            {small.map((call) => (
                 <Drawn
                     key={call.call}
                     of={call}
                     instead={
-                        <section className="call" data-testid="unshown" aria-label="Call">
-                            <span className="muted">This call cannot be shown.</span>
+                        <section className="huddle-mini" data-testid="unshown" aria-label="Huddle">
+                            <span className="muted">This huddle cannot be shown.</span>
                         </section>
                     }
                 >
-                    <Call call={call} />
+                    <Mini call={call} line={lines.find((line) => line.conv === call.conv)} />
                 </Drawn>
             ))}
         </div>

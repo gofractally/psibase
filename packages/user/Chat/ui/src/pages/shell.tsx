@@ -51,7 +51,7 @@ export const Shell = () => {
                     Not live
                 </p>
             )}
-            <CallBar />
+            <CallBar lines={list.lines} />
             <div className="panes">
                 {(!narrow || atList) && (
                     <aside className="side" data-testid="pane-list">

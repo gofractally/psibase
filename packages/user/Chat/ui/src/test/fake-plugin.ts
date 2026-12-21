@@ -5,6 +5,14 @@
 // rules that the page shows the refusals of (only the admin removes; a
 // request has no attachment to give).
 //
+// A HUDDLE (the small call of a conversation; ../components/huddle.tsx) is
+// played here too: the calls this device is rung for or in, said by the
+// declared `call` event, and what the plugin does NOT declare today and the
+// page needs said (../plugin.ts `HuddleOn`): that a huddle is on in a
+// conversation and who is in it. What OTHERS do (ring, answer, join, leave)
+// is said by a test, or by the page on made-up data, through the methods
+// under "what others do in a huddle".
+//
 // IT ANSWERS THE PAGE'S LIVE QUERIES TOO (../reads.ts), as the plugin does:
 // each open query at once, and again whenever what it selects is another
 // (and never otherwise), whoever changed it. A test that changes what is
@@ -15,7 +23,7 @@ import { accountName, accountNumber } from "../../../../../shared-ui/lib/account
 import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import type { ClientPluginState } from "@psibase/common-lib";
 
-import type { ChatPlugin, Connection, ConvInfo, ConvLine, Events, Hex, Member, MessageLine, Methods, Page, Person, PersonState, Status } from "@/plugin";
+import type { CallLine, ChatPlugin, Connection, ConvInfo, ConvLine, Events, Hex, HuddleOn, Member, MessageLine, Methods, Page, Person, PersonState, Status } from "@/plugin";
 import type { ChatReads, ListName, ListPage, Live, Place, Standing, ThreadPage } from "@/reads";
 
 export type Call = { method: keyof Methods; args: Record<string, unknown> };
@@ -42,6 +50,8 @@ type Conv = {
     draft: string;
     /** A group's picture: what was set, by its (played) hash. */
     picture: { hash: string; mime: string; bytes: Hex } | null;
+    /** The huddle that is on here: which call, and who is in it now (the person among them while they are). */
+    huddle: { call: Hex; people: string[] } | null;
     read_to: number;
     /** How many lines it ever had: the next line's number. (A line that is deleted keeps its number.) */
     count: number;
@@ -59,6 +69,9 @@ export const pictureHash = (bytes: Hex): string => {
 };
 
 /** 12:00 UTC of 10 December 2026: the middle of that day in every time zone a test is run in. */
+/** At most this many people are in one huddle (../../../DESIGN.md, "Calls": a group call is at most 4). */
+export const HUDDLE_MAX = 4;
+
 export const NOON = Date.UTC(2026, 11, 10, 12);
 export const DAY = 86_400_000;
 
@@ -117,6 +130,8 @@ export class FakePlugin implements ChatPlugin, ChatReads {
     private handlers: { [K in keyof Events]?: ((args: Events[K]) => void)[] } = {};
     private nextId = 1000;
     private nextCall = 1;
+    /** The calls this device is rung for or in, each as the plugin last said it (one that ended is here no more). */
+    huddles = new Map<Hex, CallLine>();
     now = NOON;
 
     /** `user`: who is signed in, as it was typed (the plugin's state says it so). */
@@ -163,12 +178,12 @@ export class FakePlugin implements ChatPlugin, ChatReads {
     }
     dm(n: number, peer: string, more: Partial<Conv> = {}) {
         if (!this.accounts.has(peer)) this.account(peer);
-        this.convs.push({ conv: hex16(n), group: false, title: this.shown(peer), admin: null, members: [this.me, peer], request: false, safety_changed: false, waiting: false, left: false, draft: "", picture: null, read_to: 0, count: 0, messages: [], ...more });
+        this.convs.push({ conv: hex16(n), group: false, title: this.shown(peer), admin: null, members: [this.me, peer], request: false, safety_changed: false, waiting: false, left: false, draft: "", picture: null, huddle: null, read_to: 0, count: 0, messages: [], ...more });
         return this;
     }
     group(n: number, title: string, members: string[], admin = this.me, more: Partial<Conv> = {}) {
         members.forEach((m) => this.accounts.has(m) || this.account(m));
-        this.convs.push({ conv: hex16(n), group: true, title, admin, members, request: false, safety_changed: false, waiting: false, left: false, draft: "", picture: null, read_to: 0, count: 0, messages: [], ...more });
+        this.convs.push({ conv: hex16(n), group: true, title, admin, members, request: false, safety_changed: false, waiting: false, left: false, draft: "", picture: null, huddle: null, read_to: 0, count: 0, messages: [], ...more });
         return this;
     }
     /** A line of conversation `n`. `at`: ms; a text of somebody else's counts as unread until `mark_read`. */
@@ -199,6 +214,123 @@ export class FakePlugin implements ChatPlugin, ChatReads {
     }
     private shown(account: string) {
         return this.contacts.find((c) => c.account === account)?.nickname || this.accounts.get(account)?.name || account;
+    }
+
+    // ---- what others do in a huddle ----
+
+    private newCall(): Hex {
+        return hex16(0xca11 + this.nextCall++);
+    }
+    /** The call the person is in, or rings somebody for (one that only rings HERE is not that). */
+    private inCall() {
+        return [...this.huddles.values()].find((line) => line.state !== "ringing-in");
+    }
+    private peer(account: string, verified = false): CallLine["peers"][number] {
+        return { account, cid: `cid-${account}`, verified };
+    }
+    /** A call is said as it now is (the `call` event); one that ended is kept no more. */
+    private says(call: Hex, patch: Partial<CallLine>) {
+        const had = this.huddles.get(call);
+        if (!had) throw new Error("There is no such call.");
+        const now = { ...had, ...patch };
+        if (now.state === "ended") this.huddles.delete(call);
+        else this.huddles.set(call, now);
+        this.emit("call", now);
+        return now;
+    }
+    /** As the plugin says a conversation's huddle (../plugin.ts `HuddleOn`). */
+    private huddleOf(c: Conv): HuddleOn | null {
+        return c.huddle ? { call: c.huddle.call, people: [...c.huddle.people], full: c.huddle.people.length >= HUDDLE_MAX } : null;
+    }
+    /** The other account of the conversation of two `n` rings the person. The call. */
+    rings(n: number): Hex {
+        const c = this.conv(hex16(n));
+        const from = c.members.find((m) => m !== this.me);
+        if (c.group || !from) throw new Error("Only the other account of a conversation of two rings.");
+        const call = this.newCall();
+        this.huddles.set(call, { call, conv: c.conv, from, video: false, state: "ringing-in", reason: "", verified: false, peers: [this.peer(from)] });
+        this.emit("call", this.huddles.get(call)!);
+        return call;
+    }
+    /** The account the person rang answered: both are in the huddle, and the connection is being made (`connected` is what follows). */
+    answered(call: Hex) {
+        const line = this.huddles.get(call);
+        if (line?.state !== "ringing-out") throw new Error("That call does not ring anybody.");
+        const c = this.conv(line.conv);
+        const other = c.members.find((m) => m !== this.me)!;
+        c.huddle = { call, people: [this.me, other] };
+        this.says(call, { state: "connecting", peers: [this.peer(other)] });
+    }
+    /** The connections of a call are made: it is on. `verified`: every other person's binding of it to their chat key checked. */
+    connected(call: Hex, verified = true) {
+        const line = this.huddles.get(call);
+        if (!line) throw new Error("There is no such call.");
+        const peers = line.peers.map((p) => ({ ...p, verified }));
+        this.says(call, { state: "active", peers, verified: verified && peers.length > 0 });
+    }
+    /** Whether one person's binding of the call checked: the call is verified only while every one's did. */
+    verifies(call: Hex, account: string, ok: boolean) {
+        const line = this.huddles.get(call);
+        if (!line) throw new Error("There is no such call.");
+        const peers = line.peers.map((p) => (p.account === account ? { ...p, verified: ok } : p));
+        this.says(call, { peers, verified: peers.length > 0 && peers.every((p) => p.verified) });
+    }
+    /** Nobody answered in 30 s: the call is over, and the conversation has its missed line on both sides (here: this side's). */
+    unanswered(call: Hex) {
+        const line = this.huddles.get(call);
+        if (line?.state !== "ringing-out" && line?.state !== "ringing-in") throw new Error("That call does not ring.");
+        this.say(Number.parseInt(line.conv, 16), line.from, "", (this.now += 1000), { kind: "missed", note: line.video ? "video" : "voice" });
+        // (The thread says it: the call ends with nothing more to say.)
+        this.says(call, { state: "ended", reason: "" });
+    }
+    /** The account the person rang declined. */
+    declined(call: Hex) {
+        const line = this.huddles.get(call);
+        if (line?.state !== "ringing-out") throw new Error("That call does not ring anybody.");
+        this.says(call, { state: "ended", reason: "declined" });
+    }
+    /** A call the person is in ends for a reason of the plugin's own (the connection could not be made). */
+    over(call: Hex, reason: string) {
+        const line = this.huddles.get(call);
+        if (!line) throw new Error("There is no such call.");
+        const c = this.conv(line.conv);
+        if (c.huddle?.call === call) {
+            c.huddle.people = c.huddle.people.filter((m) => m !== this.me);
+            if (!c.huddle.people.length) c.huddle = null;
+        }
+        this.says(call, { state: "ended", reason });
+    }
+    /** A huddle is on in conversation `n`, of these people (the person is not in it). Its call. */
+    huddleOn(n: number, people: string[]): Hex {
+        const c = this.conv(hex16(n));
+        const call = this.newCall();
+        c.huddle = { call, people: [...people] };
+        this.told();
+        return call;
+    }
+    /** Somebody joins the huddle of conversation `n` (nobody more where it is full). */
+    joins(n: number, account: string) {
+        const c = this.conv(hex16(n));
+        if (!c.huddle) throw new Error("No huddle is on there.");
+        if (c.huddle.people.includes(account) || c.huddle.people.length >= HUDDLE_MAX) return;
+        c.huddle.people.push(account);
+        const mine = this.huddles.get(c.huddle.call);
+        // (Somebody new is not verified yet, so the call is not.)
+        if (mine && mine.state !== "ringing-in") this.says(mine.call, { peers: [...mine.peers, this.peer(account)], verified: false });
+        else this.told();
+    }
+    /** Somebody leaves the huddle of conversation `n`: when the last one has left, it is over. */
+    leaves(n: number, account: string) {
+        const c = this.conv(hex16(n));
+        if (!c.huddle) throw new Error("No huddle is on there.");
+        c.huddle.people = c.huddle.people.filter((m) => m !== account);
+        const call = c.huddle.call;
+        if (!c.huddle.people.length) c.huddle = null;
+        const mine = this.huddles.get(call);
+        if (mine && mine.state !== "ringing-in") {
+            const peers = mine.peers.filter((p) => p.account !== account);
+            this.says(call, { peers, verified: peers.length > 0 && peers.every((p) => p.verified) });
+        } else this.told();
     }
 
     // ---- the plugin ----
@@ -359,6 +491,7 @@ export class FakePlugin implements ChatPlugin, ChatReads {
             left: c.left,
             picture: c.group && !c.request ? (c.picture?.hash ?? null) : null,
             direct: c.members.some((m) => m !== this.me) && c.members.every((m) => m === this.me || this.direct.has(m)),
+            huddle: c.request ? null : this.huddleOf(c),
         };
     }
 
@@ -391,6 +524,7 @@ export class FakePlugin implements ChatPlugin, ChatReads {
             online: !!peer && peer !== this.me && this.online.has(peer),
             waiting: c.waiting,
             picture: c.group && !c.request ? (c.picture?.hash ?? null) : null,
+            huddle: c.request ? null : this.huddleOf(c),
         };
     }
     private memberOf(account: string): Member {
@@ -662,14 +796,50 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                 case "call_start": {
                     if (!this.built) throw new Error("not built yet");
                     const s = args as Methods["call_start"]["args"];
-                    const call = hex16(0xca11 + this.nextCall++);
-                    this.emit("call", { call, conv: s.conv, from: this.me, video: s.video, state: "ringing-out", reason: "", verified: false, peers: [] });
+                    const c = this.conv(s.conv);
+                    if (this.inCall()) throw new Error("you are in a huddle already");
+                    if (c.huddle) throw new Error("a huddle is on here already");
+                    const call = this.newCall();
+                    // A CONVERSATION OF TWO RINGS THE OTHER; A GROUP'S HUDDLE IS ON AT ONCE, with nobody else in it yet.
+                    if (c.group) c.huddle = { call, people: [this.me] };
+                    this.huddles.set(call, { call, conv: s.conv, from: this.me, video: s.video, state: c.group ? "active" : "ringing-out", reason: "", verified: false, peers: [] });
+                    this.emit("call", this.huddles.get(call)!);
                     return call;
                 }
-                case "call_accept":
-                case "call_decline":
-                case "call_hangup":
+                case "call_accept": {
+                    const call: Hex = a.call;
+                    const rung = this.huddles.get(call);
+                    const on = this.convs.find((c) => c.huddle?.call === call);
+                    if (on?.huddle) {
+                        // A HUDDLE THAT IS ON IS JOINED (it never rang here): while it has a seat.
+                        if (on.huddle.people.includes(this.me)) return null;
+                        if (on.huddle.people.length >= HUDDLE_MAX) throw new Error("this huddle is full");
+                        const others = [...on.huddle.people];
+                        on.huddle.people.push(this.me);
+                        this.huddles.set(call, { call, conv: on.conv, from: others[0], video: false, state: "connecting", reason: "", verified: false, peers: others.map((m) => this.peer(m)) });
+                        this.emit("call", this.huddles.get(call)!);
+                    } else if (rung?.state === "ringing-in") {
+                        this.conv(rung.conv).huddle = { call, people: [rung.from, this.me] };
+                        this.says(call, { state: "connecting" });
+                    }
                     return null;
+                }
+                case "call_decline": {
+                    if (this.huddles.get(a.call)?.state === "ringing-in") this.says(a.call, { state: "ended", reason: "" });
+                    return null;
+                }
+                case "call_hangup": {
+                    const line = this.huddles.get(a.call);
+                    if (!line || line.state === "ringing-in") return null;
+                    const c = this.conv(line.conv);
+                    if (c.huddle?.call === line.call) {
+                        // (The last one leaving ends it.)
+                        c.huddle.people = c.huddle.people.filter((m) => m !== this.me);
+                        if (!c.huddle.people.length) c.huddle = null;
+                    }
+                    this.says(line.call, { state: "ended", reason: "" });
+                    return null;
+                }
                 default:
                     // (The carriers' reports: taken and not answered.)
                     if (!this.built) throw new Error("not built yet");

@@ -10,20 +10,25 @@
 // here, and saying so at once is better than letting the plugin wait.
 import type { Hex } from "@/plugin";
 
-import type { CallMedia, Rtc, RtcPlugin } from "./types";
+import type { CallMedia, Devices, Rtc, RtcPlugin } from "./types";
 
 /** What a module has of the calls, and how it is given the plugin (`bind`; undefined: the page goes). */
-export type CallsOnly = Pick<Rtc, "startCall" | "accept" | "decline" | "hangup" | "setMuted" | "setCamera" | "media" | "subscribe" | "attach"> & {
+export type CallsOnly = Pick<Rtc, "startCall" | "accept" | "decline" | "hangup" | "setMuted" | "setCamera" | "setScreen" | "access" | "media" | "subscribe" | "attach"> & {
     bind(plugin: RtcPlugin | undefined): void;
     /** Tells the listeners: something they draw changed. */
     told(): void;
 };
 
+/** A call's media before anything of it is known. */
+export const NO_MEDIA: CallMedia = { muted: false, camera: false, route: null, screen: false, speaking: false, offline: false, people: {} };
+/** (No device is looked at where no media is built: nothing is known against any.) */
+const DEVICES: Devices = { microphone: "ok", camera: "ok", screen: "ok" };
+
 export const callsOnly = (): CallsOnly => {
     let plugin: RtcPlugin | undefined;
     const media = new Map<Hex, CallMedia>();
     const listeners = new Set<() => void>();
-    const of = (call: Hex): CallMedia => media.get(call) ?? { muted: false, camera: false, route: null };
+    const of = (call: Hex): CallMedia => media.get(call) ?? NO_MEDIA;
     const told = () => {
         for (const listener of [...listeners]) listener();
     };
@@ -47,6 +52,8 @@ export const callsOnly = (): CallsOnly => {
         hangup: async (call) => void (await need().call("call_hangup", { call })),
         setMuted: (call, muted) => set(call, { muted }),
         setCamera: (call, camera) => set(call, { camera }),
+        setScreen: (call, screen) => set(call, { screen }),
+        access: () => DEVICES,
         media: of,
         subscribe(listener) {
             listeners.add(listener);

@@ -73,6 +73,16 @@ export type Status = {
     pending: number;
 };
 
+/**
+ * A HUDDLE THAT IS ON IN A CONVERSATION, whether or not the person is in it: which call it is (what `call_accept`
+ * is given to join it), who is in it now (the person's own account among them while they are), and whether nobody
+ * more is taken (../../DESIGN.md, "Calls": at most 4).
+ * THE PLUGIN DOES NOT SAY THIS TODAY (its declared `call` event tells a device of the calls it is rung for or
+ * in, and an event is not told again to a page that came later): the page's lists and a conversation's facts take
+ * it where it is said, and draw no huddle where it is not.
+ */
+export type HuddleOn = { call: Hex; people: string[]; full: boolean };
+
 export type ConvLine = {
     conv: Hex;
     group: boolean;
@@ -91,6 +101,8 @@ export type ConvLine = {
     waiting: boolean;
     /** A group's picture, where it has one and its bytes are on this device: their SHA-256 (64 hex digits; `group_picture` gives the bytes). null: the generated one is drawn. Always null for a request. */
     picture: string | null;
+    /** A huddle is on here (`HuddleOn`: not said by the plugin today). */
+    huddle?: HuddleOn | null;
 };
 
 export type Member = {
@@ -119,6 +131,8 @@ export type ConvInfo = {
     picture: string | null;
     /** EVERY other member has a verified direct channel to this device now: what is written goes over it, with no transaction. */
     direct: boolean;
+    /** A huddle is on here (`HuddleOn`: not said by the plugin today). */
+    huddle?: HuddleOn | null;
 };
 
 /** A connection to another device, for a view that tells of them. */

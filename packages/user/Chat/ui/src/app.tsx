@@ -64,6 +64,11 @@ export type AppProps = {
     seeds: (account: string) => SeedStore;
     /** The person pressed the one button of a request another app must decide (common-lib `proceed`). */
     onProceed: (hop: string) => void;
+    /**
+     * The person pressed the way to Home's setting "May use the camera and microphone" (a huddle's control that
+     * the setting holds back says so, with this beside it). Not given: the page offers no way there.
+     */
+    onMediaSettings?: () => void;
 };
 
 /** Why what is shown may be behind, for the mark that says so (pages/shell.tsx); "": the plugin says it is current. */
@@ -91,7 +96,7 @@ const Knocks = ({ from }: { from: string[] }) => {
     );
 };
 
-export const App = ({ plugin, reads, rtc, router, seeds, onProceed }: AppProps) => {
+export const App = ({ plugin, reads, rtc, router, seeds, onProceed, onMediaSettings }: AppProps) => {
     const [state, setState] = useState<ClientPluginState>(() => plugin.state());
     useEffect(() => plugin.onState(setState), [plugin]);
     /** Signed in: the account; nobody: ""; not known yet: undefined. */
@@ -207,7 +212,7 @@ export const App = ({ plugin, reads, rtc, router, seeds, onProceed }: AppProps) 
         );
     return (
         // (Everything below is drawn again from nothing for another account or session: what was read is void.)
-        <ChatProvider key={`${user}.${state.session}`} plugin={plugin} reads={reads} user={user} rtc={rtc} behind={behindOf(state)} owed={stands?.pending ?? 0} proceed={onProceed}>
+        <ChatProvider key={`${user}.${state.session}`} plugin={plugin} reads={reads} user={user} rtc={rtc} behind={behindOf(state)} owed={stands?.pending ?? 0} proceed={onProceed} mediaSettings={onMediaSettings}>
             <RouterProvider router={router} />
         </ChatProvider>
     );

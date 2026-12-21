@@ -99,13 +99,43 @@ export type IceServers = { stun: string[]; turn: { urls: string | string[]; user
 /** How a connection's bytes travel, from the connection's own statistics; null: not known (yet), and nothing is said. */
 export type CallRoute = "direct" | "relayed" | null;
 
+/**
+ * WHETHER THIS DEVICE'S MICROPHONE, CAMERA AND SCREEN CAN BE USED BY THIS PAGE, as the module finds it without
+ * asking the person anything:
+ *   "ok"           nothing is known against it;
+ *   "not-allowed"  the account does not let Chat have it (Home's setting "May use the camera and microphone": the
+ *                  frame was not given it, so asking the browser would fail);
+ *   "refused"      the browser, or the person in the browser's own question, refused it;
+ *   "unsupported"  this browser has no such thing (a phone's browser cannot share a screen).
+ * A control that would fail is drawn disabled, with this as its reason.
+ */
+export type Access = "ok" | "not-allowed" | "refused" | "unsupported";
+export type Devices = { microphone: Access; camera: Access; screen: Access };
+
+/** How the connection to one person of a call stands, from the connection's own state. */
+export type Link = "connecting" | "on" | "lost";
+
+/** What one OTHER person of a call sends, as this device has it: whether their sound, camera and screen arrive, and whether they speak now. */
+export type PersonMedia = { muted: boolean; camera: boolean; screen: boolean; speaking: boolean; link: Link };
+
 /** What the page draws of a call's media. The call's STATE and whether it is VERIFIED are the plugin's `call` event, never this. */
 export type CallMedia = {
     muted: boolean;
     /** This device's camera is being sent. */
     camera: boolean;
     route: CallRoute;
+    /** This device's screen is being sent. */
+    screen: boolean;
+    /** This device's microphone hears the person speak now. */
+    speaking: boolean;
+    /** This device has no network now: nobody of the call is reached until it is back. */
+    offline: boolean;
+    /** The others of the call, by account as the plugin's `call` event names them; one that is not here has sent nothing yet. */
+    people: Record<string, PersonMedia>;
 };
+
+/** Whose picture an element is for: a person's camera, or the screen they share. */
+export type Stream = { account: string; what: "camera" | "screen" };
 
 export interface Rtc {
     /**
@@ -124,6 +154,10 @@ export interface Rtc {
     hangup(call: Hex): Promise<void>;
     setMuted(call: Hex, muted: boolean): void;
     setCamera(call: Hex, on: boolean): void;
+    /** Share this device's screen, or stop. */
+    setScreen(call: Hex, on: boolean): void;
+    /** Whether this device's microphone, camera and screen can be used here, as it is known now (nothing is asked for it). */
+    access(): Devices;
 
     /** The media of a call as it is now. */
     media(call: Hex): CallMedia;
@@ -133,12 +167,14 @@ export interface Rtc {
      * WHETHER THERE IS A VERIFIED CHANNEL is the plugin's word (`ConvInfo.direct`), never this.
      */
     route(account: string): CallRoute;
-    /** Told when `media(call)` of any call or `route(account)` of any account changed. Returns how to stop. */
+    /** Told when `media(call)` of any call, `route(account)` of any account or `access()` changed. Returns how to stop. */
     subscribe(listener: () => void): () => void;
     /**
-     * WHERE A CALL'S PICTURES AND SOUND GO: the call bar hands over an empty element of its own for the call
-     * while it is shown, and the module puts its `<video>` / `<audio>` elements in it (and takes them out again).
+     * WHERE A CALL'S PICTURES AND SOUND GO: the page hands over an empty element of its own for as long as it is
+     * shown, and the module puts its `<video>` / `<audio>` elements in it (and takes them out again). With `of`:
+     * that person's camera, or the screen they share, and nothing else (a tile of the page's own layout; the
+     * person's own account: what this device sends). Without: the call's sound.
      * Returns how to give the element back.
      */
-    attach(call: Hex, into: HTMLElement): () => void;
+    attach(call: Hex, into: HTMLElement, of?: Stream): () => void;
 }

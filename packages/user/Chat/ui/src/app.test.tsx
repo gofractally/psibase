@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 //
 // The page itself over the plugin mocked at its API (test/fake-plugin.ts),
-// a vault and a file in memory, and an rtc module that only writes down
-// what was pressed: what each screen draws from the plugin's answers, what
+// a vault and a file in memory, and the carriers' module on made-up media
+// (test/fake-rtc.ts: it passes the buttons to the plugin and writes down
+// what was pressed): what each screen draws from the plugin's answers, what
 // a press becomes as a call of the plugin, and that what a live query
 // shows is drawn again when the plugin answers it again, with nothing
 // asked a second time.
@@ -21,8 +22,8 @@ import { type Vault, vaultSeedStore } from "@/identity";
 import { ATTACHMENT_CAP } from "@/lib/attachments";
 import type { CallLine, ConvInfo, Hex } from "@/plugin";
 import type { ListName, ListPage, Live, Place, ThreadPage } from "@/reads";
-import type { CallMedia, Rtc } from "@/rtc/types";
 import { DAY, FakePlugin, NOON, hex16, pictureHash, worded } from "@/test/fake-plugin";
+import { type FakeRtc, fakeRtc } from "@/test/fake-rtc";
 import { unanswered } from "@/test/unanswered";
 
 import { hashedName, readableName } from "../../../Tokens/ui/e2e/names.mjs";
@@ -61,38 +62,6 @@ class FakeVault implements Vault {
     }
 }
 
-/** The carriers' module: the plugin is told what the buttons mean, and everything pressed is written down. */
-const fakeRtc = (plugin: FakePlugin) => {
-    const pressed: string[] = [];
-    const media = new Map<Hex, CallMedia>();
-    const listeners = new Set<() => void>();
-    /** How the channel to an account travels, as a test says. */
-    const routes = new Map<string, "direct" | "relayed">();
-    const of = (call: Hex) => media.get(call) ?? { muted: false, camera: false, route: null };
-    const set = (call: Hex, patch: Partial<CallMedia>) => {
-        media.set(call, { ...of(call), ...patch });
-        listeners.forEach((l) => l());
-    };
-    const rtc: Rtc = {
-        start: () => () => undefined,
-        startCall: (conv, video) => (pressed.push(`start ${video ? "video" : "audio"}`), plugin.call("call_start", { conv, video })),
-        accept: async (call) => void pressed.push(`accept ${call}`),
-        decline: async (call) => void pressed.push(`decline ${call}`),
-        hangup: async (call) => void pressed.push(`hangup ${call}`),
-        setMuted: (call, muted) => (pressed.push(`muted ${muted}`), set(call, { muted })),
-        setCamera: (call, camera) => (pressed.push(`camera ${camera}`), set(call, { camera })),
-        media: of,
-        route: (account) => routes.get(account) ?? null,
-        subscribe: (listener) => (listeners.add(listener), () => void listeners.delete(listener)),
-        attach: (call) => (pressed.push(`attach ${call}`), () => undefined),
-    };
-    const routed = (account: string, route: "direct" | "relayed") => {
-        routes.set(account, route);
-        listeners.forEach((l) => l());
-    };
-    return { rtc, pressed, set, routed };
-};
-
 /** What the plugin refused and nobody heard, since the test began. */
 const left = unanswered();
 
@@ -105,21 +74,25 @@ const settle = async (rounds = 20) => {
 };
 const wait = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
 
-type Shown = { vault: FakeVault; pressed: string[]; setMedia: (call: Hex, patch: Partial<CallMedia>) => void; routed: (account: string, route: "direct" | "relayed") => void};
-/** `setup: false`: the first screen of an account that has no chat key is left as it is (its one button is not pressed). */
-const show = async (plugin: FakePlugin, path = "/", more: { vault?: FakeVault; setup?: boolean } = {}): Promise<Shown> => {
+type Shown = { vault: FakeVault; rtc: FakeRtc; pressed: string[]; routed: FakeRtc["routed"]; /** How often the way to Home's setting was pressed. */ settings: () => number };
+/**
+ * `setup: false`: the first screen of an account that has no chat key is left as it is (its one button is not pressed).
+ * `settings: false`: the page is given no way to Home's setting.
+ */
+const show = async (plugin: FakePlugin, path = "/", more: { vault?: FakeVault; setup?: boolean; settings?: boolean } = {}): Promise<Shown> => {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
     router = createMemoryRouter(routes, { initialEntries: [path] });
     const vault = more.vault ?? new FakeVault();
-    const { rtc, pressed, set, routed } = fakeRtc(plugin);
+    const rtc = fakeRtc(plugin);
+    let settings = 0;
     const stores = new Map<string, ReturnType<typeof vaultSeedStore>>();
     const seeds = (user: string) => stores.get(user) ?? stores.set(user, vaultSeedStore(plugin, vault, user)).get(user)!;
-    await act(async () => root.render(<App plugin={plugin} reads={plugin} rtc={rtc} router={router} seeds={seeds} onProceed={() => undefined} />));
+    await act(async () => root.render(<App plugin={plugin} reads={plugin} rtc={rtc} router={router} seeds={seeds} onProceed={() => undefined} onMediaSettings={more.settings === false ? undefined : () => void settings++} />));
     await settle();
     if (more.setup !== false && find("gate-setup")) await press(button("Set up Chat"));
-    return { vault, pressed, setMedia: set, routed };
+    return { vault, rtc, pressed: rtc.pressed, routed: rtc.routed, settings: () => settings };
 };
 
 const text = (within: Element | null = document.body) => (within?.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -409,7 +382,7 @@ describe.each(NAMES)("signed in with a %s name", (kind, user) => {
         await show(plugin, `/c/${hex16(1)}`);
         expect(text(find("conv-title"))).toBe("Bobby");
         expect(accountsIn(document.querySelector(".conv-head"))).toEqual(["bob"]);
-        expect(find("call-audio")).toBeTruthy();
+        expect(find("huddle-start")).toBeTruthy();
         expect(find("notes-bar")).toBeNull();
         // Their own reaction is theirs: the chip is pressed, and pressing it takes the reaction away.
         const chip = find("reaction", bubble(lunch.id)!)!;
@@ -424,7 +397,7 @@ describe.each(NAMES)("signed in with a %s name", (kind, user) => {
         // The conversation with oneself: nobody to call, and it says who reads it.
         await go(`/c/${hex16(5)}`);
         expect(text(find("notes-bar"))).toContain("only you read these");
-        expect(find("call-audio")).toBeNull();
+        expect(find("huddle-start")).toBeNull();
     });
 
     it("knows the person in a group: marked You (and Admin) on its sheet, never offered for removal, and a relay to their own other device is no relay of the conversation", async () => {
@@ -937,7 +910,7 @@ describe("a conversation", () => {
         await show(plugin, `/c/${hex16(3)}`);
         expect(text(find("left-bar"))).toContain("You are no longer in this group.");
         expect(find("composer")).toBeNull();
-        expect(find("call-audio")).toBeNull();
+        expect(find("huddle-start")).toBeNull();
         expect(bubbles()).toHaveLength(1);
         await press(find("open-info"));
         expect(find("members-add")).toBeNull();
@@ -1112,7 +1085,7 @@ describe("a request", () => {
         expect(find("attachment-picture")).toBeNull();
         expect(find("composer")).toBeNull();
         expect(find("message-more")).toBeNull();
-        expect(find("call-audio")).toBeNull();
+        expect(find("huddle-start")).toBeNull();
         expect(plugin.made("attachment")).toEqual([]);
         expect(plugin.made("mark_read")).toEqual([]);
         expect(text(find("request-bar"))).toContain("@erin is not in your contacts");
@@ -1275,7 +1248,7 @@ describe("a new message", () => {
         expect(text(find("conv-title"))).toBe("Notes to self");
         expect(accountsIn(document.querySelector(".conv-who"))).toEqual(["alice"]);
         expect(text(find("notes-bar"))).toBe("Notes to self: only you read these. They are kept on this device and sent to nobody.");
-        expect(find("call-audio")).toBeNull();
+        expect(find("huddle-start")).toBeNull();
         await type(composer(), "dentist on friday");
         await press(find("send"));
         expect(bubbles().at(-1)!.dataset.state).toBe("read");
@@ -1387,7 +1360,7 @@ describe("a group", () => {
         // The conversation says so too, and what is written there is simply sent: there is nobody to deliver it to.
         await press(find("info-back"));
         expect(text(find("alone-bar"))).toContain("Only you are in this group. What you write is kept on this device; people you add later see what is written after they join.");
-        expect(find("call-audio")).toBeNull();
+        expect(find("huddle-start")).toBeNull();
         await type(composer(), "milk");
         await press(find("send"));
         expect(bubbles().at(-1)!.dataset.state).toBe("sent");
@@ -1564,94 +1537,489 @@ describe("a group", () => {
     });
 });
 
-// ------------------------------------------------------------------- calls
+// ------------------------------------------------------------------ a huddle
 
-describe("a call", () => {
-    const ring = (more: Partial<CallLine> = {}): CallLine => ({ call: hex16(0xc1), conv: hex16(1), from: "bob", video: true, state: "ringing-in", reason: "", verified: false, peers: [{ account: "bob", cid: "c1", verified: false }], ...more });
+describe("a huddle", () => {
+    const BOB = hex16(1);
+    const GARDEN = hex16(3);
+    const panel = () => find("huddle");
+    const mini = () => find("huddle-mini");
+    const seat = (account: string) => document.querySelector<HTMLElement>(`[data-testid="huddle-person"][data-account="${account}"]`);
+    const seats = () => all("huddle-person").map((it) => [it.dataset.account, it.dataset.state]);
+    const tile = (account: string) => document.querySelector<HTMLElement>(`[data-testid="huddle-tile"][data-account="${account}"]`);
+    const tiles = () => all("huddle-tile").map((it) => [it.dataset.account, it.dataset.pictured]);
+    const control = (id: string, within: ParentNode = document) => find<HTMLButtonElement>(`huddle-${id}`, within);
+    const faces = (within: Element | null) => Array.from(within?.querySelectorAll<HTMLElement>("[data-face]") ?? [], (face) => face.dataset.face);
+    /** What a control that is held back says is why: the words of the element it names; undefined where it names none that is on the page. */
+    const reasonOf = (el: Element | null) => {
+        const id = el?.getAttribute("aria-describedby");
+        const named = id ? document.getElementById(id) : null;
+        return named ? text(named) : undefined;
+    };
+    const lastLine = () => text(all("system-line").at(-1) ?? null).replace(/ \d\d:\d\d$/, "");
+    /** The call the plugin last told this device of. */
+    const callOf = (plugin: FakePlugin) => [...plugin.huddles.keys()].at(-1)!;
+    /** alice and bob, in the conversation of the two, connected: alice rang, bob answered. */
+    const two = async (plugin: FakePlugin, verified = true) => {
+        const shown = await show(plugin, `/c/${BOB}`);
+        await press(find("huddle-start"));
+        const call = callOf(plugin);
+        await say(() => (plugin.answered(call), plugin.connected(call, verified)));
+        return { ...shown, call };
+    };
+    /** alice in the garden group's huddle with bob and carol, connected: it was on, and she joined. */
+    const three = async (plugin: FakePlugin) => {
+        const shown = await show(plugin, `/c/${GARDEN}`);
+        let call = "";
+        await say(() => void (call = plugin.huddleOn(3, ["bob", "carol"])));
+        await press(control("join"));
+        await say(() => plugin.connected(call));
+        return { ...shown, call };
+    };
 
-    it("is started by the buttons of the conversation, through the carriers' module", async () => {
+    it("is started by the one control of the conversation's head, sound only, and rings the other of a conversation of two", async () => {
         const plugin = talking();
-        const { pressed } = await show(plugin, `/c/${hex16(1)}`);
-        await press(find("call-audio"));
+        const { pressed } = await show(plugin, `/c/${BOB}`);
+        expect(panel()).toBeNull();
+        await press(find("huddle-start"));
         expect(pressed).toContain("start audio");
-        expect(plugin.made("call_start")).toEqual([{ conv: hex16(1), video: false }]);
-        expect(find("call")!.dataset.state).toBe("ringing-out");
-        expect(text(find("call"))).toContain("Calling…");
-        await press(find("call-video"));
-        expect(plugin.made("call_start")[1]).toEqual({ conv: hex16(1), video: true });
-        expect(all("call")).toHaveLength(2);
+        expect(plugin.made("call_start")).toEqual([{ conv: BOB, video: false }]);
+        expect(panel()!.dataset.state).toBe("ringing-out");
+        expect(text(find("huddle-said"))).toBe("Ringing…");
+        // Who is rung is drawn as not here yet; the person's own seat is the last.
+        expect(seats()).toEqual([["bob", "ringing"], ["alice", "on"]]);
+        // While it rings here the head offers no second one, and nothing is drawn twice.
+        expect(find("huddle-start")).toBeNull();
+        expect(mini()).toBeNull();
+        expect(find("huddle-verified") ?? find("huddle-unverified")).toBeNull();
     });
 
-    it("says the plugin's words when a call cannot be started, and goes on when typing cannot be told", async () => {
+    it("in a group is on at once with nobody else yet, and the group's row says so", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${GARDEN}`);
+        expect(find("row-huddle")).toBeNull();
+        await press(find("huddle-start"));
+        expect(plugin.made("call_start")).toEqual([{ conv: GARDEN, video: false }]);
+        expect(panel()!.dataset.state).toBe("active");
+        expect(text(find("huddle-said"))).toBe("Waiting for others…");
+        expect(seats()).toEqual([["alice", "on"]]);
+        // (Nobody else: nothing to say of anybody's verification.)
+        expect(find("huddle-verified") ?? find("huddle-unverified")).toBeNull();
+        expect(text(find("row-huddle-count", row(3)!))).toBe("1");
+        expect(find("row-huddle", row(1)!)).toBeNull();
+        // Somebody joins: they are drawn, nothing waits any more, and the row counts them.
+        await say(() => plugin.joins(3, "bob"));
+        expect(seats()).toEqual([["bob", "on"], ["alice", "on"]]);
+        expect(find("huddle-said")).toBeNull();
+        expect(text(find("row-huddle-count", row(3)!))).toBe("2");
+    });
+
+    it("says the plugin's words when a huddle cannot be started, and goes on when typing cannot be told", async () => {
         const plugin = talking();
         plugin.built = false;
-        await show(plugin, `/c/${hex16(1)}`);
-        await press(find("call-video"));
-        expect(text(find("conversation-error"))).toBe("The call could not be started: not built yet");
-        expect(find("call")).toBeNull();
+        await show(plugin, `/c/${BOB}`);
+        await press(find("huddle-start"));
+        expect(text(find("conversation-error"))).toBe("The huddle could not be started: not built yet");
+        expect(panel()).toBeNull();
+        expect(find("huddle-start")).toBeTruthy();
         await type(composer(), "still works");
         await press(find("send"));
         expect(plugin.made("send_text").map((s) => s.text)).toEqual(["still works"]);
         expect(find("composer-error")).toBeNull();
     });
 
-    it("rings with Accept and Decline, then shows Mute, Camera and Hang up, pressed on the module", async () => {
+    it("rings with Join and Decline; joined, it has Mute, Camera, Share screen and Leave, pressed on the module", async () => {
         const plugin = talking();
-        const { pressed } = await show(plugin);
-        await say(() => plugin.emit("call", ring()));
-        const bar = () => find("call")!;
-        expect(text(bar())).toContain("Incoming video call");
-        expect(accountsIn(bar())).toEqual(["bob"]);
-        expect(pressed).toContain(`attach ${hex16(0xc1)}`);
-        expect(button("Hang up", bar())).toBeUndefined();
-        await press(button("Accept", bar()));
-        expect(pressed).toContain(`accept ${hex16(0xc1)}`);
-        await say(() => plugin.emit("call", ring({ state: "active" })));
-        expect(all("call")).toHaveLength(1);
-        expect(button("Accept", bar())).toBeUndefined();
-        await press(button("Mute", bar()));
-        expect(pressed).toContain("muted true");
-        expect(button("Unmute", bar())).toBeTruthy();
-        await press(button("Camera on", bar()));
+        const { pressed } = await show(plugin, `/c/${BOB}`);
+        let call = "";
+        await say(() => void (call = plugin.rings(1)));
+        expect(panel()!.dataset.state).toBe("ringing-in");
+        expect(text(panel()!.querySelector(".huddle-head"))).toBe("Incoming huddle");
+        // Who rings is there; the person is not in it yet and has nothing to mute or leave.
+        expect(seats()).toEqual([["bob", "on"]]);
+        expect([control("mute"), control("camera"), control("screen"), control("leave")]).toEqual([null, null, null, null]);
+        expect(find("huddle-start")).toBeNull();
+        // The call's sound has its element from the moment the call is told of.
+        expect(pressed).toContain(`attach ${call}`);
+        await press(control("join"));
+        expect(pressed).toContain(`accept ${call}`);
+        expect(plugin.made("call_accept")).toEqual([{ call }]);
+        expect(panel()!.dataset.state).toBe("connecting");
+        expect(text(find("huddle-said"))).toBe("Connecting…");
+        expect(seats()).toEqual([["bob", "connecting"], ["alice", "on"]]);
+        expect([control("join"), control("decline")]).toEqual([null, null]);
+        expect(find("huddle-verified") ?? find("huddle-unverified")).toBeNull();
+        await say(() => plugin.connected(call));
+        expect(panel()!.dataset.state).toBe("active");
+        expect(seats()).toEqual([["bob", "on"], ["alice", "on"]]);
+        expect(find("huddle-said")).toBeNull();
+        // Each control is a toggle that says its one word, pressed or not.
+        expect(["mute", "camera", "screen", "leave"].map((id) => text(control(id)))).toEqual(["Mute", "Camera", "Share screen", "Leave"]);
+        expect(["mute", "camera", "screen"].map((id) => control(id)!.getAttribute("aria-pressed"))).toEqual(["false", "false", "false"]);
+        await press(control("mute"));
+        expect(pressed.at(-1)).toBe("muted true");
+        expect(control("mute")!.getAttribute("aria-pressed")).toBe("true");
+        expect(find("seat-muted", seat("alice")!)).toBeTruthy();
+        await press(control("mute"));
+        expect(pressed.at(-1)).toBe("muted false");
+        expect(find("seat-muted", seat("alice")!)).toBeNull();
+        await press(control("camera"));
         expect(pressed).toContain("camera true");
-        expect(button("Camera off", bar())).toBeTruthy();
-        await press(button("Hang up", bar()));
-        expect(pressed).toContain(`hangup ${hex16(0xc1)}`);
-        await say(() => plugin.emit("call", ring({ state: "ended", reason: "you hung up" })));
-        expect(text(bar())).toContain("Call ended");
-        expect(text(bar())).toContain("you hung up");
-        await press(labelled("Dismiss", bar()));
-        expect(find("call")).toBeNull();
+        expect(control("camera")!.getAttribute("aria-pressed")).toBe("true");
+        await press(control("screen"));
+        expect(pressed).toContain("screen true");
+        expect(control("screen")!.getAttribute("aria-pressed")).toBe("true");
+        await press(control("leave"));
+        expect(pressed).toContain(`hangup ${call}`);
+        expect(plugin.made("call_hangup")).toEqual([{ call }]);
+        // The person left by their own press: nothing is said of an end. Bob is still in it, and the head says so.
+        expect(panel()).toBeNull();
+        expect(text(find("huddle-count"))).toBe("1 in a huddle");
+        expect(await left()).toEqual([]);
     });
 
-    it("declines a call that rings, and a voice call has no camera button", async () => {
+    it("declines a ring, and nothing is left of it", async () => {
         const plugin = talking();
-        const { pressed } = await show(plugin);
-        await say(() => plugin.emit("call", ring({ video: false })));
-        expect(text(find("call"))).toContain("Incoming call");
-        await press(button("Decline", find("call")!));
-        expect(pressed).toContain(`decline ${hex16(0xc1)}`);
-        await say(() => plugin.emit("call", ring({ video: false, state: "active" })));
-        expect(button("Camera on", find("call")!)).toBeUndefined();
-        expect(button("Mute", find("call")!)).toBeTruthy();
+        const { pressed } = await show(plugin, `/c/${BOB}`);
+        let call = "";
+        await say(() => void (call = plugin.rings(1)));
+        await press(control("decline"));
+        expect(pressed).toContain(`decline ${call}`);
+        expect(plugin.made("call_decline")).toEqual([{ call }]);
+        expect(plugin.made("call_accept")).toEqual([]);
+        expect(panel()).toBeNull();
+        expect(find("huddle-on")).toBeNull();
+        expect(find("huddle-start")).toBeTruthy();
     });
 
-    it("says verified only from the plugin's flag, and direct or relayed only from the module", async () => {
+    it("leaves the thread's own line where nobody answered, and says nothing else of that end", async () => {
         const plugin = talking();
-        const { setMedia } = await show(plugin);
-        await say(() => plugin.emit("call", ring({ state: "active" })));
-        expect(find("call-verified")).toBeNull();
-        expect(find("call-route")).toBeNull();
-        // The module knowing the route says nothing about who is at the other end.
-        await say(() => setMedia(hex16(0xc1), { route: "direct" }));
-        expect(text(find("call-route"))).toBe("direct");
-        expect(find("call-verified")).toBeNull();
-        await say(() => plugin.emit("call", ring({ state: "active", verified: true })));
-        expect(text(find("call-verified"))).toBe("verified");
-        await say(() => setMedia(hex16(0xc1), { route: "relayed" }));
-        expect(text(find("call-route"))).toBe("relayed");
-        await say(() => plugin.emit("call", ring({ state: "active", verified: false })));
-        expect(find("call-verified")).toBeNull();
+        await show(plugin, `/c/${BOB}`);
+        let call = "";
+        await say(() => void (call = plugin.rings(1)));
+        await say(() => plugin.unanswered(call));
+        expect(panel()).toBeNull();
+        expect(lastLine()).toBe("Missed call from @bob");
+        // The person's own ring that nobody answered.
+        await press(find("huddle-start"));
+        await say(() => plugin.unanswered(callOf(plugin)));
+        expect(panel()).toBeNull();
+        expect(lastLine()).toBe("No answer to your call");
+        expect(find("huddle-start")).toBeTruthy();
+    });
+
+    it("says an end that has a reason, with the way to dismiss it, and a new one can be started at once", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${BOB}`);
+        await press(find("huddle-start"));
+        await say(() => plugin.declined(callOf(plugin)));
+        expect(panel()!.dataset.state).toBe("ended");
+        expect([text(panel()!.querySelector(".huddle-head")), text(find("huddle-said"))]).toEqual(["Huddle ended", "declined"]);
+        expect([control("leave"), control("mute"), find("huddle-people")]).toEqual([null, null, null]);
+        expect(find<HTMLButtonElement>("huddle-start")!.disabled).toBe(false);
+        await press(find("huddle-dismiss"));
+        expect(panel()).toBeNull();
+        // One that ends while the person is in it, for a reason of the plugin's.
+        await press(find("huddle-start"));
+        await say(() => plugin.over(callOf(plugin), "the connection could not be made"));
+        expect(text(find("huddle-said"))).toBe("the connection could not be made");
+    });
+
+    it("draws two people with sound only as both faces: who speaks, who is muted, and no picture", async () => {
+        const plugin = talking();
+        const { rtc, call } = await two(plugin);
+        expect(seats()).toEqual([["bob", "on"], ["alice", "on"]]);
+        // Each as the app names people: the name Contacts has, and "You".
+        expect([text(seat("bob")!.querySelector(".huddle-name")), text(seat("alice")!.querySelector(".huddle-name"))]).toEqual(["Bobby", "You"]);
+        expect(find("huddle-stage")).toBeNull();
+        expect([seat("bob")!.dataset.speaking, seat("alice")!.dataset.speaking]).toEqual(["0", "0"]);
+        await say(() => rtc.person(call, "bob", { speaking: true }));
+        expect([seat("bob")!.dataset.speaking, seat("alice")!.dataset.speaking]).toEqual(["1", "0"]);
+        await say(() => rtc.person(call, "bob", { speaking: false, muted: true }));
+        expect(seat("bob")!.dataset.speaking).toBe("0");
+        expect([!!find("seat-muted", seat("bob")!), !!find("seat-muted", seat("alice")!)]).toEqual([true, false]);
+        // The person's own: they are drawn as speaking only while they can be heard.
+        await say(() => rtc.mine(call, { speaking: true }));
+        expect([seat("bob")!.dataset.speaking, seat("alice")!.dataset.speaking]).toEqual(["0", "1"]);
+        await press(control("mute"));
+        expect(seat("alice")!.dataset.speaking).toBe("0");
+    });
+
+    it("says Verified only from the plugin's flag, and Not verified, with who is not, while it is not", async () => {
+        const plugin = talking();
+        const { rtc, call } = await two(plugin, false);
+        expect(text(find("huddle-unverified"))).toBe("Not verified");
+        expect(find("huddle-verified")).toBeNull();
+        expect(find("seat-unverified", seat("bob")!)).toBeTruthy();
+        expect(find("seat-unverified", seat("alice")!)).toBeNull();
+        // What the module knows of the connection says nothing about who is at the other end.
+        await say(() => rtc.routed("bob", "direct"));
+        expect(find("huddle-verified")).toBeNull();
+        await say(() => plugin.verifies(call, "bob", true));
+        expect(text(find("huddle-verified"))).toBe("Verified");
+        expect([find("huddle-unverified"), find("seat-unverified")]).toEqual([null, null]);
+        await say(() => plugin.verifies(call, "bob", false));
+        expect([find("huddle-verified"), !!find("huddle-unverified")]).toEqual([null, true]);
+    });
+
+    it("marks the one of several who is not verified, and the huddle is verified only when all are", async () => {
+        const plugin = talking();
+        const { call } = await three(plugin);
+        expect(text(find("huddle-verified"))).toBe("Verified");
+        await say(() => plugin.verifies(call, "carol", false));
+        expect(find("huddle-verified")).toBeNull();
+        expect([!!find("seat-unverified", seat("bob")!), !!find("seat-unverified", seat("carol")!)]).toEqual([false, true]);
+        // Somebody new is not verified until the plugin says so.
+        await say(() => plugin.verifies(call, "carol", true));
+        plugin.conv(GARDEN).members.push("erin");
+        await say(() => plugin.joins(3, "erin"));
+        expect(find("huddle-verified")).toBeNull();
+        expect(all("seat-unverified").map((mark) => mark.closest<HTMLElement>("[data-account]")!.dataset.account)).toEqual(["erin"]);
+    });
+
+    it("says how a connection travels inside Details, closed, and nowhere else", async () => {
+        const plugin = talking();
+        const { rtc } = await two(plugin);
+        const details = find("huddle-details")!;
+        expect([details.tagName, details.hasAttribute("open")]).toEqual(["DETAILS", false]);
+        expect(text(details.querySelector("summary"))).toBe("Details");
+        expect(find("details-route")).toBeNull();
+        await say(() => rtc.routed("bob", "relayed"));
+        expect([text(find("details-verified", details)), text(find("details-route", details))]).toEqual(["Verified", "Relayed"]);
+        const outside = panel()!.cloneNode(true) as HTMLElement;
+        outside.querySelector("details")!.remove();
+        expect(text(outside)).not.toMatch(/relay|direct/i);
+        await say(() => rtc.routed("bob", "direct"));
+        expect(text(find("details-route", details))).toBe("Direct");
+    });
+
+    it("draws everybody's tile once anybody sends a picture: the camera where it is on, the face where it is off, the person's own", async () => {
+        const plugin = talking();
+        const { rtc, pressed, call } = await three(plugin);
+        expect(find("huddle-stage")).toBeNull();
+        expect(seats()).toEqual([["bob", "on"], ["carol", "on"], ["alice", "on"]]);
+        await say(() => rtc.person(call, "bob", { camera: true }));
+        expect(find("huddle-stage")!.dataset.layout).toBe("grid");
+        // (Nobody is drawn twice.)
+        expect(find("huddle-people")).toBeNull();
+        expect(tiles()).toEqual([["bob", "1"], ["carol", "0"], ["alice", "0"]]);
+        // The module is handed bob's tile for bob's camera, and no other.
+        expect(pressed.filter((p) => p.startsWith(`attach ${call} `))).toEqual([`attach ${call} camera bob`]);
+        expect([!!tile("bob")!.querySelector('[data-made-up="camera"]'), tile("carol")!.querySelector("[data-made-up]"), !!find("identicon", tile("carol")!)]).toEqual([true, null, true]);
+        expect(["bob", "carol", "alice"].map((account) => text(tile(account)!.querySelector("figcaption")))).toEqual(["Bobby", "Carol Jones", "You"]);
+        // The person's own camera: their own tile.
+        await press(control("camera"));
+        expect(tile("alice")!.dataset.pictured).toBe("1");
+        expect(pressed).toContain(`attach ${call} camera alice`);
+        // Who is muted and who speaks is said on their tile.
+        await say(() => rtc.person(call, "carol", { muted: true }));
+        await say(() => rtc.person(call, "bob", { speaking: true }));
+        expect(["bob", "carol", "alice"].map((account) => [!!find("seat-muted", tile(account)!), tile(account)!.dataset.speaking])).toEqual([[false, "1"], [true, "0"], [false, "0"]]);
+        // A camera that goes off: its element is given back, and the face is drawn.
+        await say(() => rtc.person(call, "bob", { camera: false }));
+        expect(pressed).toContain(`detach ${call} camera bob`);
+        expect([tile("bob")!.dataset.pictured, tile("bob")!.querySelector("[data-made-up]"), !!tile("bob")!.querySelector(".face")]).toEqual(["0", null, true]);
+        // The last picture gone: the faces in a row again.
+        await press(control("camera"));
+        expect(find("huddle-stage")).toBeNull();
+        expect(seats()).toEqual([["bob", "on"], ["carol", "on"], ["alice", "on"]]);
+    });
+
+    it("draws a shared screen first and by itself, with everybody's tile after it, and the person's own as theirs", async () => {
+        const plugin = talking();
+        const { rtc, pressed, call } = await three(plugin);
+        await say(() => rtc.person(call, "carol", { screen: true }));
+        const stage = find("huddle-stage")!;
+        expect(stage.dataset.layout).toBe("screen");
+        const screen = find("huddle-shared")!;
+        expect([screen.dataset.account, !!screen.querySelector('[data-made-up="screen"]'), text(screen.querySelector("figcaption"))]).toEqual(["carol", true, "Carol Jones’s screen"]);
+        expect(pressed).toContain(`attach ${call} screen carol`);
+        expect(stage.firstElementChild).toBe(screen);
+        expect(all("huddle-shared")).toHaveLength(1);
+        expect(tiles()).toEqual([["bob", "0"], ["carol", "0"], ["alice", "0"]]);
+        // The person shares theirs: it is drawn when it is the one shared.
+        await press(control("screen"));
+        expect(pressed).toContain("screen true");
+        await say(() => rtc.person(call, "carol", { screen: false }));
+        expect([find("huddle-shared")!.dataset.account, text(find("huddle-shared")!.querySelector("figcaption"))]).toEqual(["alice", "Your screen"]);
+        await press(control("screen"));
+        expect(find("huddle-stage")).toBeNull();
+    });
+
+    it("says in the head and in the row that a group's huddle is on without the person: who, how many, and Join joins it", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${GARDEN}`);
+        expect([find("huddle-on"), find("row-huddle")]).toEqual([null, null]);
+        let call = "";
+        await say(() => void (call = plugin.huddleOn(3, ["bob", "carol"])));
+        const on = find("huddle-on")!;
+        expect(text(find("huddle-count", on))).toBe("2 in a huddle");
+        expect(faces(on)).toEqual(["bob", "carol"]);
+        // (Join is the one way in: the head offers no start beside it.)
+        expect(find("huddle-start")).toBeNull();
+        expect(panel()).toBeNull();
+        const mark = find("row-huddle", row(3)!)!;
+        expect([text(find("row-huddle-count", mark)), faces(mark)]).toEqual(["2", ["bob", "carol"]]);
+        expect(find("row-huddle", row(1)!)).toBeNull();
+        // Somebody leaves: the head and the row follow.
+        await say(() => plugin.leaves(3, "bob"));
+        expect([text(find("huddle-count")), faces(find("huddle-on")), text(find("row-huddle-count"))]).toEqual(["1 in a huddle", ["carol"], "1"]);
+        const join = control("join")!;
+        expect([join.disabled, text(join)]).toEqual([false, "Join"]);
+        await press(join);
+        expect(plugin.made("call_accept")).toEqual([{ call }]);
+        expect(find("huddle-on")).toBeNull();
+        expect(panel()!.dataset.state).toBe("connecting");
+        expect(seats()).toEqual([["carol", "connecting"], ["alice", "on"]]);
+    });
+
+    it("is over when the last one has left: the head has its one control again", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${GARDEN}`);
+        await say(() => plugin.huddleOn(3, ["carol"]));
+        expect(find("huddle-on")).toBeTruthy();
+        await say(() => plugin.leaves(3, "carol"));
+        expect([find("huddle-on"), find("row-huddle")]).toEqual([null, null]);
+        expect(find("huddle-start")).toBeTruthy();
+    });
+
+    it("holds Join back where the huddle is full, with the reason beside it, and says the plugin's refusal where it was full after all", async () => {
+        const plugin = talking();
+        plugin.group(7, "Choir", ["alice", "bob", "carol", "dave", "erin"]);
+        await show(plugin, `/c/${hex16(7)}`);
+        await say(() => plugin.huddleOn(7, ["bob", "carol", "dave"]));
+        expect([control("join")!.disabled, find("huddle-full"), control("join")!.getAttribute("aria-describedby")]).toEqual([false, null, null]);
+        await say(() => plugin.joins(7, "erin"));
+        expect(text(find("huddle-count"))).toBe("4 in a huddle");
+        expect([control("join")!.disabled, reasonOf(control("join"))]).toEqual([true, "Full"]);
+        await press(control("join"));
+        expect(plugin.made("call_accept")).toEqual([]);
+        // A seat is free again.
+        await say(() => plugin.leaves(7, "dave"));
+        expect([control("join")!.disabled, find("huddle-full")]).toEqual([false, null]);
+        // Somebody took it before this page was told: the plugin refuses, and its words are said.
+        plugin.conv(hex16(7)).huddle!.people.push("dave");
+        await press(control("join"));
+        expect(text(find("conversation-error"))).toBe("The huddle could not be joined: this huddle is full");
+        expect(panel()).toBeNull();
+        expect(await left()).toEqual([]);
+    });
+
+    it("holds back a control this device cannot use, with the reason beside it, and offers the way to Home's setting only for Home's", async () => {
+        const plugin = talking();
+        const { rtc, pressed, settings } = await two(plugin);
+        expect(all("huddle-why")).toEqual([]);
+        expect(["mute", "camera", "screen"].map((id) => control(id)!.disabled)).toEqual([false, false, false]);
+        // Home's setting holds both back: said once, for both.
+        await say(() => rtc.devices({ microphone: "not-allowed", camera: "not-allowed" }));
+        expect(["mute", "camera", "screen", "leave"].map((id) => control(id)!.disabled)).toEqual([true, true, false, false]);
+        expect(all("huddle-why").map((why) => text(why.querySelector("span")))).toEqual(["Microphone and camera are off for Chat"]);
+        expect([reasonOf(control("mute")), reasonOf(control("camera"))]).toEqual(["Microphone and camera are off for Chat Settings", "Microphone and camera are off for Chat Settings"]);
+        // (Who cannot be heard is drawn as muted.)
+        expect(control("mute")!.getAttribute("aria-pressed")).toBe("true");
+        const before = pressed.length;
+        await press(control("mute"));
+        await press(control("camera"));
+        expect(pressed.slice(before)).toEqual([]);
+        await press(find("huddle-settings"));
+        expect(settings()).toBe(1);
+        // The browser refused the camera: its own reason, and no way to Home's setting, which would not help.
+        await say(() => rtc.devices({ microphone: "ok", camera: "refused" }));
+        expect([control("mute")!.disabled, control("mute")!.getAttribute("aria-pressed"), control("camera")!.disabled]).toEqual([false, "false", true]);
+        expect([reasonOf(control("camera")), find("huddle-settings")]).toEqual(["This browser blocked the camera", null]);
+        // Each kind of refusal has its own line.
+        await say(() => rtc.devices({ microphone: "refused", camera: "not-allowed", screen: "unsupported" }));
+        expect([reasonOf(control("mute")), reasonOf(control("camera")), reasonOf(control("screen"))]).toEqual(["This browser blocked the microphone", "Camera is off for Chat Settings", "This browser has no screen sharing"]);
+        expect(all("huddle-why").map((why) => why.dataset.devices)).toEqual(["camera", "microphone", "screen"]);
+    });
+
+    it("says the reason without a way to the setting where the page has none to offer", async () => {
+        const plugin = talking();
+        const { rtc } = await show(plugin, `/c/${BOB}`, { settings: false });
+        await press(find("huddle-start"));
+        await say(() => rtc.devices({ microphone: "not-allowed" }));
+        expect([control("mute")!.disabled, reasonOf(control("mute")), find("huddle-settings")]).toEqual([true, "Microphone is off for Chat", null]);
+    });
+
+    it("says how the connection stands: being made, one person lost for now, the person's own network gone", async () => {
+        const plugin = talking();
+        const { rtc, call } = await three(plugin);
+        // Somebody whose connection is being made again is drawn so, and nothing is said to arrive from them.
+        await say(() => rtc.person(call, "bob", { link: "connecting", speaking: true }));
+        expect([seat("bob")!.dataset.state, seat("bob")!.dataset.speaking]).toEqual(["connecting", "0"]);
+        await say(() => rtc.person(call, "bob", { link: "on" }));
+        await say(() => rtc.person(call, "carol", { link: "lost", speaking: true }));
+        expect(seats()).toEqual([["bob", "on"], ["carol", "lost"], ["alice", "on"]]);
+        expect([text(find("seat-lost", seat("carol")!)), seat("carol")!.dataset.speaking, find("seat-lost", seat("bob")!), seat("bob")!.dataset.speaking]).toEqual(["Reconnecting…", "0", null, "1"]);
+        // They are back: as before.
+        await say(() => rtc.person(call, "carol", { link: "on" }));
+        expect([seat("carol")!.dataset.state, find("seat-lost"), seat("carol")!.dataset.speaking]).toEqual(["on", null, "1"]);
+        // The person's own network is gone: said once for the huddle, nobody is reached, and Leave still works.
+        await say(() => rtc.mine(call, { offline: true }));
+        expect([panel()!.dataset.offline, text(find("huddle-said"))]).toEqual(["1", "No connection"]);
+        expect(seats()).toEqual([["bob", "lost"], ["carol", "lost"], ["alice", "lost"]]);
+        expect(control("leave")!.disabled).toBe(false);
+        await say(() => rtc.mine(call, { offline: false }));
+        expect([panel()!.dataset.offline, find("huddle-said")]).toEqual(["0", null]);
+        expect(seats()).toEqual([["bob", "on"], ["carol", "on"], ["alice", "on"]]);
+    });
+
+    it("goes on while another screen is looked at: the small bar with Mute and Leave, and a press on it leads back", async () => {
+        const plugin = talking();
+        const { pressed, call } = await three(plugin);
+        // (In its own conversation it is drawn in full, and not a second time.)
+        expect(mini()).toBeNull();
+        await press(row(1));
+        expect(find("conversation")!.dataset.conv).toBe(BOB);
+        expect(panel()).toBeNull();
+        const bar = mini()!;
+        expect([bar.dataset.state, bar.dataset.call, text(bar.querySelector(".huddle-mini-words")), faces(bar)]).toEqual(["active", call, "Garden", ["bob", "carol"]]);
+        expect([!!control("mute", bar), !!control("leave", bar), control("camera", bar), control("screen", bar)]).toEqual([true, true, null, null]);
+        await press(control("mute", bar));
+        expect(pressed.at(-1)).toBe("muted true");
+        // No second huddle is begun meanwhile: the head's control is held back, and names the bar as why.
+        const start = find<HTMLButtonElement>("huddle-start")!;
+        expect([start.disabled, start.getAttribute("aria-describedby")]).toEqual([true, bar.id]);
+        expect(reasonOf(start)).toContain("Garden");
+        await press(start);
+        expect(plugin.made("call_start")).toEqual([]);
+        // The call's sound was handed over once and is kept through the change of screen.
+        expect(pressed.filter((p) => p === `attach ${call}` || p === `detach ${call}`)).toEqual([`attach ${call}`]);
+        await press(find("huddle-back", bar));
+        expect(find("conversation")!.dataset.conv).toBe(GARDEN);
+        expect(mini()).toBeNull();
+        expect([panel()!.dataset.state, control("mute")!.getAttribute("aria-pressed")]).toEqual(["active", "true"]);
+        // The conversation's sheet is another screen too.
+        await press(find("open-info"));
+        expect(mini()!.dataset.call).toBe(call);
+        // Left from the bar: it is gone, with nothing said of the end.
+        await press(control("leave", mini()!));
+        expect(plugin.made("call_hangup")).toEqual([{ call }]);
+        expect(mini()).toBeNull();
+    });
+
+    it("is answered from any screen: the small bar rings with Join and Decline, and Join of another huddle waits", async () => {
+        const plugin = talking();
+        const { rtc } = await show(plugin);
+        let call = "";
+        await say(() => void (call = plugin.rings(1)));
+        const bar = mini()!;
+        expect([bar.dataset.state, text(bar.querySelector(".huddle-mini-words")), faces(bar)]).toEqual(["ringing-in", "Incoming huddle Bobby", ["bob"]]);
+        expect([control("mute", bar), control("leave", bar)]).toEqual([null, null]);
+        await press(control("join", bar));
+        expect(plugin.made("call_accept")).toEqual([{ call }]);
+        await say(() => plugin.connected(call));
+        expect(mini()!.dataset.state).toBe("active");
+        // A group's huddle is on meanwhile: its Join is held back, and names the bar of the call the person is in.
+        await say(() => plugin.huddleOn(3, ["carol"]));
+        await press(row(3));
+        const join = control("join", find("huddle-on")!)!;
+        expect([join.disabled, join.getAttribute("aria-describedby")]).toEqual([true, mini()!.id]);
+        // The bar's own Mute is held back where the microphone cannot be used, and the bar says why in place of the call's state.
+        expect(find("huddle-mini-said")).toBeNull();
+        await say(() => rtc.devices({ microphone: "refused" }));
+        const mute = control("mute", mini()!)!;
+        expect([mute.disabled, reasonOf(mute), text(find("huddle-mini-said"))]).toEqual([true, "This browser blocked the microphone", "This browser blocked the microphone"]);
     });
 });
 
@@ -2392,20 +2760,26 @@ describe("what somebody else wrote and cannot be drawn", () => {
         await show(plugin, `/c/${hex16(1)}`);
         for (const state of ["on-hold", "constructor", ""]) {
             await say(() => plugin.emit("call", ring(state)));
-            expect([state, all("call").length, all("unshown").length, find("broken"), !!find("conversation")]).toEqual([state, 0, 0, null, true]);
+            expect([state, all("huddle").length, all("huddle-mini").length, all("unshown").length, find("broken"), !!find("conversation")]).toEqual([state, 0, 0, 0, null, true]);
         }
         await say(() => plugin.emit("call", ring("active")));
-        expect(find("call")!.dataset.state).toBe("active");
+        expect(find("huddle")!.dataset.state).toBe("active");
     });
 
     it("says of a call that cannot be drawn that it cannot be shown, and the rest of the page stays", async () => {
         const plugin = talking();
         await show(plugin, `/c/${hex16(1)}`);
         await say(() => plugin.emit("call", ring("ringing-in", { peers: undefined as never })));
-        expect([all("unshown").map((it) => text(it)), all("call").length, find("broken"), !!find("conversation"), rowsOf().length]).toEqual([["This call cannot be shown."], 0, null, true, 3]);
+        expect([all("unshown").map((it) => text(it)), all("huddle").length, find("broken"), !!find("conversation"), rowsOf().length]).toEqual([["This huddle cannot be shown."], 0, null, true, 3]);
         // The plugin says it again, whole: it is drawn.
         await say(() => plugin.emit("call", ring("ringing-in")));
-        expect([all("unshown").length, find("call")?.dataset.state]).toEqual([0, "ringing-in"]);
+        expect([all("unshown").length, find("huddle")?.dataset.state]).toEqual([0, "ringing-in"]);
+        // And where it is drawn small, on another screen: the same.
+        await go("/");
+        await say(() => plugin.emit("call", ring("ringing-in", { peers: undefined as never })));
+        expect([all("unshown").map((it) => text(it)), all("huddle-mini").length, find("broken"), rowsOf().length]).toEqual([["This huddle cannot be shown."], 0, null, 3]);
+        await say(() => plugin.emit("call", ring("ringing-in")));
+        expect([all("unshown").length, find("huddle-mini")?.dataset.state]).toEqual([0, "ringing-in"]);
     });
 
     it("says that something went wrong where what throws is no row: in the pane that threw, with the list beside it and the way back", async () => {
@@ -2436,11 +2810,19 @@ describe("what somebody else wrote and cannot be drawn", () => {
     });
 });
 
-describe.each(NAMES)("a call, signed in with a %s name", (_kind, user) => {
-    it("names who else is in it, and never the person's own account, which the plugin names by its number", async () => {
+describe.each(NAMES)("a huddle, signed in with a %s name", (_kind, user) => {
+    it("has the others and one seat of the person's own, whose account the plugin names by its number", async () => {
         const plugin = new FakePlugin(user).ready().dm(1, "bob");
         await show(plugin);
-        await say(() => plugin.emit("call", { call: hex16(0xc1), conv: hex16(1), from: plugin.me, video: false, state: "ringing-out", reason: "", verified: false, peers: [{ account: plugin.me, cid: "c0", verified: false }, { account: "bob", cid: "c1", verified: false }] }));
-        expect(accountsIn(find("call"))).toEqual(["bob"]);
+        const told = { call: hex16(0xc1), conv: hex16(1), from: plugin.me, video: false, state: "active" as const, reason: "", verified: false, peers: [{ account: plugin.me, cid: "c0", verified: false }, { account: "bob", cid: "c1", verified: false }] };
+        await say(() => plugin.emit("call", told));
+        // The small bar: the faces of the others, never the person's own.
+        expect(Array.from(find("huddle-mini")!.querySelectorAll<HTMLElement>("[data-face]"), (face) => face.dataset.face)).toEqual(["bob"]);
+        // In its conversation: bob, and the person once, as "You".
+        await go(`/c/${hex16(1)}`);
+        expect(all("huddle-person").map((seat) => [seat.dataset.account, seat.dataset.me, text(seat.querySelector(".huddle-name"))])).toEqual([
+            ["bob", "0", "@bob"],
+            [user, "1", "You"],
+        ]);
     });
 });

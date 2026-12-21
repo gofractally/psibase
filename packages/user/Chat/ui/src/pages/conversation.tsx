@@ -16,7 +16,7 @@
 // message the person writes here. A REQUEST (a first message from somebody
 // who is neither a contact nor accepted) is not marked read and shows the
 // text only, with the two answers in place of the composer.
-import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, Video } from "lucide-react";
+import { ArrowDown, ArrowLeft, Headphones, Info, ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, Outlet, useNavigate, useParams } from "react-router-dom";
 
@@ -24,6 +24,7 @@ import { Account } from "@/components/account";
 import { Composer } from "@/components/composer";
 import { Drawn, NoMessage } from "@/components/drawn";
 import { Face, GroupFace } from "@/components/face";
+import { HuddleOnLine, HuddlePanel, known as hasWords, miniId } from "@/components/huddle";
 import { Message } from "@/components/message";
 import { useChat, useEvent, useInfo, useThread } from "@/hooks/use-chat";
 import { sameAccount } from "@/lib/account";
@@ -92,8 +93,15 @@ const Route = ({ info }: { info: ConvInfo }) => {
     );
 };
 
+/** A huddle that cannot be drawn. */
+const NoHuddle = () => (
+    <section className="huddle" data-testid="unshown" aria-label="Huddle">
+        <span className="muted">This huddle cannot be shown.</span>
+    </section>
+);
+
 const Conversation = ({ conv }: { conv: Hex }) => {
-    const { plugin, me, rtc, narrow } = useChat();
+    const { plugin, me, rtc, narrow, calls, inCall } = useChat();
     const navigate = useNavigate();
     const { info, missing, error: infoError } = useInfo(conv);
     const thread = useThread(conv);
@@ -190,16 +198,26 @@ const Conversation = ({ conv }: { conv: Hex }) => {
             </div>
         );
     const peer = info ? peerOf(info) : undefined;
-    const call = (video: boolean) =>
+    // A HUDDLE STARTS WITH SOUND ONLY: a person turns their camera on in it.
+    const huddle = () =>
         act(() =>
-            rtc.startCall(conv, video).catch((e) => {
-                throw new Error(`The call could not be started: ${why(e)}`);
+            rtc.startCall(conv, false).catch((e) => {
+                throw new Error(`The huddle could not be started: ${why(e)}`);
             }),
         );
     const left = info?.left ?? false;
     // The conversation with my own account, and a group I am the only member of: nobody else reads what is written.
     const notes = !!info && !info.group && !!peer && me(peer.account);
     const alone = !!info && info.group && !left && info.members.length === 1;
+    /** Somebody else is here to talk to. */
+    const huddles = !!info && !request && !left && !notes && !alone;
+    // THE CALL OF THIS CONVERSATION that the plugin tells this device of (the person is in it, or it rings here, or
+    // it just ended), drawn under the head; and a huddle that is on here WITHOUT the person, as the conversation says.
+    const here = calls.filter(hasWords).find((c) => c.conv === conv);
+    const mine = here && here.state !== "ended";
+    const on = huddles && !mine ? (info?.huddle ?? null) : null;
+    /** The person is in a call of another conversation: none is begun here meanwhile (that call's own bar says so). */
+    const elsewhere = inCall && inCall.conv !== conv ? inCall : undefined;
     return (
         <div className="conversation" data-testid="conversation" data-conv={conv}>
             <header className="conv-head">
@@ -223,15 +241,10 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                     )}
                 </div>
                 <span className="grow" />
-                {info && !request && !left && !notes && !alone && (
-                    <>
-                        <button type="button" className="icon-btn" aria-label="Voice call" data-testid="call-audio" disabled={busy} onClick={() => void call(false)}>
-                            <Phone aria-hidden />
-                        </button>
-                        <button type="button" className="icon-btn" aria-label="Video call" data-testid="call-video" disabled={busy} onClick={() => void call(true)}>
-                            <Video aria-hidden />
-                        </button>
-                    </>
+                {huddles && !mine && !on && (
+                    <button type="button" className="icon-btn" aria-label="Huddle" title="Huddle" data-testid="huddle-start" disabled={busy || !!elsewhere} aria-describedby={elsewhere ? miniId(elsewhere.call) : undefined} onClick={() => void huddle()}>
+                        <Headphones aria-hidden />
+                    </button>
                 )}
                 {info && !request && (
                     <Link to={`/c/${conv}/info`} className="icon-btn" aria-label={info.group ? "Group info" : "Conversation info"} data-testid="open-info">
@@ -239,6 +252,17 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                     </Link>
                 )}
             </header>
+            {/* (What another account's device says of a huddle must not take the conversation down: components/drawn.tsx.) */}
+            {on && (
+                <Drawn of={on} instead={<NoHuddle />}>
+                    <HuddleOnLine conv={conv} huddle={on} info={info} onError={setError} />
+                </Drawn>
+            )}
+            {here && (
+                <Drawn of={here} instead={<NoHuddle />}>
+                    <HuddlePanel call={here} info={info} />
+                </Drawn>
+            )}
             {info?.safety_changed && (
                 <div className="banner warn" data-testid="safety-banner" role="status">
                     <ShieldAlert aria-hidden />

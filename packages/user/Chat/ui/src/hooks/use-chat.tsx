@@ -10,7 +10,7 @@
 // is another, the lists and the thread a page at a time with the plugin's
 // own cursors (../lib/chain.ts). Nothing is read a second time, after a
 // command or otherwise.
-import { type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { sameAccount } from "@/lib/account";
 import { type Asked, Chain, type OpenPage, type Shown, WAITING } from "@/lib/chain";
@@ -61,6 +61,15 @@ type Chat = {
     /** The calls the plugin told of that are not over and dismissed, the newest last. */
     calls: CallLine[];
     dismissCall: (call: Hex) => void;
+    /** The call the person is in, or rings somebody for: there is at most one, and no other is begun or joined meanwhile. */
+    inCall: CallLine | undefined;
+    /**
+     * THE PERSON LEAVES A CALL, OR DECLINES ONE THAT RINGS HERE: the module is told, and when the plugin then says
+     * that the call ended nothing is drawn of it (they know: it was their own press).
+     */
+    endCall: (call: Hex, how: "leave" | "decline") => Promise<void>;
+    /** The way to Home's setting "May use the camera and microphone"; undefined: this page has none to offer. */
+    mediaSettings: (() => void) | undefined;
     lookup: Lookup;
     setLookup: (lookup: Lookup) => void;
     /** The one button of a request another app must decide, on a page of its own (common-lib `proceed`). */
@@ -93,6 +102,7 @@ export const ChatProvider = ({
     behind,
     owed,
     proceed,
+    mediaSettings,
     children,
 }: {
     plugin: ChatPlugin;
@@ -103,6 +113,7 @@ export const ChatProvider = ({
     /** The work that waits for a transaction (the standing's `pending`): what it is when this is first drawn is done at once. */
     owed: number;
     proceed: (hop: string) => void;
+    mediaSettings?: () => void;
     children: ReactNode;
 }) => {
     const narrow = useNarrow();
@@ -122,10 +133,28 @@ export const ChatProvider = ({
     }, [plugin]);
 
     const dismissCall = useCallback((call: Hex) => setCalls((had) => had.filter((c) => c.call !== call)), []);
+    /** The calls the person ended here by a press of their own. */
+    const endedHere = useRef(new Set<Hex>());
     useEvent(plugin, "call", (line) => {
+        // AN END WITH NOTHING TO SAY IS NOT DRAWN: one the person pressed themselves, and one the plugin gives no
+        // reason for (nobody answered: the thread's own line says that).
+        if (line.state === "ended" && (endedHere.current.delete(line.call) || !line.reason)) return dismissCall(line.call);
         setCalls((had) => (had.some((c) => c.call === line.call) ? had.map((c) => (c.call === line.call ? line : c)) : [...had, line]));
         if (line.state === "ended") setTimeout(() => dismissCall(line.call), ENDED_SHOWN_MS);
     });
+    const endCall = useCallback(
+        async (call: Hex, how: "leave" | "decline") => {
+            endedHere.current.add(call);
+            try {
+                await (how === "leave" ? rtc.hangup(call) : rtc.decline(call));
+            } catch (e) {
+                endedHere.current.delete(call);
+                throw e;
+            }
+        },
+        [rtc],
+    );
+    const inCall = calls.find((c) => c.state === "ringing-out" || c.state === "connecting" || c.state === "active");
 
     // WHAT THE PLUGIN OWES THE CHAIN after it received something (the acknowledgement that deletes a mail, receipts)
     // waits for a call of a page: only that can be at the root of a transaction. Asked for when the plugin says so,
@@ -157,10 +186,31 @@ export const ChatProvider = ({
     useEffect(() => rtc.start(plugin, user), [rtc, plugin, user]);
 
     const chat = useMemo<Chat>(
-        () => ({ plugin, reads, user, me: (account) => account !== null && sameAccount(account, user), rtc, narrow, behind, person: (account) => people.get(account), calls, dismissCall, lookup, setLookup, proceed }),
-        [plugin, reads, user, rtc, narrow, behind, people, calls, dismissCall, lookup, proceed],
+        () => ({ plugin, reads, user, me: (account) => account !== null && sameAccount(account, user), rtc, narrow, behind, person: (account) => people.get(account), calls, dismissCall, inCall, endCall, mediaSettings, lookup, setLookup, proceed }),
+        [plugin, reads, user, rtc, narrow, behind, people, calls, dismissCall, inCall, endCall, mediaSettings, lookup, proceed],
     );
     return <Context.Provider value={chat}>{children}</Context.Provider>;
+};
+
+/**
+ * The carriers' module, for a component that draws what it says of a call's media (`media`, `route`, `access`):
+ * the component is drawn again whenever any of that changed. (A number that moves is all the store is asked for.)
+ */
+export const useRtc = (): Rtc => {
+    const { rtc } = useChat();
+    const stamp = useRef(0);
+    useSyncExternalStore(
+        useCallback(
+            (changed: () => void) =>
+                rtc.subscribe(() => {
+                    stamp.current++;
+                    changed();
+                }),
+            [rtc],
+        ),
+        () => stamp.current,
+    );
+    return rtc;
 };
 
 // ------------------------------------------------------------------ reads
