@@ -4719,3 +4719,94 @@ fn a_storing_under_way_when_another_account_signed_in_is_given_nothing_that_acco
         assert_eq!(stored, Some(all(&["Mine", "Second"])));
     });
 }
+
+#[test]
+fn the_persons_folder_for_a_teammate_that_has_no_first_part_is_listed_once_and_again_when_its_id_is_another(
+) {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        // THE PERSON WROTE TO BOBBY until their file for him had a second part. THE NETWORK UNDID THE
+        // STORINGS OF THE FIRST PART: it is in Files no more, and the second is.
+        let written = two_parts_for(&world, &me, &team, cast.bobby);
+        let place = (cast.me.to_string(), format!("d/{team}/{}/0", cast.bobby));
+        let first = bytes_at(&world, &place);
+        assert!(world.shared(|world| world.files.remove(&place)).is_some());
+        let question = conversations(cast.me, &[cast.bobby, cast.carol]);
+        let mine = format!("{} d/T/{}", cast.me, cast.bobby);
+        // (A look: what Files is asked of the conversations with one teammate, and what is shown then.)
+        let look = || {
+            let asked = world.asked();
+            me.refresh(&team);
+            (
+                asked_of(&world, asked, &team, "d/"),
+                said_alone(&me, &team, cast.bobby),
+            )
+        };
+
+        // THE FIRST LOOK LISTS THE FOLDER (its id is not known after a storing): a part 1 and no part 0 is
+        // a file of no parts. Nothing is read, and nothing is shown.
+        assert_eq!(
+            look(),
+            (vec![question.clone(), format!("list {mine}")], vec![])
+        );
+        // THE SECOND LOOK ASKS THE ONE QUESTION AND NO MORE: the folder has the id it was listed under, and
+        // is not listed again.
+        assert_eq!(look(), (vec![question.clone()], vec![]));
+
+        // THE NETWORK APPLIES THE STORING OF THE FIRST PART AGAIN: the folder has another id. IT IS LISTED
+        // AGAIN, both parts are read (nothing of the file was held), and what the person wrote is shown.
+        undo(&world, &place, &first);
+        assert_eq!(
+            look(),
+            (
+                vec![
+                    question,
+                    format!("list {mine}"),
+                    format!("read {mine}/0"),
+                    format!("read {mine}/1")
+                ],
+                written
+            )
+        );
+    });
+}
+
+#[test]
+fn a_freeing_asks_for_the_list_of_the_files_folder_and_stores_the_part_it_changed_and_no_more() {
+    in_both(|cast, at| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let conversation = at.conversation(cast.bobby);
+        // THE PERSON WROTE until the file had a second part: the first is full.
+        let second = at.part(cast.me, cast.bobby, &team, 1);
+        let mut lines = 0;
+        while !world.shared(|world| world.files.contains_key(&second)) {
+            assert!(lines < 8, "no part was ever full");
+            let word = format!("Long-{lines}");
+            me.write(minute(1 + lines), &team, &conversation, long(&word));
+            lines += 1;
+        }
+        // Messages are kept a day. TWO DAYS ON THEY WRITE A LINE: it goes to the second part, and that
+        // storing leaves out what the part held past the limit. The first part is as it was.
+        me.set_history(minute(20), &team, &conversation, 1);
+        me.write(minute(20) + 2 * DAY_MS, &team, &conversation, says("New"));
+        assert_eq!(at.stored(&world, cast.me, cast.bobby, &team, 1), ["New"]);
+
+        // THE PERSON FREES THE SPACE. ONE LIST OF THE FILE'S FOLDER says that each part is as it is held:
+        // no part is read. THE ONE PART THAT HOLDS SOMETHING PAST THE LIMIT IS STORED AGAIN; the other is
+        // not, and nothing else is asked about the file.
+        let (folder, under) = match at {
+            Where::Channel => (format!("{} t/T", cast.me), "t/"),
+            Where::Alone => (format!("{} d/T/{}", cast.me, cast.bobby), "d/"),
+        };
+        let asked = world.asked();
+        let _: String = me.call("free_space", (team.clone(), conversation.clone()));
+        assert_eq!(
+            asked_of(&world, asked, &team, under),
+            [format!("list {folder}"), format!("write {folder}/0")]
+        );
+    });
+}

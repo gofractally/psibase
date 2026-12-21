@@ -1826,6 +1826,12 @@ impl parts::Store for DirectFileOf<'_> {
 /// was opened (the device is not asked here: [`store`]), opened now: the
 /// vault is asked once for the file. A kept part that does not open ends
 /// it there.
+///
+/// A FOLDER THAT WAS LISTED AND HAD NO FIRST PART IS HELD AS THAT: no part
+/// of the file is held then, and the id the folder was listed under is
+/// ([`read_conversation_once`]). The answer is no parts UNDER THAT ID, so
+/// the folder is not listed again while it has it: without the id every
+/// look would list it, until the person's next line to the teammate.
 async fn held_direct(
     team: &Joined,
     from: &str,
@@ -1833,9 +1839,12 @@ async fn held_direct(
 ) -> (Vec<Part<DirectPart, Id>>, Option<Id>) {
     let pair = (from.to_string(), to.to_string());
     let held = with_held(&team.id, |held| {
-        held.direct_parts
-            .get(&pair)
-            .map(|parts| (parts.clone(), held.direct_folders.get(&pair).copied()))
+        let folder = held.direct_folders.get(&pair).copied();
+        match held.direct_parts.get(&pair) {
+            Some(parts) => Some((parts.clone(), folder)),
+            // (No part is held, and its folder had none to begin a file with under this id.)
+            None => folder.map(|folder| (Vec::new(), Some(folder))),
+        }
     });
     if let Some(held) = held {
         return held;
@@ -2082,7 +2091,9 @@ async fn read_conversation_once(
         } else if mine_gone || my_listed {
             // (The folder is there no more, or it was listed and has no first part: nothing of the
             // person's file is held any longer, and what was is shown no more. Their next line begins
-            // a first part, and what the folder has after it is the file's again: `read_listed`.)
+            // a first part, and what the folder has after it is the file's again: `read_listed`. The
+            // id it was listed under is held below, and says that until the folder has another:
+            // `held_direct`.)
             let before = held.direct.remove(&my_file);
             held.direct_parts.remove(&my_file);
             changed |= before.is_some_and(|before| !before.is_empty());
