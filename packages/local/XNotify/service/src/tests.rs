@@ -4573,3 +4573,108 @@ fn a_wake_up_the_node_says_failed_is_settled_at_once_and_charges_nobody(
     assert_eq!(test(&chain)["devices"].as_array().unwrap().len(), 1);
     Ok(())
 }
+/// THE COUNT THAT IS KEPT OF THE LOOKS RIGHTS ITSELF FROM THE ROWS. Two
+/// calls at once that arranged the same look would leave one row and a
+/// count of two, and nothing took the one too many off again. (A
+/// simulated node runs one call at a time: the test's door sets the count
+/// as that leaves it, which is all that is shown of two calls at once.)
+/// With the count at the cap and no look arranged, a hand-over arranges
+/// the look its notice needs, and the count reads what the rows are; a
+/// count at the cap with a few looks arranged makes none of them give
+/// way; and a count that is too high below the cap is righted when no
+/// look is left.
+#[psibase::test_case(packages("Tokens"))]
+fn a_count_of_looks_that_is_too_high_is_righted_from_the_rows(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    let mut skew = 0;
+    // (An app nobody answers for: nothing waits for its words.)
+    let ghost = account!("ghost");
+    register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        ghost,
+    );
+    let looks = |chain: &Chain| -> Vec<u64> {
+        test(chain)["looks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|at| at.as_u64().unwrap())
+            .collect()
+    };
+    let counted = |chain: &Chain| test(chain)["looksCounted"].as_u64().unwrap();
+    let count_as = |chain: &Chain, n: u64| {
+        operator(
+            chain,
+            "POST",
+            "/test",
+            Some(json!({ "looksCounted": n, "look": false })),
+        );
+    };
+    let hand_one = |chain: &Chain, number: u32, step: u8| {
+        let trace = hand_as(
+            chain,
+            AccountNumber::new(0),
+            number,
+            now(chain),
+            vec![event(ghost, step, &[ALICE], &number.to_le_bytes())],
+        );
+        assert!(trace.error.is_none(), "{:?}", trace.error);
+    };
+
+    // THE COUNT AT THE CAP, AND NO LOOK ARRANGED.
+    assert!(looks(&chain).is_empty());
+    count_as(&chain, 256);
+    assert_eq!(counted(&chain), 256);
+    assert!(looks(&chain).is_empty());
+    hand_one(&chain, 100, 0);
+    let rows = looks(&chain).len() as u64;
+    assert!(
+        rows > 0 && counted(&chain) == rows,
+        "with the count of looks at 256 and no look arranged, the hand-over of a notice for now \
+         arranged {rows} looks, and the count reads {}",
+        counted(&chain)
+    );
+    // The node's timer makes the look, and the device is woken.
+    wait_ms(5);
+    let turn = timer_turn(&chain);
+    assert!(turn.error.is_none(), "{:?}", turn.error);
+    assert_eq!(sent(&chain).len(), 1);
+
+    // THE COUNT AT THE CAP, AND A FEW LOOKS ARRANGED: none gives way to
+    // one that is sooner, and none is refused.
+    let before = looks(&chain);
+    assert!(!before.is_empty() && before.len() < 16, "{before:?}");
+    let last = *before.last().unwrap();
+    count_as(&chain, 256);
+    hand_one(&chain, 101, 2);
+    let after = looks(&chain);
+    assert!(after.len() > before.len(), "{before:?} {after:?}");
+    assert!(
+        after.contains(&last),
+        "with the count at 256 and {} looks arranged, the last of them gave way",
+        before.len()
+    );
+    assert_eq!(counted(&chain), after.len() as u64);
+
+    // TOO HIGH BELOW THE CAP: righted when no look is left.
+    count_as(&chain, after.len() as u64 + 5);
+    moved(&chain, &mut skew, 600_000);
+    let look = look_once(&chain);
+    assert!(look.error.is_none(), "{:?}", look.error);
+    let left = looks(&chain);
+    assert!(left.iter().all(|at| *at > now(&chain)), "{left:?}");
+    moved(&chain, &mut skew, 3_600_000);
+    let look = look_once(&chain);
+    assert!(look.error.is_none(), "{:?}", look.error);
+    // (The operator's own request, which moved the clock, arranged for
+    // what was due then; the timer's call took every look that is over.)
+    let left = looks(&chain);
+    assert_eq!(counted(&chain), left.len() as u64, "{left:?}");
+    Ok(())
+}

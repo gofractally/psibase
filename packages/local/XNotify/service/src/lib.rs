@@ -709,9 +709,12 @@ pub mod tables {
     }
 
     /// HOW MANY LOOKS ARE ARRANGED (the rows of `LookTable`, counted as
-    /// they come and go: the cap is checked against this and no row is
-    /// counted for it), and how often arranging one was gone through in
-    /// this run of the node. Of this run, as the looks are.
+    /// they come and go, in the transaction that puts or takes the row:
+    /// the cap is checked against this), and how often arranging one
+    /// was gone through in this run of the node. Of this run, as the
+    /// looks are. IT IS RIGHTED FROM THE ROWS wherever it would refuse
+    /// a look or make one give way (once a call), and whenever no look
+    /// is left: a count that is wrong does not last.
     #[table(name = "LooksTable", index = 17, db = "Session")]
     #[derive(
         Debug,
@@ -760,6 +763,9 @@ thread_local! {
     /// How often arranging a look was gone through in the call that
     /// runs: written down once, at the call's end (`arranging_done`).
     static ARRANGING: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Whether the call that runs has counted the rows of looks against
+    /// the count that is kept of them (`room_for`): once a call.
+    static LOOKS_COUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// HOW AN EVENT READS, as its app says it: what an app's server answers
@@ -838,7 +844,7 @@ pub mod service {
     const LOOKS_A_REQUEST: usize = 8;
     /// Looks that are arranged at any one time, at most: each is a timer
     /// of the node's. Past it the last look gives way to one that is
-    /// sooner (`arrange_at`).
+    /// sooner (`room_for`).
     const LOOKS_KEPT: u64 = 256;
     /// Looks arranged one after the other for the devices that are due
     /// now, at most: each takes `LOOK_AT_ONCE` of them.
@@ -2023,15 +2029,14 @@ pub mod service {
     /// A look at `at`, unless one is arranged from `from` to `slack`
     /// after `at`.
     ///
-    /// NO MORE THAN `LOOKS_KEPT` ARE ARRANGED AT A TIME (by the count
-    /// that is kept of them: no row is counted here). With as many as
-    /// that, the rows of looks that are over go first (a look whose time
-    /// is over for more than a second was called, or its timer is gone
-    /// with the node's run). If none is, A LOOK THAT IS SOONER THAN THE
-    /// LAST OF THEM TAKES ITS PLACE (the last one's timer is cancelled),
-    /// and one that is later than all is not arranged: with the looks
-    /// that many, what is soonest is kept, so that a notice for now is
-    /// not kept waiting by looks that are an hour away.
+    /// ONE TRANSACTION: whether a look is near, whether there is room,
+    /// the node's timer, the row and the count of rows are read and
+    /// written together (the node's timer service may be called inside
+    /// one, and what it wrote goes or stays with the rest). So two
+    /// calls at once that ask for the same look arrange one, and count
+    /// one. A ROW THAT IS THERE ALREADY ADDS NOTHING TO THE COUNT.
+    ///
+    /// NO MORE THAN `LOOKS_KEPT` ARE ARRANGED AT A TIME (`room_for`).
     ///
     /// THE DEVICES OF A LOOK THAT WAS NOT ARRANGED, OR GAVE WAY, HAVE NO
     /// LOOK AT THEIR TIME. Their time is in their rows, and they are
@@ -2044,59 +2049,107 @@ pub mod service {
     /// Until then they wait: best effort, as all of this is.
     fn arrange_at(now: u64, from: u64, at: u64, slack: u64) {
         crate::ARRANGING.with(|calls| calls.set(calls.get() + 1));
-        let looks = LookTable::read();
-        let near = looks
-            .get_index_pk()
-            .range(from..=at.saturating_add(slack))
-            .next()
-            .is_some();
-        if near {
-            return;
-        }
-        let counted = LooksTable::read()
-            .get_index_pk()
-            .get(&())
-            .unwrap_or_default()
-            .n;
-        if counted >= LOOKS_KEPT {
-            let over: Vec<Look> = looks
+        // (Whether this call has counted the rows already. It is
+        // written down after the transaction, and not in it: what a
+        // transaction that is run again counted is gone with it.)
+        let count = !crate::LOOKS_COUNTED.with(|counted| counted.get());
+        let counted = tx(|| {
+            let looks = LookTable::new();
+            let near = looks
                 .get_index_pk()
-                .range(0..now.saturating_sub(LOOK_SLACK_MS))
-                .take(LOOKS_KEPT as usize)
-                .collect();
-            if over.is_empty() {
-                let last = looks.get_index_pk().iter().next_back();
-                let Some(last) = last.filter(|last| last.at > at) else {
-                    return;
-                };
-                let _: bool = ask(X_TIMER, method!("cancel"), psio::to_pssz(&(last.id,)));
-                subjective_tx! {
-                    LookTable::new().erase(&last.at);
-                    count_looks(-1);
-                }
-            } else {
-                subjective_tx! {
-                    let table = LookTable::new();
-                    for look in &over {
-                        table.erase(&look.at);
-                    }
-                    count_looks(-(over.len() as i64));
+                .range(from..=at.saturating_add(slack))
+                .next()
+                .is_some();
+            let mut counted = false;
+            if !near && room_for(&looks, now, at, count, &mut counted) {
+                // (A little late and never early: the look finds the
+                // time come.)
+                let wait_us = at
+                    .saturating_sub(now)
+                    .saturating_mul(1000)
+                    .saturating_add(2_000);
+                let time = (clock(1) / 1000).saturating_add(wait_us);
+                let time =
+                    MonotonicTimePointUSec::from_ticks(i64::try_from(time).unwrap_or(i64::MAX));
+                let id: u64 = ask(
+                    X_TIMER,
+                    method!("runAt"),
+                    psio::to_pssz(&(time, method!("onTimer"))),
+                );
+                let new = looks.get_index_pk().get(&at).is_none();
+                looks.put(&Look { at, id }).unwrap();
+                if new {
+                    count_looks(1);
                 }
             }
+            counted
+        });
+        if counted {
+            crate::LOOKS_COUNTED.with(|counted| counted.set(true));
         }
-        // (A little late and never early: the look finds the time come.)
-        let wait_us = (at - now).saturating_mul(1000).saturating_add(2_000);
-        let time = (clock(1) / 1000).saturating_add(wait_us);
-        let time = MonotonicTimePointUSec::from_ticks(i64::try_from(time).unwrap_or(i64::MAX));
-        let id: u64 = ask(
-            X_TIMER,
-            method!("runAt"),
-            psio::to_pssz(&(time, method!("onTimer"))),
-        );
-        subjective_tx! {
-            LookTable::new().put(&Look { at, id }).unwrap();
-            count_looks(1);
+    }
+
+    /// Whether a look at `at` may be arranged, MAKING ROOM FOR IT WHERE
+    /// `LOOKS_KEPT` ARE ARRANGED. Inside a subjective transaction.
+    ///
+    /// The cap is checked against the count that is kept. WHERE THE
+    /// COUNT SAYS THE CAP IS REACHED, THE ROWS ARE COUNTED AND THE COUNT
+    /// IS RIGHTED TO THEM BEFORE ANY LOOK IS REFUSED OR GIVES WAY (once
+    /// in a call, `count` says whether it is still to do and `counted`
+    /// that it was done: after that the count is this call's own, kept
+    /// with each row it puts or takes). So a count that came to be too high,
+    /// by whatever way, refuses nothing: with no row behind it, it was
+    /// the end of every look.
+    ///
+    /// With as many rows as that, the rows of looks that are over go
+    /// first (a look whose time is over for more than a second was
+    /// called, or its timer is gone with the node's run). If none is, A
+    /// LOOK THAT IS SOONER THAN THE LAST OF THEM TAKES ITS PLACE (the
+    /// last one's timer is cancelled), and one that is later than all
+    /// is not arranged: with the looks that many, what is soonest is
+    /// kept, so that a notice for now is not kept waiting by looks that
+    /// are an hour away.
+    fn room_for(looks: &LookTable, now: u64, at: u64, count: bool, counted: &mut bool) -> bool {
+        let table = LooksTable::new();
+        let mut row = table.get_index_pk().get(&()).unwrap_or_default();
+        if row.n < LOOKS_KEPT {
+            return true;
         }
+        if count {
+            *counted = true;
+            let rows = looks
+                .get_index_pk()
+                .iter()
+                .take(LOOKS_KEPT as usize + 1)
+                .count() as u64;
+            if rows != row.n {
+                row.n = rows;
+                table.put(&row).unwrap();
+            }
+            if rows < LOOKS_KEPT {
+                return true;
+            }
+        }
+        let over: Vec<Look> = looks
+            .get_index_pk()
+            .range(0..now.saturating_sub(LOOK_SLACK_MS))
+            .take(LOOKS_KEPT as usize)
+            .collect();
+        if !over.is_empty() {
+            for look in &over {
+                looks.erase(&look.at);
+            }
+            count_looks(-(over.len() as i64));
+            return true;
+        }
+        let last = looks.get_index_pk().iter().next_back();
+        let Some(last) = last.filter(|last| last.at > at) else {
+            return false;
+        };
+        let _: bool = ask(X_TIMER, method!("cancel"), psio::to_pssz(&(last.id,)));
+        looks.erase(&last.at);
+        count_looks(-1);
+        true
     }
 
     /// A look at `at`, AND THE LOOKS AFTER IT THAT IT MAY NEED: a device
@@ -2192,6 +2245,7 @@ pub mod service {
     /// call (`arrange_at`), for the tests and the operator: at the end
     /// of a call that arranges. Not inside a subjective transaction.
     fn arranging_done() {
+        crate::LOOKS_COUNTED.with(|counted| counted.set(false));
         let calls = crate::ARRANGING.with(|calls| calls.replace(0));
         if calls == 0 {
             return;
@@ -3627,6 +3681,16 @@ pub mod service {
             count_looks(-(over.len() as i64));
             for look in over {
                 table.erase(&look.at);
+            }
+            // WITH NO LOOK LEFT THE COUNT IS NONE, whatever it read: a
+            // count that came to be wrong is righted here too, each
+            // time the looks run out.
+            if table.get_index_pk().iter().next().is_none() {
+                let counts = LooksTable::new();
+                if let Some(mut row) = counts.get_index_pk().get(&()).filter(|row| row.n != 0) {
+                    row.n = 0;
+                    counts.put(&row).unwrap();
+                }
             }
         }
         tick(now);
