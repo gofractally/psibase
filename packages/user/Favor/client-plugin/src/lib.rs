@@ -812,9 +812,15 @@ impl ApiHandler for Plugin {
                 // here, and if it never appears the secret goes when the
                 // chain's time is past its expiry (`requests`).
                 if nothing_applied(&failed) {
-                    // (Should the erasing itself fail, the failure the
-                    // person is told is still the submit's: the secret of
-                    // a request that was never made goes at its expiry.)
+                    // THE ERASE'S OWN FAILURE IS DROPPED HERE, ON PURPOSE.
+                    // What the person is told is the submit's failure,
+                    // which is why nothing was made. Losing the erase's is
+                    // harmless: the row that stays is the secret of a
+                    // request that was never made, it opens nothing, no
+                    // list shows it, and the next read of the requests
+                    // (the call `requests`, or the picture's) erases it
+                    // when the chain's own time is past its expiry
+                    // (`forget_run_out`).
                     let _ = Table::<Kept>::new().erase(&hash).await;
                 }
                 Err(failed)

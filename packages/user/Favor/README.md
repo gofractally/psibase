@@ -255,7 +255,10 @@ it is given). IT IS NEVER DELETED: a forgotten reference could be used a
 second time. The table therefore grows by one row for every favor recorded
 and every return, for as long as the chain lives. That is a known cost,
 kept as it is here; bounding it (references that run out, as quotes do)
-would be a change to what a reference promises.
+would be a change to what a reference promises. The network's own replay
+protection is to change (issue 2512: a sequence of the account's, or a
+hash kept for a short window, as the signer chooses); when it has, this
+table is looked at again in its light.
 
 #### A receipt's number, and what reads `Receipts`
 
