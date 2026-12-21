@@ -676,6 +676,79 @@ fn a_market_is_paid_from_the_exchange_balance_and_only_what_that_lacks_is_asked_
     );
 }
 
+/// AN EXCHANGE BALANCE THE WALLET COULD NOT SAY IS NOT "NOTHING THERE" (issue 3015): the market is not made on
+/// it. The press is refused in the wallet's own words, before a transaction is opened and before the wallet
+/// is asked how a token writes an amount or for a payment. When the wallet can say the rows (its own next
+/// answer; no reload) the same press makes the market: what the exchange balance holds is used first, and a
+/// balance that was read and is nought is paid in whole from the wallet.
+fn a_market_is_not_made_on_a_balance_the_wallet_could_not_say(who: &str) {
+    const WORDS: &str = "the node could not be asked for what ex holds";
+    // 400.0000 of the base at the exchange and none of the quote; 50,000 of each in the wallet.
+    let mut ledger = ledger();
+    for token in [BASE, QUOTE] {
+        ledger
+            .issue(&Address::wallet(who), token, 500_000_000, terms::OWN)
+            .unwrap();
+    }
+    ledger
+        .issue(&Address::spot(who), BASE, 4_000_000, terms::SPOT)
+        .unwrap();
+    let mut host = Host::on(ledger);
+    host.sign_in(who);
+    host.wallet.fail_held = Some(WORDS.into());
+    let asked = host.wallet.calls.len();
+    let receipt = host.intent(
+        "create_market",
+        make_market(BASE, QUOTE, 10_000_000, 2_000_000),
+    );
+    assert_eq!(receipt, api::Receipt::refused(WORDS), "{who}");
+    // (All the wallet was asked is the rows: its live query. No token's places, no payment.)
+    let of_wallet: Vec<&String> = host.wallet.calls[asked..]
+        .iter()
+        .filter(|call| *call != "live")
+        .collect();
+    assert_eq!(
+        (host.transactions_opened(), of_wallet),
+        (0, vec![]),
+        "{who}: nothing is built or asked of the wallet"
+    );
+
+    // THE WALLET SAYS THE ROWS: the same press, and only what the exchange balance lacks is paid in.
+    host.wallet.fail_held = None;
+    host.block();
+    let receipt = host.intent(
+        "create_market",
+        make_market(BASE, QUOTE, 10_000_000, 2_000_000),
+    );
+    assert_eq!(receipt.state, state::APPLIED, "{who}: {receipt:?}");
+    let [open_base, pay_base] = pay_in(who, BASE, 6_000_000);
+    let [open_quote, pay_quote] = pay_in(who, QUOTE, 2_000_000);
+    assert_eq!(
+        host.applied,
+        vec![vec![
+            open_base,
+            pay_base,
+            open_quote,
+            pay_quote,
+            Step::Ex(
+                "createMarket".into(),
+                make_market(BASE, QUOTE, 10_000_000, 2_000_000)
+            )
+        ]],
+        "{who}"
+    );
+}
+
+#[test]
+fn a_market_is_not_made_on_a_balance_the_wallet_could_not_say_under_a_name_that_is_spelled() {
+    a_market_is_not_made_on_a_balance_the_wallet_could_not_say("dave");
+}
+
+#[test]
+fn a_market_is_not_made_on_a_balance_the_wallet_could_not_say_under_a_name_that_is_hashed() {
+    a_market_is_not_made_on_a_balance_the_wallet_could_not_say(HASHED);
+}
+
 /// A payment the person does not allow ends it: nothing is sent, also not the payment they did allow, and the
 /// transaction is dropped. Where the wallet may not be read, the list says so and is not empty.
 #[test]

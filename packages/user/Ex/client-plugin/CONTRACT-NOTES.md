@@ -3175,9 +3175,10 @@ Ordered by the coordinator, on issue 3015 (22.10, (ii), then run).
   `historyState` (the exchange's lines), `hasPermission` and a
   balance's `wallet` (the wallet's other query, of what is in the
   wallet). The public fields ask nothing of the person.
-- NOT A QUERY, NOT CHANGED: `create_market` takes an exchange balance
-  the wallet cannot say as nothing and pays the whole first liquidity
-  from the wallet (its own comment says so). Said to the coordinator.
+- NOT A QUERY: `create_market` took an exchange balance the wallet
+  cannot say as nothing and paid the whole first liquidity from the
+  wallet (its own comment said so). Said to the coordinator; mended
+  since: 22.14.
 - ONCE THE WALLET SAYS THE ROWS (its own next answer of the query that
   stands; or, where the query ended, the next navigation, Refresh or
   action of the person's own, which ask again) the same open query
@@ -3204,3 +3205,99 @@ Ordered by the coordinator, on issue 3015 (22.10, (ii), then run).
   `balances` hand on an empty list, `marginMove` and `walletTokens`
   null, and `poolEntry` NOTHING AT ALL, so a press of "Enter" that
   waits for its first answer would wait without end in this state.
+
+### 22.14 A market is not made on a balance the wallet could not say (21 Dec)
+
+Ordered by the coordinator, on issue 3015 (22.13's "not a query").
+
+- BEFORE (run): `create_market` took an exchange balance the wallet
+  could not say as nothing, asked the WHOLE first liquidity of the
+  wallet, and the market was made.
+- NOW: the press is refused IN THE WORDS OF WHAT FAILED THE READ,
+  before a transaction is opened and before the wallet is asked how a
+  token writes an amount, or for a payment. All the wallet was asked
+  is the rows (its live query). A balance that was READ and is nought
+  is nought, as before: the whole amount is paid in from the wallet.
+- WHAT THE NEW MARKET SHEET RECEIVES: the intent's receipt, not a
+  failed call: `state` REFUSED, `refused` the text as the wallet gave
+  it, `kind` none (the text is none of the service's refusals), no
+  `id`, no `block`. The page words a receipt's `refused` as it does
+  any (`ui/src/view.ts`): a text that begins with none of the
+  library's kinds is written as it came, capital first.
+- THE NEXT PRESS, once the wallet has said the rows (its own next
+  answer; nothing asks on a clock), makes the market, paying in only
+  what the exchange balance lacks.
+- TESTS (`client-plugin/tests/intents.rs`, the two
+  `a_market_is_not_made_on_a_balance_the_wallet_could_not_say_...`,
+  a name the coding holds and one it does not; the played host now
+  counts every transaction opened, `transactions_opened`).
+
+### 22.15 The terminal's half: the account says so, and no press goes without its reading (21 Dec)
+
+Ordered by the coordinator, on issue 3015. `cli-view/src/model.rs`,
+`cli-view/src/module.rs`; tests in `cli-view/tests/screen.rs`.
+
+- WHAT THE TERMINAL DID IN THAT STATE (22.13), each met by a run: the
+  Margin screen said `…` and no more; the order form `Available 0`;
+  the pool `Your shares 0`; the Balances tab printed what the wallet
+  failed with, as it came, as a line like any other; ENTER ON THE
+  ORDER FORM SENT THE ORDER, with no reading of it held, and it was
+  applied; leaving the pool said "More than your shares". Enter on
+  the pool's entry did nothing and said nothing (met where the
+  reading had not come; one that failed was held as none, the same).
+- NOW, WHEREVER A BALANCE OF THE PERSON'S WOULD BE SHOWN (the Margin
+  screen, `Available`, `Your shares`, the Balances tab): the figure
+  is `—`, and the screen says `NO_BALANCES`, "Balances not
+  available", once. THE WORDS ARE THE PAGE'S (`ui/src/view.ts`,
+  `NO_BALANCES`, as its builder has them; one constant here). Under
+  them stands what failed the read, as it came: the screen's ONE DIM
+  LINE (`model::detail` names it; `module.rs` draws it dark grey, as
+  the other apps' terminal views draw what is secondary). The
+  terminal has no fold for details.
+- ONE SOURCE for that: the `balances` of the query that is open on
+  every screen (`Slot::Mine`).
+- A READING THAT FAILED (`quote`, `poolEntry`) IS HELD AS ONE THAT
+  COULD NOT BE HAD (`Quoted.unread`, `Entered.unread`; the page's
+  `Quote.unread`), not as none: no figure of it is drawn, and Enter
+  sends nothing and says the same words. They are the same words
+  whatever failed the reading (no scene of the played host fails a
+  reading where the balances were read).
+- NO PRESS GOES WITHOUT THE READING. Before, `send_order` sent
+  whenever no reading was held: where it had failed, and where it had
+  NOT COME YET (a key and Enter in a row; a market just opened).
+  THE PAGE in that moment (`components/form.tsx` and `margin.tsx`,
+  `place`; `dialogs.tsx`, the pool's sheet): its button can be pressed
+  before the first reading, and THE PRESS WAITS for it (`first(...)`),
+  then sends, or says why not. The terminal now does the same: Enter
+  with no reading held sets `Model.waiting`, the screen's last line is
+  `…`, and with the answer that brings the reading `Model::due` does
+  what Enter does (the order goes, or is refused in the reading's
+  words). `module.rs` asks `due` after every answer. ANY KEY WITHDRAWS
+  the press. The pool's entry the same: never silence.
+  NOT DONE: Enter while the PRICE's own reading is out says "Enter a
+  price" and sends nothing (the page waits there too).
+- WHEN THE ROWS COME (the wallet's own next answer) every place is
+  what a view that never met the failure shows, with no key pressed,
+  and the words a press was refused with do not stand on. One thing
+  more gave way for that: the "Not live" mark of the MARKET's query
+  stood on after its screens were left (its last answer there was not
+  followed), on every tab, and nothing took it away; `go` drops it
+  with the screens.
+- NOT TOUCHED: the Orders tab prints what failed ITS list as it came
+  (the exchange's rows, not the wallet's). The Fund form is reached
+  from a balance's row, and there is none in that state.
+- WHAT NO TEST HERE RUNS: `module.rs` (the dark grey; `due` after an
+  answer). It is built, natively and for the module; the tests' own
+  harness does what it does, by hand.
+- TESTS (`cli-view/tests/screen.rs`, the view's model over the real
+  plugin and the played host, the wallet failing for the person and
+  then saying the rows; each under a name the coding holds and one it
+  does not): `where_the_rows_could_not_be_read_the_account_says_so`
+  (the four places, the dim line, then all of them as a view that
+  never met the failure); `an_order_whose_reading_failed_is_not_sent`;
+  `a_pool_form_whose_reading_failed_says_why_on_enter`;
+  `an_order_entered_before_its_reading_waits_for_it` (refused in the
+  reading's words; sent; withdrawn by a key);
+  `a_pool_entry_entered_before_its_reading_waits_for_it`. The older
+  `a_margin_account_the_wallet_has_not_said_...` now reads the words
+  where it read `…`.
