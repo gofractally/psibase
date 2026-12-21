@@ -1481,3 +1481,187 @@ fn what_a_coins_contract_says_and_what_the_vault_keeps_are_the_wallets_to_know()
         unnamed([Value::Null, json!("TEST"), Value::Null])
     );
 }
+
+/// THE LARGEST ANSWERS the page's three queries of the bridge are given: a
+/// bridge with as many coins as the plugin answers (50), each named by the
+/// token service with the longest name a token has (18 characters), an
+/// account's 50 deposits and 50 withdrawals, and the 20 batches the query
+/// service answers, each of 32 payments of 32 coins, the last with its two
+/// signatures and its call (3,684 bytes: the evidence's call for one
+/// payment is 708, and each payment more is 96). Held to bounds, so that a
+/// row that grows shows here.
+///
+/// NOT IN THEM: what the coins' contracts say of themselves (at most 64
+/// characters a coin) and what the vault keeps (at most 16 rows), which are
+/// the account's own Ethereum wallet's to know (the session above).
+#[test]
+fn the_largest_answers_the_pages_queries_are_given_are_bounded() {
+    const MANY: u32 = 50;
+    const MOST: u64 = u64::MAX;
+    fn node(query: &str) -> Result<String, String> {
+        let payments: Vec<String> = (0..32)
+            .map(|i| {
+                format!(
+                    r#"{{"token":{},"receiver":"{TO}","units":{}}}"#,
+                    TOKEN + i,
+                    MOST >> 8
+                )
+            })
+            .collect();
+        let batch = |nonce: u32| {
+            format!(
+                r#"{{"nonce":{nonce},"status":0,"gathered":3,"made":1700001100,"settled":0,"block":"{block}","digest":"{digest}","payments":[{}],"signatures":["{a}","{b}"]}}"#,
+                payments.join(","),
+                block = "e8".repeat(32),
+                digest = "d2".repeat(32),
+                a = "53".repeat(65),
+                b = "54".repeat(65),
+            )
+        };
+        Ok(if query.contains("bridge {") {
+            let coins: Vec<String> = (0..MANY)
+                .map(|i| {
+                    let contract = match i {
+                        0 => "00".repeat(20),
+                        i => format!("{:02x}", 0x40 + i).repeat(20),
+                    };
+                    format!(
+                        r#"{{"token":{},"contract":"{contract}","decimals":18,"places":8,"reserve":{MOST},"locked":{MOST}}}"#,
+                        TOKEN + i
+                    )
+                })
+                .collect();
+            let batches: Vec<String> = (0..20).rev().map(batch).collect();
+            format!(
+                r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":32,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":19}},"coins":[{}],"batches":[{}]"#,
+                coins.join(","),
+                batches.join(","),
+                a = "11".repeat(20),
+                b = "22".repeat(20),
+                c = "33".repeat(20),
+            )
+        } else if query.contains(r#"mine(owner: "alicesmith")"#) {
+            let deposits: Vec<String> = (0..MANY)
+                .rev()
+                .map(|i| {
+                    format!(
+                        r#"{{"id":{},"token":{},"amount":{MOST},"credited":{MOST},"fee":{MOST},"bounty":{MOST},"publisher":"publisher","block":"{}","time":1700000000}}"#,
+                        i + 1,
+                        TOKEN + i,
+                        "e4".repeat(32)
+                    )
+                })
+                .collect();
+            let withdrawals: Vec<String> = (0..MANY)
+                .rev()
+                .map(|i| {
+                    format!(
+                        r#"{{"id":{},"token":{},"receiver":"{TO}","amount":{MOST},"fee":{MOST},"created":1700000000,"finished":0,"status":1,"batch":19}}"#,
+                        i + 1,
+                        TOKEN + i
+                    )
+                })
+                .collect();
+            format!(
+                r#""mine":{{"held":{MOST},"deposits":[{}],"withdrawals":[{}]}}"#,
+                deposits.join(","),
+                withdrawals.join(",")
+            )
+        } else if query.contains(r#"held(owner: "alicesmith""#) {
+            format!(
+                r#""held":[{}]"#,
+                vec![MOST.to_string(); MANY as usize].join(",")
+            )
+        } else if query.contains("batch(nonce: 19)") {
+            format!(
+                r#""batch":{{"batch":{},"published":[true,true,true],"call":"{}"}}"#,
+                batch(19),
+                "8a".repeat(3684)
+            )
+        } else {
+            return Err(format!("the test's node has no answer to {query}"));
+        })
+    }
+
+    start("alicesmith");
+    let (public, mine, batch) = (
+        Prepared::new(PUBLIC),
+        Prepared::new(MINE),
+        Prepared::new(BATCH),
+    );
+    let (p, m) = (open(7, public.request("{}")), open(8, mine.request("{}")));
+    let subscription = subscription();
+    serve_with(&node);
+    // The wallet says what each token is called, at the longest, and what
+    // is held of each: the most a token can count.
+    block(subscription, 40, vec![]);
+    let wallet = wallet_queries()[0].0;
+    let called: Vec<(u32, String, String)> = (0..MANY)
+        .map(|i| {
+            let name = format!("{:a<18}", format!("coin{i}"));
+            (TOKEN + i, name.clone(), format!("eth.{name}"))
+        })
+        .collect();
+    let rows: Vec<(u32, u8, u64, &str)> = called
+        .iter()
+        .map(|(token, _, _)| (*token, 16, 0, "184467440737.09551615"))
+        .collect();
+    let tokens: Vec<(u32, &str, &str)> = called
+        .iter()
+        .map(|(token, name, label)| (*token, name.as_str(), label.as_str()))
+        .collect();
+    wallet_says_all(wallet, 40, true, &rows, &tokens);
+    let b = open(9, batch.request(r#"{"nonce":19}"#));
+    serve_with(&node);
+    // What a query is answered now, whole, and how many bytes that is.
+    let said = |query: &Prepared, request: u64, name: &str| {
+        let item = items(request).pop().unwrap_or_else(|| panic!("{name}"));
+        let read = query.read(&item.answer);
+        assert_eq!(read["errors"], Value::Null, "{name}: {read}");
+        (read["data"].clone(), item.answer.len())
+    };
+    let count = |rows: &Value| rows.as_array().map_or(0, Vec::len);
+
+    let (read, public_size) = said(&public, p, "what is everybody's");
+    assert_eq!(
+        (
+            count(&read["coins"]),
+            read["coins"][49]["label"].as_str().map(str::len),
+            count(&read["batches"]),
+            count(&read["batches"][0]["sums"])
+        ),
+        (50, Some(22), 20, 32),
+        "{read}"
+    );
+    let (read, mine_size) = said(&mine, m, "what is the account's own");
+    assert_eq!(
+        (
+            count(&read["mine"]["held"]),
+            n(&read["mine"]["held"][49]["amount"]),
+            count(&read["mine"]["deposits"]),
+            count(&read["mine"]["withdrawals"]),
+            read["mine"]["withdrawals"][0]["coin"]["label"]
+                .as_str()
+                .map(str::len)
+        ),
+        (50, MOST, 50, 50, Some(22)),
+        "{read}"
+    );
+    let (read, batch_size) = said(&batch, b, "a batch");
+    assert_eq!(
+        (
+            count(&read["batch"]["payments"]),
+            read["batch"]["call"].as_str().map(str::len)
+        ),
+        (32, Some(2 * 3684)),
+        "{read}"
+    );
+    // (As measured: 40,247, 14,779 and 10,441 bytes. Most of what is
+    // everybody's is the batches' sums, 640 of them, each with its coin's
+    // label.)
+    println!("the largest answers: public {public_size} bytes, mine {mine_size} bytes, batch {batch_size} bytes");
+    assert!(
+        public_size <= 40_500 && mine_size <= 15_000 && batch_size <= 10_500,
+        "public {public_size}, mine {mine_size}, batch {batch_size}"
+    );
+}
