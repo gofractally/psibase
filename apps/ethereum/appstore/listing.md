@@ -25,7 +25,7 @@ providers are accounts named by this network's signing app, each running
 its own signer with its own secret. Neither this app, nor the network's
 operators, nor any single provider can move the ETH. If two providers
 collude or lose their keys, it can be lost. Who the three providers are on
-this network is shown under "Network and custody" in the app.
+this network is shown on the app's Bridge screen, under Custody.
 
 ## What it trusts
 

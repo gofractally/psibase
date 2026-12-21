@@ -1,10 +1,13 @@
 # Everything a build makes.
 /target/
-/client-plugin/target/
-/cli/target/
 /offchain/fixtures/target/
-/client-plugin/dist/
 /ethereum.app/
 /ethereum.app.new/
+# What a build of the page keeps for itself.
+/site/.vite-cache
 # Written by tools/configure.mjs: it holds a path of this computer.
 /.cargo/config.toml
+# Written by tools/configure.mjs: the wallet's and the relay's published
+# schemas, copied.
+/client-plugin/wallet-schema.bin
+/client-plugin/relay-schema.bin

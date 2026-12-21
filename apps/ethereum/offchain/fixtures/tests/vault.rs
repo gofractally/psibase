@@ -41,12 +41,12 @@ fn runtime_keccak_is_the_keccak_256_of_the_checked_in_runtime() {
 
 /// The deposit names its owner by the number the account has today.
 #[test]
-fn the_deposit_is_for_the_number_alice_has_today() {
+fn the_deposit_is_for_the_number_alicesmith_has_today() {
     let fixture = vault::fixture();
     let ethrelay_core::Fact::Receipt(deposit) = &fixture.deposit.fact else {
         panic!()
     };
     let owner = u64::from_str_radix(&deposit.data[64 + 48..128], 16).unwrap();
-    assert_eq!(owner, psibase_names::account_number_from_str("alice"));
-    assert_eq!(psibase_names::account_number_to_string(owner), "alice");
+    assert_eq!(owner, psibase_names::account_number_from_str("alicesmith"));
+    assert_eq!(psibase_names::account_number_to_string(owner), "alicesmith");
 }

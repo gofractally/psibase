@@ -1,11 +1,11 @@
 //! The ETH vault on the test chain, and `core/fixtures/vault-fixture.json`.
 //!
 //! The checked-in contract (`offchain/contracts/EthVault.json`) is deployed
-//! for the three signers the tests' providers have, alice deposits, and the
+//! for the three signers the tests' providers have, alicesmith deposits, and the
 //! batch the tests' bridge makes is executed with two providers' signatures:
 //!
 //! - block 1: the vault is created (its `Configured` event, and its account);
-//! - block 2: `deposit` for alice, 1,000,000 units (0.01 ETH);
+//! - block 2: `deposit` for alicesmith, 1,000,000 units (0.01 ETH);
 //! - block 3: `execute` of batch 0, 800,000 units to one address.
 //!
 //! Each fact of the fixture is the EVM's or the contract's own, so that the
@@ -39,7 +39,7 @@ pub const SLOTS: [u64; 3] = [9000, 9010, 9020];
 /// One unit of the bridge's token: 10 gwei.
 pub const UNIT: u64 = 10 * GWEI;
 /// The account the deposit is for, and its units.
-pub const DEPOSITOR: &str = "alice";
+pub const DEPOSITOR: &str = "alicesmith";
 pub const DEPOSIT: u64 = 1_000_000;
 /// The payment of batch 0: its units, and the address it is to.
 pub const PAYMENT: u64 = 800_000;

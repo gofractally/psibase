@@ -218,7 +218,8 @@ mod tests {
             serde_json::from_value(f["deposit"]["fact"]["fact"].clone()).unwrap();
         assert_eq!(
             super::deposit(&deposit, vault).unwrap(),
-            (1, 655149500968468480, 1000000)
+            // (The deposit's number, the account number of `alicesmith`, the units.)
+            (1, 655172430110654464, 1000000)
         );
         let completed: eth::ReceiptFact =
             serde_json::from_value(f["completed"]["fact"]["fact"].clone()).unwrap();

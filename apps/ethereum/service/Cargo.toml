@@ -16,8 +16,6 @@ psibase_macros.workspace = true
 psibase_service.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# An event's arguments are fields of a GraphQL object (the events' queries).
-async-graphql.workspace = true
 ethbridge-core = { path = "../core" }
 ethrelay-core = { path = "../../eth-relay/core" }
 ethrelay = { path = "../../eth-relay/service" }
