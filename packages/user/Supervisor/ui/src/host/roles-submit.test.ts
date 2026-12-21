@@ -98,6 +98,15 @@ describe("a legacy page's call while a role is in use: the decision", () => {
         t.say({ type: ROLES_ASK_REPLY, id: t.posted[0].id, role: "role", as: "larimerllc" });
         expect(await p).toEqual({ role: "role", as: "larimerllc" });
     });
+    it("no answer from the dock in time: said as SILENT, never as 'none' (the call's transaction is then neither signed nor pushed: supervisor.ts `entry`), and the frame stops listening", async () => {
+        // THE FAULT THIS HOLDS (#2935): a dock that says nothing taken for "no role", and the call signed as the person.
+        const t = doors();
+        const p = roleOfPage("union-vote", t.d);
+        expect(t.timers[0].ms).toBe(ROLE_ASK_MS);
+        t.timers[0].then();
+        expect(await p).toEqual({ role: "silent" });
+        expect(t.listening()).toBe(false);
+    });
     it("what the plugins added goes to the dock as the account told, and nothing added is no send", async () => {
         const t = doors();
         const p = handToDock("union-vote", [{ service: "union-vote", method: "vote", data: "0a01" }], "larimerllc", t.d);
@@ -150,6 +159,12 @@ describe("the role a page's call runs in, once the dock knows it (roleForCall)",
         const d = dock([{ role: "none" }]);
         expect(await roleForCall("union-vote", () => undefined, d.doors, d.ask)).toEqual({ role: "none" });
         expect([d.asked(), d.waits.length]).toEqual([1, 0]);
+    });
+    it("a dock that did not answer is not asked again: the call runs as 'silent' at once, and is not refused", async () => {
+        const d = dock([{ role: "silent" }]);
+        const refused: string[] = [];
+        expect(await roleForCall("union-vote", (w) => refused.push(w), d.doors, d.ask)).toEqual({ role: "silent" });
+        expect([d.asked(), d.waits.length, refused.length]).toEqual([1, 0, 0]);
     });
     it("BOUNDED, AND THE REFUSAL IS SAID TO THE CALLER: a dock that never knows is asked a set number of times, then the call is refused in words, once, and nothing runs", async () => {
         const d = dock([{ role: "unknown" }]);

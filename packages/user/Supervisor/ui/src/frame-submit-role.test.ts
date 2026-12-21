@@ -15,14 +15,14 @@
 // above this frame (the app's page and the dock's page).
 import type { Supervisor } from "@/supervisor";
 import { TestPlugin } from "@/test/test-plugin";
-import { CLIENT_PLUGIN_REQUEST } from "@psibase/common-lib/messaging";
+import { CLIENT_PLUGIN_REQUEST, FUNCTION_CALL_REQUEST, FUNCTION_CALL_RESPONSE } from "@psibase/common-lib/messaging";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { accountName, accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import type { HostTransaction } from "./host/consent";
 import { wasSent } from "./host/failure";
 import type { Legacy } from "./host/frame";
-import { ROLES_SUBMIT, ROLES_SUBMIT_REPLY, ROLE_ASK_MS } from "./host/roles-submit";
+import { ROLES_ASK, ROLES_ASK_REPLY, ROLES_SUBMIT, ROLES_SUBMIT_REPLY, ROLE_ASK_MS } from "./host/roles-submit";
 import { actionsOf, methodNumber, packSignedTransaction, packTransaction, transactionOfSigned } from "./host/transaction";
 
 vi.mock("./plugin/plugin-loader", () => ({
@@ -136,8 +136,10 @@ const hears = (data: unknown, origin: string, source: Window) => window.dispatch
  * THE DOCK'S PAGE, as Home answers the frame's question (Home ui/src/main.ts, the `ROLES_SUBMIT` listener): `says`,
  * for each question, the answers in order (none: it is silent). Each answer comes in a later turn, as a message does.
  */
-const dockSays = { answers: (_asked: any): object[] => [] };
+const dockSays = { answers: (_asked: any): object[] => [], word: undefined as object | undefined };
 const dock = aWindow((message) => {
+    // (A legacy page's frame asks before each call, `ROLES_ASK`: `word`, or nothing at all.)
+    if (message?.type === ROLES_ASK && dockSays.word) queueMicrotask(() => hears({ type: ROLES_ASK_REPLY, id: message.id, ...dockSays.word }, DOCK, dock.window));
     if (message?.type !== ROLES_SUBMIT) return;
     for (const answer of dockSays.answers(message)) queueMicrotask(() => hears({ type: ROLES_SUBMIT_REPLY, id: message.id, ...answer }, DOCK, dock.window));
 });
@@ -185,7 +187,8 @@ const played = (supervisor: Supervisor) => {
         plugin("host", "auth", () => "a-token"),
         plugin("transact", "admin", (method) => {
             if (method === "start-tx") added = [];
-            if (method === "finish-tx") {
+            // (As the real one: where nothing was added, nothing is signed and nothing is sent.)
+            if (method === "finish-tx" && added.length > 0) {
                 const signature = supervisor.sign(DIGEST, KEY);
                 const request = { uri: PUSH, method: "POST", headers: [], body: { tag: "bytes", val: packSignedTransaction(packTransaction(added, { expiration: 1_800_000_000n, refBlockSuffix: 7, flags: 0, refBlockIndex: 3 }, [{ service: n("verify-sig"), data: KEY }]), [signature]) } };
                 supervisor.checkOutgoing(request as never);
@@ -197,6 +200,15 @@ const played = (supervisor: Supervisor) => {
         plugin("transact", "plugin", (method, params) => {
             if (method === "add-action-to-transaction") added.push({ sender: entered.user, service: callerNow() ?? "", method: params[0] as string, data: params[1] as Uint8Array });
             return null;
+        }),
+        // THE APP'S OWN LEGACY PLUGIN, for a call of the older kind: `credit` adds an action of its service to the
+        // open transaction; `balance` only reads, and says whom the host tells it is signed in.
+        plugin(APP, "plugin", (method) => {
+            if (method === "credit") {
+                supervisor.call({ service: "transact", plugin: "plugin", intf: "api", method: "add-action-to-transaction", params: ["credit", new Uint8Array([1, 2, 3])] } as never);
+                return "credited";
+            }
+            return `${String(supervisor.call({ service: "host", plugin: "accounts", intf: "api", method: "get-current-user", params: [] } as never))}:17`;
         }),
     ];
     vi.spyOn(supervisor as unknown as { doPreload: () => Promise<void> }, "doPreload").mockImplementation(async function (this: Supervisor) {
@@ -297,6 +309,7 @@ beforeEach(() => {
     page.got.length = 0;
     waits.length = 0;
     dockSays.answers = () => [];
+    dockSays.word = undefined;
     for (const frame of Object.values(frames)) {
         frame.calls.length = 0;
         frame.pushed.length = 0;
@@ -474,6 +487,91 @@ describe.each([OLDER, HOST_ONLY])("%s: a client plugin's transaction of the page
             expect(await ended(frame().submit(DOCK, person, carried(), null))).toEqual({ receipt: { block: 0, floor: 0 } });
             expect(sent(frame())).toEqual([ownAs(person)]);
             expect(asked()).toEqual([]);
+            expect(waits).toEqual([]);
+        });
+    });
+});
+
+// ---------------------------------------------------------------------
+// A CALL OF THE OLDER KIND (the page's `supervisor.functionCall`; main.ts hands it to supervisor.ts `entry`). Its
+// transaction is made and signed inside the plugins, so the older frame asks the dock BEFORE the call whether the
+// page's app is used in a role (`ROLES_ASK`). The same hole by this door: where the dock did not answer, the call ran
+// as with no role and its transaction was signed with the person's key. Now the call still runs, and what it reads
+// is read as ever, but ITS TRANSACTION IS NEITHER SIGNED NOR PUSHED, and the page's call fails with the words that
+// nothing was sent.
+describe("the older frame (main.ts): a call of the older kind from the page", () => {
+    const frame = () => frames[OLDER];
+    let calls = 0;
+    /** The page calls its app's legacy plugin, as the page library posts it; resolves with what the page is answered. */
+    const called = (method: string) => {
+        const id = `call-${++calls}`;
+        hears({ type: FUNCTION_CALL_REQUEST, id, args: { service: APP, plugin: "plugin", intf: "api", method, params: [] } }, PAGE, page.window);
+        return { id, answer: () => page.got.find((g) => g.message?.type === FUNCTION_CALL_RESPONSE && g.message.id === id) };
+    };
+    const answered = (call: ReturnType<typeof called>) => vi.waitFor(() => expect(call.answer()).toBeDefined()).then(() => call.answer()!);
+    const pluginRan = () => frame().calls.filter((c) => c.plugin === `${APP}:plugin`).map((c) => c.method);
+    const questions = () => dock.got.filter((g) => g.message?.type === ROLES_ASK);
+    const creditAs = (person: string) => [[n(person), n(APP), methodNumber("credit")]];
+
+    describe.each(PEOPLE)("signed in under %s", (_kind, person) => {
+        beforeEach(() => void (entered.user = person));
+
+        it("UNDER THE DOCK, THE DOCK DOES NOT ANSWER IN TIME: the call runs, its transaction is neither signed nor pushed, and the page's call fails with the words that nothing was sent", async () => {
+            placed("under the dock");
+            const call = called("credit");
+            // The dock was asked for the page's app, and says nothing: the call waits, and no plugin runs meanwhile.
+            await vi.waitFor(() => expect(waits).toHaveLength(1));
+            expect(questions().map((g) => [g.to, g.message.app])).toEqual([[DOCK, APP]]);
+            expect(pluginRan()).toEqual([]);
+            // The time is up.
+            waits[0]();
+            const answer = await answered(call);
+            expect(answer.to).toBe(PAGE);
+            expect(answer.message.result).toMatchObject({ name: "PluginErrorObject", pluginId: { service: "host", plugin: "roles" }, message: "Nothing was sent: Home did not answer. Try again" });
+            // The plugin ran and added its action; the vault's frame was asked for no signature, and nothing left.
+            expect(pluginRan()).toEqual(["credit"]);
+            expect(signatures()).toEqual([]);
+            expect(sent(frame())).toEqual([]);
+            // Nothing was handed to the dock either: nobody said a role is in use.
+            expect(asked()).toEqual([]);
+        });
+
+        it("UNDER THE DOCK, THE DOCK DOES NOT ANSWER IN TIME, a call that only reads: answered as ever, and told the person as with no role", async () => {
+            placed("under the dock");
+            const call = called("balance");
+            await vi.waitFor(() => expect(waits).toHaveLength(1));
+            waits[0]();
+            expect((await answered(call)).message.result).toBe(`${person}:17`);
+            expect(sent(frame())).toEqual([]);
+        });
+
+        it("UNDER THE DOCK, NO ROLE IN USE (the dock's word): the call's transaction is signed and pushed as before, the person as sender", async () => {
+            placed("under the dock");
+            dockSays.word = { role: "none" };
+            expect((await answered(called("credit"))).message.result).toBe("credited");
+            expect(signatures()).toHaveLength(1);
+            expect(sent(frame())).toEqual([creditAs(person)]);
+            expect(questions()).toHaveLength(1);
+            expect(waits).toHaveLength(1);
+        });
+
+        it("UNDER THE DOCK, A ROLE IN USE (the dock's word): as before, what the plugins added is handed to the dock with the account told, nothing is signed here, and the call is answered by how the dock's send ended", async () => {
+            placed("under the dock");
+            dockSays.word = { role: "role", as: "team" };
+            dockSays.answers = () => [{ role: true }, { role: true, done: true, ok: true, result: "sent", words: "as team" }];
+            expect((await answered(called("credit"))).message.result).toBe("credited");
+            expect(asked().map((g) => [g.to, g.message.app, g.message.as, g.message.actions])).toEqual([[DOCK, APP, "team", [{ service: APP, method: "credit", data: "010203" }]]]);
+            expect(signatures()).toEqual([]);
+            expect(sent(frame())).toEqual([]);
+        });
+
+        it("AT THE PAGE'S OWN ADDRESS (no dock above it): signed and pushed as before; nobody is asked and nothing is waited for", async () => {
+            placed("at the page's own address");
+            expect((await answered(called("credit"))).message.result).toBe("credited");
+            expect(signatures()).toHaveLength(1);
+            expect(sent(frame())).toEqual([creditAs(person)]);
+            expect(page.got.filter((g) => g.message?.type === ROLES_ASK)).toEqual([]);
+            expect(questions()).toEqual([]);
             expect(waits).toEqual([]);
         });
     });

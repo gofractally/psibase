@@ -220,11 +220,13 @@ export const roleWord = (said: unknown): "none" | "role" | "unknown" => (said ==
 /**
  * Is `app` used in a role just now? "role": what its plugins send is the dock's to unwind. "none": no role, or the
  * app is the auth service of an account on the stack (it acts for the person). "unknown": the dock has a stack it
- * has not confirmed yet, or said something else: nothing is sent. No answer in time: "none" (a dock that does not
- * know roles).
+ * has not confirmed yet, or said something else: nothing is sent. "silent": NO ANSWER IN TIME. Whether a role is in
+ * use is then not known: the call runs (what it reads is the person's own, as ever) and NOTHING OF IT IS SIGNED OR
+ * PUSHED (../supervisor.ts `entry`), as for a client plugin's transaction under the dock (`frameSubmit`): the
+ * person's key signs there only on the dock's word that no role is in use (gofractally/psibase#2935).
  */
 /** What the dock answered a legacy page's frame: the word, and in a role the account its app is told (a rung of the stack). */
-export type RoleOfPage = { role: "none" | "unknown" } | { role: "role"; as: string | undefined };
+export type RoleOfPage = { role: "none" | "unknown" | "silent" } | { role: "role"; as: string | undefined };
 /** THE DECISION PART, read strictly from the dock's answer. (The account told is an account, by the tree's one rule for its name: it may begin with a digit.) */
 export const roleOfAnswer = (m: { role?: unknown; as?: unknown } | null | undefined): RoleOfPage => {
     const word = roleWord(m?.role);
@@ -242,7 +244,7 @@ export const roleOfPage = (app: string, doors: RoleDoors = dockDoors()): Promise
             const m = data as { type?: unknown; id?: unknown; role?: unknown; as?: unknown } | null;
             if (m && m.type === ROLES_ASK_REPLY && m.id === id) end(roleOfAnswer(m));
         });
-        const stopTimer = doors.timer(() => end({ role: "none" }), ROLE_ASK_MS);
+        const stopTimer = doors.timer(() => end({ role: "silent" }), ROLE_ASK_MS);
         doors.post({ type: ROLES_ASK, id, app });
     });
 

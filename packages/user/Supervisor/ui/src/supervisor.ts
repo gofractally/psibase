@@ -507,8 +507,13 @@ export class Supervisor implements AppInterface {
      * plugin's own, from the host's stack); NOTHING IS SIGNED (`sign` asks no vault and answers no signature of
      * anybody's) and NOTHING IS PUSHED (`checkOutgoing` stops the push). The noted actions are then handed to the
      * dock, which unwinds them through the stack, and the page's call is answered by how that ended.
+     *
+     * AND WHILE THE DOCK DID NOT SAY WHETHER A ROLE IS IN USE (`silent`: no answer in time; gofractally/psibase#2935).
+     * Under the dock the person's key signs for a page only on the dock's word that no role is in use: the call runs,
+     * what it reads is read as ever, and where its transaction would be signed and leave it is stopped the same way.
+     * Nothing is handed to anybody then: the page's call fails with the words that nothing was sent.
      */
-    private roleCapture: { actions: { service: string; method: string; data: string }[]; as: string | undefined; result?: any; stopped?: boolean } | undefined;
+    private roleCapture: { actions: { service: string; method: string; data: string }[]; as: string | undefined; silent?: true; result?: any; stopped?: boolean } | undefined;
 
     /** A call of the legacy kind made for the dock's page, in its turn, whose answer comes back here. A plugin's error is thrown as an Error with its words. */
     /** Whether the plugin of `service` is loaded and exports `method` of the roles hook: from its own list of exports, nothing is called or loaded. */
@@ -767,6 +772,7 @@ export class Supervisor implements AppInterface {
      */
     sign(msg: Uint8Array, publicKey: Uint8Array | string): Uint8Array {
         // IN A ROLE NOTHING IS SIGNED HERE: the vault is not asked, and what is handed back is no signature.
+        // (Nor where the dock did not say whether a role is in use: `roleCapture`.)
         if (this.roleCapture) return new Uint8Array(64);
         const der = typeof publicKey === "string" ? pemBody(publicKey) : publicKey;
         const transient = this.transientKeys.get(idOfPublic(der));
@@ -1615,6 +1621,7 @@ export class Supervisor implements AppInterface {
     // does not look, has not sent the checked transaction.
     checkOutgoing(req: HttpRequest): void {
         // IN A ROLE NOTHING IS PUSHED FROM HERE: the call ends where its transaction would leave.
+        // (Nor where the dock did not say whether a role is in use: `roleCapture`.)
         // AND FOR A CALL OF THIS FRAME'S OWN THAT ONLY ASKS (`ownReads`) NOTHING IS PUSHED AT ALL: refused.
         if (this.roleCapture || this.ownReads) {
             let at: string;
@@ -2341,7 +2348,9 @@ export class Supervisor implements AppInterface {
                 const refuse = (words: string) => window.parent.postMessage(buildFunctionCallResponse(id, new PluginErrorObject({ service: "host", plugin: "roles" }, words)), callerOrigin);
                 const role = app && app !== DOCK_APP && underDock() ? await (await import("./host/roles-submit")).roleForCall(app, refuse) : ({ role: "none" } as const);
                 if (!role) return;
-                this.roleCapture = role.role === "role" ? { actions: [], as: role.as } : undefined;
+                // (A DOCK THAT DID NOT ANSWER, "silent": the call runs, told what it is told with no role; its
+                // transaction is neither signed nor pushed. `roleCapture`.)
+                this.roleCapture = role.role === "role" ? { actions: [], as: role.as } : role.role === "silent" ? { actions: [], as: undefined, silent: true } : undefined;
                 this.legacyTold = role.role === "role" ? { as: role.as } : undefined;
                 // THE PAGE'S FLOOR (common-lib read-floor.ts: the block of the last event its plugin told it): what this
                 // call's plugins read is asked of that block or after. A page's own number, for its own call only.
@@ -2533,7 +2542,12 @@ export class Supervisor implements AppInterface {
         } catch (e) {
             let result: any;
             const capture = this.roleCapture;
-            if (capture?.stopped) {
+            if (capture?.stopped && capture.silent) {
+                // THE CALL'S TRANSACTION WAS STOPPED BECAUSE THE DOCK DID NOT SAY WHETHER A ROLE IS IN USE: nothing was
+                // signed, nothing left, and nothing is handed to anybody. The page is told so, as a role's refusal is.
+                this.roleCapture = undefined;
+                result = new PluginErrorObject({ service: "host", plugin: "roles" }, (await import("./host/roles-submit")).DOCK_SILENT);
+            } else if (capture?.stopped) {
                 // THE CALL'S TRANSACTION WAS STOPPED BECAUSE A ROLE IS IN USE: the dock unwinds what the plugins added,
                 // and the page is answered by how that ended (the call's own answer, or why nothing was sent).
                 this.roleCapture = undefined;
