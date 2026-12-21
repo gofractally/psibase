@@ -1076,12 +1076,17 @@ mod service {
                 refused: Some(text.to_string()),
                 ..Default::default()
             };
-            let mut world = Reader::new();
+            // AT THE TIME OF THE BLOCK THE QUERY ANSWERS AT: the clock step
+            // the order's own action would make first, in memory.
+            let mut world = Reader::at(now());
             let mut act = match Act::new(&mut world, o.market) {
                 Ok(act) => act,
                 Err(e) => return refused(e),
             };
             act.dry = true;
+            if let Err(e) = act.clock_step() {
+                return refused(e);
+            }
             let bp = act.m.bp;
             let back = math::back(buy, o.limit);
             let mut out = Quote {
@@ -1155,12 +1160,16 @@ mod service {
                 whole: false,
                 refused: Some(text.to_string()),
             };
-            let mut world = Reader::new();
+            // At the time of the block the query answers at, as `quote`.
+            let mut world = Reader::at(now());
             let mut act = match Act::new(&mut world, market) {
                 Ok(act) => act,
                 Err(e) => return refused(e, empty),
             };
             act.dry = true;
+            if let Err(e) = act.clock_step() {
+                return refused(e, empty);
+            }
             let before = Ratio {
                 quote: act.p.y,
                 base: act.p.x,

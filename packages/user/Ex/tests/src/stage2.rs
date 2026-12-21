@@ -346,6 +346,7 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
         let query = q["query"].as_str().unwrap();
         // The exit queue is a part this build does not have: not asked.
         if query.contains("{ queue {") {
+            println!("stage 2 vector: HELD TO THIS BUILD: the query `{query}` is not asked (the exit queue is not built)");
             continue;
         }
         let mut got = super::queries::ask(
@@ -357,6 +358,10 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
         let mut want = q["answer"].clone();
         // The parts BUILT are this build's own, not the model's.
         if let Some(built) = want.pointer_mut("/public/config/built") {
+            println!(
+                "stage 2 vector: HELD TO THIS BUILD: `config.built` is {} here, the vector says {built}",
+                two::part::BUILT
+            );
             *built = json!(two::part::BUILT);
         }
         // The clock's time is the chain's.
@@ -511,6 +516,83 @@ fn a_take_the_level_limit_ends_says_so() {
         (40_000_000, 2, 0),
         "{whole}"
     );
+}
+
+/// A DRY RUN (`quote`, `entry`) IS MADE AT THE TIME OF THE BLOCK IT ANSWERS
+/// AT: the market's clock is stepped to that time in memory first, as the
+/// action's own step would. `surcharge-buy`: bob's buys at 1,001 leave the
+/// pool far over the average, where a buy pays a surcharge; nothing happens
+/// for ten minutes; at 1,601 the vector's buy of 1,000,000 base pays the
+/// fee alone (100,723,932 and 100,825 on top), because the average has
+/// followed the pool. Here a quiet block passes at 1,601 and the query is
+/// asked: `quote` says the vector's figures of that buy, and `entry` says
+/// what `enterPool` then does in the next block.
+/// (Planted: a dry run reads the clock as the last action left it.)
+#[test]
+fn a_dry_run_is_made_at_the_time_of_the_block_it_answers_at() {
+    let vector = file("surcharge-buy");
+    let mut run = driver::setup(driver::fresh_chain(), &vector).unwrap();
+    assert_eq!(run.b.set_open(EX, two::part::BAND).refused, None);
+    run.b.chain.start_block();
+    let day = (run.b.now() / DAY + 1) * DAY;
+    let all = steps(&vector);
+    run.b.held = true;
+    for (time, played) in [(1000, 0..1), (1001, 1..4)] {
+        run.b
+            .chain
+            .start_block_at(BlockTime::from_ticks(day + time));
+        for step in &all[played] {
+            let sender = acct(step["sender"].as_str().unwrap());
+            let done = run.play(sender, step["action"].as_str().unwrap(), &step["args"]);
+            assert_eq!(done.refused, None);
+        }
+        run.b.chain.finish_block();
+    }
+    // Ten minutes in which nothing names the market, then a block.
+    run.b
+        .chain
+        .start_block_at(BlockTime::from_ticks(day + 1601));
+    run.b.chain.finish_block();
+    let pairs = "{ base quote }";
+    let said = super::queries::ask(
+        &run.b.chain,
+        None,
+        &format!("{{ public {{ quote(order: {{ market: 1, side: BUY, amount: 1000000, limit: {{ quote: 1000000, base: 1 }} }}, atLeast: 0) {{ base quote fee refused }} entry(market: 1, base: 0, quote: 100000000) {{ shares fee levels refused sold {pairs} bought {pairs} paidIn {pairs} returned {pairs} }} }} }}"),
+    )
+    .unwrap();
+    let (q, e) = (&said["public"]["quote"], &said["public"]["entry"]);
+    // The vector's own buy at 1,601 (its step 4).
+    let stated = &all[4]["expect"]["result"];
+    assert_eq!(num(&all[4]["time"]), 1601);
+    assert_eq!(q["refused"], Value::Null, "{q}");
+    for figure in ["base", "quote", "fee"] {
+        assert!(
+            same(&stated[figure], &q[figure]),
+            "{figure}: {q}, the vector {stated}"
+        );
+    }
+    // The entry: what the action does in the next block.
+    assert_eq!(e["refused"], Value::Null, "{e}");
+    run.b
+        .chain
+        .start_block_at(BlockTime::from_ticks(day + 1602));
+    let done = run.play(
+        acct("bob"),
+        "enterPool",
+        &json!({ "market": 1, "base": "0", "quote": "100000000", "atLeast": "0" }),
+    );
+    assert_eq!(done.refused, None);
+    run.b.chain.finish_block();
+    for figure in [
+        "shares", "sold", "bought", "fee", "paidIn", "returned", "levels",
+    ] {
+        assert!(
+            same(&done.result[figure], &e[figure]),
+            "{figure}: the entry said {e}, the action did {}",
+            done.result
+        );
+    }
+    assert!(num(&e["bought"]["base"]) > 0, "no conversion: {e}");
 }
 
 // One test per file of `vectors/stage2`: `stage2_<name>`.

@@ -14,6 +14,10 @@ const EX: AccountNumber = ex::Wrapper::SERVICE;
 
 #[derive(Default)]
 pub struct Reader {
+    /// The time the run is made at ([`Reader::at`]); 0: no time passes.
+    now: u32,
+    /// A clock stepped in memory to that time.
+    clocks: BTreeMap<u32, ClockRow>,
     config: Option<ConfigRow>,
     heads: BTreeMap<(u32, u8, u32), Option<LevelRow>>,
     /// A generation written, or removed (`None`).
@@ -26,6 +30,16 @@ impl Reader {
     pub fn new() -> Reader {
         Reader::default()
     }
+
+    /// A reader for a DRY RUN at the time `now`: the run's clock step is
+    /// made in memory, as the action's own would be in a block of that
+    /// time, and nothing is written.
+    pub fn at(now: u32) -> Reader {
+        Reader {
+            now,
+            ..Reader::default()
+        }
+    }
 }
 
 impl World for Reader {
@@ -37,7 +51,7 @@ impl World for Reader {
         AccountNumber::new(0)
     }
     fn now(&self) -> u32 {
-        0
+        self.now
     }
 
     fn config(&mut self) -> ConfigRow {
@@ -75,9 +89,14 @@ impl World for Reader {
     }
     fn put_params(&mut self, _: u32, _: &ex::MarginParams) {}
     fn clock(&mut self, market: u32) -> Option<ClockRow> {
-        ClockTable::with_service(EX).get_index_pk().get(&market)
+        match self.clocks.get(&market) {
+            Some(c) => Some(c.clone()),
+            None => ClockTable::with_service(EX).get_index_pk().get(&market),
+        }
     }
-    fn put_clock(&mut self, _: &ClockRow) {}
+    fn put_clock(&mut self, c: &ClockRow) {
+        self.clocks.insert(c.market, c.clone());
+    }
     fn surcharge(&mut self, market: u32) -> Option<SurchargeRow> {
         SurchargeTable::with_service(EX).get_index_pk().get(&market)
     }
