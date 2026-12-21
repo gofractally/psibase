@@ -106,6 +106,8 @@ const setup = (listeners?: (log: string[]) => Listener[]) => {
     /** What the host and its listeners are told, in order. */
     const log: string[] = [];
     const timers: { run: () => void; ms: number }[] = [];
+    /** Each state the socket told, in order. */
+    const states: string[] = [];
     /** What whoever is told of an ended subscription does in the same turn. */
     const then: { onEnded?: (sub: number) => void } = {};
     /** The node sends one message on the connection there is now. */
@@ -130,7 +132,7 @@ const setup = (listeners?: (log: string[]) => Listener[]) => {
             random: () => 0,
         },
         {
-            state: () => undefined,
+            state: (state) => void states.push(state.status),
             head: (block) => void log.push(`head ${block}`),
             answer: () => undefined,
             events: (sub, block, bodies) => void log.push(`plugin ${sub} ${block} ${bodies.map(told).join(",")}`),
@@ -155,7 +157,7 @@ const setup = (listeners?: (log: string[]) => Listener[]) => {
         read = log.length;
         return since;
     };
-    return { socket, made, log, next, timers, then, says, open, sent: () => made.at(-1)!.sent, emits: (block: number, ...events: Event[]) => made.at(-1)!.node.emits(block, ...events) };
+    return { socket, made, log, states, next, timers, then, says, open, sent: () => made.at(-1)!.sent, emits: (block: number, ...events: Event[]) => made.at(-1)!.node.emits(block, ...events) };
 };
 
 /** A listener of `transact`'s history event `applied`: a second listener of the service the block event is of. */
@@ -301,11 +303,12 @@ describe("a plugin's subscription to a service that has a listener", () => {
 });
 
 describe("at a node that has no place (1013), the listeners and the probe (events.ts, both halves of the top)", () => {
-    it("A PROBE'S ONE REQUEST IS THE LISTENERS' FILTERS, one for each service, and no query; one that comes to nothing tells no listener anything; and when the node says a probe is subscribed, each listener is heard from that block and what is subscribed to is asked then", () => {
+    it("A PROBE'S ONE REQUEST IS THE LISTENERS' FILTERS, one for each service, AND NO QUERY IS SENT ON A PROBE: not at its opening though one is held, and not when what the close ended is subscribed to again while it is open; one that comes to nothing tells no listener anything; and when the node says a probe is subscribed, each listener is heard from that block and what is subscribed to is asked then", () => {
         const s = setup();
         s.open(10);
         s.socket.subscribe(1, "tokens", "{ q }");
         expect(s.next()).toEqual(["files heard 10", "sites heard 10"]);
+        expect(s.states).toEqual(["connecting", "live"]);
         // The node has no place: the listeners are not heard, and the subscription ends.
         s.made[0].onclose!({ code: 1013, reason: "full" });
         expect(s.next()).toEqual(["files heard undefined", "sites heard undefined", "ended 1 no-place"]);
@@ -313,23 +316,33 @@ describe("at a node that has no place (1013), the listeners and the probe (event
         s.socket.subscribe(2, "tokens", "{ q }");
         expect(s.made.length).toBe(1);
         // THE PROBE, 30 s on: who this is and the listeners' filters, the block's among them. Nothing else.
+        const bare = [{ token: "the-token", subscribe: [BLOCKS, FILES, SITES] }];
         expect(s.timers.at(-1)!.ms).toBe(30_000);
         s.timers.at(-1)!.run();
         s.made[1].onopen!({});
-        expect(s.made[1].sent).toEqual([{ token: "the-token", subscribe: [BLOCKS, FILES, SITES] }]);
+        expect(s.made[1].sent).toEqual(bare);
+        // (Asked the same once more while the probe is open: held still, and the probe stays bare.)
+        s.socket.subscribe(3, "tokens", "{ q }");
+        expect(s.made[1].sent).toEqual(bare);
+        expect(s.next()).toEqual(["ended 2 host"]);
         // The node has no place for it either: nobody is told anything, and the next one is scheduled.
         const timers = s.timers.length;
         s.made[1].onclose!({ code: 1013, reason: "full" });
         expect(s.next()).toEqual([]);
         expect(s.timers.length).toBe(timers + 1);
-        // THE NEXT PROBE IS KEPT: the node's word is the answer to its first request, so each listener is heard from
-        // that block, and only now is the query asked.
+        // THE NEXT PROBE IS KEPT. Open and not yet subscribed, it has sent the same one request, nobody was told
+        // anything, and the state is as the close left it.
         s.timers.at(-1)!.run();
         s.made[2].onopen!({});
-        expect(s.made[2].sent.length).toBe(1);
+        expect(s.made[2].sent).toEqual(bare);
+        expect(s.next()).toEqual([]);
+        expect(s.states).toEqual(["connecting", "live", "not live"]);
+        // The node's word is the answer to that request: each listener is heard from its block, the state is live,
+        // and only now is the query asked.
         s.says("EventsSubscribed", { block: 30 });
         expect(s.next()).toEqual(["files heard 30", "sites heard 30"]);
-        expect(s.made[2].sent.slice(1).map((asked) => asked.query?.sub)).toEqual([2]);
+        expect(s.states).toEqual(["connecting", "live", "not live", "live"]);
+        expect(s.made[2].sent.slice(1).map((asked) => asked.query?.sub)).toEqual([3]);
         // (And their events come: under the node's number, as on any connection.)
         s.emits(31, event("ipfs", KIND_UI, 2n), headIs(31));
         expect(s.next()).toEqual(["files 31 ipfs/ui/2", "head 31"]);
@@ -346,14 +359,34 @@ describe("at a node that has no place (1013), the listeners and the probe (event
         s.made[1].onopen!({});
         s.socket.register(applied(s.log));
         expect(s.made[1].sent).toEqual([{ token: "the-token", subscribe: [BLOCKS, FILES, SITES] }, { subscribe: [BLOCKS_AND_APPLIED] }]);
+        // (Nobody was told anything by that, and the state is not live.)
+        expect(s.next()).toEqual([]);
+        expect(s.states.at(-1)).toBe("not live");
         // The node keeps the probe: those of its first request are heard, the query is asked, and the state is live.
         s.says("EventsSubscribed", { block: 30 });
         expect(s.next()).toEqual(["files heard 30", "sites heard 30"]);
+        expect(s.states.at(-1)).toBe("live");
         expect(s.made[1].sent.slice(2).map((asked) => asked.query?.sub)).toEqual([2]);
         // (Its answer to the listener's filter tells nobody a block; the listener's events come all the same.)
         s.says("EventsSubscribed", { block: 30 });
         s.emits(31, event("transact", KIND_HISTORY, APPLIED_BIT), headIs(31));
         expect(s.next()).toEqual(["applied 31 transact/history/2", "head 31"]);
+    });
+
+    it("NOTHING IS SAID BEFORE THE NODE'S WORD THAT THE CONNECTION IS SUBSCRIBED: not when it opens, and not when a query asked on it is answered (a node with no place answers, and then closes). The state is not `live` and no listener is told a block; and at that close no listener is told it is not heard, for none was", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onopen!({});
+        // (No probe: the listeners' filters, and then the query.)
+        expect(s.sent().map((asked) => Object.keys(asked))).toEqual([["token", "subscribe"], ["query"]]);
+        expect(s.next()).toEqual([]);
+        expect(s.states).toEqual(["connecting"]);
+        s.says("QueryResult", { sub: 1, block: 9, status: 200, body: new Uint8Array(0) });
+        expect(s.next()).toEqual([]);
+        expect(s.states).toEqual(["connecting"]);
+        s.made[0].onclose!({ code: 1013, reason: "full" });
+        expect(s.next()).toEqual(["ended 1 no-place"]);
+        expect(s.states).toEqual(["connecting", "not live"]);
     });
 });
 

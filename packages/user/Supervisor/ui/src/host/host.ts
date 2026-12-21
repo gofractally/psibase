@@ -737,7 +737,7 @@ export class ClientHost {
      * "Try again" pressed), or a page's window came to the front (`pageFront`: the frame's word). A plugin's own
      * call (`hostCall`) is none, whatever it asks. The event socket is told: where the node said it has no place
      * for this host (1013), it is asked its queries again THEN (events.ts `moment`), and no timer asks them (the
-     * socket's one timer there makes a bare probe, which asks nothing until the node keeps it): at once for a page
+     * socket's one timer there makes a bare probe, which asks no query until the node keeps it): at once for a page
      * that connected, which has nothing to show yet; for the others, which would only ask again what was asked,
      * not within the socket's floor. This host cannot see a press: a page that calls of its own accord is taken
      * for one, and the floor bounds what that can cause.

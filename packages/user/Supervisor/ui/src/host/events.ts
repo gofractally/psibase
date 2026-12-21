@@ -26,12 +26,16 @@
 // 1. A PROBE, on a timer (the owner, 2026-12-20: "bare probe that reads no
 //    app data"). 30 to 60 s after the node said it has no place (spread, so
 //    that those it turned away do not come back together) a BARE connection
-//    is made: it says who it is and asks for the block's subscription, and
-//    nothing else. Only when the node says that connection is subscribed
-//    (`EventsSubscribed`) is everything that is subscribed to asked on it,
-//    and the state is "live". A probe the node has no place for (1013), or
-//    that is lost on the way, asked nothing: nothing is ended, nobody is
-//    told, the state stays "not live", and the next probe is scheduled.
+//    is made: it says who it is and sends the filters of the host's own
+//    listeners (the one request every connection opens with: one filter for
+//    each service the host listens to, the block event's among them; see
+//    THE HOST'S OWN LISTENERS below), and NO QUERY. Only when the node says
+//    that connection is subscribed (`EventsSubscribed`) is everything that
+//    is subscribed to asked on it, the state "live", and a listener told
+//    from which block it is heard. A probe the node has no place for
+//    (1013), or that is lost on the way, asked no query: nothing is ended,
+//    nobody is told, the state stays "not live", and the next probe is
+//    scheduled.
 //
 // 2. A PERSON'S MOMENT, on no timer. Then the node IS asked, on a new
 //    connection and with everything subscribed to at its opening, so that
@@ -47,7 +51,7 @@
 //     asked. That floor is a BOUND on what such moments cause, not a wait
 //     that ends in anything: a moment inside it is dropped, and when it is
 //     over nothing happens until the next moment. (A probe's end does not
-//     move it: a probe asked nothing.)
+//     move it: a probe asked no query.)
 //   - NEVER for a subscription that asks again WHAT THE NODE WAS ASKED
 //     since it said it has no place: on the connection it closed saying so
 //     (whether the query was still subscribed to at the close or had been
@@ -83,13 +87,14 @@
 //   "connecting"  a connection is being made, or is made and the node has
 //                 not said yet that it is subscribed;
 //   "live"        THE NODE SAID THIS SOCKET IS SUBSCRIBED (`EventsSubscribed`,
-//                 its answer to the block's subscription, which every
-//                 connection asks first): events follow. An answer to a
-//                 query does not say so: a node at its limit answers too,
-//                 and then closes. A connection on which no query was
-//                 asked (the head alone) is live the same way: the block's
-//                 subscription is one, and a socket the node subscribed
-//                 stays subscribed for the queries asked on it later;
+//                 its answer to the listeners' filters, the block's among
+//                 them, which every connection sends first): events
+//                 follow. An answer to a query does not say so: a node at
+//                 its limit answers too, and then closes. A connection on
+//                 which no query was asked (the head and the host's other
+//                 listeners alone) is live the same way: their filters are
+//                 a subscription, and a socket the node subscribed stays
+//                 subscribed for the queries asked on it later;
 //   "stale"       the connection dropped: it is made again after the pause;
 //   "not live"    the node closed it for having no place (1013). It stays
 //                 so, through every probe and every attempt a moment
@@ -124,15 +129,15 @@
 //     subscription is over the merged filter is put back in its place
 //     instead of the service being unsubscribed.
 //
-// THEY ARE OF EVERY CONNECTION'S FIRST REQUEST, A PROBE'S TOO: "the block's
-// subscription" above is that request, the one filter of each service the
-// host listens to, the block event's among them. A filter of events is no
-// query: it reads no app data, and the node's word that the connection is
-// subscribed (`EventsSubscribed`, by which the state is "live" and a
-// listener is told from which block it is heard) is its answer to it. A
-// listener registered while a probe is open has its service's filter sent
-// on it like on any open connection: that is no query either, and no timer
-// caused it.
+// THEY ARE EVERY CONNECTION'S FIRST REQUEST, A PROBE'S TOO: the one filter
+// of each service the host listens to, the block event's among them. A
+// filter of events is no query: it reads no app data. The node's word that
+// the connection is subscribed (`EventsSubscribed`) is its answer to that
+// request, and NOTHING IS SAID BEFORE IT: not "live", and to no listener a
+// block it is heard from (`heard`). A listener registered while a probe is
+// open has its service's filter sent on it like on any open connection:
+// that is no query either, no timer caused it, and it is told a block with
+// the next connection.
 import { fullWaitMs } from "../node-full";
 import { failure } from "./failure";
 import { BLOCK_EVENT_BIT, type Codec, KIND_UI, eventOf } from "./codec";
@@ -251,10 +256,12 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
      */
     let noPlace: { at: number; reason: string } | undefined;
     /**
-     * THE CONNECTION UNDER WAY IS A PROBE: bare. Nothing but who this is and the block's subscription is sent on it
-     * until the node says it is subscribed (then everything wanted is asked, and it is a connection like any
-     * other) or a moment takes it over (`takeOver`). While it is set nothing is asked on the connection. Set for
-     * each connection as it is made (`connect`), and read only while there is one.
+     * THE CONNECTION UNDER WAY IS A PROBE: bare. Who this is and the listeners' filters (the request every connection
+     * opens with, the block's among them; and a service's filter again if a listener of it is registered meanwhile)
+     * are all that is sent on it, and NO QUERY, until the node says it is subscribed (then everything wanted is
+     * asked, and it is a connection like any other) or a moment takes it over (`takeOver`). While it is set no
+     * query is sent on the connection. Set for each connection as it is made (`connect`), and read only while
+     * there is one.
      */
     let probing = false;
     /** Counts the probes scheduled: a timer that is not the last one scheduled does nothing. */
@@ -369,7 +376,7 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         // (No listener is heard on a connection that is gone. A probe's were not told a block: it ends before the
         // node says it is subscribed, so this tells nobody anything there.)
         notHeard();
-        // A PROBE CAME TO NOTHING (the node has no place still, or the probe was lost on the way). It asked nothing:
+        // A PROBE CAME TO NOTHING (the node has no place still, or the probe was lost on the way). It asked no query:
         // nothing is ended, nobody is told, the floor is where it was, and the next one is scheduled.
         if (probe) return scheduleProbe();
         if (notLive) {
@@ -404,10 +411,10 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         }
         switch (message.type) {
             case "subscribed":
-                // THE NODE'S WORD THAT THIS SOCKET IS SUBSCRIBED: its answer to the block's subscription, which is
-                // the first thing asked on every connection (`opened`). Only now is the state "live". A socket the
-                // node has no place for is told nothing of the kind: its queries are answered (`result`, below) and
-                // it is closed with 1013, so an answer says nothing of whether events will follow.
+                // THE NODE'S WORD THAT THIS SOCKET IS SUBSCRIBED: its answer to the listeners' filters (the block's
+                // among them), which are the first thing sent on every connection (`opened`). Only now is the state
+                // "live". A socket the node has no place for is told nothing of the kind: its queries are answered
+                // (`result`, below) and it is closed with 1013, so an answer says nothing of whether events will follow.
                 if (!live) {
                     live = true;
                     failures = 0;
@@ -477,8 +484,9 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         return true;
     };
 
-    // A MOMENT, OR THE NODE'S WORD THAT IT IS SUBSCRIBED, ENDS A PROBE'S SILENCE: the connection under way is a
-    // connection like any other from here. What is subscribed to is asked on it now, or when it opens (`opened`).
+    // A MOMENT, OR THE NODE'S WORD THAT IT IS SUBSCRIBED, ENDS A PROBE'S HOLDING BACK OF THE QUERIES: the connection
+    // under way is a connection like any other from here. What is subscribed to is asked on it now, or when it
+    // opens (`opened`).
     const takeOver = () => {
         probing = false;
         if (open) for (const [sub, want] of wanted) sendQuery(sub, want);
@@ -517,7 +525,8 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
                 }),
             );
             for (const each of listeners) each.awaited = true;
-            // (A probe asks nothing more until the node says it is subscribed.)
+            // (A PROBE SENDS NO QUERY: the request above, the listeners' filters, is what it opens with, and what is
+            // subscribed to is asked when the node says it is subscribed, or a moment takes it over: `takeOver`.)
             if (!probing) for (const [sub, want] of wanted) sendQuery(sub, want);
         };
         mine.onopen = opened;
@@ -647,7 +656,7 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             } catch {
                 /* already gone */
             }
-            // (A PROBE that said the old token is let go like one that came to nothing: it asked nothing, so nothing
+            // (A PROBE that said the old token is let go like one that came to nothing: it asked no query, so nothing
             // is ended, and the next one says the new token.)
             if (probing) return lost(failure("lost", why), false);
             socket = undefined;
