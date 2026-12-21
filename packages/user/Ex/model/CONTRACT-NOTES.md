@@ -8979,3 +8979,154 @@ band's edge are now purchases three times in four (the price trends up, those wh
 come to their line), and one stream of the six ends by name again (seed 24, its step 909).
 The fault of two debts of one account (`MgOwesBoth`) is reported by the books' alarm or by
 the debt's units, whichever a stream meets first. The flavours before 4 are untouched.
+
+## 20 Dec, 18:14: MARGIN PART 3: THE DECLARED SHAPES (forced covers and no chase; only the shapes are built)
+
+Part 3 is the forced cover, and no chase after one (r4 section 6). `src/cover.rs` holds the
+types; this section the words. NOTHING OF IT RUNS YET: until the arithmetic lands, a state
+that needs a cover still answers part 2's `a cover is due and part 3 is not built`. The
+tested model ("T") is the same one, under `Params::r4()`.
+
+WHAT TRIGGERS A COVER, as T has it (`T/model/r4.rs` `apply_r4`, `r4_covers`; `T/model.rs`
+`step`, `catch_up_gap`). No keeper and no timer: a cover is made inside an action somebody
+sends anyway.
+1. WHICH ACTIONS: every action that names a market but an order's cancel (T: cancel and
+   move). First the market's clock step, at the first such action of a block: the average,
+   then interest second by second, and a step that comes to its line INSIDE the gap is
+   covered at that moment for the least that holds to the gap's end (cause 0); then the rate;
+   then the covers due at the new average, made before the exit queue's slice (cause 1).
+   Then the action is tried on a copy: the steps that would be past their line AFTER it are
+   covered FIRST, from the state as it stood, and then the action runs (cause 2). `poke` is
+   such an action and does nothing else.
+2. "DUE" is part 2's line (`margin::line_ok`, T `r4_failing_levels`): the step's collateral
+   against the pool's reserve of the token owed AT THE SLOW AVERAGE less all that is owed,
+   with the fee, the charge and the maintenance margin on top. Never the pool's own price,
+   never the limit. A cover that buys from the pool moves the average by the pool's own move
+   (T `TriggerRef::AverageWithCovers`), so one cover can make the next step due: hence rounds.
+3. THE SENDER is not stopped by a cover. A cover is never refused; all due covers are made
+   before the action's own effect, in at most `2 * stepsMax + 8` rounds (in part while more
+   than 4 rounds are left, then whole steps), and the action goes on. It is refused only for
+   itself: `under the maintenance margin` when it leaves a step of its own making past the
+   line.
+
+A COVER NEVER NEEDS A NEW STEP. T's cover in part puts what is left of a step back under the
+SAME step number with the exact ratio written on it; the whole cover removes the step. No
+cover is held to `stepsMax`, and the count of occupied steps never rises by one.
+
+HOW MUCH (the owner, 20 Dec: "it only has to sell enough to move the group into safety"):
+T's least cover. `n / 2^20` of every position on the due steps is covered, `n` the least for
+which the steps are back inside the line after the action (found by halving, 20 trials);
+raised so that at least `coverMin` atoms are bought. Where a cover in part cannot be made (T's
+six "partial:" refusals), the steps are covered whole.
+
+THE PARAMETERS, appended to `MarginParams` after part 2's fifteen (24th and 25th):
+| name | default | T |
+|---|---|---|
+| `coverMin` | 10,000 | `min_order` as `r4_least` reads it |
+| `chaseWindow` | 600 | `nochase_window`, seconds; 0: off |
+`penaltyPpm` (1,000) and `maintMarginPpm` (55,000) are part 2's. T's `min_cover` (on) and
+`trigger_ref` (the average, with covers) are not parameters here: they are how it is built.
+
+THE ROWS. One new row; no field is added to an old one.
+- `Chase` (T `NoChase`), keyed (market, token): `top`, `low` (the pool's price before and
+  after the cover, as the clock's `lq`: log2 of quote a base, Q32), `since`. `token` is the
+  token the cover bought from the pool, which is the token a trade back hands the pool.
+  Older than `chaseWindow` it says nothing.
+- `Step.ratio` (part 2 kept the field for this) is written by a cover in part.
+- `Position` is cut pro rata (`units`, `principal`, `cost`), as a payment cuts it.
+- `Debt.residual` of the token SOLD gains the cover's rounding (T's `residual` and
+  `surplus_dust` of that token), in whole atoms.
+- THE INDEX THE OWNER ASKED FOR ("an index that tracks debt/collatearl by account so we can
+  quickly find least collateralized"): the `Step` rows ARE that index. They are keyed
+  (market, token owed, step); a step is collateral a unit of debt, so the rows of a token
+  stand in the order of how well they are backed, and there are at most `stepsMax` (32) of
+  them. The cover tests each occupied step's own line: at most 64 rows read for a market,
+  no position scanned. (After a cover in part a step's written ratio stands above its
+  number's, so the lowest number is not always the least backed: the test reads the ratio,
+  not the number.) To find the people on a due step the service keeps `Position` under a
+  SECOND KEY (market, token owed, step, account): one range read. Its cost: one more index
+  entry written whenever a position is filed.
+
+FILING MEETS A WRITTEN RATIO (the coordinator's reading of point 4 of part 2's brief, 20 Dec;
+not the owner's words, not T's: there the borrower names the level and takes its ratio). A
+person is filed on the ladder's step for his collateral; where that step carries a written
+ratio above what he has, on the next one down that he reaches. His own action can so land on
+a new step and meet `too many steps`; a cover cannot. A vector shows it.
+
+THE EVENTS: 7, 13 and 15. The fixed order of one action becomes
+0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 3, 15, 10, 14, 5, 6, 17.
+- 7 `chaseChanged` (market, token, top, low, since), to everybody: the `Chase` row a cover
+  wrote. After 8, the clock it belongs to.
+- 13 `coverMade` (market, token, cause, time, bought, sold, fee, charge, fromPool, crossed,
+  partPpm, accounts), to everybody: one for each purchase a cover made (T `Batch`), in the
+  order made. `token` is the token owed, `bought` what was bought of it and paid back; `sold`
+  what it cost in the other token, the fee in it, the charge not; `charge` the 0.1%; `cause`
+  0, 1, 2 as above, `time` the moment (inside the gap for cause 0); `crossed` what the covers
+  of the other token paid of it in the same round (T crosses whole covers of both tokens at
+  the pool's price before them); `partPpm` 0 for whole steps. It names no step and no
+  account. A COVER IS NOT A `traded`: the tape shows it from this event (price `sold /
+  bought`), and the transfers of a cover name no trade.
+- 15 `covered` (account, market, token, sold, repaid, charge), TO THE ACCOUNT ONLY: one for
+  each position a cover touched. `sold`: atoms of the other token that left his margin row,
+  the charge in it; `repaid`: atoms of the token owed he owes less (what he owed before less
+  what he owes after, as the page shows both); `charge`: his part of the 0.1%, atoms of the
+  token sold. THE PAGE'S HISTORY ROW ("Forced cover: sold 0.021 BTC, repaid 1,328 USD, charge
+  ...") is this event; the charge is taken in the token sold, as T takes it, and the page may
+  say it in either token at the cover's own price `sold / repaid`.
+- 10 `positionChanged` FOLLOWS 15: its shape is part 2's, but it is now sent for every
+  account whose margin rows or position the action changed: each covered account once, in
+  the order of its first 15, then the sender if not among them. So the position left after a
+  cover is event 10's, absolute, and the picture keeps positions by 10 alone as before.
+- 8 `clockChanged` is sent when a cover moved the average; 11 `debtChanged`, 1, 2, 3, 4 as
+  ever for the rows a cover changed.
+ORDER AMONG ACCOUNTS: events 15 follow the covers as made; on one step, `Position`'s second
+key. The model's accounts are names and the service's are numbers: a vector with two people
+on one step is to be compared as the harness maps names, or as a set.
+
+THE ANSWERS: `take` and `placeLimit` gain `covers` (u32) AFTER `repaid`: how many events 13
+the action made before its own effect, in any mode. No other answer changes.
+
+THE READ FOR THE TRADER'S LINE: `coverLine(account, market)` answers, for one who owes,
+`token`, `at`, `inADay`, `dueAt`. `at` is the price at which some of his collateral is sold,
+given as the two reserves (base, quote) of a pool of the market's kept product standing at
+it; the reserve of the token owed is exact (the least at which his step passes `line_ok`,
+found by halving on that same test, interest up to the read's time counted), the other is
+the product over it. It is a price OF THE SLOW AVERAGE (event 8), not of the pool: the cover
+is due when the average passes it, falling for one who owes quote, rising for one who owes
+base. `inADay` is the same with a day's interest more at the stored rate: the per-day figure
+the page shows is the difference. `dueAt` is the chain time at which interest alone makes it
+due with the average, the pool and the rate standing (0: not within a year). No page works
+any of it out.
+
+NO CHASE (r4 section 6, the owner: "the market maker shouldn't follow a liquidation sell off
+immediately"). After a cover that bought from the pool, a trade back (one that hands the pool
+the token the cover bought) is held to the price before the cover, falling in a straight line
+to the pool's own over `chaseWindow`; the pool keeps the difference. T charges it as bands
+(`nc_sched`: 16 bands between the pool's reserve and its reserve at the standing price; a
+band pays the fee plus what brings its price to the standing one, at most 900,000 ppm), and a
+take pays the greater of it and the surcharge's band at every reserve; the part over the
+market's fee is booked as the surcharge is (part 1's pot, event 9, the take's `surcharge`).
+WHAT THE PAGE NEEDS FOR THE TRUE PRICE AFTER A COVER: the `Chase` row (event 7) and
+`chaseWindow`; the plugin's own copy of this arithmetic gives the quote. The take's answer
+says what was paid in `fee` and `surcharge` as it does today; nothing is added to it.
+
+THE TRANSFERS: one new `w`, `cover` ("Forced cover"), naming the market and nothing else:
+each covered account's margin row to the pool's row (what the cover took of its collateral);
+where the cover bought from resting orders, the pool's row to the market's PAID row (what the
+orders are paid) and each level's row to the pool's row (the token owed). A margin row is
+debited by an action not its owner's ONLY by a `cover` transfer.
+
+THE TEXTS. A cover gives no refusal to anybody. Part 2's `a cover is due and part 3 is not
+built` goes when the arithmetic lands. Two ALARMS (a failed test wherever met, never a
+figure): `fault: cover short` (T books a loss "a level's collateral did not pay its cover")
+and `fault: cover unsupplied` (T books a loss "the market could not supply the cover").
+
+NO DEFAULT is checked after every accepted action of every test, vector and stream (r4
+section 10, S2, as T's `s2_at_average` and `s2_liquidate_all` do it): with the pool set to
+the reserves the average gives it and no order left (nobody lends by order), and again with
+the pool and the orders as they stand, every step of both tokens covered whole at once is
+paid in full by its own collateral and supplied by the market.
+
+THE ORDER OF BUILDING: the covers with T's no chase off (the judge runs T with
+`nochase_window` 0 for those pieces: a parameter of T, T unchanged), then no chase as its own
+pieces, the judge then running T with its own window.
