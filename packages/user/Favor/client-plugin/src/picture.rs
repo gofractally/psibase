@@ -59,6 +59,15 @@
 //!   following begins (again), every part that may have missed an event,
 //!   or that events were folded into before, is read once.
 //!
+//! ONE TIE BEYOND THE TIES HELD. The ties are held up to a bound. Where a
+//! query asks for one tie by its key (`tie(peer, unit)`), that tie is not
+//! among those held and there are more than are held, the node is asked
+//! for that ONE tie, and it is held by itself ([`crate::held::Single`]):
+//! kept by the service's events as the others are, asked for again where
+//! the ties are (a new following, a read of the ties), and let go of when
+//! more than a bound of them were asked for. That the node says there is
+//! no such tie is held too, until an event for the key says otherwise.
+//!
 //! THE SUBSCRIPTION ([`follow`]). When it ends, for whatever reason, the
 //! plugin subscribes again AT ONCE and keeps no pause of its own: the host
 //! holds the next subscription until the node can be asked. Following
@@ -66,6 +75,7 @@
 
 use crate::answers;
 use crate::api;
+use crate::held::MAX_SINGLES;
 pub use crate::held::{account, Change, Ended, Entry, Name, Part, Reads, Request, Tie, TieKey};
 use crate::held::{entry_held, request_held, tie_held, Brought, Pending, State, Status};
 use favor_core::ui::FavorUi;
@@ -143,12 +153,16 @@ pub fn user_is(user: &str) {
 /// The latest block what is held of `selected` is as of.
 pub fn as_of(selected: &Reads) -> u32 {
     with(|s| {
-        selected
+        let parts = selected
             .parts
             .iter()
-            .map(|part| s.meta[*part as usize].block)
-            .max()
-            .unwrap_or(0)
+            .map(|part| s.meta[*part as usize].block);
+        let singles = selected
+            .singles
+            .keys()
+            .filter_map(|key| s.singles.get(key))
+            .map(|single| single.block);
+        parts.chain(singles).max().unwrap_or(0)
     })
 }
 
@@ -181,6 +195,13 @@ pub fn ties() -> (Vec<(TieKey, Tie)>, bool) {
 
 pub fn tie(key: TieKey) -> Option<Tie> {
     with(|s| s.ties.get(&key).copied())
+}
+
+/// The tie `key` that is held by itself, beyond the ties held, and noted
+/// as asked about now. None: it is not held. Some(None): the node said
+/// there is no such tie.
+pub fn single(key: TieKey) -> Option<Option<Tie>> {
+    with(|s| s.single(key))
 }
 
 /// The receiving setting, and whether quotes can be sealed.
@@ -254,6 +275,11 @@ pub fn stale(wanted: &Reads) {
     with(|s| {
         for part in &wanted.parts {
             s.meta[*part as usize].stale = true;
+        }
+        for key in wanted.singles.keys() {
+            if let Some(single) = s.singles.get_mut(key) {
+                single.stale = true;
+            }
         }
     })
 }
@@ -574,15 +600,110 @@ impl Drop for Asking {
     }
 }
 
+/// The single ties one task is asking the node for now. When the task
+/// ends, or is dropped where it waits, they are no longer being asked
+/// for, and whoever waits for them asks for itself.
+struct AskingSingles {
+    keys: Vec<(TieKey, String)>,
+}
+
+impl Drop for AskingSingles {
+    fn drop(&mut self) {
+        // (Not while the state is in use: see `Reader`'s drop.)
+        let _ = STATE.try_with(|s| {
+            if let Ok(mut s) = s.try_borrow_mut() {
+                for (key, _) in &self.keys {
+                    s.asking.remove(key);
+                }
+            }
+        });
+        let _ = READ.try_with(Signal::notify_all);
+    }
+}
+
+/// What a query fails with that asks for more single ties beyond the
+/// ties held than are held at a time.
+pub const TOO_MANY_SINGLE_TIES: &str =
+    "a query asks for more single ties beyond the ties held than are held at a time";
+
+/// Asks the node for each of these ties by its key, one request a tie,
+/// and holds what it says: the tie as of the answer's block, or that
+/// there is none. Whether anything held changed.
+async fn read_singles(keys: &[(TieKey, String)]) -> Result<bool> {
+    let epoch = with(|s| s.epoch);
+    let mut changed = false;
+    for (key, name) in keys {
+        let (data, block) = ask(answers::tie(name, key.0)).await?;
+        let mut names = Vec::new();
+        let tie = match answers::the_tie(&data)? {
+            None => None,
+            Some(row) => {
+                let (said, tie) = tie_held(&row, block, &mut names)
+                    .map_err(|why| Error::new(format!("the favor service's answer, tie: {why}")))?;
+                if said != *key {
+                    return Err(Error::new(format!(
+                        "the favor service's answer, tie: asked for the tie with {name}, it answered another"
+                    )));
+                }
+                Some(tie)
+            }
+        };
+        changed |= with(|s| {
+            if s.epoch != epoch {
+                return false;
+            }
+            s.names.extend(names);
+            s.take_single(*key, tie, block)
+        });
+    }
+    Ok(changed)
+}
+
 /// Has `wanted` held and not stale, asking the node for what is not (once,
 /// whoever else wants the same just now). Whether anything held changed.
 pub async fn ensure(wanted: &Reads) -> Result<bool> {
+    if wanted.singles.len() > MAX_SINGLES {
+        return Err(Error::new(TOO_MANY_SINGLE_TIES));
+    }
     let mut changed = false;
     let mut tries = 0;
+    let mut asked = 0;
     loop {
         let missing = to_read(wanted);
         if missing.is_empty() {
             return Ok(changed);
+        }
+        if missing.parts.is_empty() {
+            // The ties are held, and of the single ties asked for some
+            // are not: the node is asked for each that nobody is asking
+            // for now.
+            let read = READ.with(Signal::wait);
+            let keys: Vec<(TieKey, String)> = with(|s| {
+                let keys: Vec<(TieKey, String)> = missing
+                    .singles
+                    .iter()
+                    .filter(|(key, _)| !s.asking.contains_key(key))
+                    .map(|(key, name)| (*key, name.clone()))
+                    .collect();
+                s.asking.extend(keys.iter().map(|(key, _)| (*key, 0)));
+                keys
+            });
+            if keys.is_empty() {
+                read.await;
+                continue;
+            }
+            // (Noted as no longer asked for when this ends, however it ends.)
+            let asking = AskingSingles { keys };
+            asked += 1;
+            if asked > TRIES {
+                return Err(Error::new(
+                    "the node's answers were older than what it had said already",
+                ));
+            }
+            let result = read_singles(&asking.keys).await;
+            drop(asking);
+            changed |= result?;
+            continue;
         }
         // What another task is reading now is waited for, not read twice.
         let read = READ.with(Signal::wait);
@@ -722,6 +843,8 @@ fn begin_following(answered: u32) {
                 meta.stale = true;
             }
         }
+        // (The ties held by themselves, like the rest.)
+        s.singles_stale();
     });
 }
 

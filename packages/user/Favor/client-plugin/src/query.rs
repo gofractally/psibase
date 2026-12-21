@@ -100,38 +100,33 @@ impl Root {
         for change in picture::pending(Part::Ties) {
             // (It is pending whether or not there is a row to show it in.)
             self.pending.set(true);
-            let key = match &change {
-                Change::Extend { peer, unit, .. } | Change::Return { peer, unit, .. } => {
-                    (*unit, peer.value)
-                }
-                _ => continue,
+            let Some(key) = tie_changed(&change) else {
+                continue;
             };
             // A tie that is not held is not made here: what the other
             // side of a new tie is is the service's to say.
             let Some((_, tie, pending)) = rows.iter_mut().find(|(held, ..)| *held == key) else {
                 continue;
             };
-            match change {
-                Change::Extend {
-                    amount,
-                    fee_ppm,
-                    forwarding,
-                    ..
-                } => {
-                    tie.you_extend = amount;
-                    tie.your_fee_ppm = fee_ppm;
-                    tie.your_forwarding = forwarding;
-                }
-                Change::Return { amount, .. } => {
-                    tie.standing = tie
-                        .standing
-                        .saturating_sub(i64::try_from(amount).unwrap_or(i64::MAX));
-                }
-                _ => {}
-            }
+            lay_over(tie, &change);
             *pending = true;
         }
         (rows, more)
+    }
+
+    /// The tie `key` that is held by itself, beyond the ties held, with
+    /// the person's own pending changes over it and whether it has one.
+    /// None: it is not held (yet), or the node said there is no such tie.
+    fn single_now(&self, key: TieKey) -> Option<(picture::Tie, bool)> {
+        let mut tie = picture::single(key)??;
+        let mut pending = false;
+        for change in picture::pending(Part::Ties) {
+            if tie_changed(&change) == Some(key) {
+                lay_over(&mut tie, &change);
+                pending = true;
+            }
+        }
+        Some((tie, pending))
     }
 
     /// A tie as a view is given it. The four figures are
@@ -197,6 +192,38 @@ impl Root {
     }
 }
 
+/// The tie a pending change of the person's own shows in, if it shows in one.
+fn tie_changed(change: &Change) -> Option<TieKey> {
+    match change {
+        Change::Extend { peer, unit, .. } | Change::Return { peer, unit, .. } => {
+            Some((*unit, peer.value))
+        }
+        _ => None,
+    }
+}
+
+/// Lays a pending change of the person's own over the tie it shows in.
+fn lay_over(tie: &mut picture::Tie, change: &Change) {
+    match change {
+        Change::Extend {
+            amount,
+            fee_ppm,
+            forwarding,
+            ..
+        } => {
+            tie.you_extend = *amount;
+            tie.your_fee_ppm = *fee_ppm;
+            tie.your_forwarding = *forwarding;
+        }
+        Change::Return { amount, .. } => {
+            tie.standing = tie
+                .standing
+                .saturating_sub(i64::try_from(*amount).unwrap_or(i64::MAX));
+        }
+        _ => {}
+    }
+}
+
 // THE `///` LINES OF THE RESOLVERS BELOW ARE PUBLISHED: each is its field's
 // description for whoever reads this plugin's query schema. Notes on how
 // it is answered are `//`.
@@ -221,14 +248,29 @@ impl Root {
     /// signed in.
     fn tie(&self, peer: String, unit: u16) -> Result<Option<Tie>, String> {
         self.selects(Part::Ties)?;
-        let Some(peer) = picture::account(peer.trim().trim_start_matches('@')) else {
+        let name = peer.trim().trim_start_matches('@');
+        let Some(account) = picture::account(name) else {
             return Err(format!("{peer} is not an account's name"));
         };
-        let (rows, _) = self.ties_now();
-        Ok(rows
-            .iter()
-            .find(|(key, ..)| *key == (unit, peer.value))
-            .map(|(key, tie, pending)| self.tie_of(*key, tie, *pending)))
+        let key = (unit, account.value);
+        let (rows, more) = self.ties_now();
+        if let Some((key, tie, pending)) = rows.iter().find(|(held, ..)| *held == key) {
+            return Ok(Some(self.tie_of(*key, tie, *pending)));
+        }
+        // All the account's ties are held, and this is none of them.
+        if !more {
+            return Ok(None);
+        }
+        // There are more ties than are held: this one is asked for by
+        // itself. It is noted, and answered from what is held of it
+        // (nothing, for the moment, where the node was not asked yet).
+        self.reads
+            .borrow_mut()
+            .singles
+            .insert(key, name.to_string());
+        Ok(self
+            .single_now(key)
+            .map(|(tie, pending)| self.tie_of(key, &tie, pending)))
     }
 
     /// Your receiving setting, and whether the network is set up for

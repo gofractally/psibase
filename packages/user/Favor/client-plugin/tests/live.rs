@@ -20,6 +20,7 @@ const TIES: &str = "{ ties { rows { peer unit shownToYou shownByYou youExtend th
 const SETTINGS: &str = "{ settings { requestOnly routingReady pending } }";
 const REQUESTS: &str = "{ requests { rows { name unit amount from secret pending } more } }";
 const NOT_FOLLOWED: &str = "{ notFollowed { kind text } }";
+const TIE: &str = "query($peer: String!, $unit: Int!) { tie(peer: $peer, unit: $unit) { peer unit shownToYou shownByYou youExtend theyExtend pending } }";
 const HISTORY: &str = "query($first: Int) { history(first: $first) { rows { id kind peer amount from to earned memo pending } more } }";
 
 fn account(name: &str) -> AccountNumber {
@@ -890,4 +891,147 @@ fn a_change_applied_while_its_part_is_being_read_is_read_once_more() {
         assert_eq!((whole(&row["youExtend"]), item.block), (700, 41));
     }
     assert_eq!(host.reads.len(), 3, "{:?}", host.reads);
+}
+
+/// The names of `count` accounts, in the order the played node lists
+/// their ties.
+fn many(count: usize) -> Vec<String> {
+    let letter = |n: usize| char::from(b'a' + (n % 26) as u8);
+    (0..count)
+        .map(|n| format!("t{}{}{}", letter(n / 676), letter(n / 26), letter(n)))
+        .collect()
+}
+
+/// Fault caught: the account has more ties than the plugin holds, and
+/// `tie(peer, unit)` answers null for a real tie that is beyond those
+/// held. Such a tie is asked of the node by its key, once, and is then
+/// kept by the service's events like the others; that there is no such
+/// tie is held too, and not asked again each time the query is answered.
+#[test]
+fn a_tie_beyond_the_ties_held_is_asked_for_by_itself_and_follows_the_events() {
+    let mut host = Host::start();
+    let names = many(520);
+    for name in &names {
+        host.node.ties.push(tie_row(name, USD, 0, 100, 100));
+    }
+    // One beyond the 500 that are held: alice has shown it 30.
+    let far = names[510].as_str();
+    host.node.ties[510] = tie_row(far, USD, 30, 500, 200);
+    let tie = Prepared::new(TIE);
+    let asked = |peer: &str| tie.request(&json!({"peer": peer, "unit": USD}).to_string());
+    let page = host.open(asked(far));
+    let item = host.item(page);
+    let row = &tie.read(&item.answer)["data"]["tie"];
+    assert_eq!(row["peer"].as_str(), Some(far), "{row}");
+    assert_eq!(
+        (whole(&row["shownByYou"]), whole(&row["youExtend"])),
+        (30, 500)
+    );
+    assert_eq!((item.block, item.followed), (40, true));
+    // The ties, ten pages of them, and then that ONE tie by its key.
+    assert_eq!(host.reads.len(), 11, "{:?}", host.reads);
+    assert!(
+        host.reads[10].contains(&format!("tie(peer: \"{far}\", unit: 840)")),
+        "{}",
+        host.reads[10]
+    );
+    // One that is among those held is answered from them: nothing is asked.
+    let near = host.open(asked(&names[3]));
+    let row = &tie.read(&host.item(near).answer)["data"]["tie"];
+    assert_eq!(whole(&row["youExtend"]), 100);
+    assert_eq!(host.reads.len(), 11);
+
+    // The service says the far tie whole: it replaces what is held of it.
+    host.block(42, vec![said(extended(far, "alice", 900, 500, -30))]);
+    let item = host.item(page);
+    let row = &tie.read(&item.answer)["data"]["tie"];
+    assert_eq!(
+        (whole(&row["theyExtend"]), whole(&row["shownByYou"])),
+        (900, 30)
+    );
+    assert_eq!(item.block, 42);
+    // What moves over it is added, once.
+    host.block(43, vec![said(recorded(7, far, 20, None))]);
+    let row = &tie.read(&host.item(page).answer)["data"]["tie"];
+    assert_eq!(whole(&row["shownByYou"]), 50);
+    // NOTHING WAS READ for either.
+    assert_eq!(host.reads.len(), 11, "{:?}", host.reads);
+
+    // A key the node has no tie for: null, after one read.
+    let none = host.open(asked("nobody"));
+    assert!(tie.read(&host.item(none).answer)["data"]["tie"].is_null());
+    assert_eq!(host.reads.len(), 12, "{:?}", host.reads);
+    // The query is evaluated again (another tie changed, and the answer
+    // is as of that block now): the node is not asked again.
+    host.block(44, vec![said(recorded(8, far, 1, None))]);
+    assert_eq!(
+        whole(&tie.read(&host.item(page).answer)["data"]["tie"]["shownByYou"]),
+        51
+    );
+    let item = host.item(none);
+    assert!(tie.read(&item.answer)["data"]["tie"].is_null() && item.block == 44);
+    // Asked by a second query: from what is held, which is that there is none.
+    let again = host.open(asked("nobody"));
+    assert!(tie.read(&host.item(again).answer)["data"]["tie"].is_null());
+    assert_eq!(host.reads.len(), 12, "{:?}", host.reads);
+    // Until an event for that key says otherwise: the tie begins.
+    host.block(45, vec![said(extended("nobody", "alice", 77, 0, 0))]);
+    for query in [none, again] {
+        let row = &tie.read(&host.item(query).answer)["data"]["tie"];
+        assert_eq!(whole(&row["theyExtend"]), 77, "{row}");
+    }
+    assert_eq!(host.reads.len(), 12, "{:?}", host.reads);
+
+    // A new following: what is held may have missed a change, the single
+    // ties like the rest. The ties are read again (ten pages), and each
+    // single tie that is asked about is asked of the node again, once.
+    host.node.ties[510] = tie_row(far, USD, 75, 500, 900);
+    host.node.ties.push(tie_row("nobody", USD, 0, 0, 77));
+    host.node.block = 50;
+    host.end_subscription("lost");
+    let row = &tie.read(&host.items(page).pop().unwrap().answer)["data"]["tie"];
+    assert_eq!(whole(&row["shownByYou"]), 75);
+    assert_eq!(host.reads.len(), 12 + 10 + 2, "{:?}", &host.reads[12..]);
+}
+
+/// The single ties held are bounded: more than the bound of them asked
+/// for, the one asked about least recently is let go of, and is asked of
+/// the node again when it is next asked about. A query that asks for more
+/// at once than are held fails, with words.
+#[test]
+fn the_single_ties_held_are_bounded_and_the_least_recently_asked_is_let_go_of() {
+    let mut host = Host::start();
+    let names = many(600);
+    for name in &names {
+        host.node.ties.push(tie_row(name, USD, 0, 100, 100));
+    }
+    let tie = Prepared::new(TIE);
+    let asked = |peer: &str| tie.request(&json!({"peer": peer, "unit": USD}).to_string());
+    // 64 of those beyond the ties held, each asked for once.
+    for name in &names[500..564] {
+        let page = host.open(asked(name));
+        let row = &tie.read(&host.item(page).answer)["data"]["tie"];
+        assert_eq!(row["peer"].as_str(), Some(name.as_str()));
+        host.withdraw(page);
+    }
+    assert_eq!(host.reads.len(), 10 + 64);
+    // The first of them again: held, not asked.
+    let page = host.open(asked(&names[500]));
+    host.item(page);
+    host.withdraw(page);
+    assert_eq!(host.reads.len(), 10 + 64);
+    // A 65th: the one asked about least recently (the second) is let go
+    // of. The first, asked about since, is still held; the second is
+    // asked of the node again.
+    let page = host.open(asked(&names[564]));
+    host.item(page);
+    host.withdraw(page);
+    assert_eq!(host.reads.len(), 10 + 65);
+    let page = host.open(asked(&names[500]));
+    host.item(page);
+    host.withdraw(page);
+    assert_eq!(host.reads.len(), 10 + 65);
+    let page = host.open(asked(&names[501]));
+    host.item(page);
+    assert_eq!(host.reads.len(), 10 + 66, "{:?}", &host.reads[10..]);
 }

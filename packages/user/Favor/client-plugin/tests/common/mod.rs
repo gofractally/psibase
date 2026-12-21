@@ -225,6 +225,23 @@ impl Host {
         if let Some(args) = asked(query, "people") {
             data.insert("people".into(), connection(&self.node.ties, args));
         }
+        // (One tie by its key: the row, or null where there is none.)
+        if let Some(args) = asked(query, "tie") {
+            let peer = args
+                .split("peer: \"")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .unwrap_or_else(|| panic!("the plugin read {query}"));
+            let unit: u64 = args
+                .split("unit: ")
+                .nth(1)
+                .and_then(|rest| rest.trim().parse().ok())
+                .unwrap_or_else(|| panic!("the plugin read {query}"));
+            let row = self.node.ties.iter().find(|row| {
+                row["peer"].as_str() == Some(peer) && row["unit"].as_u64() == Some(unit)
+            });
+            data.insert("tie".into(), row.cloned().unwrap_or(Value::Null));
+        }
         if asked(query, "settings").is_some() {
             data.insert(
                 "settings".into(),

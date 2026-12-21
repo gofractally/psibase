@@ -25,17 +25,20 @@ pub enum Part {
 
 pub const PARTS: [Part; 4] = [Part::Ties, Part::Settings, Part::Requests, Part::History];
 
-/// What a run of a query selected: the parts, and how many history
-/// entries (the newest).
+/// What a run of a query selected: the parts, how many history entries
+/// (the newest), and the single ties it asked for that are not among the
+/// ties held while there are more than are held ([`Single`]): each by its
+/// key, with the peer's name as the query gave it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reads {
     pub parts: BTreeSet<Part>,
     pub history: usize,
+    pub singles: BTreeMap<TieKey, String>,
 }
 
 impl Reads {
     pub fn is_empty(&self) -> bool {
-        self.parts.is_empty()
+        self.parts.is_empty() && self.singles.is_empty()
     }
 }
 
@@ -73,6 +76,41 @@ pub struct Tie {
     /// the one it was read at, or the block of the last event put into it
     /// (more of that block may follow).
     pub events_from: u32,
+}
+
+/// How many single ties are held beyond the ties held ([`Single`]).
+pub const MAX_SINGLES: usize = 64;
+
+/// ONE TIE THAT WAS ASKED FOR BY ITSELF: the account has more ties than
+/// are held ([`State::ties_more`]), and this one is not among those. The
+/// node was asked for it by its key, once, and it is kept as the others
+/// are, by the service's events: an `Extended` for its key replaces it,
+/// what moves over it is added to it. At most [`MAX_SINGLES`] are held;
+/// the one asked about least recently is let go of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Single {
+    /// The tie. None: THE NODE SAID THERE IS NO SUCH TIE, which is held
+    /// too (the node is not asked again each time the query is answered)
+    /// until an event for the key says otherwise.
+    pub tie: Option<Tie>,
+    /// Of a tie that is none: the first block whose events are not in the
+    /// node's word that there is none. (A tie that is there says its own,
+    /// [`Tie::events_from`].)
+    pub none_from: u32,
+    /// The latest block it is as of: the read's, or a later event's.
+    pub block: u32,
+    /// It may have missed a change: the node is asked for it again before
+    /// it is next answered from.
+    pub stale: bool,
+    /// When it was last asked about, in the order of [`State::next`].
+    pub asked: u64,
+}
+
+impl Single {
+    /// The first block whose events are not in it.
+    pub fn events_from(&self) -> u32 {
+        self.tie.map_or(self.none_from, |tie| tie.events_from)
+    }
 }
 
 /// A request as it is held: one the chain lists (it can be used, or it
@@ -255,6 +293,13 @@ pub struct State {
     pub epoch: u64,
     pub ties: BTreeMap<TieKey, Tie>,
     pub ties_more: bool,
+    /// The ties asked for by themselves, beyond those held. Never one
+    /// that is among `ties`.
+    pub singles: BTreeMap<TieKey, Single>,
+    /// The single ties the node is being asked for now, each with the
+    /// block of the latest event about its key that was heard meanwhile
+    /// (0: none; the greatest there is: asked again whatever comes).
+    pub asking: BTreeMap<TieKey, u32>,
     pub request_only: bool,
     pub ready: bool,
     pub requests: BTreeMap<Name, Request>,
@@ -429,6 +474,81 @@ impl State {
         if self.reading.contains(&part) {
             self.missed.insert(part);
         }
+        if part == Part::Ties {
+            self.singles_stale();
+        }
+    }
+
+    /// The single ties may have missed a change, as the ties may have:
+    /// each is asked for again before it is next answered from, and one
+    /// the node is being asked for now is asked for once more.
+    pub fn singles_stale(&mut self) {
+        for single in self.singles.values_mut() {
+            single.stale = true;
+        }
+        for heard in self.asking.values_mut() {
+            *heard = u32::MAX;
+        }
+    }
+
+    /// Whether the node is to be asked for the tie `key` by itself: the
+    /// ties are held, there are more than are held, this one is not among
+    /// them, and it is not held as a single tie (or that one is stale).
+    pub fn single_needed(&self, key: TieKey) -> bool {
+        !self.needs_whole(Part::Ties)
+            && self.ties_more
+            && !self.ties.contains_key(&key)
+            && self.singles.get(&key).is_none_or(|single| single.stale)
+    }
+
+    /// The single tie `key` as it is held, and noted as asked about now.
+    /// None: it is not held. Some(None): the node said there is none.
+    pub fn single(&mut self, key: TieKey) -> Option<Option<Tie>> {
+        self.next += 1;
+        let asked = self.next;
+        self.singles.get_mut(&key).map(|single| {
+            single.asked = asked;
+            single.tie
+        })
+    }
+
+    /// Puts what the node answered of the one tie `key` at `block` (none:
+    /// there is no such tie) into what is held. Whether anything held
+    /// changed. Where an event about the key of a later block was heard
+    /// while the node was asked, the answer is held and asked for again.
+    pub fn take_single(&mut self, key: TieKey, tie: Option<Tie>, block: u32) -> bool {
+        let heard = self.asking.remove(&key).unwrap_or(0);
+        // The ties themselves hold it now (an event began it, they were
+        // read again), or all of them are held: theirs is the answer.
+        if self.needs_whole(Part::Ties) || !self.ties_more || self.ties.contains_key(&key) {
+            return self.singles.remove(&key).is_some();
+        }
+        self.next += 1;
+        let single = Single {
+            tie,
+            none_from: block + 1,
+            block,
+            stale: heard > block,
+            asked: self.next,
+        };
+        let before = self.singles.insert(key, single);
+        // (The one asked about least recently is let go of.)
+        while self.singles.len() > MAX_SINGLES {
+            let oldest = self
+                .singles
+                .iter()
+                .min_by_key(|(_, single)| single.asked)
+                .map(|(key, _)| *key);
+            let Some(oldest) = oldest else { break };
+            self.singles.remove(&oldest);
+        }
+        let figures = |tie: Option<Tie>| {
+            tie.map(|tie| Tie {
+                events_from: 0,
+                ..tie
+            })
+        };
+        before.is_none_or(|before| figures(before.tie) != figures(tie))
     }
 
     pub fn needs_whole(&self, part: Part) -> bool {
@@ -447,6 +567,13 @@ impl State {
                 .copied()
                 .collect(),
             history: wanted.history,
+            // (Which ties are beyond those held is known once those are.)
+            singles: wanted
+                .singles
+                .iter()
+                .filter(|(key, _)| self.single_needed(**key))
+                .map(|(key, name)| (*key, name.clone()))
+                .collect(),
         }
     }
 
@@ -511,6 +638,14 @@ impl State {
                     changed |= self.ties != rows || self.ties_more != more;
                     self.ties = rows;
                     self.ties_more = more;
+                    // The single ties: one that is among the ties now (or
+                    // all, where all ties are held) is theirs to answer;
+                    // the rest may have missed what made the ties be read
+                    // again, and are asked for again when asked about.
+                    let (ties, all) = (&self.ties, !more);
+                    self.singles
+                        .retain(|key, _| !all && !ties.contains_key(key));
+                    self.singles_stale();
                 }
                 Brought::Settings {
                     request_only,
@@ -594,15 +729,44 @@ impl State {
         changed
     }
 
+    /// An event about the tie `key` of `block` is heard: noted where the
+    /// node is being asked for that one tie now (its answer may be of an
+    /// earlier block).
+    fn heard_of(&mut self, key: TieKey, block: u32) {
+        if let Some(heard) = self.asking.get_mut(&key) {
+            *heard = (*heard).max(block);
+        }
+    }
+
     /// Adds what moved to the tie with `peer`, once: a tie that is held
-    /// and is as of an earlier block. A tie that is not held is not made
-    /// by what moved (its two sides are not in the event).
+    /// (among the ties, or as a single tie) and is as of an earlier
+    /// block. A tie that is not held is not made by what moved (its two
+    /// sides are not in the event).
     pub fn moved(&mut self, unit: u16, peer: AccountNumber, by: i64, block: u32) -> bool {
-        let Some(tie) = self
-            .ties
-            .get_mut(&(unit, peer.value))
-            .filter(|tie| block >= tie.events_from)
-        else {
+        let key = (unit, peer.value);
+        self.heard_of(key, block);
+        let tie = match self.ties.get_mut(&key) {
+            Some(tie) => Some(tie),
+            None => match self.singles.get_mut(&key) {
+                Some(single) if single.tie.is_some() => {
+                    if block >= single.events_from() {
+                        single.block = single.block.max(block);
+                    }
+                    single.tie.as_mut()
+                }
+                Some(single) => {
+                    // Something moved over a tie the node said is not
+                    // there: it is there now, and how it stands is the
+                    // node's to say.
+                    if block >= single.none_from {
+                        single.stale = true;
+                    }
+                    None
+                }
+                None => None,
+            },
+        };
+        let Some(tie) = tie.filter(|tie| block >= tie.events_from) else {
             return false;
         };
         tie.standing = tie.standing.saturating_add(by);
@@ -664,10 +828,15 @@ impl State {
                     return false;
                 }
                 let key = (unit.0, if mine { to.value } else { by.value });
+                self.heard_of(key, block);
                 if self
                     .ties
                     .get(&key)
                     .is_some_and(|tie| block < tie.events_from)
+                    || self
+                        .singles
+                        .get(&key)
+                        .is_some_and(|single| block < single.events_from())
                 {
                     return false;
                 }
@@ -697,7 +866,15 @@ impl State {
                     },
                     events_from: block,
                 };
-                let before = self.ties.insert(key, tie);
+                // (A tie held by itself, beyond the ties held, is
+                // replaced where it is held.)
+                let before = match self.singles.get_mut(&key) {
+                    Some(single) => {
+                        single.block = single.block.max(block);
+                        single.tie.replace(tie)
+                    }
+                    None => self.ties.insert(key, tie),
+                };
                 before.is_none_or(|before| {
                     Tie {
                         events_from: block,
@@ -1172,6 +1349,117 @@ mod tests {
         assert!(s.waiting.is_empty());
         let meta = s.meta[Part::Ties as usize];
         assert_eq!((meta.read_at, meta.block, meta.stale), (13, 14, false));
+    }
+
+    /// A tie held by itself, beyond the ties held: asked of the node
+    /// once, kept by the events as the others are, and asked for again
+    /// only where it may have missed one.
+    #[test]
+    fn a_single_tie_is_kept_by_the_events_and_asked_again_where_it_may_have_missed_one() {
+        let mut s = held(10);
+        let key = (USD, BOB.value);
+        let row = |standing: i64, read_at: u32| Tie {
+            you_extend: 500,
+            they_extend: 7,
+            standing,
+            events_from: read_at + 1,
+            ..Tie::default()
+        };
+        // All the ties are held: no tie is asked for by itself.
+        assert!(!s.single_needed(key));
+        s.ties_more = true;
+        assert!(s.single_needed(key));
+        s.asking.insert(key, 0);
+        assert!(s.take_single(key, Some(row(10, 20)), 20));
+        assert!(!s.single_needed(key) && s.asking.is_empty());
+        // An event of a block the answer had is not added; a later one
+        // is, once; the tie said whole replaces it.
+        assert!(!s.apply(Part::Ties, &recorded(5, Some((BOB, 9)), None), 20));
+        assert!(s.apply(Part::Ties, &recorded(6, Some((BOB, 5)), None), 21));
+        assert_eq!(s.single(key).unwrap().unwrap().standing, 15);
+        assert!(s.hears(&extended(ME, BOB, 900, 40), 22));
+        let tie = s.single(key).unwrap().unwrap();
+        assert_eq!((tie.you_extend, tie.standing), (900, 40));
+        // (It is not put among the ties: it is held where it was.)
+        assert!(s.ties.is_empty() && s.singles[&key].block == 22);
+        assert!(!s.single_needed(key));
+        // Heard while the node is asked for it again, of a later block
+        // than the node's answer: the answer is held, and asked for again.
+        s.asking.insert(key, 0);
+        s.hears(&recorded(7, Some((BOB, 1)), None), 25);
+        s.take_single(key, Some(row(40, 23)), 23);
+        assert!(s.single_needed(key));
+        // Of a block the answer has: it is not asked for again.
+        s.asking.insert(key, 0);
+        s.hears(&recorded(8, Some((BOB, 1)), None), 26);
+        s.take_single(key, Some(row(42, 26)), 26);
+        assert!(!s.single_needed(key));
+        assert_eq!(s.single(key).unwrap().unwrap().standing, 42);
+
+        // The node said there is no such tie: that is held, and not asked
+        // again, until an event for the key says otherwise.
+        let none = (USD, CAROL.value);
+        s.asking.insert(none, 0);
+        assert!(s.take_single(none, None, 26));
+        assert_eq!(s.single(none), Some(None));
+        assert!(!s.single_needed(none));
+        // Something moved over it: it is there now, and how it stands is
+        // the node's to say.
+        assert!(!s.apply(Part::Ties, &recorded(9, Some((CAROL, 3)), None), 27));
+        assert!(s.single_needed(none));
+        s.asking.insert(none, 0);
+        s.take_single(none, None, 27);
+        // The tie said whole: held from the event alone.
+        assert!(s.hears(&extended(CAROL, ME, 77, 0), 28));
+        assert_eq!(s.single(none).unwrap().unwrap().they_extend, 77);
+        assert!(!s.single_needed(none));
+
+        // What makes the ties be read again makes these be asked again;
+        // one that is being asked for now is asked for once more.
+        s.asking.insert(none, 0);
+        s.mark(Part::Ties);
+        assert!(s.singles.values().all(|single| single.stale));
+        assert_eq!(s.asking[&none], u32::MAX);
+        // The ties are read: a single tie that is among them now is
+        // theirs; the rest stay, to be asked for again.
+        assert!(s.take(
+            vec![Brought::Ties {
+                rows: vec![(key, row(42, 30))],
+                more: true,
+            }],
+            (30, 30),
+        ));
+        assert!(!s.singles.contains_key(&key) && s.singles.contains_key(&none));
+        assert!(s.single_needed(none) && !s.single_needed(key));
+        // An answer that was on its way meanwhile is held, and asked for again.
+        s.take_single(none, None, 29);
+        assert!(s.single_needed(none));
+        // All the ties are held: none is held by itself.
+        s.take(
+            vec![Brought::Ties {
+                rows: vec![(key, row(42, 31))],
+                more: false,
+            }],
+            (31, 31),
+        );
+        assert!(s.singles.is_empty() && !s.single_needed(none));
+    }
+
+    /// At most [`MAX_SINGLES`] single ties are held: the one asked about
+    /// least recently is let go of.
+    #[test]
+    fn the_single_tie_asked_about_least_recently_is_let_go_of() {
+        let mut s = held(10);
+        s.ties_more = true;
+        for peer in 1..=MAX_SINGLES as u64 {
+            s.take_single((USD, peer), None, 20);
+        }
+        assert_eq!(s.singles.len(), MAX_SINGLES);
+        // The first is asked about; then one more is held.
+        assert_eq!(s.single((USD, 1)), Some(None));
+        s.take_single((USD, 1000), None, 20);
+        assert_eq!(s.singles.len(), MAX_SINGLES);
+        assert!(s.singles.contains_key(&(USD, 1)) && !s.singles.contains_key(&(USD, 2)));
     }
 
     #[test]
