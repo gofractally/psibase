@@ -97,13 +97,13 @@ fn long_drawing() -> String {
 /// - 7 `gold` of a hashed issuer whose spelling the host has: accepted.
 ///   A png.
 /// - 8 `silver` of a hashed issuer whose spelling the host has NOT:
-///   accepted. A drawing.
+///   accepted. A drawing (read like any other: by its content id).
 /// - 9 `bob.pts`: what bob keeps for her. Not accepted. A drawing.
 /// - 2 `carol.tin`: accepted. No icon.
 /// - 10 `carol.bad`: accepted. A file that begins as a drawing and has a
 ///   script in it.
-/// - 11 `carol.swap`: accepted. Its icon is one drawing's id; the file at
-///   its path in carol's files is ANOTHER drawing.
+/// - 11 `carol.swap`: accepted. Its icon is one drawing's id; what the
+///   Files plugin answers for it is ANOTHER drawing.
 /// - 12 `carol.long`: accepted. A drawing of more than 16 KiB.
 ///
 /// And, in none of her rows: 3 `alice.own`, which she ISSUES (a drawing),
@@ -255,30 +255,51 @@ impl Open {
 }
 
 /// THE FILES THE WALLET ASKED THE FILES APP'S PLUGIN FOR since this was
-/// last asked: whose files, the path in the wallet's folder of them, and
-/// the request. Nothing else is asked of any app's plugin for a coin.
-fn files_asked() -> Vec<(String, String, u64)> {
-    asked_of_apps("app_read_of")
+/// last asked: each by its content id, and the request. Nothing else is
+/// asked of any app's plugin for a coin, and nothing in the question
+/// names an account or a path.
+fn files_asked() -> Vec<(Vec<u8>, u64)> {
+    asked_of_apps("app_read_id")
         .into_iter()
         .map(|e: Envelope| {
             assert_eq!(e.to, "ipfs", "the Files app's plugin and no other: {e:?}");
-            let (account, path): (String, String) =
-                psio::from_pssz(&e.body).expect("an account and a path");
-            // THE ACCOUNT AND THE PATH AND NOT A BYTE MORE.
-            assert_eq!(e.body, psio::to_pssz(&(account.clone(), path.clone())));
+            let (id, most): ([u8; 36], u32) =
+                psio::from_pssz(&e.body).expect("a content id and the most bytes");
+            // THE ID AND THE BOUND AND NOT A BYTE MORE.
+            assert_eq!(e.body, psio::to_pssz(&(id, most)));
+            // NO MORE THAN AN ICON'S SIZE IS ASKED FOR: of a larger file
+            // the Files plugin fetches no byte.
+            assert_eq!(most, 32_768, "{e:?}");
             // (A task of the wallet's own: no view's call waits for it.)
             assert_eq!(e.on_behalf_of, None, "{e:?}");
-            (account, path, e.request)
+            (id.to_vec(), e.request)
         })
         .collect()
 }
 
-fn request_of(asked: &[(String, String, u64)], path: &str) -> u64 {
+/// The file each of alice's tokens NAMES as its picture (`alices`, and 3
+/// as the node answers it), for the tokens whose picture is read.
+fn named(token: u32) -> Vec<u8> {
+    match token {
+        1 => drawing_of("111").into_bytes(),
+        3 => drawing_of("333").into_bytes(),
+        7 => PNG.to_vec(),
+        8 => drawing_of("888").into_bytes(),
+        10 => SCRIPTED.as_bytes().to_vec(),
+        11 => drawing_of("aaa").into_bytes(),
+        12 => long_drawing().into_bytes(),
+        other => panic!("token {other} names no picture that is read"),
+    }
+}
+
+/// The request that asked for the picture `token` names.
+fn request_of(asked: &[(Vec<u8>, u64)], token: u32) -> u64 {
+    let id = id_of(&named(token)).0;
     asked
         .iter()
-        .find(|(_, at, _)| at == path)
-        .unwrap_or_else(|| panic!("the file {path} was asked for: {asked:?}"))
-        .2
+        .find(|(asked, _)| *asked == id)
+        .unwrap_or_else(|| panic!("the picture of token {token} was asked for: {asked:?}"))
+        .1
 }
 
 /// The Files app's plugin answers a read: the file's bytes, or none.
@@ -323,12 +344,13 @@ fn nobody_else_was_asked() {
 /// The faults this catches: a picture fetched of a token the person
 /// neither accepted nor issues (a bond psi keeps for her, what bob keeps
 /// for her: somebody who puts a row in a person's list would have a file
-/// of their choosing fetched); an issuer's files addressed by the `#`
-/// text of a number; a list that waits for its pictures; a file read
+/// of their choosing fetched); a picture asked for by an account and a
+/// path, or with no bound of an icon's size; a list that waits for its
+/// pictures; a file read
 /// again with every change of the chain, or by a second page; a file
 /// that begins as a drawing and is not an allowed one shown, kept, or
-/// offered to a view as an image; the file at a token's path taken for
-/// the token's picture though its content id is another; a picture not
+/// offered to a view as an image; bytes taken for the token's picture
+/// though their content id is another; a picture not
 /// kept on the device; an issuer's plugin asked for anything.
 #[test]
 fn a_registered_picture_is_read_once_for_a_token_the_person_accepted_or_issues() {
@@ -355,72 +377,60 @@ fn a_registered_picture_is_read_once_for_a_token_the_person_accepted_or_issues()
     );
 
     let asked = files_asked();
-    let mut whose: Vec<(&str, &str)> = asked
-        .iter()
-        .map(|(account, path, _)| (account.as_str(), path.as_str()))
+    let mut which: Vec<Vec<u8>> = asked.iter().map(|(id, _)| id.clone()).collect();
+    which.sort();
+    // (3: she issues it, and accepted nothing of it. 7 and 8: of hashed
+    // issuers, one whose spelling the host has not. Nothing of a picture
+    // is addressed by an account's name.)
+    let mut expected: Vec<Vec<u8>> = [1, 3, 7, 8, 10, 11, 12]
+        .into_iter()
+        .map(|token| id_of(&named(token)).0)
         .collect();
-    whose.sort();
+    expected.sort();
     assert_eq!(
-        whose,
-        [
-            // (She issues it, and accepted nothing of it.)
-            ("alice", "icons/3"),
-            ("carol", "icons/10"),
-            ("carol", "icons/11"),
-            ("carol", "icons/12"),
-            ("psi", "icons/1"),
-            // (A hashed issuer, by its spelling.)
-            (HASHED, "icons/7"),
-        ],
-        "no other file: not the bond psi keeps for her (5), not what bob keeps for her (9), not of the issuer whose spelling the host has not (8), not of a token with no icon (2) or that there is not (99)"
+        which, expected,
+        "no other file: not the bond psi keeps for her (5), not what bob keeps for her (9), not of a token with no icon (2) or that there is not (99)"
     );
 
     // psi's file is the drawing the token names: the open list is
     // answered again, by itself, with the drawing and no word of an image.
-    file(
-        request_of(&asked, "icons/1"),
-        Some(drawing_of("111").as_bytes()),
-    );
+    file(request_of(&asked, 1), Some(drawing_of("111").as_bytes()));
     assert!(coins.again(), "the open query is answered by itself");
     assert_eq!(coins.coin(1), (drawing_of("111"), false));
 
     // A png is no drawing: a view shows it from the store, as it was
     // told; nothing is answered again for it.
-    file(request_of(&asked, "icons/7"), Some(PNG));
+    file(request_of(&asked, 7), Some(PNG));
     assert!(!coins.again(), "a view was told already to ask the store");
     assert_eq!(coins.coin(7), (String::new(), true));
 
     // A FILE THAT BEGINS AS A DRAWING AND IS NOT AN ALLOWED ONE IS NOT
     // SHOWN: no drawing, and no word that a view may show it either.
-    file(request_of(&asked, "icons/10"), Some(SCRIPTED.as_bytes()));
+    file(request_of(&asked, 10), Some(SCRIPTED.as_bytes()));
     assert!(coins.again());
     assert_eq!(coins.coin(10), (String::new(), false));
-    file(
-        request_of(&asked, "icons/12"),
-        Some(long_drawing().as_bytes()),
-    );
+    file(request_of(&asked, 12), Some(long_drawing().as_bytes()));
     assert!(coins.again());
     assert_eq!(coins.coin(12), (String::new(), false));
 
-    // THE FILE AT THE TOKEN'S PATH IS NOT THE TOKEN'S PICTURE where its
-    // content id is another: an allowed drawing that the token does not
-    // name is not shown as the token's.
-    file(
-        request_of(&asked, "icons/11"),
-        Some(drawing_of("bbb").as_bytes()),
-    );
+    // BYTES ARE THE TOKEN'S PICTURE ONLY WHERE THEIR CONTENT ID IS THE
+    // TOKEN'S, whatever the Files plugin answers: an allowed drawing
+    // that the token does not name is not shown as the token's.
+    file(request_of(&asked, 11), Some(drawing_of("bbb").as_bytes()));
     assert!(!coins.again());
     assert_eq!(coins.coin(11), (String::new(), true));
 
+    // Of an issuer whose spelling the host has not: read like any other.
+    file(request_of(&asked, 8), Some(drawing_of("888").as_bytes()));
+    assert!(coins.again());
+    assert_eq!(coins.coin(8), (drawing_of("888"), false));
+
     // Her own token's, which she accepted nothing of.
-    file(
-        request_of(&asked, "icons/3"),
-        Some(drawing_of("333").as_bytes()),
-    );
+    file(request_of(&asked, 3), Some(drawing_of("333").as_bytes()));
     assert!(coins.again());
     assert_eq!(coins.coin(3), (drawing_of("333"), false));
 
-    // WHAT IS KEPT, BY THE FILE'S CONTENT ID: the two drawings and the
+    // WHAT IS KEPT, BY THE FILE'S CONTENT ID: the three drawings and the
     // word that the png is no drawing. Nothing of the file that was not
     // allowed, of the one that was another's, or of what was not read.
     let mut kept = kept_pictures();
@@ -437,6 +447,11 @@ fn a_registered_picture_is_read_once_for_a_token_the_person_accepted_or_issues()
             svg: String::new(),
         },
         KeptPicture {
+            id: id_of(drawing_of("888").as_bytes()).0,
+            kind: kind::DRAWING,
+            svg: drawing_of("888"),
+        },
+        KeptPicture {
             id: id_of(drawing_of("333").as_bytes()).0,
             kind: kind::DRAWING,
             svg: drawing_of("333"),
@@ -449,6 +464,7 @@ fn a_registered_picture_is_read_once_for_a_token_the_person_accepted_or_issues()
         [
             id_of(drawing_of("111").as_bytes()).0,
             id_of(PNG).0,
+            id_of(drawing_of("888").as_bytes()).0,
             id_of(drawing_of("333").as_bytes()).0,
         ],
         "in the order they were kept"
@@ -466,7 +482,7 @@ fn a_registered_picture_is_read_once_for_a_token_the_person_accepted_or_issues()
     assert_eq!(second.coin(12), (String::new(), false));
     // (What could not be read is not asked for again while the plugin
     // runs: a view asks the store, which draws it if it is an image.)
-    assert_eq!(second.coin(8), (String::new(), true));
+    assert_eq!(second.coin(8), (drawing_of("888"), false));
     assert_eq!(second.coin(11), (String::new(), true));
     assert_eq!(second.coin(5), (String::new(), false));
     assert_eq!(second.coin(9), (String::new(), false));
@@ -483,11 +499,11 @@ fn a_file_that_is_not_there_or_is_refused_leaves_the_coin_to_the_view() {
     started();
     let mut coins = Open::new(7, &[1, 7]);
     let asked = files_asked();
-    // Nothing at the path (psi registered a file that is elsewhere).
-    file(request_of(&asked, "icons/1"), None);
+    // The store has no file under the id (it was taken out of it).
+    file(request_of(&asked, 1), None);
     // The Files app's plugin refuses.
     reply(
-        request_of(&asked, "icons/7"),
+        request_of(&asked, 7),
         ERROR,
         psio::to_pssz(&"the file store sent bytes that are not that file's".to_string()),
     );
@@ -633,11 +649,8 @@ fn the_pages_coins_query_and_its_answer() {
     let opened = open(7, request);
     node_answers();
     let asked = files_asked();
-    file(
-        request_of(&asked, "icons/1"),
-        Some(drawing_of("111").as_bytes()),
-    );
-    file(request_of(&asked, "icons/7"), Some(PNG));
+    file(request_of(&asked, 1), Some(drawing_of("111").as_bytes()));
+    file(request_of(&asked, 7), Some(PNG));
     let answer = last(opened).answer;
     let read = query.read(&answer);
     assert_eq!(

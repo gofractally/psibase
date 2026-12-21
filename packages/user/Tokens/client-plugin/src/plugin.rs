@@ -575,7 +575,7 @@ const ICON_ROOM: u64 = 1_048_576;
 
 /// Where a token's icon is kept in the wallet's folder of its issuer's
 /// files (`apps/tokens/` + this): one file per token.
-pub(crate) fn icon_path(token: u32) -> String {
+fn icon_path(token: u32) -> String {
     format!("icons/{token}")
 }
 

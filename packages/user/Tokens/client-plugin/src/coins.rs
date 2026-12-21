@@ -19,15 +19,14 @@
 //! somebody merely sent, or that a link names, is fetched.
 //!
 //! HOW IT IS READ ([`picture_bytes`], the one place): through the Files
-//! app's client plugin, the network's own. Today that plugin hands
-//! another app's plugin a file only by its PATH in that app's own folder
-//! of an account's files, so the wallet reads `apps/tokens/icons/<token>`
-//! of the ISSUER'S files, which is where `set_icon` puts a picture, and
-//! takes the bytes only if THEIR CONTENT ID IS THE ONE THE TOKEN HAS:
-//! whatever else is at that path is not the token's picture. (A picture
-//! an issuer registered by an action of its own, of a file that is not
-//! there, is not read: a view draws it from the store if it is an image
-//! of another kind. A read by content id is the Files plugin's to add.)
+//! app's client plugin, the network's own, BY THE CONTENT ID THE TOKEN
+//! HAS (`app_read_id`, gofractally/psibase#2982): wherever its issuer
+//! keeps the file, and whether a person stored it with `set_icon` or a
+//! service that is an issuer registered a file of its own site. At most
+//! the token service's size of an icon is asked for, so of a larger file
+//! no byte is fetched; and the bytes are taken only where their content
+//! id is the token's, which is held here again (this plugin shows
+//! nothing on another's word).
 //!
 //! WHAT IS READ IS UNTRUSTED, whoever stored it: an issuer can register
 //! any file and never pass `set_icon`'s check. The check that counts is
@@ -60,7 +59,8 @@ use crate::api;
 use crate::api::coins::MOST_KEPT;
 use crate::api::drawing;
 use crate::logic;
-use crate::plugin::{files, icon_path};
+use crate::plugin::files;
+use ipfs_client_api::apps::ID_BYTES;
 use psibase_client_plugin::{self as pcp, table, Batch, Error, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
@@ -109,16 +109,6 @@ pub struct Wanted {
     /// token has none, or its picture is not to be fetched for this
     /// person (the module's head).
     pub icon: Id,
-    /// The token's issuer as an account's files are addressed: its
-    /// spelling. Empty: the host has none, and nothing is read by path.
-    pub issuer: String,
-}
-
-/// Whether an account's text is one its files are addressed by: its
-/// spelling. (A hashed account whose spelling the host has not is the `#`
-/// text of its number.)
-pub fn addressed(account: &str) -> bool {
-    !account.is_empty() && !account.starts_with('#')
 }
 
 /// What this plugin knows of a file since it started.
@@ -257,21 +247,19 @@ async fn read_in(want: Wanted) -> Result<()> {
 }
 
 /// THE BYTES OF A TOKEN'S REGISTERED PICTURE, or none: the one place
-/// that says how they are read (the module's head). The file at the
-/// token's path in the wallet's folder of its issuer's files, where it
-/// is at most the token service's size of an icon AND ITS CONTENT ID IS
-/// THE TOKEN'S `icon`; anything else there is not the token's picture.
+/// that says how they are read (the module's head). The file of the
+/// token's `icon`, by that content id, where it is at most the token
+/// service's size of an icon; and only bytes WHOSE CONTENT ID IS THE
+/// TOKEN'S are a token's picture.
 async fn picture_bytes(want: &Wanted) -> Result<Option<Vec<u8>>> {
-    if !addressed(&want.issuer) {
-        return Ok(None);
-    }
-    let Some(bytes) = files()
-        .app_read_of(want.issuer.clone(), icon_path(want.token))
-        .await?
-    else {
+    let Ok(id) = <[u8; ID_BYTES]>::try_from(want.icon.as_slice()) else {
         return Ok(None);
     };
-    // (Its size before anything is made of it.)
+    let Some(bytes) = files().app_read_id(id, logic::MAX_ICON_SIZE as u32).await? else {
+        return Ok(None);
+    };
+    // (The Files plugin says the same of what it answers. It is held
+    // here too, before anything is made of the bytes.)
     if bytes.is_empty() || bytes.len() > logic::MAX_ICON_SIZE {
         return Ok(None);
     }

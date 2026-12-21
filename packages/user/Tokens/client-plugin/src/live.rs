@@ -1088,7 +1088,6 @@ impl Root<'_> {
                 let may = accepted || api::same_account(&info.issuer, &user);
                 if may && info.icon.len() == ipfs_client_api::apps::ID_BYTES {
                     want.icon = info.icon;
-                    want.issuer = info.issuer;
                 }
             }
             wanted.push(want);
