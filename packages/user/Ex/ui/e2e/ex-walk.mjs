@@ -39,7 +39,7 @@ import {
     ENGINE, HOME, STOP, T, ZONE, askNode, check, choose, closeBrowser, counts, frameOf, freeName, homeAtRest, homeScreen, homeState, hostOf, inView, note, notes, openApp, person, press, red,
     reds, shot, signIn, signOut, signUp, step, storeList, type, until, words, scrolled,
 } from "./walk-lib.mjs"; // prettier-ignore
-import { atoms, chainIdOf, comesBackTo, historyAgainst, marksOf, noteOf, readHistory, restingAgainst, shownOf, verdict, walletMoves } from "./walk-rules.mjs";
+import { atoms, chainIdOf, comesBackTo, historyAgainst, historyAnswer, marksOf, noteOf, readHistory, restingAgainst, shownOf, verdict, walletMoves } from "./walk-rules.mjs";
 
 const EX_VEC = process.env.EX_VEC;
 if (!EX_VEC || !fs.existsSync(EX_VEC)) throw new Error("EX_VEC: the model's tool, built from this tree (cargo build -p ex-model --bin ex-vec)");
@@ -1209,17 +1209,33 @@ try {
 
     // ---------------------------------------------------------------- the exchange's own address, signed in
     const place = () => `/?market=${M2}&atab=balances`;
-    /** What a page of the exchange's shows of a person: the form's button and Available, the balances that are not nothing, the open orders. */
     const zero = (text, places) => text === "—" || text === "" || atoms(text.split(" ")[0], places) === 0n;
+    /**
+     * WHAT A PAGE OF THE EXCHANGE'S SHOWS OF A PERSON, EACH PANEL LOOKED AT ONLY ONCE IT HAS DRAWN: the form's button
+     * and Available; the History; the balances that are not nothing; the open orders. A panel that has drawn nothing
+     * yet shows nothing of anybody, and a look at it is no look.
+     *
+     * THE HISTORY IS WAITED FOR FIRST, until it says something of itself (walk-rules.mjs, `historyAnswer`: lines,
+     * its mark, or "No history yet", which the page says only of an answer). Balances and Open orders are then
+     * waited for until each has its own empty state or a row; AS THE PAGE IS BUILT THEY DRAW THAT EMPTY STATE BEFORE
+     * THE NODE HAS ANSWERED, so of the three only the History's word says that this page has heard about this person.
+     */
     const look = async (x) => {
         await x.section("order");
-        await until("the form's button", async () => (await x.text("#go")) !== "");
+        await until("the form's button and its Available", async () => (await x.text("#go")) !== "" && (await x.text("#avail")) !== "");
         const form = { go: await x.text("#go"), avail: await x.text("#avail") };
+        await x.atab("history");
+        const history = await until("the History says something of itself: lines, its mark, or that there is none yet", async () => {
+            const drawn = await x.history();
+            const says = historyAnswer(drawn, await x.text("#acct .empty"));
+            return says ? { says, lines: drawn.lines.length, resting: drawn.resting.length } : undefined;
+        });
         await x.atab("balances");
-        await until("the balances", async () => (await x.count("#firstdeposit")) + (await x.count("#acct tr[data-token]")) > 0, 20000).catch(() => {});
+        await until("Balances drawn: its empty state, or a row", async () => (await x.count("#firstdeposit")) + (await x.count("#acct tr[data-token]")) > 0);
         const rows = (await x.balances()).filter((r) => !zero(r.available, PLACES.get(r.token) ?? PB));
         await x.atab("orders");
-        return { ...form, rows, orders: await x.count("#acct tr[data-mark]") };
+        await until("Open orders drawn: its empty state, or a row", async () => (await x.text("#acct .empty")) === "No open orders" || (await x.count("#acct tr[data-mark]")) > 0);
+        return { ...form, history, rows, orders: await x.count("#acct tr[data-mark]") };
     };
     await step(one, "B1 ONE opens the exchange's own address in a new tab, signed in at Home: the tab is handed to Home with the exchange open at the same place and ONE's figures; nothing is drawn, framed or asked at the exchange's own address", async () => {
         const mine = [await exOne.available(GOLD), await exOne.available(SILVER)];
@@ -1333,7 +1349,7 @@ try {
         await signUp(one, C);
         const { page } = one;
         const under = await look(ex(one, page, await addFromStore(one)));
-        check(under.rows.length === 0 && under.orders === 0 && zero(under.avail, PQ), `UNDER THE DOCK THE NEW PERSON IS SHOWN: Available "${under.avail}", balances ${JSON.stringify(under.rows)}, ${under.orders} open orders (ONE had ${before.join(" and ")} atoms)`);
+        check(under.rows.length === 0 && under.orders === 0 && zero(under.avail, PQ) && under.history.lines + under.history.resting === 0, `UNDER THE DOCK THE NEW PERSON IS SHOWN: Available "${under.avail}", balances ${JSON.stringify(under.rows)}, ${under.orders} open orders, a History of ${under.history.says} (ONE had ${before.join(" and ")} atoms)`);
         await shot(one, page, "b9-another-person-under-the-dock");
         const tab = await one.context.newPage();
         const went = await ownAddress(one, tab, place(), C);
@@ -1341,13 +1357,13 @@ try {
         const frame = await until("the exchange under the dock in the tab", async () => ((await homeState(tab)).active === "ex" ? frameOf(tab, "ex") : undefined));
         check((await homeState(tab)).account === C, `SIGNED IN AT HOME AS ${C}, HOME IN THE TAB IS ${(await homeState(tab)).account}`);
         const theirs = await look(ex(one, tab, frame));
-        check(theirs.rows.length === 0 && theirs.orders === 0 && zero(theirs.avail, PQ), `ANOTHER PERSON'S FIGURES: signed in at Home as ${C}, the exchange opened from its own address shows Available "${theirs.avail}", ${theirs.rows.map((r) => `${r.available} of token ${r.token}`).join(", ") || "no balance"}, ${theirs.orders} open orders (${A}, who signed out, had ${before.join(" and ")} atoms)`);
+        check(theirs.rows.length === 0 && theirs.orders === 0 && zero(theirs.avail, PQ) && theirs.history.lines + theirs.history.resting === 0, `ANOTHER PERSON'S FIGURES: signed in at Home as ${C}, the exchange opened from its own address shows Available "${theirs.avail}", ${theirs.rows.map((r) => `${r.available} of token ${r.token}`).join(", ") || "no balance"}, ${theirs.orders} open orders, a History of ${theirs.history.says} (${A}, who signed out, had ${before.join(" and ")} atoms)`);
         check(!metThere(went), `AT THE EXCHANGE'S OWN ADDRESS: ${metThere(went)}`);
         await shot(one, tab, "b9-another-person-own-address-in-home");
         const where = tab.url().slice(0, 110);
         await tab.close();
         await page.bringToFront();
-        return `${C} under the dock: button "${under.go}", Available "${under.avail}", no balance, no order; from the exchange's own address: the way ${went.way.join(" → ")}${enteredBy(went)}, PRESSES on the way: ${went.presses.length}${went.presses.length ? ` ("${went.presses.join('", "')}")` : ""}, ended at ${where} as ${C}, button "${theirs.go}", Available "${theirs.avail}", no balance, no order; passkey asked: ${one.prompts().join(", ") || "nothing"}`;
+        return `${C} under the dock, each panel looked at once it had drawn: button "${under.go}", Available "${under.avail}", History "${under.history.says}", no balance, no order; from the exchange's own address (History "${theirs.history.says}"): the way ${went.way.join(" → ")}${enteredBy(went)}, PRESSES on the way: ${went.presses.length}${went.presses.length ? ` ("${went.presses.join('", "')}")` : ""}, ended at ${where} as ${C}, button "${theirs.go}", Available "${theirs.avail}", no balance, no order; passkey asked: ${one.prompts().join(", ") || "nothing"}`;
     }, { fatal: false });
     await step(one, "B9 the other person signs out and ONE signs in again with the passkey: the same figures as before, and TWO's page has TWO's own", async () => {
         await one.page.bringToFront();

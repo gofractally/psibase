@@ -19,7 +19,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { historyAgainst, readHistory } from "./walk-rules.mjs";
+import { historyAgainst, historyAnswer, readHistory } from "./walk-rules.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 /** A place of this machine: told, there, or the walk ends saying which is missing. */
@@ -519,7 +519,19 @@ async function states(context, narrow, tag) {
     await w.press("dialog .foot .ghost");
     await w.atab("orders");
     ok((await w.text("#acct")).includes("No open orders"), "no orders is not said");
+    // THE NODE WALK'S SIGN THAT A PERSON'S PANELS HAVE DRAWN (walk-rules.mjs `historyAnswer`: ex-walk.mjs looks at a new
+    // person's account only after it) IS HELD TO THIS PAGE. With nothing held, the History says so, of an answer.
+    const answer = async (v) => historyAnswer(await v.page.locator("#acct").evaluate(readHistory), (await v.count("#acct .empty")) ? await v.text("#acct .empty") : "");
+    await w.atab("history");
+    await w.until("the History's own words for none", async () => (await answer(w)) === "No history yet");
     await done(w, `${tag} empty`);
+    // WHILE THE HISTORY'S ANSWER IS STILL OUT it says nothing of itself, and the walk's sign is not given. (Of the three
+    // panels only the History can be shown so here: the mock answers the balances and the orders at once.)
+    w = await open(context, "tick=off&show=waiting", narrow);
+    await w.atab("history");
+    await w.until("the History's panel, with no line", async () => (await w.count("#acct .empty")) === 1 && (await w.count("#acct tr[data-seq]")) === 0);
+    ok((await answer(w)) === undefined, `with its answer still out the History says "${await w.text("#acct .empty")}", and the node walk would take the page for drawn`);
+    await done(w, `${tag} waiting`);
 
     // not live, and at the order limit
     w = await open(context, "tick=off&show=busy", narrow);

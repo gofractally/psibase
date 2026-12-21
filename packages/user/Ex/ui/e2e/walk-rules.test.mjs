@@ -1,6 +1,6 @@
 // The node walk's own rules (walk-rules.mjs): what it decides with no browser and no chain.
 import { describe, expect, test } from "vitest";
-import { STOPS, atoms, chainIdOf, comesBackTo, engineOf, historyAgainst, marksOf, noteOf, restingAgainst, shownOf, stopOf, verdict, walletMoves } from "./walk-rules.mjs";
+import { STOPS, atoms, chainIdOf, comesBackTo, engineOf, historyAgainst, historyAnswer, marksOf, noteOf, restingAgainst, shownOf, stopOf, verdict, walletMoves } from "./walk-rules.mjs";
 
 describe("signed out: what is left of a person, and the way back", () => {
     test("a person's marks are the long figures of their own cells: a short one, a dash and words are nobody's", () => {
@@ -256,5 +256,22 @@ describe("what a page of the wallet's says it moves", () => {
         expect(walletMoves("Wallet @oneaetu52 This app asks to read your balances @ex", "out", "argent", 8)).toBeNull();
         expect(walletMoves(undefined, "out", "argent", 8)).toBeNull();
         expect(walletMoves(out.replace("50.00000000", "5.00000000"), "out", "argent", 8)).toBe(500000000n);
+    });
+});
+
+describe("a panel that has drawn, and one that has not yet", () => {
+    const nothing = { lines: [], resting: [], mark: "" };
+    test("the History has answered where it has lines, resting orders, its mark, or its own words for none", () => {
+        expect(historyAnswer({ ...nothing, lines: [{}, {}] }, "")).toBe("2 lines, 0 resting orders");
+        expect(historyAnswer({ ...nothing, resting: [{}] }, "")).toBe("0 lines, 1 resting orders");
+        expect(historyAnswer({ lines: [{}], resting: [], mark: "Not live" }, "")).toBe('1 lines, 0 resting orders, marked "Not live"');
+        expect(historyAnswer({ ...nothing, mark: "Not available" }, "Not available Refresh")).toBe('marked "Not available"');
+        expect(historyAnswer(nothing, " No history yet ")).toBe("No history yet");
+    });
+    test("a History that has drawn nothing yet has not answered: an empty state with no words, no empty state, or another panel's words", () => {
+        expect(historyAnswer(nothing, "")).toBeUndefined();
+        expect(historyAnswer(nothing, undefined)).toBeUndefined();
+        expect(historyAnswer(nothing, "No open orders")).toBeUndefined();
+        expect(historyAnswer(nothing, "Deposit")).toBeUndefined();
     });
 });

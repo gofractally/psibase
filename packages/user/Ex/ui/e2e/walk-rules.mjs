@@ -202,3 +202,17 @@ export const walletMoves = (said, way, name, places) => {
     const m = new RegExp(sentence).exec(said ?? "");
     return m ? atoms(m[1], places) : null;
 };
+
+// ------------------------------------------------------------------ a panel that has drawn, and one that has not yet
+/**
+ * WHAT THE HISTORY SAYS OF ITSELF, from what is drawn of it (`readHistory`) and the words of its empty state: it has
+ * lines or resting orders; it is marked as not read ("Not available") or not current ("Not live"); or it says "No
+ * history yet", which the page says only of an answer. NOTHING: it has not answered yet, and a look at the person's
+ * panels now would be a look at a page that has drawn nothing of anybody. (Of the account's panels the History alone
+ * tells "none" from "not known yet": Balances and Open orders draw their empty state before the node has answered.)
+ */
+export const historyAnswer = (drawn, empty) => {
+    if (drawn.lines.length || drawn.resting.length) return `${drawn.lines.length} lines, ${drawn.resting.length} resting orders${drawn.mark ? `, marked "${drawn.mark}"` : ""}`;
+    if (drawn.mark) return `marked "${drawn.mark}"`;
+    return String(empty ?? "").trim() === "No history yet" ? "No history yet" : undefined;
+};
