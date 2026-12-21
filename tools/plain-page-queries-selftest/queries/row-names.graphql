@@ -1,0 +1,5 @@
+query {
+  rows {
+    nodes { name }
+  }
+}
