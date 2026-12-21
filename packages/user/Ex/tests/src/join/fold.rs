@@ -31,7 +31,7 @@ const QUERIES: [&str; 4] = [
 
 /// A fresh read of everything the plugin holds, from the REAL query
 /// service, by the plugin's own queries and parsers.
-fn fresh(rig: &mut Rig) -> Picture {
+pub(super) fn fresh(rig: &mut Rig) -> Picture {
     let block = rig.head();
     let base = wire::base(rig.ask(None, &wire::base_query()).as_bytes(), block).unwrap();
     let open = wire::open(rig.ask(None, &wire::open_query(1, 100)).as_bytes(), block)
