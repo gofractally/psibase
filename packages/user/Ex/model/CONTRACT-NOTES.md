@@ -10290,7 +10290,37 @@ TESTS (`tests/forced_cover.rs`), each seen red from a fault planted in the model
 - the run beside it: play (a)'s first forced sale is made by the first hourly action
   after the pool came to stand under the function's price; the hour before, the pool
   stood above it. Red: CvDueSkipped (no sale is made).
-OWED: a direct test of `in_a_day` against a run that lets a day pass, and of `due_at`
-against a run that reaches it. Today both are held only through the read, by the hand
-tests of margin part 3 (`interest_makes_a_cover_due_at_the_moment_it_does` and the test
-of the line beside it), which now run through this function.
+`in_a_day` and `due_at` were held only through the read when this was written (the hand
+tests of margin part 3, `interest_makes_a_cover_due_at_the_moment_it_does` and the test of
+the line beside it, which run through this function); they are tested directly since the
+section below.
+
+## 20 Dec, 23:06: THE FORCED-COVER PRICE: THE DAY-ON FIGURE AND THE DUE TIME, EACH AGAINST A RUN
+
+Two more tests in `tests/forced_cover.rs`; the function and `LineOf` are untouched.
+(`scenarios2::play_model_then(name, ops, faults, then)` makes further steps after a play's
+first ones, as a play's own steps are made.)
+
+A DAY ON (`the_price_a_day_on_is_the_price_after_a_day_of_nothing_else`). `in_a_day` is the
+`at` the same position has after that day, PROVIDED NOTHING ELSE HAPPENS, and that means
+all of:
+- NOBODY TOUCHES THE MARKET IN THE DAY. The day is then one gap, and interest runs the
+  whole of it at the rate stored when it began (`accrue`, T `catch_up_gap`). A clock step
+  inside the day steps the rate, and the day's interest is another: "the stored rate
+  standing" in the function's doc is exactly this.
+- no cover falls due in the day (a cover in part rewrites the step's figure);
+- nobody else borrows or repays the token (the debt row is the token's whole debt);
+- no trade moves the pool's product.
+The run: play (a), long and short, right after the loan; a day with no action; one clock
+step. The run's `at` is the figure foretold, to the atom, and it is not the `at` of the
+day before; and the rule's own test, with the debt the RUN charged, holds at the foretold
+reserve and not an atom under. Red: CvLineOff, by the rule's test (the two figures of the
+function still agree with each other under it, both an atom under: that equality alone no
+planted fault reaches).
+
+THE DUE TIME (`interest_brings_the_cover_at_the_time_foretold_and_not_a_second_before`).
+Play (d): the rate at its top, the price standing still. The state is her loan and the
+first daily clock step after it, so that the average stands at the pool's own price
+(`due_at` reads the average as stored; a clock step moves it toward the pool). From there
+two runs, each one clock step and nothing else: a second before `due_at` she is not
+covered; at `due_at` she is. Red: CvDueSkipped (covered at neither).

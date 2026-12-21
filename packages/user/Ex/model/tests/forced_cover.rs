@@ -1,11 +1,12 @@
 //! THE FORCED-COVER PRICE as one function (`cover::forced_cover`): the figure of play (a),
-//! long and short, through it; that it is the cover rule's own test turned round; and that
-//! the play's first forced sale comes when the market has passed it.
+//! long and short, through it; that it is the cover rule's own test turned round; that the
+//! play's first forced sale comes when the market has passed it; the figure a day on
+//! against a run that lets a day pass; the due time against a run that reaches it.
 
 use ex_model::cover::{forced_cover, ForcedCover, LineOf};
 use ex_model::fault::{Fault, Faults};
 use ex_model::margin;
-use ex_model::scenarios2::{play_model, play_streams, StreamOp, BTC, USD};
+use ex_model::scenarios2::{play_model, play_model_then, play_streams, StreamOp, BTC, USD};
 use ex_model::Model;
 
 /// A play's borrower (`taker`) after its first `ops` steps: what the rule reads of her,
@@ -127,5 +128,112 @@ fn the_first_forced_sale_of_play_a_comes_when_the_pool_has_passed_the_price() {
     assert_eq!(
         the_run_says(Faults::one(Fault::CvDueSkipped)),
         Err("no forced sale in the play".to_string())
+    );
+}
+
+/// The one who moves the price in a play (`other`): here he only steps the clock.
+const OTHER: usize = 4;
+
+/// A DAY ON. `in_a_day` is the `at` the same position has after that day, PROVIDED NOTHING
+/// ELSE HAPPENS, which means all of: nobody touches the market in the day (it is ONE gap,
+/// so interest runs the whole of it at the rate stored when it began; a clock step inside
+/// it would step the rate and the day's interest would be another); no cover falls due in
+/// it; nobody else borrows or repays the token; no trade moves the pool's product. The run:
+/// play (a) right after the loan, a day with no action, one clock step.
+fn a_day_on_says(play: &str, faults: Faults) -> Result<(), String> {
+    let (of, told, _) = line(play, 2, faults);
+    let day = [StreamOp::Wait(86_400), StreamOp::Poke(OTHER)];
+    let (m, then) = play_model_then(play, 2, faults, &day);
+    let (_, after) = m.line_of("taker", 1).ok_or("no position after the day")?;
+    let found = forced_cover(&after, then, faults).ok_or("nothing owed after the day")?;
+    // What the day did to what the rule reads: interest on the debt, and nothing else.
+    let stood = (after.ratio, after.shares, after.k) == (of.ratio, of.shares, of.k);
+    if !stood || after.sd <= of.sd || after.since != then {
+        return Err(format!("{play}: the day moved more than the interest"));
+    }
+    if found.at != told.in_a_day || told.in_a_day == told.at {
+        return Err(format!(
+            "{play}: a day on the run stands at {:?}; foretold {:?}, from {:?}",
+            found.at, told.in_a_day, told.at
+        ));
+    }
+    // The rule's own test with what the RUN charged: it holds at the foretold reserve of
+    // the token owed, and not an atom under.
+    let r = if of.quote_owed {
+        told.in_a_day.quote
+    } else {
+        told.in_a_day.base
+    };
+    if !holds(&after, r) || holds(&after, r - 1) {
+        return Err(format!(
+            "{play}: the price foretold for a day on is not the least reserve that holds after it"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_price_a_day_on_is_the_price_after_a_day_of_nothing_else() {
+    for play in ["long", "short"] {
+        assert_eq!(a_day_on_says(play, Faults::NONE), Ok(()));
+        // Seen red: the read answers one atom under the least reserve that holds. (The
+        // run's own `at` is then an atom under too, so the two still agree with each other:
+        // it is the rule's test with the run's debt that tells.)
+        assert_eq!(
+            a_day_on_says(play, Faults::one(Fault::CvLineOff)),
+            Err(format!(
+                "{play}: the price foretold for a day on is not the least reserve that holds after it"
+            ))
+        );
+    }
+}
+
+/// THE DUE TIME. Play (d): the rate at its top, the price standing still. After her loan
+/// and the first daily clock step (the average then stands at the pool's own price), the
+/// function says when interest alone brings her cover. Two runs from there, each ONE clock
+/// step and nothing else: a second before that time she is not covered; at it she is.
+fn the_due_time_says(faults: Faults) -> Result<(), String> {
+    let play = &play_streams()
+        .iter()
+        .find(|p| p.0 == "interest")
+        .expect("the play")
+        .2;
+    let loan = play
+        .iter()
+        .position(|op| matches!(op, StreamOp::Buy(2, _)))
+        .ok_or("her loan")?;
+    let n = loan + 3;
+    if !matches!(
+        play[loan + 1..n],
+        [StreamOp::Wait(86_400), StreamOp::Poke(OTHER)]
+    ) {
+        return Err("a day and a clock step follow her loan".to_string());
+    }
+    let (_, told, m) = line("interest", n, faults);
+    let now = play_model("interest", n, faults).1;
+    let due = told.due_at.ok_or("interest never brings her cover")?;
+    if due <= now + 86_400 {
+        return Err(format!("due at {due}, within a day of {now}"));
+    }
+    let units = |m: &Model| m.s2.margin.positions[&("taker".to_string(), 1)].units;
+    let covered = |at: u32| {
+        let step = [StreamOp::Wait(at - now), StreamOp::Poke(OTHER)];
+        units(&play_model_then("interest", n, faults, &step).0) < units(&m)
+    };
+    match (covered(due - 1), covered(due)) {
+        (false, true) => Ok(()),
+        other => Err(format!(
+            "covered a second before the due time, and at it: {other:?}"
+        )),
+    }
+}
+
+#[test]
+fn interest_brings_the_cover_at_the_time_foretold_and_not_a_second_before() {
+    assert_eq!(the_due_time_says(Faults::NONE), Ok(()));
+    // Seen red: the step past its line is passed over, and she is covered at neither.
+    assert_eq!(
+        the_due_time_says(Faults::one(Fault::CvDueSkipped)),
+        Err("covered a second before the due time, and at it: (false, false)".to_string())
     );
 }
