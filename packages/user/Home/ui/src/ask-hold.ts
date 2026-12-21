@@ -2,11 +2,14 @@
 //
 // The page in the sheet is another app's, of another origin. The dock cannot see where its buttons are; it knows only
 // what it does to the page's frame itself, and what the page says: its hello, and how tall it is (ask-sheet.ts). A
-// SHEET THAT CHANGES ITS HEIGHT MOVES WHAT IS IN IT: a page laid out in the 160 px a sheet starts with is laid out
-// again when the sheet is made as tall as the page says, and its buttons are then somewhere else. A press aimed at
-// "Decline" where it was first seen landed where "Approve" then was.
+// SHEET THAT CHANGES ITS HEIGHT CHANGES WHAT IS SEEN OF THE PAGE IN IT: more of it or less, and a page that lays
+// itself out by its window's height is laid out anew. Measured on a node (issue 2945): the frame went from the 160 px
+// a sheet starts with to the page's 579 in one glide of about 120 ms, a new size at every picture; the page's buttons
+// did not move inside the page, and lay under the frame's foot until the glide was over. NO PRESS THAT REACHED
+// ANOTHER BUTTON THAN THE ONE AIMED AT HAS BEEN SHOWN. The rule is kept all the same (it costs a moment, and a page
+// need not be laid out as that one was): A PRESS IS AN ANSWER ONLY TO WHAT STOOD STILL UNDER IT.
 //
-// THE RULE, kept here and nowhere else:
+// THE RULE, kept here and nowhere else (ask-hold-frame.ts does it to the sheet and the frame; main.ts says what happened):
 //   - THE PAGE IS NOT DRAWN before its hello was taken AND a height it said was given to the sheet. The hello alone
 //     does not draw it: nobody sees the page in a sheet of another height than its own.
 //   - A PAGE THAT SAYS HELLO AND NEVER A HEIGHT IS NEVER DRAWN and never takes a press or a key. Nothing is guessed
@@ -21,9 +24,17 @@
 //     (ask-sheet.ts `sheetHeight`: not a number, not finite, zero, under zero).
 //   - A PAGE THAT WENT ELSEWHERE in its frame is not drawn again, whatever it says.
 //
+// A HEIGHT IS GIVEN TO THE SHEET AT ONCE, IN ONE STEP (dock.css: the sheet's body has no glide; a height that was
+// eased in changed the frame on every picture for as long, and the page in it was laid out anew at each). So the
+// moment a height is said is the moment the sheet last moved: THE RULE NEEDS NO WORD THAT "THE MOVING ENDED", and
+// has none.
+//
 // Nothing here touches the page and nothing here reads a clock: every time is handed in, of one clock that never
 // runs backwards (the caller's), in milliseconds.
 import { sheetHeight } from "./ask-sheet";
+
+/** How long the sheet of another app's question must have stood still before its page takes a press or a key (and how long the dock's own question about a host takes none after it came up: main.ts `hostHeld`). */
+export const ASK_HOLD_MS = 1200;
 
 export type SheetHold = {
     /** How long the sheet must have stood still before its page takes a press or a key. */

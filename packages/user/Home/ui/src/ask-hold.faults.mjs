@@ -1,7 +1,8 @@
 // Plants faults, one at a time, in the rule of when the page of another app's question is drawn and when it takes a
-// press or a key (ask-hold.ts), and says which tests each turns red.
+// press or a key (ask-hold.ts) and in what does the rule to the sheet and the frame (ask-hold-frame.ts), and says which
+// tests each turns red.
 //
-//   node src/ask-hold.faults.mjs [rule]      (from packages/user/Home/ui; Node 22, offline)
+//   node src/ask-hold.faults.mjs [rule|frame]      (from packages/user/Home/ui; Node 22, offline)
 //
 // A fault here is what a careless edit makes: every function keeps its name and what it takes, and does the wrong
 // thing. Each part, what it imports and its tests are copied to a scratch folder of this run's own, inside this
@@ -61,8 +62,74 @@ const RULE_FAULTS = [
     ["a page that went elsewhere gives the sheet the height it says after", TAKEN, "if (tall === undefined || tall === sheet.height) return sheet;"],
 ];
 
+const HEIGHT = 'if (stands.height !== undefined) at.sheet.style.setProperty("--ask-h", `${stands.height}px`);';
+const COVER = 'if (stands.shown) delete at.frame.dataset.waiting;\n        else at.frame.dataset.waiting = "1";';
+const PARK = "if (at.keys() === at.frame) at.bar.focus({ preventScroll: true });";
+const OUT = "if (!takes) park();";
+const MOVED = "if (!over && !takes) park();";
+const TAKES = "takes = !stands.held && at.pressable();";
+const INERT = 'at.frame.toggleAttribute("inert", !takes);';
+const WAIT = 'at.sheet.classList.toggle("hold", stands.held && !sheet.gone);';
+const FREED = "if (freed && takes) {";
+const WHERE = "if (on === null || on === at.frame || on === at.bar || on === at.nowhere) {";
+const KEYS = "at.frame.focus({ preventScroll: true });";
+const AGAIN = "if (stands.again !== undefined) timer = at.clock.later(look, stands.again - now);";
+const FRAME_FAULTS = [
+    ["the frame is uncovered before the sheet has its height", `${HEIGHT}\n        ${COVER}`, `${COVER}\n        ${HEIGHT}`],
+    ["the height is not given to the sheet", `        ${HEIGHT}\n`, ""],
+    ["the height is given without its unit", HEIGHT, HEIGHT.replace("${stands.height}px", "${stands.height}")],
+    ["the frame is never covered", COVER, "delete at.frame.dataset.waiting;"],
+    ["the frame is never uncovered", COVER, 'at.frame.dataset.waiting = "1";'],
+    ["a page that was drawn and went elsewhere stays uncovered", COVER, COVER.replace("else at.frame", "else if (!shown) at.frame")],
+    ["the pointer is held and the keys are let through (inert only while the page is not drawn)", INERT, 'at.frame.toggleAttribute("inert", !stands.shown || !at.pressable());'],
+    ["the frame is never without press and key", INERT, 'at.frame.toggleAttribute("inert", false);'],
+    ["the frame never takes a press again", INERT, 'at.frame.toggleAttribute("inert", true);'],
+    ["the keys are left in the page as a hold begins", `        ${OUT}\n`, ""],
+    ["the keys are taken out of a page that may have them", OUT, "park();"],
+    ["the frame is made inert before the keys are taken out of it", `${OUT}\n        ${INERT}`, `${INERT}\n        ${OUT}`],
+    ["the keys are taken to the title bar from whatever has them", PARK, "at.bar.focus({ preventScroll: true });"],
+    ["the keys are taken to the title bar without telling the browser to scroll nothing for it", PARK, "if (at.keys() === at.frame) at.bar.focus();"],
+    ["keys a held page took by itself are left in it", MOVED, "if (over) return;"],
+    ["keys a page took by itself are taken back only while the hold's time runs (not before it is drawn, not where it may not be pressed)", MOVED, "if (!over && held && shown) park();"],
+    ["keys are taken back from a page that may have them", MOVED, "if (!over) park();"],
+    ["keys are taken back from the page of a sheet that came down", MOVED, "if (!takes) park();"],
+    ["the sheet does not say wait while the page is held", WAIT, 'at.sheet.classList.toggle("hold", false);'],
+    ["the sheet says wait for ever", WAIT, 'at.sheet.classList.toggle("hold", true);'],
+    ["the sheet says wait for a page that went elsewhere", WAIT, 'at.sheet.classList.toggle("hold", stands.held);'],
+    ["a page that may not be pressed takes presses after the hold", TAKES, "takes = !stands.held;"],
+    ["the keys are given to the page as soon as it is drawn, during the hold", FREED, "if ((first || freed) && at.pressable()) {"],
+    ["the keys are given back to the page while a later hold lasts", FREED, "if ((freed && takes) || (shown && stands.held && at.pressable())) {"],
+    ["the keys are not given when a hold ends", FREED, "if (freed && takes && first) {"],
+    ["the keys are given without telling the browser to scroll nothing for it", KEYS, "at.frame.focus();"],
+    ["the frame has the keys and the page's own window is not given the focus", "                at.frame.contentWindow?.focus();\n", ""],
+    ["the page's own window is given the focus before the frame has the keys", `${KEYS}\n                at.frame.contentWindow?.focus();`, `at.frame.contentWindow?.focus();\n                ${KEYS}`],
+    ["the keys are taken from wherever the person put them", WHERE, "if (on !== undefined) {"],
+    ["the keys are not given back from the title bar, where a hold puts them", WHERE, "if (on === null || on === at.frame || on === at.nowhere) {"],
+    ["the keys are not given where they were left to nobody (the body)", WHERE, "if (on === null || on === at.frame || on === at.bar) {"],
+    ["the keys are not given where nothing has them", WHERE, "if (on === at.frame || on === at.bar || on === at.nowhere) {"],
+    ["the sheet is not looked at again when the hold's time is up", `        ${AGAIN}\n`, ""],
+    ["the look is made the hold's time after the last LOOK, not when the hold ends", AGAIN, "if (stands.again !== undefined) timer = at.clock.later(look, at.holdMs);"],
+    ["a look that waits is not taken back when another is asked for", "        at.clock.never(timer);\n        timer = undefined;\n", ""],
+    ["the page is said to be drawn at every look", "if (first) at.drawn?.();", "if (stands.shown) at.drawn?.();"],
+    ["the page is never said to be drawn", "if (first) at.drawn?.();", "if (first && !stands.shown) at.drawn?.();"],
+    ["whether the page is drawn is not said", "            return shown;", "            return false;"],
+    ["after the sheet came down the frame is still worked on", "        if (over) return;\n", ""],
+    ["the sheet that came down still says wait", '            at.sheet.classList.toggle("hold", false);\n', ""],
+    ["the look that waits outlives the sheet", "            over = true;\n            at.clock.never(timer);", "            over = true;"],
+    ["the frame's load is not passed on to the rule", "loaded: () => heard(sheetLoaded(sheet, at.clock.now())),", "loaded: () => heard(sheet),"],
+    ["the hello is not passed on to the rule", "greeted: () => heard(sheetGreeted(sheet, at.clock.now())),", "greeted: () => heard(sheet),"],
+    ["what the page says of its height is not passed on to the rule", "said: (said) => heard(sheetSaid(sheet, said, at.clock.now())),", "said: () => heard(sheet),"],
+    ["that the page went elsewhere is not passed on to the rule", "gone: () => heard(sheetGone(sheet)),", "gone: () => heard(sheet),"],
+    ["what happened is kept and the sheet is not looked at for it", "        sheet = next;\n        look();", "        sheet = next;"],
+    ["the rule is asked with no hold at all", "let sheet = sheetOpened(at.holdMs);", "let sheet = sheetOpened(0);"],
+    ["a sheet comes up with the height of the sheet before", '    at.sheet.style.removeProperty("--ask-h");\n', ""],
+];
+
 /** The parts: the file the faults go into, what it imports from beside it, and its tests. */
-const SETS = [{ name: "rule", model: "ask-hold.ts", beside: ["ask-sheet.ts"], tests: "ask-hold.test.ts", faults: RULE_FAULTS }];
+const SETS = [
+    { name: "rule", model: "ask-hold.ts", beside: ["ask-sheet.ts"], tests: "ask-hold.test.ts", faults: RULE_FAULTS },
+    { name: "frame", model: "ask-hold-frame.ts", beside: ["ask-hold.ts", "ask-sheet.ts"], tests: "ask-hold-frame.test.ts", faults: FRAME_FAULTS },
+];
 /** `node src/ask-hold.faults.mjs rule`: one part only. */
 const only = process.argv[2];
 const sets = SETS.filter((set) => !only || set.name === only);

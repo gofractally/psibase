@@ -11,6 +11,22 @@ const DOCK = "src/dock.css";
 const ROLES = "src/roles.css";
 const SAID = "src/background.css";
 const MOCK = "src/approvals-mock.ts";
+/** Another app's page in the dock's sheet: the rule, and what does it to the sheet and the frame. */
+const RULE = "src/ask-hold.ts";
+const FRAME = "src/ask-hold-frame.ts";
+const DRAWN = "if (greetedAt === undefined || height === undefined || changedAt === undefined) return { shown: false, held: true, height, again: undefined };";
+const SINCE = "const free = Math.max(loadedAt, greetedAt, changedAt) + sheet.holdMs;";
+const CHANGED = "return { ...sheet, height: tall, changedAt: now };";
+const HEIGHT = 'if (stands.height !== undefined) at.sheet.style.setProperty("--ask-h", `${stands.height}px`);';
+const COVER = 'if (stands.shown) delete at.frame.dataset.waiting;\n        else at.frame.dataset.waiting = "1";';
+const OUT = "if (!takes) park();";
+const INERT = 'at.frame.toggleAttribute("inert", !takes);';
+const MOVED = "if (!over && !takes) park();";
+const FREED = "if (freed && takes) {";
+const WHERE = "if (on === null || on === at.frame || on === at.bar || on === at.nowhere) {";
+const BODY = "#ask-body { position: relative; flex: 0 1 calc(var(--ask-h) + 1px);";
+/** What the dock does when it hears that a page took the keys hides this from a walk: the unit tests hold it (src/ask-hold.faults.mjs). */
+const TAKEN_BACK = "keys given to a held page are taken back as the dock hears that they left its document, before the walk's next key; the unit tests hold this fault";
 const MEANS = 'el("small", { id: "host-means" }, `${ALLOWING_MEANS} ${HOST_WORDS.kept}`),';
 const WHY = "why: `What follows is @${at.service}'s own page. It asks for ${at.forWhom} about what ${namedApp(at.asker.app, at.asker.name)} wants to send · ${at.path}`,";
 const TITLE = "    const title = `Nothing was sent: ${name} said no`;";
@@ -50,6 +66,31 @@ const FAULTS = [
     { name: "the reason is not said to be anybody's", file: MADE, find: "by: `${name}'s sign-in service gave this reason:`", put: `by: ""` },
     { name: "the reason is not set apart as somebody else's", file: MADE, find: `el("blockquote", { class: "app-said", id: "ask-said-text" }, said.text)`, put: `el("blockquote", { id: "ask-said-text" }, said.text)` },
     { name: "the reason pushes Close out of the window", file: ROLES, find: "#ask-said { display: grid; gap: 6px; }", put: "#ask-said { display: grid; gap: 6px; padding-top: 100vh; }" },
+    // ---- another app's own page in the dock's sheet, played ----
+    { name: "the page of a sheet is drawn at its hello, whatever was said of its height", file: RULE, find: DRAWN, put: "if (greetedAt === undefined) return { shown: false, held: true, height, again: undefined };\n    if (height === undefined || changedAt === undefined) return { shown: true, held: true, height, again: undefined };" },
+    { name: "the page of a sheet is never uncovered", file: FRAME, find: COVER, put: 'at.frame.dataset.waiting = "1";' },
+    { name: "the height a page says is not given to the sheet", file: FRAME, find: `        ${HEIGHT}\n`, put: "" },
+    { name: "the sheet glides to a new height", file: DOCK, find: BODY, put: BODY.replace("{ position", "{ transition: flex-basis .12s ease-out; position") },
+    { name: "a sheet does not hold its page at all", file: FRAME, find: "let sheet = sheetOpened(at.holdMs);", put: "let sheet = sheetOpened(0);" },
+    { name: "a sheet's hold is a millisecond shorter than its time", file: RULE, find: SINCE, put: SINCE.replace("sheet.holdMs;", "sheet.holdMs - 1;") },
+    { name: "a sheet's hold is a millisecond longer than its time", file: RULE, find: SINCE, put: SINCE.replace("sheet.holdMs;", "sheet.holdMs + 1;") },
+    { name: "a changed height does not hold the page again", file: RULE, find: CHANGED, put: "return { ...sheet, height: tall, changedAt: sheet.changedAt ?? now };" },
+    { name: "a height that changes while the page is held does not start the hold again (counted from the first change)", file: RULE, find: CHANGED, put: "return { ...sheet, height: tall, changedAt: sheet.changedAt !== undefined && now < sheet.changedAt + sheet.holdMs ? sheet.changedAt : now };" },
+    { name: "a changed height holds the page and is not given to the sheet", file: RULE, find: CHANGED, put: "return { ...sheet, height: sheet.height ?? tall, changedAt: now };" },
+    { name: "the pointer is held and the keys are let through", file: FRAME, find: `${OUT}\n        ${INERT}`, put: 'at.frame.toggleAttribute("inert", !stands.shown || !at.pressable());' },
+    { name: "the keys are left in the page as a hold begins, in a frame that is inert", file: FRAME, find: `        ${OUT}\n`, put: "", unseen: { chromium: "Chromium gives no key to the page of a frame that was made inert while it had them; the unit tests hold this fault" } },
+    { name: "keys a held page took by itself are left in it", file: FRAME, find: MOVED, put: "if (over) return;" },
+    { name: "the keys are not given to the page when a hold ends", file: FRAME, find: FREED, put: "if (freed && takes && first) {" },
+    { name: "the keys are given back to the page while a later hold lasts", file: FRAME, find: FREED, put: "if ((freed && takes) || (shown && stands.held && at.pressable())) {", unseen: TAKEN_BACK },
+    { name: "the keys are given to the page as soon as it is drawn, during the hold", file: FRAME, find: FREED, put: "if ((first || freed) && at.pressable()) {", unseen: TAKEN_BACK },
+    { name: "the keys are not given back from the title bar, where a hold puts them", file: FRAME, find: WHERE, put: "if (on === null || on === at.frame || on === at.nowhere) {" },
+    { name: "the keys are taken from wherever the person put them", file: FRAME, find: WHERE, put: "if (on !== undefined) {" },
+    { name: "the frame of a page that is free stays inert", file: FRAME, find: INERT, put: 'at.frame.toggleAttribute("inert", true);' },
+    { name: "a press made while the sheet is held goes through the sheet to what is under it", file: DOCK, find: "#ask.hold iframe { pointer-events: none; }", put: "#ask.hold, #ask.hold iframe { pointer-events: none; }" },
+    { name: "nothing of the sheet lies over the page while it is held", file: DOCK, find: '#ask.hold #ask-body::after { content: ""; position: absolute; inset: 0; z-index: 1; }', put: "", unseen: { chromium: "in Chromium a frame that is inert and takes no pointer is given nothing of a press, a finger's either; Playwright's WebKit gives its page the touch" } },
+    { name: "a page that is free takes no press", file: DOCK, find: "#ask.hold iframe { pointer-events: none; }", put: "#ask iframe { pointer-events: none; }" },
+    { name: "the sheet is centred in the stage, and its title bar moves as it grows", file: DOCK, find: "align-items: center; justify-content: flex-start; padding: 0 16px 16px;", put: "align-items: center; justify-content: center; padding: 0 16px 16px;" },
+    { name: "the sheet's body does not give way to the stage", file: DOCK, find: BODY, put: BODY.replace("flex: 0 1 calc", "flex: 0 0 calc") },
     // ---- the dummy-hooks page's own ----
     { name: "an error is thrown whenever a picture is drawn", file: MOCK, find: `    if (!word) return;\n`, put: `    if (!word) return;\n    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n` },
 ];

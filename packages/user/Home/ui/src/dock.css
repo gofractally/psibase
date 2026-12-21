@@ -309,7 +309,10 @@ body[data-width="narrow"] .info::after { top: 44px; }
    the bar, with no gap, and under it is the owning app's page. On a wide window the sheet is --ask-w wide, in the
    middle; at 700 px and under it is as wide as the screen. ITS HEIGHT IS THE PAGE'S OWN (--ask-h, set from what the
    page says of its height: ask-sheet.ts), so that nothing scrolls; it is never taller than the stage, and only a
-   page taller than that scrolls, inside. */
+   page taller than that scrolls, inside. THE HEIGHT IS GIVEN AT ONCE, WITH NO GLIDE: the page is first drawn in a
+   sheet that already has its height, and a sheet that changes it stands still from that moment, which is what the
+   hold counts from (ask-hold.ts). THE SHEET HANGS FROM THE BAR (`flex-start`): whatever its height, its top and
+   its title bar stay where they are. */
 #ask { --ask-w: 520px; --ask-h: 160px; position: absolute; z-index: 8; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 0 16px 16px; background: rgba(10, 14, 20, .32); overflow: hidden; }
 #ask > header { position: relative; z-index: 1; flex: none; width: min(var(--ask-w), 100%); display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px; background: var(--bar, var(--card)); border: 1px solid var(--line); border-top: 0; outline: 0; box-shadow: var(--shadow); animation: sheet-down .2s ease-out; }
 #ask > header b { display: block; font-size: 14px; line-height: 1.3; overflow-wrap: anywhere; }
@@ -318,9 +321,9 @@ body[data-width="narrow"] .info::after { top: 44px; }
 #ask .ask-x { flex: none; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--soft); font-size: 20px; line-height: 30px; }
 #ask .ask-x:hover, #ask .ask-x:focus-visible { background: var(--line); color: var(--ink, inherit); }
 /* (The body's own bottom line is not the page's: one pixel more than the page asks for.) */
-#ask-body { position: relative; flex: 0 1 calc(var(--ask-h) + 1px); width: min(var(--ask-w), 100%); min-height: 0; background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 14px 14px; overflow: hidden; box-shadow: var(--shadow); animation: sheet-down .2s ease-out; transition: flex-basis .12s ease-out; }
+#ask-body { position: relative; flex: 0 1 calc(var(--ask-h) + 1px); width: min(var(--ask-w), 100%); min-height: 0; background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 14px 14px; overflow: hidden; box-shadow: var(--shadow); animation: sheet-down .2s ease-out; }
 #ask-body iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--card); }
-/* The approval page before its hello is taken (slot.ts): not drawn. */
+/* The approval page before its hello is taken (slot.ts) and a height it said is the sheet's (ask-hold.ts): not drawn. */
 #ask-body iframe[data-waiting] { visibility: hidden; }
 /* (From above the stage's top edge, which cuts it: it comes out from under the bar.) */
 @keyframes sheet-down { from { transform: translateY(-100%); } to { transform: none; } }
@@ -331,9 +334,15 @@ body[data-width="narrow"] #ask .ask-x { width: 44px; height: 44px; }
 .waiting { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 20px; background: var(--card); }
 .waiting p { margin: 0; font-weight: 600; }
 .waiting p.hint { font-weight: 400; }
-/* The approval page that was just put on top takes no press for a moment (main.ts ASK_HOLD_MS). */
+/* The approval page whose sheet has not stood still for a moment (it just came up, or changed its height) takes no
+   press (ask-hold.ts ASK_HOLD_MS; its frame is `inert` too, for the keys: ask-hold-frame.ts). */
 #ask.hold iframe { pointer-events: none; }
 #ask.hold #ask-body { cursor: progress; }
+/* AND A PART OF THE SHEET'S OWN BODY LIES OVER THE PAGE MEANWHILE (no element is added). Seen in Playwright's WebKit
+   27.2: a finger's touch on a frame that is `inert` and takes no pointer still gave the page in it `touchstart`,
+   `touchend` and the pointer's down and up (not the click). What lies over the frame is what a touch lands on. It is
+   under the dock's own line for a page that did not come up (`.waiting`), whose button is pressed. */
+#ask.hold #ask-body::after { content: ""; position: absolute; inset: 0; z-index: 1; }
 
 /* ---- the dock's own question before a page of another network is opened: under the bar ---- */
 #bar { position: fixed; z-index: 22; top: var(--top); left: 50%; width: min(620px, 100vw); margin-left: max(-310px, -50vw); display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px;

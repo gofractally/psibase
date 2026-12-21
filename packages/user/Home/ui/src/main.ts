@@ -87,7 +87,8 @@ import { openApps } from "./open-apps";
 import { seeded, withoutStars } from "./starred";
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import "./dock.css";
-import { sheetHeight } from "./ask-sheet";
+import { ASK_HOLD_MS } from "./ask-hold";
+import { type AskHold, holdAsk } from "./ask-hold-frame";
 import "./roles.css";
 import { HOST_NO, HOST_YES, type RoleRefusal, approvalBody, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import type { OpenedWindow } from "./opener";
@@ -240,8 +241,6 @@ const silentOwn = new Set<string>();
 const accountAsking = askedOnce<{ path: string; push: boolean; asker?: string; how?: Carried["how"] }>();
 /** What the address asked for before the network's apps were known. */
 let pending: { app: string; path: string | undefined; push: boolean; asker?: string; how?: Carried["how"] } | undefined;
-/** How long the approval page that was just put on top takes no press: a press already on its way is not its answer. */
-const ASK_HOLD_MS = 1200;
 /** app → its frame, for the account signed in. */
 const frames = new Map<string, HTMLIFrameElement>();
 /**
@@ -3737,11 +3736,9 @@ window.addEventListener("message", (event: MessageEvent) => {
             if (word !== undefined) page.frame.contentWindow?.postMessage({ dock: 1, type: "word", word }, originOf(app, here));
         }
         if (m.type === "go") page.frame.contentWindow?.postMessage({ dock: 1, type: "refused", path: m.path, why: "not-your-slot" }, originOf(app, here));
-        // (HOW TALL THE PAGE IS, as every page under the dock says: the sheet's body is made that tall, within bounds. ask-sheet.ts.)
-        if (m.type === "height" && mine) {
-            const tall = sheetHeight(m.height);
-            if (tall !== undefined) $("ask").style.setProperty("--ask-h", `${tall}px`);
-        }
+        // (HOW TALL THE PAGE IS, as every page under the dock says: the sheet's body is made that tall, within bounds, and
+        // A HEIGHT THAT IS NOT THE ONE THE SHEET HAS HOLDS THE PAGE AGAIN: ask-sheet.ts, ask-hold.ts.)
+        if (m.type === "height" && mine) mine.hold?.said(m.height);
         if (m.type === "hello" && mine) {
             // (Greeted only with the word of its load and the path the dock started; the word with another path
             // is refused, and the window says nothing can be answered here.)
@@ -3751,17 +3748,16 @@ window.addEventListener("message", (event: MessageEvent) => {
                 if (state === "gone") {
                     mine.greeted = false;
                     page.frame.hidden = true;
+                    mine.hold?.gone();
                 }
                 return;
             }
             mine.greeted = true;
-            // (Said after the wait ran out, by a slow page: it is there after all. And only now is it drawn and
-            // given presses: until its hello is taken nothing of the frame is shown, dock.css.)
+            // (Said after the wait ran out, by a slow page: it is there after all, and its frame has its place again.
+            // THE HELLO ALONE DOES NOT DRAW IT: the page is drawn when a height it said was given to the sheet too, and
+            // takes a press and a key only once the sheet has stood still. ask-hold.ts; done by `mine.hold`.)
             page.frame.hidden = false;
-            delete page.frame.dataset.waiting;
-            // (IN A ROLE the description is read and not pressed: the dock's own press is under it. `drawRoleAsk`.)
-            if (!mine.role) page.frame.removeAttribute("inert");
-            $("ask-body").querySelector(".waiting")?.remove();
+            mine.hold?.greeted();
             const shown = shownNow(page);
             front.greeted(page.id, shown);
             // (WHO IS SIGNED IN is said by app, `pageSession`, and only once the stack in use is confirmed.)
@@ -4030,6 +4026,8 @@ type Asking = Asked & {
     greeted: boolean;
     timer: number;
     slot: Slot;
+    /** Another app's own page in the sheet: when it is drawn, and when it takes a press or a key (ask-hold.ts, done to the sheet and the frame by ask-hold-frame.ts). None: the window has no page of another app's (`askRole`). */
+    hold?: AskHold;
     /** IN A ROLE: "pending" while the stack is unwound (`runRelay`); an object: refused, and why (approvals.ts `RoleRefusal`: the dock's title, the reason somebody else gave apart from it). Undefined: no role. */
     role?: (RoleRefusal & { page?: boolean }) | "pending";
     /** In a role: the relay along the path (roles-core.ts), the layers whose page was shown (Back goes to the last), and the layer whose page is up. */
@@ -4063,8 +4061,9 @@ const drawAsking = () => {
     $("ask-why").textContent = words.why;
     $("ask-x").setAttribute("aria-label", words.close);
     $("ask-x").title = words.close;
+    // (The dock's line for a page that did not come up goes when the page is DRAWN: `ask`, `drawn`.)
     const waiting = $("ask-body").querySelector(".waiting");
-    if (asking.greeted) waiting?.remove();
+    if (asking.greeted && asking.hold?.shown !== false) waiting?.remove();
     drawRoleAsk();
 };
 
@@ -4435,18 +4434,40 @@ const ask = (asked: Asked) => {
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
     frame.title = wordsOfAsking(asked).title;
-    // (As an app's frame: not drawn, and given no press or key, until its hello is taken.)
-    frame.dataset.waiting = "1";
-    frame.toggleAttribute("inert", true);
     const owner = originOf(asked.app, here);
     const approve = `/approve.html?${new URLSearchParams({ request: asked.request, user: who })}`;
     const mine: Asking = { ...asked, frame, greeted: false, timer: 0, slot: slotMade(freshWord(), pathAsRead(owner, approve)) };
     asking = mine;
+    // THE PAGE IS NOT DRAWN, AND TAKES NO PRESS AND NO KEY, BY ONE RULE (ask-hold.ts; done to the sheet and this frame
+    // by ask-hold-frame.ts, from the moment the frame is made). Not drawn before its hello was taken AND a height it
+    // said was given to the sheet: nobody sees the page in a sheet of another height than its own (issue 2945). No
+    // press and no key until the sheet has stood still for `ASK_HOLD_MS`, from the last of the load, the hello and ANY later change of the height
+    // (the asking page chose when this came up, and a press the person was already making for that page must not
+    // land on this one's button; a sheet that moves again is as new to the hand). WHEN A HOLD ENDS the page is where
+    // the person's next press goes: it is given the keyboard and the window's focus, so that its own "wait a moment
+    // before Approve can be pressed" starts then and not at the first press; not where the person put the keys on
+    // something else of the dock's meanwhile. A PAGE THAT PUTS THE KEYS ON ITSELF WHILE IT MAY NOT HAVE THEM has them
+    // taken back to the sheet's title bar: the dock hears of it as its own window's blur (`keysWent`).
+    // (`pressable`: IN A ROLE the description is read and not pressed, the dock's own press is under it: `drawRoleAsk`.)
+    mine.hold = holdAsk({
+        sheet: $("ask"),
+        frame,
+        holdMs: ASK_HOLD_MS,
+        clock: { now: () => performance.now(), later: (run, ms) => window.setTimeout(run, ms), never: (timer) => window.clearTimeout(timer as number | undefined) },
+        pressable: () => !mine.role,
+        // (index.html: the sheet has its title bar, which `underAsking` gives the keys as the sheet comes up.)
+        bar: $("ask").querySelector("header") as HTMLElement,
+        keys: () => document.activeElement,
+        nowhere: document.body,
+        // (The dock's line for a page that did not come up in time goes when the page is drawn after all.)
+        drawn: () => asking === mine && $("ask-body").querySelector(".waiting")?.remove(),
+    });
     frame.src = `${owner}${approve}`;
-    /** The dock's own words in the window, in place of a page that is not there (never came, or went elsewhere). */
+    /** The dock's own words in the window, in place of a page that is not there (never came, never said how tall it is, or went elsewhere). */
     const noPage = () => {
         const words = wordsOfAsking(mine);
-        frame.hidden = true;
+        // (A page that greeted and has not said its height keeps its frame's place, not drawn: only so can it still say it.)
+        if (!mine.greeted) frame.hidden = true;
         if ($("ask-body").querySelector(".waiting")) return;
         $("ask-body").prepend(
             el(
@@ -4464,40 +4485,28 @@ const ask = (asked: Asked) => {
         if (asking !== mine) return;
         mine.slot = slotLoaded(mine.slot);
         const word = posts(mine.slot);
-        if (word !== undefined) return void frame.contentWindow?.postMessage({ dock: 1, type: "word", word }, owner);
+        if (word !== undefined) {
+            mine.hold?.loaded();
+            return void frame.contentWindow?.postMessage({ dock: 1, type: "word", word }, owner);
+        }
         mine.greeted = false;
+        mine.hold?.gone();
         noPage();
     });
     const id = nextPage++;
     pages.set(id, { app: asked.app, frame, asked });
     // THE PAGE NEVER SAID HELLO: it did not load (the app has no approval page, the node did not serve it, the
-    // browser would not draw it). The dock cannot see which, and says only what it knows: nothing can be answered
+    // browser would not draw it). OR IT SAID HELLO AND NEVER HOW TALL IT IS: it is not drawn (ask-hold.ts), and
+    // that is the same to the person. The dock cannot see which, and says only what it knows: nothing can be answered
     // here and nothing was decided. IT SENDS NOBODY ANYWHERE. (It used to say "<App> has not been opened as <you>
     // on this device yet" with a button that took the whole tab through the sign-in page to the owning app's front
     // page: for an app with no /approve.html that was untrue, lost the person's place, and led back to the same
     // panel every time. 2026-12-10.) The asking app goes on without the answer when the panel is closed.
     mine.timer = window.setTimeout(() => {
-        if (asking !== mine || mine.greeted) return;
+        if (asking !== mine || mine.hold?.shown) return;
         noPage();
     }, HELLO_WAIT_MS + 1500);
-    $("ask").style.removeProperty("--ask-h");
     $("ask-body").replaceChildren(frame);
-    // The page is where the person's next press goes: it is given the keyboard and the window's focus as it comes
-    // up, so that its own "wait a moment before Approve can be pressed" starts now and not at the first press.
-    //
-    // AND IT TAKES NO PRESS FOR A MOMENT AFTER IT APPEARS (`ASK_HOLD_MS`): the asking page chose when this came up,
-    // and a press the person was already making for that page must not land on this one's button. Until then the
-    // page is not given the pointer or the keyboard.
-    $("ask").classList.add("hold");
-    frame.addEventListener("load", () => {
-        if (asking !== mine) return;
-        window.setTimeout(() => {
-            if (asking !== mine) return;
-            $("ask").classList.remove("hold");
-            frame.focus();
-            frame.contentWindow?.focus();
-        }, ASK_HOLD_MS);
-    });
     drawAsking();
     draw();
     underAsking(true);
@@ -4526,6 +4535,14 @@ const underAsking = (on: boolean) => {
     }
 };
 
+/**
+ * THE KEYS LEFT THE DOCK'S OWN DOCUMENT: a frame has them. The page of a sheet can put them on a button of its own by
+ * its own script, held or not (ask-hold-frame.ts), and this is the one way the dock hears of it. Said a task later:
+ * what is given the keys inside the blur itself does not get them (seen in Chromium 159 and Playwright's WebKit 27.2).
+ */
+const keysWent = () => window.setTimeout(() => asking?.hold?.keysMoved(), 0);
+window.addEventListener("blur", keysWent);
+
 /** The approval page comes down. `undecided`: the person closed it, and the supervisor is told nothing was decided. */
 const endAsking = (undecided: boolean) => {
     const was = asking;
@@ -4535,7 +4552,7 @@ const endAsking = (undecided: boolean) => {
     askedAt.set(was.askerApp, Date.now());
     underAsking(false);
     clearTimeout(was.timer);
-    $("ask").classList.remove("hold");
+    was.hold?.end();
     // (A send in a role that was not gone on with: View is told so in the dock's words; a role's window closed
     // undecided is refused as any is. `goRole` has said its own answer before it comes here.)
     // (A send in a role, `askRole`: the app's call is answered by the dock; the supervisor showed no page for it.)
