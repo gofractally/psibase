@@ -5344,6 +5344,14 @@ const onDevice = (user: string) => {
     get roleConfirmed() {
         return roleConfirmed;
     },
+    /**
+     * Whether the accounts service has answered which auth service the account now in use has (the answer may be
+     * "none"). False from a change of role until then, and while it could not be asked. For a walk: when an app that
+     * waited for that answer (`show`) has been shown, or held back.
+     */
+    get authAnswered() {
+        return !!who && !!sessionAuth.known(inUse(who, rolePath));
+    },
     /** What the vault signed for sends in a role: the account whose keys, how many, of how many needed. */
     get roleSigned() {
         return roleSigned.map((one) => ({ ...one }));
