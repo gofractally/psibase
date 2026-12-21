@@ -81,7 +81,7 @@ describe("In contacts", () => {
 });
 
 describe("the acceptance page of a HOST's invite (a network's own sign-up made it)", () => {
-    const record = { inviter: "signupsvc", fuel: "10.25 psi", gift: "100 psi", favor: "0 PSI" };
+    const record = { inviter: "signupsvc", fuel: "10.25 psi", gift: "100 psi", favor: "0.00 PSI" };
     it("names the host as the visitor's address shows it, the port left out", () => {
         expect(hostNameOf("invite.example.net")).toBe("example.net");
         expect(hostNameOf("invite.example.net:8443")).toBe("example.net");
@@ -109,13 +109,14 @@ describe("the acceptance page of a HOST's invite (a network's own sign-up made i
 });
 
 describe("the acceptance page of a PERSON's invite", () => {
-    const record = { inviter: "dan", fuel: "100 psi", gift: "100 psi", favor: "200 PSI" };
+    // The record as the invite's own document gives it: the favor written by Favor's rule, the token's amounts as before.
+    const record = { inviter: "dan", fuel: "100 psi", gift: "100 psi", favor: "200.00 PSI" };
     it("is led by the inviter's @name, and lists the fuel, the gift and the favor from them", () => {
         expect(headOf(false, "dan", "open", "has invited you to example", "example")).toEqual({ account: "dan", words: "has invited you to example" });
         expect(giveRows(false, record)).toEqual([
             { name: "Fuel to get started", note: "", amount: "100 psi" },
             { name: "Welcome gift", note: "", amount: "100 psi" },
-            { name: "Favor from @dan", note: FAVOR_AT_ACCEPT, amount: "200 PSI" },
+            { name: "Favor from @dan", note: FAVOR_AT_ACCEPT, amount: "200.00 PSI" },
         ]);
     });
     it("an invite nobody has a record of names nobody", () => {

@@ -68,6 +68,16 @@ pub fn favor_said(unit: favor_core::Unit, steps: u64) -> FavorSaid {
     }
 }
 
+/// `steps` smallest steps of `unit` AS A PERSON READS THEM, with the unit's
+/// letters: `200.00 PSI`. What an invite's own page says of its favor.
+/// Written by Favor's one rule, `favor_core::written`, so that it reads
+/// here as it does in Favor and in the invite app's list; no rule of this
+/// app's own is put to it ([`plain`] is for an amount of the token).
+pub fn favor_read(unit: favor_core::Unit, steps: u64) -> String {
+    let row = favor_core::row(unit).expect("not one of Favor's built-in units");
+    format!("{} {}", favor_core::written(row, steps), row.letters)
+}
+
 /// What a gift invite's state is called, at `now` (seconds).
 pub fn state_name(state: u8, expires: i64, now: i64) -> &'static str {
     use psibase::services::invite::{GIFT_CANCELLED, GIFT_EXPIRED, GIFT_OPEN, GIFT_USED};
@@ -81,8 +91,9 @@ pub fn state_name(state: u8, expires: i64, now: i64) -> &'static str {
     }
 }
 
-/// An amount as a person reads it: a decimal without the zeros that say
-/// nothing (`100.0000` is `100`, `0.5000` is `0.5`).
+/// An amount OF THE TOKEN as a person reads it: a decimal without the
+/// zeros that say nothing (`100.0000` is `100`, `0.5000` is `0.5`). A favor
+/// is not written by this: [`favor_read`].
 pub fn plain(decimal: &str) -> String {
     match decimal.split_once('.') {
         Some((whole, part)) => {
@@ -608,10 +619,37 @@ mod service {
         let Some(id) = crate::id_of(written) else {
             return unknown();
         };
-        let Some(gift) = invite::Wrapper::call().getGift(id) else {
+        let Some(record) = invite::Wrapper::call().getGift(id) else {
             return unknown();
         };
-        let gift = gift_of(gift, asker);
+        let favor = record.favor;
+        let gift = gift_of(record, asker);
+        let inviter = account_name(gift.inviter);
+        // The key is of use only while the invite is: it is not handed out after.
+        let secret = if gift.state == "open" {
+            invite::Wrapper::call()
+                .getInvite(id)
+                .map_or(String::new(), |record| record.secret)
+        } else {
+            String::new()
+        };
+        page_of(written, network, gift, favor, inviter, secret)
+    }
+
+    /// What an invite's page says of the row `gift`: nothing is asked
+    /// here. `favor`: the record's favor, the whole number of steps of
+    /// favor's unit (what the row's `favor_units` says in digits);
+    /// `inviter`: the registered spelling of the row's inviter; `secret`:
+    /// the invite's sealed key, empty where it is not handed out.
+    fn page_of(
+        written: &str,
+        network: String,
+        gift: GiftInvite,
+        favor: u64,
+        inviter: String,
+        secret: String,
+    ) -> Shown {
+        // An amount of the token, with what the token is called.
         let amount = |decimal: &str, units: &str| {
             if units == "0" {
                 String::new()
@@ -622,19 +660,13 @@ mod service {
         Shown {
             id: written.to_string(),
             network,
-            inviter: account_name(gift.inviter),
+            inviter,
             from_host: gift.from_host,
             fuel: amount(&gift.fuel, &gift.fuel_units),
             gift: amount(&gift.gift, &gift.gift_units),
-            favor: format!("{} {}", crate::plain(&gift.favor), gift.favor_symbol),
-            // The key is of use only while the invite is: it is not handed out after.
-            secret: if gift.state == "open" {
-                invite::Wrapper::call()
-                    .getInvite(id)
-                    .map_or(String::new(), |record| record.secret)
-            } else {
-                String::new()
-            },
+            // The favor is no amount of the token: Favor's own rule writes it.
+            favor: crate::favor_read(crate::FAVOR_UNIT, favor),
+            secret,
             state: gift.state,
             account: gift.account,
             expires: gift.expires,
@@ -1024,6 +1056,42 @@ mod service {
         }
     }
 
+    /// AN INVITE'S OWN PAGE says its favor as a person reads it, by Favor's
+    /// one rule (two of `PSI`'s four decimal places where no more say
+    /// anything), while the fuel and the gift, amounts of the token, are
+    /// said as they were: a favor is no amount of the token.
+    /// (The faults: the favor written by this app's own rule for a token
+    /// amount, "200 PSI"; the row's decimal handed on, "200.0000 PSI"; the
+    /// favor made of what the invite gave and not of its record; the
+    /// token's amounts written by Favor's rule, "100.00 psi".)
+    #[test]
+    fn an_invites_page_says_its_favor_by_favors_one_rule() {
+        // The inviter under a readable name and under a hashed one.
+        let readable = AccountNumber::from_exact("dantheman").unwrap();
+        let hashed = AccountNumber::from_exact("abcdefghijklmnopqrstuvwx").unwrap();
+        for inviter in [readable, hashed] {
+            let page = |favor: u64| {
+                page_of(
+                    "7",
+                    "psibase".to_string(),
+                    row_of(inviter, favor, false),
+                    favor,
+                    inviter.to_string(),
+                    String::new(),
+                )
+            };
+            // 100 PSI and 100 PSI.
+            let shown = page(2_000_000);
+            assert_eq!(shown.favor, "200.00 PSI");
+            assert_eq!(
+                (shown.fuel.as_str(), shown.gift.as_str()),
+                ("100 psi", "100 psi")
+            );
+            // One step more: every digit that is no trailing zero.
+            assert_eq!(page(2_000_001).favor, "200.0001 PSI");
+        }
+    }
+
     fn header(name: &str, value: &str) -> HttpHeader {
         HttpHeader::new(name, value)
     }
@@ -1339,6 +1407,22 @@ mod tests {
             said(favor_core::BTC, 2_000_001),
             is("0.02000001", "2000001", "BTC")
         );
+    }
+
+    /// What a person reads of a favor is written by Favor's one rule from
+    /// the unit's row, with the unit's letters: at least two decimal
+    /// places where the unit has two or more, and no trailing zeros beyond.
+    /// (The faults: every place of the unit written, as the query's
+    /// decimal has them; every trailing zero cut, as for an amount of the
+    /// token; two places and no more; the places or the letters written
+    /// here and not taken from the unit's row.)
+    #[test]
+    fn a_favor_is_read_as_favors_one_rule_writes_it() {
+        assert_eq!(favor_read(FAVOR_UNIT, 2_000_000), "200.00 PSI");
+        assert_eq!(favor_read(FAVOR_UNIT, 15_000), "1.50 PSI");
+        assert_eq!(favor_read(FAVOR_UNIT, 12_345), "1.2345 PSI");
+        // Another unit, by its own row: 8 places and other letters.
+        assert_eq!(favor_read(favor_core::BTC, 100_000), "0.001 BTC");
     }
 
     #[test]
