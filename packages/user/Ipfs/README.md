@@ -110,6 +110,20 @@ content id in binary (36 bytes: `ipfs_core::Cid::to_bytes`); with no grant nothi
 (the write asks the user, the remove is refused). For this app's OWN PAGE: `app_folders`, `app_set_quota`, `app_end(app,
 delete)`, and the two calls of the approval page.
 
+**A file by its content id** (`app_read_id(id, most)`, gofractally/psibase#2982), for another
+app's plugin: the one read that is not of an app's folder. It answers a stored file of ONE
+raw chunk by its id (36 bytes), whoever's files name it, and nothing where the store has no
+file under the id. `most` is the most bytes the caller takes, 1 to `MAX_READ_ID` (1,048,576:
+one chunk). What can be refused from the call is refused before the store is asked anything
+(not a content id; an id of a file of several chunks or of a folder; `most` of 0 or over the
+bound); then the file's SIZE is asked, and of a file larger than `most` no byte is fetched;
+then the chunk, which is taken only where it is at most `most` bytes and its sha2-256 is the
+id's. Nobody is asked, nothing is written, and the answer is the same whoever is signed in
+(or nobody). It hands an app nothing that is not everybody's: the store answers a file by
+its id to whoever asks, in both tiers (`read::chunk_bytes` behind the query service's chunk
+door, and `GET /ipfs/<id>`), and reads nothing about who that is. A file an app sealed for
+its user is, by its id, still only its sealed bytes.
+
 **On the app's own host** (`serveAppFile(app, account, path, request)` of `ipfs+1`): the
 app's server answers ONE file of its own folder in a person's files (`apps/<app>/<path>` of
 `account`): a profile's picture at the app's own address. Only the app, a sub-account of it

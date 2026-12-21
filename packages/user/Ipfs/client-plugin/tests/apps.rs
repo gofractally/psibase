@@ -5,10 +5,14 @@
 //! `needs-user`; with one, a write is one transaction (the chunk and
 //! `setAppPath`) sent under the grant with no question; a refusal is kept;
 //! a file that is not there is an ordinary answer; and only the Files
-//! app's own view lists, grants and ends.
+//! app's own view lists, grants and ends. A FILE BY ITS CONTENT ID
+//! (`app_read_id`, gofractally/psibase#2982) is for an app's plugin too:
+//! what can be refused from the call is refused before the store is asked
+//! anything, the size is asked before any byte, and the store is believed
+//! about neither.
 
 use ipfs_client_plugin::__dispatcher as plugin;
-use ipfs_client_plugin::api::apps::{AppFolder, GrantRequest, Usage};
+use ipfs_client_plugin::api::apps::{AppFolder, GrantRequest, Usage, MAX_READ_ID};
 use ipfs_core::{self as core, Cid, Digest};
 use psibase::AccountNumber;
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
@@ -40,6 +44,13 @@ struct Host {
     presented: Vec<(String, String)>,
     dismissed: Vec<String>,
     next: u64,
+    /// What the store was asked about a file by its id, in order: "size"
+    /// (the small row), "chunk" (its bytes).
+    asked: Vec<&'static str>,
+    /// A STORE THAT LIES: the size it says of a chunk in place of the
+    /// true one, and the bytes it sends in place of the chunk's.
+    says: BTreeMap<Digest, u64>,
+    sends: BTreeMap<Digest, Vec<u8>>,
 }
 
 fn arg(query: &str, name: &str) -> String {
@@ -146,6 +157,18 @@ impl Host {
             }
         } else if query.contains("have(") {
             r#"{"have":[]}"#.to_string()
+        } else if query.contains("stat(") {
+            let digest = Cid::parse(query.split('"').nth(1).unwrap()).unwrap().digest;
+            match self.chunks.get(&digest) {
+                Some(bytes) => format!(
+                    r#"{{"stat":[{{"stored":true,"kind":"file","size":{}}}]}}"#,
+                    self.says
+                        .get(&digest)
+                        .copied()
+                        .unwrap_or(bytes.len() as u64)
+                ),
+                None => r#"{"stat":[{"stored":false,"kind":"","size":0}]}"#.to_string(),
+            }
         } else {
             panic!("the plugin asked {query}")
         };
@@ -259,7 +282,11 @@ impl Host {
                                 .unwrap()
                                 .request
                         };
-                        let answer = self.query(&String::from_utf8(request.body).unwrap());
+                        let query = String::from_utf8(request.body).unwrap();
+                        if query.contains("stat(") {
+                            self.asked.push("size");
+                        }
+                        let answer = self.query(&query);
                         psio::to_pssz(&Stamped {
                             body: answer.into_bytes(),
                             block: Some(Stamp {
@@ -271,14 +298,11 @@ impl Host {
                     "query" => {
                         let a: args::query = psio::from_pssz(&envelope.body).unwrap();
                         assert_eq!(a.request.content_type, "application/x-ipfs-chunk");
-                        psio::to_pssz(
-                            &self.chunks[&Cid::parse(
-                                std::str::from_utf8(&a.request.body).unwrap(),
-                            )
+                        self.asked.push("chunk");
+                        let digest = Cid::parse(std::str::from_utf8(&a.request.body).unwrap())
                             .unwrap()
-                            .digest]
-                                .clone(),
-                        )
+                            .digest;
+                        psio::to_pssz(self.sends.get(&digest).unwrap_or(&self.chunks[&digest]))
                     }
                     "submit" | "submit_under" => {
                         let under = envelope.method == "submit_under";
@@ -394,6 +418,18 @@ impl Host {
             psio::to_pssz(&(tx, path.to_string(), bytes.to_vec())),
         )
         .map(|answer| psio::from_pssz(&answer).unwrap())
+    }
+    /// `app_read_id` as `from` calls it. The store's log is begun anew.
+    fn read_id(&mut self, from: &str, id: [u8; 36], most: u32) -> Result<Option<Vec<u8>>, String> {
+        self.asked.clear();
+        self.call_from(from, "shop", "app_read_id", psio::to_pssz(&(id, most)))
+            .map(|answer| psio::from_pssz(&answer).unwrap())
+    }
+    /// A chunk the store holds, in nobody's folder: its id.
+    fn stored(&mut self, bytes: &[u8]) -> Cid {
+        let cid = Cid::of_chunk(bytes);
+        self.chunks.insert(cid.digest, bytes.to_vec());
+        cid
     }
     fn remove_from(&mut self, app: &str, tx: u64, path: &str) -> Result<Vec<u8>, String> {
         self.app(
@@ -891,4 +927,126 @@ fn a_joined_write_or_remove_names_only_the_calling_apps_own_folder_whatever_path
         host.read("shop", "settings.dat").as_deref(),
         Some(&b"the shop's"[..])
     );
+}
+
+// ---- a file by its content id (gofractally/psibase#2982) ----
+
+#[test]
+fn a_file_by_its_id_is_an_apps_plugins_and_a_bad_call_is_refused_before_the_store_is_asked() {
+    let mut host = Host::start();
+    let file = host.stored(b"a picture");
+    // WHO CALLS. Fault caught: a page (any app's, Files' own), the host or
+    // Files' own plugin reads a file by its id through this door.
+    for from in ["shop/view", VIEW, HOST, "ipfs"] {
+        let refused = host.read_id(from, file.to_bytes(), 100).unwrap_err();
+        assert!(
+            refused.contains("that app's own plugin"),
+            "{from}: {refused}"
+        );
+        assert!(host.asked.is_empty(), "{from}: the store was asked");
+    }
+    // NOT A CONTENT ID. Fault caught: 36 bytes of anything are sent to the store.
+    let mut not_an_id = file.to_bytes();
+    not_an_id[0] = 2;
+    for bytes in [[0u8; 36], not_an_id] {
+        let refused = host.read_id("shop", bytes, 100).unwrap_err();
+        assert_eq!(refused, "that is not a content id");
+        assert!(host.asked.is_empty(), "the store was asked");
+    }
+    // NOT ONE CHUNK. Fault caught: a file of several chunks, or a folder,
+    // is asked for as if its id named bytes. Told apart from "too large"
+    // by its words.
+    let refused = host
+        .read_id("shop", Cid::node(file.digest).to_bytes(), 100)
+        .unwrap_err();
+    assert!(refused.contains("only where it is one chunk"), "{refused}");
+    assert!(!refused.contains("larger"), "{refused}");
+    assert!(host.asked.is_empty(), "the store was asked");
+    // NO BOUND, OR ONE OVER THE INTERFACE'S. Fault caught: a caller that
+    // says no most, or more than a chunk, has the store asked.
+    for most in [0, MAX_READ_ID as u32 + 1, u32::MAX] {
+        let refused = host.read_id("shop", file.to_bytes(), most).unwrap_err();
+        assert_eq!(refused, "say the most bytes to read: 1 to 1,048,576");
+        assert!(host.asked.is_empty(), "{most}: the store was asked");
+    }
+    // (The interface's bound itself is a most: nothing is refused for it.)
+    assert_eq!(
+        host.read_id("shop", file.to_bytes(), MAX_READ_ID as u32),
+        Ok(Some(b"a picture".to_vec()))
+    );
+}
+
+#[test]
+fn a_file_by_its_id_is_sized_before_any_byte_of_it_is_fetched() {
+    let mut host = Host::start();
+    let file = host.stored(&[7u8; 100]);
+    // TOO LARGE. Fault caught: the bytes of a file larger than the caller
+    // takes are fetched (and then thrown away, or handed over).
+    let refused = host.read_id("shop", file.to_bytes(), 99).unwrap_err();
+    assert_eq!(refused, "that file is larger than the most asked for");
+    assert_eq!(host.asked, ["size"], "no byte of it was fetched");
+    // NOT STORED. Fault caught: a chunk is asked for that the store said
+    // it does not have; or "not there" is an error and not an answer.
+    let absent = Cid::of_chunk(b"stored by nobody");
+    assert_eq!(host.read_id("shop", absent.to_bytes(), 100), Ok(None));
+    assert_eq!(host.asked, ["size"]);
+    // THE FILE: one question for its size, one for its bytes, and it is
+    // exactly its bytes. A file of exactly `most` bytes is not too large.
+    assert_eq!(
+        host.read_id("shop", file.to_bytes(), 100),
+        Ok(Some(vec![7u8; 100]))
+    );
+    assert_eq!(host.asked, ["size", "chunk"]);
+}
+
+#[test]
+fn a_file_by_its_id_is_taken_from_a_store_that_is_believed_about_nothing() {
+    let mut host = Host::start();
+    // A STORE THAT SAYS A SMALL SIZE AND SENDS MORE. Fault caught: the
+    // size the store said is the only bound, so a caller that takes 10
+    // bytes is handed 100.
+    let long = [9u8; 100];
+    let small = host.stored(b"small");
+    host.says.insert(small.digest, 5);
+    host.sends.insert(small.digest, long.to_vec());
+    let refused = host.read_id("shop", small.to_bytes(), 10).unwrap_err();
+    assert_eq!(refused, "that file is larger than the most asked for");
+    // A STORE THAT SENDS OTHER BYTES, of a length that is allowed. Fault
+    // caught: what the store sends is handed over as the file the id names.
+    host.sends.insert(small.digest, b"other".to_vec());
+    let refused = host.read_id("shop", small.to_bytes(), 10).unwrap_err();
+    assert_eq!(
+        refused,
+        "the file store sent bytes that are not that file's"
+    );
+    // (The same file from a store that does not lie.)
+    host.says.clear();
+    host.sends.clear();
+    assert_eq!(
+        host.read_id("shop", small.to_bytes(), 10),
+        Ok(Some(b"small".to_vec()))
+    );
+}
+
+#[test]
+fn a_file_by_its_id_is_the_same_whoever_is_signed_in_and_asks_and_changes_nothing() {
+    // Fault caught: the answer depends on the signed-in account (its
+    // files, its grants), or the read needs a grant, a question or a
+    // transaction.
+    let mut answers = Vec::new();
+    for user in ["alice", "bob", ""] {
+        let mut host = Host::start();
+        broker::login(plugin, user, "ipfs", "c0ffee");
+        host.serve(None);
+        let file = host.stored(b"everybody's");
+        answers.push(host.read_id("shop", file.to_bytes(), 64));
+        assert_eq!(host.asked, ["size", "chunk"], "as {user:?}");
+        assert!(
+            host.submitted.is_empty() && host.joined.is_empty(),
+            "as {user:?}"
+        );
+        assert!(host.presented.is_empty(), "as {user:?}: somebody was asked");
+        assert!(host.grants.is_empty() && host.files.is_empty());
+    }
+    assert_eq!(answers, vec![Ok(Some(b"everybody's".to_vec())); 3]);
 }
