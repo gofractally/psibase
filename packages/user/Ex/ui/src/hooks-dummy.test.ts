@@ -92,6 +92,16 @@ describe("the mock-up's margin account", () => {
         const refused = await dummy({ margin: "long" }).take(1, "SELL", 0n, price("1", "SELL"), 0n, "MARGIN");
         expect([refused.state, "block" in refused]).toEqual(["REFUSED", false]);
     });
+
+    it("a move of more than its account holds is refused with the most the move can move: the one figure its quote says as the most, as the plugin's does", async () => {
+        const d = dummy({ margin: "long" });
+        // (out of an account whose loan most of its funds carry: of the 0.1 held, a part can leave)
+        const out = (await now(d.margin_move(1, 3, 10_000_000_000n, "SPOT")))!;
+        expect([out.refusal?.kind, out.most !== null && out.most > 0n && out.most < 10_000_000n, out.refusal?.most]).toEqual(["INSUFFICIENT", true, out.most]);
+        // (into it from the exchange balance: all of that balance can come, and that is the most)
+        const into = (await now(d.margin_move(1, 2, 10n ** 15n, "MARGIN")))!;
+        expect([into.refusal?.kind, into.refusal?.most, into.most]).toEqual(["INSUFFICIENT", into.most, (await now(d.balances([2])))[0].spot]);
+    });
 });
 const spot = async (d: Dummy, token: number) => (await now(d.balances([token])))[0] as Balance;
 const BTC = 3, USD = 2; // prettier-ignore

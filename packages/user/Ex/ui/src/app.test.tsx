@@ -2064,7 +2064,7 @@ describe("a press that did not do its work is said in the page's own words, by w
         expect([line(doc, "#msg"), foot(doc)]).toEqual([["Declined", "calm", null], "Declined"]);
     });
 
-    it("a margin sheet (a move of collateral): its message line says a failed press the same way, and the sheet stays open with what was typed", async () => {
+    it("a margin sheet (a transfer into the account): its message line says a failed press the same way, and the sheet stays open with what was typed", async () => {
         const doc = await page("margin=long"), mock = mockOf(), moved = vi.spyOn(mock, "to_margin"); // prettier-ignore
         const ok = () => doc.querySelector("#dlg #ok") as HTMLButtonElement;
         await until(() => !!doc.querySelector("#mmove"));

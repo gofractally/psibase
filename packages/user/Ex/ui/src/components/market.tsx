@@ -114,10 +114,10 @@ export function ChartPanel(props: {
                 {mode === "depth" && seg("zooms", ZOOMS.map((z, i): [number, string] => [i, zoomName(z)]), zoom, props.setZoom)}
             </div>
             <div id="ohlc" className={mode === "depth" ? "wrap" : ""} ref={setRead} />
-            {/* (what borrowing costs now, of each token: the rate a year; said here, where the pool that lends is drawn) */}
+            {/* (what borrowing costs now, of each token: the rate a year, by the page's one word for a rate; said here, where the pool that lends is drawn) */}
             {mode === "pool" && rates?.open && (rates.base || rates.quote) && (
                 <div id="brates">
-                    <span>Borrow rate</span>
+                    <span>Borrow APR</span>
                     {rates.quote && <b data-rate="quote">{pct(rates.quote.rate_ppm)} <Tok t={market.quote} m={market} /></b>}
                     {rates.base && <b data-rate="base">{pct(rates.base.rate_ppm)} <Tok t={market.base} m={market} /></b>}
                 </div>

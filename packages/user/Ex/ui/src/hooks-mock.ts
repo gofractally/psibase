@@ -43,6 +43,9 @@
 //   ?answers=late                                 the order in which a node says its answers: every open query again
 //                                                 as it stands at a press, and what the press changed after its receipt
 //   ?receipt=noblock                              the receipts name no block (a host that says none)
+//   ?sheet=transfer                               with ?margin=: the Transfer dialog of the margin account, open, set
+//                                                 as one of its entries sets it (app.tsx): ?dir=in|out (into the
+//                                                 account, or out of it) ?place=wallet|spot ?token=<id>
 //   ?market=1..  (a market's page; without it and with no place after `#`, the landing page)
 //   ?tab=chart|book|trades|order|account  ?view=price|depth|pool|rate
 import type { Scheme, Undecided } from "./hooks";

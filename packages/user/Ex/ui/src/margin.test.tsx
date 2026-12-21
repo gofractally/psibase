@@ -62,15 +62,15 @@ const marginMarket = async () => (await first(mock().markets(100, null))).find((
 describe("the margin screens name a token one way: the page's component", () => {
     it("the order form: what is owed and held, each field's token, the most, what the order borrows and pays, each by the component and by its short name in this market; nothing of the form names a token beside it", async () => {
         const doc = await page("margin=long&type=limit&amount=0.01");
-        await until("what the order borrows", () => !!doc.querySelector("#borrows [data-owed] .tok") && !!doc.querySelector("#owedafter [data-day] .tok") && !!doc.querySelector("#est .tok"));
+        await until("what the order borrows", () => !!doc.querySelector("#borrows [data-owed] .tok") && !!doc.querySelector("#owedafter [data-owed] .tok") && !!doc.querySelector("#est .tok"));
         const m = await marginMarket(), names = waysToName(m), [btc, usd] = [m.base.id, m.quote.id]; // prettier-ignore
-        // the account: 4,000 USD owed and what a day of it costs; 0.1 BTC held
-        expect([toks(doc, "#mowed"), toks(doc, "#mcoll")]).toEqual([[usd, usd], [btc]]);
+        // the account: 4,000 USD owed (its interest is a rate: no token in it); 0.1 BTC held
+        expect([toks(doc, "#mowed"), toks(doc, "#mcoll")]).toEqual([[usd], [btc]]);
         expect([one(doc, "#mowed [data-owed]").textContent, one(doc, "#mcoll").textContent]).toEqual(["4,000 USD", "0.1 BTC"]);
         // the fields: the price and the total in the quote token, the amount and the most of it in the base token
         expect([toks(doc, "#f-price em"), toks(doc, "#mmax"), toks(doc, "#amount ~ em"), toks(doc, "#f-total em")]).toEqual([[usd], [btc], [btc], [usd]]);
-        // the lines: what it borrows, what is owed after it (and what a day of that costs), and what it pays
-        expect([toks(doc, "#borrows"), toks(doc, "#owedafter"), toks(doc, "#est")]).toEqual([[usd], [usd, usd], [usd]]);
+        // the lines: what it borrows, what is owed after it, and what it pays
+        expect([toks(doc, "#borrows"), toks(doc, "#owedafter"), toks(doc, "#est")]).toEqual([[usd], [usd], [usd]]);
         // (every name drawn is the market's own short name for the token, with its coin)
         expect([...new Set([...doc.querySelectorAll("#form .tok")].map((e) => `${e.getAttribute("data-tok")}:${e.querySelector(".nm")?.textContent}:${e.querySelectorAll(".coin").length}`))].sort()).toEqual([`${usd}:USD:1`, `${btc}:BTC:1`].sort());
         // NOTHING BESIDE THE COMPONENT names a token in the form's figures (the button's reason is a sentence: below)
@@ -99,9 +99,9 @@ describe("the margin screens name a token one way: the page's component", () => 
 
     it("the Positions row and its three sheets: the market, the position, what is held and owed, a waiting order's loan, every amount of a sheet and its title, each by the component", async () => {
         const doc = await page("margin=waiting&atab=positions");
-        await until("the position", () => !!doc.querySelector(".pos [data-borrowed] [data-day] .tok") && !!doc.querySelector(".pos .pwait .loan .tok"));
+        await until("the position", () => !!doc.querySelector(".pos [data-borrowed] [data-owed] .tok") && !!doc.querySelector(".pos .pwait .loan .tok"));
         const m = await marginMarket(), names = waysToName(m), [btc, usd] = [m.base.id, m.quote.id]; // prettier-ignore
-        expect([toks(doc, ".pos .pm"), toks(doc, ".pos [data-size]"), toks(doc, ".pos [data-coll]"), toks(doc, ".pos [data-borrowed]")]).toEqual([[btc, usd], [btc], [btc], [usd, usd]]);
+        expect([toks(doc, ".pos .pm"), toks(doc, ".pos [data-size]"), toks(doc, ".pos [data-coll]"), toks(doc, ".pos [data-borrowed]")]).toEqual([[btc, usd], [btc], [btc], [usd]]);
         // (the waiting buy: its amount in the base token; its loan in the quote token)
         expect([toks(doc, ".pos .pwait .pwo"), toks(doc, ".pos .pwait .loan")]).toEqual([[btc], [usd]]);
         expect(named(outside(doc, ".pos"), names)).toEqual([]);
@@ -113,10 +113,10 @@ describe("the margin screens name a token one way: the page's component", () => 
         expect([outside(doc, "#dlg h3").replace(/\s+/g, " ").trim(), named(outside(doc, "#dlg"), names)]).toEqual(["Close / long", []]);
         await press(doc, "#dlg .foot .ghost");
 
-        // MOVE: the two tokens to choose from, the field's token, how much there is
+        // TRANSFER: the account's market, and the two tokens to choose from at the amount; what the place has is a figure alone
         await press(doc, "[data-add]");
-        await until("the move sheet", () => !!doc.querySelector("#dlg #mv-max .tok"));
-        expect([toks(doc, "#dlg h3"), toks(doc, "#mv-token"), toks(doc, "#dlg .inp em"), toks(doc, "#mv-max")]).toEqual([[btc, usd], [usd, btc], [usd], [usd]]);
+        await until("the transfer dialog", () => !!doc.querySelector("#dlg #mv-token .tok"));
+        expect([toks(doc, "#dlg h3"), toks(doc, "#mv-margin"), toks(doc, "#mv-token"), toks(doc, "#mv-r-avail")]).toEqual([[], [btc, usd], [usd, btc], []]);
         expect(named(outside(doc, "#dlg"), names)).toEqual([]);
         await press(doc, "#dlg .foot .ghost");
 
@@ -172,7 +172,7 @@ describe("the margin screens name a token one way: the page's component", () => 
         const m = await marginMarket(), handles = [m.base.name!, m.quote.name!]; // prettier-ignore
         const counted = () => handles.map((h) => times(doc, h));
         expect([handles, [...doc.querySelectorAll("#pair .hd")].map((e) => e.textContent), counted()]).toEqual([["bridge-a.btc-main", "mybank.usd"], handles, [1, 1]]);
-        for (const [opens, shown] of [["[data-close]", "#c-amount .tok"], ["[data-add]", "#mv-max .tok"], ["[data-stops]", "#st-amount .tok"]]) {
+        for (const [opens, shown] of [["[data-close]", "#c-amount .tok"], ["[data-add]", "#mv-token .tok"], ["[data-stops]", "#st-amount .tok"]]) {
             await press(doc, opens);
             await until("the sheet of " + opens, () => !!doc.querySelector("#dlg " + shown));
             expect([opens, counted()]).toEqual([opens, [1, 1]]);
@@ -397,5 +397,56 @@ describe("a pool's shares in the margin screens", () => {
         expect([shown["named by its maker"].drawn, shown["named by its maker"].halves, shown["not named"].drawn, shown["not named"].halves]).toEqual([2, 2, 2, 2]);
         // THE WALLET'S WORD FOR THE SHARES is written nowhere
         expect([shown["named by its maker"].text.includes(word), shown["not named"].text.includes(word), /ex\.#/.test(shown["named by its maker"].text + shown["not named"].text)]).toEqual([false, false, false]);
+    });
+});
+
+describe("the transfer of a margin account opens from its entries, and by an address", () => {
+    /** From where to where the open dialog goes, and the token chosen at its amount; null: no dialog. */
+    const stands = (doc: Document) => {
+        const grid = doc.querySelector<HTMLElement>("#dlg #mv");
+        return grid ? [grid.dataset.from, grid.dataset.to, Number(doc.querySelector('#mv-token [aria-pressed="true"]')?.getAttribute("data-v"))] : null;
+    };
+    const shut = (doc: Document) => press(doc, "#dlg .foot .ghost");
+
+    it("Balances: a row's Transfer opens it set by the row: the row's token, from the exchange balance into the margin account where the row has some there, and out of the account to the exchange balance where it has none", async () => {
+        const doc = await page("margin=long&atab=balances");
+        await until("the rows", () => doc.querySelectorAll("#acct [data-move]").length === 2);
+        const m = await marginMarket(), [btc, usd] = [m.base.id, m.quote.id]; // prettier-ignore
+        expect([...doc.querySelectorAll("#acct [data-move]")].map((b) => [Number(b.getAttribute("data-move")), b.textContent])).toEqual([[usd, "Transfer"], [btc, "Transfer"]]); // prettier-ignore
+        await press(doc, `#acct [data-move="${usd}"]`);
+        await until("the dialog", () => !!doc.querySelector("#dlg #mv"));
+        expect([one(doc, "#dlg h3").textContent, stands(doc)]).toEqual(["Transfer", ["SPOT", "MARGIN", usd]]);
+        await shut(doc);
+        await press(doc, `#acct [data-move="${btc}"]`);
+        await until("the dialog", () => !!doc.querySelector("#dlg #mv"));
+        expect(stands(doc)).toEqual(["SPOT", "MARGIN", btc]);
+        await shut(doc);
+        // (all of the base token leaves the exchange balance: the row has it in the margin account alone, and its Transfer is out of it)
+        const held = (await first(mock().balances([btc])))[0].spot;
+        await act(async () => void (await mock().withdraw(btc, held)));
+        await until("the row with none in the exchange balance", () => one(doc, `#acct tr[data-token="${btc}"] [data-available]`).textContent === "0");
+        await press(doc, `#acct [data-move="${btc}"]`);
+        await until("the dialog", () => !!doc.querySelector("#dlg #mv"));
+        expect(stands(doc)).toEqual(["MARGIN", "SPOT", btc]);
+    });
+
+    it("the address opens the same dialog as an entry sets it: into the account or out of it, the place, the token", async () => {
+        let doc = await page("margin=none&sheet=transfer");
+        await until("the dialog", () => !!doc.querySelector("#dlg #mv"));
+        const m = await marginMarket(), [btc, usd] = [m.base.id, m.quote.id]; // prettier-ignore
+        expect([one(doc, "#dlg h3").textContent, stands(doc)]).toEqual(["Transfer", ["SPOT", "MARGIN", usd]]);
+        doc = await page("margin=long&sheet=transfer&dir=out");
+        await until("the dialog", () => !!doc.querySelector("#dlg #mv"));
+        expect(stands(doc)).toEqual(["MARGIN", "SPOT", btc]);
+        doc = await page(`margin=long&sheet=transfer&place=wallet&token=${btc}`);
+        await until("the dialog", () => !!doc.querySelector("#dlg #mv"));
+        expect(stands(doc)).toEqual(["WALLET", "MARGIN", btc]);
+        doc = await page(`margin=long&sheet=transfer&dir=out&place=wallet&token=${usd}`);
+        await until("the dialog", () => !!doc.querySelector("#dlg #mv"));
+        expect(stands(doc)).toEqual(["MARGIN", "WALLET", usd]);
+        // (no such word in the address: no dialog)
+        doc = await page("margin=long");
+        await until("the form", () => !!doc.querySelector("#mmove"));
+        expect(stands(doc)).toBeNull();
     });
 });

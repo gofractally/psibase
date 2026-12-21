@@ -1,0 +1,739 @@
+//! THE STAGE 2 VECTORS (`vectors/stage2/*.vec.json`, written by the model)
+//! through the SERVICE on a test chain: every step's refusal, result and
+//! transfers, every block's events in their order, the final rows and the
+//! final queries.
+//!
+//! WHAT IS DIFFERENT FROM A STAGE 1 VECTOR (`vectors-2.md`, the model's
+//! `vector2.rs`): `config.params` and `config.open` are set by `ex` before
+//! the first step; steps of one `time` are of ONE block (a market's clock
+//! steps once in a block time), and a block is numbered by its place among
+//! the vector's times, from 1; the events of 8 to 17 stand among the
+//! others in the fixed order; a take's result has `stopped` and
+//! `surcharge`.
+//!
+//! TIME. The vector's second 0 is played at a whole day of the chain, so a
+//! whole sample of the vector (every 300 s) is one of the chain. A time the
+//! service says (`clockChanged.time`, `poolChanged.time`, `traded.time`,
+//! `debtChanged.rateTime` and `.time`, the clock's `time` in a query) is the chain's: the vector's plus that day.
+//!
+//! EVENTS are out when their block is over: they are compared block by
+//! block, in ORDER, against the expected events of the block's steps one
+//! after the other.
+//!
+//! WHAT IS NOT PLAYED, each said by name when its test runs
+//! ([`not_played`]): a vector that opens a part this build does not have,
+//! one with an action of such a part, and one with a `setOpen` step (its
+//! `openChanged` names the parts BUILT, 34 in the model that wrote the
+//! vectors, 2 here). Of a played vector two final answers are not the
+//! vector's: `config.built` is asked and held to this build's own figure,
+//! and the exit queue's query is not asked (no such part here).
+
+use super::bench::*;
+use super::driver::{self, num, same, Run};
+use super::events;
+use crate::two;
+use psibase::*;
+use serde_json::{json, Value};
+
+type R<T> = Result<T, String>;
+
+const DAY: u32 = 86_400;
+
+/// The actions of the parts this build has.
+const ACTIONS: [&str; 18] = [
+    "toMargin",
+    "toSpot",
+    "withdrawMargin",
+    "open",
+    "createMarket",
+    "enterPool",
+    "inProportion",
+    "enterInProportion",
+    "exitPool",
+    "placeLimit",
+    "cancel",
+    "cancelAll",
+    "claim",
+    "take",
+    "poke",
+    "setParams",
+    "setMaxLevels",
+    "setMinTake",
+];
+
+fn steps(v: &Value) -> &[Value] {
+    v["steps"].as_array().map_or(&[], |a| a.as_slice())
+}
+
+/// THE PARTS A VECTOR OPENS, AS THIS BUILD PLAYS IT. A margin vector opens
+/// the exit queue too (35), a part this build does not have. Where no step
+/// of it leaves a pool, the queue's bit is HELD TO THIS BUILD: the vector
+/// is played with the other parts open, and its test says so.
+fn open_here(v: &Value) -> u32 {
+    let open = v["config"].get("open").map_or(0, num) as u32;
+    let queue = two::part::QUEUE & !two::part::BUILT;
+    let margin = open & two::part::MARGIN != 0;
+    let leaves = steps(v).iter().any(|s| s["action"] == "exitPool");
+    if margin && !leaves {
+        open & !queue
+    } else {
+        open
+    }
+}
+
+/// Why this build does not play the vector; none: it plays it whole.
+pub fn not_played(v: &Value) -> Option<String> {
+    let open = v["config"].get("open").map_or(0, num) as u32;
+    if open_here(v) & !two::part::BUILT != 0 {
+        return Some(format!(
+            "`config.open` is {open}: it opens a part this build does not have (built: {})",
+            two::part::BUILT
+        ));
+    }
+    for step in steps(v) {
+        let action = step["action"].as_str().unwrap_or("");
+        if action == "setOpen" {
+            return Some(
+                "a `setOpen` step: its `openChanged` names the parts built, which are the model's there".into(),
+            );
+        }
+        if !ACTIONS.contains(&action) {
+            return Some(format!(
+                "the action `{action}` is of a part this build does not have"
+            ));
+        }
+        // Margin, part 3: a forced cover is made in the vector.
+        let cover = step["expect"]["events"].as_array().and_then(|events| {
+            events
+                .iter()
+                .filter_map(|e| e["name"].as_str())
+                .find(|name| ["coverMade", "covered", "chaseChanged"].contains(name))
+        });
+        if let Some(name) = cover {
+            return Some(format!(
+                "it states the event `{name}`: forced covers (margin part 3) are not built"
+            ));
+        }
+    }
+    None
+}
+
+/// `config.params`: the defaults with the fields the vector states.
+fn config_params(p: &Value) -> R<crate::MarginParams> {
+    let mut all = events::params_json(&crate::MarginParams::defaults());
+    for (name, v) in p.as_object().ok_or("`config.params` is not an object")? {
+        if all.get(name).is_none() {
+            return Err(format!(
+                "`config.params.{name}`: no such figure in this build"
+            ));
+        }
+        all[name] = v.clone();
+    }
+    let field = |name: &str| num(&all[name]) as u32;
+    Ok(crate::MarginParams {
+        speedPpm: field("speedPpm"),
+        slowWindow: field("slowWindow"),
+        exitRatePpm: field("exitRatePpm"),
+        exitDay: field("exitDay"),
+        exitGapCap: field("exitGapCap"),
+        exitGenerationsMax: field("exitGenerationsMax"),
+        surchargeCapPpm: field("surchargeCapPpm"),
+        deviationFloorPpm: field("deviationFloorPpm"),
+        openMarginPpm: field("openMarginPpm"),
+        maintMarginPpm: field("maintMarginPpm"),
+        penaltyPpm: field("penaltyPpm"),
+        debtLimitPpm: field("debtLimitPpm"),
+        stepCapPpm: field("stepCapPpm"),
+        stepsMax: field("stepsMax"),
+        minBorrow: field("minBorrow"),
+        ratePeriod: field("ratePeriod"),
+        rateGainPpm: field("rateGainPpm"),
+        rateMaxStepPpm: field("rateMaxStepPpm"),
+        rateTargetPpm: field("rateTargetPpm"),
+        rateFloorPpm: field("rateFloorPpm"),
+        rateCeilingPpm: field("rateCeilingPpm"),
+        rateInitialPpm: field("rateInitialPpm"),
+        rateCatchupMax: field("rateCatchupMax"),
+        coverMin: field("coverMin"),
+        chaseWindow: field("chaseWindow"),
+    })
+}
+
+/// A `seq` (block << 32 | the trade's number in it) of the chain's block
+/// `chain_block` as the vector writes it: with the block's place.
+fn seq_as_written(seq: u64, chain_block: u32, place: u32) -> Value {
+    if seq >> 32 == chain_block as u64 {
+        json!(((place as u64) << 32 | (seq & 0xffff_ffff)).to_string())
+    } else {
+        json!(seq.to_string())
+    }
+}
+
+/// An event of the chain as the vector writes it: its times the vector's,
+/// its tokens by the vector's numbers, its `seq` by the block's place.
+fn as_written(run: &Run, e: &Value, day: u32, chain_block: u32, place: u32) -> Value {
+    let mut e = e.clone();
+    let back = |t: &mut Value| {
+        let at = num(t);
+        if at >= day as u64 {
+            *t = json!(at - day as u64);
+        }
+    };
+    match e["name"].as_str().unwrap_or("") {
+        "marketCreated" => {
+            for i in [1, 2, 4] {
+                let t = &mut e["fields"][i];
+                *t = json!(run.named(num(t) as u32));
+            }
+        }
+        "traded" => {
+            back(&mut e["fields"][8]);
+            let seq = num(&e["fields"][9]);
+            e["fields"][9] = seq_as_written(seq, chain_block, place);
+        }
+        "poolChanged" => back(&mut e["fields"][6]),
+        "clockChanged" => back(&mut e["fields"][2]),
+        // The debt row's two times: `rateTime`, `time`.
+        "debtChanged" => {
+            back(&mut e["fields"][5]);
+            back(&mut e["fields"][6]);
+        }
+        _ => {}
+    }
+    e
+}
+
+/// Plays one stage 2 vector on a fresh chain: the first difference, in words.
+pub fn run(chain: Chain, vector: &Value) -> R<()> {
+    if let Some(why) = not_played(vector) {
+        return Err(format!("not a vector this build plays: {why}"));
+    }
+    let mut run = driver::setup(chain, vector)?;
+    if let Some(p) = vector["config"].get("params") {
+        let params = config_params(p)?;
+        if let Some(why) = run.b.set_params(EX, 0, params).refused {
+            return Err(format!("setup: `config.params` is refused `{why}`"));
+        }
+    }
+    let stated = vector["config"].get("open").map_or(0, num) as u32;
+    let open = open_here(vector);
+    if open != stated {
+        println!("stage 2 vector: HELD TO THIS BUILD: `config.open` is {stated}, played with {open} (the exit queue is not built; no step of the vector leaves a pool)");
+    }
+    if let Some(why) = run.b.set_open(EX, open).refused {
+        return Err(format!("setup: setOpen({open}) is refused `{why}`"));
+    }
+    run.b.chain.start_block();
+    events::taken(&run.b.chain);
+    let day = (run.b.now() / DAY + 1) * DAY;
+    run.b.held = true;
+    let all = steps(vector);
+    let (mut i, mut place) = (0, 0u32);
+    while i < all.len() {
+        // The block: every step of this time.
+        let time = num(&all[i]["time"]) as u32;
+        if i > 0 && time < num(&all[i - 1]["time"]) as u32 {
+            return Err(format!("step {i}: the vector's time goes back"));
+        }
+        let count = all[i..]
+            .iter()
+            .take_while(|s| num(&s["time"]) as u32 == time)
+            .count();
+        place += 1;
+        run.b
+            .chain
+            .start_block_at(BlockTime::from_ticks(day + time));
+        let chain_block = run.b.block();
+        let mut expected: Vec<Value> = Vec::new();
+        for (i, step) in all.iter().enumerate().skip(i).take(count) {
+            let action = step["action"].as_str().unwrap();
+            let sender = acct(step["sender"].as_str().unwrap());
+            let at = |what: &str| format!("step {i} ({action} by {sender}): {what}");
+            let expect = &step["expect"];
+            let before = (expect["refused"].is_string() || action == "inProportion")
+                .then(|| run.b.picture());
+            let pool_before: Vec<(u32, u64, u128)> = run
+                .b
+                .markets()
+                .iter()
+                .map(|m| (m.id, run.b.pool(m.id)))
+                .map(|(id, p)| (id, p.t, p.k))
+                .collect();
+            let done = run.play(sender, action, &step["args"]);
+            match (
+                expect.get("refused").and_then(|r| r.as_str()),
+                &done.refused,
+            ) {
+                (Some(want), Some(got)) => {
+                    if want != got {
+                        return Err(at(&format!("refused `{got}`, expected `{want}`")));
+                    }
+                    if Some(run.b.picture()) != before {
+                        return Err(at("a refused action changed something"));
+                    }
+                    if expect["events"].as_array().is_some_and(|e| !e.is_empty()) {
+                        return Err(at("the vector states events of a refused step"));
+                    }
+                    continue;
+                }
+                (Some(want), None) => {
+                    return Err(at(&format!("succeeded, expected the refusal `{want}`")))
+                }
+                (None, Some(got)) => {
+                    return Err(at(&format!("refused `{got}`, expected to succeed")))
+                }
+                (None, None) => {}
+            }
+            if action == "inProportion" && Some(run.b.picture()) != before {
+                return Err(at("a read changed something"));
+            }
+            if action == "createMarket" {
+                // The vector's number of the market's share token is in its
+                // `marketCreated`.
+                let made = run.b.market(num(&done.result) as u32).share_token;
+                let named = expect["events"]
+                    .as_array()
+                    .and_then(|e| e.iter().find(|e| e["name"] == "marketCreated"))
+                    .map(|e| num(&e["fields"][4]))
+                    .ok_or(at("the vector states no `marketCreated`"))?;
+                run.names.push((named, made));
+            }
+            let want = expect.get("result").ok_or(at("no `result` is stated"))?;
+            // A vector written before margin states neither `borrowed`
+            // nor `repaid`: mode 0 borrows nothing.
+            let mut done = done;
+            if want.is_object() && want.get("borrowed").is_none() {
+                if let Some(o) = done.result.as_object_mut() {
+                    for name in ["borrowed", "repaid"] {
+                        if o.remove(name).is_some_and(|s| num(&s) != 0) {
+                            return Err(at(&format!("`{name}`, and the vector states none")));
+                        }
+                    }
+                }
+            }
+            if !same(want, &done.result) {
+                return Err(at(&format!("result {}, expected {want}", done.result)));
+            }
+            let want = expect["transfers"]
+                .as_array()
+                .ok_or(at("no `transfers` are stated"))?;
+            let got: Vec<Value> = done
+                .sent
+                .iter()
+                .map(|s| {
+                    let mut data = s.data.clone();
+                    if let Some(t) = data.get("t").map(num) {
+                        data["t"] = seq_as_written(t, chain_block, place);
+                    }
+                    json!({ "token": run.named(s.token), "from": address_text(&s.from), "to": address_text(&s.to), "amount": s.amount, "data": data, "memo": s.memo })
+                })
+                .collect();
+            if want.len() != got.len() {
+                return Err(at(&format!(
+                    "{} transfers, expected {}: {}",
+                    got.len(),
+                    want.len(),
+                    Value::Array(got)
+                )));
+            }
+            for (n, (w, g)) in want.iter().zip(&got).enumerate() {
+                // The memo is compared where the vector states one.
+                let mut g = g.clone();
+                if w.get("memo").is_none() {
+                    g.as_object_mut().unwrap().remove("memo");
+                }
+                if !same(w, &g) {
+                    return Err(at(&format!("transfer {n} is {g}, expected {w}")));
+                }
+            }
+            expected.extend(
+                expect["events"]
+                    .as_array()
+                    .ok_or(at("no `events` are stated"))?
+                    .iter()
+                    .cloned(),
+            );
+            let mut faults = run.b.audit();
+            faults.extend(Bench::s1(sender, &done));
+            for (id, shares, was) in pool_before {
+                let p = run.b.pool(id);
+                if p.t == shares && p.k != was {
+                    faults.push(format!(
+                        "I6 market {id}: the kept product moved with the shares unchanged"
+                    ));
+                }
+            }
+            if !faults.is_empty() {
+                return Err(at(&format!("the audit: {faults:#?}")));
+            }
+        }
+        // The block is over: its events, in the order they were sent.
+        run.b.chain.finish_block();
+        let said: Vec<Value> = events::taken(&run.b.chain)
+            .iter()
+            .map(|e| as_written(&run, e, day, chain_block, place))
+            .collect();
+        let last = i + count - 1;
+        if said.len() != expected.len() {
+            return Err(format!(
+                "steps {i} to {last} (the block of time {time}): {} events, expected {}: {}",
+                said.len(),
+                expected.len(),
+                Value::Array(said)
+            ));
+        }
+        for (n, (w, g)) in expected.iter().zip(&said).enumerate() {
+            if !same(w, g) {
+                return Err(format!(
+                    "steps {i} to {last} (the block of time {time}): event {n} is {g}, expected {w}"
+                ));
+            }
+        }
+        i += count;
+    }
+    run.b.chain.start_block();
+    for row in vector["final"]["rows"]
+        .as_array()
+        .map_or(&[][..], |a| a.as_slice())
+    {
+        let address = address_of(row["address"].as_str().unwrap());
+        let has = run.row(&address, run.token(driver::arg(row, "token")));
+        if has != driver::arg(row, "amount") {
+            return Err(format!(
+                "final: {} holds {has} of token {}, expected {}",
+                row["address"], row["token"], row["amount"]
+            ));
+        }
+    }
+    // The index service is read one block late: a block first.
+    run.b.held = false;
+    run.b.chain.start_block();
+    for q in vector["final"]["queries"]
+        .as_array()
+        .map_or(&[][..], |a| a.as_slice())
+    {
+        let query = q["query"].as_str().unwrap();
+        // The exit queue is a part this build does not have: not asked.
+        if query.contains("{ queue {") {
+            println!("stage 2 vector: HELD TO THIS BUILD: the query `{query}` is not asked (the exit queue is not built)");
+            continue;
+        }
+        let mut got = super::queries::ask(
+            &run.b.chain,
+            super::queries::user_of(query),
+            &format!("{{ {query} }}"),
+        )
+        .map_err(|e| format!("final: the query {query}: {e}"))?;
+        let mut want = q["answer"].clone();
+        // The parts BUILT are this build's own, not the model's.
+        if let Some(built) = want.pointer_mut("/public/config/built") {
+            println!(
+                "stage 2 vector: HELD TO THIS BUILD: `config.built` is {} here, the vector says {built}",
+                two::part::BUILT
+            );
+            *built = json!(two::part::BUILT);
+        }
+        if let Some(said) = want.pointer_mut("/public/config/open") {
+            if num(said) as u32 != open {
+                println!("stage 2 vector: HELD TO THIS BUILD: `config.open` is {open} here, the vector says {said}");
+                *said = json!(open);
+            }
+        }
+        // The clock's time is the chain's.
+        if let Some(t) = got.pointer_mut("/public/market/clock/time") {
+            let at = num(t);
+            if at >= day as u64 {
+                *t = json!(at - day as u64);
+            }
+        }
+        if !same(&want, &got) {
+            return Err(format!(
+                "final: the query {query} answers {got}, expected {want}"
+            ));
+        }
+    }
+    // Margin: what is read back, held to the file's own events and steps.
+    if stated & two::part::MARGIN != 0 {
+        super::margin_reads::check(&run, vector, day)?;
+    }
+    Ok(())
+}
+
+fn file(name: &str) -> Value {
+    let path = format!("{}/{name}.vec.json", driver::folder("vectors/stage2"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// THE VECTORS THIS BUILD PLAYS, by name: a file that is missing fails,
+/// and a file nobody listed must be one [`not_played`] refuses.
+const PLAYED: [&str; 38] = [
+    "margin-buy-borrows",
+    "margin-lent-out",
+    "margin-order-fetches",
+    "margin-pool-before-trade",
+    "margin-far-atom-ratio",
+    "margin-far-near-one",
+    "margin-interest-share",
+    "margin-loan-refusals",
+    "margin-order",
+    "margin-rate",
+    "margin-sell-borrows",
+    "band-beyond-toward",
+    "band-edge",
+    "band-enter-and-order",
+    "band-follows-average",
+    "band-level-beyond",
+    "band-level-past-stop",
+    "band-speed-zero",
+    "clock-average",
+    "clock-first-sample",
+    "clock-gaps",
+    "grid-closed",
+    "grid-far",
+    "grid-from-the-average",
+    "params-bad-each",
+    "params-set",
+    "proportion-enter-band-edge",
+    "stopped-level-limit",
+    "stopped-level-limit-enough",
+    "surcharge-buy",
+    "surcharge-cap",
+    "surcharge-enter-conversion",
+    "surcharge-enter-hand-over",
+    "surcharge-fee-over-cap",
+    "surcharge-hand-over",
+    "surcharge-hand-over-bid",
+    "surcharge-pot-shares",
+    "surcharge-sell",
+];
+
+/// One file of the folder (the build lists them: `service/build.rs`).
+fn play(name: &str) {
+    let vector = file(name);
+    if !PLAYED.contains(&name) {
+        let why = not_played(&vector)
+            .unwrap_or_else(|| panic!("stage 2 vector {name} is not listed and would play"));
+        println!("stage 2 vector {name}: NOT PLAYED: {why}");
+        return;
+    }
+    if let Err(why) = run(driver::fresh_chain(), &vector) {
+        panic!("stage 2 vector {name}: {why}");
+    }
+}
+
+/// The listed files are there, and this build plays each.
+#[test]
+fn the_listed_vectors_are_there_and_played() {
+    for name in PLAYED {
+        assert_eq!(not_played(&file(name)), None, "{name}");
+    }
+}
+
+/// A DRY RUN (`quote`, `entry`) IS MADE AT THE TIME OF THE BLOCK IT ANSWERS
+/// AT: the market's clock is stepped to that time in memory first, as the
+/// action's own step would. `surcharge-buy`: bob's buys at 1,001 leave the
+/// pool far over the average, where a buy pays a surcharge; nothing happens
+/// for ten minutes; at 1,601 the vector's buy of 1,000,000 base pays the
+/// fee alone (100,723,932 and 100,825 on top), because the average has
+/// followed the pool. Here a quiet block passes at 1,601 and the query is
+/// asked: `quote` says the vector's figures of that buy, and `entry` says
+/// what `enterPool` then does in the next block.
+/// (Planted: a dry run reads the clock as the last action left it.)
+#[test]
+fn a_dry_run_is_made_at_the_time_of_the_block_it_answers_at() {
+    let vector = file("surcharge-buy");
+    let mut run = driver::setup(driver::fresh_chain(), &vector).unwrap();
+    assert_eq!(run.b.set_open(EX, two::part::BAND).refused, None);
+    run.b.chain.start_block();
+    let day = (run.b.now() / DAY + 1) * DAY;
+    let all = steps(&vector);
+    run.b.held = true;
+    for (time, played) in [(1000, 0..1), (1001, 1..4)] {
+        run.b
+            .chain
+            .start_block_at(BlockTime::from_ticks(day + time));
+        for step in &all[played] {
+            let sender = acct(step["sender"].as_str().unwrap());
+            let done = run.play(sender, step["action"].as_str().unwrap(), &step["args"]);
+            assert_eq!(done.refused, None);
+        }
+        run.b.chain.finish_block();
+    }
+    // Ten minutes in which nothing names the market, then a block.
+    run.b
+        .chain
+        .start_block_at(BlockTime::from_ticks(day + 1601));
+    run.b.chain.finish_block();
+    let pairs = "{ base quote }";
+    let said = super::queries::ask(
+        &run.b.chain,
+        None,
+        &format!("{{ public {{ quote(order: {{ market: 1, side: BUY, amount: 1000000, limit: {{ quote: 1000000, base: 1 }} }}, atLeast: 0) {{ base quote fee refused }} entry(market: 1, base: 0, quote: 100000000) {{ shares fee levels refused sold {pairs} bought {pairs} paidIn {pairs} returned {pairs} }} }} }}"),
+    )
+    .unwrap();
+    let (q, e) = (&said["public"]["quote"], &said["public"]["entry"]);
+    // The vector's own buy at 1,601 (its step 4).
+    let stated = &all[4]["expect"]["result"];
+    assert_eq!(num(&all[4]["time"]), 1601);
+    assert_eq!(q["refused"], Value::Null, "{q}");
+    for figure in ["base", "quote", "fee"] {
+        assert!(
+            same(&stated[figure], &q[figure]),
+            "{figure}: {q}, the vector {stated}"
+        );
+    }
+    // The entry: what the action does in the next block.
+    assert_eq!(e["refused"], Value::Null, "{e}");
+    run.b
+        .chain
+        .start_block_at(BlockTime::from_ticks(day + 1602));
+    let done = run.play(
+        acct("bob"),
+        "enterPool",
+        &json!({ "market": 1, "base": "0", "quote": "100000000", "atLeast": "0" }),
+    );
+    assert_eq!(done.refused, None);
+    run.b.chain.finish_block();
+    for figure in [
+        "shares", "sold", "bought", "fee", "paidIn", "returned", "levels",
+    ] {
+        assert!(
+            same(&done.result[figure], &e[figure]),
+            "{figure}: the entry said {e}, the action did {}",
+            done.result
+        );
+    }
+    assert!(num(&e["bought"]["base"]) > 0, "no conversion: {e}");
+}
+
+/// THE DEAREST TAKE, MEASURED (lines `MEASURE`; nothing is bounded here).
+/// A pool leg ends at every band's end, so a take makes at most one pool
+/// leg a band and one leg a level; the model's `clock::schedule` runs its
+/// loop once a take, until the rate reaches the cap. Its own bound is
+/// 4,096; the rule's is 100, because 24 deviations out (band 100) the
+/// surcharge IS the cap whatever the fee. With a fee of 0 the rate is 0 up
+/// to there, so the loop runs the 100 and there are two bands. With the
+/// least fee (1 ppm) and the highest cap (500,000) there are the most
+/// bands. One market for each case, the same
+/// pool, a buy of a twentieth of the base reserve, the speed limit off
+/// (`speedPpm` 0) so that the pool leg crosses every band; then the same
+/// with asks resting on the way. Each take is timed by the tester's trace.
+#[test]
+fn the_dearest_take_is_measured() {
+    use ex_model::clock;
+    let vector = file("band-level-beyond");
+    let (alice, bob, carol) = (acct("alice"), acct("bob"), acct("carol"));
+    let mut run = driver::setup(driver::fresh_chain(), &vector).unwrap();
+    let wide = crate::MarginParams {
+        speedPpm: 0,
+        surchargeCapPpm: 500_000,
+        ..crate::MarginParams::defaults()
+    };
+    // (the name, the parts open, the fee, the market's figures). The first
+    // is played to warm the chain and is not a figure.
+    let cases: [(&str, u32, u32, Option<crate::MarginParams>); 7] = [
+        ("(the first take of the chain, not a figure)", 0, 999, None),
+        ("closed, fee 1000", 0, 1000, None),
+        ("open, fee 1000, defaults", two::part::BAND, 1002, None),
+        (
+            "open, fee 1000, cap 500000, no limit",
+            two::part::BAND,
+            1003,
+            Some(wide),
+        ),
+        (
+            "open, fee 0, cap 500000, no limit",
+            two::part::BAND,
+            0,
+            Some(wide),
+        ),
+        (
+            "open, fee 1, cap 500000, no limit",
+            two::part::BAND,
+            1,
+            Some(wide),
+        ),
+        (
+            "open, fee 100000, cap 500000, no limit",
+            two::part::BAND,
+            100_000,
+            Some(wide),
+        ),
+    ];
+    for (asks, (n, (name, open, fee, params))) in [0u32, 32]
+        .into_iter()
+        .flat_map(|asks| cases.into_iter().enumerate().map(move |c| (asks, c)))
+    {
+        // A chain for the takes with no ask resting, one for those with.
+        if n == 0 {
+            run = driver::setup(driver::fresh_chain(), &vector).unwrap();
+        }
+        let (base, quote) = (run.token(1), run.token(2));
+        let market = n as u32 + 1;
+        assert_eq!(run.b.set_open(EX, open).refused, None);
+        run.b
+            .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, fee)
+            .ok();
+        if let Some(p) = params {
+            assert_eq!(run.b.set_params(EX, market, p).refused, None);
+        }
+        // Asks of 100,000 base each on the way, at eighths of a quote from
+        // 100.5 up: the first `asks` of them the grid takes.
+        let mut resting = 0;
+        for i in 0..80 {
+            if resting == asks {
+                break;
+            }
+            let placed = run.b.place_limit(
+                carol,
+                crate::OrderInput {
+                    market,
+                    mode: 0,
+                    side: 1,
+                    amount: 100_000,
+                    limit: crate::Ratio {
+                        quote: 804 + i as u64,
+                        base: 8,
+                    },
+                    kind: 1,
+                },
+            );
+            resting += placed.refused.is_none() as u32;
+        }
+        // The schedule the take will work out, and how often its loop runs.
+        let (p, c) = (run.b.pool(market), run.b.clock(market).unwrap());
+        let figures = run
+            .b
+            .params(market)
+            .unwrap_or(crate::MarginParams::defaults());
+        let one = two::one_deviation(&c, &figures);
+        let cap = figures.surchargeCapPpm;
+        let bands = clock::schedule(p.k, c.slow, one, (fee, cap, 0), false)
+            .bands
+            .len();
+        let loops = (0..4096u64)
+            .position(|j| clock::rate(fee, j + 1, cap) >= (cap as u64).min(500_000))
+            .map_or(4096, |j| j + 1);
+        let done = run.b.take(
+            bob,
+            market,
+            0,
+            0,
+            50_000_000,
+            crate::Ratio {
+                quote: u64::MAX,
+                base: 1,
+            },
+            0,
+        );
+        assert_eq!(done.refused, None, "{name}");
+        println!(
+            "MEASURE take, {name}: {} ns by the trace; schedule loop {loops} (where open), bands {bands}, asks resting {resting}; answer {}",
+            run.b.last_ns, done.result
+        );
+    }
+}
+
+// One test per file of `vectors/stage2`: `stage2_<name>`.
+include!(concat!(env!("OUT_DIR"), "/stage2_tests.rs"));

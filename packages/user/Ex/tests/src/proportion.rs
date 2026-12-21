@@ -8,7 +8,7 @@
 //! rule 4's own first test, `ceil(amount * O / G)` on the pool's rows; the
 //! two enter with no conversion leg; one atom less makes no leg either.
 //!
-//! Here: what the rule asks its world for (two rows by key, nothing
+//! Here: what the rule asks its world for (three rows by key, nothing
 //! written); the service's answer against the model's, to the atom, over
 //! pools of any size; the real `enterPool` on a chain with the answers;
 //! and another SERVICE ACCOUNT that asks and enters in one transaction.
@@ -87,6 +87,23 @@ impl World for Asked {
     fn set_accepted(&mut self, _: u32, _: u32) { self.say("WRITES accepted") }
     fn share_of(&mut self, _: u32) -> u32 { self.say("share_of"); 0 }
     fn next_seq(&mut self) -> u64 { self.say("WRITES seq"); 0 }
+    fn config2(&mut self) -> Config2Row { self.say("config2"); crate::two::config2_default() }
+    fn put_config2(&mut self, _: &Config2Row) { self.say("WRITES config2") }
+    fn params(&mut self, _: u32) -> Option<crate::MarginParams> { self.say("params"); None }
+    fn put_params(&mut self, _: u32, _: &crate::MarginParams) { self.say("WRITES params") }
+    fn clock(&mut self, _: u32) -> Option<ClockRow> { self.say("clock"); None }
+    fn put_clock(&mut self, _: &ClockRow) { self.say("WRITES clock") }
+    fn surcharge(&mut self, market: u32) -> Option<SurchargeRow> { self.say(&format!("surcharge {market}")); None }
+    fn put_surcharge(&mut self, _: &SurchargeRow) { self.say("WRITES surcharge") }
+    fn position(&mut self, _: AccountNumber, _: u32) -> Option<PositionRow> { self.say("position"); None }
+    fn put_position(&mut self, _: &PositionRow) { self.say("WRITES position") }
+    fn del_position(&mut self, _: &PositionRow) { self.say("WRITES position") }
+    fn step(&mut self, _: u32, _: u32, _: i32) -> Option<StepRow> { self.say("step"); None }
+    fn put_step(&mut self, _: &StepRow) { self.say("WRITES step") }
+    fn del_step(&mut self, _: &StepRow) { self.say("WRITES step") }
+    fn lowest_step(&mut self, _: u32, _: u32) -> Option<StepRow> { self.say("lowest step"); None }
+    fn debt(&mut self, market: u32, token: u32) -> Option<DebtRow> { self.say(&format!("debt {market} {token}")); None }
+    fn put_debt(&mut self, _: &DebtRow) { self.say("WRITES debt") }
     fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { self.say("head"); None }
     fn put_head(&mut self, _: &LevelRow) { self.say("WRITES head") }
     fn del_head(&mut self, _: u32, _: u8, _: u32) { self.say("WRITES head") }
@@ -146,6 +163,8 @@ fn two_markets() -> Asked {
                 lo: 21,
                 hi: 22,
                 qp: 4,
+                base_name: None,
+                quote_name: None,
             },
             MarketRow {
                 id: 7,
@@ -157,6 +176,8 @@ fn two_markets() -> Asked {
                 lo: 21,
                 hi: 22,
                 qp: 4,
+                base_name: None,
+                quote_name: None,
             },
         ],
         pools: vec![
@@ -169,12 +190,21 @@ fn two_markets() -> Asked {
 
 /// The rule's figures by hand (those of `model/tests/hand.rs`), its
 /// refusals in their order, and ALL it asks its world for: the market's
-/// row and its pool's row, by their key. Nothing is written, sent, said
-/// or handed on; the sender and the time are not asked.
+/// row, its pool's row and its surcharge pots' row, by their key. Nothing
+/// is written, sent, said or handed on; the sender and the time are not
+/// asked.
 #[test]
 fn the_read_asks_for_the_market_and_its_pool_and_nothing_else() {
     let mut world = two_markets();
-    let the_two = |market: u32| vec![format!("market {market}"), format!("pool {market}")];
+    let the_two = |market: u32| {
+        vec![
+            format!("market {market}"),
+            format!("pool {market}"),
+            format!("surcharge {market}"),
+            // Whether margin is open: closed, no debt row is asked for.
+            "config2".to_string(),
+        ]
+    };
     let cases: [(u32, u32, u64, rules::R<u64>); 18] = [
         // 1,000,000 * 100,062,542,957 / 999,375,586 = 100,125,062.45.
         (7, 21, 1_000_000, Ok(100_125_063)),
@@ -255,6 +285,13 @@ fn the_service_answers_what_the_model_answers() {
             _ => rng.sized(63).min(of),
         };
         let (fx, fy) = (pot(x), pot(y));
+        // The surcharge pots count as the fee pots do.
+        let (sx, sy) = (pot(x), pot(y));
+        let pots = SurchargeRow {
+            market: 3,
+            base: sx,
+            quote: sy,
+        };
         let market = MarketRow {
             id: 3,
             base: 5,
@@ -265,12 +302,16 @@ fn the_service_answers_what_the_model_answers() {
             lo: 5,
             hi: 6,
             qp: 4,
+            base_name: None,
+            quote_name: None,
         };
         let pool = pool_of(3, x, y, fx, fy, 1);
         let mut model = ex_model::Model::new(ex_model::Ledger::default());
         model.markets.insert(
             3,
             ex_model::model::Market {
+                base_name: String::new(),
+                quote_name: String::new(),
                 base: 5,
                 quote: 6,
                 bp: 4,
@@ -281,8 +322,8 @@ fn the_service_answers_what_the_model_answers() {
                 y,
                 fx,
                 fy,
-                sx: 0,
-                sy: 0,
+                sx,
+                sy,
                 t: 1,
                 k: x as u128 * y as u128,
                 unclaimed: [0, 0],
@@ -291,11 +332,11 @@ fn the_service_answers_what_the_model_answers() {
             },
         );
         for token in [5, 6, 7, 0] {
-            let (g, o) = if token == 5 {
-                (x as u128 + fx as u128, y as u128 + fy as u128)
-            } else {
-                (y as u128 + fy as u128, x as u128 + fx as u128)
-            };
+            let (rx, ry) = (
+                x as u128 + fx as u128 + sx as u128,
+                y as u128 + fy as u128 + sy as u128,
+            );
+            let (g, o) = if token == 5 { (rx, ry) } else { (ry, rx) };
             let edge = u64::MAX as u128 * g / o;
             let mut amounts = vec![0, 1, 2, rng.sized(20), rng.sized(64), u64::MAX];
             amounts.extend(
@@ -304,7 +345,7 @@ fn the_service_answers_what_the_model_answers() {
                     .filter_map(|a| u64::try_from(a).ok()),
             );
             for amount in amounts {
-                let service = rules::proportion(&market, &pool, token, amount);
+                let service = rules::proportion(&market, &pool, &pots, (0, 0), token, amount);
                 let at = format!("inProportion of {amount} of token {token} in {pool:?}");
                 assert_eq!(
                     service.map_err(str::to_string),
@@ -893,6 +934,8 @@ struct Mem {
     rows: Vec<(u32, Address, u64)>,
     sent: Vec<(u32, Address, Address, u64, Leg)>,
     said: Vec<Event>,
+    /// The market's clock: as its creation at time 0 wrote it.
+    clock: ClockRow,
 }
 
 impl Mem {
@@ -912,6 +955,17 @@ impl Mem {
             ],
             sent: Vec::new(),
             said: Vec::new(),
+            clock: {
+                let d = ex_model::clock::Deviation::at(pool.x, pool.y, 0);
+                ClockRow {
+                    market: market.id,
+                    time: 0,
+                    slow: ex_model::clock::slow_at(pool.x, pool.y),
+                    variance: d.variance,
+                    sample: d.sample,
+                    sum: d.sum,
+                }
+            },
         }
     }
     fn row(&mut self, token: u32, at: &Address) -> &mut u64 {
@@ -944,6 +998,23 @@ impl World for Mem {
     fn set_accepted(&mut self, _: u32, _: u32) { self.not("set_accepted") }
     fn share_of(&mut self, _: u32) -> u32 { self.not("share_of") }
     fn next_seq(&mut self) -> u64 { 1 << 32 }
+    fn config2(&mut self) -> Config2Row { crate::two::config2_default() }
+    fn put_config2(&mut self, _: &Config2Row) { self.not("put_config2") }
+    fn params(&mut self, _: u32) -> Option<crate::MarginParams> { None }
+    fn put_params(&mut self, _: u32, _: &crate::MarginParams) { self.not("put_params") }
+    fn clock(&mut self, id: u32) -> Option<ClockRow> { (id == self.clock.market).then(|| self.clock.clone()) }
+    fn put_clock(&mut self, c: &ClockRow) { self.clock = c.clone() }
+    fn surcharge(&mut self, _: u32) -> Option<SurchargeRow> { None }
+    fn put_surcharge(&mut self, _: &SurchargeRow) { self.not("put_surcharge") }
+    fn position(&mut self, _: AccountNumber, _: u32) -> Option<PositionRow> { self.not("position") }
+    fn put_position(&mut self, _: &PositionRow) { self.not("put_position") }
+    fn del_position(&mut self, _: &PositionRow) { self.not("del_position") }
+    fn step(&mut self, _: u32, _: u32, _: i32) -> Option<StepRow> { self.not("step") }
+    fn put_step(&mut self, _: &StepRow) { self.not("put_step") }
+    fn del_step(&mut self, _: &StepRow) { self.not("del_step") }
+    fn lowest_step(&mut self, _: u32, _: u32) -> Option<StepRow> { self.not("lowest_step") }
+    fn debt(&mut self, _: u32, _: u32) -> Option<DebtRow> { self.not("debt") }
+    fn put_debt(&mut self, _: &DebtRow) { self.not("put_debt") }
     fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { self.not("head") }
     fn put_head(&mut self, _: &LevelRow) { self.not("put_head") }
     fn del_head(&mut self, _: u32, _: u8, _: u32) { self.not("del_head") }
@@ -1023,6 +1094,8 @@ fn twin(
     model.markets.insert(
         market.id,
         ex_model::model::Market {
+            base_name: String::new(),
+            quote_name: String::new(),
             base: market.base,
             quote: market.quote,
             bp: market.bp,
@@ -1042,6 +1115,17 @@ fn twin(
             next_g: 0,
         },
     );
+    // (Since its merge the model keeps a market's stage 2 figures beside it: the defaults, and the clock at the
+    // pool's price, as its own `createMarket` writes them. Nothing of them enters a question asked here.)
+    let figures = ex_model::stage2::Market2 {
+        params: model.s2.defaults,
+        time: 0,
+        slow: ex_model::clock::slow_at(pool.x, pool.y),
+        dev: ex_model::clock::Deviation::at(pool.x, pool.y, 0),
+        exit_due: [0, 0],
+        queue: Default::default(),
+    };
+    model.s2.markets.insert(market.id, figures);
     model.next_market = market.id + 1;
     model.max_levels = 32;
     model.at_block(1);
@@ -1150,11 +1234,35 @@ fn same_entry(
         })
         .collect();
     assert_eq!(sent, modelled, "{at}: the transfers");
+    // The clock step the entry made first: the service's event 8 and the
+    // model's, every figure. (The twin's clock stands at time 0, the entry
+    // is made at 1,000: three samples of the deviation end in between.)
+    let clocks: Vec<ex_model::stage2::Event2> = w
+        .said
+        .iter()
+        .filter_map(|e| match e {
+            Event::ClockChanged(c) => Some(ex_model::stage2::Event2::ClockChanged {
+                market: c.market,
+                slow: c.slow,
+                time: c.time,
+                variance: c.variance,
+                sample: c.sample,
+                sum: c.sum,
+            }),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(clocks, outcome.more.events, "{at}: the clock step's event");
+    assert!(
+        matches!(w.said.first(), Some(Event::ClockChanged(_))),
+        "{at}: the clock step's event is not the first"
+    );
     // What the service said, as the model writes an event (None: an event
     // the model's entry into an empty book never sends).
     let said: Vec<Option<ex_model::Event>> = w
         .said
         .iter()
+        .filter(|e| !matches!(e, Event::ClockChanged(_)))
         .map(|e| match e {
             Event::PoolChanged(p, time) => Some(ex_model::Event::PoolChanged {
                 market: p.id,
@@ -1224,6 +1332,8 @@ fn the_service_enters_in_proportion_what_the_model_enters() {
             lo: 5,
             hi: 6,
             qp: 4,
+            base_name: None,
+            quote_name: None,
         };
         let pool = pool_of(3, x, y, fx, fy, rng.sized(62));
         // The entrant holds all the rest of a token's u64, or any part of it.
@@ -1324,6 +1434,8 @@ fn an_entry_in_proportion_that_would_trade_is_refused() {
         lo: 5,
         hi: 6,
         qp: 4,
+        base_name: None,
+        quote_name: None,
     };
     let pool = pool_of(3, 999_375_586, 100_062_480_414, 0, 62_543, 1_000_000_000);
     let world = Mem::of(&market, &pool, (1 << 40, 1 << 50));

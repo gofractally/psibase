@@ -439,7 +439,7 @@ fn the_personal_root_answers_only_its_user(chain: Chain) -> Result<(), Error> {
     // One order is the user's own too. (What `ex` holds for an account is not this root's to say: it is
     // the token service's rows, which the wallet reads.)
     let one = format!(
-        "{{ me(user: \"alice\") {{ order(id: {ask}) {{ id }} margin(market: {market}) }} }}"
+        "{{ me(user: \"alice\") {{ order(id: {ask}) {{ id }} margin(first: 100) {{ edges {{ node {{ market }} }} }} }} }}"
     );
     let said = super::queries::ask(&b.chain, Some(alice), &one).unwrap();
     assert_eq!(
@@ -447,7 +447,8 @@ fn the_personal_root_answers_only_its_user(chain: Chain) -> Result<(), Error> {
         serde_json::Value::Null,
         "another account's order was told"
     );
-    assert_eq!(said["me"]["margin"], serde_json::json!([]));
+    // Alice owes nothing: no row.
+    assert_eq!(said["me"]["margin"]["edges"], serde_json::json!([]));
     for gone in ["spot(tokens: [1])", "opened(tokens: [1])"] {
         let refused = super::queries::ask(
             &b.chain,
@@ -457,6 +458,52 @@ fn the_personal_root_answers_only_its_user(chain: Chain) -> Result<(), Error> {
         .unwrap_err();
         assert!(refused.contains("Unknown field"), "{gone}: {refused}");
     }
+    Ok(())
+}
+
+/// THE DECLARED SHAPE OF `createMarket`: the two names are optional and
+/// last, so a body packed with the five arguments alone (29 bytes) gives
+/// none and makes the market. That holds because the two names are BOUNDED
+/// where they are packed: the same body read with two optional texts of no
+/// bound is refused, which is shown beside it. With the names given the
+/// market keeps them.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn a_five_argument_create_market_makes_a_market_with_no_names(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, _bob, base, quote) = world(chain);
+    let five = (base, quote, 1_000_000_000u64, 100_000_000_000u64, 1000u32);
+    let (body, refused) = b.create_market_five(alice, five);
+    assert_eq!(body.len(), 29, "the five arguments alone");
+    type Unbounded = (u32, u32, u64, u64, u32, Option<String>, Option<String>);
+    assert!(
+        psio::from_pssz::<Unbounded>(&body).is_err(),
+        "two texts of no bound would read the old body too"
+    );
+    type Bounded = (u32, u32, u64, u64, u32, crate::Name, crate::Name);
+    assert_eq!(
+        psio::from_pssz::<Bounded>(&body).ok(),
+        Some((five.0, five.1, five.2, five.3, five.4, None, None))
+    );
+    assert_eq!(refused, None);
+    let m = b.market(1);
+    assert_eq!((m.base, m.quote, m.fee_ppm), (base, quote, 1000));
+    assert_eq!((m.base_name, m.quote_name), (None, None));
+    b.create_market_named(
+        alice,
+        base,
+        quote,
+        1_000_000_000,
+        100_000_000_000,
+        2000,
+        Some("BTC"),
+        Some("USD"),
+    )
+    .ok();
+    let m = b.market(2);
+    let kept = |n: crate::Name| n.map(|n| n.0);
+    assert_eq!(
+        (kept(m.base_name), kept(m.quote_name)),
+        (Some("BTC".to_string()), Some("USD".to_string()))
+    );
     Ok(())
 }
 
@@ -996,5 +1043,164 @@ fn a_bid_that_earned_more_than_a_u64_since_it_joined_is_paid(chain: Chain) -> Re
     assert_eq!(b.spot(mallory, quote), rests + 1);
     assert_eq!(b.at(base, paid_row(EX, market)), 0);
     b.sound();
+    Ok(())
+}
+
+/// MARGIN, PART 2: THE POOL'S ROW CANNOT PAY WHAT IT HAS LENT. A margin
+/// sale of base the seller's margin row does not hold borrows all it
+/// hands over from the pool's row. The pool's figures count that base
+/// still; its row holds it no more. A share-holder who then leaves with
+/// nearly all the shares asks the row for more base than it holds: the
+/// exit is refused `pool is lent out`, in `ex`'s own words and not the
+/// token service's. A tenth of the shares leaves as before.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_pool_does_not_pay_out_what_it_has_lent(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    b.set_open(EX, 3).ok();
+    let moved = b.ex(bob).toMargin(market, quote, 500_000_000).trace;
+    assert_eq!(moved.error_text(), None);
+    // Sells 10,000,000 base it does not hold: borrowed whole, fee included.
+    let sold = b.take(bob, market, 1, 1, 10_000_000, ratio(1, u64::MAX), 0);
+    assert_eq!(sold.refused, None);
+    assert_eq!(sold.u64("base"), 10_000_000);
+    assert_eq!(sold.u64("borrowed"), 10_000_000 + sold.u64("fee"));
+    b.sound();
+    let nothing = crate::Pair { base: 0, quote: 0 };
+    assert_eq!(
+        b.exit_pool(alice, market, 999_000_000, nothing)
+            .refused
+            .as_deref(),
+        Some("pool is lent out")
+    );
+    assert_eq!(
+        b.exit_pool(alice, market, 100_000_000, nothing).refused,
+        None
+    );
+    b.sound();
+    Ok(())
+}
+
+/// MARGIN, PART 2: THE POOL'S ROW IS LOOKED AT BEFORE IT LENDS. A margin
+/// ask that rests borrows what it offers from the pool's row and the base
+/// lies at its level, so the row holds that much less. With no debt limit
+/// and no step capacity, 600,000,000 of the row's 1,000,000,000 base are
+/// lent to a first resting ask. A second ask of 500,000,000 asks the row
+/// for more than the 400,000,000 it holds: refused `pool is lent out`, in
+/// `ex`'s own words and not the token service's (the row is looked at
+/// where the loan is handed over, before the opening test). One of
+/// 100,000,000 is lent as before, and the row holds the 300,000,000 left.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_pool_does_not_lend_what_its_row_does_not_hold(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    b.fund(bob, quote, 2_000_000_000_000);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    b.set_open(EX, 3).ok();
+    // Margin is open: the configuration says so (planted: the constant false).
+    let said =
+        super::queries::ask(&b.chain, None, "{ public { config { marginOpen open } } }").unwrap();
+    assert_eq!(
+        said,
+        serde_json::json!({ "public": { "config": { "marginOpen": true, "open": 3 } } })
+    );
+    let figures = crate::MarginParams {
+        debtLimitPpm: 0,
+        stepCapPpm: 0,
+        ..crate::MarginParams::defaults()
+    };
+    b.set_params(EX, market, figures).ok();
+    let moved = b.ex(bob).toMargin(market, quote, 1_500_000_000_000).trace;
+    assert_eq!(moved.error_text(), None);
+    let pool_row = crate::rules::pool_row(EX, market);
+    assert_eq!(b.at(base, pool_row.clone()), 1_000_000_000);
+    let mut ask = |b: &mut Bench, amount: u64| {
+        b.place_limit(
+            bob,
+            crate::OrderInput {
+                market,
+                mode: 1,
+                side: 1,
+                amount,
+                limit: ratio(801, 8),
+                kind: 1,
+            },
+        )
+    };
+    let first = ask(&mut b, 600_000_000);
+    assert_eq!(first.refused, None);
+    assert_eq!(first.u64("borrowed"), 600_000_000);
+    assert_eq!(b.at(base, pool_row.clone()), 400_000_000);
+    assert_eq!(
+        ask(&mut b, 500_000_000).refused.as_deref(),
+        Some("pool is lent out")
+    );
+    let third = ask(&mut b, 100_000_000);
+    assert_eq!(third.refused, None);
+    assert_eq!(third.u64("borrowed"), 100_000_000);
+    assert_eq!(b.at(base, pool_row), 300_000_000);
+    b.sound();
+    // His newest line: the third ask, which traded nothing and borrowed.
+    b.chain.start_block();
+    let query = format!(
+        "{{ me(user: \"{bob}\") {{ history(last: 1) {{ kind side order mode borrowed repaid loanToken base quote fee }} }} }}"
+    );
+    let said = super::queries::ask(&b.chain, Some(bob), &query).unwrap();
+    assert_eq!(
+        said["me"]["history"],
+        serde_json::json!([{ "kind": "BORROWED", "side": "SELL", "order": third.u64("order"), "mode": "MARGIN", "borrowed": 100_000_000u64, "repaid": 0, "loanToken": base, "base": 0, "quote": 0, "fee": 0 }])
+    );
+    Ok(())
+}
+
+/// `me.margin` IS READ A PAGE AT A TIME, the cursor a market's id. Bob
+/// owes in two markets (a margin sale of base he does not hold, in each).
+/// The first page of one row is the first market's and says there is more;
+/// the page after its cursor is the second market's and says there is no
+/// more; the page after that is empty. Alice, who owes nothing, has no row.
+/// (Planted: the page after a cursor begins at the cursor's own row.)
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn a_persons_positions_are_read_a_page_at_a_time(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let other = b.token(4, true);
+    b.fund(alice, other, 2_000_000_000);
+    let first = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    let second = b
+        .create_market(alice, other, quote, 1_000_000_000, 50_000_000_000, 1000)
+        .id() as u32;
+    assert!(first < second);
+    b.set_open(EX, 3).ok();
+    for market in [first, second] {
+        let moved = b.ex(bob).toMargin(market, quote, 500_000_000).trace;
+        assert_eq!(moved.error_text(), None);
+        let sold = b.take(bob, market, 1, 1, 1_000_000, ratio(1, u64::MAX), 0);
+        assert_eq!(sold.refused, None);
+        assert!(sold.u64("borrowed") > 0);
+    }
+    b.chain.start_block();
+    let page = |who: AccountNumber, arguments: &str| {
+        let query = format!(
+            "{{ me(user: \"{who}\") {{ margin({arguments}) {{ edges {{ cursor node {{ market token }} }} pageInfo {{ hasNextPage endCursor }} }} }} }}"
+        );
+        super::queries::ask(&b.chain, Some(who), &query).unwrap()["me"]["margin"].clone()
+    };
+    let one = page(bob, "first: 1");
+    assert_eq!(
+        one,
+        serde_json::json!({ "edges": [{ "cursor": first.to_string(), "node": { "market": first, "token": base } }], "pageInfo": { "hasNextPage": true, "endCursor": first.to_string() } })
+    );
+    let two = page(bob, &format!("first: 1, after: \"{first}\""));
+    assert_eq!(
+        two,
+        serde_json::json!({ "edges": [{ "cursor": second.to_string(), "node": { "market": second, "token": other } }], "pageInfo": { "hasNextPage": false, "endCursor": second.to_string() } })
+    );
+    let three = page(bob, &format!("first: 1, after: \"{second}\""));
+    assert_eq!(three["edges"], serde_json::json!([]));
+    assert_eq!(page(alice, "first: 100")["edges"], serde_json::json!([]));
     Ok(())
 }

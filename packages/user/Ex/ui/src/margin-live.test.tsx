@@ -50,6 +50,8 @@ const position = said<Position[]>("positions", "positions")[0], owes = position.
 const orders = said<Order[]>("orders-margin", "orders", true);
 /** A margin level as the page writes one: the plugin's millionths, cut to two places (1,600,000: 1.60x). */
 const times = (ppm: number) => (Math.floor(ppm / 1e4) / 100).toFixed(2) + "x";
+/** A rate of interest as the page writes one: the plugin's millionths a year, to two places, and the page's one word for a rate. */
+const apr = (ppm: number) => (ppm / 1e4).toFixed(2) + "% APR";
 /** An amount of the base (1) or the quote (2) token as the page writes one. */
 const coin = (atoms: bigint, token: number) => `${about(units(atoms, token === 1 ? 4 : 2), token === 1 ? 4 : 2)} ${token === 1 ? "issuer.#1" : "issuer.#2"}`;
 
@@ -118,11 +120,13 @@ const formOf = (market: Market, account: Position | undefined = position, margin
 const form = formOf(market);
 
 describe("a position, on a network", () => {
-    it("says what is owed, a day's interest, the rate, the collateral and the forced-cover price as the plugin answered them; which way and how much from what is owed; and draws nothing for what the plugin does not answer", async () => {
+    it("says what is owed, the interest it runs at (the plugin's rate, as an APR, and no money a day), the collateral and the forced-cover price as the plugin answered them; which way and how much from what is owed; and draws nothing for what the plugin does not answer", async () => {
         await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={orders} extras={[]} stops={[]} open={() => undefined} />);
         // (a loan of the base token: a short of what is owed)
         expect([text(".pos [data-dir]"), text(".pos [data-size]"), text(".pos [data-borrowed] [data-owed]"), text(".pos [data-coll]")]).toEqual(["Short", coin(owes.amount, 1), coin(owes.amount, 1), coin(position.held.base, 1) + " · " + coin(position.held.quote, 2)]);
-        expect([text(".pos [data-borrowed] [data-day]"), text(".pos [data-borrowed] [data-yr]")]).toEqual([`${about(units(owes.interest_day, 4), 4)} issuer.#1 a day`, `${(owes.rate_ppm / 1e4).toFixed(2)}% a year`]);
+        // THE LOAN'S COST IS ITS RATE, the plugin's (`rate_ppm`), said as interest and as an APR; the cell holds the loan
+        // and that, and nothing else: no money a day.
+        expect([text(".pos [data-borrowed] .cost"), [...document.querySelector(".pos [data-borrowed]")!.children].map((e) => e.className || Object.keys((e as HTMLElement).dataset).join())]).toEqual([`interest ${apr(owes.rate_ppm)}`, ["owed", "cost"]]);
         // THE FORCED-COVER PRICE IS THE PLUGIN'S (`at`), and under it the same a day on (`in_a_day`): each that figure,
         // written as a price of this market; they are two figures.
         expect([isPrice(text(".pos [data-liq]"), owes.at!, market), isPrice(text(".pos [data-drift]"), owes.in_a_day!, market), /^≈ [\d,.]+ in a day$/.test(text(".pos [data-drift]") ?? ""), text(".pos [data-drift]")!.startsWith(text(".pos [data-liq]")!)]).toEqual([true, true, true, false]);
@@ -137,15 +141,15 @@ describe("a position, on a network", () => {
 
     it("that the collateral no longer carries is said so, and nothing can be taken out; one whose forced-cover price the plugin knows has it drawn, and the same a day on", async () => {
         const at = { base: 100_000n, quote: 2_500_000n }, later = { base: 100_000n, quote: 2_400_000n }; // prettier-ignore
-        // (and a day's interest that no sum of the page's gives: the figure is the plugin's, read)
+        // (and a day's interest and a rate that no sum of the page's joins: the rate drawn is the plugin's rate, read)
         // (and what is owed far over what was borrowed: the row says what is owed, the interest in it)
-        const under: Position = { ...position, owes: { ...owes, holds: false, at, in_a_day: later, interest_day: 120n, level: 1_180_000, amount: owes.borrowed * 2n } };
+        const under: Position = { ...position, owes: { ...owes, holds: false, at, in_a_day: later, interest_day: 120n, rate_ppm: 123_400, level: 1_180_000, amount: owes.borrowed * 2n } };
         await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[under]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
         expect([text(".pos [data-borrowed] [data-owed]"), text(".pos [data-size]")]).toEqual([coin(owes.borrowed * 2n, 1), coin(owes.borrowed * 2n, 1)]);
-        expect([text(".pos .plevel"), (document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled, text(".pos .pwhy")]).toEqual(["Margin level1.18xUnder 1.25x", true, "Take out: 1.25x needed"]);
+        expect([text(".pos .plevel"), (document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled, text(".pos .pwhy")]).toEqual(["Margin level1.18xUnder 1.25x", true, "Withdraw: 1.25x needed"]);
         expect((document.querySelector(".pos .plevel .lb i") as HTMLElement).style.width).toBe("18%");
         // (25,000.00 of the quote token for 10.0000 of the base token: 2,500 for one)
-        expect([text(".pos [data-liq]"), text(".pos [data-drift]"), text(".pos [data-borrowed] [data-day]")]).toEqual(["≈ 2,500.00", "≈ 2,400.00 in a day", "0.012 issuer.#1 a day"]);
+        expect([text(".pos [data-liq]"), text(".pos [data-drift]"), text(".pos [data-borrowed] .cost")]).toEqual(["≈ 2,500.00", "≈ 2,400.00 in a day", "interest 12.34% APR"]);
         // THE PLUGIN'S LARGEST FIGURE stands for itself and anything over: said so, and the bar no fuller than full.
         await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[{ ...position, owes: { ...owes, level: 4_294_967_295 } }]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
         expect([text(".pos .plevel .lvl b"), (document.querySelector(".pos .plevel .lb i") as HTMLElement).style.width]).toEqual(["over 4,294x", "100%"]);
@@ -164,19 +168,21 @@ describe("a position, on a network", () => {
         await row(covered);
         expect([text(".pos [data-size]"), text(".pos [data-borrowed] [data-owed]"), covered.held.base < bought.held.base, covered.owes!.amount < bought.owes!.amount]).toEqual([held(covered), owed(covered), true, true]);
         expect([isPrice(text(".pos [data-liq]"), covered.owes!.at!, coverMarket), isPrice(text(".pos [data-drift]"), covered.owes!.in_a_day!, coverMarket), text(".pos [data-liq]") === before[0]]).toEqual([true, true, false]);
-        expect([covered.owes!.holds, text(".pos .plevel .lvl b"), (document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled, text(".pos .pwhy")]).toEqual([false, times(covered.owes!.level), true, "Take out: 1.25x needed"]);
+        expect([covered.owes!.holds, text(".pos .plevel .lvl b"), (document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled, text(".pos .pwhy")]).toEqual([false, times(covered.owes!.level), true, "Withdraw: 1.25x needed"]);
     });
 });
 
 describe("the margin order form, on a network", () => {
     it("has no Stop tab and no Max; says what the order borrows (now, where it waits) and what is owed after it as the plugin quotes it, and sends the order from the margin account", async () => {
         const rests = said<Quote>("quote-margin-rests", "quote").margin!;
-        const calls = await mount("type=limit&side=sell&price=225&amount=40", LIVE, quoting("quote-margin-rests"), form);
+        // (the market's rate of the token and the loan's own are two answers of the plugin: here they are two figures)
+        const dearer: MarginMarket = { ...side, base: { ...side.base!, rate_ppm: owes.rate_ppm + 55_500 } };
+        const calls = await mount("type=limit&side=sell&price=225&amount=40", LIVE, quoting("quote-margin-rests"), formOf(market, position, dearer));
         expect([[...document.querySelectorAll(".types button")].map((b) => b.textContent), document.querySelector("#mmax"), document.querySelector(".pct"), document.querySelector("#tpline")]).toEqual([["Limit", "Market"], null, null, null]);
-        expect([text("#mowed [data-owed]"), text("#mowed [data-day]"), text("#mcoll")]).toEqual([coin(owes.amount, 1), `${about(units(owes.interest_day, 4), 4)} issuer.#1 a day`, coin(position.held.base, 1) + " · " + coin(position.held.quote, 2)]);
-        expect([text("#l-borrow"), text("#borrows [data-owed]"), text("#borrows [data-yr]"), text("#owedafter [data-owed]"), text("#owedafter [data-day]")]).toEqual([
-            "Borrows now", coin(rests.borrows, 1), `${(side.base!.rate_ppm / 1e4).toFixed(2)}% a year`, "≈ " + coin(rests.owes_after, 1), `${about(units(rests.interest_day_after, 4), 4)} issuer.#1 a day`,
-        ]); // prettier-ignore
+        // THE LOAN THAT STANDS says its interest, the loan's own rate as an APR, beside what is owed: no money a day.
+        expect([text("#mowed [data-owed]"), text("#mowed .cost"), text("#mcoll")]).toEqual([coin(owes.amount, 1), `interest ${apr(owes.rate_ppm)}`, coin(position.held.base, 1) + " · " + coin(position.held.quote, 2)]);
+        // (the order borrows more of the token owed: its rate is said once, at the loan; the two lines are the money alone)
+        expect([text("#l-borrow"), text("#borrows"), text("#owedafter")]).toEqual(["Borrows now", coin(rests.borrows, 1), "≈ " + coin(rests.owes_after, 1)]);
         // (the level now is the position's and the level after is the quote's, each the plugin's own: they are two
         // figures; and so the forced-cover price now, the position's, and the one after the order, the quote's)
         expect([text("#mlevel b"), text("#mafter b")]).toEqual([times(owes.level), times(rests.level_after!)]);
@@ -217,8 +223,21 @@ describe("the margin order form, on a network", () => {
     it("a purchase on a loan from nothing owed: the forced-cover price it would have is the quote's; and no price is drawn of an account that owes nothing, or after an order that leaves nothing owed", async () => {
         const does = said<Quote>("quote-cover-price", "quote").margin!;
         const holds: Position = { ...bought, owes: null };
-        await mount("type=market&side=buy&amount=0.1", LIVE, quoting("quote-cover-price"), formOf(coverMarket, holds, coverSide, []), [coverMarket]);
+        // (the market's two rates are two figures here: the loan is of the quote token)
+        const rates: MarginMarket = { ...coverSide, base: { ...coverSide.base!, rate_ppm: coverSide.quote!.rate_ppm + 20_000 } };
+        const borrowed = `${about(units(does.borrows, 4), 4)} issuer.#2`;
+        await mount("type=market&side=buy&amount=0.1", LIVE, quoting("quote-cover-price"), formOf(coverMarket, holds, rates, []), [coverMarket]);
         expect([document.querySelector("#mliqnow"), isPrice(text("#mliq"), does.at_after!, coverMarket)]).toEqual([null, true]);
+        // NO LOAN STANDS: the order's own line says the interest the loan would run at, the market's rate of the token
+        // it borrows, as an APR; "Owed after" is the money alone.
+        expect([document.querySelector("#mowed"), text("#borrows [data-owed]"), text("#borrows .cost"), text("#owedafter")]).toEqual([null, borrowed, `interest ${apr(rates.quote!.rate_ppm)}`, "≈ " + borrowed]);
+        // (a loan of that token stands: the rate is at the loan, in the head, and not said again at the order's line)
+        await mount("type=market&side=buy&amount=0.1", LIVE, quoting("quote-cover-price"), formOf(coverMarket, bought, rates, []), [coverMarket]);
+        expect([bought.owes!.token, text("#mowed .cost"), text("#borrows")]).toEqual([2, `interest ${apr(bought.owes!.rate_ppm)}`, borrowed]);
+        // (a loan of the OTHER token stands: the head says that loan's rate, the order's line the rate of what it borrows)
+        const other: Position = { ...bought, owes: { ...bought.owes!, token: 1, collateral_token: 2, rate_ppm: rates.base!.rate_ppm } };
+        await mount("type=market&side=buy&amount=0.1", LIVE, quoting("quote-cover-price"), formOf(coverMarket, other, rates, []), [coverMarket]);
+        expect([text("#mowed .cost"), text("#borrows .cost")]).toEqual([`interest ${apr(rates.base!.rate_ppm)}`, `interest ${apr(rates.quote!.rate_ppm)}`]);
         // (an order that pays the whole loan back: nothing is owed after it, and the plugin says no price)
         const clears = said<Quote>("quote-margin-clears", "quote").margin!;
         await mount("type=market&side=buy&amount=3000", LIVE, quoting("quote-margin-clears"), form);
@@ -918,57 +937,199 @@ describe("a refusal is a kind with figures: the one table", () => {
     });
 });
 
-describe("a move, on a network", () => {
+describe("a transfer, on a network", () => {
     /** What the plugin is asked for a move's quote (the last asking: market, token, amount, where to), answered with its answer `name`. */
     let asked: unknown[] = [];
     const moving = (name: string) => ({ margin_move: (...args: unknown[]) => ((asked = args), (h: (v: MoveQuote) => void) => (h(said<MoveQuote>(name, "marginMove")), () => undefined)) }) as unknown as Partial<ExHooks>; // prettier-ignore
-    const sheet = (dir: "in" | "out", token: number) => (m: typeof import("./components/margin")) => <m.MarginSheets sheet={{ kind: "move", market: 1, dir, token }} close={() => undefined} balances={[{ token: market.base, wallet: 900_000n, spot: 5_000_000n, in_orders: 0n, claimable: 0n }]} />;
+    /** The dialog as an entry opens it. The exchange balance and the wallet have some of the base token (1), and nothing is known of the quote token (2). */
+    const sheet = (dir: "in" | "out", token?: number, place?: "WALLET" | "SPOT") => (m: typeof import("./components/margin")) => <m.MarginSheets sheet={{ kind: "move", market: 1, dir, ...(token ? { token } : {}), ...(place ? { place } : {}) }} close={() => undefined} balances={[{ token: market.base, wallet: 900_000n, spot: 5_000_000n, in_orders: 0n, claimable: 0n }]} />;
+    /** An amount as the dialog writes what a place has: the figure alone (its token is the one chosen at the amount). */
+    const figure = (atoms: bigint, token: number) => about(units(atoms, token === 1 ? 4 : 2), token === 1 ? 4 : 2);
+    const ok = () => document.querySelector("#ok") as HTMLButtonElement;
+    /** From where to where the dialog says it goes, and what stands in its two rows: the choice Wallet | Spot (the pressed one), or the plain value. */
+    const rows = () => [
+        [document.querySelector<HTMLElement>("#mv")!.dataset.from, document.querySelector<HTMLElement>("#mv")!.dataset.to],
+        ...["#mv-from", "#mv-to"].map((row) => (document.querySelector(row + " #mv-place") ? [...document.querySelectorAll(row + " button")].map((b) => b.textContent + (b.getAttribute("aria-pressed") === "true" ? "*" : "")) : text(row))),
+    ];
 
-    it("says what it repays and what is owed after as the plugin quotes it, and each direction is its own action: in from the exchange balance or from the wallet, out to either", async () => {
+    it("is ONE dialog: From, To and Amount, one of the two places the margin account as a plain value and the other the choice Wallet | Spot; a press between them turns the two round; the token is chosen at the amount and named nowhere else; nothing of it says collateral", async () => {
+        await mount("", LIVE, moving("move-in-repays"), sheet("in", 1));
+        expect([text("#dlg h3"), text("#ok"), [...document.querySelectorAll("#mv .lbl")].map((l) => l.textContent)]).toEqual(["Transfer", "Transfer", ["From", "To", "Amount"]]);
+        // (into the account: From is the choice, with the exchange balance chosen where it has some of the token; To is the account)
+        expect(rows()).toEqual([["SPOT", "MARGIN"], ["Wallet", "Spot*"], "Margin issuer.#1/issuer.#2"]);
+        // (the account is a plain value: nothing in its row can be pressed)
+        expect([document.querySelectorAll("#mv-from button").length, document.querySelectorAll("#mv-to button").length]).toEqual([2, 0]);
+        // (the rows stand in that order, the press that turns them round between the two)
+        expect([...document.querySelector("#mv")!.children].map((e) => e.id || e.className)).toEqual(["mv-l-from", "mv-from", "mv-swap", "mv-l-to", "mv-to", "lbl", "tamt", "mv-r-avail"]);
+        // THE TOKEN IS CHOSEN AT THE AMOUNT: the choice stands in the amount's own row, the field has no unit in it, and
+        // what the place has is a figure alone.
+        const at = document.querySelector("#mv-amt")!.closest(".tamt")!;
+        expect([[...at.querySelectorAll("#mv-token button")].map((b) => b.textContent + (b.getAttribute("aria-pressed") === "true" ? "*" : "")), at.querySelector("em"), text("#mv-r-avail"), document.querySelectorAll("#mv-r-avail .tok").length]).toEqual([["issuer.#2", "issuer.#1*"], null, `Available${figure(5_000_000n, 1)}Max`, 0]);
+        // (no switch of a direction, no second switch of an account, and the word is nowhere)
+        expect([document.querySelector("#mv-dir"), document.querySelector("#mv-acct"), /collateral/i.test(text("#dlg") ?? "")]).toEqual([null, null, false]);
+        // TURNED ROUND: out of the account, to the place that was chosen; what was typed is gone, and the quote asked is of that way
+        await type("#mv-amt", "40");
+        await settle();
+        expect(asked).toEqual([1, 1, 400_000n, "MARGIN"]);
+        await press("#mv-swap");
+        await settle();
+        expect([rows(), (document.querySelector("#mv-amt") as HTMLInputElement).value]).toEqual([[["MARGIN", "SPOT"], "Margin issuer.#1/issuer.#2", ["Wallet", "Spot*"]], ""]);
+        await type("#mv-amt", "40");
+        await settle();
+        expect(asked).toEqual([1, 1, 400_000n, "SPOT"]);
+        await press('#mv-place [data-v="WALLET"]');
+        await press("#mv-swap");
+        await settle();
+        expect(rows()).toEqual([["WALLET", "MARGIN"], ["Wallet*", "Spot"], "Margin issuer.#1/issuer.#2"]);
+    });
+
+    it("opens as its entry sets it: into the account or out of it, the place and the token; where no place is said, from the exchange balance if it has some of the token and else from the wallet", async () => {
+        await mount("", LIVE, moving("move-in-repays"), sheet("in", 1));
+        expect([rows()[0], document.querySelector('#mv-token [aria-pressed="true"]')?.textContent]).toEqual([["SPOT", "MARGIN"], "issuer.#1"]);
+        // (nothing of the quote token is in the exchange balance: from the wallet; what the wallet has of it is not known, and no figure is drawn)
+        await mount("", LIVE, moving("move-in-repays"), sheet("in", 2));
+        expect([rows()[0], document.querySelector('#mv-token [aria-pressed="true"]')?.textContent, document.querySelector("#mv-r-avail")]).toEqual([["WALLET", "MARGIN"], "issuer.#2", null]);
+        // (the entry names the place: that place, though it has none; Max has nothing to fill)
+        await mount("", LIVE, moving("move-in-repays"), sheet("in", 2, "SPOT"));
+        expect([rows()[0], text("#mv-avail"), (document.querySelector("#mv-max") as HTMLButtonElement).disabled]).toEqual([["SPOT", "MARGIN"], "0", true]);
+        await mount("", LIVE, moving("move-in-repays"), sheet("in", 1, "WALLET"));
+        expect([rows()[0], text("#mv-avail")]).toEqual([["WALLET", "MARGIN"], figure(900_000n, 1)]);
+        // (out of the account: to the exchange balance, or to the place the entry names; no token said, the one the account holds... the quote token here)
+        await mount("", LIVE, moving("move-to-wallet"), sheet("out", 2));
+        expect(rows()[0]).toEqual(["MARGIN", "SPOT"]);
+        await mount("", LIVE, moving("move-to-wallet"), sheet("out", 2, "WALLET"));
+        expect(rows()[0]).toEqual(["MARGIN", "WALLET"]);
+        // (no token said: into the account the quote token; out of it the base token where the account holds some)
+        await mount("", LIVE, moving("move-in-repays"), sheet("in"));
+        expect(document.querySelector('#mv-token [aria-pressed="true"]')?.textContent).toBe("issuer.#2");
+        await mount("", LIVE, moving("move-to-wallet"), sheet("out"));
+        expect([position.held.base > 0n, document.querySelector('#mv-token [aria-pressed="true"]')?.textContent]).toEqual([true, "issuer.#1"]);
+    });
+
+    it("says what it repays and what is owed after as the plugin quotes it, and each way is its own action: in from the exchange balance or from the wallet, out to either; what was done is said as Transferred", async () => {
         const pays = said<MoveQuote>("move-in-repays", "marginMove");
         let calls = await mount("", LIVE, moving("move-in-repays"), sheet("in", 1));
         await type("#mv-amt", "40");
         await settle();
-        expect([text("#mv-repays"), text("#mv-owed"), text("#mv-max"), text("#mv-after b")]).toEqual([`≈ ${coin(pays.repays, 1)} of your loan`, "≈ " + coin(pays.owes_after, 1), coin(5_000_000n, 1), times(pays.level_after!)]);
+        expect([text("#mv-repays"), text("#mv-owed"), text("#mv-avail"), text("#mv-after b")]).toEqual([`≈ ${coin(pays.repays, 1)} of your loan`, "≈ " + coin(pays.owes_after, 1), figure(5_000_000n, 1), times(pays.level_after!)]);
         expect(pays.level_after).not.toBe(owes.level);
         expect(asked).toEqual([1, 1, 400_000n, "MARGIN"]);
         await press("#ok");
         await settle();
-        expect(calls).toEqual([["to_margin", 1, 1, 400_000n]]);
+        expect([calls, calls.words]).toEqual([[["to_margin", 1, 1, 400_000n]], ["Transferred"]]);
         // straight from the wallet: a deposit into this market's margin account
         calls = await mount("", LIVE, moving("move-in-repays"), sheet("in", 1));
-        await press('#mv-acct [data-v="wallet"]');
+        await press('#mv-place [data-v="WALLET"]');
         await type("#mv-amt", "40");
         await settle();
-        expect(text("#mv-max")).toBe(coin(900_000n, 1));
+        expect(text("#mv-avail")).toBe(figure(900_000n, 1));
         await press("#ok");
         await settle();
-        expect(calls).toEqual([["deposit", 1, 400_000n, "MARGIN", 1, false]]);
+        expect([calls, calls.words]).toEqual([[["deposit", 1, 400_000n, "MARGIN", 1, false]], ["Transferred"]]);
         // out: to the exchange balance, and to the wallet
         const out = said<MoveQuote>("move-to-wallet", "marginMove");
         calls = await mount("", LIVE, moving("move-to-wallet"), sheet("out", 2));
         await type("#mv-amt", "5000");
         await settle();
-        expect([text("#mv-max"), asked]).toEqual([coin(out.most!, 2), [1, 2, 500_000n, "SPOT"]]);
+        expect([text("#mv-avail"), asked]).toEqual([figure(out.most!, 2), [1, 2, 500_000n, "SPOT"]]);
         await press("#ok");
         await settle();
-        await press('#mv-acct [data-v="wallet"]');
+        await press('#mv-place [data-v="WALLET"]');
         await type("#mv-amt", "5000");
         await settle();
         expect(asked).toEqual([1, 2, 500_000n, "WALLET"]);
         await press("#ok");
         await settle();
-        expect(calls).toEqual([["to_spot", 1, 2, 500_000n], ["withdraw_margin", 1, 2, 500_000n]]); // prettier-ignore
+        expect([calls, calls.words]).toEqual([[["to_spot", 1, 2, 500_000n], ["withdraw_margin", 1, 2, 500_000n]], ["Transferred", "Transferred"]]); // prettier-ignore
     });
 
-    it("the plugin would refuse: the button is off with the kind's sentence, and nothing is sent", async () => {
+    it("Max fills the amount with all the From place has; the token chosen and the place chosen each empty the amount", async () => {
+        await mount("", LIVE, moving("move-in-repays"), sheet("in", 1));
+        const typed = () => (document.querySelector("#mv-amt") as HTMLInputElement).value;
+        await press("#mv-max");
+        await settle();
+        expect([typed(), asked]).toEqual(["500", [1, 1, 5_000_000n, "MARGIN"]]);
+        await press('#mv-place [data-v="WALLET"]');
+        expect(typed()).toBe("");
+        await press("#mv-max");
+        expect(typed()).toBe("90");
+        await press(`#mv-token [data-v="${market.quote.id}"]`);
+        expect([typed(), document.querySelector('#mv-token [aria-pressed="true"]')?.textContent]).toEqual(["", "issuer.#2"]);
+    });
+
+    it("the button is off while the dialog knows the transfer would be refused, with the reason in its line: nothing entered; more than the wallet has; what the plugin says; and nothing is sent", async () => {
         const held = said<MoveQuote>("move-in-use", "marginMove");
-        const calls = await mount("", LIVE, moving("move-in-use"), sheet("out", 2));
+        let calls = await mount("", LIVE, moving("move-in-use"), sheet("out", 2));
+        expect([ok().disabled, text("#dmsg")]).toEqual([true, "Enter an amount"]);
         await type("#mv-amt", "189000");
         await settle();
-        expect([(document.querySelector("#ok") as HTMLButtonElement).disabled, text("#dmsg"), text("#mv-max")]).toEqual([true, "Your collateral is backing your loan", coin(held.most!, 2)]);
+        expect([ok().disabled, text("#dmsg"), text("#mv-avail")]).toEqual([true, "Your collateral is backing your loan", figure(held.most!, 2)]);
         await press("#ok");
         expect(calls).toEqual([]);
+        // (more than the wallet has: the wallet's own figure is the judge, not the move's quote)
+        calls = await mount("", LIVE, moving("move-in-repays"), sheet("in", 1, "WALLET"));
+        await type("#mv-amt", "90.0001");
+        await settle();
+        expect([ok().disabled, text("#dmsg")]).toEqual([true, "Not enough in wallet"]);
+        await press("#ok");
+        expect(calls).toEqual([]);
+        await type("#mv-amt", "90");
+        await settle();
+        expect([ok().disabled, text("#dmsg")]).toEqual([false, ""]);
+    });
+
+    it("out of an account whose funds do not carry its loan nothing can go: the button is off with that reason, typed or not; into it, a transfer goes", async () => {
+        const under: Position = { ...position, owes: { ...owes, holds: false, level: 1_180_000 } };
+        const calls = await mount("", LIVE, { ...moving("move-in-repays"), positions: () => (h: (v: Position[]) => void) => (h([under]), () => undefined) } as unknown as Partial<ExHooks>, sheet("in", 1));
+        await type("#mv-amt", "40");
+        await settle();
+        expect([ok().disabled, text("#dmsg")]).toEqual([false, ""]);
+        await press("#mv-swap");
+        await settle();
+        expect([ok().disabled, text("#dmsg")]).toEqual([true, "Margin level under 1.25x"]);
+        await type("#mv-amt", "40");
+        await settle();
+        expect([ok().disabled, text("#dmsg")]).toEqual([true, "Margin level under 1.25x"]);
+        await press("#ok");
+        expect(calls).toEqual([]);
+    });
+});
+
+describe("the entries to the transfer, and the word collateral", () => {
+    type Opened = { kind: string; market: number; dir?: string; place?: string; token?: number };
+    const formWith = (account: Position, opened: Opened[]) => (m: typeof import("./components/margin")) => <m.MarginForm market={market} book={[]} position={account} margin={side} orders={[]} setMode={() => undefined} picked={null} onPending={() => undefined} onPlaced={() => undefined} open={(sheet) => void opened.push(sheet)} />;
+    /** The account the plugin says the person has here; no quote is answered (nothing is typed in these forms). */
+    const hold = (account: Position) => ({ ...answering(null), positions: () => (h: (v: Position[]) => void) => (h([account]), () => undefined) }) as unknown as Partial<ExHooks>;
+
+    it("the form: an account with nothing in it is given funds (Add funds); what an account holds is its Margin balance where nothing is owed and Collateral where a loan stands; the head's press is Transfer", async () => {
+        // (nothing held, nothing owed: the button opens the transfer into the account, of the quote token)
+        let opened: Opened[] = [];
+        const nothing: Position = { ...position, held: { base: 0n, quote: 0n }, in_orders: { base: 0n, quote: 0n }, owes: null };
+        await mount("", LIVE, hold(nothing), formWith(nothing, opened));
+        expect([text("#go"), text("#l-mcoll"), text("#mmove"), /collateral/i.test(text("#form") ?? "")]).toEqual(["Add funds", "Margin balance", "Transfer", false]);
+        await press("#go");
+        await press("#mmove");
+        expect(opened).toEqual([{ kind: "move", market: 1, dir: "in", token: market.quote.id }, { kind: "move", market: 1, dir: "in" }]);
+        // (funds held, nothing owed: still the account's balance, not collateral)
+        opened = [];
+        const funded: Position = { ...position, owes: null };
+        await mount("", LIVE, hold(funded), formWith(funded, opened));
+        expect([text("#l-mcoll"), text("#mcoll"), /collateral/i.test(text("#mhead") ?? "")]).toEqual(["Margin balance", coin(position.held.base, 1) + " · " + coin(position.held.quote, 2), false]);
+        // (a loan stands: what the account holds is its collateral)
+        await mount("", LIVE, hold(position), formWith(position, opened));
+        expect([text("#l-mcoll"), text("#mmove")]).toEqual(["Collateral", "Transfer"]);
+    });
+
+    it("a position's row: Add collateral opens the transfer into the account, Withdraw the transfer out of it; Withdraw is off with its reason where the funds do not carry the loan", async () => {
+        const opened: Opened[] = [];
+        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={[]} extras={[]} stops={[]} open={(sheet) => void opened.push(sheet)} />);
+        expect([text(".pos [data-add]"), text(".pos [data-out]"), (document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled]).toEqual(["Add collateral", "Withdraw", false]);
+        await press(".pos [data-add]");
+        await press(".pos [data-out]");
+        expect(opened).toEqual([{ kind: "move", market: 1, dir: "in" }, { kind: "move", market: 1, dir: "out" }]);
+        const under: Position = { ...position, owes: { ...owes, holds: false, level: 1_180_000 } };
+        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[under]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
+        expect([(document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled, text(".pos .pwhy")]).toEqual([true, "Withdraw: 1.25x needed"]);
     });
 });
 
@@ -1169,7 +1330,7 @@ describe("what the plugin has no answer for is not on a network's page", () => {
         expect(document.querySelector("#brates")).toBeNull();
         await act(async () => ([...document.querySelectorAll("#mode button")].find((b) => b.textContent === "Pool") as HTMLElement).click());
         await settle();
-        expect([text("#brates span"), text('#brates [data-rate="quote"]'), text('#brates [data-rate="base"]')]).toEqual(["Borrow rate", pct(rates!.quote!.rate_ppm) + " USD", pct(rates!.base!.rate_ppm) + " BTC"]);
+        expect([text("#brates span"), text('#brates [data-rate="quote"]'), text('#brates [data-rate="base"]')]).toEqual(["Borrow APR", pct(rates!.quote!.rate_ppm) + " USD", pct(rates!.base!.rate_ppm) + " BTC"]);
         expect(rates!.quote!.rate_ppm).not.toBe(rates!.base!.rate_ppm);
     });
 });

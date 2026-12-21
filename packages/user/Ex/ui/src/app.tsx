@@ -194,6 +194,17 @@ export function App() {
         setSheet({ kind: "new", ...(of ? { shares: { token: of.share_token, of: of.id } } : {}), ...(amount ? { amount } : {}) });
     }, [markets, user]);
 
+    // The address may ask for the Transfer dialog of the open market's margin account (`sheet=transfer`), set as one of
+    // its entries sets it: `dir=out`, out of the account (else into it); `place=wallet` or `spot`, the other place;
+    // `token=<id>`, the token. It opens once the market's margin is known to be open and the person is signed in.
+    const wantTransfer = useRef(asked.get("sheet") === "transfer");
+    useEffect(() => {
+        if (!wantTransfer.current || id === null || !user || !features.margin || !marginOpen) return;
+        wantTransfer.current = false;
+        const place = asked.get("place") === "wallet" ? "WALLET" : asked.get("place") === "spot" ? "SPOT" : null, token = asked.get("token"); // prettier-ignore
+        setMsheet({ kind: "move", market: id, dir: asked.get("dir") === "out" ? "out" : "in", ...(place ? { place } : {}), ...(token ? { token: Number(token) } : {}) });
+    }, [id, user, features.margin, marginOpen]);
+
     const hide = useRef<ReturnType<typeof setTimeout> | null>(null);
     const say = useCallback((text: string) => {
         setToast((t) => ({ text, n: (t?.n ?? 0) + 1 }));
