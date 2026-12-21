@@ -1,17 +1,17 @@
 // THE WALK over the mock build (mock-dist/index.html), headless.
 //
-//   yarn mock && EX_PLAYWRIGHT=<folder> EX_SERVE=<file> node e2e/ex-mock.mjs
+//   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-mock.mjs
 //   EX_ENGINES=chromium,webkit  EX_SIZES=1280x800,390x844  EX_SCHEMES=light,dark  EX_PORT=8898  EX_SHOTS=<folder>
 //   EX_FILE=<another build of the page>
 //
-// TWO THINGS OF THE MACHINE IT RUNS ON ARE TOLD TO IT, and neither is guessed:
+// ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and is not guessed:
 //   EX_PLAYWRIGHT   the node_modules folder that holds playwright-core
-//   EX_SERVE        the script that serves one file over https on loopback: `node <it> <file> <port>`, which
-//                   prints a line with "up " once it listens (the mock loop's serve.mjs)
-// One that is not set, or names nothing that is there, is said by name and the walk ends.
+// Not set, or naming nothing that is there, it is said by name and the walk ends.
 //
-// It serves the one built file over https on loopback (EX_SERVE),
-// and stops that server by its own pid. A walk PRESSES ONLY WHAT A PERSON
+// THE PAGE IS SERVED BY THE WALK ITSELF: it starts serve-file.mjs, which lies beside it (`node serve-file.mjs
+// <file> <port>`: the one built file over https at 127.0.0.1, port EX_PORT, with a certificate made for the run
+// that the walk's browsers are told to take; nothing is served in the clear), waits for its line "up <port>",
+// and stops that server by its own pid when the walk ends. A walk PRESSES ONLY WHAT A PERSON
 // CAN SEE: before every press the control must be shown, inside the window,
 // on top at its own centre, and (narrow) at least 44 px high and wide.
 // After every press nothing is wider than the window.
@@ -30,7 +30,7 @@ const told = (name, what) => {
 };
 const require = createRequire(path.join(told("EX_PLAYWRIGHT", "the node_modules folder that holds playwright-core"), path.sep));
 const pw = require("playwright-core");
-const SERVE = told("EX_SERVE", "the script that serves one file over https on loopback");
+const SERVE = path.join(here, "serve-file.mjs");
 const FILE = process.env.EX_FILE ?? path.join(here, "..", "mock-dist", "index.html");
 const PORT = Number(process.env.EX_PORT ?? 8898);
 const ENGINES = (process.env.EX_ENGINES ?? "chromium,webkit").split(",");
