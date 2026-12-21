@@ -134,10 +134,10 @@ fn only_the_relays_own_account_sets_the_checkpoint_and_only_once(
 ) -> Result<(), Error> {
     let f = fixture();
     at(&chain, 9001);
-    chain.new_account(account!("alice"))?;
+    chain.new_account(account!("alicesmith"))?;
     assert!(push(
         &chain,
-        vec![init(&f, account!("alice"))],
+        vec![init(&f, account!("alicesmith"))],
         &[f["proofs"]["bootstrap"].clone()]
     )
     .error_text()
@@ -173,12 +173,12 @@ fn anyone_moves_finality_forward_with_a_proof_by_a_committee_the_relay_knows(
     )
     .ok()?;
     let before = state(&chain).unwrap();
-    chain.new_account(account!("alice"))?;
+    chain.new_account(account!("alicesmith"))?;
 
     // A later period's committee, which the relay has not been shown, is refused.
     let far = chain.fork();
     at(&far, 16394);
-    let rotation = Wrapper::pack_from(account!("alice")).update(fact(&f, "rotation"));
+    let rotation = Wrapper::pack_from(account!("alicesmith")).update(fact(&f, "rotation"));
     assert!(
         push(&far, vec![rotation], &[f["proofs"]["rotation"].clone()])
             .error_text()
@@ -189,7 +189,7 @@ fn anyone_moves_finality_forward_with_a_proof_by_a_committee_the_relay_knows(
 
     // An update signed by the committee it knows is applied, sent by anyone.
     at(&chain, 9014);
-    let update = || Wrapper::pack_from(account!("alice")).update(fact(&f, "deposit_update"));
+    let update = || Wrapper::pack_from(account!("alicesmith")).update(fact(&f, "deposit_update"));
     assert!(push(&chain, vec![update()], &[])
         .error_text()
         .unwrap()
@@ -407,9 +407,9 @@ fn the_relay_says_what_it_takes_and_a_read_says_the_same(chain: Chain) -> Result
     reads(&chain, &set_up, &[block_1.clone()]);
 
     // FINALITY MOVES ON, to slot 9020, around block 3: from anyone.
-    chain.new_account(account!("alice"))?;
+    chain.new_account(account!("alicesmith"))?;
     at(&chain, 9024);
-    let update = || Wrapper::pack_from(account!("alice")).update(fact(&f, "completed_update"));
+    let update = || Wrapper::pack_from(account!("alicesmith")).update(fact(&f, "completed_update"));
     let proven = f["proofs"]["completed_update"].clone();
     push(&chain, vec![update()], &[proven.clone()]).ok()?;
     let finalized_root = &proven["fact"]["fact"]["finalized_root"];
@@ -430,7 +430,7 @@ fn the_relay_says_what_it_takes_and_a_read_says_the_same(chain: Chain) -> Result
         "witness": {"kind": "Header", "witness": raw},
     });
     let backfill = || {
-        Wrapper::pack_from(account!("alice")).backfill(
+        Wrapper::pack_from(account!("alicesmith")).backfill(
             f["evm"]["completed"]["block"]["hash"]
                 .as_str()
                 .unwrap()
@@ -464,7 +464,7 @@ fn the_relay_says_what_it_takes_and_a_read_says_the_same(chain: Chain) -> Result
     // that it stopped and why.
     let other = conflicting(&f);
     assert_ne!(&other["fact"]["fact"]["finalized_root"], finalized_root);
-    let conflict = Wrapper::pack_from(account!("alice"))
+    let conflict = Wrapper::pack_from(account!("alicesmith"))
         .update(serde_json::to_string(&other["fact"]).unwrap());
     push(&chain, vec![conflict], &[other]).ok()?;
     let stopped = said(

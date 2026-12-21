@@ -82,7 +82,7 @@ const settle = async () => {
     for (let turn = 0; turn < 5; turn++) await act(async () => void (await Promise.resolve()));
 };
 /** The page, opened at `at` as `account` (null: nobody is signed in). */
-const draw = async (at = "/", account: string | null = "alice") => {
+const draw = async (at = "/", account: string | null = "alicesmith") => {
     const router = createMemoryRouter(routes, { initialEntries: [at] });
     await act(async () => {
         root.render(
@@ -224,7 +224,7 @@ describe("the Bridge screen", () => {
         expect(text(id("held-amount"))).toBe("0.00198");
         expect(text(id("locked"))).toBe("0.00801");
         await press(id("cancel", row));
-        expect(plugin.calls).toEqual([{ account: "alice", method: "cancel", args: { request: 1 } }]);
+        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "cancel", args: { request: 1 } }]);
         // Refused: in the plugin's words.
         await act(async () => plugin.answer("cancel", new Error("chain: Committed ETH withdrawal cannot be cancelled")));
         await settle();
@@ -267,7 +267,7 @@ describe("the Bridge screen", () => {
         plugin.answers.batch_call = call;
         await say("public", "public.signed.answer");
         await say("batch", "batch.signed.answer");
-        expect(plugin.calls).toEqual([{ account: "alice", method: "batch_call", args: { nonce: 0 } }]);
+        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "batch_call", args: { nonce: 0 } }]);
         expect(text(id("batch-signed", sheet()))).toBe("signed 2 of 3");
         expect($$("li", id("batch-signers", sheet())!).map(text)).toEqual(["@sigonegathered", "@sigtwogathered", "@sigtrinot yet"]);
         expect(text(id("call-text", sheet()))).toBe("Execute batch 0: 0.00800000 ETH to 1 recipient(s)");
@@ -400,7 +400,7 @@ describe("Move out", () => {
         expect(text(id("out-taken", sheet))).toBe("0.00801 eth");
         expect(plugin.calls).toEqual([]);
         await press(id("out-ask", sheet));
-        expect(plugin.calls).toEqual([{ account: "alice", method: "withdraw", args: { address: TO, amount: 800000 } }]);
+        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "withdraw", args: { address: TO, amount: 800000 } }]);
         // While the plugin has not answered, it is not asked twice.
         expect((id("out-ask") as HTMLButtonElement).disabled).toBe(true);
         // The row is the plugin's (its next answer), under the sheet; when the transaction is applied the sheet goes.
@@ -416,7 +416,7 @@ describe("Move out", () => {
         await type(id("out-amount", sheet), "0.5");
         await type(id("out-to", sheet), "0x12");
         await press(id("out-ask", sheet));
-        expect(plugin.calls).toEqual([{ account: "alice", method: "withdraw", args: { address: "0x12", amount: 50000000 } }]);
+        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "withdraw", args: { address: "0x12", amount: 50000000 } }]);
         await act(async () => plugin.answer("withdraw", new Error("an Ethereum address is 0x and 40 hex digits")));
         await settle();
         expect(text(id("out-refused"))).toBe("an Ethereum address is 0x and 40 hex digits");
@@ -467,17 +467,17 @@ describe("Move in", () => {
         expect(id("call", sheet)).toBeNull();
         await type(id("in-amount", sheet), "0.01");
         await press(id("in-ask", sheet));
-        expect(plugin.calls).toEqual([{ account: "alice", method: "deposit_call", args: { amount: 1000000 } }]);
+        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "deposit_call", args: { amount: 1000000 } }]);
         const call: EthCall = {
             chain_id: "1337",
             to: VAULT.slice(2).toLowerCase(),
             value_wei: "10000000000000000",
             data: `13765838${"00".repeat(24)}000000000000BA56`,
-            text: "Deposit 0.01000000 ETH into the vault, to be credited to alice",
+            text: "Deposit 0.01000000 ETH into the vault, to be credited to alicesmith",
         };
         await act(async () => plugin.answer("deposit_call", call));
         await settle();
-        expect(text(id("call-text", sheet))).toBe("Deposit 0.01000000 ETH into the vault, to be credited to alice");
+        expect(text(id("call-text", sheet))).toBe("Deposit 0.01000000 ETH into the vault, to be credited to alicesmith");
         expect([text(id("call-network", sheet)), text(id("call-to", sheet)), text(id("call-value", sheet)), text(id("call-data", sheet))]).toEqual([
             "Ethereum chain 1337",
             VAULT,

@@ -28,7 +28,7 @@ fn seen(asked: &Prepared, item: &Live) -> (Option<Rel>, Vec<(u64, String)>) {
 /// event says it whole.
 #[test]
 fn the_state_is_read_once_and_then_follows_what_the_service_says_with_no_read() {
-    start("alice");
+    start("alicesmith");
     let asked = Prepared::new(WHOLE);
     let (a, b) = (open(1, asked.request()), open(2, asked.request()));
     let subscription = subscription();
@@ -88,7 +88,7 @@ fn the_state_is_read_once_and_then_follows_what_the_service_says_with_no_read() 
 /// the service said meanwhile.
 #[test]
 fn an_older_event_does_not_undo_a_read_and_a_read_does_not_undo_a_newer_event() {
-    start("alice");
+    start("alicesmith");
     let asked = Prepared::new(ALL);
     let a = open(1, asked.request());
     let subscription = subscription();
@@ -101,7 +101,7 @@ fn an_older_event_does_not_undo_a_read_and_a_read_does_not_undo_a_newer_event() 
     assert!(items(a).iter().all(|item| seen(&asked, item) == read_as));
 
     // A read on its way while the service says something newer.
-    start("alice");
+    start("alicesmith");
     let a = open(1, asked.request());
     let subscription = live_host::subscription();
     let reads = queries();
@@ -137,7 +137,7 @@ fn an_older_event_does_not_undo_a_read_and_a_read_does_not_undo_a_newer_event() 
 #[test]
 fn not_set_up_is_a_state_set_up_is_said_a_refused_read_is_the_fields_failure_and_opening_anew_reads_again(
 ) {
-    start("alice");
+    start("alicesmith");
     let asked = Prepared::new(ALL);
     let a = open(1, asked.request());
     let subscription = subscription();
@@ -156,7 +156,7 @@ fn not_set_up_is_a_state_set_up_is_said_a_refused_read_is_the_fields_failure_and
         "being set up is said: nothing is read for it"
     );
 
-    start("alice");
+    start("alicesmith");
     let a = open(1, asked.request());
     let reads = queries();
     reply(
@@ -214,7 +214,7 @@ fn a_visitor_follows_nothing_and_reads_when_a_query_is_opened_and_a_lost_subscri
         assert_eq!(slot(&asked, &items(request).pop().unwrap()), 9020);
     }
 
-    start("alice");
+    start("alicesmith");
     let a = open(1, asked.request());
     let first = subscription();
     assert_eq!(node_answers(&relay(Some(&rel(9000, 1)), &blocks(&[1]))), 1);
@@ -246,7 +246,7 @@ fn a_visitor_follows_nothing_and_reads_when_a_query_is_opened_and_a_lost_subscri
 /// it can, the header it put out still listed.
 #[test]
 fn the_headers_follow_what_the_service_says_of_each_with_no_read() {
-    start("alice");
+    start("alicesmith");
     let asked = Prepared::new(ALL);
     let a = open(1, asked.request());
     let subscription = subscription();
@@ -345,7 +345,7 @@ fn what_the_events_made_is_what_a_new_client_reads_after_them() {
         .stopped("Conflicting signed Ethereum finality");
 
     // One client is there from before the relay is set up, and is told.
-    start("alice");
+    start("alicesmith");
     let asked = Prepared::new(ALL);
     let a = open(1, asked.request());
     let subscription = subscription();
@@ -370,7 +370,7 @@ fn what_the_events_made_is_what_a_new_client_reads_after_them() {
     assert!(queries().is_empty(), "nothing was read for any of it");
 
     // Another starts now, and reads.
-    start("alice");
+    start("alicesmith");
     let b = open(1, asked.request());
     head(34);
     let after = vec![

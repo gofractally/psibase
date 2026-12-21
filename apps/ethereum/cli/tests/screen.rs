@@ -65,7 +65,7 @@ fn detail_says(published: &str, call: &str) -> String {
 }
 
 /// A bridge with 1,000,000 units in its vault and one batch (0, not
-/// signed), holding 999,000 for alice, who has one deposit and one queued
+/// signed), holding 999,000 for alicesmith, who has one deposit and one queued
 /// withdrawal (5). Signers 1 and 2 have published their signatures of
 /// batch 0.
 fn node(query: &str) -> Result<String, String> {
@@ -108,10 +108,10 @@ impl Open {
         }
     }
 
-    /// Alice's view, with everything answered: followed, the wallet
+    /// alicesmith's view, with everything answered: followed, the wallet
     /// saying what is held, the relay's app saying the relay.
     fn shown() -> (Open, u64) {
-        start("alice");
+        start("alicesmith");
         let mut view = Open::new();
         let subscription = subscription();
         let asked = serve_with(&node);
@@ -283,7 +283,7 @@ fn the_bridge_screen_says_whether_it_follows_the_chain_and_as_of_which_block() {
     let (mut view, subscription) = Open::shown();
     let text = view.text();
     assert!(text.contains("live  ·  block 40"), "{text}");
-    assert!(text.contains("Signed in as      alice"), "{text}");
+    assert!(text.contains("Signed in as      alicesmith"), "{text}");
     assert!(text.contains("Finalized slot    9010"), "{text}");
     // The service says the totals: the screen follows, and nothing is read.
     block(
@@ -304,7 +304,7 @@ fn the_bridge_screen_says_whether_it_follows_the_chain_and_as_of_which_block() {
     assert!(queries().is_empty(), "the view and the plugin read nothing");
 
     // A read the node refuses: its words, not an empty bridge.
-    start("alice");
+    start("alicesmith");
     let mut view = Open::new();
     serve_with(&|_| Err("the node is not answering".to_string()));
     view.pushed();
@@ -347,8 +347,8 @@ fn a_long_message_is_shown_whole_on_several_lines() {
         ),
         (
             kind::OUT_OF_FUEL,
-            "alice has none",
-            "Out of fuel: alice has none",
+            "alicesmith has none",
+            "Out of fuel: alicesmith has none",
         ),
     ] {
         model.heard(
@@ -510,7 +510,7 @@ fn a_withdrawal_is_two_things_typed_and_shows_at_once_until_the_chain_says_it() 
         subscription,
         45,
         vec![event(BridgeUi::Request {
-            owner: account("alice"),
+            owner: account("alicesmith"),
             id: 9,
             address: text_of(TO),
             amount: 500_000,
@@ -540,7 +540,7 @@ fn a_withdrawal_is_two_things_typed_and_shows_at_once_until_the_chain_says_it() 
         subscription,
         46,
         vec![event(BridgeUi::Request {
-            owner: account("alice"),
+            owner: account("alicesmith"),
             id: 9,
             address: text_of(TO),
             amount: 500_000,
@@ -572,13 +572,13 @@ fn an_ethereum_call_is_shown_and_never_sent() {
     let request = view.send(&asks[0]);
     view.hear(asks[0].clone(), request);
     let text = view.text();
-    assert!(text.contains("Deposit 0.10000000 ETH into the vault, to be credited to alice"));
+    assert!(text.contains("Deposit 0.10000000 ETH into the vault, to be credited to alicesmith"));
     assert!(text.contains("Nothing was sent."), "{text}");
     assert!(text.contains("chain   1337"), "{text}");
     assert!(text.contains(&format!("to      0x{VAULT}")), "{text}");
     assert!(text.contains("value   100000000000000000 wei"), "{text}");
-    let alice = format!("{:016x}", account("alice").value);
-    let data = format!("0x13765838{}{alice}", "00".repeat(24));
+    let alicesmith = format!("{:016x}", account("alicesmith").value);
+    let data = format!("0x13765838{}{alicesmith}", "00".repeat(24));
     assert!(text.contains(&format!("data    {data}")), "{text}");
     assert!(
         text.contains(&format!(
@@ -788,7 +788,7 @@ fn a_batch_says_what_it_waits_for_and_offers_the_step_that_is_due() {
 /// the screen ends, with the chosen row out of sight.
 #[test]
 fn a_list_longer_than_the_screen_keeps_the_chosen_row_in_sight() {
-    start("alice");
+    start("alicesmith");
     let mut view = Open::new();
     let subscription = subscription();
     let many: Vec<String> = (1..=30)

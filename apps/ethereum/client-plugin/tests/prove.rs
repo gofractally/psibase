@@ -96,7 +96,7 @@ const BLOCK: &str = "9f3c0000000000000000000000000000000000000000000000000000000
 
 #[test]
 fn a_proof_is_one_transaction_of_the_bridges_action_with_its_evidence() {
-    start("alice");
+    start("alicesmith");
     // A deposit: the receipt's proof, the Ethereum block it is in, no batch.
     broker::request(
         plugin,
@@ -268,7 +268,7 @@ fn a_proof_is_one_transaction_of_the_bridges_action_with_its_evidence() {
 
 #[test]
 fn a_proof_sources_answer_is_published_a_step_at_a_time_each_after_the_one_before_was_applied() {
-    start("alice");
+    start("alicesmith");
     // What a proof source answers for a deposit: finality first, then the receipt.
     let answer = format!(
         r#"{{"pending":false,"steps":[{},{}],"already_credited":0,"txid":"0x12"}}"#,
@@ -392,7 +392,7 @@ fn a_proof_sources_answer_is_published_a_step_at_a_time_each_after_the_one_befor
 
 #[test]
 fn a_proof_that_is_not_a_clients_to_publish_is_refused_before_anything_is_sent() {
-    start("alice");
+    start("alicesmith");
     let refused = |step: String, why: &str| {
         let answer: Result<Vec<String>, String> = call("prove", psio::to_pssz(&(step,)));
         let words = answer.unwrap_err();

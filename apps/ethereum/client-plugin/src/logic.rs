@@ -416,26 +416,28 @@ mod tests {
 
     #[test]
     fn the_deposit_names_the_signed_in_account_and_an_exact_value() {
-        let call = deposit_call(&bridge(), "alice", 10_000_000).unwrap();
+        let call = deposit_call(&bridge(), "alicesmith", 10_000_000).unwrap();
         assert_eq!(
             (call.chain_id, call.to.as_str()),
             (1337, "ab".repeat(20).as_str())
         );
         assert_eq!(call.value_wei, "100000000000000000");
-        let alice = psibase::AccountNumber::from_exact("alice").unwrap().value;
+        let alicesmith = psibase::AccountNumber::from_exact("alicesmith")
+            .unwrap()
+            .value;
         assert_eq!(call.data.len(), 36);
         assert_eq!(call.data[..4], DEPOSIT_SELECTOR);
         assert_eq!(call.data[4..28], [0; 24]);
-        assert_eq!(call.data[28..], alice.to_be_bytes());
-        assert!(call.text.contains("0.10000000 ETH") && call.text.contains("alice"));
+        assert_eq!(call.data[28..], alicesmith.to_be_bytes());
+        assert!(call.text.contains("0.10000000 ETH") && call.text.contains("alicesmith"));
         // Nobody signed in, nothing, and a stopped bridge: refused.
         assert!(deposit_call(&bridge(), "", 1).is_err());
-        assert!(deposit_call(&bridge(), "alice", 0).is_err());
+        assert!(deposit_call(&bridge(), "alicesmith", 0).is_err());
         let stopped = queries::Bridge {
             paused: true,
             ..bridge()
         };
-        assert!(deposit_call(&stopped, "alice", 1).is_err());
+        assert!(deposit_call(&stopped, "alicesmith", 1).is_err());
     }
 
     #[test]

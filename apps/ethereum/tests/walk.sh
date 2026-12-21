@@ -9,8 +9,8 @@
 #                  checkpoint; the bridge asks for its three keys and is
 #                  bound to the vault by proof.
 #   a deposit:     Ethereum's finality moves on, the deposit's receipt is
-#                  proven, and the bridge holds the tokens for alice.
-#   a withdrawal:  alice asks, a batch is made, two providers' daemons sign,
+#                  proven, and the bridge holds the tokens for alicesmith.
+#   a withdrawal:  alicesmith asks, a batch is made, two providers' daemons sign,
 #                  the signatures are gathered, the vault's execution of the
 #                  batch is proven, and the tokens are retired.
 #
@@ -25,7 +25,7 @@
 #
 # WHAT A CLIENT READS is walked too: after the deposit, after the batch is
 # signed and after it is settled, the deployed query service is asked what
-# the bridge's client plugin asks, as alice, and its answer is held to what
+# the bridge's client plugin asks, as alicesmith, and its answer is held to what
 # the walk did.
 #
 # NOT WALKED: the client plugin and the terminal view in a client (their
@@ -103,9 +103,9 @@ accounts() {
         "$PSIBASE" key generate -o "$W/$name.key" && P create -k "$W/$name.key" "$name" && fuel "$name" || return 1
     done
     (umask 077 && "$PSIBASE" key show --private --pem "$W/relayer1.key" > "$W/relayer1.pem") || return 1
-    for name in alice treasury publisher; do P create -i "$name" && fuel "$name" || return 1; done
+    for name in alicesmith treasury publisher; do P create -i "$name" && fuel "$name" || return 1; done
 }
-step "three providers and a relayer (each with its own account key), and alice, treasury and publisher, exist and have fuel" accounts
+step "three providers and a relayer (each with its own account key), and alicesmith, treasury and publisher, exist and have fuel" accounts
 
 # THE PROVIDERS. Each daemon has its own secret and its own journal. The
 # secrets are the fixture's (the development vault was made for the keys
@@ -187,8 +187,8 @@ relay_update() {
 # WHAT A CLIENT READS OF IT: the deployed query service (eth+1), asked at
 # the bridge's own host what the bridge's client plugin asks, in the
 # plugin's own words (client-plugin/src/queries.rs): what is everybody's,
-# what is alice's own, and batch 0. What is one account's is answered to
-# that account alone, so alice signs in first, each time. (That the bridge
+# what is alicesmith's own, and batch 0. What is one account's is answered to
+# that account alone, so alicesmith signs in first, each time. (That the bridge
 # SAYS each change as it happens, and that a client which only applies
 # what it is sent holds the same as this read, is held by the tests on a
 # simulated chain; nothing here listens.)
@@ -197,12 +197,12 @@ PUBLIC_QUERY=$(sed -n 's/^pub const PUBLIC_QUERY: &str = "\(.*\)";$/\1/p' "$QUER
 MINE_FIELDS=$(sed -n 's/^pub const MINE_FIELDS: &str = "\(.*\)";$/\1/p' "$QUERIES")
 BATCH_FIELDS=$(sed -n 's/^pub const BATCH_FIELDS: &str = "\(.*\)";$/\1/p' "$QUERIES")
 sign_in() {
-    P login alice > "$W/login.out" || return 1
+    P login alicesmith > "$W/login.out" || return 1
     local token
     token=$(sed -n 's/^[Bb]earer  *//p' "$W/login.out" | head -n 1)
     [ -n "$token" ] && (umask 077 && printf 'Authorization: Bearer %s\n' "$token" > "$W/auth")
 }
-ask() { # <query> <out>: one query, as alice, at the bridge's own host
+ask() { # <query> <out>: one query, as alicesmith, at the bridge's own host
     curl -sS --max-time 30 --unix-socket "$CHAIN/socket" -H @"$W/auth" -H 'Content-Type: application/graphql' \
         --data-binary "$1" "http://eth.$PSIBASE_HOST/graphql" > "$2"
 }
@@ -210,7 +210,7 @@ ask() { # <query> <out>: one query, as alice, at the bridge's own host
 read_bridge() {
     [ -n "$PUBLIC_QUERY" ] && [ -n "$MINE_FIELDS" ] && [ -n "$BATCH_FIELDS" ] && sign_in &&
         ask "$PUBLIC_QUERY" "$W/read-$1-public.json" &&
-        ask "query { mine(owner: \"alice\") $MINE_FIELDS }" "$W/read-$1-mine.json" &&
+        ask "query { mine(owner: \"alicesmith\") $MINE_FIELDS }" "$W/read-$1-mine.json" &&
         ask "query { batch(nonce: 0) $BATCH_FIELDS }" "$W/read-$1-batch.json"
 }
 # held <name> <more arguments> : the three answers of read_bridge <name>,
@@ -243,12 +243,12 @@ step "the bridge is bound to the vault: the vault's code hash and its Configured
 bound() { answer eth eth getState '{}' > "$W/state-0.json" && [ "$(field vault < "$W/state-0.json")" = "$(fixture evm.vault)" ] && [ "$(field reserve < "$W/state-0.json")" = 0 ]; }
 step "the bridge's state names the vault and holds nothing yet (getState)" bound
 
-# A DEPOSIT: 0.01 ETH was sent to the vault for alice on the development EVM.
-step "Ethereum's finality moves on to the block of alice's deposit (a BLS sync-committee signature, checked on the chain)" relay_update deposit
+# A DEPOSIT: 0.01 ETH was sent to the vault for alicesmith on the development EVM.
+step "Ethereum's finality moves on to the block of alicesmith's deposit (a BLS sync-committee signature, checked on the chain)" relay_update deposit
 deposit() {
     bundle "$W/b-deposit.json" "[{\"sender\":\"publisher\",\"service\":\"eth\",\"method\":\"deposit\",\"data\":{\"block\":\"$(fixture evm.deposit.block.hash)\",\"fact_json\":$(fact_in deposit)}}]" deposit && submit "$W/b-deposit.json"
 }
-step "publisher proves the deposit's receipt; the bridge issues the tokens and holds them for alice" deposit
+step "publisher proves the deposit's receipt; the bridge issues the tokens and holds them for alicesmith" deposit
 credited() { answer eth eth getState '{}' > "$W/state-1.json" && [ "$(field reserve < "$W/state-1.json")" = 1000000 ] && [ "$(field liability < "$W/state-1.json")" = 1000000 ]; }
 step "the bridge's reserve and what it has issued are both 1000000 units (0.01 ETH)" credited
 deposit_again() { ! submit "$W/b-deposit.json" && grep -q "ETH deposit already credited" "$LOGS/walk-steps.log"; }
@@ -264,14 +264,14 @@ d, = own["deposits"]
 assert (int(d["id"]), int(d["amount"]), int(d["credited"]), int(d["fee"]), int(d["bounty"]), d["publisher"], d["block"]) == (1, 1000000, 999000, 1000, 500, "publisher", f["evm"]["deposit"]["block"]["hash"]), d
 PY
 }
-step "the bridge's query service (eth+1) answers alice what its client plugin asks: 1000000 units in the vault and none locked, her credited deposit, and the 999000 held for her" read_deposit
+step "the bridge's query service (eth+1) answers alicesmith what its client plugin asks: 1000000 units in the vault and none locked, her credited deposit, and the 999000 held for her" read_deposit
 
-# A WITHDRAWAL: alice asks for 0.008 ETH to an Ethereum address.
+# A WITHDRAWAL: alicesmith asks for 0.008 ETH to an Ethereum address.
 TO=$(fixture evm.payments.0.address)
-too_much() { ! push "[{\"sender\":\"alice\",\"service\":\"eth\",\"method\":\"withdraw\",\"data\":{\"address\":\"$TO\",\"amount\":999000}}]"; }
-step "alice cannot withdraw more than the bridge holds for her after the fee" too_much
-withdraw() { REQUEST=$(answer alice eth withdraw "{\"address\":\"$TO\",\"amount\":800000}") && [ -n "$REQUEST" ]; }
-step "alice asks to withdraw 800000 units to 0x$TO; the amount and the fee are locked out of what is held for her" withdraw
+too_much() { ! push "[{\"sender\":\"alicesmith\",\"service\":\"eth\",\"method\":\"withdraw\",\"data\":{\"address\":\"$TO\",\"amount\":999000}}]"; }
+step "alicesmith cannot withdraw more than the bridge holds for her after the fee" too_much
+withdraw() { REQUEST=$(answer alicesmith eth withdraw "{\"address\":\"$TO\",\"amount\":800000}") && [ -n "$REQUEST" ]; }
+step "alicesmith asks to withdraw 800000 units to 0x$TO; the amount and the fee are locked out of what is held for her" withdraw
 make_batch() { BATCH=$(answer publisher eth makeBatch '{}') && [ "$BATCH" = 0 ]; }
 step "anyone (publisher) makes the batch: the bridge fixes the payments and asks the providers to sign their digest" make_batch
 gathered() { push '[{"sender":"publisher","service":"eth","method":"gather","data":{"batch":0,"signer":0}}]' && push '[{"sender":"publisher","service":"eth","method":"gather","data":{"batch":0,"signer":1}}]'; }
@@ -289,7 +289,7 @@ assert (int(detail["nonce"]), [(p["address"], int(p["amount"])) for p in detail[
 assert len(detail["digest"]) == 64 and len(detail["call"]) > 8, detail
 PY
 }
-step "the query service answers alice that her withdrawal is in batch 0, 801000 units are locked, and the batch has two signatures gathered and its call to the vault" read_batch
+step "the query service answers alicesmith that her withdrawal is in batch 0, 801000 units are locked, and the batch has two signatures gathered and its call to the vault" read_batch
 step "Ethereum's finality moves on to the block in which the vault executed the batch" relay_update completed
 complete() {
     bundle "$W/b-complete.json" "[{\"sender\":\"publisher\",\"service\":\"eth\",\"method\":\"complete\",\"data\":{\"batch\":0,\"block\":\"$(fixture evm.completed.block.hash)\",\"fact_json\":$(fact_in completed)}}]" completed && submit "$W/b-complete.json"
@@ -313,4 +313,4 @@ wd, = own["withdrawals"]
 assert (int(wd["id"]), wd["status"], int(wd["batch"])) == (request, 2, 0), wd
 PY
 }
-step "the query service answers alice that her withdrawal is paid, the batch is settled in the proven block, 200000 units are in the vault and nothing is locked" read_settled
+step "the query service answers alicesmith that her withdrawal is paid, the batch is settled in the proven block, 200000 units are in the vault and nothing is locked" read_settled

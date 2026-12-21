@@ -54,7 +54,7 @@ fn n(value: &Value) -> u64 {
 }
 
 /// What the node answers of a bridge that is set up and has taken nothing
-/// yet, for alice who has nothing there; batch 0 as the query service
+/// yet, for alicesmith who has nothing there; batch 0 as the query service
 /// says it now (`detail`).
 fn node(detail: &str) -> impl Fn(&str) -> Result<String, String> + '_ {
     move |query| {
@@ -65,7 +65,7 @@ fn node(detail: &str) -> impl Fn(&str) -> Result<String, String> + '_ {
                 b = "22".repeat(20),
                 c = "33".repeat(20),
             )
-        } else if query.contains(r#"mine(owner: "alice")"#) {
+        } else if query.contains(r#"mine(owner: "alicesmith")"#) {
             r#""mine":{"held":0,"deposits":[],"withdrawals":[]}"#.to_string()
         } else if query.contains("batch(nonce: 0)") {
             detail.to_string()
@@ -113,10 +113,10 @@ fn totals(reserve: u64, locked: u64, batch: Option<u64>) -> Vec<u8> {
     })
 }
 
-/// Alice's withdrawal `id` of `amount`, as the service says it.
+/// alicesmith's withdrawal `id` of `amount`, as the service says it.
 fn request(id: u64, amount: u64, state: u8, batch: Option<u64>) -> Vec<u8> {
     event(BridgeUi::Request {
-        owner: account("alice"),
+        owner: account("alicesmith"),
         id,
         address: text(TO),
         amount,
@@ -141,7 +141,7 @@ fn batch_said(state: u8, gathered: u8, ready: bool, block: &str) -> Vec<u8> {
 
 #[test]
 fn the_pages_queries_and_what_the_plugin_answers_them() {
-    start("alice");
+    start("alicesmith");
     let (public, mine, batch) = (
         Prepared::new(PUBLIC),
         Prepared::new(MINE),
@@ -178,7 +178,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
             &read["mine"]["deposits"],
             &read["mine"]["withdrawals"]
         ),
-        (Some("alice"), 0, &json!([]), &json!([])),
+        (Some("alicesmith"), 0, &json!([]), &json!([])),
         "{read}"
     );
     // (The wallet is kept current and says what is held from here on, so
@@ -196,7 +196,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         41,
         vec![
             event(BridgeUi::Credited {
-                owner: account("alice"),
+                owner: account("alicesmith"),
                 id: 1,
                 amount: 1_000_000,
                 credited: 999_000,
@@ -481,7 +481,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     kept("relay.failed.answer", &item.answer);
 
     // A read the node refuses: the field's failure, in words.
-    start("alice");
+    start("alicesmith");
     let failing = open(13, public.request("{}"));
     serve_with(&|_| Err("the node is not answering".to_string()));
     let item = items(failing).pop().expect("the failure");

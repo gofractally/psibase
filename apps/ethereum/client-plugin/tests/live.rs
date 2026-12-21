@@ -79,12 +79,12 @@ fn detail_says(nonce: u64, published: &str, call: &str) -> String {
 }
 
 /// A bridge that is set up with 1,000,000 units in its vault and no batch,
-/// holding 999,000 for alice, who has one credited deposit and no
+/// holding 999,000 for alicesmith, who has one credited deposit and no
 /// withdrawal. Batch 0 is not signed. Deposit 1 is credited, no other.
 fn node(query: &str) -> Result<String, String> {
     Ok(if query.contains("bridge {") {
         public_says(1_000_000, 0, "null", &[])
-    } else if query.contains(r#"mine(owner: "alice")"#) {
+    } else if query.contains(r#"mine(owner: "alicesmith")"#) {
         mine_says(999_000, &[deposit_says(1)], &[])
     } else if query.contains("batch(nonce: 0)") {
         detail_says(0, "[false,false,false]", "")
@@ -180,7 +180,7 @@ fn request_of(owner: &str, id: u64, state: u8, batch: Option<u64>) -> Vec<u8> {
 }
 
 fn request(id: u64, state: u8, batch: Option<u64>) -> Vec<u8> {
-    request_of("alice", id, state, batch)
+    request_of("alicesmith", id, state, batch)
 }
 
 fn batch_said(nonce: u64, state: u8, gathered: u8, ready: bool, block: &str) -> Vec<u8> {
@@ -195,11 +195,11 @@ fn batch_said(nonce: u64, state: u8, gathered: u8, ready: bool, block: &str) -> 
     })
 }
 
-/// Alice, signed in and followed, with the bridge and her own rows shown
+/// alicesmith, signed in and followed, with the bridge and her own rows shown
 /// (requests 7 and 8) and the wallet saying what is held for her: the
 /// subscription, and the two prepared queries.
 fn shown() -> (u64, Prepared, Prepared) {
-    start("alice");
+    start("alicesmith");
     let (public, mine) = (Prepared::new(PUBLIC), Prepared::new(MINE));
     open(7, public.request("{}"));
     open(8, mine.request("{}"));
@@ -224,7 +224,7 @@ fn shown() -> (u64, Prepared, Prepared) {
 /// with nothing of the bridge's answered again.
 #[test]
 fn the_bridge_is_read_once_and_then_follows_the_services_word_with_no_read() {
-    start("alice");
+    start("alicesmith");
     let (public, mine) = (Prepared::new(PUBLIC), Prepared::new(MINE));
     let (p, m) = (open(7, public.request("{}")), open(8, mine.request("{}")));
     let subscription = subscription();
@@ -258,9 +258,9 @@ fn the_bridge_is_read_once_and_then_follows_the_services_word_with_no_read() {
         "{said}"
     );
     assert_eq!(said["data"]["batches"], json!([]), "{said}");
-    let said = mine.read(&last(m).expect("what is alice's").answer);
+    let said = mine.read(&last(m).expect("what is alicesmith's").answer);
     assert_eq!(said["errors"], json!(null), "{said}");
-    assert_eq!(said["data"]["user"], json!("alice"), "{said}");
+    assert_eq!(said["data"]["user"], json!("alicesmith"), "{said}");
     assert_eq!(n(&said["data"]["mine"]["held"]), 999_000, "{said}");
     assert_eq!(
         said["data"]["mine"]["deposits"].as_array().map(Vec::len),
@@ -333,10 +333,10 @@ fn the_bridge_is_read_once_and_then_follows_the_services_word_with_no_read() {
         "{said}"
     );
 
-    // Credited: another account's is nobody's here; alice's is put first.
+    // Credited: another account's is nobody's here; alicesmith's is put first.
     block(subscription, 44, vec![credited_of("bob", 2)]);
-    assert!(items(m).is_empty(), "bob's deposit is not alice's");
-    block(subscription, 45, vec![credited_of("alice", 3)]);
+    assert!(items(m).is_empty(), "bob's deposit is not alicesmith's");
+    block(subscription, 45, vec![credited_of("alicesmith", 3)]);
     let said = rows(&last(m).expect("the deposit"), "deposits");
     assert_eq!(said.as_array().map(Vec::len), Some(2), "{said}");
     assert_eq!(
@@ -363,7 +363,7 @@ fn the_bridge_is_read_once_and_then_follows_the_services_word_with_no_read() {
         "{said}"
     );
     // The same event again changes nothing: it says what the row is.
-    block(subscription, 45, vec![credited_of("alice", 3)]);
+    block(subscription, 45, vec![credited_of("alicesmith", 3)]);
     assert!(items(m).is_empty(), "an event taken twice says nothing new");
 
     // Request: asked for (anywhere), put into a batch, paid; whole each time.
@@ -372,7 +372,7 @@ fn the_bridge_is_read_once_and_then_follows_the_services_word_with_no_read() {
         46,
         vec![request_of("bob", 4, status::QUEUED, None)],
     );
-    assert!(items(m).is_empty(), "bob's withdrawal is not alice's");
+    assert!(items(m).is_empty(), "bob's withdrawal is not alicesmith's");
     block(subscription, 47, vec![request(5, status::QUEUED, None)]);
     let said = rows(&last(m).expect("the withdrawal, asked for"), "withdrawals");
     assert_eq!(said.as_array().map(Vec::len), Some(1), "{said}");
@@ -508,7 +508,7 @@ fn the_bridge_is_read_once_and_then_follows_the_services_word_with_no_read() {
 /// or before says).
 #[test]
 fn an_event_of_a_block_the_rows_were_read_at_or_after_changes_nothing() {
-    start("alice");
+    start("alicesmith");
     head(50);
     let (public, mine) = (Prepared::new(PUBLIC), Prepared::new(MINE));
     let (p, m) = (open(7, public.request("{}")), open(8, mine.request("{}")));
@@ -523,7 +523,7 @@ fn an_event_of_a_block_the_rows_were_read_at_or_after_changes_nothing() {
         vec![
             totals(5, 5, None),
             request(5, status::QUEUED, None),
-            credited_of("alice", 3),
+            credited_of("alicesmith", 3),
             batch_said(0, batch_status::OUTSTANDING, 0, false, ""),
         ],
     );
@@ -720,7 +720,7 @@ fn a_withdrawal_takes_what_the_bridge_holds_and_asks_the_wallet_only_for_what_is
     let open = take("tx_open");
     assert_eq!(open.len(), 1, "one transaction across two apps");
     reply(open[0].request, OK, psio::to_pssz(&77u64));
-    // The wallet is ASKED: from alice's own balance into what the bridge
+    // The wallet is ASKED: from alicesmith's own balance into what the bridge
     // holds for her, exactly what is missing (0.00502000 of 8 decimals).
     let wallet = take("request_payment");
     assert_eq!(wallet.len(), 1);
@@ -731,14 +731,14 @@ fn a_withdrawal_takes_what_the_bridge_holds_and_asks_the_wallet_only_for_what_is
         (asked.tx, asked.token, asked.amount.as_str()),
         (77, TOKEN, "0.00502000")
     );
-    assert_eq!(asked.from, tokens_client_api::Address::own("alice"));
+    assert_eq!(asked.from, tokens_client_api::Address::own("alicesmith"));
     assert_eq!(
         (
             asked.to.trustee.as_str(),
             asked.to.beneficiary.as_str(),
             asked.to.kind
         ),
-        ("eth", "alice", 16)
+        ("eth", "alicesmith", 16)
     );
     assert!(asked.standing.is_none());
     assert!(
@@ -894,7 +894,7 @@ fn a_visitor_follows_nothing_and_is_read_for_when_a_query_opens() {
 #[test]
 fn everything_is_read_again_after_a_lost_subscription_and_a_sign_in_and_a_failure_when_opened_anew()
 {
-    start("alice");
+    start("alicesmith");
     let mine = Prepared::new(MINE);
     let m = open(8, mine.request("{}"));
     let first = subscription();
@@ -960,7 +960,7 @@ fn everything_is_read_again_after_a_lost_subscription_and_a_sign_in_and_a_failur
     // A READ THE NODE REFUSES fails its field, in words: the refusal is
     // passed on to the view, and the rest of the answer stands. It is
     // made again when a view opens the query anew, and not before.
-    start("alice");
+    start("alicesmith");
     let m = open(8, mine.request("{}"));
     serve_with(&|query| {
         if query.contains("mine(owner") {
@@ -971,7 +971,7 @@ fn everything_is_read_again_after_a_lost_subscription_and_a_sign_in_and_a_failur
     });
     let said = mine.read(&last(m).expect("the failure").answer);
     assert_eq!(said["data"]["mine"], json!(null), "{said}");
-    assert_eq!(said["data"]["user"], json!("alice"), "{said}");
+    assert_eq!(said["data"]["user"], json!("alicesmith"), "{said}");
     assert!(
         said["errors"]
             .to_string()
@@ -998,7 +998,7 @@ fn everything_is_read_again_after_a_lost_subscription_and_a_sign_in_and_a_failur
 /// ending its query taken for "no relay" (the field must fail, in words).
 #[test]
 fn the_relay_is_the_relays_own_word_and_the_field_fails_when_its_app_stops_answering() {
-    start("alice");
+    start("alicesmith");
     let public = Prepared::new(PUBLIC);
     open(7, public.request("{}"));
     let subscription = subscription();
@@ -1098,7 +1098,7 @@ fn the_relay_is_the_relays_own_word_and_the_field_fails_when_its_app_stops_answe
 /// read).
 #[test]
 fn what_is_held_follows_the_wallets_word_and_is_read_when_the_wallet_falls_silent() {
-    start("alice");
+    start("alicesmith");
     let held = Prepared::new(HELD);
     let h = open(8, held.request("{}"));
     let subscription = subscription();
@@ -1117,7 +1117,7 @@ fn what_is_held_follows_the_wallets_word_and_is_read_when_the_wallet_falls_silen
     assert_eq!(figure(&last(h).expect("the wallet's word")), 2_997_000);
     assert!(queries().is_empty(), "the wallet says it: nothing is read");
     // A deposit credited while the wallet says what is held: no read.
-    block(subscription, 42, vec![credited_of("alice", 3)]);
+    block(subscription, 42, vec![credited_of("alicesmith", 3)]);
     assert!(queries().is_empty(), "the wallet will say what is held");
     // The same word again is not sent again.
     wallet_says(wallet[0].0, 43, true, TOKEN, "0.02997000");
@@ -1273,7 +1273,7 @@ fn a_batchs_detail_is_read_when_shown_and_again_when_the_service_says_the_batch_
     call(52, "deposit_call", psio::to_pssz(&(10_000_000u64,)));
     let said: EthCall = psio::from_pssz(&answered(52).expect("answered").unwrap()).unwrap();
     assert_eq!(said.value_wei, "100000000000000000");
-    assert_eq!(said.data[28..], account("alice").value.to_be_bytes());
+    assert_eq!(said.data[28..], account("alicesmith").value.to_be_bytes());
     call(53, "claim_call", psio::to_pssz(&(TO.to_string(),)));
     let said: EthCall = psio::from_pssz(&answered(53).expect("answered").unwrap()).unwrap();
     assert_eq!(said.data.len(), 36);
@@ -1284,7 +1284,7 @@ fn a_batchs_detail_is_read_when_shown_and_again_when_the_service_says_the_batch_
     assert_eq!(said["data"]["batch"], json!(null), "{said}");
     assert_eq!(said["errors"], json!(null), "{said}");
 
-    // Whether a deposit is credited: read once; alice's own is said.
+    // Whether a deposit is credited: read once; alicesmith's own is said.
     let credited = Prepared::new(CREDITED);
     let c = open(11, credited.request(r#"{"ids": [1, 3]}"#));
     let asked = serve_with(&node);
@@ -1292,7 +1292,7 @@ fn a_batchs_detail_is_read_when_shown_and_again_when_the_service_says_the_batch_
     let said = credited.read(&last(c).expect("as read").answer);
     assert_eq!(said["data"]["credited"], json!([true, false]), "{said}");
     head(60);
-    block(subscription, 61, vec![credited_of("alice", 3)]);
+    block(subscription, 61, vec![credited_of("alicesmith", 3)]);
     let said = credited.read(&last(c).expect("said").answer);
     assert_eq!(said["data"]["credited"], json!([true, true]), "{said}");
     assert!(queries().is_empty(), "the service said it: nothing is read");
@@ -1324,7 +1324,7 @@ fn a_batchs_detail_is_read_when_shown_and_again_when_the_service_says_the_batch_
 /// for the user); what is public refused to everybody else.
 #[test]
 fn another_apps_view_is_answered_what_is_public_and_refused_what_is_one_accounts() {
-    start("alice");
+    start("alicesmith");
     let (public, mine) = (Prepared::new(PUBLIC), Prepared::new(MINE));
     for (request, from, origin) in [
         (20, "other", "other"),
@@ -1341,14 +1341,14 @@ fn another_apps_view_is_answered_what_is_public_and_refused_what_is_one_accounts
         );
         let errors = said["errors"].to_string();
         assert!(
-            errors.contains("for the Ethereum bridge's own view") && !errors.contains("alice"),
+            errors.contains("for the Ethereum bridge's own view") && !errors.contains("alicesmith"),
             "{said}"
         );
     }
     assert_eq!(
         of_mine(&serve_with(&node)),
         0,
-        "nothing of alice's was read for them"
+        "nothing of alicesmith's was read for them"
     );
     // What is everybody's is theirs to see too.
     let opened = open_as(23, "other/view", "other", public.request("{}"));
@@ -1412,7 +1412,7 @@ fn a_command_is_one_transaction_and_what_it_changed_is_read_only_where_no_event_
     // NOT FOLLOWED (the node never answered the subscription): what a
     // command changed is read, once, and the pending entry does not wait
     // for a word that will not come.
-    start("alice");
+    start("alicesmith");
     let (public, mine) = (Prepared::new(PUBLIC), Prepared::new(MINE));
     let (p, m) = (open(7, public.request("{}")), open(8, mine.request("{}")));
     serve_with(&node);
@@ -1460,7 +1460,7 @@ fn a_command_is_one_transaction_and_what_it_changed_is_read_only_where_no_event_
 /// or answered to any app that asks.
 #[test]
 fn the_card_says_the_bridge_from_what_is_kept_or_one_read() {
-    start("alice");
+    start("alicesmith");
     subscriptions();
     call_as(70, "www", "www", "card", psio::to_pssz(&()));
     let asked = serve_with(&|query| {

@@ -83,10 +83,10 @@ describe("the page's prepared queries and the plugin's own bytes", () => {
         expect(told).toBe(2);
         shown.stop();
 
-        const own = watchLive(plugin, "mine", mineQuery, {}, "alice", () => undefined);
+        const own = watchLive(plugin, "mine", mineQuery, {}, "alicesmith", () => undefined);
         opened[1].onItem(item("mine.in-batch.answer"));
         expect(own.read().data).toEqual({
-            user: "alice",
+            user: "alicesmith",
             mine: {
                 held: 198_000n,
                 deposits: [{ id: 1n, amount: 1_000_000n, credited: 999_000n }],

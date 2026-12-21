@@ -111,11 +111,13 @@ fn proof_rejection_and_objective_commitment_binding(chain: Chain) -> Result<(), 
         .is_none());
     push(&chain, vec![init()], &[f["proofs"]["bootstrap"].clone()]).ok()?;
     at(&chain, 9014);
-    let action = ethrelay::Wrapper::pack_from(account!("alice")).update(fact(&f, "deposit_update"));
-    chain.new_account(account!("alice"))?;
+    let action =
+        ethrelay::Wrapper::pack_from(account!("alicesmith")).update(fact(&f, "deposit_update"));
+    chain.new_account(account!("alicesmith"))?;
     let unknown = chain.fork();
     at(&unknown, 16394);
-    let untrusted = ethrelay::Wrapper::pack_from(account!("alice")).update(fact(&f, "rotation"));
+    let untrusted =
+        ethrelay::Wrapper::pack_from(account!("alicesmith")).update(fact(&f, "rotation"));
     assert!(push(
         &unknown,
         vec![untrusted],
@@ -161,7 +163,7 @@ fn proof_rejection_and_objective_commitment_binding(chain: Chain) -> Result<(), 
         9010
     );
     at(&chain, 16394);
-    let action = ethrelay::Wrapper::pack_from(account!("alice")).update(fact(&f, "rotation"));
+    let action = ethrelay::Wrapper::pack_from(account!("alicesmith")).update(fact(&f, "rotation"));
     push(&chain, vec![action], &[f["proofs"]["rotation"].clone()]).ok()?;
     let state = chain
         .open::<_, ethrelay::RelayTable>()
@@ -204,14 +206,14 @@ fn text<const N: usize>(value: &Value) -> psio::pssz::BoundedString<N> {
 }
 
 /// The scenario's ground: the relay at the fixture's checkpoint, the
-/// accounts (alice, treasury, publisher and the three providers, which are
+/// accounts (alicesmith, treasury, publisher and the three providers, which are
 /// answered), the signing app naming the providers, and the bridge's three
 /// keys asked for and published.
 fn set_up(chain: &Chain, f: &Value) -> Result<Vec<AccountNumber>, Error> {
     boot(chain, f)?;
     let providers = vec![account!("sigone"), account!("sigtwo"), account!("sigtri")];
     for user in [
-        account!("alice"),
+        account!("alicesmith"),
         account!("treasury"),
         account!("publisher"),
         providers[0],
@@ -298,8 +300,8 @@ fn sign(chain: &Chain, providers: &[AccountNumber], i: usize) -> Result<(), Erro
 #[psibase::test_case(packages("EthBridge", "EthRelay", "Signing"))]
 fn every_change_is_said_once_to_whom_it_concerns(chain: Chain) -> Result<(), Error> {
     let f = fixture();
-    let (alice, treasury, publisher) = (
-        account!("alice"),
+    let (alicesmith, treasury, publisher) = (
+        account!("alicesmith"),
         account!("treasury"),
         account!("publisher"),
     );
@@ -308,7 +310,7 @@ fn every_change_is_said_once_to_whom_it_concerns(chain: Chain) -> Result<(), Err
     // nothing a client shows.)
     assert_eq!(ui_events(&chain), vec![]);
     let everybody: Option<Vec<AccountNumber>> = None;
-    let hers = Some(vec![alice]);
+    let hers = Some(vec![alicesmith]);
     let address = &f["evm"]["payments"][0]["address"];
     let totals = |reserve: u64, locked: u64, batch: Option<u64>| {
         (
@@ -391,7 +393,7 @@ fn every_change_is_said_once_to_whom_it_concerns(chain: Chain) -> Result<(), Err
             (
                 hers.clone(),
                 BridgeUi::Credited {
-                    owner: alice,
+                    owner: alicesmith,
                     id: 1,
                     amount: 1_000_000,
                     credited: 999_000,
@@ -425,7 +427,7 @@ fn every_change_is_said_once_to_whom_it_concerns(chain: Chain) -> Result<(), Err
         (
             hers.clone(),
             BridgeUi::Request {
-                owner: alice,
+                owner: alicesmith,
                 id,
                 address: text(address),
                 amount,
@@ -436,7 +438,7 @@ fn every_change_is_said_once_to_whom_it_concerns(chain: Chain) -> Result<(), Err
             },
         )
     };
-    let first = Wrapper::push_from(&chain, alice)
+    let first = Wrapper::push_from(&chain, alicesmith)
         .withdraw(address.as_str().unwrap().into(), 100_000)
         .get()?;
     assert_eq!(first, 1);
@@ -449,7 +451,7 @@ fn every_change_is_said_once_to_whom_it_concerns(chain: Chain) -> Result<(), Err
         ]
     );
     // A withdrawal of more than is held is refused: nothing is said.
-    assert!(Wrapper::push_from(&chain, alice)
+    assert!(Wrapper::push_from(&chain, alicesmith)
         .withdraw(address.as_str().unwrap().into(), 999_000)
         .trace
         .error
@@ -457,7 +459,7 @@ fn every_change_is_said_once_to_whom_it_concerns(chain: Chain) -> Result<(), Err
     assert_eq!(ui_events(&chain), vec![]);
 
     // cancel: the request as it is now, then the totals.
-    Wrapper::push_from(&chain, alice).cancel(1).get()?;
+    Wrapper::push_from(&chain, alicesmith).cancel(1).get()?;
     assert_eq!(
         ui_events(&chain),
         vec![
@@ -467,7 +469,7 @@ fn every_change_is_said_once_to_whom_it_concerns(chain: Chain) -> Result<(), Err
     );
 
     // makeBatch: each request put into it, the batch, then the totals.
-    let second = Wrapper::push_from(&chain, alice)
+    let second = Wrapper::push_from(&chain, alicesmith)
         .withdraw(address.as_str().unwrap().into(), 800_000)
         .get()?;
     assert_eq!(second, 2);
@@ -623,8 +625,8 @@ fn a_client_that_folds_the_events_it_is_sent_holds_what_a_new_client_reads(
     chain: Chain,
 ) -> Result<(), Error> {
     let f = fixture();
-    let (alice, treasury, publisher, outsider) = (
-        account!("alice"),
+    let (alicesmith, treasury, publisher, outsider) = (
+        account!("alicesmith"),
         account!("treasury"),
         account!("publisher"),
         account!("outsider"),
@@ -634,7 +636,7 @@ fn a_client_that_folds_the_events_it_is_sent_holds_what_a_new_client_reads(
     assert_eq!(ui_events(&chain), vec![]);
 
     // Each opens its client before the bridge is set up: ONE read.
-    let mut clients: Vec<Client> = [alice, publisher, treasury, outsider]
+    let mut clients: Vec<Client> = [alicesmith, publisher, treasury, outsider]
         .into_iter()
         .map(|account| {
             let (public, mine) = read_as(&chain, account);
@@ -705,13 +707,13 @@ fn a_client_that_folds_the_events_it_is_sent_holds_what_a_new_client_reads(
     step("deposit", &mut clients);
 
     let address = f["evm"]["payments"][0]["address"].as_str().unwrap();
-    Wrapper::push_from(&chain, alice)
+    Wrapper::push_from(&chain, alicesmith)
         .withdraw(address.into(), 100_000)
         .get()?;
     step("withdraw", &mut clients);
-    Wrapper::push_from(&chain, alice).cancel(1).get()?;
+    Wrapper::push_from(&chain, alicesmith).cancel(1).get()?;
     step("cancel", &mut clients);
-    Wrapper::push_from(&chain, alice)
+    Wrapper::push_from(&chain, alicesmith)
         .withdraw(address.into(), 800_000)
         .get()?;
     step("withdraw again", &mut clients);
@@ -936,7 +938,7 @@ fn ask_through(chain: &Chain, app: AccountNumber, token: &str, query: &str) -> V
         .expect("a GraphQL reply")
 }
 
-/// The privacy rule, on a chain where alice has one credited deposit
+/// The privacy rule, on a chain where alicesmith has one credited deposit
 /// (the vault's id 1) and one withdrawal request (`request`, to `address`,
 /// in batch 0): what is an account's own is answered to that account on
 /// the bridge's own host, and to nobody else by any door, in the same
@@ -947,16 +949,16 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
     request: u64,
     address: &str,
 ) -> Result<(), Error> {
-    let (alice, other) = (account!("alice"), account!("publisher"));
-    let hers = chain.login(alice, SERVICE)?;
+    let (alicesmith, other) = (account!("alicesmith"), account!("publisher"));
+    let hers = chain.login(alicesmith, SERVICE)?;
     let theirs = chain.login(other, SERVICE)?;
     const MINE: &str =
         "{ held deposits { id amount credited fee bounty publisher block } withdrawals { id address amount fee created status batch } }";
     let mine = |owner: &str| format!("{{ mine(owner: \"{owner}\") {MINE} }}");
-    let of_alice = mine("alice");
+    let of_alicesmith = mine("alicesmith");
 
     // The owner, signed in on the bridge's own host, gets her own.
-    let reply = ask(chain, SERVICE, Some(&hers), &of_alice);
+    let reply = ask(chain, SERVICE, Some(&hers), &of_alicesmith);
     assert!(!refused(&reply), "{reply}");
     let own = &reply["data"]["mine"];
     assert_eq!(number(&own["held"]), 198000, "{own}");
@@ -1006,9 +1008,9 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
     };
     let another = nothing_of_hers(
         "another account",
-        &ask(chain, SERVICE, Some(&theirs), &of_alice),
+        &ask(chain, SERVICE, Some(&theirs), &of_alicesmith),
     );
-    let nobody = nothing_of_hers("nobody", &ask(chain, SERVICE, None, &of_alice));
+    let nobody = nothing_of_hers("nobody", &ask(chain, SERVICE, None, &of_alicesmith));
     assert!(
         another.contains("only that account may read it"),
         "{another}"
@@ -1053,23 +1055,23 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
     psibase::services::http_server::Wrapper::push_from(chain, alias)
         .registerServer(AccountNumber::from_exact("eth+1").unwrap())
         .get()?;
-    let at_alias = chain.login(alice, alias)?;
+    let at_alias = chain.login(alicesmith, alias)?;
     for (who, reply) in [
         (
             "another host",
-            ask(chain, alias, Some(&at_alias), &of_alice),
+            ask(chain, alias, Some(&at_alias), &of_alicesmith),
         ),
         (
             "another host, the bridge's session",
-            ask(chain, alias, Some(&hers), &of_alice),
+            ask(chain, alias, Some(&hers), &of_alicesmith),
         ),
         (
             "through another app",
-            ask_through(chain, alias, &at_alias, &of_alice),
+            ask_through(chain, alias, &at_alias, &of_alicesmith),
         ),
         (
             "through another app, the bridge's session",
-            ask_through(chain, alias, &hers, &of_alice),
+            ask_through(chain, alias, &hers, &of_alicesmith),
         ),
     ] {
         nothing_of_hers(who, &reply);
@@ -1148,7 +1150,7 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
         "{batch}"
     );
     assert_eq!(data["credited"], json!([true, false]));
-    assert!(!data.to_string().contains("alice"), "{batch}");
+    assert!(!data.to_string().contains("alicesmith"), "{batch}");
     // (No batch: null. More deposits than 32 at a time: refused.)
     let none = ask(chain, SERVICE, None, "{ batch(nonce: 7) { nonce } }");
     assert!(!refused(&none) && none["data"]["batch"].is_null(), "{none}");
@@ -1173,16 +1175,16 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
     // The service's own read of what it holds for an account is for its
     // query service: no account can ask it in a transaction, not even for
     // itself (it asks the query service, which knows who is signed in).
-    for who in [alice, other, SERVICE] {
+    for who in [alicesmith, other, SERVICE] {
         assert!(Wrapper::push_from(chain, who)
-            .heldFor(alice)
+            .heldFor(alicesmith)
             .trace
             .error_text()
             .is_some_and(|e| e.contains("For the bridge's query service")));
     }
     // Nobody may call the query service's handler but the node.
     assert!(
-        ethbridge_pkg::ethbridge_query::Wrapper::push_from(chain, alice)
+        ethbridge_pkg::ethbridge_query::Wrapper::push_from(chain, alicesmith)
             .serveSys(
                 HttpRequest {
                     method: "POST".into(),
@@ -1191,7 +1193,7 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
                     ..Default::default()
                 },
                 None,
-                Some(alice),
+                Some(alicesmith),
             )
             .trace
             .error
@@ -1205,7 +1207,7 @@ fn backed_deposit_deterministic_signing_and_finalized_withdrawal(
     chain: Chain,
 ) -> Result<(), Error> {
     let f = fixture();
-    let owner = account!("alice");
+    let owner = account!("alicesmith");
     let treasury = account!("treasury");
     let publisher = account!("publisher");
     let providers = set_up(&chain, &f)?;

@@ -296,7 +296,7 @@ chain of its own, chain ID 1337:
 
 - block 1: the vault is created for the three test providers' addresses
   (seeds `01..`, `02..`, `03..`; the signing app's keys 1, 2, 3; child 0/0);
-- block 2: `deposit` of 1,000,000 units for `alice`, named by the number
+- block 2: `deposit` of 1,000,000 units for `alicesmith`, named by the number
   the account has today (computed by `psibase_names`);
 - block 3: `execute` of batch 0, 800,000 units, signed by providers 1 and 2.
 
