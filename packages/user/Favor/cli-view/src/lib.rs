@@ -302,18 +302,23 @@ pub fn standing(tie: &api::Tie, units: &Units) -> String {
     }
 }
 
-/// A history entry, in a sentence.
+/// A history entry, in a sentence: one for each of the seven kinds. A
+/// number that is no kind's is not an entry (the plugin refuses an answer
+/// that has one, so a view is given none): it is said as the error it is.
 pub fn told(entry: &api::Entry, units: &Units) -> String {
+    use favor_core::entry::{Kind, NO_SUCH_KIND};
     let (favor, peer) = (units.say(entry.amount, entry.unit), &entry.peer);
-    match entry.kind {
-        api::kind::SHOWN_TO_YOU => format!("@{peer} showed you a favor of {favor}"),
-        api::kind::SHOWN_BY_YOU => format!("You showed @{peer} a favor of {favor}"),
-        api::kind::PASSED_ON => format!("A favor of {favor} went by way of you, from @{} to @{}; you kept {}", entry.from, entry.to, units.figure(entry.earned, entry.unit)),
-        api::kind::RETURN_RECORDED => format!("You recorded that @{peer} returned a favor of {favor}"),
-        api::kind::RETURNED => format!("@{peer} recorded that you returned a favor of {favor}"),
-        api::kind::INVITE_SHOWN_TO_YOU => format!("@{peer} invited you: the fuel and the welcome gift your account began with, a favor of {favor}"),
-        api::kind::INVITE_SHOWN_BY_YOU => format!("You invited @{peer}: the fuel and the welcome gift, a favor of {favor}"),
-        _ => format!("{favor} with @{peer}"),
+    let Some(kind) = Kind::of_number(entry.kind) else {
+        return format!("{NO_SUCH_KIND} ({})", entry.kind);
+    };
+    match kind {
+        Kind::ShownToYou => format!("@{peer} showed you a favor of {favor}"),
+        Kind::ShownByYou => format!("You showed @{peer} a favor of {favor}"),
+        Kind::PassedOn => format!("A favor of {favor} went by way of you, from @{} to @{}; you kept {}", entry.from, entry.to, units.figure(entry.earned, entry.unit)),
+        Kind::ReturnRecorded => format!("You recorded that @{peer} returned a favor of {favor}"),
+        Kind::Returned => format!("@{peer} recorded that you returned a favor of {favor}"),
+        Kind::InviteShownToYou => format!("@{peer} invited you: the fuel and the welcome gift your account began with, a favor of {favor}"),
+        Kind::InviteShownByYou => format!("You invited @{peer}: the fuel and the welcome gift, a favor of {favor}"),
     }
 }
 
@@ -332,12 +337,11 @@ pub fn kept_on_the_way(entry: &api::Entry, units: &Units) -> String {
     }
 }
 
+/// A request that is listed can be used ("open") or has run out, by the
+/// chain's time (`now`; 0: not known yet). One that was used or withdrawn
+/// is not listed at all: the chain deletes it.
 fn state_of(request: &api::Request, now: u32) -> &'static str {
-    if request.revoked {
-        "revoked"
-    } else if request.used {
-        "used"
-    } else if now != 0 && request.expires_at < now {
+    if now != 0 && request.expires_at < now {
         "ran out"
     } else {
         "open"
@@ -679,6 +683,15 @@ async fn load_requests(more: bool) {
                 .extend(read.edges.into_iter().map(|edge| edge.node));
             ui.chosen_request = ui.chosen_request.min(ui.requests.len().saturating_sub(1));
             ui.loaded = true;
+            // A request made here that is not on the whole list was used
+            // or withdrawn: its secret opens nothing, and is not shown.
+            if ui.more_requests.is_none()
+                && ui.made.as_ref().is_some_and(|made| {
+                    !ui.requests.iter().any(|request| request.hash == made.hash)
+                })
+            {
+                ui.made = None;
+            }
         }),
         Err(error) => say(Err(error)),
     }
@@ -915,6 +928,12 @@ async fn confirmed(what: Confirm) {
         }
         Confirm::Revoke(hash) => match command().revoke_request(hash).await {
             Ok(done) => {
+                // It is gone, and so is its secret from this screen.
+                with(|ui| {
+                    if ui.made.as_ref().is_some_and(|made| made.hash == hash) {
+                        ui.made = None;
+                    }
+                });
                 load_requests(false).await;
                 say(Ok(done.text));
             }
@@ -1045,14 +1064,15 @@ impl ViewHandler for View {
                 "m" => load_requests(true).await,
                 "r" => load_requests(false).await,
                 "v" => match with(|ui| ui.requests.get(ui.chosen_request).cloned()) {
-                    Some(request) if !request.used && !request.revoked => {
+                    // Any request on the list is withdrawn so: one that
+                    // can be used, and one that ran out and is only in the way.
+                    Some(request) => {
                         with(|ui| ui.confirm = Some(Confirm::Revoke(request.hash)));
                         say(Ok(format!(
                             "Revoke request {}? It cannot be used any more. y: yes",
                             short(&request.hash)
                         )));
                     }
-                    Some(_) => refuse("Only a request that can still be used is revoked."),
                     None => {}
                 },
                 _ => {}
@@ -1208,6 +1228,35 @@ mod tests {
         );
         tie.shown_by_you = 0;
         assert_eq!(standing(&tie, &units), "You and @bob are even in USD.");
+    }
+
+    /// Each of the seven kinds has its sentence; a number that is no
+    /// kind's is said as the error it is, and as no entry.
+    #[test]
+    fn an_entry_of_no_kind_is_said_as_the_error_it_is() {
+        let units = units();
+        let entry = |kind: u8| api::Entry {
+            kind,
+            unit: 840,
+            peer: "bob".into(),
+            from: "carol".into(),
+            to: "erin".into(),
+            amount: 150,
+            ..Default::default()
+        };
+        for kind in favor_core::entry::KINDS {
+            let said = told(&entry(kind.number()), &units);
+            assert!(
+                said.contains("1.50 USD") && !said.contains("none of Favor's"),
+                "{said}"
+            );
+        }
+        for number in [0, 8, 200] {
+            assert_eq!(
+                told(&entry(number), &units),
+                format!("A record of Favor has a kind that is none of Favor's ({number})")
+            );
+        }
     }
 
     #[test]

@@ -15,10 +15,10 @@ pub const INVITE_SERVICE: AccountNumber = psibase::account!("invite");
 /// `invite_favor`'s amount is in this unit's smallest steps, as every
 /// amount is: `PSI` has the token's own 4 places, so 200 PSI is
 /// 2,000,000. This service scales nothing: what it is given is what it
-/// records. (The invite service still passes the token's amount scaled up
-/// to 8 places, its `favorDecimals`, and until it passes the token's own
-/// an invite's favor is recorded 10,000 times too large. That is the
-/// invite service's to change, and nothing here makes up for it.)
+/// records. (The scaling is the invite service's: its `favorDecimals` is
+/// the places of this unit, so it passes a token of 4 places as it is,
+/// scales one of fewer places up to them exactly, and makes no gift invite
+/// in a token of more.)
 pub const INVITE_UNIT: Unit = favor_core::PSI;
 
 pub fn pair_key(
@@ -60,6 +60,11 @@ pub fn request_only(user: AccountNumber) -> bool {
         .get(&user)
         .is_some_and(|p| p.request_only)
 }
+/// The request of `payee`'s that a favor is to be recorded against, if
+/// one is named: `payee`'s own row under that name, and no other
+/// account's. A name `payee` has no request under opens nothing (it was
+/// never made, or it was used or withdrawn: the row is deleted then), and
+/// neither does one that has run out or whose terms are not these.
 pub fn check_request(
     hash: Option<&[u8; crypto::HASH]>,
     payee: AccountNumber,
@@ -77,12 +82,9 @@ pub fn check_request(
     };
     let r = Requests::with_service(Wrapper::SERVICE)
         .get_index_pk()
-        .get(hash)
+        .get(&(payee, *hash))
         .ok_or(INVALID)?;
-    if r.owner != payee
-        || r.unit != unit
-        || r.consumed
-        || r.revoked
+    if r.unit != unit
         || r.expires_at < time
         || (r.amount != 0 && r.amount != amount)
         || r.payer.is_some_and(|p| p != payer)
@@ -332,8 +334,25 @@ pub mod service {
             .unwrap();
         id
     }
+    /// The number of `owner`'s next receipt: 1, 2, 3 in the order its
+    /// receipts are written, with no gap. It is kept in a row of the
+    /// owner's own (`Sequences`) and is NOT worked out from `Receipts`: no
+    /// action reads that table.
+    fn next_entry(owner: AccountNumber) -> u64 {
+        let table = Sequences::read_write();
+        let id = table.get_index_pk().get(&owner).map_or(1, |row| row.next);
+        table
+            .put(&Sequence {
+                owner,
+                next: id.checked_add(1).expect("IDs exhausted"),
+            })
+            .unwrap();
+        id
+    }
     /// A reference is used once by a sender: `pay` and `settle` share
     /// the sender's references, and the second use of one is refused.
+    /// This is the one read of `Payments`: the sender's row for this
+    /// reference, on every `pay` and `settle`.
     fn check_nonce(nonce: &Reference) {
         assert!(
             Payments::read()
@@ -369,6 +388,13 @@ pub mod service {
     /// The sender's side of its tie with `peer` in `unit`: the good will it
     /// extends (`limit`, in the unit's smallest steps), what it keeps of a
     /// favor it passes on, and whether it passes favors on.
+    ///
+    /// The first `set_line` between two accounts makes their tie, and sets
+    /// the sender's side of it ONLY. The other side starts as nothing:
+    /// it extends nothing, keeps nothing and PASSES NOTHING ON, until
+    /// `peer` sets it with a `set_line` of its own. So nobody passes a
+    /// favor on over a tie they have not set their own side of: extending
+    /// somebody a large limit does not make them a way for others.
     #[action]
     fn set_line(peer: AccountNumber, unit: Unit, limit: u64, fee_ppm: u32, forwarding: bool) {
         self::peer(peer);
@@ -393,8 +419,10 @@ pub mod service {
                 balance: 0,
                 low_fee: 0,
                 high_fee: 0,
-                low_forward: true,
-                high_forward: true,
+                // Each side is its own account's to set: the sender's is
+                // set below, the other's is not set by this.
+                low_forward: false,
+                high_forward: false,
                 revision: 0,
             });
         if sender == line.low {
@@ -420,6 +448,11 @@ pub mod service {
     }
     /// `hash`: the request's name, the SHA-256 of a secret its maker
     /// keeps (32 bytes). `amount` in the unit's smallest steps; 0: any amount.
+    ///
+    /// The request is the sender's, kept under (sender, name): it is
+    /// refused only where the SENDER has a request under that name
+    /// already. What another account made under the same name is that
+    /// account's, and is not looked at.
     #[action]
     fn create_request(
         hash: RequestName,
@@ -437,38 +470,35 @@ pub mod service {
         if let Some(p) = payer {
             peer(p);
         }
+        let owner = get_sender();
         let table = Requests::read_write();
         assert!(
-            table.get_index_pk().get(&hash).is_none(),
+            table.get_index_pk().get(&(owner, hash)).is_none(),
             "Payment request already exists"
         );
         table
             .put(&Request {
+                owner,
                 hash,
-                owner: get_sender(),
                 unit,
                 amount,
                 expires_at,
                 payer,
-                consumed: false,
-                revoked: false,
             })
             .unwrap();
     }
+    /// The sender withdraws its own request of this name: the row is
+    /// deleted. One the sender does not have (never made, used, or
+    /// withdrawn already) is refused with "Payment request not found". A
+    /// request that ran out stays until its owner withdraws it so.
     #[action]
     fn revoke_request(hash: RequestName) {
         let table = Requests::read_write();
-        let mut r = table
+        let r = table
             .get_index_pk()
-            .get(&hash)
+            .get(&(get_sender(), hash))
             .expect("Payment request not found");
-        assert_eq!(
-            r.owner,
-            get_sender(),
-            "This payment request belongs to someone else"
-        );
-        r.revoked = true;
-        table.put(&r).unwrap();
+        table.remove(&r);
     }
     /// The complete encoded route is an action argument. Objective execution
     /// authenticates and checks only its rows; search is subjective query work.
@@ -479,6 +509,9 @@ pub mod service {
     /// reference the sender has used before, in `pay` or in `settle`, is
     /// refused ("This payment reference has already been used"): the
     /// same record is not made twice.
+    ///
+    /// Everybody on the way gets a receipt, each numbered as its owner's
+    /// own next. What comes back is the number of the SENDER's.
     #[action]
     fn pay(
         payee: AccountNumber,
@@ -515,7 +548,6 @@ pub mod service {
         let mut transfers =
             validate_route(&e, &key.secret, |id| Lines::read().get_index_pk().get(&id))
                 .unwrap_or_else(|e| abort_message(e));
-        let id = next_id(0);
         for t in &mut transfers {
             let delta = t.amount as i64;
             t.line.balance = if t.from == t.line.low {
@@ -526,10 +558,16 @@ pub mod service {
             .expect("Balance overflow");
             Lines::read_write().put(&t.line).unwrap();
         }
+        // The sender's own receipt's number: what the action gives back.
+        let mut mine = 0;
         for pos in 0..=transfers.len() {
             let incoming = pos.checked_sub(1).map(|i| &transfers[i]);
             let outgoing = transfers.get(pos);
             let owner = outgoing.map_or_else(|| incoming.unwrap().to, |t| t.from);
+            let id = next_entry(owner);
+            if owner == sender {
+                mine = id;
+            }
             Receipts::read_write()
                 .put(&Receipt {
                     owner,
@@ -575,18 +613,18 @@ pub mod service {
                 })
                 .unwrap();
         }
-        if let Some(mut r) = invoice {
-            r.consumed = true;
-            Requests::read_write().put(&r).unwrap();
+        // A request is used once: its row goes with the favor recorded
+        // against it. What is left of it is this favor's entry.
+        if let Some(r) = invoice {
+            Requests::read_write().remove(&r);
         }
         Payments::read_write()
             .put(&Payment {
                 payer: sender,
                 nonce: reference,
-                id,
             })
             .unwrap();
-        id
+        mine
     }
     /// AN INVITE'S FAVOR. Only the invite service sends this, from the action
     /// in which it has just created `newcomer` for an invite that `inviter`
@@ -606,6 +644,11 @@ pub mod service {
     /// own limit stays 0 (what good will it extends `inviter` in return is
     /// its own `set_line`, when it chooses), and no route, quote or
     /// signature of `newcomer` is involved.
+    ///
+    /// The invite is the INVITER's act, so the inviter's side of the line
+    /// passes favors on, as its own `set_line` above would have said. The
+    /// newcomer's side is not set by it: it passes nothing on until the
+    /// newcomer sets it (`set_line`).
     ///
     /// `amount` is in the smallest steps of `PSI` ([`INVITE_UNIT`]: the
     /// token's own 4 decimal places), and is recorded as it is given.
@@ -670,12 +713,13 @@ pub mod service {
                 },
                 low_fee: 0,
                 high_fee: 0,
-                low_forward: true,
-                high_forward: true,
+                // The inviter's side passes favors on; the newcomer's,
+                // which the newcomer has not set, does not.
+                low_forward: inviter_is_low,
+                high_forward: !inviter_is_low,
                 revision: 1,
             })
             .unwrap();
-        let id = next_id(0);
         let time = now();
         for (owner, kind) in [
             (newcomer, Kind::InviteShownToYou),
@@ -684,7 +728,7 @@ pub mod service {
             Receipts::read_write()
                 .put(&Receipt {
                     owner,
-                    id,
+                    id: next_entry(owner),
                     kind: kind.number(),
                     unit,
                     incoming: (owner == inviter).then_some(newcomer),
@@ -707,7 +751,8 @@ pub mod service {
     /// sender's favor goes down by `amount` (in the unit's smallest steps);
     /// it cannot go below zero. No route and no fee. `nonce`: the reference
     /// (16 bytes) it is recorded under; one the sender has used before, in
-    /// `pay` or here, is refused, as in `pay`.
+    /// `pay` or here, is refused, as in `pay`. What comes back is the
+    /// number of the sender's own receipt of it.
     #[action]
     fn settle(peer: AccountNumber, unit: Unit, amount: u64, nonce: Reference) -> u64 {
         self::peer(peer);
@@ -734,12 +779,16 @@ pub mod service {
             line.balance += amount as i64;
         }
         Lines::read_write().put(&line).unwrap();
-        let id = next_id(0);
         let time = now();
+        let mut mine = 0;
         for (owner, other, kind) in [
             (sender, peer, Kind::ReturnRecorded),
             (peer, sender, Kind::Returned),
         ] {
+            let id = next_entry(owner);
+            if owner == sender {
+                mine = id;
+            }
             Receipts::read_write()
                 .put(&Receipt {
                     owner,
@@ -759,10 +808,9 @@ pub mod service {
             .put(&Payment {
                 payer: sender,
                 nonce,
-                id,
             })
             .unwrap();
-        id
+        mine
     }
 }
 #[cfg(test)]

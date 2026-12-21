@@ -37,7 +37,7 @@ pub mod words;
 #[allow(non_snake_case)]
 mod service {
     use crate::pages::{self, connection, merged, nothing, slice, taken};
-    use crate::words::{figures, told};
+    use crate::words::{figures, spelled, told};
     use favor::{now, Line, Lines, Preferences, Receipt, Receipts, Requests, RouteKeys, Unit};
     use psibase::services::http_server;
     use psibase::*;
@@ -86,27 +86,27 @@ mod service {
         pub your_fee_ppm: u32,
         pub their_fee_ppm: u32,
         /// Whether favors between others may go by way of you toward them.
+        /// False until you set your own side of the tie: whoever made the
+        /// tie set only its own.
         pub your_forwarding: bool,
         pub their_forwarding: bool,
     }
 
     // The route and ledger use numbers. Only public spellings belong in
-    // the wallet's history, requests and payment preview.
-    fn account_name(id: AccountNumber) -> String {
-        if id.is_hashed() {
+    // an answer. A number that spells nothing and has no row in Accounts
+    // has no name: the field fails, in words (`words::spelled`).
+    fn account_name(id: AccountNumber) -> Answer<String> {
+        Ok(spelled(id, |id| {
             psibase::services::accounts::Wrapper::call()
                 .getAccount(id)
                 .map(|row| row.display_name())
-                .unwrap_or_default()
-        } else {
-            id.to_string()
-        }
+        })?)
     }
 
-    fn tie_of(line: &Line, you: AccountNumber) -> Tie {
+    fn tie_of(line: &Line, you: AccountNumber) -> Answer<Tie> {
         let seen = figures(line, you);
-        Tie {
-            peer: account_name(seen.peer),
+        Ok(Tie {
+            peer: account_name(seen.peer)?,
             unit: line.unit.0,
             shown_to_you: seen.shown_to_you,
             shown_by_you: seen.shown_by_you,
@@ -118,7 +118,7 @@ mod service {
             their_fee_ppm: seen.their_fee_ppm,
             your_forwarding: seen.your_forwarding,
             their_forwarding: seen.their_forwarding,
-        }
+        })
     }
 
     /// Something that was recorded for you. `kind` is a number
@@ -127,11 +127,14 @@ mod service {
     /// two others went by way of you, 4 you recorded that `peer` returned
     /// a favor, 5 `peer` recorded that you returned one, 6 your inviter's
     /// favor (what your account began with), 7 the favor you showed an
-    /// account you invited, 0 a kind this service does not name.
+    /// account you invited. There is no other: a stored row of any other
+    /// number fails the field, in words.
     #[derive(psio::GraphqlObject)]
     pub struct Entry {
-        /// Its number: the same for everybody one record is about.
-        pub id: String,
+        /// Its number among your own entries: 1, 2, 3 in the order they
+        /// were recorded for you, with no gap. A JSON number. (The other
+        /// person's entry of the same favor has their own number.)
+        pub id: u64,
         pub kind: u8,
         /// The unit's code.
         pub unit: u16,
@@ -164,26 +167,29 @@ mod service {
         time.clamp(0, u32::MAX as i64) as u32
     }
 
-    fn entry_of(receipt: Receipt) -> Entry {
-        let said = told(&receipt);
-        Entry {
-            id: receipt.id.to_string(),
+    fn entry_of(receipt: Receipt) -> Answer<Entry> {
+        let said = told(&receipt)?;
+        Ok(Entry {
+            id: receipt.id,
             kind: said.kind.number(),
             unit: receipt.unit.0,
-            peer: said.peer.map(account_name),
+            peer: said.peer.map(account_name).transpose()?,
             amount: said.amount,
-            from: receipt.incoming.map(account_name),
-            to: receipt.outgoing.map(account_name),
+            from: receipt.incoming.map(account_name).transpose()?,
+            to: receipt.outgoing.map(account_name).transpose()?,
             received: receipt.received,
             sent: receipt.sent,
             earned: said.earned,
             memo: receipt.memo,
             time: seconds(receipt.time),
-        }
+        })
     }
 
     /// A request you made: somebody who holds its secret may record a
-    /// favor you showed them, once, until it runs out.
+    /// favor you showed them, once, until it runs out. It is listed while
+    /// it can still be used, and after it ran out until you withdraw it.
+    /// One that was used or withdrawn is not listed: its row is deleted
+    /// (what is left of a used one is the favor's entry in `history`).
     #[derive(psio::GraphqlObject)]
     pub struct Request {
         /// Its name: the SHA-256 of its secret, as its 32 bytes.
@@ -192,12 +198,11 @@ mod service {
         pub unit: u16,
         /// In the unit's smallest steps; 0: any amount.
         pub amount: u64,
-        /// Seconds since 1970.
+        /// When it runs out: seconds since 1970. Past `settings`'
+        /// `serverTime`, it opens nothing any more.
         pub expires_at: u32,
         /// The one account it is for; none: whoever holds the secret.
         pub from: Option<String>,
-        pub used: bool,
-        pub revoked: bool,
     }
 
     #[derive(psio::GraphqlObject)]
@@ -312,9 +317,12 @@ mod service {
                     false,
                 )
             };
-            Ok(connection(rows, &asked, pages::person_cursor, |line| {
-                tie_of(&line, you)
-            }))
+            Ok(connection(
+                rows.each(|line| tie_of(&line, you))?,
+                &asked,
+                pages::person_cursor,
+                |tie| tie,
+            ))
         }
 
         /// Your tie with one person in one unit (its code); none if there is none.
@@ -323,9 +331,9 @@ mod service {
             let line = Lines::with_service(favor::SERVICE)
                 .get_index_by_pair()
                 .get(&favor::pair_key(Unit(unit), you, peer));
-            Ok(line
-                .filter(|line| line.low == you || line.high == you)
-                .map(|line| tie_of(&line, you)))
+            line.filter(|line| line.low == you || line.high == you)
+                .map(|line| tie_of(&line, you))
+                .transpose()
         }
 
         fn settings(&self) -> Answer<Settings> {
@@ -364,7 +372,12 @@ mod service {
             } else {
                 taken(index.range(range).map(keyed), asked.limit, false)
             };
-            Ok(connection(rows, &asked, pages::id_cursor, entry_of))
+            Ok(connection(
+                rows.each(entry_of)?,
+                &asked,
+                pages::id_cursor,
+                |entry| entry,
+            ))
         }
 
         /// The requests you made, by hash.
@@ -382,24 +395,28 @@ mod service {
             else {
                 return Ok(nothing(&asked));
             };
-            let index = Requests::with_service(favor::SERVICE).get_index_by_owner();
+            let index = Requests::with_service(favor::SERVICE).get_index_pk();
             let keyed = |request: favor::Request| (request.hash, request);
             let rows = if asked.from_end {
                 taken(index.range(range).rev().map(keyed), asked.limit, true)
             } else {
                 taken(index.range(range).map(keyed), asked.limit, false)
             };
-            Ok(connection(rows, &asked, pages::hash_cursor, |request| {
-                Request {
+            let said = |request: favor::Request| -> Answer<Request> {
+                Ok(Request {
                     hash: request.hash.to_vec(),
                     unit: request.unit.0,
                     amount: request.amount,
                     expires_at: seconds(request.expires_at),
-                    from: request.payer.map(account_name),
-                    used: request.consumed,
-                    revoked: request.revoked,
-                }
-            }))
+                    from: request.payer.map(account_name).transpose()?,
+                })
+            };
+            Ok(connection(
+                rows.each(said)?,
+                &asked,
+                pages::hash_cursor,
+                |request| request,
+            ))
         }
 
         /// A way for you to record a favor of `amount` (in the smallest
@@ -447,7 +464,7 @@ mod service {
                 fee: context.total - amount,
                 total: context.total,
                 unit,
-                payee: account_name(payee),
+                payee: account_name(payee)?,
                 expires_at: seconds(context.expires_at),
                 reference: reference.to_vec(),
                 encoded_route,
