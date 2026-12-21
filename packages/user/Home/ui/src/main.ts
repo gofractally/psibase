@@ -87,12 +87,12 @@ import { openApps } from "./open-apps";
 import { seeded, withoutStars } from "./starred";
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import "./dock.css";
-import { answerHold } from "./answer-hold";
+import { type AnswerHold, answerHold } from "./answer-hold";
 import { answerParts } from "./answer-parts";
 import { ASK_HOLD_MS } from "./ask-hold";
 import { type AskHold, holdAsk } from "./ask-hold-frame";
 import "./roles.css";
-import { BLOCK_NO, BLOCK_YES, HOST_NO, HOST_YES, OUTSIDE_NO, OUTSIDE_OPEN, ROLE_APPROVE_ID, type RoleRefusal, approvalBody, approveAnswer, blockOffer, hostQuestion, layerWords, notAsked, outsideQuestion, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
+import { BLOCK_NO, BLOCK_YES, HOST_NO, HOST_YES, OUTSIDE_NO, OUTSIDE_OPEN, ROLE_APPROVE_ID, type RoleRefusal, approvalBody, approveAnswer, blockOffer, roleLeftNotice, hostQuestion, layerWords, notAsked, outsideQuestion, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
@@ -2828,6 +2828,19 @@ const confirmedRole = () => {
  * framed, no page is told who is signed in, and what a plugin sends is held (roles-core.ts `sendHold`).
  */
 let roleLeft: { name: string; front?: string; at?: string } | null = null;
+/**
+ * "OK" OF THAT NOTICE, AND WHEN IT TAKES A PRESS (answer-hold.ts; issue 2945). The notice comes up by itself, over
+ * whatever the person was doing, and its "OK" is its one answer: it takes no press, and no Enter or Space, until it
+ * has stood where it is for the moment, counted from the notice's drawing and from every move of it. THE KEYS ARE
+ * NOT GIVEN TO IT AS THE NOTICE COMES UP (a key that was on its way for the app would acknowledge a notice nobody
+ * read): they are on the notice's own card meanwhile, and go to "OK" when its first hold ends.
+ */
+let leftAnswers: AnswerHold | undefined;
+const leftRoleDown = () => {
+    leftAnswers?.end();
+    leftAnswers = undefined;
+    document.getElementById("role-left")?.remove();
+};
 const leftRole = (name: string) => {
     // (The app in front; or the one an address asked for that still waits for the store's list, `pending`.)
     const front = active ?? pending?.app;
@@ -2838,15 +2851,18 @@ const leftRole = (name: string) => {
     // (An address that waited for the stack's confirmation is the app that comes up on OK: `show` notes it. A page
     // that waited to be told who is signed in is gone with its frame, and waits on.)
     for (const go of roleWaiters.splice(0)) go();
-    document.getElementById("role-left")?.remove();
-    const ok = el("button", { class: "press", type: "button", "data-do": "role-left-ok", id: "role-left-ok" }, "OK");
-    document.body.append(el("div", { id: "role-left", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "role-left-words" }, el("div", { class: "card" }, el("p", { id: "role-left-words" }, roleLeftWords(name, who ? roles.nameOf(who) : "")), ok)));
-    ok.focus();
+    leftRoleDown();
+    // (THE DOCK'S OWN NOTICE, approvals.ts `roleLeftNotice`: each one that comes up is held from its own drawing.)
+    const { note, card, ok } = roleLeftNotice(el, roleLeftWords(name, who ? roles.nameOf(who) : ""));
+    document.body.append(note);
+    card.focus({ preventScroll: true });
+    leftAnswers = answerHold({ within: note, keys: () => document.activeElement, nowhere: document.body, parts: answerParts(() => [card]) });
+    leftAnswers.drew("left", { keys: { from: card, to: () => ok } });
 };
 /** OK: the notice is acknowledged. The person is themselves from here, and the app that was in front is loaded afresh. */
 const leftRoleSeen = () => {
     const left = roleLeft;
-    document.getElementById("role-left")?.remove();
+    leftRoleDown();
     if (!left) return;
     roleLeft = null;
     console.debug(`dock: the notice of the role that was left is acknowledged; in front: ${left.front ?? "nothing"}`);
@@ -5076,7 +5092,7 @@ const start = (account_: string | null) => {
     roleConfirmed = false;
     // (A notice of the account before is not this one's to acknowledge.)
     roleLeft = null;
-    document.getElementById("role-left")?.remove();
+    leftRoleDown();
     // (Whoever waited to be told who is signed in looks again: `shownTo`, `whenRoleKnown`.)
     for (const go of roleWaiters.splice(0)) go();
     roleRows.forget();

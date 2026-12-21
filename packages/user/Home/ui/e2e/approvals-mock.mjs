@@ -214,6 +214,7 @@ const QUESTIONS = {
         long: true,
         opens: { what: 'the "Details" of an action', at: "#ask-approve-list summary" },
     },
+    left: { what: "the notice that a role was left", within: "#role-left", answers: { "role-left-ok": "#role-left-ok" }, primary: "role-left-ok", ms: 1000, keys: { from: "the notice", at: "#role-left .card" }, long: true },
 };
 /** The question that is up (src/approvals-mock.ts `played`), and the ways this walk plays it and reads it. */
 const answering = (page, touch, q) => {
@@ -259,12 +260,28 @@ const answering = (page, touch, q) => {
         press,
         /** The middle of what was looked at. */
         middle: (seen) => ({ x: seen.box[0] + seen.box[2] / 2, y: seen.box[1] + seen.box[3] / 2 }),
-        /** A press on a control, at its middle. ONLY WHERE ALL OF IT IS IN SIGHT (a place nobody could see is not pressed): whether it was made. */
+        /**
+         * A press on a control, at its middle. ONLY WHERE ALL OF IT IS IN SIGHT (a place nobody could see is not
+         * pressed): whether it was made, AND BEGAN ON THAT CONTROL, as the page itself says (what the device's press
+         * began on, heard at the window before anybody else hears it). A press the engine delivered elsewhere than
+         * where it was asked for is not taken for one that answered nothing.
+         */
         async tap(selector) {
             const seen = await look(selector);
             if (!seen?.inSight) return false;
+            await page.evaluate((sel) => {
+                if (!window.pressBegan) {
+                    window.pressBegan = { on: null, aimed: null };
+                    for (const type of ["pointerdown", "touchstart", "mousedown"]) addEventListener(type, (event) => (window.pressBegan.on ??= event.target), true);
+                }
+                window.pressBegan.on = null;
+                window.pressBegan.aimed = document.querySelector(sel);
+            }, selector);
             await press({ x: seen.box[0] + seen.box[2] / 2, y: seen.box[1] + seen.box[3] / 2 });
-            return true;
+            return page.evaluate(() => {
+                const { on, aimed } = window.pressBegan;
+                return !!on && !!aimed && (on === aimed || aimed.contains(on));
+            });
         },
         /** What has the keys. */
         keys: () =>
@@ -286,7 +303,7 @@ const sameBox = (a, b) => !!a && !!b && a.box.every((n, i) => Math.abs(n - b.box
  * nothing; the question's close stays live. THE CLOCK OF THE HOLD IS THIS WALK'S: "a millisecond before the moment is
  * over" is that, however fast this machine is. Each round begins with the question coming up anew. A press is made
  * with the device itself, at the middle of what is pressed, and only where that is in sight: a check that says a
- * press was made says so only where it could be.
+ * press was made says so only where it could be, and where the page says the press began on that control.
  */
 const asked = (kind) => async ({ page, check, touch, picture }) => {
     const q = QUESTIONS[kind];
@@ -366,7 +383,7 @@ const asked = (kind) => async ({ page, check, touch, picture }) => {
 
     // ---- THE KEYS, AS IT COMES UP: on the dock's own place until the first hold is over, and no key that was down before answers ----
     if (q.keys) {
-        const shut = q.closes[0];
+        const shut = q.closes?.[0];
         await play.ask();
         const came = await play.keys();
         await play.pass(q.ms - 1);
@@ -392,10 +409,12 @@ const asked = (kind) => async ({ page, check, touch, picture }) => {
             }
             check(heard.join() === [q.primary, "up", q.primary, "up"].join(), `${key} was down since before ${q.primary} had the keys: it answers nothing, neither let go there at once nor after it repeated there`, heard);
         }
-        await play.ask();
-        await play.keysTo(shut.at);
-        await play.pass(q.ms);
-        check((await play.keys()) === shut.does, `the person put the keys on ${shut.what} while the answer was first held: they are there when the moment is over`, await play.keys());
+        if (shut) {
+            await play.ask();
+            await play.keysTo(shut.at);
+            await play.pass(q.ms);
+            check((await play.keys()) === shut.does, `the person put the keys on ${shut.what} while the answer was first held: they are there when the moment is over`, await play.keys());
+        }
         await play.ask();
         await page.evaluate(() => document.activeElement?.blur());
         const none = await play.keys();
@@ -507,11 +526,14 @@ const asked = (kind) => async ({ page, check, touch, picture }) => {
     }
 
     // ---- THE WINDOW CHANGES ITS SIZE: nobody draws, the window's own word holds the answers ----
+    // (ITS WIDTH ALONE. Seen on 21 Dec 2026 with Playwright's WebKit 27.2: the first press after the window's HEIGHT
+    // was changed by 60 was delivered 60 higher than it was asked for (asked at y 399.75, begun at y 339, on the
+    // words over the button). That is the walker's, and a press that misses says nothing of a hold.)
     await play.ask();
     await play.pass(q.ms);
     const size = page.viewportSize();
     const keysThen = await play.keys();
-    await page.setViewportSize({ width: size.width - 40, height: size.height - 60 });
+    await page.setViewportSize({ width: size.width - 40, height: size.height });
     const heldAgain = await page
         .waitForFunction((answers) => answers.every((sel) => document.querySelector(sel)?.getAttribute("aria-disabled") === "true"), Object.values(q.answers), { timeout: 3000 })
         .then(() => true, () => false);
@@ -987,6 +1009,7 @@ try {
         ["the question about a page of another network, answered", "#outside-ask", "outside"],
         ["the offer to block an app, answered", "#block-offer", "block"],
         ["a send in a role, the dock's sheet, answered", "#role-approve", "role"],
+        ["the notice that a role was left, answered", "#role-left", "left"],
     ]) {
         await part(browser, `1280x800, ${name}`, { width: 1280, height: 800, state }, asked(kind));
         await part(browser, `390x844 dark, ${name}`, { ...phone, state }, asked(kind));

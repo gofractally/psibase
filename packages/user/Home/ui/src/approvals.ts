@@ -126,6 +126,21 @@ export const ROLE_APPROVE_ID = "ask-role-approve";
 export const approveAnswer = (el: El, word: string): HTMLElement => el("button", { class: "press", type: "button", "data-do": "role-approve", id: ROLE_APPROVE_ID, [ANSWERS]: "" }, word);
 
 // ---------------------------------------------------------------------
+// A ROLE THAT WAS LEFT WITHOUT THE PERSON ASKING
+
+/**
+ * THE NOTICE (the words: roles-core.ts `roleLeftWords`), over everything. ITS "OK" IS AN ANSWER (pressed by
+ * `data-do` "role-left-ok"): until it nothing goes out as the person, and after it what they send is sent as
+ * themselves. `card` is the dock's own place for the keys while "OK" may not have them: it takes them
+ * (`tabindex`), and no key does anything there.
+ */
+export const roleLeftNotice = (el: El, words: string): { note: HTMLElement; card: HTMLElement; ok: HTMLElement } => {
+    const ok = el("button", { class: "press", type: "button", "data-do": "role-left-ok", id: "role-left-ok", [ANSWERS]: "" }, "OK");
+    const card = el("div", { class: "card", tabindex: "-1" }, el("p", { id: "role-left-words" }, words), ok);
+    return { note: el("div", { id: "role-left", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "role-left-words" }, card), card, ok };
+};
+
+// ---------------------------------------------------------------------
 // A SEND IN A ROLE: A LAYER'S OWN PAGE
 
 /**

@@ -175,6 +175,9 @@ const FAULTS = [
     { name: "the keys are given to the answer at the end of every hold, not of the first alone", file: ANSWER, find: "        first = undefined;\n        const has = at.keys();", put: "        const has = at.keys();" },
     { name: "a key that was down before an answer had the keys presses it", file: ANSWER, find: `        ${A_KEY}\n`, put: "" },
     { name: "the sizes of the boxes a question stands in are not watched: an answer that moved by one is held only at the press", file: PARTS, find: "for (const box of boxes()) if (box) sizes.observe(box);", put: "void boxes;" },
+    // ---- a role that was left: the notice's one answer ----
+    { name: `"OK" of the notice that a role was left is not marked as an answer`, file: MADE, find: `"data-do": "role-left-ok", id: "role-left-ok", [ANSWERS]: ""`, put: `"data-do": "role-left-ok", id: "role-left-ok"` },
+    { name: "the notice's card, the dock's own place for the keys, cannot have them", file: MADE, find: `el("div", { class: "card", tabindex: "-1" }`, put: `el("div", { class: "card" }` },
     // ---- the dummy-hooks page's own ----
     { name: "an error is thrown whenever a picture is drawn", file: MOCK, find: `    if (!word) return;\n`, put: `    if (!word) return;\n    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n` },
 ];

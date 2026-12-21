@@ -15,6 +15,8 @@
 //   #block-offer     an app asked again at once: the offer to block it (live; "Not now" is its close, never held)
 //   #role-approve    a send in a role: the dock's own sheet, before a key is used (live: "Approve" is its answer,
 //                    "Cancel" and the window's close are its closes; the keys go to "Approve" when its first hold ends)
+//   #role-left       a role was left without the person asking: the dock's notice, over everything (live: "OK" is
+//                    its answer; the keys are on the notice's card until its first hold ends, then on "OK")
 //   #role-layer      a send in a role: the page of the account's own sign-in service is up
 //   #role-refused    a send in a role that the account's service refused, with the reason it gave
 //   #page-ask        another app's own page in the dock's sheet. NOT A PICTURE: the sheet and the frame are kept by
@@ -24,11 +26,11 @@
 import { STANDING_MS } from "../../../CommonApi/common/packages/common-lib/src/standing";
 import { answerHold } from "./answer-hold";
 import { answerParts } from "./answer-parts";
-import { ROLE_APPROVE_ID, approvalBody, approveAnswer, blockOffer, hostQuestion, layerWords, outsideQuestion, refusalSaid, refusedBy } from "./approvals";
+import { ROLE_APPROVE_ID, approvalBody, approveAnswer, blockOffer, hostQuestion, layerWords, outsideQuestion, refusalSaid, refusedBy, roleLeftNotice } from "./approvals";
 import { askingWords, blockWords, namedApp, outsideWords } from "./arrive";
 import { ASK_HOLD_MS } from "./ask-hold";
 import { type HoldClock, holdAsk } from "./ask-hold-frame";
-import { type Entered, type Relay, approvalOf, pathWords, relayStart, stripOf } from "./roles-core";
+import { type Entered, type Relay, approvalOf, pathWords, relayStart, roleLeftWords, stripOf } from "./roles-core";
 import "./roles.css";
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
@@ -146,8 +148,8 @@ const played = (how: {
     within: HTMLElement;
     /** How long its answers are held: none said, the pages' own moment. */
     ms?: number;
-    /** Draws what the element shows now, as the dock's page draws it: the question (`up`), with long words or short; or nothing of it. */
-    draw(up: boolean, long: boolean): void;
+    /** Draws what the element shows now, as the dock's page draws it: the question (`up`), with long words or short; or nothing of it. `anew`: the question comes up, at first and each time it is asked. */
+    draw(up: boolean, long: boolean, anew: boolean): void;
     long: boolean;
     /** Where the keys go when the question's first hold ends, and from where (answer-hold.ts): none, they are neither taken nor given. */
     keys?: { from: unknown; to(): HTMLElement | null };
@@ -159,9 +161,11 @@ const played = (how: {
     const got: string[] = [];
     let asked = 1;
     let up = true;
+    let anew = true;
     let long = how.long;
     const draw = () => {
-        how.draw(up, long);
+        how.draw(up, long, anew);
+        anew = false;
         hold.drew(up ? `question ${asked}` : undefined, { ...(how.ms === undefined ? {} : { ms: how.ms }), ...(how.keys ? { keys: how.keys } : {}) });
     };
     const heard = (event: MouseEvent) => {
@@ -181,6 +185,7 @@ const played = (how: {
         ask() {
             asked++;
             up = true;
+            anew = true;
             draw();
         },
         draw(words) {
@@ -205,7 +210,8 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
     answersUp = undefined;
     document.getElementById("bar")?.remove();
     document.getElementById("ask")?.remove();
-    const [, word, long] = /^#(host-ask|outside-ask|block-offer|role-approve|role-layer|role-refused|page-ask|page-ask-live)(-long)?$/.exec(hash) ?? [];
+    document.getElementById("role-left")?.remove();
+    const [, word, long] = /^#(host-ask|outside-ask|block-offer|role-left|role-approve|role-layer|role-refused|page-ask|page-ask-live)(-long)?$/.exec(hash) ?? [];
     if (!word) return;
     const asker = long ? LONG_APP : SHORT_APP;
     if (word === "page-ask" || word === "page-ask-live") {
@@ -306,6 +312,25 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
                 const narrow = document.body.dataset.width === "narrow";
                 bar.replaceChildren(...(up ? blockOffer(el, blockWords(wide ? LONG_APP : SHORT_APP, narrow), narrow) : []));
                 bar.hidden = !up;
+            },
+        });
+        return;
+    }
+    if (word === "role-left") {
+        // (As main.ts `leftRole`: the notice is put over everything with the keys on its card; it goes at "OK".)
+        const words = (wide: boolean) => roleLeftWords(wide ? LONG_ACCOUNT : "Larimer LLC", wide ? "a-very-long-acct1" : "alice");
+        const { note, card, ok } = roleLeftNotice(el, words(!!long));
+        answersUp = played({
+            within: note,
+            long: !!long,
+            keys: { from: card, to: () => ok },
+            sizes: () => [card],
+            draw(up, wide, anew) {
+                card.children[0].textContent = words(wide);
+                if (!up) return void note.remove();
+                if (!note.isConnected) document.body.append(note);
+                // (Each notice that comes up has the keys on its card.)
+                if (anew) card.focus({ preventScroll: true });
             },
         });
         return;
