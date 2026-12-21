@@ -131,7 +131,14 @@ export type Market = {
 };
 /** `remaining`: in the token the side offers (a bid: quote; an ask: base). */
 export type Level = { side: Side; price: Price; remaining: Quantity };
-export type Trade = { seq: TradeSeq; side: Side; base: Quantity; quote: Quantity; time: Time };
+/**
+ * A row of a market's tape: a trade, or (`cover` true) A FORCED COVER, the exchange's own sale (`side` SELL, where the
+ * quote token was owed) or purchase (BUY, where the base was) of `base` to pay a loan down. A cover's `quote` over
+ * its `base` is the cover's own average price, the fee in it: no price the market reached. It is in no candle, no
+ * volume, no last price and no figure of the day (the plugin feeds none of them from it, and the page works none out
+ * of the tape). `seq`: the row's own number; the numbers of a tape have gaps.
+ */
+export type Trade = { seq: TradeSeq; side: Side; base: Quantity; quote: Quantity; time: Time; cover: boolean };
 /** `base`, `quote`: the volume. */
 export type Candle = { start: Time; open: Ratio; high: Ratio; low: Ratio; close: Ratio; base: Quantity; quote: Quantity };
 /**

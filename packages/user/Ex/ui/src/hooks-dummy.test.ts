@@ -336,6 +336,19 @@ describe("a quote says what the order takes", () => {
         expect([q4.base, q4.at_most, await fall(d, BTC, () => d.take(1, "SELL", 1_000_000n, floor, 0n))]).toEqual([1_000_000n, q4.base + q4.fee, q4.at_most]);
     });
 
+    it("the mock-up's forced cover is on the market's tape as the plugin says one: one marked row, the exchange's sale, at the cover's own second, of what was sold after its charge for what that paid back; the trades around it, the last price, the day's figures and the candles are what they are without it", async () => {
+        const d = dummy({ margin: "covered" }), plain = dummy({ margin: "long" }); // prettier-ignore
+        const tape = await now(d.trades(1, 100, null)), covers = tape.filter((row) => row.cover); // prettier-ignore
+        const line = rowsOf(await now(d.history(null, null, null, 50, null))).find((e) => e.what === "FORCED_COVER")!;
+        expect([covers.length, covers[0].side, covers[0].time, covers[0].quote, covers[0].base]).toEqual([1, "SELL", line.time, line.quote, line.base! - line.fee!]);
+        // (newest first, each row with a number of its own)
+        expect(tape.every((row, i) => i === 0 || (tape[i - 1].seq > row.seq && tape[i - 1].time >= row.time))).toBe(true);
+        expect(tape.filter((row) => !row.cover)).toEqual(await now(plain.trades(1, 100, null)));
+        const market = (await now(d.market(1)))!, without = (await now(plain.market(1)))!; // prettier-ignore
+        expect([market.last, market.prev_close, market.day]).toEqual([without.last, without.prev_close, without.day]);
+        expect(await now(d.candles(1, 3600, 50, null))).toEqual(await now(plain.candles(1, 3600, 50, null)));
+    });
+
     it("after the mock-up's forced cover a purchase in that market pays over the fee, as the plugin says a trade back: the surcharge is said apart and is INSIDE the fee, `at_most` holds both, and that is what the purchase takes and what its history line says it was charged; a sale there, a purchase in another market, and the same purchase where nothing was covered pay the fee alone", async () => {
         const worst = price("70000", "BUY"), buys = limit("BUY", "70000", 1_000_000n); // prettier-ignore
         const d = dummy({ margin: "covered" }), back = await now(d.quote(buys, 0n)), plain = await now(dummy({ margin: "long" }).quote(buys, 0n)); // prettier-ignore

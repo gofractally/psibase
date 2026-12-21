@@ -714,6 +714,16 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
     for (name, file, variables) in [
         ("positions-covered", "positions", json!({ "market": 1 })),
         (
+            "trades-cover",
+            "trades",
+            json!({ "market": 1, "last": 50, "before": null }),
+        ),
+        (
+            "markets-covered",
+            "markets",
+            json!({ "first": 100, "after": null }),
+        ),
+        (
             "history-cover",
             "history",
             json!({ "market": null, "what": null, "order": null, "last": 50, "before": null }),

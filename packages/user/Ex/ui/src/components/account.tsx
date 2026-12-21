@@ -8,7 +8,7 @@ import { about, amount, dayText, pct, shortStamp, stamp, timeText, units } from 
 import { carried, poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
 import { useLive, useSize } from "../lib/use";
-import { type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, prices, repaidAlone, stopWords, tokensAlike, usePage } from "../view";
+import { FORCED_COVER, type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, prices, repaidAlone, stopWords, tokensAlike, usePage } from "../view";
 import { Of, Pair, Tok } from "./token";
 import { PoolChart } from "./charts";
 import { RatioBar } from "./form";
@@ -385,7 +385,7 @@ function Lending(props: { orders: Order[]; extras: OrderExtra[]; marked: OrderId
 }
 
 // ---------------------------------------------------------------- history
-const WHAT: Record<string, string> = { DEPOSIT: "Deposit", WITHDRAW: "Withdraw", ENTER: "Enter pool", EXIT: "Exit pool", FORCED_COVER: "Forced cover" };
+const WHAT: Record<string, string> = { DEPOSIT: "Deposit", WITHDRAW: "Withdraw", ENTER: "Enter pool", EXIT: "Exit pool", FORCED_COVER };
 
 /**
  * FIRST the person's orders that rest: of each, what still rests and what is ready to collect, and nothing else (the

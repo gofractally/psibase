@@ -643,7 +643,8 @@ function PositionRow({ position, orders, extras, stops, open }: { position: Posi
                 {owes.entry && <div className="stat"><small>Entry price</small><b data-entry>{px.text(px.ratio(owes.entry))}</b></div>}
                 <div className="stat"><small>Price</small><b>{px.text(P)}</b></div>
                 {owes.at && <div className="stat"><small>Liq. price</small><Liq at={owes.at} later={owes.in_a_day} px={px} warn={st === "near"} mark={{ "data-liq": "" }} /></div>}
-                <div className="stat"><small>Collateral</small><b data-coll><Held held={position.held} market={m} /></b></div>
+                {/* (two tokens may be held: the cell is two columns wide, beside what is borrowed, and each amount keeps to one line) */}
+                <div className="stat wide"><small>Collateral</small><b data-coll><Held held={position.held} market={m} /></b></div>
                 <div className="stat wide"><small>Borrowed</small><Loan owed={owes.amount} day={owes.interest_day} token={t} m={m} ppm={owes.rate_ppm} rate stack mark={{ "data-borrowed": "" }} /></div>
                 {features.margin_stops && <div className="stat"><small>Stop loss</small><b data-sl>{sl ? px.text(px.ratio(sl.trigger)) : "—"}</b></div>}
                 {features.margin_stops && <div className="stat"><small>Take profit</small><b data-tp>{tp ? px.text(px.ratio(tp.trigger)) : "—"}</b></div>}

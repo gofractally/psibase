@@ -7,7 +7,7 @@ import type { LendingMarket, Level, MarginMarket, Market, Order, OrderExtra, Sta
 import { about, clock, fixed, pct, shortStamp, trim, units } from "../lib/num";
 import { levelBase } from "../lib/pool";
 import { useLive, useNarrow, useSize } from "../lib/use";
-import { marketsAlike, prices, tokenLabel, usePage } from "../view";
+import { FORCED_COVER, marketsAlike, prices, tokenLabel, usePage } from "../view";
 import { Pair, Tok } from "./token";
 import { DepthChart, PoolChart, PriceChart, ZOOMS, zoomName, zoomStep } from "./charts";
 
@@ -174,6 +174,13 @@ export function Book({ market, book, mine, onPick }: { market: Market; book: Lev
 }
 
 // ----------------------------------------------------------------- trades
+/**
+ * THE PAST TRADES, as the plugin's tape says them, newest first: every row it says, in its order (a row's number is
+ * its key and nothing else: the numbers have gaps). A FORCED COVER's row is marked in History's words; its colour is
+ * its side's, as the plugin says it (a sale where the quote token was owed, a purchase where the base was); its
+ * price is its own average. NOTHING ELSE ON THE PAGE IS WORKED OUT OF THESE ROWS: the last price, the day's figures
+ * and the candles are the plugin's own answers, which a cover is in none of.
+ */
 export function Trades({ market }: { market: Market }) {
     const { hooks } = usePage(), px = prices(market); // prettier-ignore
     const trades = useLive(`trades:${market.id}`, () => hooks.trades(market.id, 40, null)) ?? [];
@@ -183,10 +190,11 @@ export function Trades({ market }: { market: Market }) {
             <div className="cols"><span>Price</span><span>Amount</span><span>Time</span></div>
             <div id="traderows">
                 {trades.length ? trades.map((t) => (
-                    <div className="tr" key={String(t.seq)}>
+                    <div className={t.cover ? "tr cover" : "tr"} key={String(t.seq)} data-seq={String(t.seq)}>
                         <span className={t.side === "SELL" ? "down" : "up"}>{t.side === "SELL" ? "▼" : "▲"} {px.text(px.ratio(t))}</span>
                         <span>{trim(units(t.base, px.bp), 4)}</span>
                         <span className="dim">{clock(t.time)}</span>
+                        {t.cover && <span className="tag" data-cover>{FORCED_COVER}</span>}
                     </div>
                 )) : <div className="empty">No trades yet</div>}
             </div>

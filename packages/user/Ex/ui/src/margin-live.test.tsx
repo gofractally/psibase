@@ -9,7 +9,7 @@ import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Entry, ExHooks, Features, Market, MarginMarket, MoveQuote, Order, OrderInput, Position, Quote, Receipt, Refusal } from "./hooks";
+import type { Entry, ExHooks, Features, Market, MarginMarket, MoveQuote, Order, OrderInput, Position, Quote, Receipt, Refusal, Trade } from "./hooks";
 import { about, amount, units } from "./lib/num";
 import { quoteFloor } from "./lib/price";
 import { shape } from "./lib/shape";
@@ -897,6 +897,64 @@ describe("the history's lines of a margin account, in the terminal's words", () 
         // (the cover's own price, as a price of the market it is drawn in; no fee in the trade's column, where the charge is not a trade's fee)
         const row = document.querySelector('#hlines tr[data-what="FORCED_COVER"]')!;
         expect([isPrice(cells(row)[4], cover.avg!, listed!), cells(row)[5], row.querySelector(".tag")?.className]).toEqual([true, "—", "tag warn"]);
+    });
+});
+
+describe("a forced cover among the past trades, as the plugin says it", () => {
+    /**
+     * The page with a network's flags over the mock-up's first market (which stands for the play's: the same places of
+     * its two tokens), its tape the rows handed in; `tape`: the plugin says the tape anew. `lines`: the History's.
+     */
+    async function pageWith(first: Trade[], lines?: Entry[]) {
+        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=history");
+        vi.resetModules();
+        const { hooks } = await import("#hooks");
+        hooks.features = (handler) => (handler(LIVE), () => undefined);
+        let listed: Market | null = null;
+        hooks.market(1)((v) => (listed = v))();
+        const { base, quote } = listed!; // prettier-ignore
+        const here = (token: number | null) => (token === 1 ? base.id : token === 2 ? quote.id : token);
+        let push: (rows: Trade[]) => void = () => undefined;
+        hooks.trades = () => (handler) => ((push = handler), handler(first), () => undefined);
+        if (lines) hooks.history = () => (handler) => (handler(lines.map((e) => ({ ...e, token: here(e.token)!, loan_token: here(e.loan_token), fee_token: here(e.fee_token) }))), () => undefined);
+        const { App } = await import("./app");
+        document.body.innerHTML = '<div id="root"></div>';
+        root = createRoot(document.getElementById("root")!);
+        await act(async () => root!.render(<App />));
+        for (let i = 0; i < 100 && !document.querySelector(lines ? '#hlines tr[data-what="FORCED_COVER"]' : "#traderows .tr"); i++) await settle();
+        return { market: listed!, tape: (rows: Trade[]) => act(async () => push(rows)) };
+    }
+    const tape = said<Trade[]>("trades-cover", "trades"), at = tape.findIndex((t) => t.cover), cover = tape[at]; // prettier-ignore
+    const rows = () => [...document.querySelectorAll("#traderows .tr")];
+    const mark = (row: Element | undefined) => row?.querySelector("[data-cover]")?.textContent ?? null;
+    /** A row's first cell: its colour (the class), its arrow, and the price it writes. */
+    const priced = (row: Element) => [row.querySelector("span")!.className, row.querySelector("span")!.textContent![0], row.querySelector("span")!.textContent];
+
+    it("the row the plugin marks is marked in History's words and no other is; its colour is its side's (a sale's where the quote token was owed, a purchase's where the base was); its price is its own average; every row is drawn, in the plugin's order, whatever its number", async () => {
+        // (the premise: one cover among the play's trades, the exchange's own sale; the rows' numbers have gaps)
+        expect([tape.filter((t) => t.cover).length, cover.side, tape.some((t, i) => i > 0 && tape[i - 1].seq - t.seq !== 1n)]).toEqual([1, "SELL", true]);
+        const drawn = await pageWith(tape, said<Entry[]>("history-cover", "history"));
+        expect(rows().map((row) => row.getAttribute("data-seq"))).toEqual(tape.map((t) => String(t.seq)));
+        const word = document.querySelector('#hlines tr[data-what="FORCED_COVER"] .tag')?.textContent;
+        expect(word).toBe("Forced cover");
+        expect(rows().map(mark)).toEqual(tape.map((t) => (t.cover ? word : null)));
+        const [colour, arrow, price] = priced(rows()[at]);
+        expect([colour, arrow, isPrice(price, cover, drawn.market)]).toEqual(["down", "▼", true]);
+        // (a short's cover: the exchange bought the base token back, and the plugin says BUY)
+        await drawn.tape(tape.map((t) => (t.cover ? { ...t, side: "BUY" } : t)));
+        expect([...priced(rows()[at]).slice(0, 2), mark(rows()[at])]).toEqual(["up", "▲", word]);
+    });
+
+    it("a cover's row moves nothing else on the page: with a cover as the newest row of the tape, at three times the market's price, the strip (the last price, the day's change, high, low and volume), the chart and the book's last price are what they were without it", async () => {
+        const trades = tape.filter((t) => !t.cover);
+        const drawn = await pageWith(trades);
+        const panels = () => ["#strip", "#chart", "#book"].map((panel) => text(panel));
+        const before = panels();
+        expect([before.every((said) => (said ?? "").length > 20), isPrice(text("#last"), drawn.market.last!, drawn.market), rows().length]).toEqual([true, true, trades.length]);
+        await drawn.tape([{ ...cover, seq: trades[0].seq + 7n, time: trades[0].time + 1, quote: cover.quote * 3n }, ...trades]);
+        expect([rows().length, mark(rows()[0])]).toEqual([trades.length + 1, "Forced cover"]);
+        expect(panels()).toEqual(before);
+        expect(isPrice(text("#last"), drawn.market.last!, drawn.market)).toBe(true);
     });
 });
 
