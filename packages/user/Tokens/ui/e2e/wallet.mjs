@@ -82,6 +82,32 @@ const PHONE = { width: 390, height: 844 };
 const sized = /^(\d+)x(\d+)$/.exec(process.env.VIEW ?? "");
 const VIEW = sized ? { width: Number(sized[1]), height: Number(sized[2]) } : process.env.VIEW === "phone" ? PHONE : DESK;
 const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
+/**
+ * Whether a page's text shows `secret`. A memo counts wherever it is. A FIGURE ("100", "1,250.5") counts only where
+ * it stands as a number of its own (alone, or with nothing but zeros after its point), and never inside one of the
+ * chain's own addresses. The sign-in page prints the chain's host name, and a gate's chain was once named from the
+ * time (gate21003420.localhost): "100" was found in it and taken for A's balance. So the chain's addresses are
+ * taken out of the text first, and a figure inside a longer number or a word is no finding.
+ */
+const QUOTED = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const CHAIN_ADDRESS = new RegExp(`[\\w.-]*${QUOTED(root.split(":")[0])}(:\\d+)?[^\\s"']*`, "g");
+const shows = (text, secret) => {
+    if (!/^[\d.,]*\d[\d.,]*$/.test(secret)) return text.includes(secret);
+    return new RegExp(`(?<!\\w|\\d[.,])${QUOTED(secret)}(?:\\.0+)?(?!\\w|[.,]\\d)`).test(text.replace(CHAIN_ADDRESS, " "));
+};
+// (Held to its own cases at every start: a rule that found nothing would make every signed-out check pass.)
+for (const [text, secret, want] of [
+    ["Balance 100 psi", "100", true],
+    ["100.0000 psi", "100", true],
+    ["-100", "100", true],
+    ["paid 1,250.5.", "1,250.5", true],
+    ["gate21003420.localhost", "100", false],
+    [`Sign in to home.${root}/@tokens/100`, "100", false],
+    ["2,100.50", "100", false],
+    ["100.25", "100", false],
+    ["lunch on friday, again", "lunch on friday", true],
+])
+    if (shows(text, secret) !== want) throw new Error(`the walk's own rule is wrong: "${secret}" in "${text}" should ${want ? "" : "not "}be a finding`);
 // The command line, for what no page does: the set-up (the network's
 // token, fuel for the two accounts) and the custodian's steps. Without it
 // the script does not start (PSIBASE, CHAIN_DIR: chain-cli.mjs).
@@ -2215,7 +2241,7 @@ const stillShown = async (tab, who, secrets) => {
     // (As rendered: the wallet's headings are drawn in capitals, so the comparison ignores case.)
     const heading = /your tokens|waiting for you/i.exec(text);
     if (heading) return `the heading "${heading[0]}"`;
-    const secret = secrets.find((x) => text.includes(x));
+    const secret = secrets.find((x) => shows(text, x));
     if (secret) return `"${secret}"`;
     if (at.host === `supervisor.${root}` && at.pathname === "/sign-in.html") return "";
     if (at.host === `home.${root}`) {
@@ -2255,7 +2281,7 @@ await step("3g.1", "a visitor who is not signed in is given no private data", nu
     await page.waitForTimeout(1500);
     const { text } = await readTab(page);
     for (const secret of [B, A, "lunch on friday", amount(bal.b)])
-        if (text.includes(secret)) throw new Error(`a signed-out page shows "${secret}"`);
+        if (shows(text, secret)) throw new Error(`a signed-out page shows "${secret}"`);
     await page.screenshot({ path: `${shots}/${String(++shotNo).padStart(2, "0")}-V-signed-out.png`, fullPage: true });
     const w = await askService(`{ mine(user: "${B}") { edges { node { tokenId amount } } } }`);
     const h = await askService(`{ history(user: "${B}") { edges { node { transfer { amount memo } } } } }`);
