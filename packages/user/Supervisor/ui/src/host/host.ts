@@ -489,6 +489,11 @@ export const SHORT_ROW = 8;
  * the text and the service's schema: it tells no more apart.)
  */
 export const sameAs = (request: { content_type: string; body: string }): string => `${request.content_type}\n${request.body}`;
+/**
+ * WHY a page is told "not live" while a subscription of its app's is held (`saysHeld`), in the words a page puts
+ * after its own ("What is shown is not being kept current: ...").
+ */
+export const HELD_REASON = "updates are on hold until your next action here";
 /** Whether a subscription was answered and has been kept since for `KEPT_MS`. */
 export const keptLong = (sub: { head: boolean; at?: number }, now: number): boolean => !sub.head && sub.at !== undefined && now - sub.at >= KEPT_MS;
 
@@ -624,6 +629,16 @@ export class ClientHost {
      * of it (`cancelled`), or the host ends: an app holds at most what its plugin has open, and nothing is scheduled.
      */
     private held = new Map<number, { app: string; pass: () => void }>();
+    /**
+     * THE SUBSCRIPTIONS THAT WERE HELD, ARE PASSED ON AND ARE NOT ANSWERED YET (the call → its app): from the moment
+     * that passed one on (`passOn`) until the host answers its call, with the node's answer or with a failure
+     * (`answer`), or its plugin lets go of it. Nothing of the app is followed until then: `saysHeld`.
+     */
+    private passedOn = new Map<number, string>();
+    /** The apps whose pages were last told that a subscription of theirs is held (`saysHeld`). */
+    private saidHeld = new Set<string>();
+    /** How deep in `process` this host is: what `saysHeld` tells is told when the turn is over, once. */
+    private depth = 0;
     /** The network's name and the block it is as of: asked once, and again after the socket is made again. */
     private network: Promise<{ name: string; block: number }> | undefined;
     /** (Without the vault's door: it is `ownDoor`, and a plugin's call has it from `keysFor` alone.) */
@@ -765,7 +780,7 @@ export class ClientHost {
                 });
             this.unstarted.delete(channel);
             this.broker!.listen(channel.app);
-            channel.send({ kind: "state", state: this.stateFor(channel.app, true) });
+            channel.send({ kind: "state", state: this.stateTo(channel) });
         }, (e) => {
             if (mine()) this.unstarted.add(channel);
             // The plugin could not be started (its file could not be had, or it
@@ -1027,6 +1042,8 @@ export class ClientHost {
         this.socket?.stop();
         // (The subscriptions that are held are dropped: no moment passes one on after this.)
         this.held.clear();
+        this.passedOn.clear();
+        this.saidHeld.clear();
         this.deps.clearTimeout(this.timer);
         for (const { channel, id, live } of this.open.values())
             channel.send(live ? { kind: "live-end", id, message: "the session ended" } : { kind: "reply", id, ok: false, source: "host", code: "session-ended", message: "the session ended" });
@@ -1133,7 +1150,63 @@ export class ClientHost {
         return { ...base, ...this.socketWord() };
     }
 
+    /**
+     * WHAT A CHANNEL WHOSE APP'S PLUGIN RUNS IS TOLD: the socket's word; and A PAGE of an app of which a subscription
+     * is held, where the socket's word is "live", that what it shows is NOT LIVE (`saysHeld`).
+     */
+    private stateTo(channel: Channel): HostState {
+        const state = this.stateFor(channel.app, true);
+        return state.status === "live" && channel.page === true && this.quiet().has(channel.app) ? { ...state, status: "not live", reason: HELD_REASON } : state;
+    }
+
+    /** The apps of which a subscription is held, or was held and is not answered yet (`saysHeld`). None for a guest. */
+    private quiet(): Set<string> {
+        return new Set(this.deps.user ? [...Array.from(this.held.values(), (held) => held.app), ...this.passedOn.values()] : []);
+    }
+
+    /**
+     * A HELD SUBSCRIPTION IS SAID, NOT KEPT SILENT. While a subscription of an app's is held (`due`) nothing of the
+     * app is followed: what its plugin holds is as of its last answer, and nobody asks for more until a person's
+     * moment. The plugin is told nothing new (its call stays open), so a page that shows what its plugin says went
+     * on saying that it is live (seen on a node, 2026-12-21: an exchange's page, for a minute, while nothing was
+     * asked for it). So THE HOST SAYS IT, in the state it tells the app's PAGES: "not live", with `HELD_REASON`,
+     * from the hold until the subscription is passed on AND ANSWERED (`passedOn`: until its answer nothing is
+     * followed yet; one the node refuses again is held again, and nothing new is said); then "live" again.
+     *   - A page is told when that CHANGED for its app, once: this is called wherever it may have, and tells at the
+     *     end of the host's turn (`depth`), so a subscription let go of and another held in one turn say nothing.
+     *   - ONLY PAGES (`Channel.page`), not the dock's own channel to an app's plugin: the dock takes "not live"
+     *     there for a host that lost the network (it ends that channel's live queries and shows what it had, without
+     *     the reason and the "Try again" of a query that failed). A held subscription is not that.
+     *   - NOT A GUEST'S: nothing of a service is followed for a guest at all, and its plugin was told so
+     *     (`not-signed-in`).
+     *   - While the socket's own word is not "live", that word is what a page was told and is told (`stateTo`).
+     * No timer is set for it: it is said when it happens, at a hold, a moment, an answer or a let-go.
+     */
+    private saysHeld() {
+        if (this.depth > 0 || (this.held.size === 0 && this.passedOn.size === 0 && this.saidHeld.size === 0)) return;
+        const quiet = this.quiet();
+        for (const app of new Set([...quiet, ...this.saidHeld])) {
+            if (quiet.has(app) === this.saidHeld.has(app)) continue;
+            if (quiet.has(app)) this.saidHeld.add(app);
+            else this.saidHeld.delete(app);
+            if (this.socketWord().status !== "live") continue;
+            for (const channel of this.channels)
+                if (channel.app === app && channel.page === true && this.plugins.has(app)) channel.send({ kind: "state", state: this.stateTo(channel) });
+        }
+    }
+
+    /** An outcome of the broker's is carried out (`carryOut`); what the turn changed for pages is told when it is over (`saysHeld`). */
     private process(outcome: Outcome) {
+        ++this.depth;
+        try {
+            this.carryOut(outcome);
+        } finally {
+            --this.depth;
+        }
+        this.saysHeld();
+    }
+
+    private carryOut(outcome: Outcome) {
         for (const line of outcome.log) this.deps.log(`[broker] ${line}`);
         // BEFORE THIS OUTCOME'S REPLIES ARE ANSWERED: which requests ended because another app's plugin asked for
         // its view and was not shown. The broker hands out that plugin's `present` (a notification) and the asking
@@ -1272,7 +1345,10 @@ export class ClientHost {
     private burstReset: unknown;
     private answer(id: number, method: "ok" | "next" | "error", json: string) {
         const give = () => {
-            if (!this.ended) this.process(this.broker!.hostReply(id, method, json, this.deps.now()));
+            if (this.ended) return;
+            // (A subscription that was held and passed on is answered now, or failed: `saysHeld`, when this turn is over.)
+            this.passedOn.delete(id);
+            this.process(this.broker!.hostReply(id, method, json, this.deps.now()));
         };
         if (this.burstReset === undefined)
             this.burstReset = this.deps.setTimeout(() => {
@@ -1316,8 +1392,10 @@ export class ClientHost {
         // here, before the arguments are looked at. (Looked at after them it was never heard: a subscription a
         // plugin dropped stayed open on the node's socket, and nothing counted it: `letGo`.)
         if (call.method === "cancelled") {
-            // (One that is HELD was not asked for, and now never is: `due`.)
+            // (One that is HELD was not asked for, and now never is: `due`. One that was passed on and is not answered
+            // is waited for no more. What that changes for the app's pages is told when this turn is over: `saysHeld`.)
             this.held.delete(id);
+            this.passedOn.delete(id);
             for (const [sub, entry] of this.subs)
                 if (entry.call === id) {
                     this.subs.delete(sub);
@@ -2562,7 +2640,7 @@ export class ClientHost {
                     if (now.status === before.status && now.reason === before.reason) return;
                     for (const channel of this.channels)
                         if (this.plugins.has(channel.app))
-                            channel.send({ kind: "state", state: this.stateFor(channel.app, true) });
+                            channel.send({ kind: "state", state: this.stateTo(channel) });
                 },
                 head: (block) => {
                     this.head = block;
@@ -2725,8 +2803,10 @@ export class ClientHost {
      */
     private due(call: HostCall, request: string, pass: () => void) {
         const failed = this.failedSubs.get(call.app);
-        if (failed && !failed.passed && (failed.same === undefined || failed.same.has(request))) this.held.set(call.id, { app: call.app, pass });
-        else pass();
+        if (failed && !failed.passed && (failed.same === undefined || failed.same.has(request))) {
+            this.held.set(call.id, { app: call.app, pass });
+            this.saysHeld();
+        } else pass();
     }
 
     /**
@@ -2743,7 +2823,13 @@ export class ClientHost {
             failed.passed = true;
         }
         // (Those held NOW, each if it still is when its turn comes: a plugin that is answered may let go of another in the same turn.)
-        for (const [id, held] of [...this.held]) if (held.app === app && this.held.delete(id)) held.pass();
+        // (Each is not answered yet, and nothing of the app is followed until it is: `passedOn`, `saysHeld`.)
+        for (const [id, held] of [...this.held])
+            if (held.app === app && this.held.delete(id)) {
+                this.passedOn.set(id, app);
+                held.pass();
+            }
+        this.saysHeld();
     }
 
     private subscribe(call: HostCall, request: { content_type: string; body: string }) {

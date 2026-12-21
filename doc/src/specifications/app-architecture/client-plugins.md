@@ -2031,7 +2031,13 @@ tests):
   eighth short-lived one in a row (`SHORT_ROW`) holds the app's next ones whatever they
   ask; one that was kept for a second ends the row. A replacement by a query not yet let go
   of in the row does not lengthen the wait: the same query asked again, and the first hold
-  at the bound, wait 2 s. The terminal host does not tell a replacement from a failure yet:
+  at the bound, wait 2 s. WHILE one is held the browser host SAYS SO, for the plugin is told
+  nothing new and its page would go on saying it is live: it tells that app's pages the
+  state "not live", with the reason in words, from the hold until the subscription is passed
+  on AND answered, then "live" again; each change once. Not the dock's own channel to the
+  app's plugin (there "not live" is a host that lost the network), and not a guest's page;
+  and while the socket's own word is not "live", that word is what a page is told.
+  The terminal host does not tell a replacement from a failure yet:
   there every subscription let go of before its answer, or within 2 s of it, delays the
   app's next one by its schedule, whatever that asks.
   A stream a plugin lets go of is cancelled at the node (`cancel`).
