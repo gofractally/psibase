@@ -48,6 +48,9 @@ import {
     welcome,
 } from "./signin-lib.mjs";
 
+// (The wallet's page wherever it is: an app is used in Home, in Home's frame of it.)
+import { appIn } from "../../../Home/ui/e2e/in-home.mjs";
+
 const tokensE2e = process.env.TOKENS_E2E ?? new URL("./", import.meta.url).href;
 const { claimWelcome } = await import(new URL("welcome.mjs", tokensE2e).href);
 
@@ -476,21 +479,24 @@ const handOver = async (p, name, password) => {
     }
 };
 /** A transfer of 1 from the wallet's Send form; what the page says a few seconds later. */
+// (MENDED BY READING, NOT RUN, 2026-12-20: the wallet's page is driven wherever it is, in Home's frame of it where an
+// app is used in Home, or as the tab itself. `page.url()` is then the wallet's own address in either place.)
 const sendOne = async (p) => {
-    await p.page.goto(`${S}://${wallet}.${root}/send`);
-    await p.page.waitForSelector("#send-to", { timeout: T });
-    await p.page.fill("#send-to", "prod");
-    await p.page.fill("#send-amount", "1");
-    await p.page.waitForSelector('form button[type="submit"]:not([disabled])', { timeout: T });
+    const page = appIn(p.page, wallet, root).asPage();
+    await page.goto(`${S}://${wallet}.${root}/send`);
+    await page.waitForSelector("#send-to", { timeout: T });
+    await page.fill("#send-to", "prod");
+    await page.fill("#send-amount", "1");
+    await page.waitForSelector('form button[type="submit"]:not([disabled])', { timeout: T });
     p.log.length = 0;
-    await p.page.click('form button[type="submit"]');
+    await page.click('form button[type="submit"]');
     for (const end = Date.now() + 20000; Date.now() < end; ) {
-        const now = await text(p.page);
+        const now = await text(page);
         if (/Could not send/.test(now)) return { sent: false, said: now.slice(now.indexOf("Could not send")).slice(0, 220) };
-        if (new URL(p.page.url()).pathname.startsWith("/token/")) return { sent: true, said: "" };
-        await p.page.waitForTimeout(200);
+        if (new URL(page.url()).pathname.startsWith("/token/")) return { sent: true, said: "" };
+        await page.waitForTimeout(200);
     }
-    return { sent: false, said: `(neither sent nor refused in 20 s) ${(await text(p.page)).slice(-200)}` };
+    return { sent: false, said: `(neither sent nor refused in 20 s) ${(await text(page)).slice(-200)}` };
 };
 
 /**
@@ -569,41 +575,60 @@ await step(c, `the signing key is replaced on the other device again, so that th
 });
 
 let told = "";
-await step(c, `in the first browser, NOT signed out: a transfer in the open wallet is not sent; the visitor is taken through ${C}'s passkey, the vault takes the PRESENT key, and they are told why (the key was changed on another device), that the transfer was not sent and that it can be done again`, async (page) => {
+// MENDED BY READING, NOT RUN (2026-12-20; gofractally/psibase#2905). Until then the walk stopped here at a named gap:
+// the supervisor's frame said PSIBASE_SIGN_IN_REQUIRED and nobody above it listened, so the visitor stayed on the
+// wallet's /send with "needs-user: no key for ...". The flow as it goes now, and WHAT A RUN ON A NODE MUST SHOW:
+//   1. The wallet is open IN HOME (the tab at home.<network>/@<wallet>/send, the wallet's page in Home's frame), and
+//      the press on its Send is made there.
+//   2. The wallet's page is answered as before (its "needs-user: no key for ..." line), and nothing is posted to it.
+//   3. The supervisor's frame under Home says PSIBASE_SIGN_IN_REQUIRED to Home's page; HOME takes the tab, once, to
+//      supervisor.<network>/sign-in.html?app=home&path=/@<wallet>/send&refresh=1&asked=1 (Home ui/src/sign-in-again.ts).
+//   4. The sign-in page reads the frame's note, asks for the account's passkey ONCE on the vault's page, the vault
+//      takes the PRESENT key, and the page says why, that the transfer was not sent, and that it can be done again.
+//   5. Its button brings the tab back to THE SAME PLACE IN HOME: home.<network>/@<wallet>/send, the wallet's /send in
+//      Home's frame. Home takes the tab nowhere by itself after that (the next step: sent, the passkey not asked for).
+await step(c, `in the first browser, NOT signed out: a transfer in the wallet, open in Home, is not sent; Home takes the tab through ${C}'s passkey, the vault takes the PRESENT key, they are told why (the key was changed on another device), that the transfer was not sent and that it can be done again, and they are brought back to the wallet's same place in Home`, async (tab) => {
+    const page = appIn(tab, wallet, root).asPage();
+    const inHome = () => {
+        const at = new URL(tab.url());
+        return at.host === `home.${root}` && at.pathname === `/@${wallet}/send`;
+    };
     await page.goto(`${S}://${wallet}.${root}/send`);
     await page.waitForSelector("#send-to", { timeout: T });
+    check(inHome(), `the wallet is not open in Home at its /send: the tab is at ${tab.url()}`);
     await page.fill("#send-to", "prod");
     await page.fill("#send-amount", "1");
     await page.waitForSelector('form button[type="submit"]:not([disabled])', { timeout: T });
     c.log.length = 0;
     c.visited.length = 0;
     await page.click('form button[type="submit"]');
-    // The wallet's page is sent to the sign-in page, which asks for the
-    // account's passkey (and, for this passkey, its password) on the
-    // vault's page, and then says what happened.
-    // A KNOWN GAP STOPS THE WALK HERE, NAMED (2026-12-13; not this walk's to bless, and the steps below stay as
-    // they are): the supervisor's frame says PSIBASE_SIGN_IN_REQUIRED to the page and fails the call with
-    // "needs-user: no key for …", but only common-lib's legacy `Supervisor` class listens for that message. The
-    // wallet is on the client-plugin channel, which has no listener for it: the visitor stays on /send.
+    // The wallet's page is told "needs-user: no key for ..." and stays as it is. Home, told by the supervisor's frame
+    // under it, takes the tab to the sign-in page, which asks for the account's passkey (and, for this passkey, its
+    // password) on the vault's page, and then says what happened.
     const pressed = Date.now();
     await withPassword(c, c.password, async () => {
-        if (await visible(page, "#view-done:not([hidden]) #done-go:not([hidden])")) return true;
-        if (Date.now() - pressed > 15000 && new URL(page.url()).host === `${wallet}.${root}` && c.log.some((l) => l.includes("needs-user: no key for")))
-            throw new Error("KNOWN GAP: PSIBASE_SIGN_IN_REQUIRED has no listener on the client-plugin channel (common-lib client-plugin.ts / account.ts): the wallet's page was told \"needs-user: no key for the account\" and the visitor was NOT taken to the sign-in page. The steps after this one were not run");
+        if (await visible(tab, "#view-done:not([hidden]) #done-go:not([hidden])")) return true;
+        if (Date.now() - pressed > 15000 && new URL(tab.url()).host === `home.${root}` && c.log.some((l) => l.includes("needs-user: no key for")))
+            throw new Error("Home did not take the tab to the sign-in page (gofractally/psibase#2905): the wallet's page was told \"needs-user: no key for the account\" and the tab is still Home's. The steps after this one were not run");
         return false;
     });
-    told = (await page.locator("#done-detail").innerText()).trim();
-    check(new URL(page.url()).host === `supervisor.${root}`, `the visitor is at ${page.url()}`);
+    told = (await tab.locator("#done-detail").innerText()).trim();
+    const round = new URL(tab.url());
+    check(round.host === `supervisor.${root}` && round.pathname === "/sign-in.html", `the visitor is at ${tab.url()}`);
+    // (The round is Home's own, back to the wallet's same place in Home.)
+    check(round.searchParams.get("app") === "home" && round.searchParams.get("path") === `/@${wallet}/send`, `the round comes back to ${round.searchParams.get("app")} at ${round.searchParams.get("path")}`);
     check(told.includes(`${C}'s signing key was changed on another device`) && told.includes("was not sent") && told.includes("do it again"), `the page says: ${told}`);
     const now = await chainKey(c, C);
     const kept = await vaultKeys(c);
     check(kept.length === 1 && kept[0].account === C && xOf(kept[0].id) === xOf(now.key), `the vault keeps ${JSON.stringify(kept)}`);
     const did = hopped(c);
     check(did.get === 1 && did.create === 0, `the passkey: ${JSON.stringify(did)}`);
-    const button = (await page.locator("#done-go").innerText()).trim();
-    await page.click("#done-go");
-    await page.waitForURL((u) => u.host === `${wallet}.${root}`, { timeout: T });
-    return `"${told}" [${button}]; passkey used ${did.get} time(s); the vault keeps signing key #${now.seq}`;
+    const button = (await tab.locator("#done-go").innerText()).trim();
+    await tab.click("#done-go");
+    // (Back in Home, the wallet's /send drawn in Home's frame: `page.waitForURL` is of the wallet's own address there.)
+    await page.waitForURL((u) => u.host === `${wallet}.${root}` && u.pathname === "/send", { timeout: T });
+    check(inHome(), `the tab came back to ${tab.url()}, not to the wallet's /send in Home`);
+    return `"${told}" [${button}]; passkey used ${did.get} time(s); the vault keeps signing key #${now.seq}; back at ${new URL(tab.url()).pathname}`;
 });
 
 await step(c, "done again, the transfer goes through, and the passkey is not asked for", async () => {

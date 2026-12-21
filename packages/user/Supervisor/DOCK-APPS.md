@@ -229,8 +229,31 @@ try {
 ```
 
 (`Supervisor/ui/src/host/host-sign-in-again.test.ts` holds what the page is
-answered. That Home hears "sign in again" and leads to the passkey itself is
-gofractally/psibase#2905.)
+answered.)
+
+FOR THE FIRST OF THESE, HOME TAKES THE PERSON TO THEIR PASSKEY ITSELF, AND
+BACK (gofractally/psibase#2905). Your page does nothing for it: it is
+answered the sentence as above, hears nothing more, and is loaded anew at the
+same place when they come back; what they were doing was not sent, and the
+same press does it again. What happens above your page:
+
+- The supervisor's frame tells the page above it that this device cannot act
+  for the account (`PSIBASE_SIGN_IN_REQUIRED`): the vault is locked, it keeps
+  no key the network takes, or the node refused the frame for want of a
+  session. It says so for each failure. It does NOT say so for a transaction
+  sent in the background: nobody pressed for that one.
+- Home hears it only from the frame Home itself made, by its window and the
+  supervisor's origin; from an app's frame it leads nowhere. With an app in
+  front, Home takes the tab to the sign-in page's round for this and back to
+  the same app and path. At Home's own page nobody is taken anywhere.
+- One round at a time, and once for a place unless the person pressed: back
+  at the place it led from, within ten minutes, Home leads again only where
+  the browser says the person pressed something a moment ago. What a page
+  asks by itself as it loads cannot send the tab round and round.
+
+(`Home/ui/src/sign-in-again.ts` is the rule, `sign-in-again.test.ts` beside
+it holds it; `Supervisor/ui/src/sign-in-required.test.ts` holds what the
+frame says.)
 
 ## 6. Being asked (the owning side) — there
 
