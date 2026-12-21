@@ -575,15 +575,22 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
     // balance 200 in the inviter's favor, the newcomer's own limit 0.
     assert_eq!(w.favor(INVITER, newcomer), (FAVOR_200 as i64, FAVOR_200, 0));
     let line = w.line(INVITER, newcomer).unwrap();
+    // The invite is the inviter's act: its side passes favors on. The
+    // newcomer's side is not set by it, and passes nothing on.
+    let (of_inviter, of_newcomer) = if line.low == INVITER {
+        (line.low_forward, line.high_forward)
+    } else {
+        (line.high_forward, line.low_forward)
+    };
     assert_eq!(
         (
             line.low_fee,
             line.high_fee,
-            line.low_forward,
-            line.high_forward,
+            of_inviter,
+            of_newcomer,
             line.revision
         ),
-        (0, 0, true, true, 1)
+        (0, 0, true, false, 1)
     );
 
     // What became of it, for anybody: that it was used, and not by whom
@@ -1875,26 +1882,38 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
         w.line(INVITER, newcomer).map(|line| line.unit),
         Some(Unit(1002))
     );
-    let tie = |peer: &str, figures: [u64; 6]| {
+    // `passing`: whether you pass favors on toward them, and they toward you.
+    let tie_passing = |peer: &str, figures: [u64; 6], passing: [bool; 2]| {
         let figures = figures.map(|psi| psi * P);
         json!({
             "peer": peer, "unit": 1002,
             "shownToYou": figures[0], "shownByYou": figures[1], "youExtend": figures[2], "theyExtend": figures[3],
             "canFlowToYou": figures[4], "canFlowToThem": figures[5],
-            "yourFeePpm": 0, "theirFeePpm": 0, "yourForwarding": true, "theirForwarding": true,
+            "yourFeePpm": 0, "theirFeePpm": 0, "yourForwarding": passing[0], "theirForwarding": passing[1],
         })
     };
+    // Once both have set their own side.
+    let tie = |peer: &str, figures: [u64; 6]| tie_passing(peer, figures, [true, true]);
 
     // (a) BOTH list the other with the five figures, and both histories
     // show the invite's entry, as an invite's.
     let (as_inviter, as_newcomer) = (w.session(INVITER, None), w.session(newcomer, Some(&active)));
     assert_eq!(
         ask(&as_newcomer, &people)["people"]["nodes"],
-        json!([tie("dantheman", [200, 0, 0, 200, 0, 200])])
+        // The newcomer has not set its own side: it passes nothing on.
+        json!([tie_passing(
+            "dantheman",
+            [200, 0, 0, 200, 0, 200],
+            [false, true]
+        )])
     );
     assert_eq!(
         ask(&as_inviter, &people)["people"]["nodes"],
-        json!([tie("newcomer", [0, 200, 200, 0, 200, 0])])
+        json!([tie_passing(
+            "newcomer",
+            [0, 200, 200, 0, 200, 0],
+            [true, false]
+        )])
     );
     assert_eq!(
         ask(&as_newcomer, history)["history"]["nodes"],

@@ -25,8 +25,10 @@ type Query {
   """
   history(first: Int): History
   """
-  The requests you made, by name. It fails with `not-signed-in` if
-  nobody is signed in.
+  The requests you made that the chain lists, by name: one is
+  listed while it can be used, and after it ran out until you
+  withdraw it. One that was used or withdrawn is not listed. It
+  fails with `not-signed-in` if nobody is signed in.
   """
   requests: Requests
 }
@@ -103,8 +105,9 @@ type History {
 "Something that was recorded for you."
 type Entry {
   """
-  The record's number: the same for everybody one record is about.
-  0 while the chain has not yet said it (`pending`).
+  The entry's number: your own, counted up from 1 in the order your
+  entries were made. Somebody else's entry of the same favor has
+  another number. 0 while the chain has not yet said it (`pending`).
   """
   id: UInt64!
   """
@@ -113,7 +116,7 @@ type Entry {
   of you (`from`, `to`). 4: you recorded that `peer` returned a
   favor. 5: `peer` recorded that you returned a favor. 6: your
   inviter's favor, what your account began with. 7: the favor you
-  showed an account you invited. 0: a kind this plugin does not name.
+  showed an account you invited. It is one of these seven.
   """
   kind: Int!
   "The unit's code."
@@ -149,7 +152,7 @@ type Entry {
 
 "The requests you made."
 type Requests {
-  "By name."
+  "By name: those the chain lists."
   rows: [Request!]!
   "You made more requests than are given here."
   more: Boolean!
@@ -157,7 +160,10 @@ type Requests {
 
 """
 A request you made: whoever holds its secret may record a favor you
-showed them against it, once, until it runs out.
+showed them against it, once, until it runs out. It is listed while it
+can be used, and after it ran out until you withdraw it. One that was
+used or withdrawn is not listed: the chain deletes it, and what is left
+of a used one is the favor's entry in `history`.
 """
 type Request {
   "Its name: the SHA-256 of its secret, 32 bytes."
@@ -170,16 +176,15 @@ type Request {
   expiresAt: Int!
   "The one account it is for; empty: whoever holds the secret."
   from: String!
-  "A favor was recorded against it: it cannot be used again."
-  used: Boolean!
-  "You withdrew it."
-  revoked: Boolean!
   """
-  Its secret (32 bytes), if this device made the request and it is
-  neither used nor withdrawn; empty otherwise. What the other person
-  is given.
+  Its secret (32 bytes), if this device made the request and still
+  keeps it; empty otherwise. What the other person is given.
   """
   secret: [Int!]!
-  "You made or withdrew it here and the chain has not yet said so."
+  """
+  You made it here and the chain has not yet said so. (One you
+  withdrew here is not listed from then on; the answer is marked
+  pending until the chain has said so.)
+  """
   pending: Boolean!
 }

@@ -9,7 +9,10 @@
 //! newest part of its history. An account is held by its NUMBER, a unit
 //! by its code, an amount as a whole number, a request by its 32 bytes.
 //! The chain's time is not held: it changes with every block and no event
-//! says it.
+//! says it. It is ASKED FOR WITH THE REQUESTS, in the same query, each
+//! time they are read from the node, and used once: the secrets this
+//! device keeps of requests that have run out by it are erased
+//! (`crate::Kept`). The device's clock is never asked.
 //!
 //! HOW IT LEARNS OF A CHANGE.
 //! - A part is READ from the node when a query first selects it, whole
@@ -326,6 +329,20 @@ async fn ask(fields: String) -> Result<(serde_json::Value, Option<u32>)> {
     Ok((answers::data(&read.body)?, block))
 }
 
+/// The entries of a page of the history, as they are held: all of them.
+/// An entry that is none of Favor's is the read's failure, never left out
+/// of the page.
+fn entries(
+    read: &pcp::Connection<api::Entry>,
+    names: &mut Vec<(u64, String)>,
+) -> Result<Vec<Entry>> {
+    read.edges
+        .iter()
+        .map(|edge| entry_held(&edge.node, names))
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|why| Error::new(format!("the favor service's answer, history: {why}")))
+}
+
 /// Reads `parts` whole from the node, and the history as deep as `depth`
 /// where only that is wanted (`deeper`). Whether anything held changed.
 async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result<bool> {
@@ -347,17 +364,30 @@ async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result
     let page = |first: usize| pcp::Page::first(first as u32);
     if !parts.is_empty() {
         // The first page of every part, in one request: of one block.
+        // The requests are asked for WITH THE CHAIN'S OWN TIME at that
+        // block (`settings`' `serverTime`, in the one `settings` field
+        // the query has).
+        let with_time = parts.contains(&Part::Requests);
         let mut fields = Vec::new();
         for part in parts {
-            fields.push(match part {
-                Part::Ties => answers::people(&page(ROWS)),
-                Part::Settings => "settings { requestOnly routingReady }".to_string(),
-                Part::Requests => answers::requests(&page(ROWS)),
-                Part::History => answers::history(&page(ROWS)),
-            });
+            match part {
+                Part::Ties => fields.push(answers::people(&page(ROWS))),
+                Part::Settings if with_time => {}
+                Part::Settings => fields.push("settings { requestOnly routingReady }".to_string()),
+                Part::Requests => fields.push(answers::requests_at_the_chains_time(&page(ROWS))),
+                Part::History => fields.push(answers::history(&page(ROWS))),
+            }
         }
         let (data, block) = ask(fields.join(" ")).await?;
         note(block);
+        if with_time {
+            // A secret that opens nothing any more is not kept: by the
+            // time of the answer the requests are read from, whether or
+            // not the chain lists the request, and by nothing else (see
+            // `crate::Kept`). Before anything of this answer is held: a
+            // read whose erasing failed is made again.
+            crate::forget_run_out(answers::the_settings(&data)?.server_time).await?;
+        }
         for part in parts {
             match part {
                 Part::Ties => {
@@ -425,11 +455,7 @@ async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result
                 Part::History => {
                     let read = answers::history_of(&data, 0)?;
                     brought.push(Brought::History {
-                        rows: read
-                            .edges
-                            .iter()
-                            .filter_map(|edge| entry_held(&edge.node, &mut names))
-                            .collect(),
+                        rows: entries(&read, &mut names)?,
                         more: read.page_info.has_next_page,
                         before: read.page_info.end_cursor,
                     });
@@ -461,11 +487,7 @@ async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result
             let (data, _) = ask(answers::history(&older)).await?;
             let read = answers::history_of(&data, 0)?;
             let mut names = Vec::new();
-            let rows: Vec<Entry> = read
-                .edges
-                .iter()
-                .filter_map(|edge| entry_held(&edge.node, &mut names))
-                .collect();
+            let rows = entries(&read, &mut names)?;
             changed |= with(|s| {
                 // (Asked for before what is held was replaced: not its.)
                 if s.epoch != epoch || s.history_before != before {
