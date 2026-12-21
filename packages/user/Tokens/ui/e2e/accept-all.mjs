@@ -39,6 +39,7 @@ import { createHash } from "node:crypto";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { requireCli } from "./chain-cli.mjs";
 import { act, heldFor, noRows, rowButton } from "./groups.mjs";
+import { kindOf, numberText } from "./names.mjs";
 
 const port = process.argv[2];
 const name = process.env.PSIBASE_HOST;
@@ -153,6 +154,8 @@ await softPasskeys(context, { prf: true, needsPress: true });
 await firstContact(context);
 // (A name is 8 to 10 characters.) The person, and the two accounts of the command line that send to them.
 const A = `aa${rand()}w`;
+// (Readable or hashed as the letters fall: the run says which, and holds for both.)
+console.log(`accept-all.mjs: ${kindOf(A)}`);
 const [S1, S2] = [`sa${rand()}x`, `sb${rand()}y`];
 
 /** Every transaction the browser pushed (a POST to a `/push_transaction`), and the person's token where a request carries it. */
@@ -172,7 +175,10 @@ context.on("request", async (r) => {
     const a = (await r.allHeaders().catch(() => ({})))["authorization"];
     if (!a?.startsWith("Bearer ")) return;
     try {
-        if (JSON.parse(Buffer.from(a.slice(7).split(".")[1], "base64url").toString()).sub === A) bearer = a.slice(7);
+        // (A token names its account by the NUMBER's text: the name itself where it is readable, `#` and thirteen
+        // letters where it is hashed. The person's name here is random and is either; held to the name alone, the
+        // last step had no token for a hashed one and failed, about three runs in seven.)
+        if (JSON.parse(Buffer.from(a.slice(7).split(".")[1], "base64url").toString()).sub === numberText(A)) bearer = a.slice(7);
     } catch {
         /* not an account's token */
     }
