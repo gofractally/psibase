@@ -164,8 +164,13 @@ type Query {
   broker's word for who asks, never an argument; no grant is needed,
   since they are the app's own account's rows. Answered again when a
   row is opened (also one that holds nothing and is kept), changed
-  or removed. It fails with `not-signed-in` if nobody is signed in,
-  and for the wallet's own view.
+  or removed. A KNOWN LIMIT (gofractally/psibase#3013): a row that
+  is opened or frozen with no movement is answered again only if it
+  is among the first 100 rows held for the person, which are the
+  rows the wallet follows; past them such a change shows with the
+  next movement that names the person. It fails with
+  `not-signed-in` if nobody is signed in, and for the wallet's own
+  view.
   """
   heldBy(tokens: [Int!]!): HeldBy
   """

@@ -3704,24 +3704,27 @@ fn activity_is_sentences_and_a_movement_of_the_fuel_is_one_of_them() {
         )),
     );
     let asked = one(sent(), "read_at");
-    let query = String::from_utf8(
-        psio::from_pssz::<args::read_at>(&asked.body)
-            .unwrap()
-            .request
-            .body,
-    )
-    .unwrap();
+    let read = psio::from_pssz::<args::read_at>(&asked.body).unwrap();
+    let query = String::from_utf8(read.request.body).unwrap();
     assert!(
         query.contains(r#"history(user: "alice", last: 10, tokenId: 1)"#)
             && !query.contains("address"),
         "{query}"
     );
+    // (The node stamps every reply a service sends, a refusal too: here
+    // with the block the read names.)
+    let at = |number: u32| {
+        Some(psibase_client_plugin::stamp::Stamp {
+            number,
+            id: String::new(),
+        })
+    };
     // WHAT THE SERVICE REFUSES IS REFUSED: no other query is made in its
     // place.
     let refusal = psibase_client_plugin::stamp::Stamped {
         body: br#"{"errors":[{"message":"permission denied: 'alice' must authorize your app to make this query."}]}"#
             .to_vec(),
-        block: None,
+        block: at(read.at_least),
     };
     broker::reply(plugin, asked.request, OK, psio::to_pssz(&refusal));
     let after = sent();
@@ -3759,7 +3762,9 @@ fn activity_is_sentences_and_a_movement_of_the_fuel_is_one_of_them() {
     let asked = one(sent(), "read_at");
     let answer = psibase_client_plugin::stamp::Stamped {
         body: history.as_bytes().to_vec(),
-        block: None,
+        block: at(psio::from_pssz::<args::read_at>(&asked.body)
+            .unwrap()
+            .at_least),
     };
     broker::reply(plugin, asked.request, OK, psio::to_pssz(&answer));
     let reply = sent()

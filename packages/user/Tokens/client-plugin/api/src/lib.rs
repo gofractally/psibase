@@ -3018,6 +3018,11 @@ interface! {
         /// what it selects changed, for as long as the view keeps it open
         /// ([`live`]). It asks the user nothing, ever. Only the wallet's
         /// own view may open one.
+        ///
+        /// An answer's `block`: no row of the answer is older than it
+        /// (the lowest block of what the answer was made of). 0: NO
+        /// BLOCK IS KNOWN; IT SATISFIES NO FLOOR (the answer has a row
+        /// read of the node by a read that names no block).
         fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
         /// The tokens the user issues: those it created (a token's issuer
         /// never changes), by number. `page`: as `balances` (the first

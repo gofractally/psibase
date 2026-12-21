@@ -75,20 +75,36 @@
 //!   as of when it was read (`state::shown_block`: the block last written
 //!   out and announced, which is behind `state::block` while an update is
 //!   being taken);
-//! - what the node answered is of the block the node stamped it with
-//!   (`plugin::with_seen`: the lowest, where a read asks the node more
-//!   than once), and of the tables' block where that is lower;
+//! - what the node answered a read made for a block is of the block the
+//!   node stamped it with (`plugin::with_seen`: the lowest, where a read
+//!   asks the node more than once), and of the block the tables were
+//!   whole as of when the read was MADE where that is lower: a read that
+//!   asks the node can take of the tables too (a balance of the node
+//!   beside its token's details of the tables), and takes that before it
+//!   asks. An answer the host gives such a read with NO block is a fault:
+//!   the field fails in words (`plugin::UNSTAMPED`), and nothing of it is
+//!   counted;
 //! - a read the node answered from BEHIND is answered from what was taken
 //!   before, which is of the block THAT was of; where nothing was taken
 //!   before, the field is null, and the answer is of just under the block
 //!   the read was made for;
-//! - a read that names no block, or that the node stamped with none, is
-//!   of NO block (0), and so is every answer made of it.
+//! - a read of the node that NAMES NO BLOCK (`plugin::plain`) is of none
+//!   that is known, and so is every answer made of it: its stamp is 0.
 //!
-//! The stamp is the block the tables were whole as of when the evaluation
-//! BEGAN, lowered to the lowest block of the reads the answer was made
-//! of. (Not the block the tables are at when it ends: a block folded
-//! while a read was on its way is not in what was read before it.)
+//! 0: NO BLOCK IS KNOWN; IT SATISFIES NO FLOOR. The reads that name no
+//! block, each by what it is: the wallet's own view of one token
+//! (`groups`: the token's two lists are read of the node page by page,
+//! by the plain query); the user's own balance of a token the tables
+//! have no row of (`balancesOf`); and a token's details where a field of
+//! the wallet's own names a token the tables do not hold (`balancesOf`,
+//! `figures`, `mentioned`). And every answer given where the tables are
+//! at no block yet (nobody is signed in, or the wallet's subscription
+//! has not been answered) is of none: there is no block to read for,
+//! and none the tables are whole as of.
+//!
+//! The stamp is the LOWEST block of the reads the answer was made of;
+//! where it was made of none that is of a block, the block the tables
+//! are whole as of.
 //!
 //! A ROW THAT NOTHING WAS SAID TO HAVE CHANGED STANDS AT THE BLOCK THE
 //! TABLES CAME TO: a read that is still held when the next evaluation
@@ -102,7 +118,7 @@
 //! nothing announced here (a token's running totals, a token the tables
 //! do not hold, a custodian's offer), and of the rest not every member
 //! is among the wallet's rows (whether an address the user keeps for
-//! another is frozen). A read of no block stays of none.
+//! another is frozen).
 //!
 //! WHO MAY OPEN ONE, AND WHAT EACH IS ANSWERED. The wallet's own view, or
 //! another app's plugin (`callers::Caller::Live`, held before the query is
@@ -393,14 +409,18 @@ impl Need {
     /// - the user's own balance of a token (`userBalances`): it changes
     ///   only by such a movement.
     ///
-    /// NOTHING ELSE, though much of it is the user's too: a read is
-    /// listed here only where EVERY member it answers is known to be
-    /// announced. An address's state says whether it is frozen, which
-    /// the wallet's rows keep of what is held for the user and not of
-    /// what the user keeps for others or of a transfer that waits; a
-    /// token's running totals move with every transfer of anybody's; a
-    /// token the tables do not hold changes with nothing said here. (No
-    /// reader waits on those for a block.)
+    /// NOTHING ELSE, though much of it is the user's too, AND THE LIST IS
+    /// NOT TO BE WIDENED on the strength of "it is the user's own": a
+    /// read is listed here only where EVERY member it answers is known
+    /// to be announced. A longer list (the user's addresses, their
+    /// histories, the tokens the user issues) was cut for this: an
+    /// address's state says whether it is FROZEN, which the wallet's
+    /// rows keep of what is held for the user and not of what the user
+    /// keeps for others or of a transfer that waits, so an address can
+    /// be frozen with nothing announced here. Likewise a token's running
+    /// totals move with every transfer of anybody's, and a token the
+    /// tables do not hold changes with nothing said here. (No reader
+    /// waits on those for a block.)
     fn told(&self) -> bool {
         matches!(self, Need::HeldBy(_) | Need::UserBalance(_))
     }
@@ -429,8 +449,8 @@ struct Kept {
     /// The count of changes it was made at ([`Need::count`]).
     at: u64,
     /// THE BLOCK IT IS OF: no row of it is older (see the module, on an
-    /// answer's block). 0: of none that is known. [`OF_NONE`]: it says
-    /// nothing of the chain.
+    /// answer's block). 0: no block is known of it (a read of the node
+    /// that names none). [`OF_NONE`]: it says nothing of the chain.
     of: u32,
     /// Whether it STANDS at a later block for as long as nothing is
     /// announced: it was read of the wallet's tables alone, or the
@@ -987,8 +1007,13 @@ impl Root<'_> {
     /// broker's word for who asks, never an argument; no grant is needed,
     /// since they are the app's own account's rows. Answered again when a
     /// row is opened (also one that holds nothing and is kept), changed
-    /// or removed. It fails with `not-signed-in` if nobody is signed in,
-    /// and for the wallet's own view.
+    /// or removed. A KNOWN LIMIT (gofractally/psibase#3013): a row that
+    /// is opened or frozen with no movement is answered again only if it
+    /// is among the first 100 rows held for the person, which are the
+    /// rows the wallet follows; past them such a change shows with the
+    /// next movement that names the person. It fails with
+    /// `not-signed-in` if nobody is signed in, and for the wallet's own
+    /// view.
     fn held_by(&self, tokens: Vec<u32>) -> std::result::Result<Option<api::HeldBy>, String> {
         self.app()?;
         if host::user().is_empty() {
@@ -1110,18 +1135,25 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
     // the query is answered from if the node answers the new read from
     // before the block it is made for.
     //
-    // THE BLOCK THE ANSWER IS OF, to begin with: the block the tables are
-    // whole as of now. A read that is still held was not said to have
-    // changed up to it, so (where every change of it is announced:
-    // `Kept::stands`) it is of this block too; one that is made again
-    // keeps, beside what was taken of it, the block THAT was of.
+    // THE BLOCK THE TABLES ARE WHOLE AS OF NOW. A read that is still held
+    // was not said to have changed up to it, so (where every change of it
+    // is announced: `Kept::stands`) it is of this block too; one that is
+    // made again keeps, beside what was taken of it, the block THAT was of.
+    //
+    // (The block WRITTEN OUT, not the block the plugin has taken in
+    // (`state::block`): while an update is being taken the view is at
+    // the new block before its rows are written and before anything of
+    // it is announced, and an evaluation can begin then (the person
+    // names a token). A held read counted as of the block taken in
+    // would be stamped with a block whose changes it does not have. No
+    // test tells the two apart: an answer that is given again with every
+    // read of it still held is the same answer, and is not sent.)
     let start = state::shown_block();
     let mut before: BTreeMap<Need, (u32, Read)> = BTreeMap::new();
     held.0.retain(|need, entry| {
         let current = entry.at == need.count() && entry.read.is_ok();
         if current {
-            // (A read of no block stays of none: nothing followed it.)
-            if entry.stands && entry.of != 0 && entry.of != OF_NONE {
+            if entry.stands {
                 entry.of = entry.of.max(start);
             }
         } else if entry.at != NOT_HELD && entry.read.is_ok() {
@@ -1141,11 +1173,14 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
         if needs.is_empty() {
             let liveness = state::liveness();
             return Ok(Live {
-                // (No row is older than this: the block the tables were
-                // whole as of when the evaluation began, or the lowest
-                // block of the reads this answer was made of where one
-                // is lower.)
-                block: start.min(lowest),
+                // (No row is older than this: the lowest block of the
+                // reads this answer was made of; or, made of none that
+                // is of a block, the block the tables are whole as of.
+                // 0: NO BLOCK IS KNOWN; IT SATISFIES NO FLOOR.)
+                block: match lowest {
+                    OF_NONE => state::shown_block(),
+                    lowest => lowest,
+                },
                 // (The wallet shows nothing before the chain has said it.)
                 pending: false,
                 followed: matches!(liveness.state.as_str(), api::live::LIVE | api::live::SILENT),
@@ -1170,8 +1205,11 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
                 Some((at, floor)) if at == now => floor,
                 _ => state::read_floor(),
             };
-            // (The block the tables are whole as of as the read is made:
-            // what it takes of them is of this block, or of a later one.)
+            // (The block the tables are whole as of as the read is MADE:
+            // what it takes of them is of this block, or of a later one.
+            // Not the block they are at when it is answered: a block
+            // written out while the node was asked is not in what the
+            // read took of the tables before it asked.)
             let tables = state::shown_block();
             let (outcome, seen) = plugin::with_seen(read(&need, floor)).await;
             let nothing = || Ok(Rc::new(()) as Rc<dyn Any>);
@@ -1179,9 +1217,10 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
                 Ok(Outcome::Taken(worded)) => {
                     // (What it is of: the tables' block, or the lowest
                     // block the node answered it at where that is lower;
-                    // 0 where the node said none. And whether it stands
-                    // while nothing is announced: what asked the node
-                    // nothing is the tables', which the events keep.)
+                    // 0 where it asked the node with no block. And
+                    // whether it stands while nothing is announced: what
+                    // asked the node nothing is the tables', which the
+                    // events keep.)
                     let of = seen.map_or(tables, |node| node.min(tables));
                     let stands = seen.is_none() || need.told();
                     taken.push((need, now, of, stands, worded));

@@ -405,68 +405,287 @@ fn what_an_app_holds_is_stamped_with_the_block_the_node_answered_at() {
 }
 
 /// The node's answer `{"data":{<members>}}` as a host gives a read it
-/// when the node said NO block with it.
-fn undated(members: &str) -> Vec<u8> {
+/// with NO block: with none at all, or (`zero`) stamped with block 0.
+fn undated(members: &str, zero: bool) -> Vec<u8> {
     psio::to_pssz(&psibase_client_plugin::stamp::Stamped {
         body: format!(r#"{{"data":{{{members}}}}}"#).into_bytes(),
-        block: None,
+        block: zero.then(|| psibase_client_plugin::stamp::Stamp {
+            number: 0,
+            id: String::new(),
+        }),
     })
 }
 
-/// A READ THE NODE STAMPS WITH NO BLOCK IS OF NO BLOCK, and so is every
-/// answer made of it: 0, "not known" (a reader that waits for a block
-/// never takes it for an answer that has that block). And it STAYS of
-/// none for as long as it is held, though it is a read whose every
-/// change the plugin announces: nothing followed what was never dated.
+/// AN ANSWER THE HOST GIVES WITH NO BLOCK, to a read made for a block, IS
+/// NOT TAKEN: the node stamps every answer, so one that comes with none
+/// is a fault, and the field FAILS IN WORDS.
 ///
 /// The shop's plugin reads alice's balance of token 1 (the wallet's
-/// tables) beside what the shop holds for her (of the node), and the
-/// node says no block with its answers.
+/// tables) beside what the shop holds for her (of the node, for block
+/// 40), and the host says no block with the node's answer.
 ///
-/// The faults this catches: an answer with a row of no known block
-/// stamped with the block the tables are at (40); and, when block 42
-/// says nothing, block 43 changes her balance and the node answers from
-/// behind, what was taken before counted as of block 42 because nothing
-/// was said of it (the answer stamped 42).
-#[test]
-fn a_read_the_node_stamps_with_no_block_makes_the_answer_of_none() {
+/// The faults this catches: that answer taken and shown, and the whole
+/// answer then stamped 0 ("no block known") or with the block the read
+/// was made for; and the failure of one field taking the block of the
+/// rest with it (her balance is of block 40, and the answer says so).
+fn an_answer_given_with_no_block_is_not_taken(zero: bool) {
     host_stamps();
     let subscription = start();
     answer(subscription, 40);
     grant_reads("shop");
     let of_alice = Prepared::new(OF_ALICE);
     let page = open_as(7, "shop", "shop", of_alice.request(r#"{"tokens":[1]}"#));
-    reply(shop_read(), OK, undated(&shop_rows(Some(25_000))));
-    let said = |item: &Live| {
-        let data = &of_alice.read(&item.answer)["data"];
+    reply(shop_read(), OK, undated(&shop_rows(Some(25_000)), zero));
+    let first = item(page);
+    let said = of_alice.read(&first.answer);
+    assert_eq!(
         (
-            data["userBalances"][0]["text"].clone(),
-            data["heldBy"]["rows"][0]["amount"].clone(),
-            item.block,
-        )
-    };
-    assert_eq!(
-        said(&item(page)),
-        ("100.0000".into(), "2.5000".into(), 0),
-        "the node said no block with what the shop holds: the answer is of none"
+            said["data"]["userBalances"][0]["text"].clone(),
+            said["data"]["heldBy"].clone(),
+            said["errors"][0]["message"].clone(),
+            first.block
+        ),
+        (
+            "100.0000".into(),
+            serde_json::Value::Null,
+            "the host did not say which block the node's answer is of: it is not taken".into(),
+            40
+        ),
+        "{said}"
     );
-    // (The grant of the read was itself a change: with the first update
-    // after it everything is read once more.)
+    // A read that failed is made again with the next update; the host
+    // says the block of this answer, and it is taken.
     block(subscription, 41, vec![]);
-    reply(shop_read(), OK, undated(&shop_rows(Some(25_000))));
-    assert_eq!(items(page), vec![]);
-    // Block 42 says nothing: nothing is read.
-    block(subscription, 42, vec![]);
-    assert_eq!(reads(), vec![]);
-    assert_eq!(items(page), vec![]);
-    // bob pays alice in block 43; what the shop holds is read again and
-    // the node answers from block 42: what was taken before stands.
-    block(subscription, 43, vec![paid(25_000)]);
-    reply(shop_read(), OK, stamped(&shop_rows(Some(99_000)), 42));
+    reply(shop_read(), OK, stamped(&shop_rows(Some(25_000)), 41));
+    let then = item(page);
+    let said = of_alice.read(&then.answer);
     assert_eq!(
-        said(&item(page)),
-        ("102.5000".into(), "2.5000".into(), 0),
-        "what the shop holds is still of no block: the answer is not of block 42"
+        (
+            said["data"]["heldBy"]["rows"][0]["amount"].clone(),
+            said["errors"].clone(),
+            then.block
+        ),
+        ("2.5000".into(), serde_json::Value::Null, 41),
+        "{said}"
+    );
+}
+
+#[test]
+fn an_answer_the_host_gives_with_no_block_fails_the_field_in_words() {
+    an_answer_given_with_no_block_is_not_taken(false);
+}
+
+#[test]
+fn an_answer_the_host_stamps_with_block_0_fails_the_field_in_words() {
+    an_answer_given_with_no_block_is_not_taken(true);
+}
+
+/// A token's two lists as the node answers the wallet's page of token 1:
+/// alice's own balance, and nothing she keeps for anybody.
+const LISTS_OF_1: &str = r#""mine":{"edges":[{"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0","amount":"1000000","terms":3,"orders":0,
+    "token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}}}],
+    "pageInfo":{"hasNextPage":false}},
+  "heldByMe":{"edges":[],"pageInfo":{"hasNextPage":false}},"headBlock":40"#;
+
+/// A READ OF THE NODE THAT NAMES NO BLOCK IS OF NONE THAT IS KNOWN, and so
+/// is the answer made of it: 0, which satisfies no floor. The wallet's
+/// own page of one token (`groups`) reads the token's two lists of the
+/// node by the plain query.
+///
+/// The fault this catches: rows the node answered at a block nobody
+/// knows under the stamp of the block the wallet's tables are at (40),
+/// as if they were the tables' own.
+#[test]
+fn the_wallets_page_of_one_token_reads_with_no_block_and_is_of_none() {
+    host_stamps();
+    let subscription = start();
+    answer(subscription, 40);
+    let groups = Prepared::new("{ groups(token: 1, rows: 0) { title } }");
+    let page = open(7, groups.request("{}"));
+    let asked = queries();
+    assert_eq!(
+        asked.len(),
+        1,
+        "the token's two lists, in one query: {asked:?}"
+    );
+    assert!(asked[0].1.contains("mine(user:"), "{asked:?}");
+    reply(asked[0].0, OK, token_answer(LISTS_OF_1));
+    let told = item(page);
+    let said = groups.read(&told.answer);
+    assert!(said["data"]["groups"]["title"].is_string(), "{said}");
+    assert_eq!(told.block, 0, "no block is known of the lists: {said}");
+}
+
+/// What the node answers the wallet query where alice holds nothing, and
+/// the wallet knows token 1 all the same (the wallet's query says the
+/// details of the tokens it is asked about).
+const HELD_ONLY: &str = r#"{"data":{
+  "mine":{"edges":[],"pageInfo":{"hasNextPage":false}},
+  "heldByMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
+  "tokens":[{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}]}}"#;
+
+/// alice's own record of token 1, as the node is asked for it.
+const OWN_RECORD: &str =
+    r#"address(tokenId: 1, trustee: "alice", beneficiary: "alice", kind: 0, tag: "0")"#;
+
+/// THE SAME OF THE USER'S OWN BALANCE OF A TOKEN THE TABLES HAVE NO ROW
+/// OF (`balancesOf`, the wallet's own keyed list): the token is known to
+/// the wallet, alice has no row of it, and her one record is asked of
+/// the node by the plain query.
+///
+/// The fault this catches: as above, "0" (what the node said at a block
+/// nobody knows) stamped with the tables' block.
+#[test]
+fn the_users_own_balance_asked_of_the_node_with_no_block_is_of_none() {
+    host_stamps();
+    let subscription = start();
+    answer_with(subscription, 40, HELD_ONLY);
+    let keyed = Prepared::new("query($tokens: [Int!]!) { balancesOf(tokens: $tokens) { text } }");
+    let page = open(7, keyed.request(r#"{"tokens":[1]}"#));
+    let asked = queries();
+    assert_eq!(asked.len(), 1, "her one record: {asked:?}");
+    assert!(asked[0].1.contains(OWN_RECORD), "{asked:?}");
+    reply(asked[0].0, OK, token_answer(r#""address":null"#));
+    let told = item(page);
+    assert_eq!(
+        (
+            keyed.read(&told.answer)["data"]["balancesOf"][0]["text"].clone(),
+            told.block
+        ),
+        ("0".into(), 0)
+    );
+}
+
+/// AND OF THE DETAILS OF A TOKEN THE TABLES DO NOT HOLD, where a field of
+/// the wallet's own asks for them with no block: alice's own balance of
+/// token 9 (`balancesOf`), a token the wallet has no row of. The tables
+/// are at block 40; the node says there is no such token.
+///
+/// The fault this catches: "there is no such token" (what the node said
+/// at a block nobody knows) stamped with the tables' block (40).
+#[test]
+fn a_tokens_details_asked_of_the_node_with_no_block_are_of_none() {
+    host_stamps();
+    let subscription = start();
+    answer(subscription, 40);
+    let keyed = Prepared::new("query($tokens: [Int!]!) { balancesOf(tokens: $tokens) { text } }");
+    let page = open(7, keyed.request(r#"{"tokens":[9]}"#));
+    let asked = queries();
+    assert_eq!(asked.len(), 1, "the token's details: {asked:?}");
+    assert!(asked[0].1.contains("token(tokenId: 9)"), "{asked:?}");
+    reply(asked[0].0, OK, token_answer(r#""token":null"#));
+    let told = item(page);
+    assert_eq!(
+        (
+            keyed.read(&told.answer)["data"]["balancesOf"][0].clone(),
+            told.block
+        ),
+        (serde_json::Value::Null, 0)
+    );
+}
+
+/// AN ANSWER MADE OF NO READ IS OF THE BLOCK THE TABLES ARE AT: who is
+/// signed in is the host's word, and no read of the chain is in the
+/// answer to lower its stamp.
+///
+/// The faults this catches: such an answer stamped with no block at all
+/// (0, which satisfies no floor: a reader would wait for ever on an
+/// answer that has nothing to wait for), or with the number that stands
+/// for "no read" (the highest there is).
+#[test]
+fn an_answer_made_of_no_read_is_of_the_block_the_tables_are_at() {
+    host_stamps();
+    let subscription = start();
+    answer(subscription, 40);
+    let who = Prepared::new("{ user }");
+    let page = open(7, who.request("{}"));
+    let told = item(page);
+    assert_eq!(
+        (who.read(&told.answer)["data"]["user"].clone(), told.block),
+        ("alice".into(), 40)
+    );
+}
+
+/// WHAT A READ TOOK OF THE TABLES BEFORE IT ASKED THE NODE IS OF THE BLOCK
+/// THE TABLES WERE AT THEN. alice's balance of token 1 as the shop's
+/// plugin reads it: the token's details are the tables' (block 40), and
+/// she has no row of it, so her record is asked of the node.
+/// While the node is asked, bob pays her in block 43; the node then
+/// answers as of block 43.
+///
+/// The faults this catches: the answer stamped with the block of the
+/// node's answer alone (43), or with the block the tables are at when
+/// the node answers (43), though the token's details in it were taken
+/// when the tables were at block 40.
+#[test]
+fn what_a_read_took_of_the_tables_before_it_asked_the_node_is_of_their_block_then() {
+    host_stamps();
+    let subscription = start();
+    answer_with(subscription, 40, HELD_ONLY);
+    grant_reads("shop");
+    let balances =
+        Prepared::new("query($tokens: [Int!]!) { userBalances(tokens: $tokens) { text } }");
+    let page = open_as(7, "shop", "shop", balances.request(r#"{"tokens":[1]}"#));
+    let asked = reads();
+    assert_eq!(asked.len(), 1, "her one record: {asked:?}");
+    assert!(asked[0].1.contains(OWN_RECORD), "{asked:?}");
+    assert_eq!(asked[0].2, Some(40), "the block the read names: {asked:?}");
+    block(subscription, 43, vec![paid(25_000)]);
+    let psi = token_json(1, "psi", "psi", 4);
+    reply(
+        asked[0].0,
+        OK,
+        stamped(
+            &format!(r#""address":{{"amount":"25000","token":{psi}}}"#),
+            43,
+        ),
+    );
+    let told = items(page).remove(0);
+    assert_eq!(
+        (
+            balances.read(&told.answer)["data"]["userBalances"][0]["text"].clone(),
+            told.block
+        ),
+        ("2.5000".into(), 40),
+        "the token's details were taken of the tables at block 40"
+    );
+}
+
+/// WHAT IS KEPT ON THE DEVICE HOLDS NO ANSWER AT NO BLOCK. The wallet's
+/// page opens its queries at once, before the wallet's subscription is
+/// answered: the names alice gave her tokens (kept on this device, and
+/// read again only when she names one) are read while the tables are at
+/// no block. Once the tables are at block 40 and nothing was said of the
+/// names, they stand at it as everything of the tables does.
+///
+/// The fault this catches: a read made while the tables were at no
+/// block kept as "of no block" for as long as it is held, so that every
+/// answer of the page is stamped 0 until she names a token.
+#[test]
+fn what_was_read_before_the_tables_were_at_a_block_stands_at_the_block_they_come_to() {
+    host_stamps();
+    let subscription = start();
+    let names = Prepared::new(
+        "query($tokens: [Int!]!) { ownNames(tokens: $tokens) balances(first: 100) { edges { node { amount } } } }",
+    );
+    let page = open(7, names.request(r#"{"tokens":[1]}"#));
+    let first = item(page);
+    assert_eq!(
+        (
+            names.read(&first.answer)["data"]["balances"].clone(),
+            first.block
+        ),
+        (serde_json::Value::Null, 0),
+        "before the wallet's first answer no block is known"
+    );
+    answer(subscription, 40);
+    let then = last(page);
+    assert_eq!(
+        (
+            names.read(&then.answer)["data"]["balances"]["edges"][0]["node"]["amount"].clone(),
+            then.block
+        ),
+        ("100.0000".into(), 40)
     );
 }
 
