@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -594,6 +594,44 @@ for (const engine of ENGINES) {
                 end = await play(`margin=long&receipt=noblock${order}`, null);
                 ok(!!end.size && end.again === (order ? 1 : 0) && end.left && one(end, /^Sold [\d,.]+ BTC$/) && end.rows === 0 && end.none && !end.sheet, `Close, All, where the receipt names no block (${order ? "a node's order" : "the mock's own order"}): what the order did is not the one word the page says`, end);
             }
+        }
+        // ---- "tape": WHAT AN ENTRY TO THE POOL CONVERTS IS A ROW AMONG THE PAST TRADES. Enter pool with a hundredth of the
+        // base token and, of the quote token, two hundredths less than the pool's proportion asks for it: the sheet says
+        // the little it converts (under four places). After the press the newest of the past trades is a new row, a
+        // sale, whose amount is the sheet's figure and not 0, drawn inside its own column and clear of the price before
+        // it and of the time after it. EVERY ROW HAS THE SAME THREE COLUMNS, AND THE HEADING HAS THEM: a row's own text
+        // widens none of them (the little amount of ten characters is the widest an amount of four places or of a
+        // token's eight is written with).
+        if (part("tape") && !keptOnly) {
+            const page = await fresh("market=1&atab=pool", { tab: "account" });
+            await page.waitForSelector('[data-pool="join"]');
+            // (the pool's proportion, as the mock says it: what it holds of each token, the fees kept beside the reserves too)
+            const pool = await page.evaluate(() => new Promise((said) => { const stop = globalThis.exMock.market(1)((m) => { said({ base: String(m.pool.base + m.pool.fee_base), quote: String(m.pool.quote + m.pool.fee_quote), bp: m.base.precision, qp: m.quote.precision }); queueMicrotask(() => stop()); }); })); // prettier-ignore
+            const a = 10n ** BigInt(pool.bp - 2), even = (a * BigInt(pool.quote) + BigInt(pool.base) - 1n) / BigInt(pool.base), b = even - 2n * 10n ** BigInt(pool.qp - 2); // prettier-ignore
+            const units = (atoms, places) => `${atoms / 10n ** BigInt(places)}.${String(atoms % 10n ** BigInt(places)).padStart(places, "0")}`;
+            await tap(page, '[data-pool="join"]');
+            await page.fill("#dlg #p-base", units(a, pool.bp));
+            await page.fill("#dlg #p-quote", units(b, pool.qp));
+            const told = await page.waitForFunction(() => /^about 0\.0000\d+ /.test(document.querySelector("#p-conv")?.textContent ?? "") && !document.querySelector("#dlg #ok").disabled, null, { timeout: 5000 }).then(() => true, () => false); // prettier-ignore
+            const before = await page.evaluate(() => ({ converts: document.querySelector("#p-conv")?.textContent ?? null, rows: [...document.querySelectorAll("#traderows .tr")].map((row) => row.dataset.seq) }));
+            const figure = (/^about ([\d.]+) /.exec(before.converts ?? "") ?? [])[1] ?? null;
+            ok(told && b > 0n && !!figure && Number(figure) > 0 && before.rows.length > 1, "an entry's row among the past trades: the walk's premise, a sheet that says it converts an amount under four places, and past trades to stand over", { ...before, rows: before.rows.length, typed: [units(a, pool.bp), units(b, pool.qp)] });
+            await tap(page, "#dlg #ok");
+            const came = await page.waitForFunction((had) => { const top = document.querySelector("#traderows .tr"); return !document.querySelector("#dlg") && !!top && !had.includes(top.dataset.seq); }, before.rows, { timeout: 5000 }).then(() => true, () => false); // prettier-ignore
+            if (narrow) await tap(page, '#ntabs [data-ntab="trades"]');
+            const row = await page.evaluate((had) => {
+                const drawn = (e) => { const r = document.createRange(); r.selectNodeContents(e); const b = r.getBoundingClientRect(); return [b.left, b.right]; }; // prettier-ignore
+                const rows = [...document.querySelectorAll("#traderows .tr")], top = rows[0], [price, amount, time] = top.children, cell = amount.getBoundingClientRect(), pane = document.querySelector("#trades").getBoundingClientRect(); // prettier-ignore
+                const columns = (line) => [...line.children].slice(0, 3).map((c) => { const b = c.getBoundingClientRect(); return [b.left, b.right]; }); // prettier-ignore
+                return { fresh: !had.includes(top.dataset.seq), under: rows.slice(1, 1 + had.length).map((r) => r.dataset.seq), says: [price.textContent, amount.textContent, time.textContent], sale: price.classList.contains("down"), cell: [cell.left, cell.right], amount: drawn(amount), price: drawn(price), time: drawn(time), pane: [pane.left, pane.right], inView: pane.width > 0 && cell.width > 0, columns: rows.map(columns), heading: columns(document.querySelector("#trades .cols")) };
+            }, before.rows);
+            const { columns, heading, ...drawn } = row;
+            const alike = (one) => one.length === 3 && one.every((c, i) => Math.abs(c[0] - columns[0][i][0]) <= 0.1 && Math.abs(c[1] - columns[0][i][1]) <= 0.1);
+            ok(came && row.fresh && row.sale && row.says[1] === figure && Number(row.says[1]) > 0, "an entry's row among the past trades: the newest row is not a new one, not a sale, or its amount is not what the sheet said the entry converts", { figure, ...drawn });
+            ok(row.under.join() === before.rows.slice(0, row.under.length).join() && row.under.length >= before.rows.length - 1, "an entry's row among the past trades: the rows under it are not the past trades as they stood", { had: before.rows.slice(0, 3), under: row.under.slice(0, 3) });
+            ok(row.inView && row.amount[0] >= row.cell[0] - 0.5 && row.amount[1] <= row.cell[1] + 0.5 && row.price[1] <= row.amount[0] && row.amount[1] <= row.time[0] && row.price[0] >= row.pane[0] && row.time[1] <= row.pane[1], "an entry's row among the past trades: its amount is not drawn inside its own column, clear of the price and of the time", drawn);
+            ok(columns.length > 1 && columns.every(alike) && alike(heading), "an entry's row among the past trades: its three columns are not those of the rows under it and of the heading", { entry: columns[0], other: columns.find((one) => !alike(one)) ?? null, heading });
+            await page.close();
         }
         if (ONLY) {
             results.push(`done  ${where}: ${checks} checks`);

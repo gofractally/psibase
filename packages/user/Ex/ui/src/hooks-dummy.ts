@@ -990,13 +990,16 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         for (const l of t.book) l.lendable = min(l.lendable, l.remaining);
         if (buy) m.asks = t.book;
         else m.bids = t.book;
-        if (t.base > 0n) {
-            const trade: Trade = { seq: (BigInt(block + 1) << 32n) | BigInt(m.trades.length & 0xffff), side, base: t.base, quote: t.quote, time: now(), cover: false };
-            m.trades.unshift(trade);
-            if (m.trades.length > TAPE_KEPT) m.trades.length = TAPE_KEPT;
-            fold(m, trade);
-        }
+        onTape(m, side, t.base, t.quote);
         edges(m);
+    }
+    /** A trade goes on the market's tape, the newest row, and into the candles; one that traded nothing of the base is no row. */
+    function onTape(m: M, side: Side, base: Quantity, quote: Quantity) {
+        if (base <= 0n) return;
+        const trade: Trade = { seq: (BigInt(block + 1) << 32n) | BigInt(m.trades.length & 0xffff), side, base, quote, time: now(), cover: false };
+        m.trades.unshift(trade);
+        if (m.trades.length > TAPE_KEPT) m.trades.length = TAPE_KEPT;
+        fold(m, trade);
     }
     const ALL: Part[] = ["MARKETS", "BOOK", "TRADES", "CANDLES", "POOL", "BALANCES", "ORDERS", "POSITIONS"];
 
@@ -1291,9 +1294,12 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             Object.assign(m, { X: after.base, Y: after.quote, FX: after.fee_base, FY: after.fee_quote, T: after.shares, K: after.base * after.quote });
             if (e.sold.base > 0n) m.taken.base += e.fee;
             else m.taken.quote += e.fee;
+            // (WHAT THE ENTRY CONVERTED IS A TRADE, and is on the tape as the service puts it there, rule 4: a purchase where
+            // the entrant bought the base, a sale where they sold it, with what was traded of each token)
+            onTape(m, e.bought.base > 0n ? "BUY" : "SELL", e.sold.base + e.bought.base, e.sold.quote + e.bought.quote);
             // (the line of an entry: what went into the pool for the shares, of each token; nothing of its conversion)
             pooled("ENTER", market, m, e.paid_in.base, e.paid_in.quote);
-        }, "MARKETS", "POOL", "BALANCES"), // prettier-ignore
+        }, "MARKETS", "POOL", "BALANCES", "TRADES", "CANDLES"), // prettier-ignore
         exit_pool: (market, shares, atLeastBase, atLeastQuote) => send(delay, () => {
             const m = markets.get(market);
             if (!m) return "no market";

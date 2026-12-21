@@ -201,7 +201,12 @@ td.act{padding-right:4px;width:1%}
 #acct td,#acct th{padding-left:7px;padding-right:7px} #acct th:first-child,#acct td:first-child{padding-left:12px} #acct td.act{padding-right:4px}
 td.act .mini{padding:0 7px}
 .l2{display:block;margin-top:2px} .show-n{display:none}
-#trades .cols,.tr{grid-template-columns:1.35fr 1fr 1fr} .tr span{white-space:nowrap}
+/* THE PAST TRADES' THREE COLUMNS ARE THE SAME IN EVERY ROW AND IN THE HEADING: each row is a grid of its own, and a
+   column that gave way to its text (a share of the width at the least as wide as what it says) made that row's
+   columns other than its neighbours'. So no column gives way (`minmax(0,…)`), and the shares are what the longest
+   texts need in the narrowest pane (290 px, 252 for the three): a little amount of ten characters (0.00000016: 77),
+   a time of eleven (10:35:32 AM: 80), and the price has the rest (94: a price of six digits and two places). */
+#trades .cols,.tr{grid-template-columns:minmax(0,1.21fr) minmax(0,1fr) minmax(0,1.04fr)} .tr span{white-space:nowrap}
 .tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:var(--chip);color:var(--ink2);white-space:nowrap}
 .tag.long{white-space:normal;border-radius:10px;text-align:left}
 /* An open order's row that is tight (a kind's tag by the name, and "Cancelling" or a long price beside it): the tag goes under the market's name, and the table stays as wide as its pane. */

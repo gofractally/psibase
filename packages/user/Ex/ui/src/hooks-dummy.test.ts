@@ -521,6 +521,24 @@ describe("the pool", () => {
         expect(after.fee_base - m.pool.fee_base).toBeGreaterThanOrEqual(want.entry.fee);
         expect(after.base - m.pool.base).toBe(want.entry.sold.base + want.entry.paid_in.base - (after.fee_base - m.pool.fee_base - want.entry.fee));
     });
+    it("what an entry converted is a trade, and is on the tape as the service puts it there (rule 4): a sale where the base was in excess, a purchase where the quote was, with what was traded of each token; it is the newest row, the last price and the newest candle's close, and the open queries are told; an entry in the pool's proportion converts nothing and leaves no row", async () => {
+        for (const [a, b, side] of [[10_000_000n, 0n, "SELL"], [0n, 10_000_000n, "BUY"]] as const) {
+            const d = dummy(), m = (await now(d.market(1)))!, want = enter(m.pool, a, b, m.fee_ppm, m.pool.base * m.pool.quote).entry, before = await now(d.trades(1, 5, null)); // prettier-ignore
+            let top = 0n, close: Ratio | null = null; // prettier-ignore
+            const stops = [d.trades(1, 1, null)((rows) => (top = rows[0].seq)), d.candles(1, 60, 1, null)((rows) => (close = rows[0].close))];
+            expect((await d.enter_pool(1, a, b, 0n)).state).toBe("APPLIED");
+            const tape = await now(d.trades(1, 6, null)), row = tape[0], traded = { base: want.sold.base + want.bought.base, quote: want.sold.quote + want.bought.quote }; // prettier-ignore
+            expect([side, traded.base > 0n, traded.quote > 0n]).toEqual([side, true, true]);
+            expect([row.side, row.base, row.quote, row.cover, row.time, row.seq > before[0].seq]).toEqual([side, traded.base, traded.quote, false, d.now(), true]);
+            expect(tape.slice(1).map((t) => t.seq)).toEqual(before.map((t) => t.seq));
+            expect([top, close, (await now(d.market(1)))!.last]).toEqual([row.seq, traded, { quote: traded.quote, base: traded.base }]);
+            for (const stop of stops) stop();
+        }
+        const d = dummy(), m = (await now(d.market(1)))!, p = m.pool, a = 1_000_000n, b = (a * (p.quote + p.fee_quote) + p.base + p.fee_base - 1n) / (p.base + p.fee_base), before = await now(d.trades(1, 5, null)); // prettier-ignore
+        const none = enter(p, a, b, m.fee_ppm, p.base * p.quote).entry;
+        expect([none.sold.base + none.bought.base, (await d.enter_pool(1, a, b, 0n)).state]).toEqual([0n, "APPLIED"]);
+        expect((await now(d.trades(1, 5, null))).map((t) => t.seq)).toEqual(before.map((t) => t.seq));
+    });
     it("is left at once in stage 1: the shares go and both tokens arrive", async () => {
         const d = dummy(), m = (await now(d.market(1)))!, btc = await spot(d, BTC), usd = await spot(d, USD), shares = await spot(d, m.share_token); // prettier-ignore
         expect(await d.exit_pool(1, shares.spot + 1n, 0n, 0n)).toMatchObject({ state: "REFUSED", refused: "insufficient shares" });
