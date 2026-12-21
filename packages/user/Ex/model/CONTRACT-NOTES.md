@@ -9502,3 +9502,54 @@ notes took both sides whole (ours, then part 1's two sections on the names). One
 `tests/margin.rs` gives the test market the two new fields, empty. The eight margin vectors
 were written again by the merged model and MOVE IN EVENT 0 ALONE (its two trailing fields,
 `""` and `""`); nothing else of them moves.
+
+## 20 Dec, 19:23: MARGIN PART 3: THE JUDGE'S COVER STREAMS (this model against T, cover by cover; T's no chase at 0)
+
+`judge/judge.rs`, `cover_streams_agree_with_the_tested_model`. T runs with `Params::r4()`
+and `nochase_window` 0, since no chase is not built here yet; this model runs with
+`openMarginPpm` 1,000,000, so that a loan is held to T's own bound for a new loan and a
+position can stand near its line (under this exchange's 1.25 no short stream comes to a
+cover). AFTER EVERY STEP: the covers each model made in it, figure for figure (the token
+owed, the cause, the second, atoms bought and sold, the fee, the charge, what the pool
+supplied, the part in parts per million, how many positions); the slow average; the debt,
+its rate and interest earned; every step with its units, counted collateral, members and the
+exact collateral a unit a cover wrote; who stands where; each person's holdings under the
+custody allowance; the pool, its product, the fee pots, the shares.
+
+THE MAPPING, what is new in it: T's cause "interest" is 0 here and its
+`VirtualLiquidation` names the second; "time" and "redemption" are 1; an action's own are
+2. The charge is T's `penalty`, kept apart there and in the fee pot here: the fee pots are
+compared with T's `fees + penalty`. What a cover's rounding leaves is `residual +
+surplus_dust` there and the debt row's `residual` here. A take that makes a cover in its
+own action: the pool the take found is the pool as the cover left it. A step of the price is
+a fifth of a percent a block with the average following before the next: a larger one
+meets T's surcharge, which the judge's comparison of a take does not read.
+
+THE STREAMS, and what each reaches (asserted as its premise):
+- rising: base owed, the price rising; the one group is covered IN PART TWENTY TIMES, block
+  after block, each at the gap's first second.
+- falling: quote owed, the price falling; the same of the other token.
+- interest: no price move; a month a step; the cover is made inside a gap at the second
+  interest brought the group to its line (second 30,904,029, not a gap's first).
+- loan: a cover in the same action as a plain take, and a cover made BEFORE another person's
+  loan that would have brought the group, left at its line, past it (cause 2; in T the loan
+  and its trade are two actions, and the two still agree to the atom).
+ALL FOUR AGREE WITH T AT EVERY STEP, with no allowance but custody's.
+
+SEEN RED (`cover_faults_are_seen`), a fault planted in this model each: the covers made
+(`CvAlwaysWhole`, `CvRatioNotWritten`, `CvChargeDropped`, `CvChargeDoubled`, `CvDueSkipped`,
+`CvAtPoolPrice`, `CvGapIgnored`), the exact collateral a unit (`CvRatioNoHair`), the slow
+average (`CvAverageStays`), a person's holdings (`CvCollateralStays`), a take's parts
+(`CvAfterAction`, in the loan stream alone).
+
+NOT COMPARED, said plainly:
+- NO WHOLE COVER is made in any of the four, so T's whole cover, the crossing of two tokens'
+  covers and a cover that buys from resting orders are not compared yet.
+- A COVER THE MARKET CANNOT WHOLLY SUPPLY: T books what is missing as a loss of the pool
+  (`written_off`); this model answers `fault: cover unsupplied`. No stream reaches it and I
+  have found no play of accepted actions that does; where one is found, the two differ by
+  the owner's rule (a booked loss is a failed test), and that is to be pinned, not allowed.
+- The two new sums (the fee pots with the charge, the rounding with `surplus_dust`) have no
+  planted fault that reaches them first; the streams agree only with them in place.
+- `CvFiledAtLadder` is seen by no stream: nobody files on a step a cover wrote.
+- No chase; vectors from these streams.
