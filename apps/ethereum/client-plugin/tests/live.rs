@@ -13,7 +13,7 @@
 
 mod live_host;
 
-use ethbridge::ui::{batch_status, status, BridgeUi};
+use ethbridge::ui::{batch_status, status, BridgeUi, Payment};
 use ethereum_client_plugin::api::EthCall;
 use live_host::*;
 use psibase_client_plugin::envelope::{ERROR, OK};
@@ -28,38 +28,60 @@ const BATCH: &str = "query($nonce: UInt64!) { batch(nonce: $nonce) { nonce payme
 const CREDITED: &str = "query($ids: [UInt64!]!) { credited(ids: $ids) }";
 const RELAY_SHOWN: &str = "{ relay { current network slot root time period kept capacity staleAt expiresAt paused reason headers { number hash } } }";
 
+/// ETH's token here.
 const TOKEN: u32 = 7;
+/// ANOTHER COIN OF THE BRIDGE'S (an ERC20 coin, of 6 decimal places): its
+/// token and its contract. The node of these tests always has it, with
+/// counts of its own, and every batch pays some of it: what is shown of
+/// ETH is ETH's alone all the same.
+const COIN: u32 = 9;
+const COIN_CONTRACT: &str = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0";
 const VAULT: &str = "00000000000000000000000000000000000000aa";
 const TO: &str = "ffcf8fdee72ac11b5c542428b35eef5769c409f0";
 
 /// What the node answers of what is everybody's: a bridge that is set up,
-/// with these totals and batches.
+/// with these counts of ETH, its other coin, and these batches.
 fn public_says(reserve: u64, locked: u64, batch: &str, batches: &[String]) -> String {
     format!(
-        r#""bridge":{{"token":{TOKEN},"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":2,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"reserve":{reserve},"locked":{locked},"batch":{batch}}},"batches":[{}]"#,
+        r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":2,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":{batch}}},"coins":[{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":{reserve},"locked":{locked}}},{{"token":{COIN},"contract":"{COIN_CONTRACT}","decimals":6,"places":6,"reserve":77000000,"locked":5000000}}],"batches":[{}]"#,
         batches.join(","),
         a = "11".repeat(20),
         b = "22".repeat(20),
         c = "33".repeat(20),
+        eth = "00".repeat(20),
+    )
+}
+
+/// A batch as the query service says it: 800,000 of ETH to one receiver,
+/// and 3,000,000 of the other coin; `ready`: its two signatures are
+/// gathered. (A block of zeros: none yet.)
+fn batch_row(nonce: u64, state: u8, gathered: u8, ready: bool) -> String {
+    let signatures = if ready {
+        format!(r#""{}","{}""#, "51".repeat(65), "52".repeat(65))
+    } else {
+        String::new()
+    };
+    format!(
+        r#"{{"nonce":{nonce},"status":{state},"gathered":{gathered},"made":1700000100,"settled":0,"block":"{block}","digest":"{digest}","payments":[{{"token":{TOKEN},"receiver":"{TO}","units":800000}},{{"token":{COIN},"receiver":"{TO}","units":3000000}}],"signatures":[{signatures}]}}"#,
+        block = "00".repeat(32),
+        digest = "d1".repeat(32),
     )
 }
 
 fn batch_says(nonce: u64, state: u8, gathered: u8, ready: bool) -> String {
-    format!(
-        r#"{{"nonce":{nonce},"status":{state},"gathered":{gathered},"ready":{ready},"count":1,"total":800000,"block":""}}"#
-    )
+    batch_row(nonce, state, gathered, ready)
 }
 
 fn deposit_says(id: u64) -> String {
     format!(
-        r#"{{"id":{id},"amount":1000000,"credited":999000,"fee":1000,"bounty":500,"publisher":"publisher","block":"{}"}}"#,
+        r#"{{"id":{id},"token":{TOKEN},"amount":1000000,"credited":999000,"fee":1000,"bounty":500,"publisher":"publisher","block":"{}","time":1700000000}}"#,
         "e4".repeat(32)
     )
 }
 
 fn withdrawal_says(id: u64, state: u8, batch: &str) -> String {
     format!(
-        r#"{{"id":{id},"address":"{TO}","amount":500000,"fee":1000,"created":1700000000,"status":{state},"batch":{batch}}}"#
+        r#"{{"id":{id},"token":{TOKEN},"receiver":"{TO}","amount":500000,"fee":1000,"created":1700000000,"finished":0,"status":{state},"batch":{batch}}}"#
     )
 }
 
@@ -73,8 +95,8 @@ fn mine_says(held: u64, deposits: &[String], withdrawals: &[String]) -> String {
 
 fn detail_says(nonce: u64, published: &str, call: &str) -> String {
     format!(
-        r#""batch":{{"nonce":{nonce},"payments":[{{"address":"{TO}","amount":800000}}],"digest":"{}","published":{published},"call":"{call}"}}"#,
-        "d1".repeat(32)
+        r#""batch":{{"batch":{},"published":{published},"call":"{call}"}}"#,
+        batch_row(nonce, 0, 0, !call.is_empty())
     )
 }
 
@@ -125,19 +147,23 @@ fn n(value: &Value) -> u64 {
         .unwrap_or_else(|| panic!("not a number: {value}"))
 }
 
-fn totals(reserve: u64, locked: u64, batch: Option<u64>) -> Vec<u8> {
-    event(BridgeUi::Totals {
+/// ETH's coin as it is now: what is in the vault of it, and what of that
+/// is locked.
+fn totals(reserve: u64, locked: u64) -> Vec<u8> {
+    event(BridgeUi::Coin {
+        token: TOKEN,
+        contract: [0; 20],
+        decimals: 18,
+        places: 8,
         reserve,
         locked,
-        batch,
     })
 }
 
 fn terms(withdrawal_fee: u64) -> Vec<u8> {
     event(BridgeUi::Terms {
-        token: TOKEN,
         chain_id: 1337,
-        vault: text(VAULT),
+        vault: bytes(VAULT),
         paused: false,
         fee_bps: 10,
         publisher_bps: 5000,
@@ -145,53 +171,93 @@ fn terms(withdrawal_fee: u64) -> Vec<u8> {
         batch_size: 2,
         treasury: account("treasury"),
         provider_0: account("sigone"),
-        signer_0: text(&"11".repeat(20)),
+        signer_0: [0x11; 20],
         provider_1: account("sigtwo"),
-        signer_1: text(&"22".repeat(20)),
+        signer_1: [0x22; 20],
         provider_2: account("sigtri"),
-        signer_2: text(&"33".repeat(20)),
+        signer_2: [0x33; 20],
     })
 }
 
-fn credited_of(owner: &str, id: u64) -> Vec<u8> {
+/// A deposit of `token` credited to `owner`.
+fn credited_in(token: u32, owner: &str, id: u64) -> Vec<u8> {
     event(BridgeUi::Credited {
         owner: account(owner),
         id,
+        token,
         amount: 2_000_000,
         credited: 1_998_000,
         fee: 2000,
         bounty: 1000,
         publisher: account("publisher"),
-        block: text(&"e5".repeat(32)),
+        block: [0xe5; 32],
+        time: 1_700_000_600,
+    })
+}
+
+fn credited_of(owner: &str, id: u64) -> Vec<u8> {
+    credited_in(TOKEN, owner, id)
+}
+
+/// `owner`'s withdrawal `id` of `token`, as the service says it.
+fn request_in(token: u32, owner: &str, id: u64, state: u8, batch: Option<u64>) -> Vec<u8> {
+    event(BridgeUi::Request {
+        owner: account(owner),
+        id,
+        token,
+        receiver: bytes(TO),
+        amount: 500_000,
+        fee: if token == TOKEN { 1000 } else { 0 },
+        created: 1_700_000_500,
+        finished: match state {
+            status::PAID | status::CANCELLED => 1_700_000_900,
+            _ => 0,
+        },
+        status: state,
+        batch,
     })
 }
 
 fn request_of(owner: &str, id: u64, state: u8, batch: Option<u64>) -> Vec<u8> {
-    event(BridgeUi::Request {
-        owner: account(owner),
-        id,
-        address: text(TO),
-        amount: 500_000,
-        fee: 1000,
-        created: 1_700_000_500,
-        status: state,
-        batch,
-    })
+    request_in(TOKEN, owner, id, state, batch)
 }
 
 fn request(id: u64, state: u8, batch: Option<u64>) -> Vec<u8> {
     request_of("alicesmith", id, state, batch)
 }
 
+/// A batch as the service says it: 500,000 of ETH to one receiver, and
+/// 9,000,000 of the other coin; `ready`: its two signatures are gathered.
 fn batch_said(nonce: u64, state: u8, gathered: u8, ready: bool, block: &str) -> Vec<u8> {
     event(BridgeUi::Batch {
         nonce,
         status: state,
         gathered,
-        ready,
-        count: 1,
-        total: 500_000,
-        block: text(block),
+        made: 1_700_000_700,
+        settled: if state == batch_status::SETTLED {
+            1_700_000_900
+        } else {
+            0
+        },
+        block: bytes(block),
+        digest: [0xd1; 32],
+        payments: psio::pssz::BoundedList(vec![
+            Payment {
+                token: TOKEN,
+                receiver: bytes(TO),
+                units: 500_000,
+            },
+            Payment {
+                token: COIN,
+                receiver: bytes(TO),
+                units: 9_000_000,
+            },
+        ]),
+        signatures: psio::pssz::BoundedList(if ready {
+            vec![[0x51; 65], [0x52; 65]]
+        } else {
+            vec![]
+        }),
     })
 }
 
@@ -304,7 +370,7 @@ fn the_bridge_is_read_once_and_then_follows_the_services_word_with_no_read() {
     let rows = |item: &Live, of: &str| mine.read(&item.answer)["data"]["mine"][of].clone();
 
     // Totals: the three figures, and nothing else of the bridge.
-    block(subscription, 42, vec![totals(3_000_000, 501_000, None)]);
+    block(subscription, 42, vec![totals(3_000_000, 501_000)]);
     let after = last(p).expect("the totals");
     assert_eq!(after.block, 42);
     let said = bridge_now(&after);
@@ -408,7 +474,7 @@ fn the_bridge_is_read_once_and_then_follows_the_services_word_with_no_read() {
         vec![
             request(5, status::IN_BATCH, Some(0)),
             batch_said(0, batch_status::OUTSTANDING, 0, false, ""),
-            totals(3_000_000, 501_000, Some(0)),
+            totals(3_000_000, 501_000),
         ],
     );
     let said = rows(&last(m).expect("in a batch"), "withdrawals");
@@ -463,7 +529,7 @@ fn the_bridge_is_read_once_and_then_follows_the_services_word_with_no_read() {
         vec![
             request(5, status::PAID, Some(0)),
             batch_said(0, batch_status::SETTLED, 0b011, true, &"c0".repeat(32)),
-            totals(2_500_000, 0, None),
+            totals(2_500_000, 0),
         ],
     );
     let said = rows(&last(m).expect("paid"), "withdrawals");
@@ -521,7 +587,7 @@ fn an_event_of_a_block_the_rows_were_read_at_or_after_changes_nothing() {
         subscription,
         50,
         vec![
-            totals(5, 5, None),
+            totals(5, 5),
             request(5, status::QUEUED, None),
             credited_of("alicesmith", 3),
             batch_said(0, batch_status::OUTSTANDING, 0, false, ""),
@@ -531,7 +597,7 @@ fn an_event_of_a_block_the_rows_were_read_at_or_after_changes_nothing() {
         items(p).is_empty() && items(m).is_empty(),
         "what was read at block 50 has what block 50 said"
     );
-    block(subscription, 51, vec![totals(6, 6, None)]);
+    block(subscription, 51, vec![totals(6, 6)]);
     let said = public.read(&last(p).expect("a later block's").answer);
     assert_eq!(n(&said["data"]["bridge"]["reserve"]), 6, "{said}");
     assert!(queries().is_empty());
@@ -753,9 +819,11 @@ fn a_withdrawal_takes_what_the_bridge_holds_and_asks_the_wallet_only_for_what_is
         (added.handle, added.actions[0].method.as_str()),
         (77, "withdraw")
     );
+    // (The service's action: ETH's token, the receiver's 20 bytes, the
+    // amount.)
     assert_eq!(
         added.actions[0].data,
-        psio::to_pssz(&(TO.to_string(), 1_500_000u64))
+        psio::to_pssz(&(TOKEN, bytes::<20>(TO), 1_500_000u64))
     );
     reply(add[0].request, OK, Vec::new());
     let submit = take("tx_submit");
@@ -1198,7 +1266,7 @@ fn a_batchs_detail_is_read_when_shown_and_again_when_the_service_says_the_batch_
         "{said}"
     );
     // A block that says nothing of the batch: not read again.
-    block(subscription, 41, vec![totals(1_000_000, 0, None)]);
+    block(subscription, 41, vec![totals(1_000_000, 0)]);
     assert!(queries().is_empty());
     // The batch is made known (its row), then two signatures gathered:
     // the detail is read again at the service's word, once each.
@@ -1276,7 +1344,13 @@ fn a_batchs_detail_is_read_when_shown_and_again_when_the_service_says_the_batch_
     assert_eq!(said.data[28..], account("alicesmith").value.to_be_bytes());
     call(53, "claim_call", psio::to_pssz(&(TO.to_string(),)));
     let said: EthCall = psio::from_pssz(&answered(53).expect("answered").unwrap()).unwrap();
-    assert_eq!(said.data.len(), 36);
+    assert_eq!(
+        said.data.len(),
+        68,
+        "the coin (ETH: zeros) and the recipient"
+    );
+    assert_eq!(said.data[4..48], [0; 44]);
+    assert_eq!(said.data[48..], bytes::<20>(TO));
     // No batch: null, and its call is refused.
     let none = open(10, batch.request(r#"{"nonce": 7}"#));
     serve_with(&node);
@@ -1483,4 +1557,214 @@ fn the_card_says_the_bridge_from_what_is_kept_or_one_read() {
     );
     call_as(71, "other", "other", "card", psio::to_pssz(&()));
     assert!(answered(71).expect("answered").is_err());
+}
+
+/// A COIN OTHER THAN ETH IS HELD, AND NOTHING OF IT IS SHOWN AS ETH. The
+/// bridge has any ERC20 coin the vault registered; the views show ETH
+/// (its other coins come to them later). Here the node answers a coin
+/// whose token is LOWER than ETH's, first among the coins, with counts, a
+/// deposit, a withdrawal and payments of its own, and the service says
+/// its events.
+///
+/// The faults this catches: the first coin answered (or the last one
+/// said) taken for ETH, so that its counts show as the bridge's; a
+/// deposit or a withdrawal of the coin listed among ETH's (its amounts
+/// are in the coin's own units: a wrong figure, in ETH); a batch's sum
+/// and payments of ETH that take in the coin's; the coin's request
+/// standing for the ETH withdrawal that was asked for here and is still
+/// on its way; anything read because the coin moved.
+#[test]
+fn another_coin_of_the_bridges_is_held_and_nothing_of_it_is_shown_as_eth() {
+    const OTHER: u32 = 3;
+    let batch_4 = format!(
+        r#"{{"nonce":4,"status":0,"gathered":3,"made":1700000100,"settled":0,"block":"{block}","digest":"{digest}","payments":[{{"token":{OTHER},"receiver":"{TO}","units":5000000}},{{"token":{TOKEN},"receiver":"{TO}","units":800000}},{{"token":{OTHER},"receiver":"{TO}","units":1}}],"signatures":["{a}","{b}"]}}"#,
+        block = "00".repeat(32),
+        digest = "d1".repeat(32),
+        a = "51".repeat(65),
+        b = "52".repeat(65),
+    );
+    let node = |query: &str| -> Result<String, String> {
+        Ok(if query.contains("bridge {") {
+            format!(
+                r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":2,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":4}},"coins":[{{"token":{OTHER},"contract":"{other}","decimals":6,"places":6,"reserve":9000000000,"locked":4000000000}},{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":1000000,"locked":801000}}],"batches":[{batch_4}]"#,
+                a = "11".repeat(20),
+                b = "22".repeat(20),
+                c = "33".repeat(20),
+                other = "c1".repeat(20),
+                eth = "00".repeat(20),
+            )
+        } else if query.contains(r#"mine(owner: "alicesmith")"#) {
+            let deposit = format!(
+                r#"{{"id":6,"token":{OTHER},"amount":250000000,"credited":249750000,"fee":250000,"bounty":125000,"publisher":"publisher","block":"{}","time":1700000300}}"#,
+                "e6".repeat(32)
+            );
+            let withdrawal = format!(
+                r#"{{"id":12,"token":{OTHER},"receiver":"{TO}","amount":200000000,"fee":0,"created":1700000400,"finished":0,"status":0,"batch":null}}"#
+            );
+            mine_says(
+                999_000,
+                &[deposit, deposit_says(1)],
+                &[withdrawal, withdrawal_says(11, 1, "4")],
+            )
+        } else if query.contains("batch(nonce: 4)") {
+            format!(
+                r#""batch":{{"batch":{batch_4},"published":[true,true,false],"call":"00ff10"}}"#
+            )
+        } else {
+            return Err(format!("the test's node has no answer to {query}"));
+        })
+    };
+    start("alicesmith");
+    let (public, mine, batch) = (
+        Prepared::new(PUBLIC),
+        Prepared::new(MINE),
+        Prepared::new(BATCH),
+    );
+    let (p, m) = (open(7, public.request("{}")), open(8, mine.request("{}")));
+    let subscription = subscription();
+    let asked = serve_with(&node);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    block(subscription, 40, vec![]);
+    let wallet = wallet_queries();
+    // (What is held for her is asked of the wallet by ETH's token.)
+    wallet_says(wallet[0].0, 40, true, TOKEN, "0.00999000");
+
+    // THE BRIDGE: ETH's token and ETH's counts, though the coin is first.
+    let said = public.read(&items(p).pop().expect("the bridge").answer);
+    assert_eq!(said["errors"], json!(null), "{said}");
+    let bridge = &said["data"]["bridge"];
+    assert_eq!(
+        (
+            n(&bridge["token"]),
+            n(&bridge["reserve"]),
+            n(&bridge["locked"]),
+            n(&bridge["batch"])
+        ),
+        (7, 1_000_000, 801_000, 4),
+        "{said}"
+    );
+    // A BATCH: its payments of ETH counted and summed, and no other.
+    let batches = &said["data"]["batches"];
+    assert_eq!(
+        (
+            batches.as_array().map(Vec::len),
+            n(&batches[0]["nonce"]),
+            n(&batches[0]["count"]),
+            n(&batches[0]["total"]),
+            &batches[0]["ready"]
+        ),
+        (Some(1), 4, 1, 800_000, &json!(true)),
+        "{said}"
+    );
+    // HER ROWS: her deposit and her withdrawal of ETH, and no other.
+    let rows = |item: &Live| {
+        let said = mine.read(&item.answer);
+        assert_eq!(said["errors"], json!(null), "{said}");
+        let ids = |of: &str| -> Vec<u64> {
+            said["data"]["mine"][of]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .map(|row| n(&row["id"]))
+                .collect()
+        };
+        (ids("deposits"), ids("withdrawals"))
+    };
+    assert_eq!(
+        rows(&items(m).pop().expect("her rows")),
+        (vec![1], vec![11])
+    );
+    // THE BATCH'S DETAIL: what it pays of ETH.
+    let b = open(9, batch.request(r#"{"nonce": 4}"#));
+    let asked = serve_with(&node);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let said = batch.read(&last(b).expect("the batch").answer);
+    assert_eq!(said["errors"], json!(null), "{said}");
+    assert_eq!(
+        said["data"]["batch"]["payments"],
+        json!([{ "address": TO, "amount": said["data"]["batch"]["payments"][0]["amount"] }]),
+        "{said}"
+    );
+    assert_eq!(
+        n(&said["data"]["batch"]["payments"][0]["amount"]),
+        800_000,
+        "{said}"
+    );
+    // ITS CALL is the bridge's own, whole (the vault pays every coin in
+    // it); the words say ETH's sum, and plainly that it pays other coins.
+    call(50, "batch_call", psio::to_pssz(&(4u64,)));
+    let said: EthCall = psio::from_pssz(&answered(50).expect("answered").unwrap()).unwrap();
+    assert_eq!(said.data, vec![0u8, 0xff, 0x10]);
+    assert_eq!(
+        said.text,
+        "Execute batch 4: 0.00800000 ETH to 1 recipient, and other coins to 2 recipients"
+    );
+
+    // THE SERVICE SAYS THE COIN: its counts, a deposit and a withdrawal of
+    // it for her. Nothing shown changes, and nothing is read.
+    block(
+        subscription,
+        41,
+        vec![
+            event(BridgeUi::Coin {
+                token: OTHER,
+                contract: [0xc1; 20],
+                decimals: 6,
+                places: 6,
+                reserve: 9_500_000_000,
+                locked: 4_500_000_000,
+            }),
+            credited_in(OTHER, "alicesmith", 9),
+            request_in(OTHER, "alicesmith", 13, status::QUEUED, None),
+        ],
+    );
+    assert!(
+        items(p).is_empty() && items(m).is_empty(),
+        "the coin's counts and rows are not ETH's"
+    );
+    assert!(queries().is_empty(), "the coin moving is no reason to read");
+    // (What is kept is still ETH's: a view opened now is answered it.)
+    let again = open(10, public.request("{}"));
+    let said = public.read(&last(again).expect("from what is kept").answer);
+    assert_eq!(
+        (
+            n(&said["data"]["bridge"]["token"]),
+            n(&said["data"]["bridge"]["reserve"]),
+            n(&said["data"]["bridge"]["locked"])
+        ),
+        (7, 1_000_000, 801_000),
+        "{said}"
+    );
+    assert!(queries().is_empty());
+
+    // A WITHDRAWAL OF ETH ASKED FOR HERE is on its way; the coin's request
+    // of the same amount to the same address is not it.
+    call(
+        20,
+        "withdraw",
+        psio::to_pssz(&(format!("0x{TO}"), 500_000u64)),
+    );
+    let item = last(m).expect("shown at once");
+    assert!(item.pending);
+    assert_eq!(rows(&item).1, [0, 11]);
+    applied_in(submitted()[0].0, &"ab".repeat(32), 45);
+    block(
+        subscription,
+        45,
+        vec![request_in(OTHER, "alicesmith", 14, status::QUEUED, None)],
+    );
+    assert!(
+        items(m).is_empty(),
+        "the coin's request does not stand for the one that was asked for"
+    );
+    // ... and ETH's own request is.
+    block(subscription, 46, vec![request(15, status::QUEUED, None)]);
+    let item = last(m).expect("said");
+    assert!(!item.pending);
+    assert_eq!(rows(&item), (vec![1], vec![15, 11]));
+    // ETH's coin, said: the bridge's counts.
+    block(subscription, 47, vec![totals(1_000_000, 1_302_000)]);
+    let said = public.read(&last(p).expect("ETH's counts").answer);
+    assert_eq!(n(&said["data"]["bridge"]["locked"]), 1_302_000, "{said}");
+    assert!(queries().is_empty(), "nothing was read for what was said");
 }

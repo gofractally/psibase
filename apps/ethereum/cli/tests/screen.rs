@@ -10,7 +10,7 @@
 #[path = "../../client-plugin/tests/live_host/mod.rs"]
 mod live_host;
 
-use ethbridge::ui::{batch_status, status, BridgeUi};
+use ethbridge::ui::{batch_status, status, BridgeUi, Payment};
 use ethereum_cli_view::model::{
     lines, tab_regions, wrapped, Ask, Heard, Kind, Model, Refusal, ACTIVITY, EXPLORER, NO_SIGNATURE,
 };
@@ -18,7 +18,11 @@ use ethereum_cli_view::queries;
 use live_host::*;
 use psibase_client_plugin::kind;
 
+/// ETH's token here.
 const TOKEN: u32 = 7;
+/// Another coin the bridge has (an ERC20 coin): the node always has it,
+/// and the screen shows ETH all the same.
+const COIN: u32 = 9;
 const VAULT: &str = "00000000000000000000000000000000000000aa";
 const TO: &str = "ffcf8fdee72ac11b5c542428b35eef5769c409f0";
 
@@ -30,29 +34,40 @@ const WALLET_STATE: u64 = 104;
 
 fn public_says(reserve: u64, locked: u64, batch: &str, batches: &[String]) -> String {
     format!(
-        r#""bridge":{{"token":{TOKEN},"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":2,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"reserve":{reserve},"locked":{locked},"batch":{batch}}},"batches":[{}]"#,
+        r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":2,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":{batch}}},"coins":[{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":{reserve},"locked":{locked}}},{{"token":{COIN},"contract":"{coin}","decimals":6,"places":6,"reserve":77000000,"locked":5000000}}],"batches":[{}]"#,
         batches.join(","),
         a = "11".repeat(20),
         b = "22".repeat(20),
         c = "33".repeat(20),
+        eth = "00".repeat(20),
+        coin = "c0".repeat(20),
     )
 }
 
+/// A batch as the query service says it: 800,000 of ETH to one receiver;
+/// `ready`: its two signatures are gathered. (A block of zeros: none yet.)
 fn batch_says(nonce: u64, state: u8, gathered: u8, ready: bool) -> String {
+    let signatures = if ready {
+        format!(r#""{}","{}""#, "51".repeat(65), "52".repeat(65))
+    } else {
+        String::new()
+    };
     format!(
-        r#"{{"nonce":{nonce},"status":{state},"gathered":{gathered},"ready":{ready},"count":1,"total":800000,"block":""}}"#
+        r#"{{"nonce":{nonce},"status":{state},"gathered":{gathered},"made":1700000100,"settled":0,"block":"{block}","digest":"{digest}","payments":[{{"token":{TOKEN},"receiver":"{TO}","units":800000}}],"signatures":[{signatures}]}}"#,
+        block = "00".repeat(32),
+        digest = "d1".repeat(32),
     )
 }
 
 fn withdrawal_says(id: u64, state: u8, batch: &str) -> String {
     format!(
-        r#"{{"id":{id},"address":"{TO}","amount":500000,"fee":1000,"created":1700000000,"status":{state},"batch":{batch}}}"#
+        r#"{{"id":{id},"token":{TOKEN},"receiver":"{TO}","amount":500000,"fee":1000,"created":1700000000,"finished":0,"status":{state},"batch":{batch}}}"#
     )
 }
 
 fn mine_says(held: u64, withdrawals: &[String]) -> String {
     format!(
-        r#""mine":{{"held":{held},"deposits":[{{"id":1,"amount":1000000,"credited":999000,"fee":1000,"bounty":500,"publisher":"publisher","block":"{}"}}],"withdrawals":[{}]}}"#,
+        r#""mine":{{"held":{held},"deposits":[{{"id":1,"token":{TOKEN},"amount":1000000,"credited":999000,"fee":1000,"bounty":500,"publisher":"publisher","block":"{}","time":1700000000}}],"withdrawals":[{}]}}"#,
         "e4".repeat(32),
         withdrawals.join(",")
     )
@@ -60,8 +75,8 @@ fn mine_says(held: u64, withdrawals: &[String]) -> String {
 
 fn detail_says(published: &str, call: &str) -> String {
     format!(
-        r#""batch":{{"nonce":0,"payments":[{{"address":"{TO}","amount":800000}}],"digest":"{}","published":{published},"call":"{call}"}}"#,
-        "d1".repeat(32)
+        r#""batch":{{"batch":{},"published":{published},"call":"{call}"}}"#,
+        batch_says(0, 0, 0, !call.is_empty())
     )
 }
 
@@ -297,10 +312,13 @@ fn the_bridge_screen_says_whether_it_follows_the_chain_and_as_of_which_block() {
     block(
         subscription,
         44,
-        vec![event(BridgeUi::Totals {
+        vec![event(BridgeUi::Coin {
+            token: TOKEN,
+            contract: [0; 20],
+            decimals: 18,
+            places: 8,
             reserve: 3_000_000,
             locked: 501_000,
-            batch: None,
         })],
     );
     view.pushed();
@@ -308,6 +326,31 @@ fn the_bridge_screen_says_whether_it_follows_the_chain_and_as_of_which_block() {
     assert!(text.contains("live  ·  block 44"), "{text}");
     assert!(text.contains("In the vault      0.03000000 ETH"), "{text}");
     assert!(text.contains("Locked            0.00501000 ETH"), "{text}");
+    // (ETH's counts say nothing of the outstanding batch: it is batch 0
+    // until the service says that batch settled.)
+    assert!(text.contains("Outstanding       batch 0"), "{text}");
+    block(
+        subscription,
+        45,
+        vec![event(BridgeUi::Batch {
+            nonce: 0,
+            status: batch_status::SETTLED,
+            gathered: 0b011,
+            made: 1_700_000_100,
+            settled: 1_700_000_900,
+            block: [0xc0; 32],
+            digest: [0xd1; 32],
+            payments: psio::pssz::BoundedList(vec![Payment {
+                token: TOKEN,
+                receiver: bytes(TO),
+                units: 800_000,
+            }]),
+            signatures: psio::pssz::BoundedList(vec![[0x51; 65], [0x52; 65]]),
+        })],
+    );
+    view.pushed();
+    let text = view.text();
+    assert!(text.contains("live  ·  block 45"), "{text}");
     assert!(text.contains("Outstanding       no batch"), "{text}");
     assert!(queries().is_empty(), "the view and the plugin read nothing");
 
@@ -596,10 +639,12 @@ fn a_withdrawal_is_two_things_typed_and_shows_at_once_until_the_chain_says_it() 
         vec![event(BridgeUi::Request {
             owner: account("alicesmith"),
             id: 9,
-            address: text_of(TO),
+            token: TOKEN,
+            receiver: bytes(TO),
             amount: 500_000,
             fee: 1000,
             created: 1_700_000_500,
+            finished: 0,
             status: status::QUEUED,
             batch: None,
         })],
@@ -626,10 +671,12 @@ fn a_withdrawal_is_two_things_typed_and_shows_at_once_until_the_chain_says_it() 
         vec![event(BridgeUi::Request {
             owner: account("alicesmith"),
             id: 9,
-            address: text_of(TO),
+            token: TOKEN,
+            receiver: bytes(TO),
             amount: 500_000,
             fee: 1000,
             created: 1_700_000_500,
+            finished: 1_700_000_900,
             status: status::CANCELLED,
             batch: None,
         })],
@@ -690,7 +737,7 @@ fn an_ethereum_call_is_shown_and_never_sent() {
     view.hear(asks[0].clone(), request);
     let text = view.text();
     assert!(
-        text.contains(&format!("Collect what batches allocated to 0x{TO}")),
+        text.contains(&format!("Collect what batches kept of ETH for 0x{TO}")),
         "{text}"
     );
     assert!(
@@ -779,10 +826,20 @@ fn a_batch_says_what_it_waits_for_and_offers_the_step_that_is_due() {
             nonce: 0,
             status: state,
             gathered,
-            ready,
-            count: 1,
-            total: 800_000,
-            block: text_of(""),
+            made: 1_700_000_100,
+            settled: 0,
+            block: [0; 32],
+            digest: [0xd1; 32],
+            payments: psio::pssz::BoundedList(vec![Payment {
+                token: TOKEN,
+                receiver: bytes(TO),
+                units: 800_000,
+            }]),
+            signatures: psio::pssz::BoundedList(if ready {
+                vec![[0x51; 65], [0x52; 65]]
+            } else {
+                vec![]
+            }),
         })
     };
     block(
@@ -910,8 +967,4 @@ fn a_list_longer_than_the_screen_keeps_the_chosen_row_in_sight() {
     assert_eq!(chosen.len(), 1);
     assert!(chosen[0].trim_start().starts_with("#18 "), "{chosen:?}");
     assert!(queries().is_empty());
-}
-
-fn text_of<const N: usize>(said: &str) -> psio::pssz::BoundedString<N> {
-    text(said)
 }
