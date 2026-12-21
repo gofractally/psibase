@@ -56,6 +56,12 @@ export const isOutsideHost = (host: unknown): host is string => {
     if (name.length > 253 || /^[0-9]+$/.test(name.slice(name.lastIndexOf(".") + 1))) return false;
     return port === undefined || (Number(port) >= 1 && Number(port) <= 65535 && String(Number(port)) === port);
 };
+/**
+ * WHETHER A TEXT HAS THE FORM OF A HOST AT ALL, `name.name[:digits]` in lower case: what an app may NAME in a list of
+ * hosts (hosts-list-core.ts `listOf`). It says nothing of whether anybody may be asked about it: a numbered host, a
+ * name under `localhost` or a port that is none has the form, and is answered no with nobody asked.
+ */
+export const hasHostForm = (host: unknown): host is string => typeof host === "string" && host.length <= 259 && HOST.test(host);
 /** A host's name: the host without its port. The Hosts registry keeps names, never a port. */
 export const nameOf = (host: string): string => host.split(":")[0];
 /**
@@ -126,6 +132,22 @@ export const allowStep = (asked: { allowed: boolean; refused: Approved | undefin
     if (!asked.pressed) return "no-press";
     return "look-up";
 };
+
+/**
+ * THE HOLD AFTER AN ANSWER (ms), for the question about one host and for the question about a list alike. A PRESS ON
+ * THE DOCK'S OWN ANSWER IS NOT A PRESS FOR THE NEXT QUESTION: the browser counts the person's press on "Allow",
+ * "Don't allow" or the sheet's close as a press in this page for some seconds, and an app that asked again at once
+ * would be heard on it, with no press of the person's in the app; a question closed with nothing kept, or asked
+ * with another host's name each time, would so keep coming back. So for this long after any answer an ask from any
+ * app is answered as one with no press is (`allowStep`, "no-press": nobody is asked, and a host that has its line
+ * is still allowed). It is longer than a browser counts a press (five seconds in the engines the walk measures).
+ * THE PROMISE: one question for each press the person made in the app.
+ */
+export const ANSWER_HOLD_MS = 5_500;
+/** Whether an ask that came at `at` is inside the hold after the answer given at `answered` (undefined: none was given). */
+export const inAnswerHold = (answered: number | undefined, at: number): boolean => answered !== undefined && at - answered < ANSWER_HOLD_MS;
+/** WHETHER A PRESS COUNTS FOR AN ASK that came at `at`: the browser said the person pressed, and it is not the hold after an answer. */
+export const pressCounts = (pressed: boolean, answered: number | undefined, at: number): boolean => pressed && !inAnswerHold(answered, at);
 
 /**
  * WHETHER THE PERSON PRESSED SOMETHING A MOMENT AGO, as this page's browser says it (`navigator`). FAILS CLOSED:
@@ -244,8 +266,8 @@ export type HostDeps = {
     claimants(name: string): Promise<string[]>;
     /** The account's own list of hosts; it rejects where that cannot be read. */
     myHosts(): Promise<string[]>;
-    /** THE DOCK AS IT IS NOW, asked again after every wait: who is signed in, the app in front, whether a question is up, whether the registry is being read for another, and the account's refusals. */
-    now(): { who: string | undefined; front: string | undefined; asking: boolean; looking: boolean; refused: Approved | undefined };
+    /** THE DOCK AS IT IS NOW, asked again after every wait: who is signed in, the app in front, whether a question is up, whether the registry is being read for another, the account's refusals, and when the person last answered a question about hosts (`ANSWER_HOLD_MS`). */
+    now(): { who: string | undefined; front: string | undefined; asking: boolean; looking: boolean; refused: Approved | undefined; answered: number | undefined };
     /** The registry is being read (no other question is begun meanwhile), or no longer. */
     looking(on: boolean): void;
     /** The question is put to the person, now. */
@@ -258,18 +280,19 @@ export type HostOutcome = { answer: "allowed" | "asked" | "failed" | "silent" } 
 /**
  * FROM AN APP'S "may I contact this host" TO THE QUESTION (main.ts `askHost`). `asked.pressed`: whether the person
  * pressed something a moment ago, read when the app asked (the answers awaited here come after the browser forgot);
- * `asked.as`: who was signed in then.
+ * `asked.at`: when that was; `asked.as`: who was signed in then.
  *   1. The supervisor's list: a host that has its line is allowed, with no press and whichever app is in front.
  *   2. The guards (`allowStep`): only the app in front, one question at a time, only after a press, never again after
- *      "Don't allow". Nothing of the registry is read for what they stop.
+ *      "Don't allow"; and a press does not count in the hold after an answer (`ANSWER_HOLD_MS`). Nothing of the
+ *      registry is read for what they stop.
  *   3. The registry, for the host's NAME, and the account's own list where it is needed; meanwhile the dock is busy.
  *   4. As things are THEN: the same account, the same app in front, no other question up. Then `hostVerdict`.
  */
-export const hostLookUp = async (asked: { app: string; host: string; ask: boolean; pressed: boolean; as: string }, deps: HostDeps): Promise<HostOutcome> => {
+export const hostLookUp = async (asked: { app: string; host: string; ask: boolean; pressed: boolean; at: number; as: string }, deps: HostDeps): Promise<HostOutcome> => {
     const lines = await deps.lines(asked.app);
     const before = deps.now();
     if (before.who !== asked.as) return { answer: "silent" };
-    const step = allowStep({ allowed: !!lines && hasLine(lines, asked.app, asked.host), refused: before.refused, app: asked.app, domain: asked.host, ask: asked.ask, inFront: asked.app === before.front, busy: before.asking || before.looking, pressed: asked.pressed });
+    const step = allowStep({ allowed: !!lines && hasLine(lines, asked.app, asked.host), refused: before.refused, app: asked.app, domain: asked.host, ask: asked.ask, inFront: asked.app === before.front, busy: before.asking || before.looking, pressed: pressCounts(asked.pressed, before.answered, asked.at) });
     if (step === "allowed") return { answer: "allowed" };
     if (step !== "look-up") return { answer: "no", why: step };
     deps.looking(true);

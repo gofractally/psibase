@@ -89,12 +89,14 @@ import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
 import "./roles.css";
-import { HOST_NO, HOST_YES, type RoleRefusal, approvalBody, hostAsked, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
+import { HOST_NO, HOST_YES, type RoleRefusal, approvalBody, hostAsked, hostListAsked, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
 import { ENTER_ACCOUNT, enterAsked, enterHeard, listedRow, makeLoadNotes } from "./enter-ask";
 import { type HostQuestion, type OutsideLine, domainOf, hostLookUp, lineHost, linesOf, mayBeAsked, pressedNow, questionStep, withApproval, withoutApproval } from "./hosts-core";
+import { mountHostsSheet } from "./hosts-list";
+import { type ListSaid, type ListUp, hostListLookUp, hostListPress, listOf, listUnanswered } from "./hosts-list-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
 import { pwa } from "./pwa";
@@ -299,10 +301,10 @@ const greeted = new Map<string, number>();
 const slots = new Map<string, Slot>();
 /** A window of the dock's is over the stage (`underAsking`): everything under it is inert meanwhile. */
 let underAsk = false;
-/** A sheet of the dock's own is over the stage, its question about background transactions or about the record of what was sent (`underSheet`): everything under it is inert meanwhile. */
+/** A sheet of the dock's own is over the stage, its question about background transactions, about the record of what was sent or about a list of servers (`underSheet`): everything under it is inert meanwhile. */
 let underBackground = false;
 /** The stage's children the dock's own sheets are drawn in: never inert themselves. */
-const SHEET_ROOTS = ["bg-root", "signed-root"];
+const SHEET_ROOTS = ["bg-root", "signed-root", "hosts-root"];
 const left = new Set<string>();
 /**
  * THE OPEN APPS (open-apps.ts): those the dock holds a frame of, the one most recently in front first (`draw` says
@@ -1187,6 +1189,7 @@ const draw = () => {
     $("ask").hidden = !asking || asking.askerApp !== active;
     drawBar();
     $("bar").hidden = wanted ? wanted.app !== active : hostWanted ? hostWanted.app !== active : offer ? offer.askerApp !== active : !refused || refused.askerApp !== active;
+    drawHostList();
     drawBackground();
 
     // An app whose page did not come up in its frame: said by the dock, over its place.
@@ -1403,6 +1406,7 @@ const dropOnTop = (gone: (app: string) => boolean) => {
     if (asking && (gone(asking.app) || gone(asking.askerApp))) endAsking(true);
     if ((wanted && gone(wanted.app)) || (outside && gone(outside.app))) closeOutside();
     if (hostWanted && gone(hostWanted.app)) dropHost();
+    if (hostList && gone(hostList.app)) dropHostList();
 };
 
 /**
@@ -2584,6 +2588,7 @@ const tellPreferences = () => {
 const takeSettings = () => {
     // (A question about a host was for the account that is gone: it goes with it, held or not.)
     if (questionStep(hostWanted, { account: true }) === "go") dropHost();
+    if (questionStep(hostList, { account: true }) === "go") dropHostList();
     settings = undefined;
     if (!who) return void keepPreferences(null);
     const as = who;
@@ -4595,14 +4600,14 @@ const signedSwitches = signedSwitchesWhileShown(hooks, () => drawPanels(), () =>
 const signedRowsSeen = () => void signedSwitches.now()?.seen(settingsPage.up && document.visibilityState === "visible" && shownFor(settingsWanted() ?? { word: "" }, document.body.dataset.width === "narrow", rolePath.length > 0).section === BACKGROUND_SECTION);
 document.addEventListener("visibilitychange", signedRowsSeen);
 /** Which of the dock's own sheets is up. */
-const sheetUp = { background: false, signed: false };
+const sheetUp = { background: false, signed: false, hosts: false };
 /** What is under a sheet takes no press and no key while it is up; when it goes, what is under the dock's approval window, and a frame the dock covers, stay as they are (`underAsking`, `slotIs`). */
 const underSheet = (sheet: keyof typeof sheetUp) => (up: boolean) => {
     sheetUp[sheet] = up;
-    underBackground = sheetUp.background || sheetUp.signed;
+    underBackground = sheetUp.background || sheetUp.signed || sheetUp.hosts;
     for (const child of $("stage").children) if (!SHEET_ROOTS.includes(child.id)) child.toggleAttribute("inert", underBackground || (child.id !== "ask" && (underAsk || (child instanceof HTMLIFrameElement && !!child.dataset.waiting))));
 };
-const [underBackgroundSheet, underSignedSheet] = [underSheet("background"), underSheet("signed")];
+const [underBackgroundSheet, underSignedSheet, underHostsSheet] = [underSheet("background"), underSheet("signed"), underSheet("hosts")];
 /** The sheets and the notices, for who is signed in on this device as themselves; for nobody: none, and nothing is heard. */
 const drawBackground = () => {
     if (!who || apart !== undefined) {
@@ -4610,8 +4615,8 @@ const drawBackground = () => {
         signedSheet.clear();
         return backgroundNotice.clear();
     }
-    // (ONE THING IS ASKED AT A TIME: while the dock's approval window or its bar is up, a sheet waits.)
-    const covered = !$("ask").hidden || !$("bar").hidden;
+    // (ONE THING IS ASKED AT A TIME: while the dock's approval window, its bar or its question about a list of servers is up, a sheet waits.)
+    const covered = !$("ask").hidden || !$("bar").hidden || (!!hostList && hostList.app === active);
     backgroundSheet.draw(who, hooks, { app: backgroundApp, under: underBackgroundSheet, covered });
     signedSheet.draw(who, hooks, { app: backgroundApp, under: underSignedSheet, covered });
     // (A press on the notice of a transaction this browser did not send opens the app that may read the record, as any app is opened.)
@@ -4791,11 +4796,25 @@ const drawBar = () => pressBar.draw();
 // not the person's own host, a numbered host, the form of a host of files,
 // an unregistered name of this network itself (hosts-core.ts).
 
-type HostAsked = { id?: unknown; op?: unknown; domain?: unknown; ask?: unknown };
+//   4. A LIST OF SERVERS, ASKED ONCE (`dock.hosts.allowList`; hosts-list-core.ts): the same rule for each host, one
+//      look-up for all of them, and ONE QUESTION, on a sheet of the dock's own over the stage (hosts-list.tsx) with
+//      a row and a tick for each. "Allow" has the supervisor write a line for each ticked host, each its own, and
+//      keeps "Don't allow" for each that was not ticked; closed, it keeps nothing. Each is listed and taken back in
+//      Settings by itself, as a host asked about alone is.
+//   5. A PRESS ON THE DOCK'S OWN ANSWER IS NOT A PRESS FOR THE NEXT QUESTION (hosts-core.ts `ANSWER_HOLD_MS`): for a
+//      moment after any answer, an ask from any app is answered as one with no press is.
+
+type HostAsked = { id?: unknown; op?: unknown; domain?: unknown; domains?: unknown; ask?: unknown };
 /** What an app asked and the person has not answered yet: the question (its kind, the host as asked, who is named), when it appeared, and for which account. */
 let hostWanted: (HostQuestion & { app: string; id: number; since: number; as: string }) | undefined;
 /** An app's question the registry is being read for: no other is begun meanwhile. */
 let hostLooking = false;
+/** What an app asked about a LIST of servers and the person has not answered yet (hosts-list-core.ts `ListUp`): the sheet's question. */
+let hostList: ListUp | undefined;
+/** When the person last answered a question about hosts, in the bar or on the sheet: a press on the dock's own answer is no press for the next question (hosts-core.ts `ANSWER_HOLD_MS`). */
+let hostAnsweredAt: number | undefined;
+/** The dock as a look-up finds it (hosts-core.ts `HostDeps.now`), for the question about one host and about a list alike. */
+const hostsNow = (refusals: NonNullable<typeof settings>) => ({ who: who ?? undefined, front: active, asking: !!hostWanted || !!wanted || !!hostList, looking: hostLooking, refused: refusals.get().hostsRefused, answered: hostAnsweredAt });
 /** The question's buttons take no press yet: the asking page chose when it came up (as for `ASK_HOLD_MS`). */
 const hostHeld = () => !!hostWanted && Date.now() - hostWanted.since < ASK_HOLD_MS;
 
@@ -4811,6 +4830,8 @@ const dropHost = () => {
 const answerHost = (yes: boolean) => {
     const want = hostWanted;
     const step = questionStep(want, { press: true, who: who ?? undefined, now: Date.now(), holdMs: ASK_HOLD_MS });
+    // (A press that takes the question down is the dock's own: the hold after an answer starts.)
+    if (step !== "keep") hostAnsweredAt = Date.now();
     if (step === "go") return dropHost();
     if (!want || step !== "answer") return;
     hostWanted = undefined;
@@ -4844,13 +4865,13 @@ const askHost = (app: string, m: HostAsked) => {
         // they are when the registry has answered. (Whether the person pressed is read now: the answers awaited
         // there come after the browser forgot.) A list the supervisor does not give is one with no line.
         return void hostLookUp(
-            { app, host, ask: m.ask === true, pressed: pressedNow(navigator), as },
+            { app, host, ask: m.ask === true, pressed: pressedNow(navigator), at: Date.now(), as },
             {
                 lines: (of) => lists.outside(of, "outside-list").then((answer) => (answer.ok ? linesOf(answer.lines, of) : undefined)),
                 // THE REGISTRY, BEFORE THE PERSON: read through the Hosts app's own plugin, as that app's view would.
                 claimants: (name) => hooks.claimants(name),
                 myHosts: () => hooks.myHosts(),
-                now: () => ({ who: who ?? undefined, front: active, asking: !!hostWanted || !!wanted, looking: hostLooking, refused: refusals.get().hostsRefused }),
+                now: () => hostsNow(refusals),
                 looking: (on) => void (hostLooking = on),
                 asks: (question) => {
                     hostWanted = { ...question, app, id, since: Date.now(), as };
@@ -4868,14 +4889,88 @@ const askHost = (app: string, m: HostAsked) => {
             // while the list was read, and the app that asked is told nothing, as before.)
         });
     }
+    if (m.op === "allow-list") {
+        // A LIST, ASKED ONCE (hosts-list-core.ts). What is no list the dock takes is refused here, and nobody is asked
+        // (`listOf`: one to eight hosts, none twice, each in the form of a host).
+        const hosts = listOf(m.domains);
+        if (!hosts) return refuse("refused", "not a list of one to eight hosts");
+        // (One answer for each host, in the order asked.)
+        const answers = (allowed: boolean[]) => tell(app, { type: "host-allowed", id, allowed });
+        if (!carry) return answers(hosts.map(() => false));
+        const as = who;
+        const refusals = settings;
+        const lists = carry;
+        return void hostListLookUp(
+            { app, hosts, ask: m.ask === true, pressed: pressedNow(navigator), at: Date.now(), as },
+            {
+                lines: (of) => lists.outside(of, "outside-list").then((answer) => (answer.ok ? linesOf(answer.lines, of) : undefined)),
+                claimants: (name) => hooks.claimants(name),
+                myHosts: () => hooks.myHosts(),
+                now: () => hostsNow(refusals),
+                looking: (on) => void (hostLooking = on),
+                asks: (question) => {
+                    hostList = { ...question, app, id, since: Date.now(), as };
+                    draw();
+                },
+                where: here,
+            },
+        ).then((outcome) => {
+            if (outcome.answer === "answered") return answers(outcome.allowed);
+            if (outcome.answer === "failed") return refuse("failed", "the list of hosts could not be read");
+            // ("asked": the sheet is up, and the app is answered when the person answers it. "silent": the account changed
+            // while the list was read, and the app that asked is told nothing.)
+        });
+    }
     // (A request to a host is not the dock's to make: a plugin's `host::outside` is the one path, XFILES.md.)
     return refuse("refused", "not something the dock does");
+};
+
+// ---- THE QUESTION ABOUT A LIST OF SERVERS, ON ITS SHEET (hosts-list.tsx; what a press does: hosts-list-core.ts `hostListPress`)
+const hostsSheet = mountHostsSheet($("hosts-root"));
+/** The sheet goes and its app is told no for every row; nothing is kept, for nobody answered (the account changed, or the app went). */
+const dropHostList = () => {
+    const want = hostList;
+    if (!want) return;
+    hostList = undefined;
+    draw();
+    tell(want.app, { type: "host-allowed", id: want.id, allowed: listUnanswered(want) });
+};
+/** What the person did with the sheet. Kept row by row: a line of the supervisor's list for each ticked host, each its own, and "Don't allow" for each that was not ticked; closed, nothing. */
+const answerHostList = (said: ListSaid) => {
+    const want = hostList;
+    if (!want) return;
+    const [lists, kept] = [carry, settings];
+    const settled = hostListPress(
+        want,
+        said,
+        { who: who ?? undefined, now: Date.now(), holdMs: ASK_HOLD_MS },
+        {
+            // "ALLOW" IS THE SUPERVISOR'S TO WRITE, as for one host (`answerHost`): one line in a message, and how long the question was up.
+            add: (host) => (who && lists ? lists.outside(want.app, "outside-add", { via: want.app, host, shown_ms: Date.now() - want.since }).then((answer) => answer.ok) : Promise.resolve(false)),
+            refuse: (hosts) => void (who && kept && kept.set({ hostsRefused: hosts.reduce((all, host) => withApproval(all, want.app, host), kept.get().hostsRefused) })),
+            // (A press that takes the sheet down is the dock's own: the hold after an answer starts.)
+            down: () => {
+                hostList = undefined;
+                hostAnsweredAt = Date.now();
+                draw();
+            },
+        },
+    );
+    void settled?.then((allowed) => tell(want.app, { type: "host-allowed", id: want.id, allowed }));
+};
+/** The sheet, while its question is up and its app is in front: what is on top of an app belongs to that app's place on the stage. */
+const drawHostList = () => {
+    const want = hostList && hostList.app === active ? hostList : undefined;
+    if (!want) return hostsSheet.draw(undefined);
+    const known = appOf(want.app) as App | undefined;
+    const icon = known?.icon ?? icons[want.app];
+    hostsSheet.draw({ which: `${want.as} ${want.app} ${want.id}`, asked: hostListAsked(want, { listed: known?.name, where: here, network: brand.name ?? networkName }), mark: { label: known?.name ?? want.app, ...(icon ? { icon } : {}) }, answer: answerHostList, under: underHostsSheet });
 };
 
 const wantOutside = (app: string, m: { id?: unknown; href?: unknown }) => {
     if (typeof m.id !== "number") return;
     const to = outsideAddress(m.href, here);
-    if (!to || wanted || outside || hostWanted) return void tell(app, { type: "window-refused", id: m.id, why: to ? "another window is open" : "not an address of another network" });
+    if (!to || wanted || outside || hostWanted || hostList) return void tell(app, { type: "window-refused", id: m.id, why: to ? "another window is open" : "not an address of another network" });
     wanted = { app, id: m.id, href: to.href, origin: to.origin };
     draw();
 };

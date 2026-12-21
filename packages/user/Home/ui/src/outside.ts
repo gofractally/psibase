@@ -12,6 +12,8 @@ export type Outside = { app: string; id: number; origin: string };
  * header, and what the dock's question said before of the address.
  */
 export const ALLOWING_MEANS = "The app can send that host anything it knows about you here. The host learns which network you came from and sees your network address.";
+/** The same, where several servers are asked about at once and each is allowed by its own tick (approvals.ts `hostListWords`). */
+export const ALLOWING_MEANS_EACH = "The app can send each server you allow anything it knows about you here. Each learns which network you came from and sees your network address.";
 
 /** The most an address may be. */
 export const MAX_ADDRESS = 2000;

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { accountName, accountNumber } from "../../../../shared-ui/lib/account-codec";
 import { hostFault } from "../../../Supervisor/ui/src/host/outside";
 import {
+    ANSWER_HOLD_MS,
     type HostDeps,
     type HostOutcome,
     type HostQuestion,
@@ -12,7 +13,9 @@ import {
     claimantsOf,
     cleanApproved,
     domainOf,
+    hasHostForm,
     hasLine,
+    inAnswerHold,
     hostLookUp,
     hostOf,
     hostVerdict,
@@ -25,6 +28,7 @@ import {
     mayContact,
     nameOf,
     ownHosts,
+    pressCounts,
     pressedNow,
     questionStep,
     readsOwnHosts,
@@ -332,7 +336,7 @@ describe("a server an app wants to contact: what the registry's answer makes of 
 describe("a server an app wants to contact: the dock's look-up, from the app's ask to the question", () => {
     const here = { host: "home.psinet.example" };
     const [NO_PORT, PORTED] = ["kumo.example", "btc.example.org:8332"];
-    type State = { who: string | undefined; front: string | undefined; asking: boolean; looking: boolean; refused: Record<string, string[]> | undefined; lines: { app: string; via: string; host: string; at: number }[] | undefined; registry: Record<string, string[]> | undefined; mine: string[] | undefined };
+    type State = { who: string | undefined; front: string | undefined; asking: boolean; looking: boolean; refused: Record<string, string[]> | undefined; answered: number | undefined; lines: { app: string; via: string; host: string; at: number }[] | undefined; registry: Record<string, string[]> | undefined; mine: string[] | undefined };
     /**
      * A dock as the look-up sees it: alice signed in, the wallet in front, no question up, nothing refused, an empty
      * list, and a registry in which the account's own host registered one domain and somebody else's host another.
@@ -340,7 +344,7 @@ describe("a server an app wants to contact: the dock's look-up, from the app's a
      * a domain, and refuses what is none (a port).
      */
     const dock = (over: Partial<State> = {}, meanwhile: (state: State) => void = () => undefined) => {
-        const state: State = { who: "alice", front: "wallet", asking: false, looking: false, refused: undefined, lines: [], registry: { "nordhost.example": ["nordhost"], "kumo.example": ["otherhost"] }, mine: ["nordhost"], ...over };
+        const state: State = { who: "alice", front: "wallet", asking: false, looking: false, refused: undefined, answered: undefined, lines: [], registry: { "nordhost.example": ["nordhost"], "kumo.example": ["otherhost"] }, mine: ["nordhost"], ...over };
         const read: string[] = [];
         const asked: HostQuestion[] = [];
         const whileRead: boolean[] = [];
@@ -358,12 +362,12 @@ describe("a server an app wants to contact: the dock's look-up, from the app's a
                 if (!state.mine) throw new Error("no answer");
                 return state.mine;
             },
-            now: () => ({ who: state.who, front: state.front, asking: state.asking, looking: state.looking, refused: state.refused }),
+            now: () => ({ who: state.who, front: state.front, asking: state.asking, looking: state.looking, refused: state.refused, answered: state.answered }),
             looking: (on) => void (state.looking = on),
             asks: (question) => void (asked.push(question), (state.asking = true)),
             where: here,
         };
-        const ask = (host: string, how: Partial<{ ask: boolean; pressed: boolean }> = {}): Promise<HostOutcome> => hostLookUp({ app: "wallet", host, ask: true, pressed: true, as: "alice", ...how }, deps);
+        const ask = (host: string, how: Partial<{ ask: boolean; pressed: boolean; at: number }> = {}): Promise<HostOutcome> => hostLookUp({ app: "wallet", host, ask: true, pressed: true, at: 1_000_000, as: "alice", ...how }, deps);
         return { state, read, asked, whileRead, ask };
     };
     const line = (host: string) => ({ app: "wallet", via: "wallet", host, at: 5 });
@@ -442,5 +446,38 @@ describe("a server an app wants to contact: the dock's look-up, from the app's a
     });
     it("what nobody is asked about is answered as before, by the registry's word", async () => {
         expect(await came(dock(), "chat.psinet.example")).toEqual([{ answer: "no", why: "not-registered" }, ["claimants chat.psinet.example"], []]);
+    });
+
+    // THE HOLD AFTER AN ANSWER: a press on the dock's own answer is no press for the next question (the same rule
+    // for a list: hosts-list-core.test.ts).
+    it.each([NO_PORT, PORTED])("IN THE HOLD AFTER AN ANSWER an ask is answered as one with no press is, and nothing is read: %s", async (host) => {
+        expect(await came(dock({ answered: 1_000_000 - 1 }), host)).toEqual([{ answer: "no", why: "no-press" }, [], []]);
+        expect(await came(dock({ answered: 1_000_000 - (ANSWER_HOLD_MS - 1) }), host)).toEqual([{ answer: "no", why: "no-press" }, [], []]);
+    });
+    it("in the hold a host that has its line is still allowed", async () => {
+        expect(await came(dock({ lines: [line(PORTED)], answered: 1_000_000 - 1 }), PORTED)).toEqual([{ answer: "allowed" }, [], []]);
+    });
+    it("once the hold is over a press counts again, and the question is put", async () => {
+        expect((await came(dock({ answered: 1_000_000 - ANSWER_HOLD_MS }), PORTED))[0]).toEqual({ answer: "asked" });
+    });
+    it("the hold is counted from the answer to the moment the app asked: where nobody answered there is none", () => {
+        expect([inAnswerHold(undefined, 0), inAnswerHold(7_000, 7_000), inAnswerHold(7_000, 7_000 + ANSWER_HOLD_MS - 1), inAnswerHold(7_000, 7_000 + ANSWER_HOLD_MS)]).toEqual([false, true, true, false]);
+    });
+    it("a press counts where the browser said so and it is not the hold: never where the browser did not", () => {
+        expect([pressCounts(true, undefined, 9_000), pressCounts(true, 8_999, 9_000), pressCounts(false, undefined, 9_000), pressCounts(false, 8_999, 9_000)]).toEqual([true, false, false, false]);
+    });
+});
+
+describe("a list of servers: what has the form of a host", () => {
+    const long = (letters: number) => `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(63)}.${"e".repeat(letters - 256)}`;
+    it("a name of two labels or more in lower case, with or without digits after a colon: whether anybody may be asked about it is another matter", () => {
+        const formed = ["a.example", "a.example:8443", "a.example:0", "a.example:65536", "10.0.0.1:80", "node.localhost:8545", "x-files.d.example:8443", long(259)];
+        expect(formed.filter((host) => !hasHostForm(host))).toEqual([]);
+    });
+    it.each([["localhost"], ["a"], ["A.example"], ["a.example:"], ["a.example:123456"], ["a..example"], ["-a.example"], ["a.example/"], ["a.example:80:80"], [" a.example"], [long(260)]])("not: %s", (not) => {
+        expect(hasHostForm(not)).toBe(false);
+    });
+    it("what is no text has not the form, though it would read as a host", () => {
+        expect([7, null, undefined, ["a.example"], { toString: () => "a.example" }].map((not) => hasHostForm(not))).toEqual([false, false, false, false, false]);
     });
 });
