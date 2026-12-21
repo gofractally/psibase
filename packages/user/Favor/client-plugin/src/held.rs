@@ -237,6 +237,15 @@ pub enum Status {
     Ended,
 }
 
+/// Why the service's events are not followed: the failure a subscription
+/// ended with, as the host said it (its kind and its words).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ended {
+    /// The failure's kind; empty where no failure was said.
+    pub kind: String,
+    pub text: String,
+}
+
 #[derive(Default)]
 pub struct State {
     /// Whose picture this is.
@@ -261,8 +270,8 @@ pub struct State {
     pub names: BTreeMap<u64, String>,
     /// In the order they were made.
     pub pending: Vec<Pending>,
-    /// The open live queries, and what each selected last.
-    pub readers: BTreeMap<u64, Reads>,
+    /// The open live queries.
+    pub readers: BTreeSet<u64>,
     /// The parts being read whole now.
     pub reading: BTreeSet<Part>,
     /// Older history is being read now.
@@ -270,6 +279,10 @@ pub struct State {
     /// The events about a part that is being read, in the order heard.
     pub waiting: Vec<(Part, u32, FavorUi)>,
     pub status: Status,
+    /// Why the events are not followed now: what the subscription that
+    /// ended last ended with. None while they are followed, and while
+    /// there has been no subscription.
+    pub ended: Option<Ended>,
     /// While following: the block of the subscription's answer.
     pub follow_from: u32,
     pub next: u64,
@@ -311,21 +324,44 @@ pub enum Brought {
     },
 }
 
-pub(crate) fn named(names: &mut Vec<(u64, String)>, text: &str) -> Option<AccountNumber> {
-    let account = account(text)?;
+/// The account `text` names, which a row of an answer gives as `what`:
+/// noted with its spelling where its number is a hash of it. Text that is
+/// no account's name is not left out of the list it came in, and is not
+/// taken for nobody: it is the failure of the read that brought the row,
+/// in words that say what could not be read.
+pub(crate) fn named(
+    names: &mut Vec<(u64, String)>,
+    text: &str,
+    what: &str,
+) -> Result<AccountNumber, String> {
+    let account = account(text).ok_or_else(|| format!("{what} {text:?} is no account's name"))?;
     if account.is_hashed() {
         names.push((account.value, text.to_string()));
     }
-    Some(account)
+    Ok(account)
 }
 
+/// The same, of a member that may name nobody: it is empty then.
+pub(crate) fn named_if_any(
+    names: &mut Vec<(u64, String)>,
+    text: &str,
+    what: &str,
+) -> Result<Option<AccountNumber>, String> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    named(names, text, what).map(Some)
+}
+
+/// A tie of an answer, as it is held. One whose peer is no account's name
+/// is the failure of the read that brought it.
 pub(crate) fn tie_held(
     row: &api::Tie,
     block: Option<u32>,
     names: &mut Vec<(u64, String)>,
-) -> Option<(TieKey, Tie)> {
-    let peer = named(names, &row.peer)?;
-    Some((
+) -> Result<(TieKey, Tie), String> {
+    let peer = named(names, &row.peer, "a tie's peer")?;
+    Ok((
         (row.unit, peer.value),
         Tie {
             you_extend: row.you_extend,
@@ -341,17 +377,20 @@ pub(crate) fn tie_held(
     ))
 }
 
+/// A request of an answer, as it is held. One that is for nobody in
+/// particular names nobody; one whose `from` is there and is no account's
+/// name is the failure of the read that brought it.
 pub(crate) fn request_held(
     row: &api::Request,
     names: &mut Vec<(u64, String)>,
-) -> Option<(Name, Request)> {
-    Some((
+) -> Result<(Name, Request), String> {
+    Ok((
         row.hash,
         Request {
             unit: row.unit,
             amount: row.amount,
             expires_at: row.expires_at,
-            from: named(names, &row.from),
+            from: named_if_any(names, &row.from, "a request's from")?,
         },
     ))
 }
@@ -359,17 +398,18 @@ pub(crate) fn request_held(
 /// An entry of an answer, as it is held. One whose kind is none of the
 /// seven is no entry of Favor's: it is not held as some other kind, and
 /// it is not left out of the list it came in. It is the failure
-/// ([`NO_SUCH_KIND`]) of the read that brought it.
+/// ([`NO_SUCH_KIND`]) of the read that brought it. So is one whose `from`
+/// or `to` is there and is no account's name.
 pub(crate) fn entry_held(
     row: &api::Entry,
     names: &mut Vec<(u64, String)>,
-) -> Result<Entry, &'static str> {
+) -> Result<Entry, String> {
     Ok(Entry {
         id: row.id,
-        kind: Kind::of_number(row.kind).ok_or(NO_SUCH_KIND)?,
+        kind: Kind::of_number(row.kind).ok_or_else(|| NO_SUCH_KIND.to_string())?,
         unit: row.unit,
-        incoming: named(names, &row.from),
-        outgoing: named(names, &row.to),
+        incoming: named_if_any(names, &row.from, "an entry's from")?,
+        outgoing: named_if_any(names, &row.to, "an entry's to")?,
         received: row.received,
         sent: row.sent,
         memo: row.memo.clone(),
@@ -1032,14 +1072,17 @@ mod tests {
             assert_eq!((held.id, held.kind, held.incoming), (3, kind, Some(BOB)));
         }
         for number in [0, 8, 200] {
-            assert_eq!(entry_held(&row(number), &mut names), Err(NO_SUCH_KIND));
+            assert_eq!(
+                entry_held(&row(number), &mut names),
+                Err(NO_SUCH_KIND.to_string())
+            );
         }
         // A page with one such entry is no page: the others are not held
         // without it.
         let page = [row(1), row(0), row(2)];
-        let held: Result<Vec<Entry>, &str> =
+        let held: Result<Vec<Entry>, String> =
             page.iter().map(|row| entry_held(row, &mut names)).collect();
-        assert_eq!(held, Err(NO_SUCH_KIND));
+        assert_eq!(held, Err(NO_SUCH_KIND.to_string()));
     }
 
     #[test]

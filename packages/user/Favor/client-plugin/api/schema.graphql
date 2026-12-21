@@ -31,6 +31,13 @@ type Query {
   fails with `not-signed-in` if nobody is signed in.
   """
   requests: Requests
+  """
+  Why what you are answered does not follow the chain by itself
+  now: what the subscription to the service's events ended with, as
+  the host said it. Null while the chain is followed. It is about
+  nobody's records, and is answered signed in or not.
+  """
+  notFollowed: NotFollowed
 }
 
 "The people you have a tie with."
@@ -187,4 +194,18 @@ type Request {
   pending until the chain has said so.)
   """
   pending: Boolean!
+}
+
+"Why what you are answered does not follow the chain by itself now."
+type NotFollowed {
+  """
+  The kind of the failure the subscription to the service's events
+  ended with, as the host named it: `lost` (the connection to the
+  node), `too-slow`, `reset` (the chain went another way), `no-place`
+  (the node follows no more subscribers now), or another. Empty
+  where no failure was said.
+  """
+  kind: String!
+  "The failure's words."
+  text: String!
 }

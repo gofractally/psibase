@@ -11,7 +11,7 @@
 //! What the person did here and the chain has not yet said is laid over
 //! what is held, here, and marked (`pending`).
 
-use crate::api::live::{self, Entry, History, Request, Requests, Settings, Tie, Ties};
+use crate::api::live::{self, Entry, History, NotFollowed, Request, Requests, Settings, Tie, Ties};
 use crate::picture::{self, Change, Part, Reads, TieKey};
 use favor_core::entry::Kind;
 use psibase::AccountNumber;
@@ -32,6 +32,9 @@ pub struct Root {
     pub unnamed: RefCell<BTreeSet<u64>>,
     /// Whether the answer includes what the chain has not yet said.
     pub pending: Cell<bool>,
+    /// What this run selects of the picture could not be had (the words
+    /// of the failure): every field that selects of it fails with them.
+    pub failed: Option<String>,
 }
 
 impl Root {
@@ -43,6 +46,18 @@ impl Root {
             needs_secrets: Cell::new(false),
             unnamed: RefCell::default(),
             pending: Cell::new(false),
+            failed: None,
+        }
+    }
+
+    /// The root of an answer that says a failure: what the query selects
+    /// of the picture could not be had now, for `why`. Each field that
+    /// selects of the picture fails with those words (after "nobody is
+    /// signed in", which comes first), and nothing is noted as selected.
+    pub fn failing(user: String, why: String) -> Root {
+        Root {
+            failed: Some(why),
+            ..Root::new(user, None)
         }
     }
 
@@ -50,6 +65,9 @@ impl Root {
     fn selects(&self, part: Part) -> Result<(), String> {
         if picture::account(&self.user).is_none() {
             return Err(live::NOT_SIGNED_IN.to_string());
+        }
+        if let Some(why) = &self.failed {
+            return Err(why.clone());
         }
         self.reads.borrow_mut().parts.insert(part);
         Ok(())
@@ -330,6 +348,17 @@ impl Root {
                 })
                 .collect(),
             more,
+        })
+    }
+
+    /// Why what you are answered does not follow the chain by itself
+    /// now: what the subscription to the service's events ended with, as
+    /// the host said it. Null while the chain is followed. It is about
+    /// nobody's records, and is answered signed in or not.
+    fn not_followed(&self) -> Option<NotFollowed> {
+        picture::not_followed().map(|why| NotFollowed {
+            kind: why.kind,
+            text: why.text,
         })
     }
 }

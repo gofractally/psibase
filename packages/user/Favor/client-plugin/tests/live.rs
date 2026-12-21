@@ -8,16 +8,18 @@
 
 mod common;
 
-use common::{entry_row, request_row, said, said_by, tie_row, whole, Host, Prepared};
+use common::{entry_row, request_row, said, said_by, tie_row, whole, Host, Naming, Prepared};
 use favor_core::ui::FavorUi;
 use favor_core::Unit;
 use psibase::AccountNumber;
+use psibase_client_plugin::failure;
 use serde_json::{json, Value};
 
 const USD: u16 = 840;
 const TIES: &str = "{ ties { rows { peer unit shownToYou shownByYou youExtend theyExtend canFlowToYou canFlowToThem pending } more } }";
 const SETTINGS: &str = "{ settings { requestOnly routingReady pending } }";
 const REQUESTS: &str = "{ requests { rows { name unit amount from secret pending } more } }";
+const NOT_FOLLOWED: &str = "{ notFollowed { kind text } }";
 const HISTORY: &str = "query($first: Int) { history(first: $first) { rows { id kind peer amount from to earned memo pending } more } }";
 
 fn account(name: &str) -> AccountNumber {
@@ -478,4 +480,281 @@ fn only_favors_own_view_is_answered_and_nobody_signed_in_is_told_so() {
     assert!(read["data"]["ties"].is_null(), "{read}");
     assert!(read.to_string().contains("not-signed-in"), "{read}");
     assert!(host.reads.is_empty());
+}
+
+/// What a failed field of an answer says: the answer's first error.
+fn refusal(read: &Value) -> String {
+    read["errors"][0]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no field failed: {read}"))
+        .to_string()
+}
+
+/// Fault caught: when following begins the plugin reads what is stale in
+/// a task of its own and drops that read's failure. NOTHING READS THERE:
+/// what is stale is marked and announced, each open query reads what it
+/// selects when it is evaluated, and a read the node refuses is that
+/// query's own answer. The query stays open, and answers when the node does.
+#[test]
+fn a_read_the_node_refuses_is_the_open_querys_own_answer_and_it_answers_when_the_node_does() {
+    let mut host = Host::start();
+    host.hold_subscriptions = true;
+    host.node.ties.push(tie_row("bob", USD, 30, 500, 200));
+    let ties = Prepared::new(TIES);
+    let page = host.open(ties.request("{}"));
+    assert_eq!(rows(&ties, &host.item(page).answer, "ties").len(), 1);
+    assert_eq!(host.reads.len(), 1);
+    // Following begins at a later block than the ties were read at: they
+    // may have missed a change. The node refuses to be read just then.
+    host.node.block = 45;
+    host.failing.push((
+        "people".to_string(),
+        failure("host", "the node could not be read"),
+    ));
+    host.follow();
+    let item = host.item(page);
+    let read = ties.read(&item.answer);
+    assert!(read["data"]["ties"].is_null(), "{read}");
+    assert_eq!(refusal(&read), "the node could not be read");
+    assert!(item.followed);
+    // ONE read was refused: the open query's own. Nothing else read.
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+    // Announced again while the node still refuses: asked once more by
+    // the query, and the same answer is not said twice.
+    host.block(46, vec![said(extended("bob", "alice", 800, 500, -30))]);
+    assert!(host.items(page).is_empty());
+    assert_eq!(host.reads.len(), 3, "{:?}", host.reads);
+    // The node answers again, and something is announced: the query answers.
+    host.failing.clear();
+    host.node.ties[0] = tie_row("bob", USD, 30, 500, 900);
+    host.node.block = 47;
+    host.block(47, vec![said(extended("bob", "alice", 900, 500, -30))]);
+    let item = host.item(page);
+    let row = &rows(&ties, &item.answer, "ties")[0];
+    assert_eq!(whole(&row["theyExtend"]), 900);
+    assert_eq!(host.reads.len(), 4, "{:?}", host.reads);
+    assert_eq!((host.subscriptions.len(), host.pauses), (1, 0));
+}
+
+/// Fault caught: why a subscription ended is dropped. It is kept (the
+/// failure's kind and its text, as the host said it) and said with every
+/// answer for as long as the events are not followed: one of the four
+/// kinds a subscription is documented to end with, any other failure, and
+/// an end the host gave no reason for, all the same way. None while the
+/// events are followed.
+#[test]
+fn why_the_events_are_not_followed_is_kept_and_said_until_they_are_followed_again() {
+    let mut host = Host::start();
+    let why = Prepared::new(NOT_FOLLOWED);
+    let page = host.open(why.request("{}"));
+    let item = host.item(page);
+    assert!(item.followed);
+    assert!(why.read(&item.answer)["data"]["notFollowed"].is_null());
+    host.hold_subscriptions = true;
+    for (kind, said_kind, said_text) in [
+        ("lost", "lost", "as the host says it"),
+        ("too-slow", "too-slow", "as the host says it"),
+        ("reset", "reset", "as the host says it"),
+        ("no-place", "no-place", "as the host says it"),
+        // A failure of another kind.
+        ("not-signed-in", "not-signed-in", "as the host says it"),
+        // One of no kind the library knows: it is the plugin's kind, and
+        // its words are all of what was said.
+        (
+            "a-kind-of-tomorrow",
+            "plugin",
+            "a-kind-of-tomorrow: as the host says it",
+        ),
+    ] {
+        host.end_subscription(kind);
+        let item = host.item(page);
+        assert!(!item.followed, "{kind}");
+        assert_eq!(
+            why.read(&item.answer)["data"]["notFollowed"],
+            json!({"kind": said_kind, "text": said_text}),
+            "{kind}"
+        );
+        // The next subscription is followed: nothing is said any more.
+        host.follow();
+        let item = host.item(page);
+        assert!(item.followed, "{kind}");
+        assert!(
+            why.read(&item.answer)["data"]["notFollowed"].is_null(),
+            "{kind}"
+        );
+    }
+    // An end the host gave no reason for is said too, in the plugin's words.
+    host.end_subscription_unsaid();
+    let item = host.item(page);
+    assert!(!item.followed);
+    let said = &why.read(&item.answer)["data"]["notFollowed"];
+    assert_eq!(said["kind"], json!(""));
+    assert!(!said["text"].as_str().unwrap().is_empty(), "{said}");
+    // (One subscription at a time, each made at once, and no pause.)
+    assert_eq!((host.subscriptions.len(), host.pauses), (8, 0));
+}
+
+/// Fault caught: any failure of the host's naming of accounts leaves the
+/// number's text as the account's name, for good. Only a host WITHOUT the
+/// call does; any other failure is the query's, nothing is kept, and an
+/// empty name is no name.
+#[test]
+fn what_a_hashed_account_is_called_is_the_hosts_to_say_and_its_failure_is_the_querys() {
+    let (one, other) = ("abcdefghijklmnopqrstuvwx", "zyxwvutsrqponmlkjihgfedc");
+    let peers = |ties: &Prepared, answer: &[u8]| -> Vec<String> {
+        rows(ties, answer, "ties")
+            .iter()
+            .map(|row| row["peer"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let ties = Prepared::new(TIES);
+
+    // The host could not read the node: the query's failure.
+    let mut host = Host::start();
+    host.names.insert(account(one).value, one.to_string());
+    host.naming = Naming::Fails(failure("host", "the accounts could not be read"));
+    let page = host.open(ties.request("{}"));
+    host.item(page);
+    host.block(41, vec![said(extended(one, "alice", 9, 0, 0))]);
+    let read = ties.read(&host.item(page).answer);
+    assert!(read["data"]["ties"].is_null(), "{read}");
+    assert_eq!(refusal(&read), "the accounts could not be read");
+    // Nothing was kept of it: the host answers now, is asked again, and
+    // the account is called what it says.
+    host.naming = Naming::Answers;
+    host.block(42, vec![said(extended(one, "alice", 10, 0, 0))]);
+    assert_eq!(peers(&ties, &host.item(page).answer), [one]);
+    assert_eq!(host.named.len(), 2, "{:?}", host.named);
+
+    // An empty name in the host's answer is no name: the query's failure,
+    // and nothing of that answer is kept (the other account's either).
+    let mut host = Host::start();
+    host.names.insert(account(one).value, one.to_string());
+    host.names.insert(account(other).value, String::new());
+    let page = host.open(ties.request("{}"));
+    host.item(page);
+    host.block(
+        41,
+        vec![
+            said(extended(one, "alice", 9, 0, 0)),
+            said(extended(other, "alice", 9, 0, 0)),
+        ],
+    );
+    let read = ties.read(&host.item(page).answer);
+    assert!(read["data"]["ties"].is_null(), "{read}");
+    assert!(refusal(&read).contains("no name"), "{read}");
+    host.names.insert(account(other).value, other.to_string());
+    host.block(42, vec![said(extended(one, "alice", 10, 0, 0))]);
+    let mut called = peers(&ties, &host.item(page).answer);
+    called.sort();
+    assert_eq!(called, [one, other]);
+    assert_eq!(host.named.len(), 2, "{:?}", host.named);
+    assert_eq!(host.named[1].len(), 2, "both are asked about again");
+
+    // A host WITHOUT the call: the text of the number is all there is,
+    // and it is not asked again.
+    let mut host = Host::start();
+    host.naming = Naming::NoSuchCall;
+    let page = host.open(ties.request("{}"));
+    host.item(page);
+    host.block(41, vec![said(extended(one, "alice", 9, 0, 0))]);
+    let text = psibase_client_plugin::names::AccountNumber::new(account(one).value).text();
+    assert!(text.starts_with('#'), "{text}");
+    assert_eq!(
+        peers(&ties, &host.items(page).pop().unwrap().answer),
+        [text]
+    );
+    host.block(42, vec![said(extended(one, "alice", 10, 0, 0))]);
+    host.items(page);
+    assert_eq!(host.named.len(), 1, "{:?}", host.named);
+}
+
+/// Fault caught: after the service refused a quote, a FAILED read of the
+/// settings is taken for "there is no way". It is that read's own failure.
+#[test]
+fn a_refused_quote_whose_settings_cannot_be_read_fails_with_that_reads_own_failure() {
+    let mut host = Host::start();
+    host.refusing.push((
+        "quote(".to_string(),
+        "Could not record this favor as previewed; request a fresh preview".to_string(),
+    ));
+    let ask = |host: &mut Host| {
+        let call = host.view(
+            "quote",
+            psio::to_pssz(&("bob".to_string(), USD, 100u64, None::<[u8; 32]>)),
+        );
+        host.reply(call).unwrap().unwrap_err()
+    };
+    // The network is not set up: said so. Set up: no way was found.
+    assert_eq!(ask(&mut host), favor_client_plugin::words::NOT_READY);
+    host.node.ready = true;
+    assert_eq!(
+        ask(&mut host),
+        favor_client_plugin::words::no_way("bob", false)
+    );
+    // The settings cannot be read: which of the two it is is not known,
+    // and neither is said.
+    host.failing.push((
+        "settings".to_string(),
+        failure("host", "the node could not be read"),
+    ));
+    assert_eq!(
+        ask(&mut host),
+        failure("host", "the node could not be read")
+    );
+}
+
+/// Fault caught: a row whose account is no account's name is left out of
+/// the list it came in (a tie), or held as if it named nobody (a request's
+/// `from`, an entry's `from` and `to`). It is the failure of the read that
+/// brought it, and says what could not be read.
+#[test]
+fn a_row_that_names_no_account_fails_the_read_that_brought_it() {
+    let no_name = "Not An Account";
+    // A tie.
+    let mut host = Host::start();
+    host.node.ties.push(tie_row("bob", USD, 30, 500, 200));
+    host.node.ties.push(tie_row(no_name, USD, 0, 5, 5));
+    let ties = Prepared::new(TIES);
+    let page = host.open(ties.request("{}"));
+    let read = ties.read(&host.item(page).answer);
+    assert!(read["data"]["ties"].is_null(), "{read}");
+    assert!(
+        refusal(&read).contains("people") && refusal(&read).contains(no_name),
+        "{read}"
+    );
+    // A request: one for nobody in particular names none and is listed;
+    // one whose `from` is no account's name is not held as one of those.
+    let mut host = Host::start();
+    host.node
+        .requests
+        .push(request_row(&[8u8; 32], 150, common::T + 3600));
+    let requests = Prepared::new(REQUESTS);
+    let page = host.open(requests.request("{}"));
+    let all = rows(&requests, &host.item(page).answer, "requests");
+    assert_eq!(all[0]["from"].as_str(), Some(""));
+    let mut host = Host::start();
+    let mut row = request_row(&[9u8; 32], 150, common::T + 3600);
+    row["from"] = json!(no_name);
+    host.node.requests.push(row);
+    let page = host.open(requests.request("{}"));
+    let read = requests.read(&host.item(page).answer);
+    assert!(read["data"]["requests"].is_null(), "{read}");
+    assert!(
+        refusal(&read).contains("requests") && refusal(&read).contains(no_name),
+        "{read}"
+    );
+    // An entry of the history.
+    let mut host = Host::start();
+    let mut row = entry_row(1, "bob", 5);
+    row["to"] = json!(no_name);
+    host.node.history.push(row);
+    let history = Prepared::new(HISTORY);
+    let page = host.open(history.request("{}"));
+    let read = history.read(&host.item(page).answer);
+    assert!(read["data"]["history"].is_null(), "{read}");
+    assert!(
+        refusal(&read).contains("history") && refusal(&read).contains(no_name),
+        "{read}"
+    );
 }

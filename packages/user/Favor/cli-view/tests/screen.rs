@@ -1776,6 +1776,45 @@ fn a_view_that_is_not_following_says_so_and_r_opens_its_queries_anew() {
     assert!(!w.hint().contains("read again"));
 }
 
+/// Why the plugin's answers do not follow the chain is said beside the
+/// line that says they do not, as the plugin says it: the kind and the
+/// words of what its subscription ended with.
+#[test]
+fn a_view_that_is_not_following_says_why_in_the_plugins_words() {
+    let mut w = world().open();
+    assert!(!w.screen().contains(NOT_FOLLOWED));
+    let ended = |w: &mut World, kind: &str, text: &str| {
+        w.not_followed = true;
+        picture::held(|held| {
+            held.ended = Some(held::Ended {
+                kind: kind.into(),
+                text: text.into(),
+            })
+        });
+        w.push();
+        w.line(NOT_FOLLOWED)
+    };
+    assert_eq!(
+        ended(
+            &mut w,
+            "no-place",
+            "the node follows no more subscribers now"
+        ),
+        format!("{NOT_FOLLOWED} (no-place: the node follows no more subscribers now)")
+    );
+    // One that has no kind: its words alone.
+    assert_eq!(
+        ended(&mut w, "", "it ended, and no reason was given"),
+        format!("{NOT_FOLLOWED} (it ended, and no reason was given)")
+    );
+    // Followed again: nothing of it is left, with no key pressed.
+    w.not_followed = false;
+    picture::held(|held| held.ended = None);
+    w.push();
+    assert!(!w.screen().contains(NOT_FOLLOWED));
+    assert!(!w.screen().contains("no reason was given"));
+}
+
 /// Whether a request ran out is said by this device's clock, as a hint:
 /// the chain's time is not asked for.
 #[test]

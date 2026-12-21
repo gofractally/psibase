@@ -155,6 +155,8 @@ struct Ui {
     settings: Option<Settings>,
     /// The plugin's answers do not follow the chain by themselves now.
     not_followed: bool,
+    /// Why not, as the plugin says it ([`why_not`]); empty: it says none.
+    why_not: String,
     fields: Vec<String>,
     focus: usize,
     /// The quote that waits for a yes, and the note it will carry.
@@ -214,6 +216,16 @@ pub const PENDING: &str = "waiting for the chain";
 /// themselves: `r` opens the view's queries anew, which is when the plugin
 /// reads then.
 pub const NOT_FOLLOWED: &str = "Not updating by itself right now. r reads again.";
+/// Why the plugin's answers do not follow the chain, in the plugin's
+/// words (the kind and the text of what its subscription ended with), as
+/// it stands after [`NOT_FOLLOWED`] on the same line.
+pub fn why_not(kind: &str, text: &str) -> String {
+    if kind.is_empty() {
+        format!(" ({text})")
+    } else {
+        format!(" ({kind}: {text})")
+    }
+}
 /// The plugin's schema is no longer the one this view's queries were prepared with.
 const UPDATED: &str = "Favor was updated: close this view and open it again.";
 
@@ -631,7 +643,7 @@ fn redraw() {
                 }
             }
             if ui.not_followed && !matches!(ui.mode, Mode::Form(_) | Mode::Quoted) {
-                lines.push(Line::styled(format!("  {NOT_FOLLOWED}"), dim));
+                lines.push(Line::styled(format!("  {NOT_FOLLOWED}{}", ui.why_not), dim));
             }
             if list {
                 let rows = (lines.len() as u16 + 1).min(area.height);
@@ -724,6 +736,11 @@ fn people(item: std::result::Result<live::Live, String>) {
     let failed = match read!(people, item) {
         Ok((followed, Some(data), errors)) => with(|ui| {
             ui.not_followed = !followed;
+            ui.why_not = data
+                .not_followed
+                .as_ref()
+                .map(|why| why_not(&why.kind, &why.text))
+                .unwrap_or_default();
             let first = errors.first().map(|error| error.message.clone());
             let mut failed = None;
             match data.ties {

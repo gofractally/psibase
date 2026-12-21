@@ -379,20 +379,46 @@ async fn kept() -> Result<BTreeMap<held::Name, [u8; 32]>> {
     }
 }
 
-/// One answer of a live query: the query run over what is held, after
-/// the parts it selects and that are not held were read. A query that was
-/// just opened while the service's events are not followed reads all it
-/// selects.
+/// One answer of a live query.
+///
+/// WHAT THE QUERY SELECTS COULD NOT BE HAD NOW (the node refused a read,
+/// the host could not say what an account is called, the device's table
+/// could not be read): that is this query's own answer, and it is not the
+/// end of the query. `live::serve` ends a query with the failure of an
+/// evaluation, after which nothing would answer it when the node does. So
+/// the failure is said IN the answer: every field that selects of the
+/// picture fails with its words (as with nobody signed in), the query
+/// stays open, and it is evaluated again at the next change, which is when
+/// it asks again.
 async fn evaluate(query: &[u8], reader: &picture::Reader) -> Result<Live> {
     let user = host::user();
     picture::user_is(&user);
+    let failed = match answered(query, reader, &user).await {
+        Ok(live) => return Ok(live),
+        Err(failed) => failed,
+    };
+    let root = query::Root::failing(user, failed.text().to_string());
+    let answer = psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+    Ok(Live {
+        // (Nothing of it is as of a block.)
+        block: 0,
+        pending: root.pending.get(),
+        followed: picture::followed(),
+        answer,
+    })
+}
+
+/// The query run over what is held, after the parts it selects and that
+/// are not held were read. A query that was just opened while the
+/// service's events are not followed reads all it selects.
+async fn answered(query: &[u8], reader: &picture::Reader, user: &str) -> Result<Live> {
     let mut opened = reader.just_opened();
     let mut secrets = None;
     // (Each round has what the round before noted read or asked: a query
     // selects a fixed set of parts, so the next round has all of it. The
     // bound is for a part that goes stale while another is read.)
     for _ in 0..6 {
-        let root = query::Root::new(user.clone(), secrets.clone());
+        let root = query::Root::new(user.to_string(), secrets.clone());
         let answer =
             psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
         let reads = root.reads.take();
@@ -424,17 +450,24 @@ async fn evaluate(query: &[u8], reader: &picture::Reader) -> Result<Live> {
                     .iter()
                     .map(|account| pcp::names::AccountNumber::new(account.value))
                     .collect();
-                // (A host that names no accounts: the text of the number
-                // is all there is.)
-                let names = host::account_names(asked)
-                    .await
-                    .unwrap_or_else(|_| vec![String::new(); some.len()]);
-                picture::learn(some, names);
+                let names = match host::account_names(asked).await {
+                    Ok(names) => names,
+                    // A host WITHOUT the call, and no other failure: the
+                    // text of the number is all there is (the library's
+                    // contract of `account_names`).
+                    Err(none) if none.is_unknown_method() => some
+                        .iter()
+                        .map(|account| pcp::names::AccountNumber::new(account.value).text())
+                        .collect(),
+                    // The node could not be read: the query's failure.
+                    // Nothing is kept, and it is asked again.
+                    Err(failed) => return Err(failed),
+                };
+                picture::learn(some, names)?;
             }
             continue;
         }
         let block = picture::as_of(&reads);
-        reader.selected(reads);
         return Ok(Live {
             block,
             pending: root.pending.get(),
@@ -628,7 +661,11 @@ impl ApiHandler for Plugin {
                     .and_then(|(data, _)| answers::the_settings(&data))
                 {
                     Ok(settings) if !settings.routing_ready => Err(Error::new(words::NOT_READY)),
-                    _ => Err(Error::new(words::no_way(payee, request_secret.is_some()))),
+                    Ok(_) => Err(Error::new(words::no_way(payee, request_secret.is_some()))),
+                    // The settings could not be read: which of the two
+                    // it is is not known, and neither is said. That
+                    // read's own failure.
+                    Err(unread) => Err(unread),
                 }
             }
             Err(refused) => Err(refused),

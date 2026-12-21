@@ -786,8 +786,9 @@ mod replay {
                     rows: ties
                         .edges
                         .iter()
-                        .filter_map(|edge| held::tie_held(&edge.node, Some(block), &mut names))
-                        .collect(),
+                        .map(|edge| held::tie_held(&edge.node, Some(block), &mut names))
+                        .collect::<Result<_, _>>()
+                        .expect("ties with accounts"),
                     more: ties.page_info.has_next_page,
                 },
                 Brought::Settings {
@@ -798,8 +799,9 @@ mod replay {
                     rows: requests
                         .edges
                         .iter()
-                        .filter_map(|edge| held::request_held(&edge.node, &mut names))
-                        .collect(),
+                        .map(|edge| held::request_held(&edge.node, &mut names))
+                        .collect::<Result<_, _>>()
+                        .expect("requests for accounts, or for nobody in particular"),
                     more: requests.page_info.has_next_page,
                 },
                 Brought::History {

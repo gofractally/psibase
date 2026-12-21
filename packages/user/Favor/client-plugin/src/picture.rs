@@ -33,7 +33,16 @@
 //!   connection was lost and is not yet back): nothing is read as time
 //!   passes. What a query selects is read when the query is opened, and
 //!   once after a change of the person's own was applied. Every answer of
-//!   a live query says which of the two it is (`Live::followed`).
+//!   a live query says which of the two it is (`Live::followed`), and a
+//!   query that selects `notFollowed` is told why: what the subscription
+//!   ended with, as the host said it ([`not_followed`]).
+//!
+//! WHO READS. A part is read where a query that selects it is evaluated
+//! ([`ensure`]), and nowhere else: what may have missed a change is MARKED
+//! (stale) and ANNOUNCED, and each open query then reads what it selects.
+//! So a read the node refuses is the failure of the query that needed it,
+//! said to its view; no task of this module reads for the queries and
+//! keeps the failure to itself.
 //!
 //! WHAT MOVED IS ADDED ONCE. `Recorded` and `Returned` carry what moved,
 //! not how a tie stands, so each is put into a tie exactly once:
@@ -55,7 +64,7 @@
 
 use crate::answers;
 use crate::api;
-pub use crate::held::{account, Change, Entry, Name, Part, Reads, Request, Tie, TieKey};
+pub use crate::held::{account, Change, Ended, Entry, Name, Part, Reads, Request, Tie, TieKey};
 use crate::held::{entry_held, request_held, tie_held, Brought, Pending, State, Status};
 use favor_core::ui::FavorUi;
 use psibase::{AccountNumber, UiEvents};
@@ -117,6 +126,7 @@ pub fn user_is(user: &str) {
                 epoch: s.epoch + 1,
                 readers: std::mem::take(&mut s.readers),
                 status: s.status,
+                ended: s.ended.take(),
                 follow_from: s.follow_from,
                 next: s.next,
                 ..State::default()
@@ -149,6 +159,12 @@ pub fn following() -> bool {
 /// subscription has ended and until the next is followed.
 pub fn followed() -> bool {
     with(|s| matches!(s.status, Status::Starting | Status::Following))
+}
+
+/// Why the service's events are not followed now: what the subscription
+/// that ended last ended with. None while they are followed.
+pub fn not_followed() -> Option<Ended> {
+    with(|s| s.ended.clone())
 }
 
 /// The ties held, in the query service's order, and whether there are more.
@@ -199,20 +215,29 @@ pub fn name(account: AccountNumber) -> Option<String> {
     with(|s| s.names.get(&account.value).cloned())
 }
 
-/// What the host said these accounts are called.
-pub fn learn(accounts: &[AccountNumber], names: Vec<String>) {
+/// What the host said these accounts are called, in the order asked: kept
+/// as it was given (a spelling never changes). An answer that does not
+/// name each account asked about, or names one with nothing, is not what
+/// the host's call answers: it is a failure, and nothing of it is kept.
+pub fn learn(accounts: &[AccountNumber], names: Vec<String>) -> Result<()> {
+    if names.len() != accounts.len() {
+        return Err(Error::new(format!(
+            "the host named {} of the {} accounts it was asked about",
+            names.len(),
+            accounts.len()
+        )));
+    }
+    if names.iter().any(String::is_empty) {
+        return Err(Error::new(
+            "the host gave no name for an account it was asked about",
+        ));
+    }
     with(|s| {
         for (account, name) in accounts.iter().zip(names) {
-            // (An account the host could not name is called by the text
-            // of its number, and is not asked about again.)
-            let name = if name.is_empty() {
-                account.to_string()
-            } else {
-                name
-            };
             s.names.insert(account.value, name);
         }
-    })
+    });
+    Ok(())
 }
 
 /// Of `wanted`, what is not held, may have missed a change, or (the
@@ -273,50 +298,26 @@ pub fn drop_change(id: u64) {
 /// read of the part made at that block or later.
 ///
 /// While the service's events are not followed no event will come: the
-/// parts it shows in are then read from the node, once (those an open
-/// query selects now; the others when they are next selected).
+/// parts it shows in are then marked as to be read, and each open query
+/// that selects one reads it when it is evaluated now, once (the others
+/// when they are next selected).
 pub fn confirm(id: u64, block: Option<u32>) {
-    let read = with(|s| {
+    with(|s| {
         let Some(at) = s.pending.iter().position(|p| p.id == id) else {
-            return false;
+            return;
         };
         let following = s.status == Status::Following;
         // (A host that does not say the block: followed, the event takes
         // the change off; not followed, the read that is made now does.)
         s.pending[at].applied_in = Some(block.unwrap_or(if following { u32::MAX } else { 0 }));
         if following {
-            return false;
+            return;
         }
         for part in s.pending[at].change.parts() {
             s.meta[*part as usize].stale = true;
         }
-        true
     });
     announce();
-    if read {
-        pcp::spawn(read_selected());
-    }
-}
-
-/// What the open live queries select, all of it.
-fn selected() -> Reads {
-    with(|s| {
-        let mut all = Reads::default();
-        for reads in s.readers.values() {
-            all.parts.extend(reads.parts.iter().copied());
-            all.history = all.history.max(reads.history);
-        }
-        all
-    })
-}
-
-/// What the open live queries select and is stale is read from the node,
-/// once; they are answered again if it changed.
-async fn read_selected() -> Result<()> {
-    if ensure(&selected()).await? {
-        announce();
-    }
-    Ok(())
 }
 
 // ------------------------------------------------------- reading the node
@@ -329,18 +330,28 @@ async fn ask(fields: String) -> Result<(serde_json::Value, Option<u32>)> {
     Ok((answers::data(&read.body)?, block))
 }
 
-/// The entries of a page of the history, as they are held: all of them.
-/// An entry that is none of Favor's is the read's failure, never left out
-/// of the page.
+/// The rows of a page of the list `list`, as they are held: all of them.
+/// A row that cannot be held as what it is (an entry that is none of
+/// Favor's, an account that is no account's name) is the read's failure,
+/// never left out of the page.
+fn rows<R, T>(
+    read: &pcp::Connection<R>,
+    list: &str,
+    mut held: impl FnMut(&R) -> std::result::Result<T, String>,
+) -> Result<Vec<T>> {
+    read.edges
+        .iter()
+        .map(|edge| held(&edge.node))
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|why| Error::new(format!("the favor service's answer, {list}: {why}")))
+}
+
+/// The entries of a page of the history, as they are held.
 fn entries(
     read: &pcp::Connection<api::Entry>,
     names: &mut Vec<(u64, String)>,
 ) -> Result<Vec<Entry>> {
-    read.edges
-        .iter()
-        .map(|edge| entry_held(&edge.node, names))
-        .collect::<std::result::Result<_, _>>()
-        .map_err(|why| Error::new(format!("the favor service's answer, history: {why}")))
+    rows(read, "history", |row| entry_held(row, names))
 }
 
 /// Reads `parts` whole from the node, and the history as deep as `depth`
@@ -392,15 +403,11 @@ async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result
             match part {
                 Part::Ties => {
                     let mut read = answers::people_of(&data, 0)?;
-                    let mut rows = Vec::new();
+                    let mut ties = Vec::new();
                     let mut at = block;
                     loop {
-                        rows.extend(
-                            read.edges
-                                .iter()
-                                .filter_map(|edge| tie_held(&edge.node, at, &mut names)),
-                        );
-                        if !read.page_info.has_next_page || rows.len() >= api::live::MAX_TIES {
+                        ties.extend(rows(&read, "people", |row| tie_held(row, at, &mut names))?);
+                        if !read.page_info.has_next_page || ties.len() >= api::live::MAX_TIES {
                             break;
                         }
                         let next = pcp::Page::after(ROWS as u32, &read.page_info.end_cursor);
@@ -410,7 +417,7 @@ async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result
                         read = answers::people_of(&data, 0)?;
                     }
                     brought.push(Brought::Ties {
-                        rows,
+                        rows: ties,
                         more: read.page_info.has_next_page,
                     });
                 }
@@ -432,14 +439,14 @@ async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result
                 }
                 Part::Requests => {
                     let mut read = answers::requests_of(&data, 0)?;
-                    let mut rows = Vec::new();
+                    let mut requests = Vec::new();
                     loop {
-                        rows.extend(
-                            read.edges
-                                .iter()
-                                .filter_map(|edge| request_held(&edge.node, &mut names)),
-                        );
-                        if !read.page_info.has_next_page || rows.len() >= api::live::MAX_REQUESTS {
+                        requests.extend(rows(&read, "requests", |row| {
+                            request_held(row, &mut names)
+                        })?);
+                        if !read.page_info.has_next_page
+                            || requests.len() >= api::live::MAX_REQUESTS
+                        {
                             break;
                         }
                         let next = pcp::Page::after(ROWS as u32, &read.page_info.end_cursor);
@@ -448,7 +455,7 @@ async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result
                         read = answers::requests_of(&data, 0)?;
                     }
                     brought.push(Brought::Requests {
-                        rows,
+                        rows: requests,
                         more: read.page_info.has_next_page,
                     });
                 }
@@ -610,7 +617,7 @@ impl Reader {
         let (id, start) = with(|s| {
             s.next += 1;
             let id = s.next;
-            s.readers.insert(id, Reads::default());
+            s.readers.insert(id);
             let start = s.status == Status::Idle;
             if start {
                 s.status = Status::Starting;
@@ -630,13 +637,6 @@ impl Reader {
     /// before: once true, then false.
     pub fn just_opened(&self) -> bool {
         self.opened.replace(false)
-    }
-
-    /// What the query selected this time.
-    pub fn selected(&self, reads: Reads) {
-        with(|s| {
-            s.readers.insert(self.id, reads);
-        });
     }
 }
 
@@ -658,6 +658,10 @@ impl Drop for Reader {
 fn subscription() -> String {
     answers::query("settings { routingReady }")
 }
+
+/// What is said where a subscription ended and the host gave no failure.
+pub const NO_REASON: &str =
+    "the subscription to the service's events ended, and no reason was given";
 
 /// One event of the service, as a subscriber is sent it, of `block`.
 /// Whether anything a query may select changed. What is no event of this
@@ -681,11 +685,14 @@ pub fn fold(body: &[u8], block: u32) -> bool {
 /// The node sends the service's events of every block after `answered`
 /// from now on. What is held as of an earlier block may have missed a
 /// change, and what events were folded into before may be sent them
-/// again: neither is kept. Of that, what the open queries select is
-/// read, once ([`ensure`]); the rest when it is next asked for.
+/// again: neither is kept. It is marked, and NOTHING IS READ HERE: each
+/// open query reads what it selects of it when it is evaluated next
+/// ([`ensure`]), which the caller's announcement brings about; the rest is
+/// read when it is next asked for.
 fn begin_following(answered: u32) {
     with(|s| {
         s.status = Status::Following;
+        s.ended = None;
         s.follow_from = answered;
         for meta in &mut s.meta {
             meta.stale |= meta.events_from <= answered || meta.heard != 0;
@@ -702,7 +709,8 @@ async fn follow() -> Result<()> {
         // The block of this subscription's answer, once it came.
         let mut answered = None;
         let mut updates = host::subscribe(subscription());
-        loop {
+        // (The loop ends with why the subscription did.)
+        let why = loop {
             let update = updates.next().await;
             // No query is open any more: the subscription is let go of.
             let over = with(|s| {
@@ -716,8 +724,23 @@ async fn follow() -> Result<()> {
             if over {
                 return Ok(());
             }
-            let Some(Ok(update)) = update else {
-                break;
+            let update = match update {
+                Some(Ok(update)) => update,
+                // The end, and why: the host's failure as it said it
+                // (one of the kinds a subscription is documented to end
+                // with, or any other), or no reason at all.
+                Some(Err(why)) => {
+                    break Ended {
+                        kind: why.kind().to_string(),
+                        text: why.text().to_string(),
+                    }
+                }
+                None => {
+                    break Ended {
+                        kind: String::new(),
+                        text: NO_REASON.to_string(),
+                    }
+                }
             };
             if update.answer.is_some() {
                 answered = Some(update.block);
@@ -732,27 +755,27 @@ async fn follow() -> Result<()> {
             if began {
                 begin_following(from);
             }
+            // (Following began: what it made stale is announced, and each
+            // open query reads what it selects of it for itself.)
             let mut changed = began;
             for body in &update.events {
                 changed |= fold(body, update.block);
             }
-            if began {
-                // (The node not answering now: what is stale is read when
-                // a query is next evaluated.)
-                let _ = ensure(&selected()).await;
-            }
             if changed {
                 announce();
             }
-        }
+        };
         // It ended (the node has no place, the connection was lost, the
         // chain went another way, nobody is signed in): the open queries
-        // say so. What is held stays as it is and is not read.
-        let was = with(|s| {
+        // say so, and why. What is held stays as it is and is not read.
+        let said = with(|s| {
             s.follow_from = 0;
-            std::mem::replace(&mut s.status, Status::Ended)
+            let why = Some(why);
+            let said = s.status == Status::Ended && s.ended == why;
+            (s.status, s.ended) = (Status::Ended, why);
+            said
         });
-        if was != Status::Ended {
+        if !said {
             announce();
         }
     }
