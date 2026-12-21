@@ -1337,6 +1337,12 @@ and of the index, as built. Part 3's (`ratio`, `chase`, COVERED, the 25 figures)
   them again. Eleven margin files are played whole, `margin-pool-before-trade`,
   `margin-order-fetches` and `margin-lent-out` among them.
 - `config.marginOpen` says whether margin is open (it answered false whatever was open).
+- `public.quote` SAYS THE SURCHARGE: the part of `fee` that is the pool's protection, in the
+  token the fee is paid in (a take's result has it; a limit order's result has not, its shape is
+  declared, so the dry run's outcome carries it for the quote alone). Held to the vectors: every
+  spot take a played stage 2 vector says is done, where it is the first step of its block, is
+  quoted just before it and the quote's base, quote, fee and surcharge are the vector's own (a
+  query answers from what the last block left, so later steps of a block are not asked).
 - A history line's margin part is taken only where it was written for that very line: a slot
   used again by a later line does not show the earlier line's loan
   (`a_slot_used_again_does_not_show_the_old_lines_margin_part`). `me.margin(first, after)`
