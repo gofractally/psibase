@@ -2310,6 +2310,432 @@ mod tests {
         }
     }
 
+    /// Model the smallest output reserve that keeps x*y from decreasing. The
+    /// service instead computes the payout directly. Inputs here are small raw units.
+    fn model_swap(x: u64, y: u64, input: u64, ppm: u32) -> (u64, u64) {
+        let fee = (input * u64::from(ppm) + 999_999) / 1_000_000;
+        let next_x = x + (input - fee);
+        let next_y = (x * y + next_x - 1) / next_x;
+        (next_x, next_y)
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn randomized_fx_fills(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        const SEED: u32 = 0x6678_6669;
+        let mut pick = seeded_picker(SEED);
+        let FxNet {
+            isabelle,
+            john,
+            mike,
+            aud,
+            usd,
+            ..
+        } = fx_net(&chain);
+        let payer = Wrapper::push_from(&chain, isabelle);
+        let (mut sent, mut received) = (0u64, 0u64);
+        for step in 0..12 {
+            let percent = 40 + pick(141) as u64;
+            let fee = pick(13) as u64;
+            let fills = [40 + pick(200) as u64, 40 + pick(200) as u64];
+            let mut left = fills.iter().sum::<u64>();
+            Wrapper::push_from(&chain, john)
+                .st_fx_ofr(
+                    aud,
+                    usd,
+                    FxSide::Buy(()),
+                    fee.into(),
+                    RATE_SCALE * percent / 100,
+                    left.into(),
+                    None,
+                    false,
+                )
+                .get()?;
+            for input in fills {
+                let output = (input - fee) * percent / 100;
+                let q = quote_between(&chain, isabelle, isabelle, mike, (aud, usd), input, false);
+                let context = format!("seed {SEED:#x}, order {step}, input {input}, left {left}");
+                assert_eq!((q.amount_in, q.amount_out), (input, output), "{context}");
+                let check = |sent, received, left| {
+                    assert_eq!(Pair::exposure(john, isabelle, aud).value, sent, "{context}");
+                    assert_eq!(Pair::exposure(mike, john, usd).value, received, "{context}");
+                    assert_eq!(
+                        FxOffer::get(john, aud, usd, true).map(|row| row.remaining.value),
+                        (left > 0).then_some(left),
+                        "{context}"
+                    );
+                };
+                let over = left + 1;
+                let route = seal(
+                    &chain,
+                    isabelle,
+                    vec![hop(john, aud), hop(mike, usd)],
+                    over.into(),
+                );
+                let err = pay_error(&chain, isabelle, route, over, 1);
+                assert!(
+                    err.contains("fx offer amount exceeds remaining"),
+                    "{context}: {err}"
+                );
+                check(sent, received, left);
+                payer
+                    .path_pay(q.route, input.into(), output.into(), None)
+                    .get()?;
+                sent += input;
+                received += output;
+                left -= input;
+                check(sent, received, left);
+            }
+        }
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn randomized_credit_pool(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        const SEED: u32 = 0x706f_6f6c;
+        let mut pick = seeded_picker(SEED);
+        let RelayNet {
+            bob,
+            brandon,
+            john,
+            alice,
+            usd,
+            aud,
+        } = relay_net(&chain);
+        ensure_route_key(&chain);
+        post_relay(&chain, john, usd, aud);
+        let (mut x, mut y) = (10_000, 15_000);
+        let mut sent = 0u64;
+        for step in 0..24 {
+            let ppm = pick(150_001) as u32;
+            Wrapper::push_from(&chain, john)
+                .st_relay_fee(usd, aud, ppm)
+                .get()?;
+            let target = 30 + pick(250) as u64;
+            let exact_out = step % 2 == 1;
+            // Choose a reachable output, then search raw units for the first
+            // input that buys it. No inverse pricing code is shared with Tally.
+            let output = y - model_swap(x, y, target, ppm).1;
+            let input = if exact_out {
+                (1..=target)
+                    .find(|&n| y - model_swap(x, y, n, ppm).1 == output)
+                    .unwrap()
+            } else {
+                target
+            };
+            let q = quote_between(
+                &chain,
+                bob,
+                bob,
+                alice,
+                (usd, aud),
+                if exact_out { output } else { input },
+                exact_out,
+            );
+            let context = format!("seed {SEED:#x}, step {step}, fee {ppm}, reserves {x}/{y}");
+            assert_eq!((q.amount_in, q.amount_out), (input, output), "{context}");
+            Wrapper::push_from(&chain, bob)
+                .path_pay(q.route, input.into(), output.into(), None)
+                .get()?;
+            (x, y) = model_swap(x, y, input, ppm);
+            sent += input;
+            assert_eq!(relay_sides(john, usd, aud), (x, y), "{context}");
+            assert_eq!(Pair::exposure(brandon, bob, usd).value, sent, "{context}");
+            assert_eq!(Pair::exposure(john, brandon, usd).value, sent, "{context}");
+            assert_eq!(
+                Pair::exposure(alice, john, aud).value,
+                15_000 - y,
+                "{context}"
+            );
+        }
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn randomized_token_pool(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        const SEED: u32 = 0x746f_6b6e;
+        let mut pick = seeded_picker(SEED);
+        let usd = settlement_net(&chain, [0; 3]);
+        let gas = mint_gas(&chain, JOHN, JOHN, 30_000);
+        let (mut virtual_usd, mut tokens) = (10_000, 15_000);
+        post_token_pool(&chain, JOHN, usd, gas, virtual_usd, tokens);
+        offer_line(&chain, JOHN, MIKE, usd);
+        offer_line(&chain, MIKE, JOHN, usd);
+        forward_any(&chain, JOHN, usd);
+        let trader = Wrapper::push_from(&chain, MIKE);
+        let (mut wallet, mut fees, mut debt) = (0u64, 0u64, 0i64);
+        for step in 0..24 {
+            let ppm = pick(100_001) as u32;
+            Wrapper::push_from(&chain, JOHN)
+                .st_tok_fee(usd, gas, ppm)
+                .get()?;
+            let context = format!("seed {SEED:#x}, step {step}, fee {ppm}");
+            if step % 2 == 0 {
+                let input = 100 + pick(300) as u64;
+                let (next_usd, next_tokens) = model_swap(virtual_usd, tokens, input, ppm);
+                let payout = tokens - next_tokens;
+                trader
+                    .tok_relay_out(JOHN, usd, gas, input.into(), payout.into(), input.into())
+                    .get()?;
+                assert_eq!(shared_from_tally(&chain, gas, MIKE), payout, "{context}");
+                take_from_tally(&chain, MIKE, gas, payout);
+                wallet += payout;
+                debt += input as i64;
+                (virtual_usd, tokens) = (next_usd, next_tokens);
+            } else {
+                let input = 10 + pick(wallet as usize - 9) as u64;
+                let (next_tokens, next_usd) = model_swap(tokens, virtual_usd, input, ppm);
+                let payout = virtual_usd - next_usd;
+                credit_relay(&chain, MIKE, gas, input);
+                trader
+                    .tok_relay_in(JOHN, usd, gas, input.into(), payout.into())
+                    .get()?;
+                fees += input - (next_tokens - tokens);
+                wallet -= input;
+                debt -= payout as i64;
+                (virtual_usd, tokens) = (next_usd, next_tokens);
+            }
+            assert_eq!(
+                TokenRelay::get_assert(JOHN, usd, gas).reserve_tally.value,
+                virtual_usd,
+                "{context}"
+            );
+            assert_eq!(pair_bal(&chain, JOHN, usd, gas), tokens, "{context}");
+            assert_eq!(shared_from_tally(&chain, gas, JOHN), fees, "{context}");
+            assert_eq!(token_balance(&chain, gas, MIKE), wallet, "{context}");
+            assert_eq!(tokens + fees + wallet, 15_000, "{context}");
+            assert_eq!(
+                both(&chain, JOHN, MIKE, usd),
+                (debt.max(0) as u64, (-debt).max(0) as u64),
+                "{context}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Every operation touches the same three users. USD follows CYCLE (John ->
+    /// Brandon -> Mike -> John); a negative entry is a claim in reverse. John's
+    /// pool pays AUD to Brandon, whose FX order converts AUD back into USD.
+    #[psibase::test_case(packages("Tally"))]
+    fn randomized_mixed_ledger(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        use crate::tables::GroupDebt;
+        const SEED: u32 = 0x6d69_7865;
+        let mut pick = seeded_picker(SEED);
+        let usd = settlement_net(&chain, [0; 3]);
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let group = cycle_group(&chain, "Trip");
+        allow_cycle(&chain, usd);
+        for (debtor, creditor, _) in CYCLE {
+            offer_line(&chain, creditor, debtor, usd);
+            offer_line(&chain, debtor, creditor, usd);
+        }
+        offer_line(&chain, BRANDON, JOHN, aud);
+        forward_any(&chain, JOHN, aud);
+        forward_any(&chain, BRANDON, usd);
+        let john = Wrapper::push_from(&chain, JOHN);
+        let brandon = Wrapper::push_from(&chain, BRANDON);
+        let mike = Wrapper::push_from(&chain, MIKE);
+        let mut budget = 100_000u64;
+        mike.st_crd_lne(BRANDON, usd, budget.into(), true).get()?;
+        let mut order = 50_000u64;
+        brandon
+            .st_fx_ofr(
+                aud,
+                usd,
+                FxSide::Buy(()),
+                2.into(),
+                RATE_SCALE * 3 / 4,
+                order.into(),
+                None,
+                false,
+            )
+            .get()?;
+        let (mut x, mut y) = (10_000u64, 15_000u64);
+        john.st_relay(usd, x.into(), aud, y.into(), 12_500).get()?;
+        let gas = mint_gas(&chain, JOHN, JOHN, 30_000);
+        post_token_pool(&chain, JOHN, usd, gas, 10_000, 15_000);
+        forward_any(&chain, JOHN, usd);
+        let (mut virtual_usd, mut tokens) = (10_000u64, 15_000u64);
+        let mut debt = [0i64; 3];
+        let (mut tagged, mut aud_debt) = (0u64, 0u64);
+        let mut settlements = 0;
+
+        // Shuffle complete rounds so every seed exercises every operation.
+        #[derive(Clone, Copy, Debug)]
+        enum Op {
+            Group,
+            Forgive,
+            Split,
+            Fx,
+            Pool,
+            Tokens,
+            Reverse,
+            Settle,
+            Reject,
+        }
+        use Op::*;
+        let mut ops = [
+            Group, Forgive, Split, Fx, Pool, Tokens, Reverse, Settle, Reject,
+        ];
+        for round in 0..12 {
+            for i in (1..ops.len()).rev() {
+                ops.swap(i, pick(i + 1));
+            }
+            for op in ops {
+                let n = 40 + pick(140) as u64;
+                let context = format!("seed {SEED:#x}, round {round}, {op:?}, amount {n}");
+                match op {
+                    Group => {
+                        pay_cycle_leg(&chain, group, usd, JOHN, n);
+                        let prior = debt[0].max(0);
+                        debt[0] += n as i64;
+                        tagged += (debt[0].max(0) - prior) as u64;
+                    }
+                    Forgive => {
+                        brandon.forgive(JOHN, usd, n.into()).get()?;
+                        debt[0] -= debt[0].clamp(0, n as i64);
+                        tagged = tagged.saturating_sub(n);
+                    }
+                    Reverse => {
+                        let route = seal(&chain, BRANDON, vec![hop(JOHN, usd)], n.into());
+                        brandon.path_pay(route, n.into(), n.into(), None).get()?;
+                        debt[0] -= n as i64;
+                        tagged = tagged.saturating_sub(n);
+                    }
+                    Split => {
+                        let direct = 1 + pick(40) as u64;
+                        let expires = chain_seconds(&chain) + 60;
+                        let routes = vec![
+                            seal_with(&chain, JOHN, vec![hop(MIKE, usd)], direct, direct, expires),
+                            seal_with(
+                                &chain,
+                                JOHN,
+                                vec![hop(BRANDON, usd), hop(MIKE, usd)],
+                                n,
+                                n,
+                                expires,
+                            ),
+                        ];
+                        let total = Quantity::new(direct + n);
+                        john.pay_split(routes, total, total, None).get()?;
+                        debt[0] += n as i64;
+                        debt[1] += n as i64;
+                        debt[2] -= direct as i64;
+                        budget -= n;
+                    }
+                    Fx => {
+                        let output = (n - 2) * 3 / 4;
+                        let route = seal(
+                            &chain,
+                            JOHN,
+                            vec![hop(BRANDON, aud), hop(MIKE, usd)],
+                            n.into(),
+                        );
+                        john.path_pay(route, n.into(), output.into(), None).get()?;
+                        order -= n;
+                        aud_debt += n;
+                        debt[1] += output as i64;
+                        budget -= output;
+                    }
+                    Pool | Reject => {
+                        let (next_x, next_y) = model_swap(x, y, n, 12_500);
+                        let output = y - next_y;
+                        let route = seal(
+                            &chain,
+                            MIKE,
+                            vec![hop(JOHN, usd), hop(BRANDON, aud)],
+                            n.into(),
+                        );
+                        if matches!(op, Reject) {
+                            // The signed draws are valid but the final payout is one unit short.
+                            let err = pay_error(&chain, MIKE, route, n, output + 1);
+                            assert!(err.contains("min_return"), "{context}: {err}");
+                        } else {
+                            mike.path_pay(route, n.into(), output.into(), None).get()?;
+                            debt[2] += n as i64;
+                            aud_debt += output;
+                            (x, y) = (next_x, next_y);
+                        }
+                    }
+                    Tokens => {
+                        let (next_usd, next_tokens) = model_swap(virtual_usd, tokens, n, 0);
+                        mike.tok_relay_out(
+                            JOHN,
+                            usd,
+                            gas,
+                            n.into(),
+                            (tokens - next_tokens).into(),
+                            n.into(),
+                        )
+                        .get()?;
+                        debt[2] += n as i64;
+                        (virtual_usd, tokens) = (next_usd, next_tokens);
+                    }
+                    Settle => {
+                        // Brandon -> Mike never reverses, so only the forward ring can close.
+                        let clear = (*debt.iter().min().unwrap()).max(0) as u64;
+                        let quote = settlement_quote(&chain, JOHN, usd);
+                        assert_eq!(
+                            quote.as_ref().map(|q| q.0.value),
+                            (clear > 0).then_some(clear),
+                            "{context}"
+                        );
+                        if let Some((amount, proposal, _)) = quote {
+                            john.settle(usd, amount, proposal).get()?;
+                            for d in &mut debt {
+                                *d -= clear as i64;
+                            }
+                            tagged = tagged.saturating_sub(clear);
+                            settlements += 1;
+                        }
+                    }
+                }
+                for (i, (debtor, creditor, _)) in CYCLE.into_iter().enumerate() {
+                    for (asset, expected) in [
+                        (usd, debt[i]),
+                        (aud, if i == 0 { aud_debt as i64 } else { 0 }),
+                    ] {
+                        let (_, owed, reverse) = Pair::snapshot(creditor, debtor, asset);
+                        assert_eq!(
+                            (owed.value, reverse.value),
+                            (expected.max(0) as u64, (-expected).max(0) as u64),
+                            "{context}, edge {i}, asset {asset}"
+                        );
+                    }
+                }
+                let tag = GroupDebt::by_pk(&(JOHN, BRANDON, usd, group));
+                assert_eq!(
+                    tag.map(|t| t.amount),
+                    (tagged > 0).then_some(tagged),
+                    "{context}"
+                );
+                assert_eq!(
+                    Pair::line(MIKE, BRANDON, usd).unwrap().remaining.value,
+                    budget,
+                    "{context}"
+                );
+                assert_eq!(
+                    FxOffer::get_assert(BRANDON, aud, usd, true).remaining.value,
+                    order,
+                    "{context}"
+                );
+                assert_eq!(relay_sides(JOHN, usd, aud), (x, y), "{context}");
+                assert_eq!(
+                    TokenRelay::get_assert(JOHN, usd, gas).reserve_tally.value,
+                    virtual_usd,
+                    "{context}"
+                );
+                assert_eq!(pair_bal(&chain, JOHN, usd, gas), tokens, "{context}");
+                assert_eq!(
+                    shared_from_tally(&chain, gas, MIKE),
+                    15_000 - tokens,
+                    "{context}"
+                );
+            }
+        }
+        assert!(settlements > 0);
+        Ok(())
+    }
+
     /// Compare every directed exposure with a separate signed ledger. The route
     /// helper constructs the transaction, but never supplies an expected result.
     #[psibase::test_case(packages("Tally"))]
