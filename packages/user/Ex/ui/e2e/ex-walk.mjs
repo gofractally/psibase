@@ -37,6 +37,7 @@ import {
     ENGINE, HOME, T, ZONE, askNode, check, closeBrowser, counts, frameOf, freeName, homeScreen, homeState, hostOf, inView, note, notes, openApp, person, press, red, reds,
     shot, signIn, signOut, signUp, step, storeList, type, until, words, scrolled,
 } from "./walk-lib.mjs"; // prettier-ignore
+import { namesOf, pooled } from "./pooled.mjs";
 
 const EX_VEC = process.env.EX_VEC;
 if (!EX_VEC || !fs.existsSync(EX_VEC)) throw new Error("EX_VEC: the model's tool, built from this tree (cargo build -p ex-model --bin ex-vec)");
@@ -214,6 +215,8 @@ const ex = (p, page, scope) => {
         value: (selector) => x.scope.locator(selector).first().inputValue(),
         /** The market's name as the strip writes it once: its two tokens' handles, whole. */
         pair: async () => (await x.scope.locator("#pair .hd").allTextContents()).join("/"),
+        /** What the page calls the market's two tokens: the names the strip writes over their handles (the market's own, where it has them), else the handles. */
+        names: () => x.scope.locator("#pair .tok").evaluateAll(namesOf),
         /** The token a row of the New market sheet holds (the wallet's number of it). */
         chosen: async (selector) => (await x.scope.locator(selector).first().getAttribute("data-v")) ?? "",
         count: (selector) => x.scope.locator(selector).count(),
@@ -1129,10 +1132,12 @@ try {
         const { vector, said } = await figures([["two", exTwo], ["one", exOne]], "after leaving the pool");
         const got = vector.steps[steps.length - 1].expect;
         check(got.refused === null && rowOf(vector, "two", MM + 2) === 0n, "the model keeps shares for TWO");
-        // (What the sheet said comes back: each amount in its own token's places.)
-        const back = /^([\d,.]+) prod\.aurum \+ ([\d,.]+) prod\.argent$/.exec(out);
+        // (What the sheet said comes back: each amount in its own token's places, each token called what the page
+        // calls it in this market: its short name there where the market has one, its handle where it has none.)
+        const called = await exTwo.names();
+        const back = pooled(out, called);
         const came = [(await exTwo.available(GOLD)) - had[0], (await exTwo.available(SILVER)) - had[1]];
-        if (!back || atoms(back[1], PB) !== came[0] || atoms(back[2], PQ) !== came[1]) red(two.tag, `LEAVING THE POOL, THE SHEET SAID "${out}" WOULD COME BACK; what came (the model's, to the atom) is ${came[0]} atoms of aurum and ${came[1]} of argent`);
+        if (!back || atoms(back[0], PB) !== came[0] || atoms(back[1], PQ) !== came[1]) red(two.tag, `LEAVING THE POOL, THE SHEET SAID "${out}" WOULD COME BACK (the page calls the two tokens "${called.join('" and "')}"); what came (the model's, to the atom) is ${came[0]} atoms of aurum and ${came[1]} of argent`);
         pooled.out = came;
         return `the sheet said "${out}"; what came back: ${came[0]} atoms of aurum and ${came[1]} of argent, the model's; the model: ${said}; ${tally(two, pushes)}`;
     });
@@ -1198,10 +1203,12 @@ try {
                 await row.waitFor({ timeout: T });
                 const cells = (await row.locator("td").allInnerTexts()).map(words);
                 // (The two amounts are read with the cell's spaces left out: where the line wraps between a figure and
-                // its token, WebKit's text of the cell has no space there. Met on a node, 1280 wide, 2026-12-21.)
-                const both = cells.map((cell) => /^([\d,.]+)prod\.aurum\+([\d,.]+)prod\.argent$/.exec(cell.replace(/\s/g, ""))).find(Boolean);
-                check(cells[1] === word && both && atoms(both[1], PB) === want[0] && atoms(both[2], PQ) === want[1], `the history's newest ${word} line says "${cells.join('" | "')}"; what was pooled is ${want[0]} atoms of aurum and ${want[1]} of argent`);
-                said.push(`${word} ${both[1]} prod.aurum + ${both[2]} prod.argent`);
+                // its token, WebKit's text of the cell has no space there. Met on a node, 1280 wide, 2026-12-21. Each
+                // token is called what the page calls it in this market: pooled.mjs.)
+                const called = await x.names();
+                const both = cells.map((cell) => pooled(cell, called)).find(Boolean);
+                check(cells[1] === word && both && atoms(both[0], PB) === want[0] && atoms(both[1], PQ) === want[1], `the history's newest ${word} line says "${cells.join('" | "')}" (the page calls the two tokens "${called.join('" and "')}"); what was pooled is ${want[0]} atoms of aurum and ${want[1]} of argent`);
+                said.push(`${word} ${both[0]} ${called[0]} + ${both[1]} ${called[1]}`);
             }
             return said.join("; ");
         }, { fatal: false });
