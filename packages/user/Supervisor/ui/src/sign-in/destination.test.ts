@@ -59,7 +59,7 @@ describe("the host that serves an app, for a page that sends a visitor and a ses
 
     it("the sign-in page takes the app from this answer and from nothing else, and the switching page takes no name but the one asked (main.ts, switch.ts)", () => {
         const main = readFileSync(resolve(import.meta.dirname, "main.ts"), "utf8");
-        expect(main).toMatch(/const served = new URL\(await resolveAppOrigin\(destination\.app\)\)\.host\.split\("\."\)\[0\];\s*if \(ACCOUNT_NAME\.test\(served\)\) \{\s*servedAt = served;\s*destination\.app = served;/);
+        expect(main).toMatch(/const served = new URL\(await resolveAppOrigin\(destination\.app\)\)\.host\.split\("\."\)\[0\];\s*if \(APP_NAME\.test\(served\)\) \{\s*servedAt = served;\s*destination\.app = served;/);
         // (Nothing else writes the destination's app but the name the plugins know the same host by.)
         expect(main.match(/destination\.app = [^;]+;/g)).toEqual(["destination.app = servedAt === network ? \"www\" : servedAt;", "destination.app = served;"]);
         const page = readFileSync(resolve(import.meta.dirname, "switch.ts"), "utf8");

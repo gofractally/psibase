@@ -694,4 +694,26 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
         expect(asked.at(-2)![1]).toBe('query { a0: getAccount(accountName: "bridgev") { authService } }');
         expect(asked.at(-1)![1]).toBe('query { a0: owner(account: "bridgev") { owner } }');
     });
+    // AN ACCOUNT'S NAME IS WHAT THE TREE'S SHARED RULE SAYS (gofractally/psibase#2845): 1 to 24 characters. The name put
+    // into a query was held to twenty.
+    for (const app of ["app-of-21-characters0", "a-name-of-24-characters0"])
+        it(`AN APP WHOSE NAME IS ${app.length} CHARACTERS GOT NO VERIFIER LIST (every evidence its plugin attached was refused): it gets its list, and a verify service with a name that long is asked about and allowed`, async () => {
+            // (A verify service of the longest name, and one whose name begins with a digit: accounts, not apps.)
+            const verifier = "verify-of-24-characters0";
+            const { ask, asked } = node({ owner: { [app]: "root", [verifier]: "root", "4verify": "root" }, pages: [[pkg("root", app, verifier, "4verify")]] });
+            expect(await readVerifiers(app, ask)).toEqual(["4verify", app, verifier]);
+            expect(asked[0][1]).toBe(`query { getAccount(accountName: "${app}") { authService } }`);
+            expect(asked.at(-1)![1]).toBe(`query { a0: owner(account: "4verify") { owner } a1: owner(account: "${verifier}") { owner } }`);
+        });
+    it("what is no account's name was put into a query: a hyphen at its end, two together, a sub-account's number that is none (0, a leading zero, more than 255); nor is one of more than 24 characters or the text of a number; a name with a sub-account's number is asked about, as before", async () => {
+        const world = { owner: { bridge: "root", bridgev: "root", "bridgev+7": "root", "bridgev+255": "root" } };
+        const not = ["bridgev-", "bridge--v", "bridgev+0", "bridgev+07", "bridgev+256", "bridgev+", "+7", "bridgev+7+7", "a-name-of-25-characters00", "#nxrm5mstz3saa"];
+        const { ask, asked } = node({ ...world, pages: [[pkg("root", "bridge", "bridgev", "bridgev+7", "bridgev+255", ...not)]] });
+        expect(await readVerifiers("bridge", ask)).toEqual(["bridge", "bridgev", "bridgev+255", "bridgev+7"]);
+        expect(asked.at(-1)![1]).toBe('query { a0: owner(account: "bridgev") { owner } a1: owner(account: "bridgev+255") { owner } a2: owner(account: "bridgev+7") { owner } }');
+        // (And an app so named gets no list, with nothing asked.)
+        const none: [string, string][] = [];
+        for (const app of [...not, ""]) await readVerifiers(app, async (_s, q) => (none.push([app, q]), undefined));
+        expect(none).toEqual([]);
+    });
 });

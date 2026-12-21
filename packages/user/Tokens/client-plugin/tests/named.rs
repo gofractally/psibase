@@ -155,6 +155,7 @@ fn the_members_that_are_accounts() {
             "PendingTransfer.creditor",
             "PendingTransfer.debitor",
             "Held.custodian",
+            "TokenGroup.issuer",
             "GroupRow.party",
             "Address.trustee",
             "Address.beneficiary",

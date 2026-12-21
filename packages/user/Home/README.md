@@ -12,7 +12,10 @@ to run here is in `../Supervisor/DOCK-APPS.md`.
 | Part | Where |
 |---|---|
 | The page: the one bar, its two panels, the stage, the approval panel, the notes | `ui/index.html`, `ui/src/main.ts`, `ui/src/dock.css` |
-| Addresses (`/@<app>/<the app's own path>`), what is kept per account (open apps, places, favourites, a welcome in progress), fuel as one number, the welcome's steps | `ui/src/desk.ts` |
+| Addresses (`/@<app>/<the app's own path>`), what is kept per account (open apps, places, a welcome in progress), fuel as one number, the welcome's steps | `ui/src/desk.ts` |
+| The open apps: which are open, in what order, and the one way an app's frame is taken away (a close; an app that left the list) | `ui/src/open-apps.ts` |
+| The network's panel as drawn: the open apps with their closes, Home, "Get more apps", the website | `ui/src/net-panel.ts` |
+| The stars of before: the order of a home screen that was never arranged; never written | `ui/src/starred.ts` |
 | The landing page and the welcome's itinerary | `ui/src/main.ts` ("the landing page", "the welcome") |
 | The welcome's three pages, each its app's own | `Profiles/ui/welcome.html`, `Contacts/ui/welcome.html`, `Favor/ui/welcome.html` (and `src/welcome.ts` beside each) |
 | The one supervisor for every app, what is carried to it, and the dock's own questions for its bar | `ui/src/carry.ts` |
@@ -89,21 +92,44 @@ Each with the alternative that was not taken.
    signed in whenever the person came by.
 3. **The apps are behind the network's button, at the left of the bar; there
    is no column of apps.** The button (the network's name; on a phone its
-   icon alone) opens a panel: the account's FAVOURITE apps, then Home and
-   "All apps", then "About this network". The favourites are kept per
-   account on this device, with the rest of the account's desk (the dock's
-   own storage); an account that has never edited them sees every installed
-   app. "Edit" / "All apps" lists every app with a star to press. Nothing
-   marks which apps are loaded: with no list always in view the dot said
-   nothing a person could use, and it is gone. An app still cannot be
-   closed. Alternative not taken: the list of every installed app always
+   icon alone) opens a panel: THE OPEN APPS (those the dock holds a frame
+   of), the one most recently in front first and the one in front marked,
+   each with a close at its row's end that is always drawn (on a phone: a
+   grid, Home its first cell, the close in each cell's corner); then Home,
+   "Get more apps", and the network's website. With no app open the list
+   is not there, and no sentence stands in its place (`net-panel.ts`).
+   A CLOSE takes the app's frame away with everything the dock keeps of
+   its page, by the one function that also takes away the frame of an app
+   that left the account's list (`open-apps.ts` `drop`): what is on top of
+   the stage for the app goes first (an approval is ended with nothing
+   decided, a window of another network is closed, its question about
+   another site is taken down), nothing is kept of where it was (it opens
+   at its first page the next time), and if it was in front the home
+   screen is shown. The panel stays open, so that several can be closed.
+   The list is a thing of the page's life: it is not kept across a
+   reload, nothing is written for it, and nothing runs on a clock. WHERE A
+   PERSON'S APPS ARE, AND ARE ARRANGED, IS THE HOME SCREEN (the landing
+   page's icons, `launcher.tsx`). The owner, 2026-12-20: "The Network
+   Dropdown menu currently shows "Favorites", but it should really show
+   Open apps, and the home screen is where people organize their
+   favorites"; "yes, users should be able to close apps".
+   UNTIL THEN the panel listed the account's "favourite" apps, starred in
+   a list of every app ("Edit" / "All apps") and kept as one of the
+   account's settings (`favourites`). The stars, that list and its row in
+   Settings are gone ("All apps" listed the apps the home screen shows),
+   and nothing writes the setting. What an account's settings hold of it
+   stays as it is, and is read for one thing: A HOME SCREEN THAT WAS NEVER
+   ARRANGED starts with the apps the person had starred, in their starred
+   order, then the rest (`starred.ts` `seeded`, worked out each time from
+   the apps and the old value, with no write; the owner: "Home screen
+   order can be seeded by any favorites the user may have"). Once the
+   person arranges the home screen their layout is kept and rules.
+   Alternative not taken: the list of every installed app always
    on screen, as a column at the left with a dot beside the loaded ones
    (what this was until 2026-12-10); with each app's own header under the
    dock's top strip it made two bars and a column around every page, and
    on a phone a strip of the dock's at the bottom where an app's own tabs
-   belong. Also not taken: favourites kept on the chain, so that they
-   follow the account to another device; that needs a service to keep
-   them, and was left until somebody misses it.
+   belong.
 4. **The dock is ONE BAR across the top, 44 pt high, on every screen.** Left:
    `Network ▾ / <the open app's icon and name>`. Right: the account's
    button (picture, name, fuel under the name), which opens the account's
@@ -285,13 +311,12 @@ Each with the alternative that was not taken.
     changed and letting it repaint; an app that kept anything of the last
     account in memory would show it to the next.
 19. **"Settings" in the account's panel is the dock's own settings**: how
-    things look (decision 24), which apps are favourites, and forgetting
-    where each app was. The first two are the account's settings
-    (`desk.ts HomeSettings`, kept through common-lib `settings.ts`; the
-    favourites the desk kept before are moved into them once); the third is
-    an action on what the dock keeps on this device of where each app was,
-    not a setting. Alternative not taken: a link to an app of settings;
-    there is none.
+    things look (decision 24), and forgetting where each app was. The
+    first is one of the account's settings (`desk.ts HomeSettings`, kept
+    through common-lib `settings.ts`); the second is an action on what the
+    dock keeps on this device of where each app was, not a setting. (Which
+    apps are favourites was a third until 2026-12-20: decision 3.)
+    Alternative not taken: a link to an app of settings; there is none.
 20. **The fuel link opens "Get resources" in the Resources app,
     `/@vserver/#get`** (`main.ts GET_RESOURCES`; 2026-12-10). That section
     is the first of the app's one page: the account's fuel, "Fill now" and
@@ -392,9 +417,7 @@ Each with the alternative that was not taken.
     looks at the name, the line and the account. This replaced the grid of
     tiles headed "Your apps". The approved drawing grouped the apps under
     "Start here" and "More apps"; the dock has nothing that says which apps
-    those are, so there is one list, in the list's order. Alternative not
-    taken: the account's favourites first; a new account's favourites are
-    every app (decision 3), so the page it is made for would not differ.
+    those are, so there is one list, in the list's order.
 
 23. **"Account & keys" opens in the dock's frame, and uses no passkey
     there** (2026-12-10; the owner: "account and keys app needs to be
@@ -786,7 +809,7 @@ Each with the alternative that was not taken.
 35. **The account's settings are a sealed file in the account's own Files,
     and follow the account to every device** (2026-12-11; the owner's rule,
     DOCK-APPS.md section 11). `@<user>/apps/home/preferences`: the
-    appearance and the favourites, as one pjson document, sealed by the
+    appearance and the rest of `HomeSettings`, as one pjson document, sealed by the
     vault with the dock's own key for that account (`carry.ts seal`, on the
     dock's own channel: the supervisor takes the app from the dock's
     origin) and read and written through THE DOCK'S CLIENT PLUGIN
@@ -829,15 +852,13 @@ Each with the alternative that was not taken.
     opens a channel as that app's view), so "signed in to Home" is enough
     and no app is opened to learn it. The last answer is kept on the
     device per account (`home.dock.v1`) and is the first picture of the
-    next load; the store's answer replaces it. FAVOURITES are chosen only
-    among those apps; a favourite that is no longer in the dock is not
-    drawn (and not forgotten: adding the app again brings it back).
+    next load; the store's answer replaces it.
     THE LANDING PAGE under the account's own apps is discovery: the
     store's categories, its featured apps and its list, each row with
     "Add" (one call, `add`, on the same channel; the dock redraws on the
     store's `changed`) or "Open". A row's name opens the store's page of
-    that app in the frame. "All apps" in the panel is the account's apps
-    and one row, "Get more apps", which opens the store. PICTURES are the
+    that app in the frame. "Get more apps" in the network's panel opens
+    the store. PICTURES are the
     store's own door for a listing's picture, asked through the dock
     (`/proxy/appstore/listing/<app>/icon`): the dock's session serves it,
     so a gated network needs no exception. A picture that fails is the
@@ -857,8 +878,8 @@ Each with the alternative that was not taken.
     store's queries are never cached.
     ALTERNATIVES NOT TAKEN: (a) the dock reading the store's query
     service itself through `/proxy`: answered as nobody, so it cannot say
-    whose apps; (b) "All apps" opening the store's page instead of a list:
-    one more load to reach an app the person already has; (c) an
+    whose apps; (b) (was about the panel's "All apps", which is gone:
+    decision 3); (c) an
     exception in the gate for the store's pictures: the dock's own session
     already serves them.
 
@@ -927,7 +948,7 @@ Each with the alternative that was not taken.
       name for a reader and as a tip; else the glyph as near the centre as
       the room allows; with no room for the glyph, nothing.
     - A NARROW ONE: the first row of the network's panel, above
-      Favourites: the triangle, the words, a chevron. A row like any other
+      everything else in it: the triangle, the words, a chevron. A row like any other
       (44 pt), no heading and no buttons in it.
     THE SHEET is the dock's own (`#improve`, a `<dialog>` shown as a
     modal: the browser keeps the keyboard in it and closes it on Escape
@@ -995,7 +1016,7 @@ Each with the alternative that was not taken.
     began with the window rather than with what is remembered and kept;
     THE LEVEL'S BLOCK that was the first thing of the network's panel ("You
     are using <network> in a browser tab", "Install the app", "Other
-    ways"): three lines and two buttons over the favourites in a menu a
+    ways"): three lines and two buttons over the apps in a menu a
     person opens all day; a dot on the network's button: it says nothing
     of what it is for; the item at every level (in the installed app it
     would offer a program with no download); a sheet from the bottom (what
@@ -1687,7 +1708,7 @@ it, each with what it needs.
 | An account with MORE THAN ONE PASSKEY has settings that do not open under the second passkey | Each passkey makes its own vault secret; the bridge between them (a wrapper kept with the passkey list) is not built (Vault README) | The bridge; a decision |
 | The account's panel shows the account's name, not the name and picture of its profile | The dock does not read Profiles | A decision: one more read through a channel as Profile's view (decision 17) |
 | "Fill now" for a new account answers "nothing was added" | A new account's fuel is full, or it has no balance to buy fuel with: the plugin's own answer, said in words. A fill that moves tokens was not exercised on the demo chain | An account with a balance and fuel used up |
-| Favourites do not follow the account to another device | Kept in the dock's storage on the device (decision 3) | A service to keep them, if wanted |
+| Which apps are open is not kept across a reload, and does not follow the account to another device | The open apps are a thing of the page's life (decision 3): a reload starts with the app the address names, and no other | A decision, if somebody misses it |
 
 ## What the dock will and will not show (the tightening of 12-09)
 
@@ -1839,10 +1860,84 @@ down becomes the call to signup/signin".
   `arrive.ts` `helloTo`).
 - **Home names no app for this and decides nothing.** An app whose own host
   answers nobody (it made itself public: `http.setPublic`) comes up. Any
-  other is sent to the sign-in page by the node; that page says no hello, so
-  the place stays covered and the dock says "<App> did not open here for
-  somebody who is not signed in", pointing to the bar's call. There is no
-  press in that line: the call is the bar's, and it is the only one.
+  other is sent to the network's sign-in page by the node; nothing of the
+  place is drawn.
+- **A visitor whose app answers only somebody is taken to sign in by the
+  dock, and comes back to that place.** The owner's ruling (2026-12-19), of
+  the line the dock used to stop at: "This should just take me to the signin
+  page, not an error and after signin then redirect".
+  - *What says so is the sign-in page, not silence.* Framed by the dock, the
+    sign-in page shows nothing and asks the dock for the tab (Supervisor
+    `sign-in/in-dock.ts` `leave`: `{ dock: 1, type: "account", want: "go" }`).
+    The dock takes that as the signal only FROM THE SLOT'S OWN FRAME WINDOW
+    and AT THE SIGN-IN PAGE'S OWN ORIGIN, both as the browser reports them
+    (`main.ts` `signInAsked`, `arrive.ts` `signInAsksTab`), for a visitor
+    known to be one and the app in front. NOTHING THE MESSAGE CARRIES IS
+    USED, its address least of all. So the round starts about as soon as the
+    frame has been redirected, not when the wait for a hello runs out. A
+    page that only says no hello (a broken page of a public app) starts no
+    round: the dock's line, as before.
+  - *The round is the bar's own* (`main.ts` `sendVisitor`): the same call
+    (`account.signIn`), the same address of the sign-in page, and the place
+    to come back to is the tab's own address without its fragment
+    (`placeForRound`), which is the dock's path for that app and nothing a
+    link, a page or a message can point elsewhere. Meanwhile the dock says
+    "<App> opens for somebody who is signed in. Taking you to the sign-in
+    page." over the covered place, with no press.
+  - *Once for a place* (`arrive.ts` `visitorRound`). The place the dock took
+    them from is kept in the tab's own storage for ten minutes. Back at that
+    place still nobody (the browser's Back, or a round they left), they are
+    NOT taken again: a tab that sent them back every time could not be left
+    by Back. The dock then says "<App> did not open here for somebody who is
+    not signed in", pointing to the bar's call, at once (it was told where
+    the frame is and does not wait to hear nothing); there is no press in
+    that line: the call is the bar's, and it is the only one. Showing the
+    line takes the record, so asking again (a reload, or coming to the place
+    again) starts the round again. One document's asking is ruled on once.
+    Signed in, the record is let go.
+  - *Where nothing can be remembered, nobody is taken* (no storage in the
+    tab, one that refuses, a place too long to keep): the line.
+  - *Only for the app in front, and never for an account.* A frame sent to
+    sign in behind another app or behind the welcome takes nobody anywhere
+    until it is in front. Somebody signed in is never taken, whatever a
+    frame asks.
+  - *What a page of an app can do with this.* A page the dock frames for a
+    visitor can send its own frame to the sign-in page, which then asks as
+    above: the visitor is taken to the network's own sign-in page without a
+    press of theirs, once for that place in ten minutes, to come back to the
+    dock's address of that same app's place. It chooses nothing else, is not
+    shown meanwhile, and gains what it would if the visitor pressed the
+    bar's call with it in front. A page the dock has seen go elsewhere by
+    itself (`slot.ts` `left`) has no say.
+  - *Or the app's own page says so.* An app whose own host answers nobody
+    too comes up for the dock's visitor and is told that nobody is signed
+    in. Where it is for somebody only, its page asks the dock by the
+    library's own call (common-lib `account.signIn()`, `signUp()`:
+    `{ dock: 1, type: "account", want: "sign-in" }`; `switchTo()`:
+    `want: "switch"`), pressed for or not: the words do not say which, and
+    the dock does not ask. Heard FROM THE SLOT'S OWN FRAME WINDOW AT THE
+    APP'S OWN ORIGIN, it is taken by the same function as the sign-in
+    page's asking (`main.ts` `signInAsked`; `arrive.ts` `pageAsksSignIn`,
+    `pageAskGets`): the same round, once for that place, only for a
+    visitor known to be one, and all of the above holds for it. NOTHING
+    ELSE THE MESSAGE CARRIES IS USED. From its asking on, the page is not
+    drawn and takes no press and no key (`slotIs`): the dock's words are
+    over its place, that it is taking them, or its line. So the app's own
+    "Sign in", pressed again at the same place within the ten minutes, gets
+    the dock's line, which points to the bar's call; that call starts the
+    round whenever it is pressed. An account's page that asks gets the
+    account's own panel in the bar, for the app in front, as before. While
+    it is not yet known who is signed in, an asking gets nothing.
+  - *What is not the dock's.* An app whose own host answers this browser
+    while the dock has nobody comes up for the dock's visitor and may say in
+    its own page to sign in, in its own words: while its page asks the dock
+    for nothing, there is no round for the dock to start. So it is for a browser that
+    was somebody here and signed out of the dock: it still carries the
+    network's billing identity (`__Secure-VISITOR`), on which the node
+    serves the document of a frame of the dock (`HttpServer.cpp`
+    `dockFrameDocument`, described above), with nobody told to the app. The sign-in page's "Not now" leads where that
+    page says (the network's front page, as this was written), not back to
+    the dock.
 - **The welcome has a way to the apps** ("Browse the apps"): the store's
   page, by the one name Home has for the store (`store.ts` `STORE_APP`),
   framed as above. The store's page draws its own cards.

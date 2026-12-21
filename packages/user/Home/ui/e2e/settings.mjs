@@ -23,6 +23,8 @@
 //   [WALK_PROXY=http://127.0.0.1:<port>: in WebKit, a proxy that takes the chain's names to the node, where no name
 //   server is asked; Chromium is launched knowing the chain's names as this machine and no other name at all]
 //       node settings.mjs <https-port>
+// With that proxy brought up for the run, and stopped after it (./with-proxy.mjs, which sets WALK_PROXY in WebKit):
+//       node with-proxy.mjs settings.mjs <https-port>
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -335,11 +337,11 @@ await step("3. each section by the list's own row: General, Apps, Published keys
         return { looks: r?.querySelectorAll('#me-appearance [role="radio"]').length ?? 0, favourites: text('[data-do="net-all"]'), ways: text("#me-ways"), forget: text('[data-do="forget-places"]'), kept: text("#me-kept"), install: text("#pwa-install, #pwa-reload, .pwa-steps, [data-pwa]") };
     });
     check(general.looks === 3, `Appearance has ${general.looks} choices`);
-    check(general.favourites.startsWith("Favourite apps"), `no "Favourite apps" row ("${general.favourites}")`);
+    check(general.favourites === "", `General still has a row for favourite apps ("${general.favourites}")`);
     check(general.ways.startsWith("Ways to use"), `no "Ways to use the network" row ("${general.ways}")`);
     check(general.forget.startsWith("Forget where each app was"), `no "Forget where each app was" row ("${general.forget}")`);
     check(general.kept.startsWith("Kept "), `where the settings are kept is not said ("${general.kept}")`);
-    out.push(`General: appearance, favourite apps, ways to use the network, forget, "${general.kept}"${general.install ? `, "${general.install.slice(0, 40)}"` : ""}`);
+    out.push(`General: appearance, ways to use the network, forget, "${general.kept}"${general.install ? `, "${general.install.slice(0, 40)}"` : ""}`);
     await backToList();
     const a = await toSection("apps");
     check(a.title === "Apps", `Apps is titled "${a.title}"`);
@@ -473,7 +475,7 @@ await step(`7. as a member of ${TEAM}: "Settings" is that role's own page, the p
     });
     check(s.list.length === 0 && !s.back, `in a role the person's sections are listed (${s.list.join()})`);
     check(s.title.startsWith("Settings for you in "), `the role's page is titled "${s.title}"`);
-    const person = await page.evaluate(() => document.querySelectorAll('#settings [data-do="net-all"], #settings [data-do="forget-places"], #settings #me-ways, #settings [data-key-row], #settings [data-do="reach"]').length);
+    const person = await page.evaluate(() => document.querySelectorAll('#settings [data-do="forget-places"], #settings #me-ways, #settings [data-key-row], #settings [data-do="reach"]').length);
     check(person === 0, `the role's page shows ${person} of the person's own settings`);
     check((await page.locator("#settings #role-copy").count()) === 1, 'the role\'s page has no "Copy settings from" row');
     await press(page, '#settings [data-do="look-light"]', "the role's settings, Appearance");

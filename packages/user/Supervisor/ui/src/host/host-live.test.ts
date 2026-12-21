@@ -139,8 +139,9 @@ describe("a page's live query (host.ts `live`)", () => {
         const h = made();
         const shop = h.page("shop");
         h.page("board");
-        // (The host's `live` takes a channel, a number and bytes: there is nowhere to name an app.)
-        expect(h.host.live.length).toBe(3);
+        // (The host's `live` takes a channel, a number, bytes, and the frame's word that the query only reads
+        // (`Open.reads`): there is nowhere to name an app.)
+        expect(h.host.live.length).toBe(4);
         h.host.live(shop.channel, 1, BYTES);
         await turns();
         expect(h.asked.live.map((l) => l.app)).toEqual(["shop"]);
