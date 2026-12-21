@@ -275,8 +275,10 @@ impl Root {
         Ok(History { rows, more })
     }
 
-    /// The requests you made, by name. It fails with `not-signed-in` if
-    /// nobody is signed in.
+    /// The requests you made that the chain lists, by name: one is
+    /// listed while it can be used, and after it ran out until you
+    /// withdraw it. One that was used or withdrawn is not listed. It
+    /// fails with `not-signed-in` if nobody is signed in.
     fn requests(&self) -> Result<Requests, String> {
         self.selects(Part::Requests)?;
         let (held, more) = picture::requests();
@@ -300,17 +302,16 @@ impl Root {
                             amount,
                             expires_at,
                             from,
-                            used: false,
-                            revoked: false,
                         },
                         true,
                     ));
                 }
+                // A request being withdrawn is not listed, as it will not
+                // be once the chain has said so: the answer is marked
+                // pending, and if the chain refuses the request is there
+                // again.
                 Change::Withdraw { name } => {
-                    if let Some((request, pending)) = rows.get_mut(&name) {
-                        request.revoked = true;
-                        *pending = true;
-                    }
+                    rows.remove(&name);
                 }
                 _ => {}
             }
@@ -324,13 +325,7 @@ impl Root {
                     amount: request.amount,
                     expires_at: request.expires_at,
                     from: self.worded(request.from),
-                    used: request.used,
-                    revoked: request.revoked,
-                    secret: if request.used || request.revoked {
-                        Vec::new()
-                    } else {
-                        self.secret(&name)
-                    },
+                    secret: self.secret(&name),
                     pending,
                 })
                 .collect(),

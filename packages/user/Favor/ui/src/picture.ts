@@ -39,8 +39,11 @@ export type Entry = {
     pending: boolean;
 };
 
-/** The kinds of an entry: the numbers of `favor_core::entry::Kind`. */
-export const KIND = { other: 0, shownToYou: 1, shownByYou: 2, passedOn: 3, returnRecorded: 4, returned: 5, inviteShownToYou: 6, inviteShownByYou: 7 } as const;
+/**
+ * The kinds of an entry: the numbers of `favor_core::entry::Kind`, all seven. A number that is none of them is no
+ * kind: the plugin's read fails on such an entry (`NO_SUCH_KIND`), so none reaches a page.
+ */
+export const KIND = { shownToYou: 1, shownByYou: 2, passedOn: 3, returnRecorded: 4, returned: 5, inviteShownToYou: 6, inviteShownByYou: 7 } as const;
 
 /**
  * The unit of a code. A code the table does not have (a service newer than this page) is still drawn: by its
@@ -198,7 +201,8 @@ export function told(entry: Entry, unit: Pick<Unit, "letters" | "places">): Told
         case KIND.inviteShownByYou:
             return { title: `Favor you showed ${at(entry.peer)}`, detail: "Your invitation to them: the fuel and the welcome gift their account began with", amount, mark: "Invite" };
         default:
-            return { title: entry.peer ? `Recorded with ${at(entry.peer)}` : "Recorded", detail: "", amount, mark: "" };
+            // Not told as some other kind, and not as a kind of its own: the plugin hands on no such entry, and one that is here is a fault.
+            throw new Error(`An entry of no kind Favor has: ${entry.kind}`);
     }
 }
 

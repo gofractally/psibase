@@ -20,7 +20,7 @@
 //! secret are 32 bytes ([`Request::hash`], [`Made::secret`]), a reference
 //! 16 bytes that the plugin makes from its host's randomness
 //! ([`Quote::reference`], [`Api::reference`]), and an entry's kind one of
-//! eight numbers ([`kind`]). None is text in any record or call; a view
+//! seven numbers ([`kind`]). None is text in any record or call; a view
 //! writes bytes as hex digits where a person reads them, and reads a secret
 //! a person pastes into its bytes before it calls.
 //!
@@ -108,6 +108,9 @@ pub struct Tie {
     pub your_fee_ppm: u32,
     pub their_fee_ppm: u32,
     /// Whether favors between others may go by way of you toward them.
+    /// False until you set your own side of the tie (`extend`): the one
+    /// who made the tie set only their own side, and a side that is not
+    /// yet set extends nothing, keeps nothing and passes nothing on.
     pub your_forwarding: bool,
     pub their_forwarding: bool,
 }
@@ -116,8 +119,6 @@ pub struct Tie {
 /// `favor_core::entry::Kind`, which the service stores.
 pub mod kind {
     use favor_core::entry::Kind;
-    /// A kind this plugin's service does not name.
-    pub const OTHER: u8 = Kind::Other.number();
     /// You recorded a favor `peer` showed you.
     pub const SHOWN_TO_YOU: u8 = Kind::ShownToYou.number();
     /// `peer` recorded a favor you showed them.
@@ -137,14 +138,16 @@ pub mod kind {
 /// Something that was recorded for you.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Entry {
-    /// Its number, as digits: the same for everybody one record is about.
-    pub id: String,
+    /// Its number among your own entries: 1, 2, 3 in the order they
+    /// were recorded for you, with no gap. (The other person's entry of
+    /// the same favor has their own number, which need not be this one.)
+    pub id: u64,
     /// One of [`kind`], a number: 1 you recorded a favor `peer` showed
     /// you, 2 `peer` recorded a favor you showed them, 3 a favor between
     /// two others went by way of you, 4 you recorded that `peer` returned
     /// a favor, 5 `peer` recorded that you returned one, 6 your inviter's
-    /// favor, 7 the favor you showed an account you invited, 0 a kind
-    /// this plugin's service does not name.
+    /// favor, 7 the favor you showed an account you invited. There is no
+    /// other: the plugin refuses an answer that has any other number.
     pub kind: u8,
     /// The unit's code.
     pub unit: u16,
@@ -175,7 +178,11 @@ pub struct Entry {
 }
 
 /// A request you made: whoever holds its secret may record a favor you
-/// showed them against it, once, until it runs out.
+/// showed them against it, once, until it runs out. It is listed while it
+/// can be used, and after it ran out until you withdraw it
+/// (`revoke_request`). One that was used or withdrawn is on no list any
+/// more: the chain deletes it. What is left of a used one is the favor's
+/// entry in `history`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Request {
     /// Its name: the SHA-256 of its secret, as its 32 bytes. (A view
@@ -186,12 +193,11 @@ pub struct Request {
     pub unit: u16,
     /// In the unit's smallest steps; 0: any amount.
     pub amount: u64,
-    /// Seconds since 1970.
+    /// When it runs out: seconds since 1970, by the chain's time
+    /// (`Settings::server_time`). Past it the request opens nothing.
     pub expires_at: u32,
     /// The one account it is for; empty: whoever holds the secret.
     pub from: String,
-    pub used: bool,
-    pub revoked: bool,
     /// Its secret (32 bytes), if THIS DEVICE made it and it can still be
     /// used; none otherwise. What the other person is given (`quote`'s
     /// `request_secret`).
@@ -331,7 +337,10 @@ interface! {
         /// What was recorded for you, THE NEWEST FIRST: `first` are the
         /// newest, `after` a cursor goes on to older ones.
         fn history(page: Page) -> Connection<Entry>;
-        /// The requests you made, by hash.
+        /// Your requests that are still there (usable, or run out and
+        /// not withdrawn), by hash. One this device made has its `secret`
+        /// while it has not run out BY THE CHAIN'S TIME; the device's
+        /// clock has no part in it.
         fn requests(page: Page) -> Connection<Request>;
 
         // ---- recording a favor somebody showed you ----
@@ -353,7 +362,9 @@ interface! {
         /// 0 ends your good will; what stands on record stays), with
         /// what you keep of a favor you pass on to them (`fee_ppm`,
         /// millionths, at most 1000000) and whether favors between others
-        /// may go by way of you toward them.
+        /// may go by way of you toward them. It sets YOUR side of the tie
+        /// and nothing of theirs: a tie you make leaves their side not
+        /// yet set, passing nothing on, until they extend you something.
         fn extend(peer: String, unit: u16, amount: u64, fee_ppm: u32, forwarding: bool) -> Done;
         /// A reference for ONE thing a person means to record: 16 bytes of
         /// the host's randomness (never a counter, never the clock). A
@@ -371,8 +382,19 @@ interface! {
         /// Makes a request for `amount` of `unit` (0: any amount),
         /// good for `valid_seconds` (at most 30 days), for the account
         /// `from` or, where that is empty, for whoever holds the secret.
+        ///
+        /// The secret is kept on the device before the transaction is
+        /// sent. After a failure whose kind says that nothing was applied
+        /// (`chain`, `declined`, `not-signed-in`, `key-replaced`,
+        /// `out-of-fuel`) there is no request and no secret. After any
+        /// other (`unknown-outcome`: no reply came; `instance-ended`;
+        /// `host`; `plugin`) the request may have been made all the same:
+        /// the secret is still kept, and `requests` gives the request
+        /// with it if it is there.
         fn create_request(unit: u16, amount: u64, valid_seconds: u32, from: String) -> Made;
-        /// Revokes the request of this name (`Request::hash`).
+        /// Withdraws your request of this name (`Request::hash`), one that
+        /// can still be used or one that ran out: the chain deletes it. One
+        /// that is not there any more is refused.
         fn revoke_request(hash: [u8; 32]) -> Done;
     }
 }

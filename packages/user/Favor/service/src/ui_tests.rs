@@ -7,6 +7,11 @@
 //! before, the neighbour after and the two amounts, and nothing else of
 //! it.
 //!
+//! An entry's number is its account's own: an event that is an entry of a
+//! history (`Recorded`, `Returned`, `Invited`) is emitted once for each
+//! account it is an entry for, to that account alone, with that account's
+//! own number.
+//!
 //! These are a child of `contract_tests` for its fixture.
 use super::*;
 use favor_core::ui::{FavorUi, MAX_ACCOUNTS_ON_A_WAY, MAX_RECORDED_DATA};
@@ -141,7 +146,9 @@ impl Fixture {
 fn extending_good_will_tells_the_two_of_the_tie_the_tie_whole() {
     let f = Fixture::new();
     f.said();
-    // A new tie: the other side is as the service begins one.
+    // A new tie: the other side is as the service begins one (nothing
+    // extended, nothing kept, and nothing passed on: each side is its own
+    // account's to set).
     f.ok(vec![Wrapper::pack_from(A).set_line(
         B,
         USD,
@@ -162,7 +169,7 @@ fn extending_good_will_tells_the_two_of_the_tie_the_tie_whole() {
                 by_forwarding: false,
                 to_limit: 0,
                 to_fee_ppm: 0,
-                to_forwarding: true,
+                to_forwarding: false,
                 balance: 0,
             }
         )]
@@ -243,21 +250,22 @@ fn extending_good_will_tells_the_two_of_the_tie_the_tie_whole() {
     );
 }
 
-/// `pay`, directly: each of the two is told its own part, alone.
+/// `pay`, directly: each of the two is told its own part, alone, under
+/// ITS OWN NUMBER (A has an entry already and B has none: the favor is
+/// A's second entry and B's first).
 #[test]
 fn a_favor_recorded_directly_tells_each_of_the_two_its_own_part() {
     let f = Fixture::new();
     f.line(B, A, 100 * S, 0, true);
+    f.line(C, A, 100 * S, 0, true);
+    let q = f.preview(A, C, S, "direct-way-0", None);
+    f.ok(vec![q.action(A)]);
     f.said();
     let q = f.preview(A, B, 3 * S, "direct-way-1", None);
     f.ok(vec![q.action(A)]);
     let raw = f.raw();
     assert_eq!(raw.len(), 2);
-    let id = match raw[0].event {
-        FavorUi::Recorded { id, .. } => id,
-        _ => panic!("not a Recorded"),
-    };
-    let time = f.receipt(A, id).time;
+    let time = f.receipt(A, 2).time;
     assert_eq!(
         raw.iter()
             .map(|r| (r.readers.clone(), r.event.clone()))
@@ -267,7 +275,7 @@ fn a_favor_recorded_directly_tells_each_of_the_two_its_own_part() {
                 readers(&[A]),
                 FavorUi::Recorded {
                     account: A,
-                    id,
+                    id: 2,
                     unit: USD,
                     time,
                     from: None,
@@ -285,7 +293,7 @@ fn a_favor_recorded_directly_tells_each_of_the_two_its_own_part() {
                 readers(&[B]),
                 FavorUi::Recorded {
                     account: B,
-                    id,
+                    id: 1,
                     unit: USD,
                     time,
                     from: Some(A),
@@ -523,12 +531,17 @@ fn a_request_and_the_receiving_setting_are_told_to_their_owner_alone() {
     );
 }
 
-/// `settle`: the two of the tie are told what was returned, by whom, to
-/// whom. Nobody else.
+/// `settle`: each of the two of the tie is told what was returned, by
+/// whom, to whom, as the entry of ITS OWN history under its own number:
+/// one event for each, to that account alone. Nobody else.
 #[test]
-fn a_favor_returned_tells_the_two_of_the_tie() {
+fn a_favor_returned_tells_each_of_the_two_its_own_entry() {
     let f = Fixture::new();
     f.line(B, A, 100 * S, 0, true);
+    // (A has one entry more than B: the two numbers of the return differ.)
+    f.line(C, A, 100 * S, 0, true);
+    let q = f.preview(A, C, S, "another-entry", None);
+    f.ok(vec![q.action(A)]);
     let q = f.preview(A, B, 3 * S, "to-be-returned", None);
     f.ok(vec![q.action(A)]);
     f.said();
@@ -541,46 +554,56 @@ fn a_favor_returned_tells_the_two_of_the_tie() {
     )]);
     trace.ok().unwrap();
     let said = f.said();
-    assert_eq!(said.len(), 1);
-    let (id, time) = match said[0].1 {
-        FavorUi::Returned { id, time, .. } => (id, time),
-        _ => panic!("{said:?}"),
+    assert_eq!(said.len(), 2, "{said:?}");
+    // B's second entry (the favor it showed, and this), A's third.
+    let time = f.receipt(B, 2).time;
+    let entry = |account, id| FavorUi::Returned {
+        account,
+        id,
+        unit: USD,
+        time,
+        by: A,
+        to: B,
+        amount: S,
     };
     assert_eq!(
         said,
-        [(
-            readers(&[A, B]),
-            FavorUi::Returned {
-                id,
-                unit: USD,
-                time,
-                by: A,
-                to: B,
-                amount: S,
-            }
-        )]
+        [(readers(&[B]), entry(B, 2)), (readers(&[A]), entry(A, 3)),]
     );
-    // The entry of each of the two histories is under that number.
-    assert_eq!(f.receipt(B, id).kind, Kind::ReturnRecorded.number());
-    assert_eq!(f.receipt(A, id).kind, Kind::Returned.number());
-    assert_eq!(f.receipt(A, id).time, time);
+    // Each one's entry is under the number its own event says.
+    assert_eq!(f.receipt(B, 2).kind, Kind::ReturnRecorded.number());
+    assert_eq!(f.receipt(A, 3).kind, Kind::Returned.number());
+    assert_eq!(f.receipt(A, 3).time, time);
     assert_eq!(f.in_favor(B, A), 2 * S as i64);
 }
 
 /// `invite_favor`: the newcomer and the inviter are told the new tie
-/// whole, as the invite left it, and then the entry of their two
-/// histories, which moves nothing. Nobody else.
+/// whole, as the invite left it (the inviter's side passes favors on, the
+/// newcomer's is the newcomer's to set); and then each is told the entry
+/// of ITS OWN history, under its own number, in an event of its own. The
+/// entry moves nothing. Nobody else is told anything.
 #[test]
-fn an_invites_favor_tells_the_two_the_tie_and_then_the_entry() {
+fn an_invites_favor_tells_the_two_the_tie_and_each_its_own_entry() {
     for (newcomer, inviter) in [(D, A), (A, D)] {
         let f = Fixture::with_invite();
+        // (The inviter has an entry already: the invite's favor is its
+        // second, and the newcomer's first.)
+        f.line(B, inviter, 100 * S, 0, true);
+        let q = f.preview(inviter, B, S, "before-invite", None);
+        f.ok(vec![q.action(inviter)]);
         f.said();
         f.ok(vec![f.invite_favor(newcomer, inviter, INVITED)]);
         let said = f.said();
-        assert_eq!(said.len(), 2, "{said:?}");
-        let (id, time) = match said[1].1 {
-            FavorUi::Invited { id, time, .. } => (id, time),
-            _ => panic!("{said:?}"),
+        assert_eq!(said.len(), 3, "{said:?}");
+        let time = f.receipt(newcomer, 1).time;
+        let entry = |account, id| FavorUi::Invited {
+            account,
+            id,
+            unit: PSI,
+            time,
+            newcomer,
+            inviter,
+            amount: INVITED,
         };
         assert_eq!(
             said,
@@ -596,31 +619,24 @@ fn an_invites_favor_tells_the_two_the_tie_and_then_the_entry() {
                         by_forwarding: true,
                         to_limit: 0,
                         to_fee_ppm: 0,
-                        to_forwarding: true,
+                        to_forwarding: false,
                         balance: INVITED as i64,
                     }
                 ),
-                (
-                    readers(&[newcomer, inviter]),
-                    FavorUi::Invited {
-                        id,
-                        unit: PSI,
-                        time,
-                        newcomer,
-                        inviter,
-                        amount: INVITED,
-                    }
-                ),
+                (readers(&[newcomer]), entry(newcomer, 1)),
+                (readers(&[inviter]), entry(inviter, 2)),
             ]
         );
         // What the tie's event says is the stored tie.
         assert_eq!(f.in_favor_of(inviter, newcomer), INVITED as i64);
         assert_eq!(f.limit_psi(inviter, newcomer), INVITED);
         assert_eq!(f.limit_psi(newcomer, inviter), 0);
-        assert_eq!(f.receipt(newcomer, id).time, time);
-        // An invite's favor is told by its kind: it carries no note.
-        assert_eq!(f.receipt(inviter, id).kind, Kind::InviteShownByYou.number());
-        assert_eq!(f.receipt(inviter, id).memo, "");
+        // Each one's entry is under the number its own event says. An
+        // invite's favor is told by its kind: it carries no note.
+        assert_eq!(f.receipt(newcomer, 1).kind, Kind::InviteShownToYou.number());
+        assert_eq!(f.receipt(inviter, 2).kind, Kind::InviteShownByYou.number());
+        assert_eq!(f.receipt(inviter, 2).time, time);
+        assert_eq!(f.receipt(inviter, 2).memo, "");
     }
 }
 
@@ -644,6 +660,8 @@ fn ready_is_told_to_everybody_by_the_first_key_and_never_again() {
     // Everything else there is to do, and nothing of it is to everybody.
     f.line(B, A, 100 * S, 0, true);
     f.line(C, B, 100 * S, 0, true);
+    // (B passes favors on toward C: its own side of that tie to set.)
+    f.line(B, C, 0, 0, true);
     let q = f.preview(A, C, S, "not-public-01", None);
     f.ok(vec![q.action(A)]);
     f.ok(vec![Wrapper::pack_from(C).settle(
@@ -654,16 +672,17 @@ fn ready_is_told_to_everybody_by_the_first_key_and_never_again() {
     )]);
     f.ok(vec![Wrapper::pack_from(A).set_receiving(true)]);
     let said = f.said();
-    assert_eq!(said.len(), 2 + 3 + 1 + 1, "{said:?}");
+    assert_eq!(said.len(), 3 + 3 + 2 + 1, "{said:?}");
     assert!(said.iter().all(|(readers, _)| readers.is_some()));
 }
 
 /// NO ACTION EMITS MORE THAN ITS TOP, AND A REFUSED ONE EMITS NOTHING.
-/// One event an action; `invite_favor` two; `pay` one for each account
-/// on the way (the longest way is tested above). What a refused
-/// transaction would have said is not said.
+/// One event an action; `settle` two (the entry of each of the two);
+/// `invite_favor` three (the tie, and the entry of each of the two);
+/// `pay` one for each account on the way (the longest way is tested
+/// above). What a refused transaction would have said is not said.
 #[test]
-fn an_action_emits_its_one_event_and_a_refused_one_none() {
+fn an_action_emits_no_more_than_its_top_and_a_refused_one_nothing() {
     let f = Fixture::with_invite();
     f.said();
     let count = |actions: Vec<Action>| {
@@ -701,9 +720,9 @@ fn an_action_emits_its_one_event_and_a_refused_one_none() {
             S,
             refer("one-event-02")
         )]),
-        1
+        2
     );
-    assert_eq!(count(vec![f.invite_favor(D, C, INVITED)]), 2);
+    assert_eq!(count(vec![f.invite_favor(D, C, INVITED)]), 3);
 
     // Refused: the same reference again; a return of more than was
     // shown; an invite's favor for an account that has a tie. Nothing
@@ -787,8 +806,9 @@ mod replay {
                     rows: history
                         .edges
                         .iter()
-                        .filter_map(|edge| held::entry_held(&edge.node, &mut names))
-                        .collect(),
+                        .map(|edge| held::entry_held(&edge.node, &mut names))
+                        .collect::<Result<_, _>>()
+                        .expect("entries of Favor's kinds"),
                     more: history.page_info.has_next_page,
                     before: history.page_info.end_cursor.clone(),
                 },
@@ -901,15 +921,24 @@ mod replay {
             refer("replay-return-1"),
         )]);
         step("a favor returned", &mut held);
-        assert_eq!(steps, 15);
+        // The request that was used and the one that was withdrawn are
+        // held by nobody: the chain deleted them, and so did the fold.
+        assert!(held.iter().all(|state| state.requests.is_empty()));
+        // One that stays.
+        f.request(D, 9, S, None, 3600);
+        step("a request that stays", &mut held);
+        assert_eq!(steps, 16);
         // All of it was there to compare: every account has a tie and an
-        // entry, and two have requests.
+        // entry, and one has a request.
         for state in &held {
             assert!(!state.ties.is_empty() && !state.history.is_empty());
         }
         assert_eq!(held[3].requests.len(), 1);
-        assert!(held[3].requests.values().all(|request| request.used));
-        assert!(held[2].requests.values().all(|request| request.revoked));
+        // Each account's entries are numbered for itself, with no gap:
+        // the newest is as many as it has.
+        for state in &held {
+            assert_eq!(state.history[0].id, state.history.len() as u64);
+        }
         // A fault in the fold is seen: one event left out, and the two differ.
         let mut lame = read(&f, B, block);
         f.ok(vec![Wrapper::pack_from(B).settle(

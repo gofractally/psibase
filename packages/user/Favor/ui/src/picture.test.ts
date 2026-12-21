@@ -153,8 +153,9 @@ test("every kind of entry in favor words (fault caught: a kind told as another; 
     assert.deepEqual(words(KIND.returned, { peer: "bob" }), ["You returned a favor to @bob", "Recorded by @bob", ""]);
     assert.deepEqual(words(KIND.inviteShownToYou, { peer: "dan" }), ["Favor @dan showed you", "Your invitation: the fuel and the welcome gift your account began with", "Invite"]);
     assert.deepEqual(words(KIND.inviteShownByYou, { peer: "newcomer" }), ["Favor you showed @newcomer", "Your invitation to them: the fuel and the welcome gift their account began with", "Invite"]);
-    assert.deepEqual(words(KIND.other, { peer: "bob" }), ["Recorded with @bob", "", ""]);
-    assert.deepEqual(words(99, { peer: "" }), ["Recorded", "", ""]);
+    // A number that is no kind's is not told as anything (fault caught: an unknown kind told as a plain record).
+    for (const number of [0, 8, 99, 200]) assert.throws(() => words(number, { peer: number === 99 ? "" : "bob" }), /no kind Favor has/);
+    assert.deepEqual(Object.values(KIND), [1, 2, 3, 4, 5, 6, 7]);
     // An invite's favor for the newcomer has its size as what reached it and as what was put on its side: nothing was kept.
     assert.equal(told(entry(KIND.inviteShownToYou, { peer: "dan", unit: 1002, amount: 2000000n, received: 2000000n, sent: 2000000n }), PSI).amount, "200.00 PSI");
 });

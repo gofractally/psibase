@@ -363,6 +363,7 @@ impl Fixture {
             rows!(RouteKey, RouteKeys),
             rows!(Preference, Preferences),
             rows!(Request, Requests),
+            rows!(Sequence, Sequences),
         ]
     }
     #[track_caller]
@@ -841,6 +842,139 @@ fn forwarding_pause_and_lowest_total_fee_with_alternative_paths() {
     f.ok(vec![q.action(B)]);
 }
 
+/// NOBODY PASSES A FAVOR ON OVER A TIE THEY HAVE NOT SET THEIR OWN SIDE OF.
+/// D extends B a large limit, and B has said nothing toward D: B's side of
+/// that tie extends nothing, keeps nothing and passes nothing on. A, whom B
+/// extends good will, finds no way to D by way of B, and a way sealed with
+/// the service's own key is refused where it is applied. B's own act over
+/// the same tie is B's to make. Once B sets its side toward D, passing on
+/// (a limit of 0 is enough), the way is found and recorded by way of B.
+#[test]
+fn nobody_passes_a_favor_on_over_a_tie_they_have_not_set_their_own_side_of() {
+    let f = Fixture::new();
+    f.line(D, B, 1000 * S, 0, true);
+    f.line(B, A, 100 * S, 0, true);
+    // B's side of its tie with D, as D's `set_line` left it: not set.
+    let side_of_b = |f: &Fixture| {
+        let l = f.row(B, D, USD);
+        if l.low == B {
+            (l.low_limit, l.low_fee, l.low_forward)
+        } else {
+            (l.high_limit, l.high_fee, l.high_forward)
+        }
+    };
+    f.unavailable(A, D, USD, S, "unset-side-01", None);
+    assert_eq!(side_of_b(&f), (0, 0, false));
+    assert_eq!(f.tie(B, D, USD)["yourForwarding"], false);
+    assert_eq!(f.tie(D, B, USD)["theirForwarding"], false);
+
+    // The same way, sealed with the service's own key (the query refused
+    // to): `pay` checks the one in between for itself, and refuses it.
+    let direct = f.preview(A, B, S, "unset-side-02", None);
+    let mut context = Envelope::parse(&direct.encoded_route).unwrap().context;
+    context.payee = D.value;
+    let by_way_of_b = |f: &Fixture, context: crypto::Context| {
+        let (first, second) = (f.row(A, B, USD), f.row(B, D, USD));
+        let hop = |line: &Line, end| Hop {
+            line: line.id,
+            amount: S,
+            revision: line.revision,
+            end,
+        };
+        Preview {
+            payee: D,
+            encoded_route: Envelope::seal(
+                &[42; 32],
+                context,
+                &[(A.value, hop(&first, false)), (B.value, hop(&second, true))],
+                &[31; crypto::RANDOM],
+            )
+            .unwrap(),
+            ..direct.clone()
+        }
+    };
+    f.reject(vec![by_way_of_b(&f, context.clone()).action(A)], INVALID);
+
+    // B's own act over the tie it has not set: B records a favor D showed
+    // it, directly. That is no passing on, and nothing of B's side changed.
+    let q = f.preview(B, D, 2 * S, "own-act-0001", None);
+    f.ok(vec![q.action(B)]);
+    assert_eq!(f.in_favor(D, B), 2 * S as i64);
+    assert_eq!(side_of_b(&f), (0, 0, false));
+    f.unavailable(A, D, USD, S, "unset-side-03", None);
+
+    // B sets its own side toward D: it extends nothing and keeps nothing,
+    // and passes favors on.
+    f.line(B, D, 0, 0, true);
+    assert_eq!(side_of_b(&f), (0, 0, true));
+    let q = f.preview(A, D, S, "by-way-of-b-1", None);
+    assert_eq!((q.total, q.fee), (S, 0));
+    f.ok(vec![q.action(A)]);
+    assert_eq!(f.in_favor(B, A), S as i64);
+    assert_eq!(f.in_favor(D, B), 3 * S as i64);
+    let passed: Vec<Receipt> = f
+        .chain
+        .open::<Receipt, Receipts>()
+        .get_index_pk()
+        .iter()
+        .filter(|r| r.owner == B && r.kind == PASSED_ON)
+        .collect();
+    assert_eq!(passed.len(), 1);
+    assert_eq!(
+        (passed[0].incoming, passed[0].outgoing, passed[0].sent),
+        (Some(A), Some(D), S)
+    );
+    // And the way sealed by hand is good now, at the tie's new revision.
+    context.reference = refer("by-way-of-b-2");
+    let mut again = by_way_of_b(&f, context);
+    again.reference = refer("by-way-of-b-2");
+    f.ok(vec![again.action(A)]);
+    // B stops passing on: the way is gone again.
+    f.line(B, D, 0, 0, false);
+    f.unavailable(A, D, USD, S, "unset-side-04", None);
+}
+
+/// An invite is the inviter's act: the inviter's side of the tie it makes
+/// passes favors on, and the newcomer's side, which the newcomer never
+/// set, passes nothing on until the newcomer sets it.
+#[test]
+fn an_invites_newcomer_passes_nothing_on_until_it_sets_its_own_side() {
+    let f = Fixture::with_invite();
+    // D is the newcomer, A the inviter.
+    f.ok(vec![f.invite_favor(D, A, INVITED)]);
+    let sides = |f: &Fixture| {
+        let line = f.row(A, D, PSI);
+        if line.low == A {
+            (line.low_forward, line.high_forward)
+        } else {
+            (line.high_forward, line.low_forward)
+        }
+    };
+    // A extends D more good will, so that the tie has room toward A; and
+    // D extends C good will, so that C has a way as far as D.
+    f.ok(vec![
+        Wrapper::pack_from(A).set_line(D, PSI, 2 * INVITED, 0, true),
+        Wrapper::pack_from(D).set_line(C, PSI, 100 * S, 0, true),
+    ]);
+    // C to A by way of the newcomer D: over D's side of the invite's tie.
+    f.unavailable(C, A, PSI, S, "newcomer-way-1", None);
+    assert_eq!(
+        sides(&f),
+        (true, false),
+        "the inviter's side, the newcomer's"
+    );
+    // D's own act over that tie is D's to make.
+    let q = f.preview_psi(D, A, S, "newcomer-own-1");
+    f.ok(vec![q.action(D)]);
+    // The newcomer sets its own side: now it passes favors on.
+    f.ok(vec![Wrapper::pack_from(D).set_line(A, PSI, 0, 0, true)]);
+    assert_eq!(sides(&f), (true, true));
+    let q = f.preview_psi(C, A, S, "newcomer-way-2");
+    f.ok(vec![q.action(C)]);
+    assert_eq!(f.in_favor_of(D, C), S as i64);
+    assert_eq!(f.in_favor_of(A, D), (INVITED + 2 * S) as i64);
+}
+
 #[test]
 fn smallest_unit_fee_rounding_hundred_percent_and_max_amount() {
     let f = Fixture::new();
@@ -913,10 +1047,13 @@ fn request_validation_owner_authorization_and_receiving_settings() {
         vec![create(hash, USD, S, expiry, None)],
         "Payment request already exists",
     );
+    // A request is withdrawn by its owner only: the name is looked up
+    // under the sender, and A has none under it.
     f.reject(
         vec![Wrapper::pack_from(A).revoke_request(hash)],
-        "This payment request belongs to someone else",
+        "Payment request not found",
     );
+    assert!(f.stored_request(C, &hash).is_some());
     f.reject(
         vec![Wrapper::pack_from(C).revoke_request([0; 32])],
         "Payment request not found",
@@ -933,16 +1070,13 @@ fn request_validation_owner_authorization_and_receiving_settings() {
     f.unavailable(A, C, USD, S, "needs-request", None);
     f.ok(vec![Wrapper::pack_from(C).set_receiving(false)]);
     f.preview(A, C, S, "open-receive", None);
-    // Revocation is idempotent, owned by C, and does not erase the request.
+    // Withdrawing is C's, and deletes the request: a second withdrawal
+    // finds none.
     f.ok(vec![Wrapper::pack_from(C).revoke_request(hash)]);
-    f.ok(vec![Wrapper::pack_from(C).revoke_request(hash)]);
-    assert!(
-        f.chain
-            .open::<Request, Requests>()
-            .get_index_pk()
-            .get(&hash)
-            .unwrap()
-            .revoked
+    assert!(f.stored_request(C, &hash).is_none());
+    f.reject(
+        vec![Wrapper::pack_from(C).revoke_request(hash)],
+        "Payment request not found",
     );
 }
 
@@ -969,6 +1103,12 @@ fn fixed_flexible_and_restricted_requests_are_checked_in_query_and_payment() {
         0,
         true,
     )]);
+    // B passes favors on toward C in BTC too (its own side, its own
+    // `set_line`): there is a way in BTC, so that it is the request's unit
+    // that refuses, not the lack of a way.
+    f.ok(vec![Wrapper::pack_from(B).set_line(C, BTC, 0, 0, true)]);
+    let open = f.preview_result(A, C, BTC, 2 * S, "btc-way-0001", None);
+    assert!(open.get("errors").is_none(), "{open}");
     f.unavailable(A, C, BTC, 2 * S, "wrong-unit-1", Some(&secret));
     f.unavailable(A, C, USD, 2 * S, "wrong-secret", Some(&[0; 32]));
     // A secret is 32 bytes: bytes of another length open nothing.
@@ -997,8 +1137,9 @@ fn fixed_flexible_and_restricted_requests_are_checked_in_query_and_payment() {
     f.unavailable(A, C, USD, 2 * S, "used-invoice", Some(&secret));
     let mut replay = q.clone();
     replay.reference = refer("invoice-pay2");
-    // Re-sealing with the test-only master key reaches the consumed-request check,
-    // rather than failing on the original reference or envelope authentication.
+    // Re-sealing with the test-only master key reaches the request's check
+    // (the request was used, so its row is gone), rather than failing on the
+    // original reference or envelope authentication.
     let e = Envelope::parse(&q.encoded_route).unwrap();
     let mut c = e.context.clone();
     c.reference = replay.reference;
@@ -1015,14 +1156,10 @@ fn fixed_flexible_and_restricted_requests_are_checked_in_query_and_payment() {
     let flexible = f.request(C, 3, 0, None, 3600);
     let q = f.preview(D, C, 1, "flexible-001", Some(&flexible));
     f.ok(vec![q.action(D)]);
-    assert!(
-        f.chain
-            .open::<Request, Requests>()
-            .get_index_pk()
-            .get(&crypto::secret_hash(&flexible))
-            .unwrap()
-            .consumed
-    );
+    // Used: its row is gone.
+    assert!(f
+        .stored_request(C, &crypto::secret_hash(&flexible))
+        .is_none());
 }
 
 #[test]
@@ -1042,16 +1179,133 @@ fn policy_changes_revocation_and_request_expiry_invalidate_issued_routes() {
     let secret = f.request(C, 5, S, None, 10);
     let q = f.preview(A, C, S, "expired-inv1", Some(&secret));
     let env = Envelope::parse(&q.encoded_route).unwrap();
-    let request = f
-        .chain
-        .open::<Request, Requests>()
-        .get_index_pk()
-        .get(&crypto::secret_hash(&secret))
-        .unwrap();
+    let request = f.stored_request(C, &crypto::secret_hash(&secret)).unwrap();
     assert_eq!(env.context.expires_at, request.expires_at);
     f.chain.start_block_after(Seconds::from_ticks(11).into());
     f.reject(vec![q.action(A)], INVALID);
     f.unavailable(A, C, USD, S, "expired-query", Some(&secret));
+}
+
+impl Fixture {
+    /// The request `owner` made under `name`, as it is stored; none if
+    /// there is none.
+    fn stored_request(&self, owner: AccountNumber, name: &[u8; 32]) -> Option<Request> {
+        self.chain
+            .open::<Request, Requests>()
+            .get_index_pk()
+            .get(&(owner, *name))
+    }
+    /// The names of the requests the query lists for `owner`.
+    fn listed_requests(&self, owner: AccountNumber) -> Vec<Value> {
+        self.field(owner, "{requests(first:50){nodes{hash}}}", "requests")["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| node["hash"].clone())
+            .collect()
+    }
+}
+
+/// A request is its owner's, and is kept under (owner, name). A name is
+/// public once its `create_request` is on its way; somebody who copies it
+/// and creates it first takes nothing from the owner: the owner's own
+/// `create_request` still succeeds, its secret still opens a quote on the
+/// owner's terms, and the other's row opens nothing for the owner's payer.
+#[test]
+fn a_request_is_kept_under_its_owner_and_another_accounts_same_name_takes_nothing_from_it() {
+    let f = Fixture::new();
+    f.network();
+    f.line(D, A, 100 * S, 0, true);
+    let secret = [9; 32];
+    let name = crypto::secret_hash(&secret);
+    let create = |who, amount: u64, payer| {
+        Wrapper::pack_from(who).create_request(name, USD, amount, f.time() + 3600, payer)
+    };
+    // D copies the name and creates it first, on terms of its own.
+    f.ok(vec![create(D, S, None)]);
+    // C's own request under that name is made all the same,
+    f.ok(vec![create(C, 2 * S, Some(A))]);
+    // and is refused only where C already has it.
+    f.reject(
+        vec![create(C, 3 * S, None)],
+        "Payment request already exists",
+    );
+    assert_eq!(f.stored_request(C, &name).unwrap().amount, 2 * S);
+    assert_eq!(f.stored_request(D, &name).unwrap().amount, S);
+    // Each is listed its own, and only its own.
+    assert_eq!(f.listed_requests(C), [json!(name)]);
+    assert_eq!(f.listed_requests(D), [json!(name)]);
+    assert!(f.listed_requests(A).is_empty());
+    // C's secret opens a quote on C's terms for C's payer. D's row opens
+    // nothing for it: what D's row says (any payer, S) is not asked.
+    f.unavailable(A, C, USD, S, "not-ds-terms-1", Some(&secret));
+    f.unavailable(B, C, USD, 2 * S, "not-ds-payer-1", Some(&secret));
+    let q = f.preview(A, C, 2 * S, "own-request-01", Some(&secret));
+    // Each withdraws its own, and only its own: D's leaves C's as it was,
+    f.ok(vec![Wrapper::pack_from(D).revoke_request(name)]);
+    assert!(f.stored_request(D, &name).is_none());
+    assert_eq!(f.stored_request(C, &name).unwrap().amount, 2 * S);
+    // and one who has none under the name has none to withdraw.
+    f.reject(
+        vec![Wrapper::pack_from(A).revoke_request(name)],
+        "Payment request not found",
+    );
+    f.ok(vec![q.action(A)]);
+    assert_eq!(f.in_favor(C, B), 2 * S as i64);
+}
+
+/// A request's row is there while the request can be used, or has run out
+/// and was not withdrawn. Used (in `pay`) or withdrawn, the row is
+/// DELETED: what is left of a used one is the history entry of the favor.
+/// One that ran out stays until its owner withdraws it.
+#[test]
+fn a_request_is_deleted_when_it_is_used_and_when_it_is_withdrawn() {
+    let f = Fixture::new();
+    f.network();
+    let used = f.request(C, 11, S, None, 3600);
+    let withdrawn = f.request(C, 12, S, None, 3600);
+    let ran_out = f.request(C, 13, S, None, 10);
+    let name = |secret: &[u8; 32]| crypto::secret_hash(secret);
+    let withdraw = |secret: &[u8; 32]| Wrapper::pack_from(C).revoke_request(name(secret));
+    assert_eq!(f.listed_requests(C).len(), 3);
+
+    // Used: the row goes with the `pay` that used it.
+    let q = f.preview(A, C, S, "used-request-1", Some(&used));
+    f.ok(vec![q.action(A)]);
+    assert!(f.stored_request(C, &name(&used)).is_none());
+    f.unavailable(A, C, USD, S, "used-request-2", Some(&used));
+    // There is nothing of it left to withdraw.
+    f.reject(vec![withdraw(&used)], "Payment request not found");
+
+    // Withdrawn: the row goes with the withdrawal; a quote made before it
+    // is refused when it is applied, and a second withdrawal finds none.
+    let q = f.preview(A, C, S, "withdrawn-001", Some(&withdrawn));
+    f.ok(vec![withdraw(&withdrawn)]);
+    assert!(f.stored_request(C, &name(&withdrawn)).is_none());
+    f.reject(vec![q.action(A)], INVALID);
+    f.unavailable(A, C, USD, S, "withdrawn-002", Some(&withdrawn));
+    f.reject(vec![withdraw(&withdrawn)], "Payment request not found");
+
+    // Run out: it opens nothing, and its row stays until C withdraws it.
+    f.chain.start_block_after(Seconds::from_ticks(11).into());
+    f.unavailable(A, C, USD, S, "ran-out-00001", Some(&ran_out));
+    assert!(f.stored_request(C, &name(&ran_out)).is_some());
+    assert_eq!(f.listed_requests(C), [json!(name(&ran_out))]);
+    f.ok(vec![withdraw(&ran_out)]);
+    assert!(f.stored_request(C, &name(&ran_out)).is_none());
+    assert!(f.listed_requests(C).is_empty());
+    assert_eq!(
+        f.chain
+            .open::<Request, Requests>()
+            .get_index_pk()
+            .iter()
+            .count(),
+        0
+    );
+
+    // What is left of the used one is the favor's entry in both histories.
+    assert_eq!(f.told(A), [(SHOWN_TO_YOU, "carol".to_string(), S)]);
+    assert_eq!(f.told(C), [(SHOWN_BY_YOU, "alice".to_string(), S)]);
 }
 
 #[test]
@@ -1080,15 +1334,25 @@ fn whole_transaction_rollback_restores_every_table_and_allows_retry() {
     // The same route/reference/request still succeeds: no counters, replay
     // markers, receipts, balances, keys, or invoice consumption leaked.
     f.ok(vec![q.action(A)]);
+    // (The reference is kept as used: the one row of it.)
     assert_eq!(
         f.chain
             .open::<Payment, Payments>()
             .get_index_pk()
-            .get(&(A, q.reference))
-            .unwrap()
-            .id,
-        1
+            .iter()
+            .map(|row| (row.payer, row.nonce))
+            .collect::<Vec<_>>(),
+        [(A, q.reference)]
     );
+    // And each of the three on the way has its first entry, numbered 1:
+    // the refused transaction used up no number.
+    for who in [A, B, C] {
+        assert_eq!(
+            f.field(who, "{history(first:5){nodes{id}}}", "history")["nodes"],
+            json!([{ "id": 1 }]),
+            "{who}"
+        );
+    }
     let settlement = Wrapper::pack_from(C).settle(B, USD, S, refer("atomic-settle"));
     f.reject(
         vec![settlement.clone(), fail.clone()],
@@ -1104,6 +1368,98 @@ fn whole_transaction_rollback_restores_every_table_and_allows_retry() {
             fail,
         ],
         "Choose someone other than yourself",
+    );
+}
+
+/// A receipt's number is its OWNER's own: each account's entries are
+/// numbered 1, 2, 3 in the order they were recorded for it, with no gap,
+/// whatever was recorded for others in between. (The number comes from a
+/// row of the account's own, `Sequences`: no action reads `Receipts`.)
+/// The two entries of one favor have each its owner's number, which need
+/// not be the same.
+#[test]
+fn each_accounts_entries_are_numbered_one_two_three_whatever_is_recorded_for_others() {
+    let f = Fixture::new();
+    f.network();
+    f.line(D, C, 100 * S, 0, true);
+    let numbers = |who: AccountNumber| -> Vec<u64> {
+        f.chain
+            .open::<Receipt, Receipts>()
+            .get_index_pk()
+            .iter()
+            .filter(|row| row.owner == who)
+            .map(|row| row.id)
+            .collect()
+    };
+    // 1. A records a favor B showed A: A's first, B's first.
+    let q = f.preview(A, B, S, "numbered-0001", None);
+    f.ok(vec![q.action(A)]);
+    // 2. C records a favor D showed C: C's first, D's first.
+    let q = f.preview(C, D, S, "numbered-0002", None);
+    f.ok(vec![q.action(C)]);
+    // 3. A records a favor C showed A, by way of B: the second of each of the three.
+    let q = f.preview(A, C, S, "numbered-0003", None);
+    f.ok(vec![q.action(A)]);
+    // 4. D records that C returned a favor: D's second, C's third. The
+    // action gives back the number of the SENDER's own entry.
+    assert_eq!(
+        Wrapper::push_from(&f.chain, D)
+            .settle(C, USD, S, refer("numbered-0004"))
+            .get()
+            .unwrap(),
+        2
+    );
+    f.chain.start_block();
+    // 5. A records another favor B showed A: the third of each; `pay`
+    // gives back the sender's too.
+    let q = f.preview(A, B, S, "numbered-0005", None);
+    assert_eq!(
+        Wrapper::push_from(&f.chain, A)
+            .pay(
+                q.payee,
+                Unit(q.unit),
+                q.amount,
+                q.total,
+                bytes(&q.encoded_route),
+                q.reference,
+                text(""),
+            )
+            .get()
+            .unwrap(),
+        3
+    );
+    f.chain.start_block();
+    assert_eq!(numbers(A), [1, 2, 3]);
+    assert_eq!(numbers(B), [1, 2, 3]);
+    assert_eq!(numbers(C), [1, 2, 3]);
+    assert_eq!(numbers(D), [1, 2]);
+    // The query answers the same numbers, AS NUMBERS, oldest first, with
+    // what each is.
+    let told = |who: AccountNumber| {
+        f.field(who, "{history(first:10){nodes{id kind}}}", "history")["nodes"].clone()
+    };
+    assert_eq!(
+        told(C),
+        json!([
+            { "id": 1, "kind": SHOWN_TO_YOU },
+            { "id": 2, "kind": SHOWN_BY_YOU },
+            { "id": 3, "kind": RETURNED },
+        ])
+    );
+    assert_eq!(
+        told(D),
+        json!([
+            { "id": 1, "kind": SHOWN_BY_YOU },
+            { "id": 2, "kind": RETURN_RECORDED },
+        ])
+    );
+    assert_eq!(
+        told(B),
+        json!([
+            { "id": 1, "kind": SHOWN_BY_YOU },
+            { "id": 2, "kind": PASSED_ON },
+            { "id": 3, "kind": SHOWN_BY_YOU },
+        ])
     );
 }
 
@@ -1152,25 +1508,25 @@ fn a_favor_returned_is_recorded_only_by_the_one_it_was_returned_to() {
     );
     f.ok(vec![settle(B, A, USD, 3 * S, "return-full-1")]);
     assert_eq!(f.in_favor(B, A), 0);
-    let receipts: Vec<_> = f
-        .chain
-        .open::<Receipt, Receipts>()
-        .get_index_pk()
-        .iter()
-        .filter(|r| r.id == 3)
-        .collect();
-    assert_eq!(receipts.len(), 2);
+    // The last return's two receipts: each one's own newest. (Nothing
+    // pairs them by a number: each is numbered among its owner's own.)
+    let newest = |who: AccountNumber| {
+        f.chain
+            .open::<Receipt, Receipts>()
+            .get_index_pk()
+            .range((who, 0)..=(who, u64::MAX))
+            .last()
+            .unwrap()
+    };
+    let (recorded, returned) = (newest(B), newest(A));
     assert_eq!(
-        receipts.iter().find(|r| r.owner == B).unwrap().kind,
-        RETURN_RECORDED
+        (recorded.kind, recorded.incoming),
+        (RETURN_RECORDED, Some(A))
     );
-    assert_eq!(
-        receipts.iter().find(|r| r.owner == A).unwrap().kind,
-        RETURNED
-    );
-    assert!(receipts
-        .iter()
-        .all(|r| r.memo.is_empty() && r.received == 3 * S));
+    assert_eq!((returned.kind, returned.incoming), (RETURNED, Some(B)));
+    for receipt in [&recorded, &returned] {
+        assert!(receipt.memo.is_empty() && receipt.received == 3 * S);
+    }
 }
 
 #[test]
@@ -1192,6 +1548,12 @@ fn seven_hops_succeed_eight_hops_fail_and_route_replays_on_fresh_chain() {
     }
     for i in 1..users.len() {
         f.line(users[i], users[i - 1], 100 * S, 0, true);
+    }
+    // Each one in between sets its own side toward the next: nobody
+    // passes a favor on over a tie they have not set their own side of.
+    // (The eighth too, so that what stops the longer way is its length.)
+    for i in 1..users.len() - 1 {
+        f.line(users[i], users[i + 1], 0, 0, true);
     }
     let g = Fixture {
         chain: f.chain.fork(),
@@ -1458,8 +1820,8 @@ fn a_reference_used_once_is_refused_the_second_time_by_pay_and_by_settle() {
             .open::<Payment, Payments>()
             .get_index_pk()
             .get(&(A, refer("one-record-01")))
-            .map(|row| (row.payer, row.nonce, row.id)),
-        Some((A, refer("one-record-01"), 1))
+            .map(|row| (row.payer, row.nonce)),
+        Some((A, refer("one-record-01")))
     );
 
     // `settle`, twice under one reference: recorded once.
@@ -2076,7 +2438,10 @@ fn only_the_signed_in_account_is_answered_and_only_about_itself() {
     assert_eq!(out["data"]["people"]["nodes"], json!([{"peer": "bob"}]));
     assert_eq!(out["data"]["history"]["nodes"], json!([]));
     // A itself.
-    let mine = f.query(Some(A), "{people{nodes{peer}} history{nodes{id kind peer}} requests{nodes{hash from used revoked}}}");
+    let mine = f.query(
+        Some(A),
+        "{people{nodes{peer}} history{nodes{id kind peer}} requests{nodes{hash from}}}",
+    );
     let mut peers: Vec<&str> = mine["data"]["people"]["nodes"]
         .as_array()
         .unwrap()
@@ -2087,11 +2452,11 @@ fn only_the_signed_in_account_is_answered_and_only_about_itself() {
     assert_eq!(peers, ["bob", "dan"]);
     assert_eq!(
         mine["data"]["history"]["nodes"],
-        json!([{"id": "1", "kind": SHOWN_TO_YOU, "peer": "bob"}])
+        json!([{"id": 1, "kind": SHOWN_TO_YOU, "peer": "bob"}])
     );
     assert_eq!(
         mine["data"]["requests"]["nodes"],
-        json!([{"hash": crypto::secret_hash(&secret), "from": null, "used": false, "revoked": false}])
+        json!([{"hash": crypto::secret_hash(&secret), "from": null}])
     );
 
     // No field takes an account to answer about: the schema has no such argument.
@@ -2326,7 +2691,8 @@ fn history_and_requests_are_paged_both_ways_across_page_boundaries() {
         let q = f.preview(A, B, S, &format!("history-{n:04}"), None);
         f.ok(vec![q.action(A)]);
     }
-    let all: Vec<Value> = (1..=ENTRIES).map(|id| json!(id.to_string())).collect();
+    // Each of the two has its own entries, numbered 1 to 57: numbers.
+    let all: Vec<Value> = (1..=ENTRIES).map(|id| json!(id)).collect();
     for (user, login) in [(A, f.login(A)), (B, f.login(B))] {
         let page = |args: &str| page_of(&f.chain, &login, "history", args, "id");
         let cursor = |info: &Value, end: &str| json!(info[end].as_str().unwrap());
@@ -2385,11 +2751,11 @@ fn history_and_requests_are_paged_both_ways_across_page_boundaries() {
     // What an entry says, for each of the two.
     assert_eq!(
         f.field(A, "{ history(last: 1) { nodes { id kind unit peer amount from to received sent earned memo } } }", "history")["nodes"],
-        json!([{"id": "57", "kind": SHOWN_TO_YOU, "unit": 840, "peer": "bob", "amount": S, "from": null, "to": "bob", "received": S, "sent": S, "earned": 0, "memo": "private coffee note"}])
+        json!([{"id": 57, "kind": SHOWN_TO_YOU, "unit": 840, "peer": "bob", "amount": S, "from": null, "to": "bob", "received": S, "sent": S, "earned": 0, "memo": "private coffee note"}])
     );
     assert_eq!(
         f.field(B, "{ history(last: 1) { nodes { id kind unit peer amount from to received sent earned memo } } }", "history")["nodes"],
-        json!([{"id": "57", "kind": SHOWN_BY_YOU, "unit": 840, "peer": "alice", "amount": S, "from": "alice", "to": null, "received": S, "sent": 0, "earned": 0, "memo": "private coffee note"}])
+        json!([{"id": 57, "kind": SHOWN_BY_YOU, "unit": 840, "peer": "alice", "amount": S, "from": "alice", "to": null, "received": S, "sent": 0, "earned": 0, "memo": "private coffee note"}])
     );
 
     // Requests, by hash.
@@ -2483,6 +2849,7 @@ fn every_kind_of_entry_is_told_in_favor_words() {
     );
 
     // The ties, as each sees them. B extends A 100 and C extends B 100.
+    // A has not set its own side of its tie with B: it passes nothing on.
     assert_eq!(
         f.tie(A, B, USD),
         tie_json(
@@ -2490,7 +2857,7 @@ fn every_kind_of_entry_is_told_in_favor_words() {
             USD,
             [202 * S / 10, 0, 0, 100 * S, 798 * S / 10, 202 * S / 10],
             [0, 0],
-            [true, true]
+            [false, true]
         )
     );
     assert_eq!(
@@ -2500,7 +2867,7 @@ fn every_kind_of_entry_is_told_in_favor_words() {
             USD,
             [0, 202 * S / 10, 100 * S, 0, 202 * S / 10, 798 * S / 10],
             [0, 0],
-            [true, true]
+            [true, false]
         )
     );
     assert_eq!(
@@ -2547,7 +2914,8 @@ fn an_invites_favor_is_told_to_both_by_its_kind_and_no_note_is_reserved() {
             PSI,
             [200 * S, 0, 0, 200 * S, 0, 200 * S],
             [0, 0],
-            [true, true]
+            // The newcomer's side is not set; the inviter's passes on.
+            [false, true]
         )])
     );
     assert_eq!(
@@ -2561,7 +2929,7 @@ fn an_invites_favor_is_told_to_both_by_its_kind_and_no_note_is_reserved() {
             PSI,
             [0, 200 * S, 200 * S, 0, 200 * S, 0],
             [0, 0],
-            [true, true]
+            [true, false]
         )])
     );
     assert_eq!(f.told(D), [(INVITE_SHOWN_TO_YOU, "alice".into(), 200 * S)]);
@@ -2736,7 +3104,8 @@ fn the_client_plugins_queries_are_answered_and_read() {
             can_flow_to_them: 3 * S,
             your_fee_ppm: 0,
             their_fee_ppm: 250,
-            your_forwarding: true,
+            // A has not set its own side; B set its own to pass nothing on.
+            your_forwarding: false,
             their_forwarding: false,
         }
     );
@@ -2755,7 +3124,7 @@ fn the_client_plugins_queries_are_answered_and_read() {
     let entry = &newest.edges[0].node;
     assert_eq!(
         (
-            entry.id.as_str(),
+            entry.id,
             entry.kind,
             entry.peer.as_str(),
             (entry.unit, entry.amount),
@@ -2764,7 +3133,7 @@ fn the_client_plugins_queries_are_answered_and_read() {
             entry.memo.as_str()
         ),
         (
-            "2",
+            2,
             crate::api::kind::SHOWN_TO_YOU,
             "bob",
             (USD.0, 3 * S),
@@ -2788,21 +3157,24 @@ fn the_client_plugins_queries_are_answered_and_read() {
         older
             .edges
             .iter()
-            .map(|edge| (
-                edge.node.id.as_str(),
-                edge.node.kind,
-                edge.node.peer.as_str()
-            ))
+            .map(|edge| (edge.node.id, edge.node.kind, edge.node.peer.as_str()))
             .collect::<Vec<_>>(),
-        [("1", crate::api::kind::INVITE_SHOWN_BY_YOU, "dan")]
+        [(1, crate::api::kind::INVITE_SHOWN_BY_YOU, "dan")]
     );
     assert!(!older.page_info.has_next_page && older.page_info.has_previous_page);
 
-    let requests = answers::requests_of(
-        &as_the_plugin(Some(A), answers::requests(&Page::first(10))).unwrap(),
-        0,
+    // The requests are asked for with the chain's own time in the same
+    // answer: what the plugin holds a kept secret's expiry against.
+    let listed = as_the_plugin(
+        Some(A),
+        answers::requests_at_the_chains_time(&Page::first(10)),
     )
     .unwrap();
+    assert_eq!(
+        i64::from(answers::the_settings(&listed).unwrap().server_time),
+        f.time()
+    );
+    let requests = answers::requests_of(&listed, 0).unwrap();
     assert_eq!(requests.edges.len(), 1);
     let request = &requests.edges[0].node;
     assert_eq!(
@@ -2811,8 +3183,6 @@ fn the_client_plugins_queries_are_answered_and_read() {
             request.unit,
             request.amount,
             request.from.as_str(),
-            request.used,
-            request.revoked,
             request.secret
         ),
         (
@@ -2820,8 +3190,6 @@ fn the_client_plugins_queries_are_answered_and_read() {
             USD.0,
             25 * S / 10,
             "bob",
-            false,
-            false,
             None
         )
     );
@@ -3092,6 +3460,109 @@ fn the_smallest_step_of_a_unit_goes_in_and_comes_out_as_it_is() {
     );
 }
 
+/// WHAT THE QUERY SERVICE REALLY GIVES FOR A 64-BIT NUMBER: a JSON number,
+/// whatever its size. (A host writes the 64-bit integers of a pql answer
+/// as numbers; this is psio's own reader in that mode, as the hosts use
+/// it.) What can flow across a tie both of whose sides extend the most is
+/// more than 2^53: it is a number still, not its digits in a string, and
+/// the client plugin's reader, which takes a number and nothing else,
+/// reads it exactly.
+#[test]
+fn a_figure_above_2_to_the_53_is_answered_as_a_number_and_read_exactly() {
+    use crate::answers;
+    let f = Fixture::new();
+    let most = routing::MAX_AMOUNT;
+    assert!(most < (1 << 53) && 2 * most > (1 << 53));
+    f.line(B, A, most, 0, true);
+    f.line(A, B, most, 0, true);
+    let q = f.preview(A, B, most, "most-there-is-1", None);
+    f.ok(vec![q.action(A)]);
+    // B has shown A the most there is: twice that can flow back to B.
+    let raw = f.tie(A, B, USD);
+    for (figure, value) in [
+        ("shownToYou", most),
+        ("shownByYou", 0),
+        ("youExtend", most),
+        ("theyExtend", most),
+        ("canFlowToYou", 0),
+        ("canFlowToThem", 2 * most),
+    ] {
+        assert!(raw[figure].is_u64(), "{figure} is {}", raw[figure]);
+        assert_eq!(raw[figure].as_u64(), Some(value), "{figure}");
+    }
+    let read = answers::the_tie(
+        &answers::data(
+            &serde_json::to_vec(&f.query(Some(A), &answers::query(&answers::tie("bob", USD.0))))
+                .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        (
+            read.shown_to_you,
+            read.can_flow_to_you,
+            read.can_flow_to_them
+        ),
+        (most, 0, 2 * most)
+    );
+    // The quote's own figures are numbers too.
+    let quoted = f.preview_result(B, A, USD, 2 * S, "numbers-only-1", None);
+    for figure in ["amount", "total", "fee"] {
+        assert!(quoted["data"]["quote"][figure].is_u64(), "{quoted}");
+    }
+}
+
+/// An account whose name is too long for its number to spell (the number
+/// is a hash of the name) is named in full wherever an answer names it:
+/// the spelling is the row Accounts keeps. (A row of Favor names no
+/// account Accounts has no row for: the actions check each one when the
+/// row is written. Were there one, the field fails in words and answers no
+/// empty name: `words::spelled` and its test in the query service.)
+#[test]
+fn a_person_with_a_long_name_is_named_in_full_wherever_they_are_named() {
+    const NAME: &str = "abcdefghijklmnopqrstuvwx";
+    let f = Fixture::new();
+    let long: psibase::AccountName = NAME.parse().unwrap();
+    let l = long.number();
+    assert!(l.is_hashed());
+    f.chain.new_account(long).unwrap();
+    // L extends A good will; A records a favor L showed them.
+    f.line(l, A, 100 * S, 0, true);
+    let quoted = f.preview_result(A, l, USD, 2 * S, "long-name-0001", None);
+    assert_eq!(quoted["data"]["quote"]["payee"], NAME, "{quoted}");
+    let q: Preview = serde_json::from_value(quoted["data"]["quote"].clone()).unwrap();
+    assert_eq!(q.payee, l);
+    f.ok(vec![q.action(A)]);
+    // The tie, asked for by the name and listed.
+    assert_eq!(f.tie(A, l, USD)["peer"], NAME);
+    let people = f.field(A, "{people(first:5){nodes{peer}}}", "people");
+    assert_eq!(people["nodes"], json!([{ "peer": NAME }]));
+    // History: the one it is about, and who it went on to.
+    let entries = "{history(first:5){nodes{kind peer from to}}}";
+    assert_eq!(
+        f.field(A, entries, "history")["nodes"],
+        json!([{ "kind": SHOWN_TO_YOU, "peer": NAME, "from": null, "to": NAME }])
+    );
+    assert_eq!(
+        f.field(l, entries, "history")["nodes"],
+        json!([{ "kind": SHOWN_BY_YOU, "peer": "alice", "from": "alice", "to": null }])
+    );
+    // A request made for one account only names it.
+    f.ok(vec![Wrapper::pack_from(A).create_request(
+        crypto::secret_hash(&[7; 32]),
+        USD,
+        S,
+        f.time() + 600,
+        Some(l),
+    )]);
+    assert_eq!(
+        f.field(A, "{requests(first:5){nodes{from}}}", "requests")["nodes"],
+        json!([{ "from": NAME }])
+    );
+}
+
 /// A favor that goes by way of somebody is in one unit from end to end:
 /// it moves the ties of that unit and touches no tie of another, although
 /// the same people are tied in the others, and more directly.
@@ -3192,7 +3663,8 @@ fn a_favor_in_hours_is_recorded_and_returned_like_any_other() {
             HOUR,
             [150, 0, 0, 1000, 850, 150],
             [0, 0],
-            [true, true]
+            // A has not set its own side of the tie.
+            [false, true]
         )
     );
     // B records that A returned half an hour; no more than was shown can be.
@@ -3208,7 +3680,7 @@ fn a_favor_in_hours_is_recorded_and_returned_like_any_other() {
             HOUR,
             [0, 100, 1000, 0, 100, 900],
             [0, 0],
-            [true, true]
+            [true, false]
         )
     );
     assert_eq!(

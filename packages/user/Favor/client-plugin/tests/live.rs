@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{entry_row, said, said_by, tie_row, whole, Host, Prepared};
+use common::{entry_row, request_row, said, said_by, tie_row, whole, Host, Prepared};
 use favor_core::ui::FavorUi;
 use favor_core::Unit;
 use psibase::AccountNumber;
@@ -17,8 +17,7 @@ use serde_json::{json, Value};
 const USD: u16 = 840;
 const TIES: &str = "{ ties { rows { peer unit shownToYou shownByYou youExtend theyExtend canFlowToYou canFlowToThem pending } more } }";
 const SETTINGS: &str = "{ settings { requestOnly routingReady pending } }";
-const REQUESTS: &str =
-    "{ requests { rows { name unit amount from used revoked secret pending } more } }";
+const REQUESTS: &str = "{ requests { rows { name unit amount from secret pending } more } }";
 const HISTORY: &str = "query($first: Int) { history(first: $first) { rows { id kind peer amount from to earned memo pending } more } }";
 
 fn account(name: &str) -> AccountNumber {
@@ -222,6 +221,7 @@ fn what_the_person_does_shows_at_once_and_is_replaced_by_the_chains_word() {
     host.block(
         43,
         vec![said(FavorUi::Returned {
+            account: account("alice"),
             id: 12,
             unit: Unit(USD),
             time: 1_800_000_000,
@@ -327,16 +327,68 @@ fn a_request_made_here_shows_with_its_secret_and_follows_the_chain() {
     let row = rows(&requests, &item.answer, "requests").remove(0);
     assert!(!item.pending && row["pending"] == json!(false));
     assert_eq!(bytes(&row["secret"]), secret);
-    // A favor recorded against it uses it up: its secret opens nothing.
+    // A favor recorded against it uses it up: the chain deleted it, and
+    // it is listed no more (what is left of it is the favor's entry).
     host.block(43, vec![said(recorded(7, "bob", 150, Some(name)))]);
-    let row = rows(&requests, &host.item(page).answer, "requests").remove(0);
-    assert_eq!(
-        (&row["used"], bytes(&row["secret"])),
-        (&json!(true), Vec::new())
-    );
+    assert!(rows(&requests, &host.item(page).answer, "requests").is_empty());
     // Read once for the requests, and once for the chain's time when the
     // request was made.
     assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+}
+
+/// A request withdrawn here is listed no more AT ONCE (the answer says
+/// something is pending); if the chain refuses it is there again; when
+/// the chain says it was withdrawn it is gone for good. Nothing is read.
+#[test]
+fn a_request_withdrawn_here_is_listed_no_more_and_is_back_if_the_chain_refuses() {
+    let mut host = Host::start();
+    let name = [9u8; 32];
+    host.node
+        .requests
+        .push(request_row(&name, 150, common::T + 3600));
+    let requests = Prepared::new(REQUESTS);
+    let page = host.open(requests.request("{}"));
+    let item = host.item(page);
+    assert_eq!(rows(&requests, &item.answer, "requests").len(), 1);
+    assert!(!item.pending);
+    host.hold_transactions = true;
+    let call = host.view("revoke_request", psio::to_pssz(&(name,)));
+    let item = host.item(page);
+    assert!(item.pending);
+    assert!(rows(&requests, &item.answer, "requests").is_empty());
+    // The chain refuses: it is listed again, as it was.
+    host.refused("chain: favor: Payment request not found");
+    assert!(host.reply(call).unwrap().is_err());
+    let item = host.item(page);
+    assert!(!item.pending);
+    assert_eq!(rows(&requests, &item.answer, "requests").len(), 1);
+    // Again, and the chain says it was withdrawn: gone, and not pending.
+    let call = host.view("revoke_request", psio::to_pssz(&(name,)));
+    assert!(host.item(page).pending);
+    host.block(
+        41,
+        vec![said(FavorUi::Withdrawn {
+            account: account("alice"),
+            request: name,
+        })],
+    );
+    let item = host.item(page);
+    assert!(!item.pending);
+    assert!(rows(&requests, &item.answer, "requests").is_empty());
+    host.applied();
+    assert!(host.reply(call).unwrap().is_ok());
+    assert!(host.items(page).is_empty(), "it was said already");
+    // Somebody else's withdrawal of a request of that name is not this
+    // account's: nothing here changes by it.
+    host.block(
+        43,
+        vec![said(FavorUi::Withdrawn {
+            account: account("bob"),
+            request: name,
+        })],
+    );
+    assert!(host.items(page).is_empty());
+    assert_eq!(host.reads.len(), 1, "{:?}", host.reads);
 }
 
 #[test]

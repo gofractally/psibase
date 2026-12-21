@@ -30,6 +30,9 @@ pub mod tables {
         pub balance: i64,
         pub low_fee: u32,
         pub high_fee: u32,
+        /// Whether each side passes favors between others on toward the
+        /// other. A side its own account has not set is `false` (with a
+        /// limit and a fee of 0): whoever made the tie set only its own.
         pub low_forward: bool,
         pub high_forward: bool,
         /// Changes to limits, fees or forwarding invalidate outstanding quotes.
@@ -64,8 +67,16 @@ pub mod tables {
         psio::JsonText,
         psio::Serde,
     )]
+    /// What was recorded for one account: an entry of its history. NO
+    /// ACTION READS THIS TABLE: an action only writes a new row. (An
+    /// entry's number comes from `Sequences`, not from the rows here.)
+    /// That is what lets the table move to an indexer later without any
+    /// action changing.
     pub struct Receipt {
         pub owner: AccountNumber,
+        /// Its number among `owner`'s own: 1, 2, 3 in the order they were
+        /// recorded for `owner`, with no gap. Another account's row of
+        /// the same favor has that account's own number.
         pub id: u64,
         /// What the record is to `owner`: the number of a
         /// `favor_core::entry::Kind`.
@@ -101,6 +112,8 @@ pub mod tables {
         psio::JsonText,
         psio::Serde,
     )]
+    /// The next id of a kind of row: key 1, a tie's (`Line::id`). (A
+    /// receipt is numbered per owner: `Sequences`.)
     pub struct Counter {
         #[primary_key]
         pub key: u8,
@@ -115,12 +128,16 @@ pub mod tables {
         psio::JsonText,
         psio::Serde,
     )]
+    /// A reference a sender has used: the row is that it was used, and
+    /// says nothing more. `pay` and `settle` read the sender's row for
+    /// the reference they are given (one read each) and refuse where
+    /// there is one. A row is never deleted: forgetting one would let its
+    /// record be made a second time.
     pub struct Payment {
         pub payer: AccountNumber,
         /// The reference the record was made under: 16 bytes. One row
         /// for each a sender has used; a second use is refused.
         pub nonce: [u8; 16],
-        pub id: u64,
     }
     impl Payment {
         #[primary_key]
@@ -168,23 +185,45 @@ pub mod tables {
         psio::JsonText,
         psio::Serde,
     )]
+    /// A request somebody made: a row while it can still be used, or has
+    /// run out and was not withdrawn. It is DELETED when it is used
+    /// (`pay`) and when its owner withdraws it (`revoke_request`).
     pub struct Request {
-        /// Its name: the SHA-256 of its secret, as its 32 bytes.
-        #[primary_key]
-        pub hash: [u8; 32],
+        /// Whose it is. A request is kept under its owner and its name:
+        /// what another account makes under the same name is another row,
+        /// and takes nothing from this one.
         pub owner: AccountNumber,
+        /// Its name: the SHA-256 of its secret, as its 32 bytes.
+        pub hash: [u8; 32],
         pub unit: Unit,
         /// Zero permits any positive amount; otherwise payment must match exactly.
         pub amount: u64,
         pub expires_at: i64,
         pub payer: Option<AccountNumber>,
-        pub consumed: bool,
-        pub revoked: bool,
     }
     impl Request {
-        #[secondary_key(1)]
-        fn by_owner(&self) -> (AccountNumber, [u8; 32]) {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, [u8; 32]) {
             (self.owner, self.hash)
         }
+    }
+    #[table(name = "Sequences", index = 7)]
+    #[derive(
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    /// The number an account's next receipt gets: one row an account,
+    /// made with its first receipt. It is read and written by the action
+    /// that writes the receipt, so that numbering an entry reads no
+    /// receipt.
+    pub struct Sequence {
+        #[primary_key]
+        pub owner: AccountNumber,
+        /// One more than the number of `owner`'s last receipt.
+        pub next: u64,
     }
 }
