@@ -26,7 +26,6 @@ import parsePriceQuery from "./queries/parse-price.graphql";
 import poolEntryQuery from "./queries/pool-entry.graphql";
 import poolHistoryQuery from "./queries/pool-history.graphql";
 import quoteQuery from "./queries/quote.graphql";
-import rateHistoryQuery from "./queries/rate-history.graphql";
 import sidePoolsOfQuery from "./queries/side-pools-of.graphql";
 import stampQuery from "./queries/stamp.graphql";
 import stopsQuery from "./queries/stops.graphql";
@@ -81,7 +80,6 @@ export const hooks: H.ExHooks = {
     trades: (market, last, before) => live<H.Trade[]>(tradesQuery, { market, last, before: before === null ? null : u64(before) }, "trades"),
     candles: (market, interval, last, before) => live<H.Candle[]>(candlesQuery, { market, interval, last, before }, "candles"),
     pool_history: (market, interval, last, before) => live<H.PoolPoint[]>(poolHistoryQuery, { market, interval, last, before }, "poolHistory"),
-    rate_history: (market, token, interval, last, before) => live<H.RatePoint[]>(rateHistoryQuery, { market, token, interval, last, before }, "rateHistory"),
     // (NOT LIVE is no field of the plugin's schema: it is `followed` of the answer, the library's word.)
     stamp: (handler) =>
         watch<object, { stamp?: { block: number } }, H.Stamp>(stampQuery, {}, (data, followed) => (data.stamp ? { block: data.stamp.block, live: followed } : undefined), handler),

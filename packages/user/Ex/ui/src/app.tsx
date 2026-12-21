@@ -40,7 +40,7 @@ export function App() {
     const [marketId, setMarketId] = useState<MarketId | null>(() => (asked.get("market") ? Number(asked.get("market")) : null));
     const [ntab, setNtab] = useState<NarrowTab>(() => oneOf(asked.get("tab"), ["chart", "book", "trades", "order", "account"], "chart"));
     const [atab, setAtab] = useState<AccountTab>(() => oneOf(asked.get("atab"), ["orders", "positions", "balances", "lending", "history", "pool"], "orders"));
-    const [chart, setChart] = useState<ChartMode>(() => oneOf(asked.get("view"), ["price", "depth", "pool", "rate"], "price"));
+    const [chart, setChart] = useState<ChartMode>(() => oneOf(asked.get("view"), ["price", "depth", "pool"], "price"));
     const [interval, setIv] = useState(3600);
     const [punit, setPunit] = useState(0);
     const [zoom, setZoom] = useState(2);
@@ -201,7 +201,7 @@ export function App() {
                     {NTABS.map(([t, text]) => <button key={t} data-ntab={t} aria-pressed={t === ntab} onClick={() => setNtab(t)}>{text}</button>)}
                 </nav>
                 <ChartPanel
-                    market={market} book={book} mode={chart === "rate" && !margin ? "price" : chart} setMode={setChart} interval={interval} setInterval={setIv}
+                    market={market} book={book} mode={chart} setMode={setChart} interval={interval} setInterval={setIv}
                     punit={punit} setPunit={setPunit} zoom={zoom} setZoom={setZoom} margin={margin}
                     marked={markedOrder ? { order: markedOrder, lend: markedOrder.kind === "LEND" } : null} preview={lendPreview}
                 />

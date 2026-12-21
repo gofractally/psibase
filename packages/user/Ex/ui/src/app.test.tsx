@@ -79,9 +79,9 @@ describe("the page", () => {
         // (as it opens the form has a price and no amount: its button asks for one)
         expect(doc.querySelector("#go")?.textContent).toBe("Enter an amount");
     });
-    it("the one switch on: margin, lending, stops and the rate are there", async () => {
+    it("the one switch on: margin, lending and stops are there; the chart has no Rate tab (the exchange keeps no history of the rate)", async () => {
         const doc = await page("stage2=on");
-        expect(texts(doc, "#mode button")).toEqual(["Price", "Depth", "Rate", "Pool"]);
+        expect(texts(doc, "#mode button")).toEqual(["Price", "Depth", "Pool"]);
         expect(texts(doc, ".types button")).toEqual(["Limit", "Market", "Stop"]);
         await fold(doc);
         expect(texts(doc, "#kind option")).toEqual(["Standard", "Post only", "Lend"]);

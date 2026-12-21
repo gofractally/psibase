@@ -566,8 +566,6 @@ describe("live data, never asked for twice", () => {
         expect(after[0].fee_quote - rows[0].fee_quote).toBe(fee);
         expect(after[0].fee_base).toBe(rows[0].fee_base);
         expect(after.slice(1)).toEqual(rows.slice(1));
-        expect(await now(d.rate_history(1, USD, 3600, 10, null))).toEqual([]);
-        expect((await now(dummy({ stage2: true }).rate_history(1, USD, 3600, 10, null))).length).toBe(10);
     });
 });
 

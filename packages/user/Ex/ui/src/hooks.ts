@@ -14,7 +14,7 @@
 //
 // PART 1 is `mocks/trade/build/plugin.schema` (stage 1, with its changes up
 // to (9) of 2026-12-18: expiration and stops are the CLIENT's; `markets` by
-// id and paged; `prev_close` and `day`; `pool_history`, `rate_history`),
+// id and paged; `prev_close` and `day`; `pool_history`),
 // type for type and field for field, with the schema's own names. WHAT
 // KEEPS EACH FIELD CURRENT is build/live.md: the plugin folds the service's
 // events into its picture and answers every open query again; nothing here
@@ -146,8 +146,6 @@ export type PoolPoint = {
     start: Time; base: Quantity; quote: Quantity; shares: Quantity; fee_base: Quantity; fee_quote: Quantity;
     size_quote: bigint; share_quote: Ratio; share_base: Ratio;
 }; // prettier-ignore
-/** STAGE 2 (always empty in stage 1): the borrow rate of one token at an interval's close, and what it follows. */
-export type RatePoint = { start: Time; token: TokenId; rate_ppm: Ppm; borrowed: Quantity; lendable: Quantity };
 export type Order = {
     id: OrderId;
     market: MarketId;
@@ -323,8 +321,6 @@ export interface PluginQueries {
     candles(market: MarketId, interval: number, last: number, before: Time | null): Live<Candle[]>;
     /** Newest first, at most 500; the pool charts (size, fees over time, a share's value). */
     pool_history(market: MarketId, interval: number, last: number, before: Time | null): Live<PoolPoint[]>;
-    /** STAGE 2: always empty in stage 1. */
-    rate_history(market: MarketId, token: TokenId, interval: number, last: number, before: Time | null): Live<RatePoint[]>;
     stamp: Live<Stamp>;
     // ---- live, personal picture ----
     orders(market: MarketId | null): Live<Order[]>;
@@ -432,7 +428,6 @@ export interface PageHooks {
 // Stage 2: margin, lending (exchange-design.md sections 4 and 5).
 
 export type PpmPair = { base: Ppm; quote: Ppm };
-export type RateRule = { period: number; gain: Ppm; max_step: Ppm; floor: Ppm; ceiling: Ppm };
 /** A market's margin side. */
 export type MarginMarket = {
     id: MarketId;
@@ -444,9 +439,7 @@ export type MarginMarket = {
     maintenance_margin: number;
     borrowed: Pair;
     utilisation: PpmPair;
-    utilisation_target: Ppm;
     rate: PpmPair;
-    rate_rule: RateRule;
     /** The earning threshold on each side: lendable orders inside it earn. */
     edge: { bid: Price | null; ask: Price | null };
     notice: number;

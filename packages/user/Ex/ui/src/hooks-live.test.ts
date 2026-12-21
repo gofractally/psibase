@@ -98,7 +98,6 @@ describe("each query of the contract is one prepared live query, and its answer 
         trades: () => hooks.trades(1, 10, null),
         candles: () => hooks.candles(1, 60, 10, null),
         "pool-history": () => hooks.pool_history(1, 60, 10, null),
-        "rate-history": () => hooks.rate_history(1, 1, 60, 10, null),
         stamp: () => hooks.stamp,
         orders: () => hooks.orders(null),
         stops: () => hooks.stops(1),

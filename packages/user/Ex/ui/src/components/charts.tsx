@@ -5,9 +5,9 @@
 import { type PointerEvent, type ReactNode, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import type { Candle, Level, Market, Order, PoolPoint, Price, RatePoint, RateRule } from "../hooks";
+import type { Candle, Level, Market, Order, PoolPoint, Price } from "../hooks";
 import { timeAt, timeTicks } from "../lib/axis";
-import { about, dayText, fixed, pct, shortStamp, timeText, trim, units } from "../lib/num";
+import { about, dayText, shortStamp, timeText, trim, units } from "../lib/num";
 import { type PoolRow, carried, depthPoints, levelBase } from "../lib/pool";
 import { compare, gridRatio } from "../lib/price";
 import { useSize } from "../lib/use";
@@ -336,62 +336,6 @@ export function PoolChart({ market, points, interval, now, inBase, readInto }: {
                             {rows.map((row, i) => (i >= Math.ceil(every / 2) && (i - Math.ceil(every / 2)) % every === 0 ? <text key={row.time} x={x(row.time)} y={H - 4} textAnchor="middle">{tickText(row.time, interval)}</text> : null))} {/* prettier-ignore */}
                             <line className="axis" x1={W - R} x2={W - R} y1="0" y2={H - Bm} />
                             {hover && <line className="cross phx" x1={x(hover.time)} x2={x(hover.time)} y1="0" y2={H - Bm} />}
-                        </svg>,
-                ];
-            }}
-        </Plot>
-    );
-}
-
-// ------------------------------------------------------------------- rate
-/** Stage 2. Above: the rate, a step line. Below: what is borrowed against the pool, and its target. One token at a time. */
-export function RateChart({ points: history, rule, target, interval, readInto }: { points: RatePoint[]; rule: RateRule; target: number; interval: number; readInto: HTMLElement | null }) {
-    return (
-        <Plot label="Rate chart" readInto={readInto}>
-            {(W, H, at) => {
-                const Bm = 20, top = 10, gap = 26, all = H - Bm - top - gap, PH = Math.round(all * 0.58), UH = all - PH, utop = top + PH + gap; // prettier-ignore
-                // what is borrowed against what could be: the figure the rate follows
-                const points = history.map((p) => ({ time: p.start, rate: p.rate_ppm, utilisation: p.lendable > 0n ? Number((p.borrowed * 1_000_000n) / p.lendable) : 0 }));
-                const rows = points.slice(0, Math.floor((W - R) / (W < 500 ? 4 : 6))).reverse();
-                if (rows.length < 2) return [null, <Empty>No history yet</Empty>]; // prettier-ignore
-                const t0 = rows[0].time, t1 = rows[rows.length - 1].time + interval; // prettier-ignore
-                const rmax = Math.max(...rows.map((r) => r.rate)) * 1.15, umax = Math.max(target, ...rows.map((r) => r.utilisation)) * 1.15, umin = Math.min(target, ...rows.map((r) => r.utilisation)) * 0.85; // prettier-ignore
-                const x = (t: number) => ((t - t0) / (t1 - t0)) * (W - R), y = (v: number) => top + PH - (v / rmax) * PH, yu = (v: number) => utop + UH - ((v - umin) / (umax - umin)) * UH; // prettier-ignore
-                const ty = yu(target), last = rows[rows.length - 1], every = Math.ceil(rows.length / (W < 500 ? 3 : 6)); // prettier-ignore
-                const hp = at === null ? null : t0 + (Math.min(Math.max(at, 0), W - R) / (W - R)) * (t1 - t0);
-                const r = hp === null ? last : ([...rows].reverse().find((q) => q.time <= hp) ?? rows[0]);
-                const over = r.utilisation > target;
-                const util = rows.map((q, i) => `${i ? "L" : "M"}${x(q.time).toFixed(1)},${yu(q.utilisation).toFixed(1)}`).join("");
-                const above = rows.map((q, i) => `${i ? "L" : "M"}${x(q.time).toFixed(1)},${Math.min(ty, yu(q.utilisation)).toFixed(1)}`).join("") + `L${x(last.time)},${ty}L0,${ty}Z`;
-                const rate = rows.map((q, i) => (i ? `H${x(q.time).toFixed(1)}V` : "M0,") + y(q.rate).toFixed(1)).join("") + `H${W - R}`;
-                return [
-                            <>
-                                <span className="key" id="k-rate">Rate <b>{pct(r.rate)}</b></span>
-                                <span className="key" id="k-util">Borrowed / pool <b>{over ? "▲" : "▼"} {pct(r.utilisation)}</b></span>
-                                <span className="key" id="k-target">Target <b>{pct(target)}</b></span>
-                                <span className="faint">{shortStamp(r.time)}</span>
-                            </>
-                        , // prettier-ignore
-                        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H}>
-                            {[1, 2, 3].map((i) => <g key={i}><line className="grid" x1="0" x2={W - R} y1={y((rmax * i) / 3.3)} y2={y((rmax * i) / 3.3)} /><text x={W - R + 6} y={y((rmax * i) / 3.3) + 4}>{pct((rmax * i) / 3.3)}</text></g>)} {/* prettier-ignore */}
-                            <line className="grid" x1="0" x2={W - R} y1={yu(umin + (umax - umin) * 0.9)} y2={yu(umin + (umax - umin) * 0.9)} />
-                            <text x={W - R + 6} y={yu(umin + (umax - umin) * 0.9) + 4}>{pct(umin + (umax - umin) * 0.9)}</text>
-                            {rows.map((q, i) => (i >= Math.ceil(every / 2) && (i - Math.ceil(every / 2)) % every === 0 ? <text key={q.time} x={x(q.time)} y={H - 5} textAnchor="middle">{tickText(q.time, interval)}</text> : null))} {/* prettier-ignore */}
-                            {([[rule.floor, "Floor"], [rule.ceiling, "Ceiling"]] as const).map(([v, name]) => v <= rmax && (
-                                <g key={name}><line x1="0" x2={W - R} y1={y(v)} y2={y(v)} stroke="var(--ink3)" strokeWidth="1" strokeDasharray="1 5" /><text x="6" y={y(v) - 5} style={{ fill: "var(--ink3)" }}>{name} {pct(v)}</text></g>
-                            ))} {/* prettier-ignore */}
-                            <text x="6" y={top + 12} style={{ fontWeight: 600 }}>Rate</text>
-                            <text x="6" y={utop - 6} style={{ fontWeight: 600 }}>Borrowed / pool</text>
-                            <line id="g-target" x1="0" x2={W - R} y1={ty} y2={ty} stroke="var(--ink)" strokeWidth="1.2" strokeDasharray="6 4" />
-                            <rect x={W - R + 1} y={ty - 9} width={R - 3} height="18" rx="4" fill="var(--panel)" stroke="var(--ink3)" />
-                            <text x={W - R + 6} y={ty + 4} style={{ fill: "var(--ink)", fontWeight: 600 }}>{fixed(target / 1e4, 1)}% ◂</text>
-                            {/* above the target the area is filled: there the rate climbs */}
-                            <path d={above} fill="var(--ink3)" opacity=".28" />
-                            <path id="util-line" d={util} fill="none" stroke="var(--ink2)" strokeWidth="1.6" />
-                            <path id="rate-line" d={rate} fill="none" stroke="var(--ink)" strokeWidth="2" />
-                            <line className="axis" x1={W - R} x2={W - R} y1="0" y2={H - Bm} />
-                            <line className="axis" x1="0" x2={W - R} y1={top + PH + 8} y2={top + PH + 8} />
-                            {hp !== null && <line className="cross" x1={x(hp)} x2={x(hp)} y1="0" y2={H - Bm} />}
                         </svg>,
                 ];
             }}

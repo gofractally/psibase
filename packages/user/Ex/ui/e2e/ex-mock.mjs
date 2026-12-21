@@ -910,8 +910,8 @@ async function stage2(context, narrow, tag) {
     await w.press("#ok");
     await w.toast("Transferred");
     await w.section("chart");
-    await w.press("#mode button:nth-child(3)");
-    await w.until("the rate chart", async () => (await w.text("#mode button:nth-child(3)")) === "Rate" && (await w.count("#plot svg")) === 1 && (await w.count("#rtok button")) === 2);
+    // (the exchange keeps no history of the rate: the chart has no Rate tab, with a margin side too)
+    ok((await w.page.locator("#mode button").allInnerTexts()).join("|") === "Price|Depth|Pool" && (await w.count("#rtok")) === 0, "the chart offers a Rate tab, of a history nobody keeps");
     // THE POOL TAB WITH AN EXIT THAT WAITS: its line takes room from the charts. Less than their least is left, so they
     // are left out, and the figures, the buttons and the line's Cancel stay in view; the exit cancelled, they are back.
     // (A narrow page scrolls as a whole: its charts have a height of their own.)

@@ -9,10 +9,10 @@ import { levelBase } from "../lib/pool";
 import { useLive, useNarrow } from "../lib/use";
 import { marketsAlike, prices, tokenLabel, usePage } from "../view";
 import { Pair, Tok } from "./token";
-import { DepthChart, PoolChart, PriceChart, RateChart, ZOOMS, zoomName, zoomStep } from "./charts";
+import { DepthChart, PoolChart, PriceChart, ZOOMS, zoomName, zoomStep } from "./charts";
 
 export const INTERVALS: [number, string][] = [[60, "1m"], [300, "5m"], [900, "15m"], [3600, "1h"], [14400, "4h"], [86400, "1d"]]; // prettier-ignore
-export type ChartMode = "price" | "depth" | "rate" | "pool";
+export type ChartMode = "price" | "depth" | "pool";
 
 // ------------------------------------------------------------------ strip
 export function Strip({ market, stamp, punit, margin, marginMode }: { market: Market; stamp: Stamp | undefined; punit: number; margin: MarginMarket | null; marginMode: boolean }) {
@@ -82,25 +82,21 @@ export function ChartPanel(props: {
 }) {
     const { market, mode, interval, punit, zoom, margin } = props; // prettier-ignore
     const page = usePage(), { hooks } = page; // prettier-ignore
-    const [rtok, setRtok] = useState(0);
     const [read, setRead] = useState<HTMLElement | null>(null);
     const candles = useLive(`candles:${market.id}:${interval}`, mode === "price" ? () => hooks.candles(market.id, interval, 300, null) : null);
     const points = useLive(`pool:${market.id}:${interval}`, mode === "pool" ? () => hooks.pool_history(market.id, interval, 300, null) : null);
-    const token = rtok ? market.base.id : market.quote.id;
-    const rates = useLive(`rate:${market.id}:${token}:${interval}`, mode === "rate" && margin ? () => hooks.rate_history(market.id, token, interval, 300, null) : null);
     const seg = (id: string, items: [string | number, ReactNode][], value: string | number, set: (v: never) => void) => (
         <div className="seg" id={id}>
             {items.map(([v, text]) => <button key={v} aria-pressed={v === value} onClick={() => set(v as never)}>{text}</button>)}
         </div>
     ); // prettier-ignore
-    const modes: [string, string][] = [["price", "Price"], ["depth", "Depth"], ...(margin ? ([["rate", "Rate"]] as [string, string][]) : []), ["pool", "Pool"]]; // prettier-ignore
+    const modes: [string, string][] = [["price", "Price"], ["depth", "Depth"], ["pool", "Pool"]]; // prettier-ignore
     return (
         <section className="panel" id="chart">
             <div className="phead">
                 {seg("mode", modes, mode, props.setMode)}
                 {mode !== "depth" && seg("ivals", INTERVALS, interval, props.setInterval)}
                 {mode === "pool" && seg("punit", [[0, <Tok t={market.quote} m={market} />], [1, <Tok t={market.base} m={market} />]], punit, props.setPunit)}
-                {mode === "rate" && seg("rtok", [[0, <Tok t={market.quote} m={market} />], [1, <Tok t={market.base} m={market} />]], rtok, setRtok)}
                 {mode === "depth" && seg("zooms", ZOOMS.map((z, i): [number, string] => [i, zoomName(z)]), zoom, props.setZoom)}
             </div>
             <div id="ohlc" className={mode === "depth" ? "wrap" : ""} ref={setRead} />
@@ -110,7 +106,6 @@ export function ChartPanel(props: {
                     <DepthChart market={market} book={props.book} zoom={zoom} onZoom={(d) => props.setZoom(zoomStep(zoom, d))} edge={margin?.edge} marked={props.marked} preview={props.preview} readInto={read} />
                 )}
                 {mode === "pool" && points && <PoolChart market={market} points={points} interval={interval} now={hooks.now()} inBase={!!punit} readInto={read} />}
-                {mode === "rate" && margin && rates && <RateChart points={rates} rule={margin.rate_rule} target={margin.utilisation_target} interval={interval} readInto={read} />}
             </div>
         </section>
     ); // prettier-ignore
@@ -197,7 +192,6 @@ export function Details({ market, book, stamp, margin, orders, extras, unread }:
         ...(margin
             ? [
                   `Margin (stage 2, sample data): margin ${margin.maintenance_margin / 1000}; borrowed ${margin.borrowed.base} base atoms, ${margin.borrowed.quote} quote atoms; the earning threshold is where the lendable depth and the pool's, counted from the price outward, equal it`,
-                  `the rate: every ${margin.rate_rule.period} s multiplied by 1 + ${margin.rate_rule.gain / 1e6} * (d - d*) / d*, step at most ${margin.rate_rule.max_step / 1e4}%, d* = ${margin.utilisation_target / 1e4}%, d = borrowed / pool`,
                   `a stop is watched by this app, as an order's time is: while this app is open on one of your devices${extras.length ? "" : ""}`,
               ]
             : []),
