@@ -10,7 +10,7 @@ import { type Root, createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Balance, Entry, ExHooks, Features, Market, MarginMarket, MoveQuote, Order, OrderInput, Position, Quote, Receipt, Refusal, Trade } from "./hooks";
-import { about, amount, units } from "./lib/num";
+import { about, amount, grouped, units } from "./lib/num";
 import { quoteCeil, quoteFloor } from "./lib/price";
 import { shape } from "./lib/shape";
 import fixture from "./queries/answers.fixture.json";
@@ -779,7 +779,7 @@ describe("a market order's Total is the quote's figure of the trade, in both for
             // A LIMIT ORDER: its price times its amount, from the press of Limit on; and the market order's again when Market is pressed
             await tab("Limit");
             await settle();
-            expect([Number(box("#price")) > 0, box("#total")]).toEqual([true, String(+(20 * Number(box("#price"))).toFixed(2))]);
+            expect([Number(box("#price")) > 0, box("#total")]).toEqual([true, grouped(String(+(20 * Number(box("#price"))).toFixed(2)))]);
             await type("#price", "2");
             await settle();
             expect(box("#total")).toBe("40");

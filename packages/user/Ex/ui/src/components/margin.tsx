@@ -34,6 +34,7 @@ import { baseFloor, quoteFloor } from "../lib/price";
 import { useKept, useLive } from "../lib/use";
 import { type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
 import { Answer, type Answered, calmly, useUnread } from "./answer";
+import { Figure } from "./figure";
 import { EXPIRIES, FeeLines, dateTyped, expiryTime, useKeptBox, useMarketTotal, useShown } from "./form";
 import { Of, Pair, Tok } from "./token";
 
@@ -485,13 +486,13 @@ export function MarginForm(props: {
             {type !== "market" && (
                 <label className="fld" id="f-price">
                     <span id="l-price">{type === "stop" ? "When the price reaches" : "Price"}</span>
-                    <div className="inp"><input id="price" inputMode="decimal" autoComplete="off" placeholder="0" value={price} onChange={(e) => typePrice(e.target.value)} /><em><Tok t={market.quote} m={market} /></em></div>
+                    <div className="inp"><Figure id="price" placeholder="0" value={price} set={typePrice} places={px.typed} /><em><Tok t={market.quote} m={market} /></em></div>
                 </label>
             )}
             <label className="fld">
                 {/* (the most of the tab stands by the field it is typed in: what Max fills in) */}
                 <span className="lrow"><span>Amount</span>{(features.order_most || type === "stop") && <span>{type === "stop" ? (buy ? "Position" : "To sell") : "Max"} <b id="mmax">{canFill ? coin(part(100), market.base) : "—"}</b></span>}</span>
-                <div className="inp"><input id="amount" inputMode="decimal" autoComplete="off" placeholder="0" value={amountText} onChange={(e) => typeAmount(e.target.value)} /><em><Tok t={market.base} m={market} /></em></div>
+                <div className="inp"><Figure id="amount" placeholder="0" value={amountText} set={typeAmount} places={px.bp} /><em><Tok t={market.base} m={market} /></em></div>
             </label>
             {(features.order_most || type === "stop") && (
                 <div className="pct">
@@ -504,14 +505,14 @@ export function MarginForm(props: {
             {type !== "stop" && (
                 <label className="fld" id="f-total">
                     <span>Total</span>
-                    <div className="inp"><input id="total" inputMode="decimal" autoComplete="off" placeholder="0" value={total} onChange={(e) => typeTotal(e.target.value)} /><em><Tok t={market.quote} m={market} /></em></div>
+                    <div className="inp"><Figure id="total" placeholder="0" value={total} set={typeTotal} places={px.qp} /><em><Tok t={market.quote} m={market} /></em></div>
                 </label>
             )}
             {/* THE ADVANCED FOLD (the page's own: form.tsx, ex.css): what an order seldom needs. A stop has none: its worst price is part of it. */}
             {type === "stop" && (
                 <label className="fld" id="f-worst">
                     <span>Worst price</span>
-                    <div className="inp"><input id="worst" inputMode="decimal" autoComplete="off" placeholder="0" value={worstShown} onChange={(e) => { setWorst(clean(e.target.value, px.typed)); setWorstTyped(true); setMsg(""); }} /><em><Tok t={market.quote} m={market} /></em></div>
+                    <div className="inp"><Figure id="worst" placeholder="0" value={worstShown} set={(v) => { setWorst(v); setWorstTyped(true); setMsg(""); }} places={px.typed} /><em><Tok t={market.quote} m={market} /></em></div>
                 </label>
             )}
             {type !== "stop" && (
@@ -555,7 +556,7 @@ export function MarginForm(props: {
                             <>
                                 <label className="fld" id="f-worst">
                                     <span>Worst price</span>
-                                    <div className="inp"><input id="worst" inputMode="decimal" autoComplete="off" placeholder="0" value={worstShown} onChange={(e) => { setWorst(clean(e.target.value, px.typed)); setWorstTyped(true); setMsg(""); }} /><em><Tok t={market.quote} m={market} /></em></div>
+                                    <div className="inp"><Figure id="worst" placeholder="0" value={worstShown} set={(v) => { setWorst(v); setWorstTyped(true); setMsg(""); }} places={px.typed} /><em><Tok t={market.quote} m={market} /></em></div>
                                 </label>
                                 <label className="check" id="f-whole">
                                     <input id="whole" type="checkbox" checked={whole} onChange={(e) => { setWhole(e.target.checked); setMsg(""); }} />
@@ -949,7 +950,7 @@ function TransferSheet({ market: id, dir, place: place0, token: token0, close, b
                 <div id="mv-to">{into ? account : outside}</div>
                 <label className="lbl" htmlFor="mv-amt">Amount</label>
                 <div className="tamt">
-                    <div className="inp"><input id="mv-amt" inputMode="decimal" autoComplete="off" placeholder="0" value={text} onChange={(e) => setText(clean(e.target.value, t.precision))} /></div>
+                    <div className="inp"><Figure id="mv-amt" placeholder="0" value={text} set={setText} places={t.precision} /></div>
                     <Seg id="mv-token" items={[[m.quote.id, <Tok key="q" t={m.quote} m={m} />], [m.base.id, <Tok key="b" t={m.base} m={m} />]]} value={token} set={(x) => { setToken(x); setText(""); }} />
                 </div>
                 {available !== null && <div className="avail" id="mv-r-avail"><span>Available</span><b id="mv-avail">{read(available, t)}</b><button type="button" className="mini" id="mv-max" disabled={available === 0n} onClick={() => setText(fieldText(available, t.precision))}>Max</button></div>}
@@ -1004,7 +1005,7 @@ function StopsSheet({ market: id, close }: { market: MarketId; close: () => void
     const at = (k: StopKind) => (
         <label className="fld" key={k}>
             <span>{k === "STOP" ? "Stop loss" : "Take profit"}</span>
-            <div className="inp"><input id={k === "STOP" ? "st-sl" : "st-tp"} inputMode="decimal" autoComplete="off" placeholder="—" value={text[k]} onChange={(e) => setTyped({ ...typed, [k]: clean(e.target.value, px.typed) })} /><em>{q}</em></div>
+            <div className="inp"><Figure id={k === "STOP" ? "st-sl" : "st-tp"} placeholder="—" value={text[k]} set={(v) => setTyped({ ...typed, [k]: v })} places={px.typed} /><em>{q}</em></div>
         </label>
     ); // prettier-ignore
     return (

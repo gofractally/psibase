@@ -467,3 +467,66 @@ describe("the transfer of a margin account opens from its entries, and by an add
         expect([kinds(doc).map((k) => k.replace("*", "")), doc.querySelector("#mmove")]).toEqual([["Limit", "Market", "Stop"], null]);
     });
 });
+
+// THE THIRTEEN FIELDS A FIGURE IS TYPED IN ARE THE ONE COMPONENT (components/figure.tsx): each writes its thousands
+// commas itself as its number is typed, in the two forms and in every sheet. A field of a time is not one of them.
+describe("every field a figure is typed in writes its thousands commas", () => {
+    const key = async (doc: Document, selector: string, text: string) => {
+        const field = one(doc, selector) as HTMLInputElement;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text);
+            field.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        return field.value;
+    };
+    const there = (doc: Document, selector: string) => until(selector, () => !!doc.querySelector(selector));
+
+    it("the spot form: price, amount, total, and a market order's worst price", async () => {
+        let doc = await page("");
+        expect([await key(doc, "#price", "1234567"), await key(doc, "#amount", "1234567"), await key(doc, "#total", "1234567")]).toEqual(["1,234,567", "1,234,567", "1,234,567"]);
+        doc = await page("");
+        // (a market order: its worst price is in the Advanced fold)
+        await press(doc, "#form .types button:nth-child(2)");
+        await press(doc, "#adv");
+        await there(doc, "#worst");
+        // (a worst price within what one order reaches: one past it is set back to that, the form's own rule)
+        expect(await key(doc, "#worst", "65000.5")).toBe("65,000.5");
+    });
+
+    it("the margin form: price, amount, total, a market order's worst price and a stop's", async () => {
+        let doc = await page("margin=long&type=limit");
+        expect([await key(doc, "#price", "1234567"), await key(doc, "#amount", "1234567"), await key(doc, "#total", "1234567")]).toEqual(["1,234,567", "1,234,567", "1,234,567"]);
+        doc = await page("margin=long&type=market");
+        await press(doc, "#adv");
+        await there(doc, "#worst");
+        expect(await key(doc, "#worst", "1234567")).toBe("1,234,567");
+        doc = await page("margin=long&type=stop");
+        await there(doc, "#worst");
+        expect(await key(doc, "#worst", "1234567")).toBe("1,234,567");
+    });
+
+    it("the sheets: a transfer's amount, the two prices of Stop / take profit, a deposit's amount, a new market's two amounts; and a time's field is left as it is", async () => {
+        let doc = await page("margin=long&sheet=transfer");
+        await there(doc, "#dlg #mv-amt");
+        expect(await key(doc, "#mv-amt", "1234567")).toBe("1,234,567");
+        doc = await page("margin=long&atab=positions");
+        await there(doc, ".pos [data-stops]");
+        await press(doc, ".pos [data-stops]");
+        await there(doc, "#st-tp");
+        expect([await key(doc, "#st-sl", "1234567"), await key(doc, "#st-tp", "1234567")]).toEqual(["1,234,567", "1,234,567"]);
+        doc = await page("atab=balances");
+        await there(doc, '#acct tr[data-token="2"] [data-fund="deposit"]');
+        await press(doc, '#acct tr[data-token="2"] [data-fund="deposit"]');
+        await there(doc, "#d-amt");
+        expect(await key(doc, "#d-amt", "1234567")).toBe("1,234,567");
+        doc = await page("sheet=new");
+        await there(doc, "#m-b");
+        expect([await key(doc, "#m-b", "1234567"), await key(doc, "#m-q", "7654321")]).toEqual(["1,234,567", "7,654,321"]);
+        // (the time an order ends at: digits with the page's own marks between them, and no comma)
+        doc = await page("margin=long&type=limit");
+        await press(doc, "#adv");
+        await act(async () => { const choice = one(doc, "#expires") as HTMLSelectElement; choice.value = "custom"; choice.dispatchEvent(new Event("change", { bubbles: true })); }); // prettier-ignore
+        await there(doc, "#expat");
+        expect(await key(doc, "#expat", "202612251230")).toBe("2026-12-25 12:30");
+    });
+});
