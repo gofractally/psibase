@@ -78,8 +78,25 @@ tokens (`claim`) are still held at psi.
 | `claimDay(day)` | the payer, once the day is over | Its share of the psi that day sold, into its own balance where it lands, else held at psi |
 | `setLine(id, to, rate)` | psi | A budget line: `to` is due `rate` psi a day. Moves nothing: what the line was due stays due |
 | `payLine(id)` | anybody | Pays a line what it is due for the time passed |
+| `setIcons(bonds)` | anybody | psi's two pictures are stored in psi's files and registered: psi's coin for psi's token, the bonds' face for each bond named (the closings they mature at, at most 16). Sent again it changes nothing |
 
 A calendar shorter than a day (a test chain's) names bonds `bYYMMDDHHMM`.
+
+**The pictures of psi's tokens are data** (gofractally/psibase#2848; the owner, 2026-12-21: a
+token's names and pictures are registered with the token contract and drawn by the wallet,
+and no issuer's plugin is asked to show a token). They are two small SVG drawings kept with
+this code (`coins/psi.svg`: the full moon in psi's night with Psi cut into it;
+`coins/bond.svg`: a smaller moon under seven stars at dusk, the same for every bond). The
+service holds them and their content ids as constants (`psi_core::coins`), stores them in
+its own account's files (`/psi.svg` and `/bond.svg`, beside the folder `site`, in the tier
+every node serves) and tells the token service (`setIcon`): psi's token at `start`, a bond
+when it is made, and with `setIcons` on a chain where psi was started, or bonds were made,
+before this. Nothing of psi's draws a coin in anybody's browser: the wallet's own plugin
+reads the file by its content id, holds it to its allow list for a drawing, and shows it as
+an image. Two tests of `psi-core` hold the constants to the files and the files to that
+allow list (a drawing outside it would be registered and shown nowhere). A ring is left free
+on the bonds' face: the date a bond matures is words for the wallet to write there, once the
+token service keeps such words for a token (not built).
 
 **What nobody bought rolls over** (the owner, 2026-12-19: "in the pools, if
 there are no bids, the amount forsale rolls over into the next pool

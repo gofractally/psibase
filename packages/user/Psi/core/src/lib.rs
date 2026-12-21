@@ -347,6 +347,49 @@ pub mod ui {
     }
 }
 
+/// THE PICTURES OF PSI'S TOKENS (gofractally/psibase#2848): two small SVG
+/// drawings, kept with this code (`../coins`). A token's picture is DATA:
+/// a file of the content store that its issuer registers with the token
+/// service by the file's content id (`setIcon`), and that the wallet
+/// reads, checks and shows; no code of psi's draws a coin in anybody's
+/// browser. The service stores the two files in its own account's files
+/// and registers them (its `start` and `setIcons`).
+///
+/// - psi: the full moon in psi's night, with Psi cut into it.
+/// - a bond: a smaller moon under seven stars at dusk, the same for every
+///   bond. A ring is left free on it: the date a bond matures is words
+///   the wallet writes there, when the token service has them.
+///
+/// The ids are the files' own (`tests::the_pictures_are_the_files_named`),
+/// and the files are held to the wallet's allow list for a drawing
+/// (`tests::the_pictures_are_drawings_the_wallet_allows`): a drawing
+/// outside it would be registered and shown nowhere.
+pub mod coins {
+    /// psi's coin, and the content id the store gives it.
+    pub const PSI_SVG: &[u8] = include_bytes!("../../coins/psi.svg");
+    pub const PSI: [u8; 36] = [
+        0x01, 0x55, 0x12, 0x20, 0x82, 0x8d, 0xd4, 0x20, 0xe9, 0xfd, 0x1a, 0x71, 0x18, 0xc8, 0xbe,
+        0x66, 0xb7, 0xc1, 0x3d, 0xc4, 0xf0, 0x0f, 0x72, 0x35, 0xac, 0xad, 0xe2, 0xc6, 0x9c, 0x63,
+        0x9c, 0x4d, 0x17, 0x1b, 0x84, 0xc3,
+    ];
+    /// The face of every bond, and its content id.
+    pub const BOND_SVG: &[u8] = include_bytes!("../../coins/bond.svg");
+    pub const BOND: [u8; 36] = [
+        0x01, 0x55, 0x12, 0x20, 0x66, 0x10, 0xd8, 0x8e, 0x53, 0x76, 0xe5, 0xdf, 0x01, 0xd2, 0x4a,
+        0xe9, 0xa4, 0x44, 0x3a, 0x17, 0x3e, 0x8d, 0x01, 0x05, 0x38, 0xfe, 0xe3, 0xe1, 0x7f, 0xc2,
+        0xf9, 0x0e, 0x9e, 0x30, 0xc5, 0x20,
+    ];
+    /// Where the two files are in the account `psi`'s files: beside the
+    /// folder `site`, which an install replaces whole.
+    pub const PSI_PATH: &str = "/psi.svg";
+    pub const BOND_PATH: &str = "/bond.svg";
+    /// Where their bytes are kept: the tier every node has and serves,
+    /// and no transaction reads (the file store's `REPLICATED`).
+    pub const TIER: u8 = 1;
+    /// The most bonds one `setIcons` gives their picture.
+    pub const MAX_AT_ONCE: usize = 16;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,5 +468,39 @@ mod tests {
             assert!(is_term(term));
         }
         assert!(!is_term(0) && !is_term(2) && !is_term(121));
+    }
+
+    #[test]
+    fn the_pictures_are_the_files_named() {
+        // Fault caught: a file changed and its id here was not, so the
+        // service registers a picture the store does not have.
+        assert_eq!(
+            psibase::package_handle(coins::PSI_SVG).to_bytes(),
+            coins::PSI
+        );
+        assert_eq!(
+            psibase::package_handle(coins::BOND_SVG).to_bytes(),
+            coins::BOND
+        );
+        assert_ne!(coins::PSI, coins::BOND);
+    }
+
+    #[test]
+    fn the_pictures_are_drawings_the_wallet_allows() {
+        // Fault caught: a picture the wallet refuses to show (an element
+        // or a value outside its list, or more than a drawing's bytes) is
+        // registered: every psi and every bond would have the plain disc.
+        for svg in [coins::PSI_SVG, coins::BOND_SVG] {
+            assert_eq!(
+                tokens_client_api::drawing::read(svg).map(|_| ()),
+                Ok(()),
+                "{}",
+                String::from_utf8_lossy(svg)
+            );
+        }
+        // (The check can fail: the same drawing with a script in it.)
+        let scripted =
+            String::from_utf8_lossy(coins::PSI_SVG).replace("</svg>", "<script>1</script></svg>");
+        assert!(tokens_client_api::drawing::read(scripted.as_bytes()).is_err());
     }
 }

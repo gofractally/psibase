@@ -4225,6 +4225,7 @@ dependencies = [
  "psibase-user-workspace-hack",
  "psio",
  "serde",
+ "tokens-client-api",
 ]
 
 [[package]]
