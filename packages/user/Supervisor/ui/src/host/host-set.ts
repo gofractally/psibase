@@ -24,6 +24,22 @@ export type HostSet<H, P> = {
     keys(): string[];
 };
 
+/**
+ * ONE PAGE FOR EACH HOST the pages are on: the first found of each. A page that is on no host (it is being entered)
+ * is nobody's. For what a frame says once to a host, whichever of its pages it concerns (frame.ts: the window came
+ * to the front).
+ */
+export const onePageEach = <P extends { host?: unknown }>(pages: Iterable<P>): P[] => {
+    const hosts = new Set<unknown>();
+    const firsts: P[] = [];
+    for (const page of pages) {
+        if (!page.host || hosts.has(page.host)) continue;
+        hosts.add(page.host);
+        firsts.push(page);
+    }
+    return firsts;
+};
+
 export const hostSet = <H, P>(release: (host: H) => void): HostSet<H, P> => {
     const hosts = new Map<string, { made: Promise<H>; pages: Set<P> }>();
     const on = new Map<P, string>();

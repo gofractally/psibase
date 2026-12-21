@@ -57,6 +57,16 @@ thread_local! {
     /// what it asked the host to show the user.
     static STORE: RefCell<BTreeMap<(String, Vec<u8>), Vec<u8>>> = RefCell::default();
     static PRESENTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Rows ANOTHER PAGE of the same wallet writes just before the
+    /// plugin's next writes reach the host ([`written_first`]): one for
+    /// each coming `table_apply`, the first first.
+    static FIRST: RefCell<Vec<(String, Vec<u8>, Vec<u8>)>> = RefCell::default();
+    /// How many groups of writes the host REFUSED because a row was no
+    /// longer what the plugin read ([`refused_writes`]).
+    static REFUSED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// How many rows the plugin asked the host for, by key (`table_get`),
+    /// of each of its kept tables.
+    static TABLE_GETS: RefCell<BTreeMap<String, u32>> = RefCell::default();
     /// The host has the reads that say their block (`read`, `read_at`): a
     /// test answers each ([`reads`], [`stamped`]).
     static STAMPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -272,6 +282,7 @@ fn file(sent: Vec<Envelope>) {
             match e.method.as_str() {
                 "table_get" => {
                     let get = psio::from_pssz::<args::table_get>(&e.body).unwrap();
+                    TABLE_GETS.with(|g| *g.borrow_mut().entry(get.table.clone()).or_default() += 1);
                     let row = STORE.with(|s| s.borrow().get(&(get.table, get.key)).cloned());
                     broker::reply(plugin, e.request, OK, psio::to_pssz(&row));
                     continue;
@@ -296,10 +307,33 @@ fn file(sent: Vec<Envelope>) {
                     continue;
                 }
                 "table_apply" => {
-                    for write in psio::from_pssz::<args::table_apply>(&e.body)
+                    // (Somebody else's write that got there first.)
+                    let first = FIRST.with(|f| {
+                        let mut f = f.borrow_mut();
+                        (!f.is_empty()).then(|| f.remove(0))
+                    });
+                    if let Some((table, key, value)) = first {
+                        STORE.with(|s| s.borrow_mut().insert((table, key), value));
+                    }
+                    let writes = psio::from_pssz::<args::table_apply>(&e.body)
                         .unwrap()
-                        .writes
-                    {
+                        .writes;
+                    // As a host: the group is applied only if every row a
+                    // write checks is still exactly what it expects.
+                    let holds = STORE.with(|s| {
+                        let s = s.borrow();
+                        writes.iter().all(|write| {
+                            !write.check
+                                || s.get(&(write.table.clone(), write.key.clone()))
+                                    == write.expect.as_ref()
+                        })
+                    });
+                    if !holds {
+                        REFUSED.with(|r| r.set(r.get() + 1));
+                        broker::reply(plugin, e.request, OK, psio::to_pssz(&false));
+                        continue;
+                    }
+                    for write in writes {
                         STORE.with(|s| match write.value {
                             Some(value) => {
                                 s.borrow_mut().insert((write.table, write.key), value);
@@ -379,6 +413,38 @@ fn one(method: &str) -> Envelope {
     found.remove(0)
 }
 
+/// What the host keeps of one of the plugin's kept tables: each row's key
+/// and the row, as the plugin wrote them.
+pub fn kept_rows(table: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
+    STORE.with(|s| {
+        s.borrow()
+            .iter()
+            .filter(|((of, _), _)| of == table)
+            .map(|((_, key), row)| (key.clone(), row.clone()))
+            .collect()
+    })
+}
+
+/// ANOTHER PAGE WRITES FIRST: just before the plugin's next group of
+/// writes reaches the host, the row of `table` under `key` becomes
+/// `row`. Said more than once: one for each coming group, in this order.
+pub fn written_first(table: &str, key: Vec<u8>, row: Vec<u8>) {
+    FIRST.with(|f| f.borrow_mut().push((table.to_string(), key, row)));
+}
+
+/// How many groups of writes the host refused since the test began: a
+/// row one of them checked was no longer what the plugin had read.
+pub fn refused_writes() -> u32 {
+    REFUSED.with(std::cell::Cell::get)
+}
+
+/// How many rows of one of its kept tables the plugin asked the host for
+/// by key, since the test began.
+pub fn table_gets(table: &str) -> u32 {
+    settle();
+    TABLE_GETS.with(|g| g.borrow().get(table).copied().unwrap_or(0))
+}
+
 /// The plugin, signed in as alice: its watch list read (empty) and its one
 /// subscription asked. The subscription's number.
 pub fn start() -> u64 {
@@ -386,6 +452,21 @@ pub fn start() -> u64 {
     played::reset();
     broker::login(plugin, "alice", "tokens", "c0ffee");
     resubscribed()
+}
+
+/// The plugin with NOBODY signed in: a visitor's. It has no subscription
+/// to wait for.
+pub fn start_signed_out() {
+    broker::reset();
+    played::reset();
+    broker::login(plugin, "", "tokens", "c0ffee");
+    settle();
+}
+
+/// The host keeps `row` of `table` under `key` from before the plugin was
+/// started: what an earlier run of the plugin left with it.
+pub fn kept_before(table: &str, key: Vec<u8>, row: Vec<u8>) {
+    STORE.with(|s| s.borrow_mut().insert((table.to_string(), key), row));
 }
 
 /// The same, signed in as `user` (by the spelling, as a host signs in).
@@ -539,6 +620,21 @@ pub fn history_members(entries: &[(u64, &str)], more: bool) -> String {
 pub fn request(request: u64, method: &str, body: Vec<u8>) {
     broker::request(plugin, VIEW, request, method, body);
     settle();
+}
+
+/// What a call made with [`request`] was answered, once it was: the
+/// answer's bytes, or the failure's words. None: it still waits (for a
+/// read of the node, or for the person).
+pub fn answer_of(request: u64) -> Option<Result<Vec<u8>, String>> {
+    settle();
+    if let Some(why) = ENDED.with(|x| x.borrow_mut().remove(&request)) {
+        return Some(Err(why));
+    }
+    OUT.with(|o| {
+        let mut out = o.borrow_mut();
+        let at = out.iter().position(|e| e.in_reply_to == Some(request))?;
+        Some(Ok(out.remove(at).body))
+    })
 }
 
 /// The one transaction the plugin submitted and nobody answered yet: its request's number.
