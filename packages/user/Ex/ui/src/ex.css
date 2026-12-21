@@ -397,6 +397,18 @@ span.tok>span.whole>*{text-align:left}
 .inp em{flex:none;max-width:50%;min-width:0}
 /* the sheets: the reason the button is off stands in the message line, calm; what a press was answered with, as before */
 dialog #dmsg.why{color:var(--ink2)}
+/* WHAT A PRESS WAS ANSWERED WITH (components/answer.tsx): said calmly where nobody did anything wrong (the person said
+   no, or nobody answered). "Details" beside it is a word underlined, and the text as it came stands under the words
+   once it is pressed, in small, breaking wherever it must. Where a finger presses, "Details" is 44 px high and the
+   line is no higher for it (the press reaches over the line's edges; the text under it begins below that). */
+#msg.calm,dialog #dmsg.calm{color:var(--ink2)}
+.det,.det:hover{background:none}
+.det{min-height:0;margin:0 0 0 4px;padding:0 6px;font-size:12px;font-weight:500;color:var(--ink2);text-decoration:underline}
+.raw{display:block;margin-top:6px;font-size:12px;color:var(--ink3);white-space:normal;overflow-wrap:anywhere}
+@media (pointer:coarse),(max-width:700px){
+  .det{min-height:44px;margin:-13px 0 -13px 4px}
+  .raw{margin-top:14px}
+}
 dialog h3 .tok,dialog h3 .pair{font-weight:600}
 /* THE NEW MARKET'S SHEET: a row a token (what it is, what it is called for short in the market, how much of it), then
    what funds the market, as figures */

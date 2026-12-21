@@ -11,6 +11,7 @@ import { pairFill, sharesWorth } from "../lib/pool";
 import { baseFloor, fit, rank } from "../lib/price";
 import { useKept, useLive } from "../lib/use";
 import { type Sheet, WHILE_ANY_DEVICE, type Within, prices, tokenLabel, tokenShown, usePage, words } from "../view";
+import { Answer, type Answered, calmly } from "./answer";
 import { EXPIRIES, dateTyped, expiryTime } from "./form";
 import { Coin, Of, Pair, Tok } from "./token";
 
@@ -35,7 +36,7 @@ export function Sheets({ sheet, ...common }: { sheet: Sheet | null } & Common) {
  * An intent sent from INSIDE a sheet other than by its own button (the deposit's "Show"): what it answers is said in
  * the sheet, where the person is. A sheet is modal: the word at the foot of the page is under it and takes no press.
  */
-const SheetSend = createContext<(answer: Promise<string | null>) => void>(() => undefined);
+const SheetSend = createContext<(answer: Promise<Answered | null>) => void>(() => undefined);
 
 /**
  * The frame of a sheet. `send` gives the intent; on an applied receipt the sheet closes (`stay`: it does not; what
@@ -44,7 +45,9 @@ const SheetSend = createContext<(answer: Promise<string | null>) => void>(() => 
  * THE BUTTON IS OFF WHILE THE SHEET KNOWS IT WOULD BE REFUSED, AND THE REASON STANDS IN THE SHEET'S MESSAGE LINE
  * (`why`): nobody presses to be told. Null: the sheet knows nothing against it, and a press sends. What a press was
  * answered with (a refusal the sheet could not know; the wallet's answer to an ask made inside the sheet) stands in
- * the same line, before the reason, until something in the sheet is changed.
+ * the same line, before the reason, until something in the sheet is changed: in the page's own words for it, with
+ * the text as it came behind "Details" (`answer.tsx`). THE SHEET STAYS OPEN with what was typed, and its button can
+ * be pressed again.
  * `escape`: something inside the sheet is open that Escape closes first (true: it did, and the sheet stays).
  */
 function Frame(props: {
@@ -53,7 +56,7 @@ function Frame(props: {
 }) {
     const page = usePage();
     const ref = useRef<HTMLDialogElement>(null);
-    const [msg, setMsg] = useState("");
+    const [msg, setMsg] = useState<Answered>("");
     const [busy, setBusy] = useState(false);
     useEffect(() => {
         const d = ref.current;
@@ -73,14 +76,14 @@ function Frame(props: {
         props.after?.();
         props.close();
     };
-    const tell = (answer: Promise<string | null>) => void answer.then((refused) => setMsg(refused ?? ""));
+    const tell = (answer: Promise<Answered | null>) => void answer.then((refused) => setMsg(refused ?? ""));
     return (
         <SheetSend.Provider value={tell}>
         <dialog id="dlg" ref={ref} className={props.wide ? "wide" : undefined} onClose={props.close} onCancel={(e) => { if (props.escape?.()) e.preventDefault(); else props.close(); }}>
             <form method="dialog" onSubmit={(e) => { e.preventDefault(); void go(); }} onChange={() => setMsg("")}>
                 <h3>{props.title}</h3>
                 <div className="body">{props.children}</div>
-                <div id="dmsg" role="status" className={!msg && why !== null ? "why" : undefined}>{msg || why}</div>
+                <div id="dmsg" role="status" className={msg ? (calmly(msg) ? "calm" : undefined) : why !== null ? "why" : undefined}>{msg ? <Answer answer={msg} /> : why}</div>
                 <div className="foot">
                     <button type="button" className="ghost" value="no" onClick={props.close}>Cancel</button>
                     <button type="submit" className="primary" id="ok" disabled={busy || props.disabled || why !== null}>{props.ok}</button>

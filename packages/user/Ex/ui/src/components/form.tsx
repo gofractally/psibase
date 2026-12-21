@@ -12,6 +12,7 @@ import { quoteCeil, quoteFloor, withinReach } from "../lib/price";
 import { first } from "../lib/history";
 import { useKept, useLive } from "../lib/use";
 import { type Pending, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, stopWords, tokenLabel, usePage, words } from "../view";
+import { Answer, type Answered, calmly } from "./answer";
 import { Tok } from "./token";
 
 type OrderType = "limit" | "market" | "stop";
@@ -60,7 +61,7 @@ export function OrderForm(props: {
     /** The Advanced fold is open: the person's choice for this visit to the market (kept nowhere). */
     const [adv, setAdv] = useState(false);
     const [expAt, setExpAt] = useState("");
-    const [msg, setMsg] = useState("");
+    const [msg, setMsg] = useState<Answered>("");
     const [busy, setBusy] = useState(false);
     const nextKey = useRef(1);
     const buy = side === "BUY", mg = mode === "MARGIN", sharesMarket = page.markets.some((m) => m.share_token === market.base.id); // prettier-ignore
@@ -275,9 +276,10 @@ export function OrderForm(props: {
      * THE PRESS GOES BY WHAT IS TYPED. What the form shows of it is the plugin's reading (the price as the fraction it
      * is; what the order would do now). Where a reading has not arrived when the button is pressed, the press asks
      * for it and waits for the answer: an order leaves, or the word under the button says why not (`whyNot`: the words
-     * the button says by itself once that reading is there). Never nothing. Resolves to the words of why not, or null.
+     * the button says by itself once that reading is there). Never nothing. Resolves to the words of why not (the
+     * form's own, or the page's for a failure of the sending), or null.
      */
-    const place = async (text: string): Promise<string | null> => {
+    const place = async (text: string): Promise<Answered | null> => {
         const priced = read ?? (await first(hooks.parse_price(market.id, side, text)));
         if (!priced) return noPrice;
         const limit = priced.limit;
@@ -321,6 +323,7 @@ export function OrderForm(props: {
     };
 
     const ratio = mq?.ratio_after ?? null, limitRatio = 1e6 / 1.25; // prettier-ignore
+    const answered: Answered = trade ? (msg === off ? "" : msg) : msg || (q && tooSmall(q)) || "";
     return (
         <section className="panel" id="form">
             {features.stage2 && (
@@ -440,7 +443,7 @@ export function OrderForm(props: {
             </div>
             <button id="go" className={goClass} disabled={busy || off !== null} onClick={() => void submit()}>{off ?? (action === "trade" ? <>{buy ? "Buy " : "Sell "}<Tok t={market.base} m={market} /></> : action === "transfer" ? <>Transfer <Tok t={market.quote} m={market} /></> : goText)}</button>
             {/* (What a press was answered with; not what the button says itself by now. To somebody the button does not trade for, signed out or with nothing held, the minimums are said here and nothing of what they have.) */}
-            <div id="msg" role="status">{trade ? (msg === off ? "" : msg) : msg || (q && tooSmall(q)) || ""}</div>
+            <div id="msg" role="status" className={calmly(answered) ? "calm" : undefined}><Answer answer={answered} /></div>
         </section>
     ); // prettier-ignore
 }

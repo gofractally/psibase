@@ -267,8 +267,12 @@ export type Permission = { read: boolean; deposit: boolean };
  * first, Home shows the wallet's page over this one and the intent waits for the answer: the page sees only the end.)
  * `more`: said after an applied `cancel_all` and by nothing else. One press cancels 32 orders at the most: whether
  * orders of the person's are still open in that market after it. Absent: not said.
+ * `undecided`: with a refusal that is the wallet's question ended with no answer, HOW it ended, where Home says it
+ * (the page's words for each: `lib/failure.ts`). Absent: not said.
  */
-export type Receipt = { state: ReceiptState; id: string | null; refused: string | null; more?: boolean };
+export type Receipt = { state: ReceiptState; id: string | null; refused: string | null; more?: boolean; undecided?: Undecided };
+/** How the wallet's question ended with no answer: the person closed it; another was up; the person has blocked this app's questions; it could not be shown. */
+export type Undecided = "closed" | "busy" | "blocked" | "cannot-show";
 export type OrderInput = { market: MarketId; mode: Mode; side: Side; /** Base atoms. */ amount: Quantity; limit: RatioInput; kind: OrderKind;
     /** CLIENT side: not sent to the service. Null: until cancelled. A time already past is refused by the plugin, `expired`. */
     expires: Time | null;

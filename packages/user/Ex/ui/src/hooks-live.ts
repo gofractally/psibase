@@ -115,7 +115,8 @@ export const hooks: H.ExHooks = {
     has_permission: (token) => live<H.Permission>(hasPermissionQuery, { token }, "hasPermission", { read: false, deposit: false }),
     // ---- previews
     // (A press of the form's button waits for these two, so each ALWAYS answers: where the plugin could not, the
-    // quote is a refusal in the words of whoever failed it, and the price is not one.)
+    // quote is a refusal that says only that it was not read, and the price is not one. The words of whoever failed
+    // the read are written for a log and are not the page's to show: the form would print them on its button.)
     quote: (order, at_least) => (handler) =>
         watch<object, { quote?: unknown }, H.Quote>(
             quoteQuery,
@@ -126,7 +127,7 @@ export const hooks: H.ExHooks = {
             (data) => (data.quote === undefined || data.quote === null ? undefined : (shape(data.quote) as H.Quote)),
             handler,
             undefined,
-            (why) => ({ ...NO_QUOTE, refused: why || "no answer" }),
+            () => ({ ...NO_QUOTE, refused: "not read" }),
         ),
     pool_entry: (market, base, quote) => live<H.PoolEntry>(poolEntryQuery, { market, base: u64(base), quote: u64(quote) }, "poolEntry"),
     parse_price: (market, side, text) => (handler) =>

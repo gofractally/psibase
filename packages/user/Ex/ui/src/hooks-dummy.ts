@@ -14,7 +14,7 @@ import type {
     Balance, Candle, Entry, ExHooks, Exit, Features, HistoryState, Level, Live, MarginBalance, MarginMarket, MarginQuote, Market, MarketId, Mode, Order, OrderExtra,
     OrderInput, Pair, ParsedPrice, Permission, Pool, PoolEntry, PoolPoint, Position, Ppm, Price, Quantity, Quote, RatePoint, Ratio, Receipt, Scheme,
     Session, Settings, ShortNames, Side, Stamp, Stop, Time, TokenId, TokenInfo, Trade, What,
-    Unread,
+    Undecided, Unread,
 } from "./hooks"; // prettier-ignore
 import { isShortName } from "./lib/names";
 import { priceDecimals } from "./lib/num";
@@ -49,8 +49,16 @@ export type DummyOptions = {
      * exchange has not said them yet. "failed": the read of them did not come.
      */
     index?: "behind" | "failed";
+    /** Every intent fails so (`Dummy.fail`, with no end). */
+    fail?: { refused: string; undecided?: Undecided };
 };
 export type Dummy = ExHooks & {
+    /**
+     * THE NEXT INTENT FAILS, whatever it is, and nothing reaches the exchange: it is answered with this refusal, as it
+     * would come (`kind: text`), and with how the wallet's question ended where that is said. `times`: so many intents
+     * (absent: one; 0: none any more).
+     */
+    fail(refused: string, undecided?: Undecided, times?: number): void;
     /** How often a page of history older than the newest was asked for (tests and the walk). */
     asked: { history: string[] };
     /** One trade by somebody else, now. */
@@ -532,9 +540,15 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         timers.add(t);
     };
     /** An intent: applied a moment later. `apply` returns the service's words of refusal, or nothing, or what its receipt says beside. */
+    let failing: { refused: string; undecided?: Undecided; left: number } | null = options.fail ? { ...options.fail, left: Infinity } : null;
     const send = (wait: number, apply: () => string | void | { more: boolean }, ...parts: Part[]): Promise<Receipt> =>
         new Promise((done) =>
             later(wait, () => {
+                if (failing) {
+                    const { refused, undecided } = failing;
+                    if (--failing.left <= 0) failing = null;
+                    return done({ state: "REFUSED", id: null, refused, ...(undecided ? { undecided } : {}) });
+                }
                 const said = user ? apply() || null : "not signed in";
                 const refused = typeof said === "string" ? said : null;
                 if (!refused) block++;
@@ -906,6 +920,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
 
         // ---------------------------------------------- plugin.schema: intents
         // (`show=nowallet`: the wallet has not let this app read yet. No wallet to ask here: what is asked is taken as allowed.)
+        fail: (refused, undecided, times = 1) => void (failing = times > 0 ? { refused, undecided, left: times } : null),
         request_read: () => send(0, () => void (reads = true), "SESSION", "BALANCES"),
         deposit,
         withdraw: (token, amount) => send(delay, () => {

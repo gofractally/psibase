@@ -3,6 +3,7 @@
 import { createContext, useContext } from "react";
 
 import type { AutoState, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
+import { type Said, failureSaid } from "./lib/failure";
 import { amount, fixed, gridNumber, priceDecimals, priceText, ratioNumber } from "./lib/num";
 
 /** A limit order sent and not yet answered: shown in Open orders as pending. */
@@ -17,12 +18,12 @@ export type Page = {
     /** A word at the foot of the page. */
     toast(text: string): void;
     /**
-     * Sends an intent; says `done` when it is applied (the words, or the words for that receipt), or the refusal's words.
-     * Resolves to the words of refusal, or null.
+     * Sends an intent; says `done` when it is applied (the words, or the words for that receipt), or the page's words
+     * for the failure (`said`). Resolves to what was said of the failure, or null.
      */
-    act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string)): Promise<string | null>;
+    act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string)): Promise<Said | null>;
     /** The wallet is asked to let this app read the balances: `act`, which says "Wallet shown". */
-    read(): Promise<string | null>;
+    read(): Promise<Said | null>;
     /** The market shown is changed. */
     go(market: MarketId): void;
     /** The market of these two tokens and this fee is shown as soon as the markets list has it (a market just made). */
@@ -148,6 +149,8 @@ const WORDS: Record<string, string> = {
     "too many orders": "Order limit reached",
     "over the margin limit": "Over the margin limit",
     "would breach maintenance margin": "Over the margin limit",
+    // (the page's own: what an order would do could not be read, `hooks-live.ts`)
+    "not read": "Not available now",
 };
 // What this app does later with no press, in the contract's words (plugin.schema, LIMIT (i)).
 export const WHILE_ANY_DEVICE = "while this app is open on one of your devices";
@@ -165,3 +168,8 @@ export function stopWords(sell: boolean, state: StopState, here: boolean, price:
 }
 
 export const words = (refused: string): string => WORDS[refused] ?? refused.charAt(0).toUpperCase() + refused.slice(1);
+/**
+ * WHAT THE PAGE SAYS OF A RECEIPT THAT IS A REFUSAL (`lib/failure.ts`): by its kind, never the text as it came. The
+ * exchange's own refusals (the service's sentence, the plugin's) are said by the table above.
+ */
+export const said = (receipt: Pick<Receipt, "refused" | "undecided">): Said => failureSaid(receipt.refused ?? "refused", receipt.undecided, words);
