@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history,sheet (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -27,6 +27,8 @@
 //     itself to the pointer, the time of day is never broken, and no table is wider than its pane;
 //   - "sheet": THE CLOSE SHEET OPENS WITH THE FOCUS ON THE PART THAT IS CHOSEN (All), and no part that is not chosen
 //     has a ring, as it opens and after another part is pressed;
+//   - "coin": A COIN SHOWS ONE FACE: the front before it is turned over and the back after (the pointer over it, a
+//     press on a token), by what is visible and by what is painted at the coin's corner;
 //   - the strip is the same one row in Margin as in Spot;
 //   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
 //     is open, each form leads to the other, and a market whose margin is not open offers no switch;
@@ -337,6 +339,55 @@ for (const engine of ENGINES) {
             await page.close();
         }
 
+        // ---- "coin": A COIN SHOWS ONE FACE. Before it is turned over, the front: the back is not visible, and what is
+        // PAINTED at the coin's corner, where the back's rounded square reaches and the round front does not, is what
+        // is painted beside the coin. Turned over (the pointer over it; and a press on a token that stands in no
+        // control), the back: the front is not visible, and the corner is painted otherwise. (An engine that paints
+        // the page with no depth drew the face turned away too, on top: seen in Playwright's WebKit.) With less motion
+        // asked for, a face changes at once.
+        if (part("coin") && !keptOnly) {
+            const page = await fresh("", { tab: "book" });
+            const COIN = "#pair .coin.turns";
+            await page.waitForSelector(COIN);
+            await page.waitForFunction((s) => [...document.querySelectorAll(`${s} img`)].every((i) => i.complete), COIN);
+            const faces = (selector) =>
+                page.evaluate((s) => {
+                    const coin = document.querySelector(s), b = coin.getBoundingClientRect(), look = (e) => (e ? getComputedStyle(e).visibility : null); // prettier-ignore
+                    return { front: look(coin.querySelector(".face:not(.back)")), back: look(coin.querySelector(".face.back")), turn: new DOMMatrixReadOnly(getComputedStyle(coin.querySelector(".faces")).transform).m11, left: b.left, top: b.top, size: b.width };
+                }, selector);
+            /** What is painted at a point: the bytes of a picture of that one point. */
+            const painted = async (x, y) => (await page.screenshot({ clip: { x: Math.floor(x), y: Math.floor(y), width: 1, height: 1 } })).toString("hex");
+            /** The coin's corner (inside the back's rounded square, outside the front's circle) and a point beside the coin. */
+            const corner = async (at) => ({ corner: await painted(at.left + 2, at.top + 2), beside: await painted(at.left - 3, at.top + at.size / 2) });
+            const turned = (selector) => page.waitForFunction((s) => { const c = document.querySelector(s); return new DOMMatrixReadOnly(getComputedStyle(c.querySelector(".faces")).transform).m11 < -0.999 && getComputedStyle(c.querySelector(".face.back")).visibility === "visible"; }, selector); // prettier-ignore
+            await page.mouse.move(1, 1);
+            const before = await faces(COIN), was = await corner(before);
+            ok(before.size >= 24 && before.turn > 0.999, "the walk's premise: the strip's coin is large enough to read its corner, and not turned", before);
+            ok(before.front === "visible" && before.back === "hidden", "a coin that is not turned over: its back is visible, or its front is not", before);
+            ok(was.corner === was.beside, "a coin that is not turned over: something is painted at its corner, where only the back's square reaches", was);
+            // the pointer over it: turned over
+            await page.mouse.move(before.left + before.size / 2, before.top + before.size / 2);
+            await turned(COIN);
+            const over = await faces(COIN), now = await corner(over);
+            ok(over.front === "hidden" && over.back === "visible", "a coin turned over: its front is visible, or its back is not", over);
+            ok(now.corner !== now.beside, "a coin turned over: nothing of the back is painted at its corner", now);
+            await page.mouse.move(1, 1);
+            // a press on a token that stands in no control turns its coin
+            const HEAD = "#bk-a .tok";
+            const head = await faces(`${HEAD} .coin.turns`);
+            await tap(page, HEAD);
+            await turned(`${HEAD} .coin.turns`);
+            const pressed = await faces(`${HEAD} .coin.turns`);
+            ok(head.front === "visible" && head.back === "hidden" && pressed.front === "hidden" && pressed.back === "visible", "a token pressed: before it the back is visible, or after it the front is", { head, pressed });
+            // (a face changes at the half of the turn: before it the coin is edge on, and neither face is the wrong one)
+            const half = await page.evaluate((s) => { const c = document.querySelector(s); return { wait: parseFloat(getComputedStyle(c.querySelector(".face")).transitionDelay), turn: parseFloat(getComputedStyle(c.querySelector(".faces")).transitionDuration) }; }, COIN); // prettier-ignore
+            ok(half.turn > 0 && Math.abs(half.wait * 2 - half.turn) < 0.001, "a coin's face does not change at the half of its turn", half);
+            // less motion asked for: a face changes at once
+            await page.emulateMedia({ reducedMotion: "reduce" });
+            const still = await page.evaluate((s) => { const c = getComputedStyle(document.querySelector(`${s} .face`)); return { property: c.transitionProperty, delay: c.transitionDelay, duration: c.transitionDuration }; }, COIN); // prettier-ignore
+            ok(still.property === "none" || (parseFloat(still.delay) === 0 && parseFloat(still.duration) === 0), "with less motion asked for, a coin's face waits before it changes", still);
+            await page.close();
+        }
         if (ONLY) {
             results.push(`done  ${where}: ${checks} checks`);
             await context.close();

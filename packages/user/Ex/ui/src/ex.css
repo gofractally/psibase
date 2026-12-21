@@ -426,15 +426,20 @@ span.tok>span.whole>*{text-align:left}
 /* THE COIN, and its other side: its issuer's picture. It turns over under the pointer, and at a press on its token. */
 .coin{--coin:1.25em;display:inline-block;position:relative;flex:none;width:var(--coin);height:var(--coin);vertical-align:-.25em;font-style:normal}
 .coin .faces{position:absolute;inset:0;transform-style:preserve-3d;transition:transform .3s}
-.coin .face{position:absolute;inset:0;display:block;width:100%;height:100%;border-radius:50%;object-fit:cover;backface-visibility:hidden;-webkit-backface-visibility:hidden}
-.coin .face.back{border-radius:24%;transform:rotateY(180deg)}
+.coin .face{position:absolute;inset:0;display:block;width:100%;height:100%;border-radius:50%;object-fit:cover;backface-visibility:hidden;-webkit-backface-visibility:hidden;transition:visibility 0s .15s}
+.coin .face.back{border-radius:24%;transform:rotateY(180deg);visibility:hidden}
 .coin.turns:hover .faces,.tok.turned .coin.turns .faces{transform:rotateY(180deg)}
+/* (A COIN SHOWS ONE FACE. Where the page is painted with no depth, as Playwright's WebKit paints it, a face turned
+   away is drawn too, mirrored and on top of the other: the back is not visible until the coin is turned over, nor
+   the front after it, each from the half of the turn) */
+.coin.turns:hover .face.back,.tok.turned .coin.turns .face.back{visibility:visible}
+.coin.turns:hover .face:not(.back),.tok.turned .coin.turns .face:not(.back){visibility:hidden}
 .coin i.face{background:hsl(var(--hue) 55% 42%)}
 .coin i.face.back{background:hsl(var(--hue) 28% 30%)}
 .coin i.face::before{content:attr(data-l);position:absolute;inset:0;display:grid;place-items:center;color:#fff;font:700 calc(var(--coin)*.58)/1 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-transform:none}
 .coin.two>.coin{position:absolute;inset:0;width:100%;height:100%;vertical-align:0;clip-path:inset(0 52% 0 0)}
 .coin.two>.coin+.coin{clip-path:inset(0 0 0 52%)}
-@media (prefers-reduced-motion:reduce){.coin .faces{transition:none}}
+@media (prefers-reduced-motion:reduce){.coin .faces,.coin .face{transition:none}}
 .pair{display:inline-flex;align-items:center;gap:.25em;min-width:0;max-width:100%;vertical-align:middle;white-space:nowrap}
 .pair.full{flex-wrap:wrap;gap:.2em .6em}
 .pair .sl{color:var(--ink3)}
