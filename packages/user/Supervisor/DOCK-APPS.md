@@ -732,11 +732,11 @@ const end = dock.every(30_000, refresh);  // in place of setInterval: runs only 
 - With React Query, hand it the same word once, in the page's entry:
   `focusManager.setEventListener((set) => dock.onVisibility(set))`; then
   `refetchInterval` stops in the back and a stale query is read again on
-  return. (No app that opens in the dock today uses `refetchInterval`:
-  this line is the library's documented way, not something a test here
-  runs. The Bitcoin wallet's folder app does,
-  `apps/btc-wallet/site/src/hooks/use-wallet.tsx`, and needs this line
-  when it is put under the bar.)
+  return. (This line is the library's documented way, not something a test
+  here runs. Pages that Home frames and that have a `refetchInterval`
+  without it: the Bitcoin app, used in Home like every app
+  (`apps/bitcoin/site/src/hooks/use-wallet.tsx`, `src/pages/relay.tsx`),
+  Explorer and Escrow (each under `ui/src`). They need it.)
 - What must go on while nobody looks (waiting for a window you opened to
   close, a transaction already sent) is not "periodic work for the page":
   let it finish.
@@ -783,8 +783,8 @@ WHAT THIS MEANS FOR YOUR PLUGIN: a method the dock may ask by itself (a
 Do not send, open sealed data with the person's key, or ask for approval
 in it; if the answer needs any of those, answer without it and let your
 own page do the rest when the person opens it. A page of your app (in the
-dock or at your own address) is not held to this: its calls are the
-person's, as ever.
+dock, or one of the pages that keep an address of their own: the list at
+the top) is not held to this: its calls are the person's, as ever.
 
 The same holds on the legacy path for what the dock has the frame ask a
 plugin when a role is used (`render`, `working-on`, `level` and `wrap` of
