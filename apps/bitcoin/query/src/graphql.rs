@@ -18,9 +18,6 @@
 use btcbridge::{
     AddressTable, BatchTable, ConfigTable, RequestTable, RevisionTable, SignatureTable, UtxoTable,
 };
-// A withdrawal's status once it is finished: its payment is proven (the
-// service's `complete`), or it was cancelled (`cancel`).
-use btcbridge::ui::status::{CANCELLED, PAID};
 use psibase::{AccountNumber, ServiceWrapper, Table};
 
 /// The most deposit addresses, and withdrawals, of one account answered.
@@ -95,8 +92,9 @@ pub struct MyWithdrawal {
     pub amount: u64,
     pub max_fee: u64,
     pub service_fee: u64,
-    /// 0 waiting for a batch; 1 in a batch; 4, 5 waiting for the bridge's
-    /// Bitcoin to be enough. (A paid one is not answered.)
+    /// 0 waiting for a batch; 1 in a batch; 4 set aside, its fee allowance
+    /// too low for now; 5 waiting for the bridge's Bitcoin to be enough.
+    /// (A paid or cancelled one is not answered.)
     pub status: u8,
     /// The batch it is in; 0: none yet.
     pub batch: u32,
@@ -116,7 +114,8 @@ pub struct Mine {
     pub held: u64,
     /// Its deposit addresses, newest first.
     pub addresses: Vec<MyAddress>,
-    /// Its withdrawals that are not settled yet, newest first.
+    /// Its withdrawals that are not settled yet, newest first: at most the
+    /// 50 newest.
     pub withdrawals: Vec<MyWithdrawal>,
 }
 
@@ -184,16 +183,20 @@ impl Query {
                 address: a.address,
             })
             .collect();
+        // THE ACCOUNT'S OPEN REQUESTS, READ BY KEY. The index has an
+        // account's open requests (queued, in a batch, fee allowance too
+        // low, waiting for the reserve) before its finished ones: its
+        // second part is the time the request finished, which is 0 while it
+        // is open. This range is the open ones and no other row, however
+        // many the account has finished since; from its end, the newest
+        // first. At most `MAX_ROWS` of them: one index entry and one row
+        // read for each. A finished request (paid or cancelled) stays a
+        // row, as history, for 548 days (the service's clean-up); it is
+        // settled, and is neither answered here nor looked at.
         let withdrawals = RequestTable::read()
-            .get_index_by_owner()
-            .range((owner, 0)..=(owner, u64::MAX))
+            .get_index_by_owner_open()
+            .range((owner, 0, 0)..(owner, 1, 0))
             .rev()
-            // A finished request (paid or cancelled) stays a row, as history,
-            // for 548 days (the service's clean-up): it is settled, and not
-            // answered here. The walk over the account's rows is bounded all
-            // the same.
-            .take(4 * MAX_ROWS)
-            .filter(|r| r.status != PAID && r.status != CANCELLED)
             .take(MAX_ROWS)
             .map(|r| {
                 let batch = (r.batch != 0)

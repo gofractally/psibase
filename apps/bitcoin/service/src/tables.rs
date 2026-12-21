@@ -185,6 +185,24 @@ pub mod tables {
         fn by_finished(&self) -> (u64, u64) {
             (self.finished, self.id)
         }
+        /// AN ACCOUNT'S REQUESTS, THE OPEN ONES BEFORE THE FINISHED ONES: the owner, then
+        /// `finished` (THE OPEN STATE: 0 while the request is open, and from then on the time
+        /// it finished), then the request's number.
+        /// OPEN is status 0, 1, 4 or 5 (queued, in a batch, fee allowance too low, waiting for
+        /// the reserve); FINISHED is 2 or 3 (paid, cancelled).
+        /// An account's open requests are the range `(owner, 0, ..)`, and read from its end
+        /// they are newest first: what the bridge owes an account is read by this key (the
+        /// query service's `mine`) and is never behind what the account finished. Its finished
+        /// ones follow, by when they finished; read from the end, the one finished last first.
+        /// (A key is made of members only, so the order "newest first" is the reader's, from
+        /// the end, and not a member counted down.) WHAT KEEPS THE KEY RIGHT: `finished` is
+        /// written where the status becomes paid or cancelled and nowhere else (`complete`,
+        /// `cancel`), so the entry moves from the open ones to the finished ones exactly then;
+        /// `withdraw` and `makeBatch` write the open statuses, and leave it at 0.
+        #[secondary_key(4)]
+        fn by_owner_open(&self) -> (AccountNumber, u64, u64) {
+            (self.owner, self.finished, self.id)
+        }
         pub fn payment(&self) -> btc::Payment {
             btc::Payment {
                 id: self.id,
