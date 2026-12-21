@@ -715,10 +715,9 @@ try {
         // WHAT THERE IS OF EACH: the wallet's and the exchange's together.
         const has = [await exOne.text("#m-bmax"), await exOne.text("#m-qmax")];
         check(atoms(has[0].split(" ")[0], PB) === purse.one.gold && atoms(has[1].split(" ")[0], PQ) === purse.one.silver + silver("2000"), `the sheet says ${has.join(" and ")}; the wallet has ${purse.one.gold} and ${purse.one.silver} atoms, the exchange 2,000 argent more`);
-        // TO BE REDONE ON A NODE (not run since the sheet changed): the first market's pool prices these two tokens, so
-        // the sheet now fills the one amount from the other at that pool's price, and the amount typed last stays. The
-        // two amounts typed here (100 and 200) are not at that price: this step's figures, and the model's after it,
-        // are to be taken from what the sheet fills.
+        // (The first market's pool prices these two tokens: with the first amount typed the sheet proposes the second
+        // at that price. Typed over, both stand: the market starts at a price of its maker's own. NOT RUN on a node
+        // since the sheet changed.)
         await exOne.type("#m-b", "100", "the sheet: the token's amount");
         await exOne.type("#m-q", "200", "the sheet: the priced-in amount");
         await exOne.type("#m-fee", feeText, "the sheet: the fee");

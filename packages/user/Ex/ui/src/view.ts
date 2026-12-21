@@ -80,6 +80,25 @@ export const tokenLabel = (token: TokenInfo, markets: Market[], within?: Within 
 export const pairName = (m: Market, markets: Market[]): string => `${tokenLabel(m.base, markets, m)}/${tokenLabel(m.quote, markets, m)}`;
 
 /**
+ * OF THE ROWS OF ONE LIST, THOSE THAT READ ALIKE: a row whose words (`reads`) are the words of another row of that
+ * list which is something else (`what`: what the row stands for). Those rows, and only those, are written with
+ * their handles small under their names, as the market's strip writes its two tokens: THE ONE RULE, which every list
+ * of tokens or of markets asks here and none answers for itself. (Two rows of the same thing are not told apart by a
+ * handle, which is the same for both: two markets of the same two tokens differ by their fee, which their rows say.)
+ */
+export function readAlike<T>(rows: readonly T[], reads: (row: T) => string, what: (row: T) => string | number): Set<T> {
+    const things = new Map<string, Set<string | number>>();
+    for (const row of rows) things.set(reads(row), (things.get(reads(row)) ?? new Set<string | number>()).add(what(row)));
+    return new Set(rows.filter((row) => things.get(reads(row))!.size > 1));
+}
+/** Of one list of tokens (named outside any market, as a list of balances names them), the ids of those that read alike. */
+export const tokensAlike = (tokens: TokenInfo[], markets: Market[]): Set<TokenId> =>
+    new Set([...readAlike(tokens, (t) => tokenLabel(t, markets), (t) => t.id)].map((t) => t.id));
+/** Of the list of the markets, the ids of those that read alike: a market reads as BOTH its tokens' names, and is its two tokens. */
+export const marketsAlike = (markets: Market[]): Set<MarketId> =>
+    new Set([...readAlike(markets, (m) => pairName(m, markets), (m) => `${m.base.id}/${m.quote.id}`)].map((m) => m.id));
+
+/**
  * A market's prices and amounts, for reading. AN AMOUNT IS WRITTEN WITH ITS OWN TOKEN'S PLACES (the two tokens of a
  * market need not have the same, nor be worth alike: 0.0003 of the one may pay for 30 of the other), and a price
  * with as many as say something at its size (`priceDecimals`). A price is typed with as many as either gives.

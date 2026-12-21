@@ -8,7 +8,7 @@ import { about, amount, pct, shortStamp, stamp, units } from "../lib/num";
 import { carried, poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
 import { useLive, useSize } from "../lib/use";
-import { type Pending, expiryWords, prices, stopWords, usePage } from "../view";
+import { type Pending, expiryWords, prices, stopWords, tokensAlike, usePage } from "../view";
 import { Pair, Tok } from "./token";
 import { PoolChart } from "./charts";
 import { RatioBar } from "./form";
@@ -259,6 +259,8 @@ function Positions(props: { positions: Position[]; marginBalances: MarginBalance
 function Balances(props: { balances: Balance[]; marginBalances: MarginBalance[] }) {
     const page = usePage(), { features } = page; // prettier-ignore
     const unread = props.balances.some((b) => b.wallet === null);
+    // (two tokens of this list that read alike are each written with its handle: the page's one rule, `tokensAlike`)
+    const alike = tokensAlike(props.balances.map((b) => b.token), page.markets); // prettier-ignore
     if (!props.balances.length) {
         return (
             <Empty icon={<CoinIcon />}>
@@ -285,7 +287,7 @@ function Balances(props: { balances: Balance[]; marginBalances: MarginBalance[] 
                         const worth = of && of.pool.shares > 0n ? units((poolSize(of.pool, false) * b.spot) / of.pool.shares, of.quote.precision) : 0;
                         return (
                             <tr key={t.id} data-token={t.id} {...(of ? { "data-share": t.id } : {})}>
-                                <td className="tk most"><b className="held"><Tok t={t} /></b>{of && <span className="dim hide-n" data-share-worth style={{ display: "block", fontSize: 12 }}>≈ {about(worth, of.quote.precision)} <Tok t={of.quote} m={of} /></span>}</td>
+                                <td className="tk most"><b className="held"><Tok t={t} full={alike.has(t.id)} /></b>{of && <span className="dim hide-n" data-share-worth style={{ display: "block", fontSize: 12 }}>≈ {about(worth, of.quote.precision)} <Tok t={of.quote} m={of} /></span>}</td>
                                 <td data-available>{amount(b.spot, t.precision)}</td>
                                 {features.stage2 && <td>{amount(mg, t.precision)}</td>}
                                 <td className="hide-n dim">{amount(b.in_orders, t.precision)}</td>

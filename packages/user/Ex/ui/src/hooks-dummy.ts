@@ -27,8 +27,11 @@ export type Show = "" | "empty" | "signedout" | "busy" | "position" | "risk" | "
 export const UNREAD_WORDS = "the node refused the query (500)";
 export type DummyOptions = {
     show?: Show;
-    /** "none": a network on which no market has been made yet (the person has tokens in the wallet, nothing at the exchange). */
-    markets?: "none";
+    /**
+     * "none": a network on which no market has been made yet (the person has tokens in the wallet, nothing at the exchange).
+     * "alike": one market more, which reads as the first does (BTC/USD) and is not it: its dollar is the look-alike.
+     */
+    markets?: "none" | "alike";
     stage2?: boolean;
     scheme?: Scheme;
     /** Milliseconds between an intent and its being applied; 0: the next microtask. */
@@ -162,6 +165,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         token(11, "bridge-a-custody-trust.btc-main-settled", 8),
         shareToken(12, 8),
         shareToken(13, 4),
+        ...(options.markets === "alike" ? [shareToken(14, 8)] : []),
     ];
     const tok = (id: TokenId) => tokens.find((t) => t.id === id)!;
     const unit = (id: TokenId) => 10 ** tok(id).precision;
@@ -172,6 +176,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         4: { base: 5, quote: 2, price: 128000, vol: 0.0012, size: 0.25 }, // a market whose base is the first market's pool's share token
         5: { base: 11, quote: 10, price: 64100, vol: 0.0014, size: 0.4 }, // between the two longest handles
         6: { base: 9, quote: 2, price: 1.0002, vol: 0.0004, size: 9000 }, // the look-alike against what it looks like
+        7: { base: 3, quote: 9, price: 63950, vol: 0.0018, size: 0.3 }, // (`markets: "alike"`) the first market's coin against the look-alike dollar
     };
     // THE SHORT NAMES the maker of each sample market gave its two tokens. The look-alike's maker called both "USD":
     // what tells the two apart is their coins, and their handles where the page writes them whole.
@@ -182,6 +187,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         4: { base: "BTCUSD", quote: "USD" },
         5: { base: "BTCS", quote: "USD27" },
         6: { base: "USD", quote: "USD" },
+        7: { base: "BTC", quote: "USD" }, // its maker's names are the first market's: the two read alike in a list
     };
     type Pr = { base: TokenId; quote: TokenId };
     const scale = (s: Pr) => unit(s.quote) / unit(s.base);
@@ -242,7 +248,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         id, base: s.base, quote: s.quote, fee, share, names, X, Y, FX: 0n, FY: 0n, T: X, K: X * Y, spec: s, bids: [], asks: [], trades: [], candles: new Map(), points: new Map(),
         taken: { base: 0n, quote: 0n }, borrowed: { base: 0n, quote: 0n }, utilisation: { base: 0, quote: 0 }, rate: { base: 0, quote: 0 }, edge: { bid: null, ask: null },
     }); // prettier-ignore
-    for (const id of [1, 2, 3, 4, 5, 6]) {
+    for (const id of options.markets === "alike" ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5, 6]) {
         const s = SPEC[id], pb = s.size * 70; // prettier-ignore
         const m = newMarket(id, s, [0, 1000, 1500, 3000][id] || 1000, B(pb * unit(s.base)), B(pb * s.price * unit(s.quote)), id <= 4 ? 4 + id : 7 + id, NAMES[id]);
         // (the two markets of the long and the look-alike handles draw from a seed of their own: what the others are is as it was)

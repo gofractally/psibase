@@ -381,6 +381,8 @@ describe("a new market of two tokens a pool already prices: the one amount follo
         const inQuote = pairFill(5, 2, [M])!, inBase = pairFill(5, 3, [M])!; // prettier-ignore
         // one share: its part of the 1,000 is 142.8571(4…), of the 3 it is 0.42857142(8…): twice each, the last place cut
         expect([inQuote.one, inQuote.toQuote(100_000_000n), inBase.toQuote(100_000_000n)]).toEqual(["base", 2_857_142n, 85_714_284n]);
+        // (that is arithmetic: the pair is locked to it, whichever way round the new market has the two)
+        expect([inQuote.lock, inBase.lock, pairFill(3, 5, [M])!.lock]).toEqual([true, true, true]);
         expect(inQuote.toQuote(100_000_000n)).toBe(2n * sharesWorth(M.pool, 100_000_000n).quote);
         // the other way: 285.7142 pays for no whole share (0.9999997 of one), and that many shares are worth no more than it
         expect(inQuote.toBase(2_857_142n)).toBe(99_999_970n);
@@ -395,6 +397,8 @@ describe("a new market of two tokens a pool already prices: the one amount follo
         const same = pairFill(3, 2, [M])!, turned = pairFill(2, 3, [M])!; // prettier-ignore
         // 1 of token 3 is 333.3333(3…) of token 2; 1 of token 2 is 0.003 of token 3
         expect([same.one, same.toQuote(100_000_000n), same.toBase(3_333_333n), turned.toQuote(10_000n), turned.toBase(300_000n)]).toEqual(["base", 3_333_333n, 99_999_990n, 300_000n, 10_000n]);
+        // (that is a proposal: a market of the same two tokens may start at a price of its maker's own)
+        expect([same.lock, turned.lock]).toEqual([false, false]);
         const deeper = market(2, 3, 2, 6, { base: 300_000_000n, quote: 12_000_000n, shares: 1n }, 3000);
         expect([pairFill(3, 2, [M, deeper])!.market.id, pairFill(3, 2, [deeper, M])!.market.id, pairFill(3, 2, [M, deeper])!.toQuote(100_000_000n)]).toEqual([2, 2, 4_000_000n]);
     });

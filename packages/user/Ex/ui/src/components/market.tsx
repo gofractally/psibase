@@ -7,7 +7,7 @@ import type { Level, MarginMarket, Market, Order, OrderExtra, Stamp } from "../h
 import { about, clock, fixed, pct, shortStamp, trim, units } from "../lib/num";
 import { levelBase } from "../lib/pool";
 import { useLive, useNarrow } from "../lib/use";
-import { prices, tokenLabel, usePage } from "../view";
+import { marketsAlike, prices, tokenLabel, usePage } from "../view";
 import { Pair, Tok } from "./token";
 import { DepthChart, PoolChart, PriceChart, RateChart, ZOOMS, zoomName, zoomStep } from "./charts";
 
@@ -18,6 +18,8 @@ export type ChartMode = "price" | "depth" | "rate" | "pool";
 export function Strip({ market, stamp, punit, margin, marginMode }: { market: Market; stamp: Stamp | undefined; punit: number; margin: MarginMarket | null; marginMode: boolean }) {
     const page = usePage(), px = prices(market); // prettier-ignore
     const [picking, setPicking] = useState(false);
+    // (two markets of the menu that read alike are each written with its handles: the page's one rule, `marketsAlike`)
+    const alike = marketsAlike(page.markets);
     // since the service's day began (00:00 UTC, said in the device's time): the last price against the last one before it, and the day's candle
     const day = market.day, was = market.prev_close ? px.ratio(market.prev_close) : 0, clockNow = page.hooks.now(); // prettier-ignore
     const since = day?.start ?? clockNow - (clockNow % 86400);
@@ -59,7 +61,7 @@ export function Strip({ market, stamp, punit, margin, marginMode }: { market: Ma
                         const p = prices(m), of = m.side_pool_of !== null ? page.markets.find((x) => x.id === m.side_pool_of) : undefined; // prettier-ignore
                         return (
                             <button key={m.id} className="row" role="option" aria-selected={m.id === market.id} aria-current={m.id === market.id} data-mk={m.id} onClick={() => { setPicking(false); page.go(m.id); }}>
-                                <b><Pair m={m} />{of && <span className="sidetag">Side pool of <Pair m={of} /></span>}</b>
+                                <b><Pair m={m} full={alike.has(m.id)} />{of && <span className="sidetag">Side pool of <Pair m={of} /></span>}</b>
                                 <span>{p.text(p.last)}</span>
                                 <span className="dim">{pct(m.fee_ppm)}</span>
                             </button>

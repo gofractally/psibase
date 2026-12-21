@@ -174,20 +174,23 @@ export const sharesWorth = (pool: Reserves, shares: Quantity): Pair =>
 /**
  * A NEW MARKET OF TWO TOKENS A POOL ALREADY PRICES: nobody has to time the market, the one amount follows from the
  * other. (1) Shares of a market's pool against one of that pool's two tokens: a share is worth twice its part of
- * either side (`sharesWorth`, the figure the Pool tab shows as a share's worth). (2) The two tokens of a market there
+ * either side (`sharesWorth`, the figure the Pool tab shows as a share's worth). THAT IS ARITHMETIC, and the pair is
+ * `lock`ed to it: one amount is the person's, the other is what it is worth. (2) The two tokens of a market there
  * is (a market of the same two at another fee is a market of its own): that pool's price; of several, the pool that
- * holds the most of the token priced in. `toQuote`, `toBase`: the other amount, ROUNDED DOWN to its own token's
- * atoms, so the pair never asks more than was typed. `one`: which of the two the price line counts one of (the
- * shares; without shares the token). Null: no pool prices this pair, and nothing is filled.
+ * holds the most of the token priced in. THAT IS A PROPOSAL (`lock` false): the other amount is filled at it and may
+ * be typed over, and the new market then starts at a price of its maker's own. `toQuote`, `toBase`: the other
+ * amount, ROUNDED DOWN to its own token's atoms, so the pair never asks more than was typed. `one`: which of the two
+ * the price line counts one of (the shares; without shares the token). Null: no pool prices this pair, and nothing
+ * is filled.
  */
-export type PairFill = { market: Market; one: "base" | "quote"; toQuote: (base: Quantity) => Quantity; toBase: (quote: Quantity) => Quantity };
+export type PairFill = { market: Market; one: "base" | "quote"; lock: boolean; toQuote: (base: Quantity) => Quantity; toBase: (quote: Quantity) => Quantity };
 export function pairFill(base: TokenId, quote: TokenId, markets: Market[]): PairFill | null {
     for (const m of markets) {
         const side = (t: TokenId) => (t === m.base.id ? "base" : t === m.quote.id ? "quote" : null);
         const of = base === m.share_token ? side(quote) : quote === m.share_token ? side(base) : null;
         if (!of || m.pool.shares <= 0n || m.pool[of] <= 0n) continue;
         const worth = (shares: Quantity) => 2n * sharesWorth(m.pool, shares)[of], sharesFor = (amount: Quantity) => (amount * m.pool.shares) / (2n * m.pool[of]); // prettier-ignore
-        return base === m.share_token ? { market: m, one: "base", toQuote: worth, toBase: sharesFor } : { market: m, one: "quote", toQuote: sharesFor, toBase: worth };
+        return base === m.share_token ? { market: m, one: "base", lock: true, toQuote: worth, toBase: sharesFor } : { market: m, one: "quote", lock: true, toQuote: sharesFor, toBase: worth };
     }
     let best: PairFill | null = null, most = 0n; // prettier-ignore
     for (const m of markets) {
@@ -197,7 +200,7 @@ export function pairFill(base: TokenId, quote: TokenId, markets: Market[]): Pair
         const B = same ? m.pool.base : m.pool.quote, Q = same ? m.pool.quote : m.pool.base; // prettier-ignore
         if (Q <= most) continue;
         most = Q;
-        best = { market: m, one: "base", toQuote: (x) => (x * Q) / B, toBase: (y) => (y * B) / Q };
+        best = { market: m, one: "base", lock: false, toQuote: (x) => (x * Q) / B, toBase: (y) => (y * B) / Q };
     }
     return best;
 }

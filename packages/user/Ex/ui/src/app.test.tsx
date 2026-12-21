@@ -1380,6 +1380,9 @@ describe("how a token is shown", () => {
         const doc = await page("market=5");
         const LONG = ["bridge-a-custody-trust.btc-main-settled", "intercontinentalexchange+255.usd-savings-2027-a"];
         expect([strip(doc), handles(doc)]).toEqual(["BTCS/USD27", LONG]);
+        // A LONG HANDLE MAY BREAK after its own marks, and never so that fewer than four characters stand alone at its end: "…2027-a" goes together.
+        const pieces = (hd: Element) => [...hd.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent);
+        expect([...doc.querySelectorAll("#pair .hd")].map(pieces)).toEqual([["bridge-", "a-", "custody-", "trust.", "btc-", "main-", "settled"], ["intercontinentalexchange+", "255.", "usd-", "savings-", "2027-a"]]);
         const times = (text: string) => doc.body.textContent!.split(text).length - 1;
         expect(LONG.map(times)).toEqual([1, 1]);
         // Every other token of the page: a coin, a short name, no handle written, and the whole in its title.
@@ -1413,6 +1416,44 @@ describe("how a token is shown", () => {
         await type(field(doc, "#amount"), "5");
         await until(() => doc.querySelector("#go")?.textContent !== "Enter an amount");
         expect([doc.querySelector("#go")?.textContent, drawn(doc.querySelector("#go .tok")!).coin]).toEqual(["Buy USD", fake.coin]);
+    });
+    it("of the rows of one list, those that read alike and are not the same thing, and only those, are written with their handles: her balances' dollar and its look-alike; the menu's two markets called BTC/USD", async () => {
+        // HER BALANCES name a token outside any market: the dollar and its look-alike are both their issuers' "US Dollar".
+        let doc = await page("atab=balances");
+        const rows = () => [...doc.querySelectorAll("#acct tbody tr[data-token]")].map((r) => [Number(r.getAttribute("data-token")), drawn(r.querySelector(".held .tok")!)] as const);
+        expect(rows().filter(([, t]) => t.name === "US Dollar").map(([id, t]) => [id, t.handle])).toEqual([[2, "mybank.usd"], [9, "mybanc.usd"]]);
+        expect(rows().length).toBeGreaterThan(6);
+        expect(rows().filter(([id, t]) => id !== 2 && id !== 9 && (t.handle !== null || !t.name)).map(([id]) => id)).toEqual([]);
+        await act(async () => root?.unmount());
+        // THE MENU as the sample network is: no two markets read alike (four of them end in USD, and one is USD/USD), and none has a handle written.
+        const menu = async (query: string) => {
+            doc = await page(query);
+            await press(doc, "#pick");
+            return [...doc.querySelectorAll("#picker [data-mk]")].map((r) => [Number(r.getAttribute("data-mk")), [...r.querySelectorAll("b > .pair > .tok")].map((t) => drawn(t).name).join("/"), [...r.querySelectorAll("b > .pair > .tok")].map((t) => drawn(t).handle)] as const);
+        };
+        expect(await menu("")).toEqual([[1, "BTC/USD", [null, null]], [2, "My ether/USD", [null, null]], [3, "PSI/USD", [null, null]], [4, "BTCUSD/USD", [null, null]], [5, "BTCS/USD27", [null, null]], [6, "USD/USD", [null, null]]]); // prettier-ignore
+        await act(async () => root?.unmount());
+        // WITH ONE MARKET MORE that its maker also called BTC/USD, of the same coin against the look-alike dollar: those two, and no other.
+        expect(await menu("markets=alike")).toEqual([[1, "BTC/USD", ["bridge-a.btc-main", "mybank.usd"]], [2, "My ether/USD", [null, null]], [3, "PSI/USD", [null, null]], [4, "BTCUSD/USD", [null, null]], [5, "BTCS/USD27", [null, null]], [6, "USD/USD", [null, null]], [7, "BTC/USD", ["bridge-a.btc-main", "mybanc.usd"]]]); // prettier-ignore
+        // THE RULE ITSELF, on lists made for it: a market reads as BOTH its names and is BOTH its tokens.
+        const { marketsAlike, tokensAlike } = await import("./view");
+        const sample = (await first(mockOf().markets(100, null)))[0];
+        const token = (id: number, name: string) => ({ id, name, precision: 4, listable: true });
+        const market = (id: number, base: number, quote: number, names: string) => ({ ...sample, id, share_token: 900 + id, base: token(base, `issuer${base}.t`), quote: token(quote, `issuer${quote}.t`), base_short: names.split("/")[0], quote_short: names.split("/")[1] }); // prettier-ignore
+        const marked = (...list: ReturnType<typeof market>[]) => [...marketsAlike(list)].sort();
+        // the same first name and another second, the same second and another first: neither reads as another does
+        expect(marked(market(1, 31, 32, "X/Y"), market(2, 31, 33, "X/Z"), market(3, 34, 32, "W/Y"))).toEqual([]);
+        // the same words for other tokens: another first token, another second, the two the other way round
+        expect(marked(market(1, 31, 32, "X/Y"), market(2, 35, 32, "X/Y"), market(3, 31, 33, "X/Z"))).toEqual([1, 2]);
+        expect(marked(market(1, 31, 32, "X/Y"), market(2, 31, 36, "X/Y"), market(3, 34, 32, "W/Y"))).toEqual([1, 2]);
+        expect(marked(market(1, 31, 32, "X/Y"), market(2, 32, 31, "X/Y"))).toEqual([1, 2]);
+        // the same two tokens under the same words (the same market at another fee): a handle would not tell them apart, and none is written;
+        // with a third that is something else, all three read alike
+        expect(marked(market(1, 31, 32, "X/Y"), market(2, 31, 32, "X/Y"))).toEqual([]);
+        expect(marked(market(1, 31, 32, "X/Y"), market(2, 31, 32, "X/Y"), market(3, 31, 37, "X/Y"))).toEqual([1, 2, 3]);
+        // tokens: by the name they have outside any market; the same token twice in a list is one thing
+        const named3 = (id: number, issuer_name: string) => ({ ...token(id, `issuer${id}.t`), issuer_name });
+        expect([...tokensAlike([named3(1, "Gold"), named3(2, "Silver"), named3(3, "Gold"), named3(2, "Silver")], [])].sort()).toEqual([1, 3]);
     });
     it("a press on a token that stands in no control turns its coin over to its issuer's and shows the whole of it, and a second press puts both back; a token in a control leaves the press to the control; a token of no issuer has a coin of one side", async () => {
         let doc = await page("");
@@ -1684,6 +1725,8 @@ describe("a new market of two tokens a pool already prices", () => {
         expect(fields(doc)).toEqual(["0.4", "0.8"]);
         await type(field(doc, "#m-q"), "0.5");
         expect(fields(doc)).toEqual(["0.25", "0.5"]);
+        // (the pair is the pool's own arithmetic: no other price can be made, and no distance from one is said)
+        expect(doc.querySelector("#m-off")).toBeNull();
         await type(field(doc, "#m-q"), "");
         expect([...fields(doc), ...sheetSays(doc)]).toEqual(["", "", "Create", "Enter an amount", true]);
         // ALL OF ONE: 12 shares would want 24 of the token and she has 1, so as many shares as 1 covers; all of the other is the same pair.
@@ -1708,7 +1751,7 @@ describe("a new market of two tokens a pool already prices", () => {
         await until(() => !doc.querySelector("#dlg"));
         expect(make.mock.calls).toEqual([[5, 3, shares, 70_000_000n, 1000, { base: "BTCUSD", quote: "BTCMAIN" }]]);
     });
-    it("two tokens no pool prices: nothing is filled and no price stands in the sheet; the two tokens of a market there is are filled at that pool's price", async () => {
+    it("two tokens no pool prices: nothing is filled and no price stands in the sheet; the two tokens of a market there is: the other amount is proposed at that market's price, may be typed over, and the sheet says how far the price made is from that market's", async () => {
         const doc = await page("sheet=new");
         await until(() => !!doc.querySelector("#dlg"));
         // mybank.usd against a token it has no market with.
@@ -1720,13 +1763,40 @@ describe("a new market of two tokens a pool already prices", () => {
             "500", "0.25", "1 USD = 0.0005000 BTCMAINS", "1 BTCMAINS = 2,000.00 USD", "500 USD/BTCMAINS Pool",
         ]); // prettier-ignore
         // THE FIRST MARKET'S OWN TWO TOKENS, the other way round: 64,000 of the one a unit of the other, by its pool.
-        // (The amount typed last was the second: it stays, and the first is what the pool says it is worth.)
+        // Both amounts were typed: they stand, and the sheet says how far the price they make is from that market's.
+        const off = () => doc.querySelector("#m-off")?.textContent ?? null;
         await pickToken(doc, "m-quote", "3");
-        expect([doc.querySelector("#m-now")?.textContent, ...fields(doc)]).toEqual(["1 USD = 0.00001562 BTCMAIN", "16000", "0.25"]);
+        // (at another fee than that market's: a market of the same two tokens at the same fee there is already)
+        expect(sheetSays(doc)).toEqual(["Create", "This market exists already", true]);
+        await type(field(doc, "#m-fee"), "0.25");
+        expect([doc.querySelector("#m-now")?.textContent, ...fields(doc), off(), ...sheetSays(doc)]).toEqual(["1 USD = 0.00001562 BTCMAIN", "500", "0.25", "3,100% above BTC/USD", "Create", "", false]);
+        // EMPTIED, a field is the person's still, and nothing is put into it under their hand: the sheet asks for it.
+        await type(field(doc, "#m-q"), "");
+        expect([...fields(doc), off(), ...sheetSays(doc)]).toEqual(["500", "", null, "Create", "Enter an amount", true]);
+        // THE OTHER TYPED IN: the empty one is proposed at the market's price, and follows what is typed.
+        await type(field(doc, "#m-b"), "600");
+        expect([...fields(doc), off()]).toEqual(["600", "0.009375", "Same as BTC/USD"]);
         await type(field(doc, "#m-b"), "500");
-        expect(fields(doc)).toEqual(["500", "0.0078125"]);
+        expect([...fields(doc), off(), ...sheetSays(doc)]).toEqual(["500", "0.0078125", "Same as BTC/USD", "Create", "", false]);
+        // TYPED OVER, the proposal is the person's own figure: it stays when the first is changed, and the line says the distance.
+        await type(field(doc, "#m-q"), "0.008");
+        expect([...fields(doc), off()]).toEqual(["500", "0.008", "2.4% above BTC/USD"]);
+        await type(field(doc, "#m-b"), "600");
+        expect([...fields(doc), off(), doc.querySelector("#m-price")?.textContent]).toEqual(["600", "0.008", "14.67% below BTC/USD", "1 USD = 0.00001333 BTCMAIN"]);
+        // The other way: the first emptied and the second typed, the first is proposed. All of a token is all of it: nothing holds it to the other.
+        await type(field(doc, "#m-b"), "");
         await type(field(doc, "#m-q"), "0.5");
-        expect(fields(doc)).toEqual(["32000", "0.5"]);
+        expect([...fields(doc), off()]).toEqual(["32000", "0.5", "Same as BTC/USD"]);
+        await press(doc, "#m-bmax");
+        expect([...fields(doc), off()]).toEqual(["107000", "0.5", "70.09% below BTC/USD"]);
+        // (The summary under the fee's own box says the amounts, the prices and the shares, and not the fee a second time.)
+        const summary = [...doc.querySelectorAll("#m-funds > div > span")].map((e) => e.textContent).filter(Boolean);
+        expect(summary).toEqual(["Into the pool", "Price now", "Starting price", "You receive"]);
+        // What is sent is the two amounts as they stand.
+        const make = vi.spyOn(mockOf(), "create_market");
+        await press(doc, "#dlg #ok");
+        await until(() => !doc.querySelector("#dlg"));
+        expect(make.mock.calls.map((c) => c.slice(0, 5))).toEqual([[2, 3, 1_070_000_000n, 50_000_000n, 2500]]);
     });
 });
 

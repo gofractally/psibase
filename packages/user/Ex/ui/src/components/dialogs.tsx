@@ -6,7 +6,7 @@ import { type KeyboardEvent, type ReactNode, createContext, useContext, useEffec
 import type { Balance, MarginBalance, Market, Order, OrderExtra, PoolEntry, Quantity, Ratio, Receipt, Target, TokenInfo } from "../hooks";
 import { first } from "../lib/history";
 import { isShortName, shortFromHandle, shortName } from "../lib/names";
-import { amount as show, clean, fieldText, fixed, parseAmount, pct, pow10, priceDecimals, ratioNumber, typedStamp } from "../lib/num";
+import { amount as show, clean, fieldText, fixed, parseAmount, pct, pow10, priceDecimals, ratioNumber, trim, typedStamp } from "../lib/num";
 import { pairFill, sharesWorth } from "../lib/pool";
 import { baseFloor, fit, rank } from "../lib/price";
 import { useKept, useLive } from "../lib/use";
@@ -326,8 +326,11 @@ function AskAtOnce({ when }: { when: boolean }) {
  * from them both ways round, the fee, and the shares its maker receives (as many as the amount of the Token: the
  * exchange's rule for a pool's first shares).
  *
- * WHERE A POOL ALREADY PRICES THE PAIR (lib/pool.ts `pairFill`) the one amount follows from the other, live: the
- * amount typed last stays as typed, and the other is what the pool says it is worth now.
+ * WHERE A POOL ALREADY PRICES THE PAIR (lib/pool.ts `pairFill`) the one amount follows from the other, live. Shares
+ * against a token of their own pool: the amount typed last stays as typed, and the other is what the pool says it is
+ * worth now. The two tokens of a market there is: the other amount is PROPOSED at that market's price while nothing
+ * was typed in its field; typed over, both are the person's, and a line says how far the price they make is from
+ * that market's.
  */
 export function NewMarket({ shares, amount, close, balances, listed }: Pick<Common, "close" | "balances" | "listed"> & { shares?: { token: number; of: number }; amount?: string }) {
     const page = usePage(), { hooks } = page; // prettier-ignore
@@ -348,6 +351,8 @@ export function NewMarket({ shares, amount, close, balances, listed }: Pick<Comm
     const [bt, setB] = useState(amount ?? "");
     const [qt, setQ] = useState("");
     const [last, setLast] = useState<"b" | "q">("b");
+    // (Which of the two amounts the person typed: one that was emptied is theirs until they type in the other.)
+    const [own, setOwn] = useState({ b: true, q: false });
     const [fee, setFee] = useState("0.10");
     const [open, setOpen] = useState<"b" | "q" | null>(null);
     const T = (id: number) => tokens.find((t) => t.id === id);
@@ -378,18 +383,25 @@ export function NewMarket({ shares, amount, close, balances, listed }: Pick<Comm
 
     const fill = tb && tq && base !== quote ? pairFill(base, quote, page.markets) : null;
     const typedX = tb ? parseAmount(bt, tb.precision) : 0n, typedY = tq ? parseAmount(qt, tq.precision) : 0n; // prettier-ignore
-    const x = fill && last === "q" ? fill.toBase(typedY) : typedX, y = fill && last === "b" ? fill.toQuote(typedX) : typedY; // prettier-ignore
+    // THE PERSON'S OWN of the two amounts: of a locked pair one, the one typed last; else each they typed. The other
+    // is filled from it.
+    const lock = !!fill?.lock, mineB = lock ? last === "b" : own.b, mineQ = lock ? last === "q" : own.q; // prettier-ignore
+    const fillsB = !!fill && !mineB && mineQ, fillsQ = !!fill && !mineQ && mineB; // prettier-ignore
+    const x = fill && fillsB ? fill.toBase(typedY) : typedX, y = fill && fillsQ ? fill.toQuote(typedX) : typedY; // prettier-ignore
     // (nothing typed in the one is nothing in the other: `fieldText` writes no figure for none)
-    const btShown = fill && tb && last === "q" ? fieldText(x, tb.precision) : bt;
-    const qtShown = fill && tq && last === "b" ? fieldText(y, tq.precision) : qt;
-    const typeB = (v: string) => { setB(v); setLast("b"); }; // prettier-ignore
-    const typeQ = (v: string) => { setQ(v); setLast("q"); }; // prettier-ignore
-    // (All of the one, where the pool prices the pair: as much of it as what there is of the other covers.)
-    const allB = tb ? (v: string) => typeB(fill ? fieldText(min(available(base), fill.toBase(available(quote))), tb.precision) : v) : typeB;
-    const allQ = tq ? (v: string) => typeQ(fill ? fieldText(min(available(quote), fill.toQuote(available(base))), tq.precision) : v) : typeQ;
+    const btShown = fillsB && tb ? fieldText(x, tb.precision) : bt;
+    const qtShown = fillsQ && tq ? fieldText(y, tq.precision) : qt;
+    const typeB = (v: string) => { setB(v); setLast("b"); setOwn((o) => ({ b: true, q: o.q && qt !== "" })); }; // prettier-ignore
+    const typeQ = (v: string) => { setQ(v); setLast("q"); setOwn((o) => ({ b: o.b && bt !== "", q: true })); }; // prettier-ignore
+    // (All of the one, where the pair is locked to a pool: as much of it as what there is of the other covers.)
+    const allB = tb ? (v: string) => typeB(fill?.lock ? fieldText(min(available(base), fill.toBase(available(quote))), tb.precision) : v) : typeB;
+    const allQ = tq ? (v: string) => typeQ(fill?.lock ? fieldText(min(available(quote), fill.toQuote(available(base))), tq.precision) : v) : typeQ;
     // (Another token chosen: what the fields show is what was typed in them.)
     // (and the short name of the row is again the one its token offers)
     const pick = (k: "b" | "q", set: (id: number) => void) => (id: number) => { setB(btShown); setQ(qtShown); setNames((n) => ({ ...n, [k]: null })); set(id); }; // prettier-ignore
+    // HOW FAR THE PRICE THE PERSON MAKES IS FROM THE MARKET'S THERE IS (a proposal typed over), in parts per million of that market's.
+    const there = fill && !fill.lock && x > 0n && y > 0n ? fill.toQuote(x) : 0n;
+    const off = there > 0n ? Number(((y - there) * 1_000_000n) / there) : null;
 
     const exists = page.markets.some((m) => m.fee_ppm === feePpm && ((m.base.id === base && m.quote.id === quote) || (m.base.id === quote && m.quote.id === base)));
     const why = showWallet || asking ? null
@@ -438,7 +450,7 @@ export function NewMarket({ shares, amount, close, balances, listed }: Pick<Comm
                             {one && <div id="m-r-now"><span>Price now</span><b id="m-now">1 <Tok t={one.t} m={within} /> = {show(one.worth, one.in.precision, one.in.precision)} <Tok t={one.in} m={within} /></b></div>}
                             <div><span>Starting price</span><b id="m-price">{x > 0n && y > 0n ? <>1 <Tok t={tb} m={within} /> = {price(x, y, tb, tq)} <Tok t={tq} m={within} /></> : "—"}</b></div>
                             {x > 0n && y > 0n && <div><span /><b id="m-price2">1 <Tok t={tq} m={within} /> = {price(y, x, tq, tb)} <Tok t={tb} m={within} /></b></div>}
-                            <div><span>Fee</span><b id="m-feepct">{pct(feePpm)}</b></div>
+                            {fill && off !== null && <div><span /><b id="m-off">{Math.abs(off) < 50 ? "Same as" : `${trim(Math.abs(off) / 1e4, 2)}% ${off > 0 ? "above" : "below"}`} <Pair m={fill.market} /></b></div>}
                             <div><span>You receive</span><b id="m-shares">{x > 0n ? <>{show(x, tb.precision, tb.precision)} <span className="tok"><i className="coin two" aria-hidden="true"><Coin t={tb} depth={1} /><Coin t={tq} depth={1} /></i><span className="nm">{tokenLabel(tb, page.markets, within)}/{tokenLabel(tq, page.markets, within)} Pool</span></span></> : "—"}</b></div>
                         </div>
                     )}

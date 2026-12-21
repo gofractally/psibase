@@ -8,6 +8,7 @@
 //   ?index=behind | failed                        the person's own trades and payouts are not said until Refresh (the
 //                                                 exchange has not said them; the read of them did not come)
 //   ?markets=none                                 a network with no market yet
+//   ?markets=alike                                one market more that reads as the first does (BTC/USD) and is another
 //   ?stage2=on                                    margin, lending and stops (dummy data)
 //   ?show=position | risk                         (with stage2) something borrowed; near its limit
 //   ?scheme=dark | light                          the person's setting; absent: Auto (the device's)
@@ -25,7 +26,7 @@ const show = (query.get("show") ?? "") as Show;
 export const hooks = makeDummy({
     show,
     stage2: query.get("stage2") === "on",
-    markets: query.get("markets") === "none" ? "none" : undefined,
+    markets: query.get("markets") === "none" ? "none" : query.get("markets") === "alike" ? "alike" : undefined,
     scheme: scheme === "dark" || scheme === "light" ? (scheme as Scheme) : "auto",
     delay: 250,
     tick: pace(query.get("tick")),

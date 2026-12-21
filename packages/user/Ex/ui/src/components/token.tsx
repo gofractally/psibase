@@ -3,7 +3,8 @@
 // `tokenShown`). FULL, once on a page (the market's strip) and where a token is picked from a list: its coin, its name,
 // and THE HANDLE WRITTEN WHOLE. A short name too long for its place is cut with "…": it never makes its place wider
 // and never takes a second line. The whole of it, with the handle, shows under the pointer (the title) and at a press
-// on the token. THE COIN TURNS OVER to its issuer's picture: under the pointer, and at that same press.
+// on the token. THE COIN TURNS OVER to its issuer's picture: under the pointer, and at that same press. (On touch a
+// token is pressed over at least 44 px each way: the style sheet.)
 //
 // (The turning coin is the page's own here: the wallet's is not in this tree. It stands behind `Coin`, so that the
 // wallet's takes its place in one file.)
@@ -36,9 +37,17 @@ export function Coin({ t, depth = 0 }: { t: TokenInfo; depth?: number }) {
 
 /** A handle of more characters than this may break after its dots, hyphens, pluses and strokes; a shorter one stays whole. */
 const WHOLE = 20;
-/** A handle as it is written, whole, with the places a long one may break at. */
+/** The fewest characters that may stand alone at a handle's end: "…2027-a" goes to the next line together, never "a" by itself. */
+const TAIL = 4;
+/** The pieces a long handle may break between. */
+const pieces = (text: string): string[] => {
+    const parts = text.split(/(?<=[.+/-])/);
+    while (parts.length > 1 && parts[parts.length - 1].length < TAIL) parts.splice(-2, 2, parts[parts.length - 2] + parts[parts.length - 1]);
+    return parts;
+};
+/** A handle as it is written, whole, with the places a long one may break at. (Of two lines, the two are evened out: the style sheet.) */
 const Handle = ({ text, alone }: { text: string; alone?: boolean }) => (
-    <span className={alone ? "hd alone" : "hd"}>{text.length <= WHOLE ? text : text.split(/(?<=[.+/-])/).map((part, i) => <Fragment key={i}>{i > 0 && <wbr />}{part}</Fragment>)}</span>
+    <span className={alone ? "hd alone" : "hd"}>{text.length <= WHOLE ? text : pieces(text).map((part, i) => <Fragment key={i}>{i > 0 && <wbr />}{part}</Fragment>)}</span>
 ); // prettier-ignore
 
 /** What a press on a token is not: a press on the control the token stands in. */
