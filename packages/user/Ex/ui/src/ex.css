@@ -161,6 +161,14 @@ tr[data-mark]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 /* off: not its side's colour, and its words are the reason, to be read */
 #go:disabled{background:var(--chip);color:var(--ink2);cursor:not-allowed}
 #msg{margin:8px 12px 0;font-size:13px;color:var(--down-ink);min-height:18px}
+/* THE ORDER BUTTON IS ALWAYS IN VIEW. Where the form is taller than what is left of the window, the button (with
+   what it offers in place and the line under it) stays at the window's bottom edge and the form scrolls under it;
+   where the form fits, nothing is different. (The panel clips without being a scroller, so the window is what the
+   button sticks to.) */
+@supports (overflow:clip){
+  #form{overflow:clip}
+  #form .gobox{position:sticky;bottom:0;z-index:3;background:var(--panel);padding-bottom:12px;margin-bottom:-12px}
+}
 
 /* account */
 #account{grid-area:account;display:flex;flex-direction:column;max-height:380px}

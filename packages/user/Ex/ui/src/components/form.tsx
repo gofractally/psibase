@@ -443,9 +443,12 @@ export function OrderForm(props: {
                     </>
                 )}
             </div>
+            {/* (the button and its line: always in view, ex.css `.gobox`) */}
+            <div className="gobox" id="gobox">
             <button id="go" className={goClass} disabled={busy || off !== null} onClick={() => void submit()}>{off ?? (action === "trade" ? <>{buy ? "Buy " : "Sell "}<Tok t={market.base} m={market} /></> : action === "transfer" ? <>Transfer <Tok t={market.quote} m={market} /></> : goText)}</button>
             {/* (What a press was answered with; not what the button says itself by now. To somebody the button does not trade for, signed out or with nothing held, the minimums are said here and nothing of what they have.) */}
             <div id="msg" role="status" className={calmly(answered) ? "calm" : undefined}><Answer answer={answered} /></div>
+            </div>
         </section>
     ); // prettier-ignore
 }

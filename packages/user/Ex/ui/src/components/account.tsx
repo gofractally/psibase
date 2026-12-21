@@ -516,7 +516,8 @@ function History(props: { tail: Entry[]; /** The newest rows were answered. */ k
                                 <tr data-seq={String(e.seq)} data-final={String(e.final)} data-what={e.what}>
                                     <td className="dim">{shortStamp(e.time)}</td>
                                     <td className="wrap" style={{ textAlign: "left" }}><span className={"tag " + cls}>{what}</span>{(e.what === "PAYOUT" || line?.order) && e.order !== null && <> <span className="dim" data-order>#{String(e.order)}</span></>}</td>
-                                    <td className="hide-n wrap">{m ? <Pair m={m} /> : "—"}</td>
+                                    {/* (the market's column gives way: two long names are cut in it, and the table is never wider than its pane) */}
+                                    <td className="hide-n wrap tk">{m ? <Pair m={m} /> : "—"}</td>
                                     <td className="wrap">{amt}</td>
                                     <td className="hide-n" data-price>{price}</td>
                                     <td className="hide-n dim wrap">{fee}</td>
