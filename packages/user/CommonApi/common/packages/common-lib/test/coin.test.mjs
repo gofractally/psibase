@@ -116,6 +116,7 @@ const without = (object, key) => Object.fromEntries(Object.entries(object).filte
 const issuerOfMetal = (() => {
     const found = new Map();
     for (let i = 0; found.size < COIN_METALS.length; i++) {
+        assert.ok(i < 5000, "an issuer for every metal");
         const metal = tokenCoin(`mint-${i}`, "x").recipe.ring.metal;
         if (!found.has(metal)) found.set(metal, `mint-${i}`);
     }
@@ -446,6 +447,7 @@ test("what a row does not show is not drawn there: the marks, and the second of 
     const byFace = new Map();
     let pair;
     for (let i = 0; !pair; i++) {
+        assert.ok(i < 5000, "two tokens whose faces differ in the marks alone");
         const face = tokenCoin("mybank", `token-${i}`).recipe.face;
         const rest = JSON.stringify(without(face, "marks"));
         if (byFace.has(rest) && byFace.get(rest).marks !== face.marks) pair = [byFace.get(rest).name, `token-${i}`];
@@ -459,6 +461,7 @@ test("what a row does not show is not drawn there: the marks, and the second of 
     const rings = new Map();
     let eight;
     for (let i = 0; !eight; i++) {
+        assert.ok(i < 100000, "issuers whose rings differ in the pattern alone, one for each pattern");
         const ring = tokenCoin(`mint-${i}`, "x").recipe.ring;
         const rest = JSON.stringify(without(ring, "edge"));
         if (!rings.has(rest)) rings.set(rest, new Map());
