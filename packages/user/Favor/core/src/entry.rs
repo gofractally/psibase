@@ -79,6 +79,13 @@ pub struct Told {
 /// What an entry of `kind` says, from what its receipt holds: who it
 /// reached the owner from (`incoming`) and how much (`received`), who it
 /// went on to (`outgoing`) and how much (`sent`).
+///
+/// THE ONE A FAVOR WAS SHOWN TO (who recorded it, or the newcomer of an
+/// invite) has no `incoming` (no tie brought the favor), THE FAVOR'S SIZE
+/// as `received`, and as `sent` what was put on their side: the favor
+/// and what those on the way keep. So the favor's size is `received`
+/// for them as it is for the one who showed it, and what was kept on the
+/// way is `sent - received`.
 #[cfg(feature = "chain")]
 pub fn told(
     kind: Kind,
@@ -88,15 +95,18 @@ pub fn told(
     sent: u64,
 ) -> Told {
     let (peer, amount) = match kind {
-        Kind::ShownToYou | Kind::InviteShownToYou => (outgoing, sent),
+        // The one a favor was shown to has its size as what reached
+        // them, and what was put on their side as what went on.
+        Kind::ShownToYou | Kind::InviteShownToYou => (outgoing, received),
         Kind::PassedOn => (None, sent),
         Kind::Other => (incoming.or(outgoing), received.max(sent)),
         _ => (incoming, received),
     };
-    let earned = if received > 0 && sent > 0 {
-        received.saturating_sub(sent)
-    } else {
-        0
+    // Only one a favor went by way of keeps a part of it. (The one who
+    // recorded it has both figures too, and kept nothing.)
+    let earned = match kind {
+        Kind::PassedOn | Kind::Other if received > 0 && sent > 0 => received.saturating_sub(sent),
+        _ => 0,
     };
     Told {
         peer,
@@ -136,8 +146,16 @@ mod tests {
     #[test]
     fn an_entry_is_about_the_other_end_and_one_who_passes_on_keeps_the_difference() {
         let (a, b) = (Some(AccountNumber::new(1)), Some(AccountNumber::new(2)));
-        let said = told(Kind::ShownToYou, None, b, 0, 150);
+        // The one who recorded it: the favor's size, though more was put
+        // on their side (others kept 3 on the way), and they kept nothing.
+        let said = told(Kind::ShownToYou, None, b, 150, 153);
         assert_eq!((said.peer, said.amount, said.earned), (b, 150, 0));
+        let said = told(Kind::ShownToYou, None, b, 150, 150);
+        assert_eq!((said.peer, said.amount, said.earned), (b, 150, 0));
+        let said = told(Kind::InviteShownToYou, None, b, 200, 200);
+        assert_eq!((said.peer, said.amount, said.earned), (b, 200, 0));
+        let said = told(Kind::InviteShownByYou, a, None, 200, 0);
+        assert_eq!((said.peer, said.amount, said.earned), (a, 200, 0));
         let said = told(Kind::ShownByYou, a, None, 150, 0);
         assert_eq!((said.peer, said.amount, said.earned), (a, 150, 0));
         let said = told(Kind::PassedOn, a, b, 101, 100);

@@ -95,6 +95,9 @@ pub struct Entry {
     /// Who it reached the account from, and who it went on to.
     pub incoming: Option<AccountNumber>,
     pub outgoing: Option<AccountNumber>,
+    /// What reached the account, and what went on from it. Of a favor
+    /// shown to the account (it recorded it, or is an invite's newcomer):
+    /// the favor's size, and what was put on its side.
     pub received: u64,
     pub sent: u64,
     pub memo: String,
@@ -756,7 +759,10 @@ impl State {
                     unit: unit.0,
                     incoming: (!came).then_some(*newcomer),
                     outgoing: came.then_some(*inviter),
-                    received: if came { 0 } else { *shown },
+                    // (As the service's two records of it: the favor's
+                    // size reached both, and it was put on the
+                    // newcomer's side.)
+                    received: *shown,
                     sent: if came { *shown } else { 0 },
                     memo: String::new(),
                     time: seconds(*time),
@@ -920,6 +926,71 @@ mod tests {
         // The same entry is never held twice.
         assert!(!s.apply(Part::History, &recorded(5, None, None), 13));
         assert_eq!(s.history.len(), 1);
+    }
+
+    /// The one who records a favor is told its size as `received`, with
+    /// no `from`: it is their history's, and no tie moves by it. What
+    /// moves is `sent`, on the tie with the neighbour it went on to.
+    #[test]
+    fn the_favors_size_told_to_the_one_who_recorded_it_moves_no_tie() {
+        let mut s = held(10);
+        s.hears(&extended(ME, BOB, 500, 0), 11);
+        s.hears(&extended(ME, CAROL, 500, 0), 11);
+        // A favor of 100 that carol showed the account, by way of bob:
+        // 103 was put on the account's side, with bob.
+        let mut said = recorded(5, None, Some((BOB, 103)));
+        if let FavorUi::Recorded {
+            received, payee, ..
+        } = &mut said
+        {
+            (*received, *payee) = (100, Some(CAROL));
+        }
+        assert!(s.hears(&said, 12));
+        assert_eq!(s.ties[&(USD, BOB.value)].standing, -103);
+        assert_eq!(s.ties[&(USD, CAROL.value)].standing, 0);
+        assert_eq!(s.ties.len(), 2);
+        let entry = &s.history[0];
+        assert_eq!((entry.id, entry.kind), (5, Kind::ShownToYou));
+        assert_eq!((entry.incoming, entry.outgoing), (None, Some(CAROL)));
+        assert_eq!((entry.received, entry.sent), (100, 103));
+        // Its telling: the favor's size, and nothing kept by the account.
+        let told = favor_core::entry::told(
+            entry.kind,
+            entry.incoming,
+            entry.outgoing,
+            entry.received,
+            entry.sent,
+        );
+        assert_eq!((told.peer, told.amount, told.earned), (Some(CAROL), 100, 0));
+    }
+
+    /// An invite's favor is the entry of two histories, each as the
+    /// service's record of it is: the newcomer's has the favor's size as
+    /// what reached them and as what was put on their side.
+    #[test]
+    fn an_invites_entry_is_the_records_for_the_newcomer_and_for_the_inviter() {
+        let invited = |newcomer, inviter| FavorUi::Invited {
+            id: 3,
+            unit: Unit(USD),
+            time: 1_800_000_000,
+            newcomer,
+            inviter,
+            amount: 200,
+        };
+        let mut s = held(10);
+        assert!(s.hears(&invited(ME, BOB), 11));
+        let entry = &s.history[0];
+        assert_eq!(entry.kind, Kind::InviteShownToYou);
+        assert_eq!((entry.incoming, entry.outgoing), (None, Some(BOB)));
+        assert_eq!((entry.received, entry.sent), (200, 200));
+        let mut s = held(10);
+        assert!(s.hears(&invited(BOB, ME), 11));
+        let entry = &s.history[0];
+        assert_eq!(entry.kind, Kind::InviteShownByYou);
+        assert_eq!((entry.incoming, entry.outgoing), (Some(BOB), None));
+        assert_eq!((entry.received, entry.sent), (200, 0));
+        // It moves nothing: no tie is held, and none begins.
+        assert!(s.ties.is_empty());
     }
 
     #[test]

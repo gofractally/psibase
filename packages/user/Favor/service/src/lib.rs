@@ -622,7 +622,18 @@ pub mod service {
                     } else {
                         outgoing.map(|t| t.to)
                     },
-                    received: incoming.map_or(0, |t| t.amount),
+                    // THE ONE WHO RECORDS HAS THE FAVOR'S SIZE as what
+                    // reached them (the favor did; no tie brought it:
+                    // `incoming` is none), and as what went on from them
+                    // what was put on their side: the favor and what
+                    // those on the way keep. Everybody else has what
+                    // moved on the tie it reached them by, and on the
+                    // tie it went on by.
+                    received: if owner == sender {
+                        amount
+                    } else {
+                        incoming.map_or(0, |t| t.amount)
+                    },
                     sent: outgoing.map_or(0, |t| t.amount),
                     memo: if owner == sender || owner == payee {
                         memo.clone()
@@ -647,7 +658,13 @@ pub mod service {
                 unit,
                 time,
                 from: incoming.map(|t| t.from),
-                received: incoming.map_or(0, |t| t.amount),
+                // (As the receipt above: the one who records is told the
+                // favor's size, which they typed themselves.)
+                received: if owner == sender {
+                    amount
+                } else {
+                    incoming.map_or(0, |t| t.amount)
+                },
                 to: outgoing.map(|t| t.to),
                 sent: outgoing.map_or(0, |t| t.amount),
                 payer: (owner == payee).then_some(sender),
@@ -789,7 +806,11 @@ pub mod service {
                     unit,
                     incoming: (owner == inviter).then_some(newcomer),
                     outgoing: (owner == newcomer).then_some(inviter),
-                    received: if owner == inviter { amount } else { 0 },
+                    // As `pay` writes the two: the one the favor was
+                    // shown to (the newcomer) has its size as what
+                    // reached it and, as what went on, what was put on
+                    // its side: here the same, nobody is in between.
+                    received: amount,
                     sent: if owner == newcomer { amount } else { 0 },
                     memo: String::new(),
                     time,

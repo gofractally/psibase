@@ -73,7 +73,13 @@ pub mod tables {
         pub unit: Unit,
         pub incoming: Option<AccountNumber>,
         pub outgoing: Option<AccountNumber>,
-        /// In the unit's smallest steps, as every amount is.
+        /// In the unit's smallest steps, as every amount is. What moved
+        /// on the tie the favor reached `owner` by (`incoming`), and on the
+        /// tie it went on by (`outgoing`). THE RECORD OF THE ONE A FAVOR
+        /// WAS SHOWN TO has no tie it was reached by (kind 1, who recorded
+        /// the favor; kind 6, a newcomer's inviter's favor). Its
+        /// `received` is the favor's size, and its `sent` what was put on
+        /// its side: the favor and what those on the way kept.
         pub received: u64,
         pub sent: u64,
         #[psio(max = 256)]

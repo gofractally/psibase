@@ -90,7 +90,10 @@ pub struct Told {
     /// on (it has two: `from` and `to`).
     pub peer: Option<AccountNumber>,
     /// The size of the favor the entry is about: what was shown, passed
-    /// on, or returned.
+    /// on, or returned. The same for both whom a favor is about: the one
+    /// who recorded it reads the favor's size, not what was put on their
+    /// side (that is the receipt's `sent`: the favor and what those on the
+    /// way kept).
     pub amount: u64,
     /// What you kept of a favor you passed on.
     pub earned: u64,
@@ -295,21 +298,38 @@ mod tests {
     fn an_entry_names_the_other_person_and_the_favors_size() {
         let bob = Some(account!("bob"));
         // As `pay` writes them: the one who records, the one shown to, one in between.
+        // The one who records has the favor's size as what reached them
+        // and, as what went on, what was put on their side: the favor and
+        // what those on the way kept. The favor's size is the favor's, for
+        // both whom the record is about; nothing was kept BY the recorder.
         assert_eq!(
             told(&receipt(
                 Kind::ShownToYou,
                 None,
                 Some("bob"),
-                0,
+                100,
                 103,
                 "lunch"
             )),
             Told {
                 kind: Kind::ShownToYou,
                 peer: bob,
-                amount: 103,
+                amount: 100,
                 earned: 0
             }
+        );
+        // Nobody on the way kept anything: the two are the same.
+        assert_eq!(
+            told(&receipt(
+                Kind::ShownToYou,
+                None,
+                Some("bob"),
+                100,
+                100,
+                "lunch"
+            ))
+            .amount,
+            100
         );
         assert_eq!(
             told(&receipt(
@@ -368,7 +388,7 @@ mod tests {
                 Kind::InviteShownToYou,
                 None,
                 Some("bob"),
-                0,
+                200,
                 200,
                 ""
             )),
@@ -404,7 +424,7 @@ mod tests {
         // invite's entry, on either side.
         let words = "Invite: fuel and welcome gift";
         assert_eq!(
-            told(&receipt(Kind::ShownToYou, None, Some("bob"), 0, 7, words)).kind,
+            told(&receipt(Kind::ShownToYou, None, Some("bob"), 7, 7, words)).kind,
             Kind::ShownToYou
         );
         assert_eq!(

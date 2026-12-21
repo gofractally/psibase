@@ -271,7 +271,8 @@ fn a_favor_recorded_directly_tells_each_of_the_two_its_own_part() {
                     unit: USD,
                     time,
                     from: None,
-                    received: 0,
+                    // (The favor's size, which A typed: no tie brought it.)
+                    received: 3 * S,
                     to: Some(B),
                     sent: 3 * S,
                     payer: None,
@@ -371,7 +372,10 @@ fn a_favor_by_way_of_others_tells_each_account_only_its_own_part() {
         } => (*from, *received, *to, *sent),
         _ => unreachable!(),
     };
-    assert_eq!(leg(0), (None, 0, Some(users[1]), q.total));
+    // The one who recorded it is told the favor's size, which they typed,
+    // beside what was put on their side: no tie brought it to them.
+    assert_eq!(leg(0), (None, S, Some(users[1]), q.total));
+    assert!(q.total > S, "those on the way keep a part");
     assert_eq!(leg(7), (Some(users[6]), S, None, 0));
     for i in 1..7 {
         let (from, received, to, sent) = leg(i);

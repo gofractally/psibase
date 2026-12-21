@@ -14,7 +14,7 @@
 //! its letters, its name, and its PLACES, the number of decimal places its
 //! smallest step is of it. An amount is always a whole number of a unit's
 //! smallest steps (cents of `USD`, yen of `JPY`, satoshis of `BTC`); the
-//! places are how that number is written for a person ([`shown`]) and how
+//! places are how that number is written for a person ([`written`]) and how
 //! what a person typed becomes that number ([`typed`]). Nothing on the
 //! chain ever looks at them: the service links only the codes ([`CODES`]).
 //!
@@ -145,20 +145,74 @@ pub fn row(unit: Unit) -> Option<&'static UnitRow> {
         .map(|at| &UNITS[at])
 }
 
-/// An amount as a person reads it: `amount` smallest steps of a unit that
-/// has `places` decimal places. A whole number of the unit is written
-/// without a fraction (`200`), anything else with all of the unit's
-/// places (`1.50`, `0.00100000`): exact, and never rounded. The unit's
-/// letters are not part of it.
+/// An amount as a person reads it: `steps` smallest steps of the unit
+/// whose row is `row` ([`row`] gives a unit's). This is how an amount is
+/// written EVERYWHERE, in Favor and in any app that says an amount of one
+/// of these units, so that it reads the same in each.
+///
+/// ONE RULE: at least two decimal places where the unit has two or more;
+/// all of the unit's places where it has fewer; and beyond that no
+/// trailing zeros. Exact, and never rounded: every digit that is not a
+/// trailing zero is written. No separator of thousands, no sign, and the
+/// unit's letters are not part of it (they are `row.letters`). [`typed`]
+/// reads back what this writes.
+///
+/// | unit (places) | steps | written |
+/// |---|---|---|
+/// | `USD` (2) | 3000 | `30.00` |
+/// | `USD` (2) | 1950 | `19.50` |
+/// | `USD` (2) | 1 | `0.01` |
+/// | `USD` (2) | 0 | `0.00` |
+/// | `HOUR` (2) | 150 | `1.50` |
+/// | `PSI` (4) | 2000000 | `200.00` |
+/// | `PSI` (4) | 12345 | `1.2345` |
+/// | `PSI` (4) | 15000 | `1.50` |
+/// | `XAU` (4) | 10010 | `1.001` |
+/// | `BTC` (8) | 100000 | `0.001` |
+/// | `BTC` (8) | 100000000 | `1.00` |
+/// | `BTC` (8) | 1 | `0.00000001` |
+/// | `ETH` (9) | 1500000000 | `1.50` |
+/// | `ETH` (9) | 1 | `0.000000001` |
+/// | `KWD` (3) | 1500 | `1.50` |
+/// | `KWD` (3) | 1 | `0.001` |
+/// | `JPY` (0) | 7 | `7` |
+/// | `JPY` (0) | 12345 | `12345` |
+/// | `ETH` (9) | 18446744073709551615 | `18446744073.709551615` |
+///
+/// ```
+/// use favor_core::{row, written, BTC, JPY, PSI, USD};
+/// assert_eq!(written(row(USD).unwrap(), 1_950), "19.50");
+/// assert_eq!(written(row(PSI).unwrap(), 2_000_000), "200.00");
+/// assert_eq!(written(row(BTC).unwrap(), 100_000), "0.001");
+/// assert_eq!(written(row(JPY).unwrap(), 7), "7");
+/// ```
+///
+/// It needs nothing of the chain: a client plugin and a terminal view
+/// link it as it is.
+pub fn written(row: &UnitRow, steps: u64) -> String {
+    shown(steps, row.places)
+}
+
+/// [`written`]'s rule for one who holds a unit's places and not its row
+/// (a view is given the units by the plugin): `amount` smallest steps of
+/// a unit that has `places` decimal places. The same ONE RULE: at least
+/// two decimal places where the unit has two or more (`30.00`, `19.50`,
+/// `200.00`), all of the unit's places where it has fewer (`7`, `1.5`),
+/// and beyond that no trailing zeros (`1.2345`, `0.001`). Exact, and
+/// never rounded. [`typed`] reads back what this writes.
 pub fn shown(amount: u64, places: u8) -> String {
     let places = places.min(MAX_PLACES);
+    if places == 0 {
+        return amount.to_string();
+    }
     let step = 10u64.pow(u32::from(places));
     let (whole, part) = (amount / step, amount % step);
-    if part == 0 {
-        whole.to_string()
-    } else {
-        format!("{whole}.{part:0width$}", width = usize::from(places))
+    let mut digits = format!("{part:0width$}", width = usize::from(places));
+    let least = usize::from(places.min(2));
+    while digits.len() > least && digits.ends_with('0') {
+        digits.pop();
     }
+    format!("{whole}.{digits}")
 }
 
 /// The amount a person typed, as a whole number of the smallest steps of
@@ -310,24 +364,75 @@ mod tests {
     }
 
     #[test]
-    fn an_amount_is_shown_with_its_units_places_and_never_rounded() {
-        // No places (JPY), two (USD), three (KWD), four (an ounce of
-        // gold), eight (BTC), nine (ETH): the smallest step of each.
-        assert_eq!(shown(1, 0), "1");
+    fn an_amount_is_shown_by_one_rule_and_never_rounded() {
+        // ONE RULE: at least two decimal places where the unit has two or
+        // more, all of the unit's places where it has fewer; beyond that
+        // no trailing zeros.
+        // Two places (USD).
+        assert_eq!(shown(3_000, 2), "30.00");
+        assert_eq!(shown(1_950, 2), "19.50");
+        assert_eq!(shown(10_000, 2), "100.00");
+        assert_eq!(shown(0, 2), "0.00");
         assert_eq!(shown(1, 2), "0.01");
-        assert_eq!(shown(1, 3), "0.001");
+        assert_eq!(shown(150, 2), "1.50");
+        // Four (PSI, an ounce of gold).
+        assert_eq!(shown(2_000_000, 4), "200.00");
+        assert_eq!(shown(12_345, 4), "1.2345");
+        assert_eq!(shown(15_000, 4), "1.50");
+        assert_eq!(shown(10_010, 4), "1.001");
         assert_eq!(shown(1, 4), "0.0001");
+        // Eight (BTC), nine (ETH), three (KWD).
+        assert_eq!(shown(100_000, 8), "0.001");
+        assert_eq!(shown(100_000_000, 8), "1.00");
+        assert_eq!(shown(20_000_000_000, 8), "200.00");
         assert_eq!(shown(1, 8), "0.00000001");
         assert_eq!(shown(1, 9), "0.000000001");
-        // A whole number of the unit has no fraction; anything else has
-        // all of the unit's places.
-        assert_eq!(shown(0, 2), "0");
-        assert_eq!(shown(20_000, 2), "200");
-        assert_eq!(shown(150, 2), "1.50");
-        assert_eq!(shown(1_500, 3), "1.500");
-        assert_eq!(shown(20_000_000_000, 8), "200");
-        assert_eq!(shown(100_000, 8), "0.00100000");
+        assert_eq!(shown(1_500_000_000, 9), "1.50");
+        assert_eq!(shown(1_500, 3), "1.50");
+        assert_eq!(shown(1, 3), "0.001");
+        // Fewer than two places: all the unit has. None (JPY): no point.
+        assert_eq!(shown(7, 0), "7");
+        assert_eq!(shown(1, 0), "1");
         assert_eq!(shown(12_345, 0), "12345");
+        assert_eq!(shown(15, 1), "1.5");
+        assert_eq!(shown(10, 1), "1.0");
+        // Never rounded: every digit that is not a trailing zero is kept.
+        assert_eq!(shown(u64::MAX, 9), "18446744073.709551615");
+        assert_eq!(shown(u64::MAX, 2), "184467440737095516.15");
+        assert_eq!(shown(u64::MAX, 0), "18446744073709551615");
+    }
+
+    #[test]
+    fn an_amount_of_a_unit_is_written_by_the_one_rule_from_its_row() {
+        let of = |unit: Unit, steps: u64| written(row(unit).unwrap(), steps);
+        // The vectors of `written`'s doc comment, each by its unit.
+        assert_eq!(of(USD, 3_000), "30.00");
+        assert_eq!(of(USD, 1_950), "19.50");
+        assert_eq!(of(USD, 1), "0.01");
+        assert_eq!(of(USD, 0), "0.00");
+        assert_eq!(of(HOUR, 150), "1.50");
+        assert_eq!(of(PSI, 2_000_000), "200.00");
+        assert_eq!(of(PSI, 12_345), "1.2345");
+        assert_eq!(of(PSI, 15_000), "1.50");
+        assert_eq!(of(XAU, 10_010), "1.001");
+        assert_eq!(of(BTC, 100_000), "0.001");
+        assert_eq!(of(BTC, 100_000_000), "1.00");
+        assert_eq!(of(BTC, 1), "0.00000001");
+        assert_eq!(of(ETH, 1_500_000_000), "1.50");
+        assert_eq!(of(ETH, 1), "0.000000001");
+        assert_eq!(of(Unit(414), 1_500), "1.50");
+        assert_eq!(of(Unit(414), 1), "0.001");
+        assert_eq!(of(JPY, 7), "7");
+        assert_eq!(of(JPY, 12_345), "12345");
+        assert_eq!(of(ETH, u64::MAX), "18446744073.709551615");
+        // It is `shown` with the row's places, for every unit: one rule,
+        // and `typed` reads back what it writes.
+        for row in UNITS {
+            for steps in [0, 1, 99, 100, 101, 1_950, 12_345, 100_000_000, u64::MAX] {
+                assert_eq!(written(row, steps), shown(steps, row.places));
+                assert_eq!(typed(&written(row, steps), row.places), Some(steps));
+            }
+        }
     }
 
     #[test]

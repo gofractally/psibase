@@ -39,9 +39,13 @@
 //! reader replaces what it holds of that tie, or begins to hold it, and
 //! applying it twice changes nothing. `Recorded` and `Returned` carry
 //! WHAT MOVED: a reader adds it to the tie it holds and drops it for a
-//! tie it does not hold. `Invited` moves nothing (the `Extended` before
-//! it already carries the tie as the invite left it): it is the entry of
-//! the two histories. No event makes a reader ask the node anything.
+//! tie it does not hold. (Of a `Recorded`, what moved is `received` on
+//! the tie with `from` and `sent` on the tie with `to`. The one who
+//! recorded the favor has no `from`: their `received` is the favor's
+//! size, for their history, and moves no tie.) `Invited` moves nothing
+//! (the `Extended` before it already carries the tie as the invite left
+//! it): it is the entry of the two histories. No event makes a reader
+//! ask the node anything.
 
 use crate::Unit;
 use psibase::AccountNumber;
@@ -102,11 +106,18 @@ pub enum FavorUi {
     /// `account` alone; one for each account on the way.
     ///
     /// `from` and `received`: the neighbour it reached `account` from
-    /// and how much (`account` showed `from` that much more favor); none
-    /// and 0 for the one who recorded it. `to` and `sent`: the neighbour
-    /// it went on to and how much (`to` showed `account` that much more);
-    /// none and 0 for the one it was for. What one who passed it on kept
-    /// is `received - sent`.
+    /// and how much (`account` showed `from` that much more favor). `to`
+    /// and `sent`: the neighbour it went on to and how much (`to` showed
+    /// `account` that much more); none and 0 for the one it was for.
+    /// What one who passed it on kept is `received - sent`.
+    ///
+    /// THE ONE WHO RECORDED IT has no `from` (no tie brought the favor
+    /// to them) and THE FAVOR'S SIZE as `received`: the amount they
+    /// typed themselves, so nobody is told anything new. Their `sent` is
+    /// what was put on their side, the favor and what those on the way
+    /// keep: `sent - received` was kept on the way. Their `received`
+    /// moves no tie; it is what their history entry calls the favor, as
+    /// the entry of the one it was for does.
     ///
     /// Only the two ends are told more. The one who recorded it: `payee`
     /// (whom they named) and `note` (theirs). The one it was for:
@@ -147,7 +158,9 @@ pub enum FavorUi {
     /// `amount` (the fuel and the welcome gift the account began with).
     /// To `newcomer` and `inviter`. It is the entry of the two
     /// histories and MOVES NOTHING: the [`FavorUi::Extended`] emitted
-    /// before it carries the tie as the invite left it.
+    /// before it carries the tie as the invite left it. (The newcomer's
+    /// entry has `amount` as the favor's size and as what was put on
+    /// their side: nobody is on the way of an invite's favor.)
     #[bit(3)]
     Invited {
         id: u64,
