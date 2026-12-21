@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 
-import { account, clientPlugin, dock, onlyInHome } from "@psibase/common-lib";
+import { account, appAddressInDock, clientPlugin, dock, dockOrigin, onlyInHome } from "@psibase/common-lib";
 
 import { AccountMenu } from "@shared/components/account-menu";
 import { ThemeProvider } from "@shared/components/theme-provider";
@@ -12,7 +12,7 @@ import { Toaster } from "@shared/shadcn/ui/sonner";
 import "@shared/styles/globals.css";
 
 import { type Plugin, relayOf } from "@/lib/relay";
-import { routeOf } from "@/lib/routes";
+import { APPROVE, routeOf } from "@/lib/routes";
 import { browserExchange, dockExchange } from "@/lib/windows";
 import * as W from "@/lib/words";
 
@@ -22,9 +22,11 @@ import { AddNetwork, NetworkPage, Networks, useUser } from "./pages";
 // the top of its tab this page hands the tab to Home, open at the same place, and does nothing else: no plugin is
 // made, nothing is drawn, nobody is asked.
 //
-// THE APPROVAL SHEET TOO (approve.html, which loads this same file): Home frames it over
-// the app that asked, and nothing sends a tab to it any more, so at the top of a tab it is a page at its own address
-// like the others.
+// THE APPROVAL SHEET (approve.html, which loads this same file: ./lib/routes.ts `APPROVE`) IS NOT A PLACE IN THE APP.
+// Home shows it, in a frame over the app that asked, and nothing sends a tab to it any more: opened at the top of a
+// tab it starts nothing, and the tab goes to Home with the app's FRONT PAGE (the last lines of this file). Its own
+// address is not handed on: Home would open it in the app's own frame, for a request nobody is asking, and keep it
+// as the app's last place.
 const start = () => {
     // This page's own app's client plugin: nothing here names a service.
     const framed = window.top !== window;
@@ -86,4 +88,7 @@ const start = () => {
     );
 };
 
-if (!onlyInHome()) start();
+if (window.location.pathname === APPROVE) {
+    if (window.top !== window) start();
+    else if (dockOrigin(window.location)) window.location.replace(appAddressInDock("/", "", window.location));
+} else if (!onlyInHome()) start();

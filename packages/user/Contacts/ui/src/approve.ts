@@ -9,7 +9,7 @@
 // nothing: in the dock the dock takes this page away and the asking app's
 // call goes on; on this app's own host the host sends the person back to
 // the app that asked.
-import { type ClientPluginState, onlyInHome } from "@psibase/common-lib";
+import { type ClientPluginState, appAddressInDock, dockOrigin } from "@psibase/common-lib";
 
 import { livePlugin } from "@/lib/live";
 import { type Asking, type Contact, ROWS, type Stop, watchRows } from "@/lib/plugin";
@@ -18,10 +18,11 @@ import { why } from "@/lib/words";
 
 import { identiconElement } from "./identicon";
 
-// THE SHEET IS USED IN HOME, NEVER AT ITS OWN ADDRESS (common-lib `onlyInHome`, the one hand-over every app makes):
-// Home frames it over the app that asked, and nothing sends a tab to it any more. Opened at the top of a tab it
-// hands the tab to Home at the same place and does nothing else: no plugin is made, nothing is drawn, nobody is
-// asked. (What follows is the page as it was, inside `start`.)
+// THE SHEET IS SHOWN BY HOME, in a frame over the app that asked, and nothing sends a tab to it any more. IT IS NOT
+// A PLACE IN THE APP: opened at the top of a tab it starts nothing and draws nothing, and the tab goes to Home with
+// the app's FRONT PAGE (the last lines of this file). The sheet's own address is not handed on: Home would open it in
+// the app's own frame, for a request nobody is asking, and keep it as the app's last place. (What follows is the
+// page as it was, inside `start`.)
 const start = () => {
     const plugin = livePlugin();
     const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -205,4 +206,5 @@ const start = () => {
     });
 };
 
-if (!onlyInHome()) start();
+if (window.top !== window) start();
+else if (dockOrigin(window.location)) window.location.replace(appAddressInDock("/", "", window.location));

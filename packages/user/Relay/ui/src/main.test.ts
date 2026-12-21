@@ -34,11 +34,22 @@ describe("Networks is used in Home, never at its own address", () => {
     });
 });
 
-describe("the approval sheet (approve.html) is used in Home too, never at its own address", () => {
-    it("AT ITS OWN ADDRESS, THE TOP OF A TAB, nothing starts, and the tab is handed to Home at the same place, its query and what follows # kept", () => {
-        const page = load("https://relay.net.example:8443/approve.html?request=7&user=alice#asked", false);
+// (The sheet is not a place in the app: at the top of a tab the tab goes to Home with the app's FRONT PAGE, and no
+// request, account or fragment is carried. Home would otherwise open the sheet in the app's own frame, for a request
+// nobody is asking, and keep it as the app's last place.)
+describe("the approval sheet (approve.html) is shown by Home, never at the top of a tab", () => {
+    it("AT THE TOP OF A TAB nothing starts, and the tab is handed to Home with the app's front page: no request, no account, nothing after #", () => {
+        for (const own of ["/approve.html?request=7&user=alice", "/approve.html", "/approve.html?request=7&user=alice#asked"]) {
+            const page = load(`https://relay.net.example:8443${own}`, false);
+            expect(page.started, own).toEqual([]);
+            expect(page.went, own).toEqual(["https://home.net.example:8443/@relay/"]);
+        }
+    });
+
+    it("on a host with no network above it there is no Home: nothing starts, and the tab stays", () => {
+        const page = load("https://localhost:8443/approve.html?request=7", false);
         expect(page.started).toEqual([]);
-        expect(page.went).toEqual(["https://home.net.example:8443/@relay/approve.html?request=7&user=alice#asked"]);
+        expect(page.went).toEqual([]);
     });
 
     it("IN HOME'S FRAME the tab goes nowhere and the sheet starts: its plugin is made and the sheet is drawn", () => {

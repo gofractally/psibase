@@ -4,7 +4,9 @@
 // The entry (a page's `main.tsx`, `welcome.ts`, a plain site's script) is run once, top to bottom, where:
 //   - the window is played: this address, and either the top of its tab or a frame of another page;
 //   - `onlyInHome` is the library's OWN (common-lib src/dock.ts), asked of that played window: where the tab is
-//     sent is what the library sends it to, and a page that does not ask it is sent nowhere;
+//     sent is what the library sends it to, and a page that does not ask it is sent nowhere; so are the library's
+//     two answers on where Home is (`dockOrigin`, `appAddressInDock`: pure, of the address they are given), for an
+//     entry that sends the tab to another place in Home than its own (an approval sheet: the app's front page);
 //   - everything else the entry imports is played, and so are the document, `fetch` and the browser's stores:
 //     every CALL into any of them, and everything set on them, is written down in `started`, in order.
 // So `started` is what the entry itself did as it loaded: a plugin made, a root rendered, an element looked up, a
@@ -16,7 +18,7 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-import { onlyInHome } from "./user/CommonApi/common/packages/common-lib/src/dock.ts";
+import { appAddressInDock, dockOrigin, onlyInHome } from "./user/CommonApi/common/packages/common-lib/src/dock.ts";
 
 /** Imports that are not the page starting: the picture's own building blocks, and styles. */
 const QUIET = /^(react|react\/jsx-runtime)$|\.css$/;
@@ -82,7 +84,8 @@ export const entryAtLoad = ({ file, address, framed, ts, real = {} }) => {
     const library = new Proxy(
         {},
         {
-            get: (_, key) => (key === "__esModule" ? true : key === "onlyInHome" ? () => onlyInHome(/** @type {any} */ (window)) : played(String(key))),
+            get: (_, key) =>
+                key === "__esModule" ? true : key === "onlyInHome" ? () => onlyInHome(/** @type {any} */ (window)) : key === "dockOrigin" ? dockOrigin : key === "appAddressInDock" ? appAddressInDock : played(String(key)),
         },
     );
     const require = (/** @type {string} */ from) => (from in real ? real[from] : LIBRARY.test(from) ? library : played(from, QUIET.test(from)));

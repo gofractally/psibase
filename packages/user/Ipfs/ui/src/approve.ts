@@ -5,7 +5,7 @@
 // (`grant_answer`). Then it does nothing: the plugin tells the host the
 // request is decided, and in the dock the dock takes this frame away.
 // What it says and the amounts it takes are in ./lib/approve.ts.
-import { type ClientPluginState, account, clientPlugin, onlyInHome } from "@psibase/common-lib";
+import { type ClientPluginState, account, appAddressInDock, clientPlugin, dockOrigin } from "@psibase/common-lib";
 
 import { isUnit } from "./lib/apps";
 import { type Words, alsoWords, answeredWords, asked as askedOf, asksWords, chosen, meaningWords, siteOf, startAmount } from "./lib/approve";
@@ -18,10 +18,11 @@ type Methods = {
 };
 type Events = { apps_changed: Record<string, never> };
 
-// THE SHEET IS USED IN HOME, NEVER AT ITS OWN ADDRESS (common-lib `onlyInHome`, the one hand-over every app makes):
-// Home frames it over the app that asked, and nothing sends a tab to it any more. Opened at the top of a tab it
-// hands the tab to Home at the same place and does nothing else: no plugin is made, nothing is drawn, nobody is
-// asked. (What follows is the page as it was, inside `start`.)
+// THE SHEET IS SHOWN BY HOME, in a frame over the app that asked, and nothing sends a tab to it any more. IT IS NOT
+// A PLACE IN THE APP: opened at the top of a tab it starts nothing and draws nothing, and the tab goes to Home with
+// the app's FRONT PAGE (the last lines of this file). The sheet's own address is not handed on: Home would open it in
+// the app's own frame, for a request nobody is asking, and keep it as the app's last place. (What follows is the
+// page as it was, inside `start`.)
 const start = () => {
     const plugin = clientPlugin<Methods, Events>();
     const { id, hinted } = askedOf(window.location.search);
@@ -188,4 +189,5 @@ const start = () => {
     });
 };
 
-if (!onlyInHome()) start();
+if (window.top !== window) start();
+else if (dockOrigin(window.location)) window.location.replace(appAddressInDock("/", "", window.location));
