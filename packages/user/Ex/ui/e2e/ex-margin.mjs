@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=total,history (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -16,6 +16,9 @@
 //   - THE ORDER BUTTON IS ALWAYS IN VIEW, in each state of the margin form (a position, the take profit line, the
 //     tallest refusal, an expiry set, Advanced open, ...): its bottom edge is within the window and nothing lies on
 //     top of it at its centre; and in Spot too.
+//   - "opens": THE PANES END AT THE WINDOW'S EDGE WHEN THE EXCHANGE OPENS (three columns; also at 1280x800 and in
+//     the frame under Home's bar): the past trades and the account pane are whole within the window, the page not
+//     scrolled, in Spot and in Margin, with a form taller than the panes beside it and with a strip of two lines;
 //   - "total": A MARKET ORDER'S TOTAL IS THE TRADE'S OWN FIGURE, in both forms: with the amount typed, the Total, the
 //     fee and "You pay" / "You get" agree, and the total is not the amount at the best offer's price; with the total
 //     typed, the amount is what trades for it;
@@ -140,6 +143,50 @@ for (const engine of ENGINES) {
         };
         /** The first figure a text says. */
         const num = (text) => Number((/[\d,]*\.?\d+/.exec(text ?? "") ?? ["NaN"])[0].replaceAll(",", ""));
+
+        // ---- "opens": THE PANES END AT THE WINDOW'S EDGE WHEN THE EXCHANGE OPENS. Three columns: the past trades and the
+        // account pane are whole within the window with the page not scrolled, in Spot and in Margin, whatever the form
+        // beside them needs (a margin form with a position is taller than both rows of panes) and whatever the strip's
+        // height (long names make it two lines); and in the frame under Home's bar, 44 px shorter (with a strip of one
+        // line: two lines and the bar are more than a window of 800 has room for, and the page is longer by a little).
+        // The chart keeps a height it can be read at, the panes stand under the chart and the book and not over them,
+        // THE POOL TAB STILL DRAWS ITS CHARTS, whole within the window (it is the chart above that gave way), and THE
+        // BOOK SHOWS THE LEVELS THAT FIT, each whole: none is cut through at the panel's edge.
+        if (part("opens") && width > 1100) {
+            for (const [state, query, frame] of [["Spot", "", true], ["Margin, nothing owed", "margin=none", true], ["Margin, a position", "margin=long", true], ["History, a position", "margin=long&atab=history", true], ["the Pool tab", "atab=pool", true], ["long names", "tokens=long", false], ["long names, a position", "margin=long&tokens=long", false]]) {
+                for (const high of frame ? [height, height - 44] : [height]) {
+                    const page = await fresh(query, { high });
+                    await page.waitForFunction(() => document.querySelectorAll("#traderows .tr").length > 3);
+                    if (query === "atab=pool") await page.waitForSelector("#poolsize");
+                    const at = await page.evaluate(() => {
+                        const box = (s) => { const e = document.querySelector(s), b = e?.getBoundingClientRect(); return b ? { top: Math.round(b.top), bottom: Math.round(b.bottom) } : null; }; // prettier-ignore
+                        const trades = document.querySelector("#trades").getBoundingClientRect();
+                        const rows = [...document.querySelectorAll("#traderows .tr")].filter((r) => r.getBoundingClientRect().bottom <= Math.min(trades.bottom, innerHeight) + 0.5).length;
+                        // (the book's levels: each whole within its side of the book)
+                        const cut = [], levels = [];
+                        for (const side of document.querySelectorAll("#asks, #bids")) {
+                            const edge = side.getBoundingClientRect(), all = [...side.querySelectorAll(".lv")]; // prettier-ignore
+                            levels.push(all.length);
+                            for (const level of all) { const b = level.getBoundingClientRect(); if (b.top < edge.top - 0.5 || b.bottom > edge.bottom + 0.5) cut.push(level.textContent); } // prettier-ignore
+                        }
+                        return { window: innerHeight, scrolled: Math.round(scrollY), strip: box("#strip"), chart: box("#chart"), book: box("#book"), trades: box("#trades"), account: box("#account"), form: box("#form"), rows, pool: box("#poolchart svg"), cut, levels };
+                    });
+                    ok(at.scrolled === 0 && at.trades.bottom <= at.window && at.account.bottom <= at.window, `as the exchange opens, the trades or the account pane end below the window's edge: ${state}, ${high} high`, at);
+                    ok(at.chart.bottom - at.chart.top >= 300 && at.trades.bottom - at.trades.top >= 220 && at.rows >= 3 && at.trades.top >= at.book.bottom && at.account.top >= at.chart.bottom, `as the exchange opens, the chart or the trades have no height to be read at, or the panes are not under them: ${state}, ${high} high`, at);
+                    if (query === "atab=pool") ok(!!at.pool && at.pool.bottom - at.pool.top >= 160 && at.pool.bottom <= at.account.bottom, `as the exchange opens on the Pool tab, its charts are not drawn whole: ${high} high`, at);
+                    ok(at.cut.length === 0 && at.levels.length === 2 && at.levels.every((l) => l >= 3 && l <= 7), `as the exchange opens, a level of the book is cut at the panel's edge, or a side has fewer than three: ${state}, ${high} high`, { cut: at.cut, levels: at.levels, book: at.book });
+                    await page.close();
+                }
+            }
+            // (THE WALK'S OWN PREMISES: in a window of 800 the margin form with a position is taller than both rows of
+            // panes, and long names make the strip higher than one line; else the two faults these states are for
+            // would not be seen)
+            const page = await fresh("margin=long&tokens=long");
+            await page.waitForFunction(() => document.querySelectorAll("#traderows .tr").length > 3);
+            const premise = await page.evaluate(() => ({ form: Math.round(document.querySelector("#form").getBoundingClientRect().bottom), panes: Math.round(document.querySelector("#trades").getBoundingClientRect().bottom), strip: Math.round(document.querySelector("#strip").getBoundingClientRect().height) }));
+            ok((height > 800 || premise.form > premise.panes) && premise.strip > 70, "the walk's premise: the margin form is no taller than the panes, or long names leave the strip one line", premise);
+            await page.close();
+        }
 
         // ---- "total": A MARKET ORDER'S TOTAL IS THE TRADE'S OWN FIGURE, in both forms. The amount typed: a buy pays the
         // Total and the fee, to the cent ("You pay"); the Total is the amount at the average price the form says, and it

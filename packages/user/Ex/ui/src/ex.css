@@ -248,6 +248,19 @@ dialog select{width:100%;min-height:46px;border-radius:8px;border:1px solid var(
 .close{min-height:44px;padding:0 18px;border-radius:8px;background:var(--accent);color:var(--accent-ink);font-weight:650}
 th.grp{text-align:center;border-bottom:0;padding-bottom:0}
 
+/* A WINDOW SHORTER THAN THE PAGE, three columns: the chart and the book give way, down to their least (300), so that
+   the trades and the account pane end at the window's edge when the exchange opens (`--strip`: the strip's height,
+   measured; 32px: the gaps and the page's edges). The panes under them keep their height: the Pool tab draws its
+   charts in no less (366 is its least at this width), and only where the chart is at its least do they give the few
+   points down to that. A window shorter still scrolls. The row of the chart is of that height whatever the form
+   beside it needs: a form taller than both rows makes the page longer under the panes, and moves none of them. A
+   window of 908 or more is as before: 440 over 380. */
+@media (min-width:1101px){
+  #app{--rows:calc(100vh - var(--strip,58px) - 32px);--top:clamp(300px,calc(var(--rows) - 380px),440px);grid-template-rows:auto var(--top) auto auto}
+  #chart,#book{height:var(--top)}
+  #account,#trades{max-height:clamp(366px,calc(var(--rows) - var(--top)),380px)}
+}
+
 @media (max-width:1100px) and (min-width:701px){
   #app{grid-template-columns:minmax(0,1fr) 300px;
     grid-template-areas:"strip strip" "chart form" "book form" "trades trades" "account account" "details details"}
