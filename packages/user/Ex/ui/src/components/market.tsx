@@ -3,7 +3,7 @@
 // plumbing is said).
 import { type ReactNode, useMemo, useState } from "react";
 
-import type { Level, MarginMarket, Market, Order, OrderExtra, Stamp } from "../hooks";
+import type { LendingMarket, Level, MarginMarket, Market, Order, OrderExtra, Stamp } from "../hooks";
 import { about, clock, fixed, pct, shortStamp, trim, units } from "../lib/num";
 import { levelBase } from "../lib/pool";
 import { useLive, useNarrow } from "../lib/use";
@@ -15,7 +15,7 @@ export const INTERVALS: [number, string][] = [[60, "1m"], [300, "5m"], [900, "15
 export type ChartMode = "price" | "depth" | "pool";
 
 // ------------------------------------------------------------------ strip
-export function Strip({ market, stamp, punit, margin, marginMode }: { market: Market; stamp: Stamp | undefined; punit: number; margin: MarginMarket | null; marginMode: boolean }) {
+export function Strip({ market, stamp, punit }: { market: Market; stamp: Stamp | undefined; punit: number }) {
     const page = usePage(), px = prices(market); // prettier-ignore
     const [picking, setPicking] = useState(false);
     // (two markets of the menu that read alike are each written with its handles: the page's one rule, `marketsAlike`)
@@ -39,12 +39,6 @@ export function Strip({ market, stamp, punit, margin, marginMode }: { market: Ma
             <div className="stat wideonly"><small>Volume</small><b id="vol">{about(volume, px.bp, 2)} <Tok t={market.base} m={market} /></b></div>
             <div className="stat wideonly"><small>Pool</small><b id="poolstat">{about(size, punit ? px.bp : px.qp, punit ? 2 : 0)} <Tok t={punit ? market.base : market.quote} m={market} /></b></div>
             <div className="stat"><small>Fee</small><b id="feestat">{pct(market.fee_ppm)}</b></div>
-            {margin && marginMode && (
-                <>
-                    <div className="stat" id="marginbox"><small>Margin</small><b>{((page.features.margin ? margin.creation_margin : margin.maintenance_margin) / 1000).toFixed(2)}</b></div>
-                    <div className="stat" id="ratebox"><small>Borrow rate</small><b>{pct(margin.rate.quote)} <Tok t={market.quote} m={market} /> · {pct(margin.rate.base)} <Tok t={market.base} m={market} /></b></div>
-                </>
-            )}
             <div id="live">
                 {stamp && !stamp.live ? (
                     <>
@@ -77,10 +71,12 @@ export function Strip({ market, stamp, punit, margin, marginMode }: { market: Ma
 // ------------------------------------------------------------------ chart
 export function ChartPanel(props: {
     market: Market; book: Level[]; mode: ChartMode; setMode: (m: ChartMode) => void; interval: number; setInterval: (iv: number) => void;
-    punit: number; setPunit: (u: number) => void; zoom: number; setZoom: (z: number) => void; margin: MarginMarket | null;
+    punit: number; setPunit: (u: number) => void; zoom: number; setZoom: (z: number) => void; margin: LendingMarket | null;
+    /** The market's margin side (the plugin's): its two borrow rates now stand among the Pool tab's figures. Null, or not open: none. */
+    rates: MarginMarket | null;
     marked: { order: Order; lend: boolean } | null; preview: number | null;
 }) {
-    const { market, mode, interval, punit, zoom, margin } = props; // prettier-ignore
+    const { market, mode, interval, punit, zoom, margin, rates } = props; // prettier-ignore
     const page = usePage(), { hooks } = page; // prettier-ignore
     const [read, setRead] = useState<HTMLElement | null>(null);
     const candles = useLive(`candles:${market.id}:${interval}`, mode === "price" ? () => hooks.candles(market.id, interval, 300, null) : null);
@@ -100,6 +96,14 @@ export function ChartPanel(props: {
                 {mode === "depth" && seg("zooms", ZOOMS.map((z, i): [number, string] => [i, zoomName(z)]), zoom, props.setZoom)}
             </div>
             <div id="ohlc" className={mode === "depth" ? "wrap" : ""} ref={setRead} />
+            {/* (what borrowing costs now, of each token: the rate a year; said here, where the pool that lends is drawn) */}
+            {mode === "pool" && rates?.open && (rates.base || rates.quote) && (
+                <div id="brates">
+                    <span>Borrow rate</span>
+                    {rates.quote && <b data-rate="quote">{pct(rates.quote.rate_ppm)} <Tok t={market.quote} m={market} /></b>}
+                    {rates.base && <b data-rate="base">{pct(rates.base.rate_ppm)} <Tok t={market.base} m={market} /></b>}
+                </div>
+            )}
             <div id="plot">
                 {mode === "price" && candles && <PriceChart market={market} candles={candles} interval={interval} now={hooks.now()} readInto={read} />}
                 {mode === "depth" && (
@@ -171,7 +175,7 @@ export function Trades({ market }: { market: Market }) {
 
 // ---------------------------------------------------------------- details
 /** The one place where the plumbing is said: ids, the grid's numbers, blocks, what is asked and sent. */
-export function Details({ market, book, stamp, margin, orders, extras, unread }: { market: Market; book: Level[]; stamp: Stamp | undefined; margin: MarginMarket | null; orders: Order[]; extras: OrderExtra[]; unread: string | null }) {
+export function Details({ market, book, stamp, margin, orders, extras, unread }: { market: Market; book: Level[]; stamp: Stamp | undefined; margin: LendingMarket | null; orders: Order[]; extras: OrderExtra[]; unread: string | null }) {
     const page = usePage();
     const b = book.find((l) => l.side === "BUY")?.price ?? null, a = book.find((l) => l.side === "SELL")?.price ?? null, timed = orders.filter((o) => o.expires !== null).length; // prettier-ignore
     const lines = [

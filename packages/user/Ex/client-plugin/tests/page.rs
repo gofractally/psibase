@@ -8,6 +8,7 @@
 
 mod common;
 use common::*;
+use ex_model::stage2::Action2;
 use serde_json::{json, Value};
 
 const QUERIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/src/queries");
@@ -58,6 +59,91 @@ fn cases() -> Vec<(&'static str, Value)> {
     ]
 }
 
+/// The query files of the margin account, answered on the margin play (a chain on which margin is open).
+fn margin_cases() -> Vec<(&'static str, Value)> {
+    vec![
+        ("margin-market", json!({ "market": 1 })),
+        ("positions", json!({ "market": null })),
+        (
+            "margin-move",
+            json!({ "market": 1, "token": QUOTE, "amount": "1000000", "to": "SPOT" }),
+        ),
+    ]
+}
+
+/// The plugin's answer to one of the page's query files, as the fixture keeps it.
+fn answer_of(host: &mut Host, file: &str, variables: Value) -> Value {
+    let text = std::fs::read_to_string(format!("{QUERIES}/{file}.graphql")).unwrap();
+    let prepared = Prepared::new(&text);
+    let request = prepared.request(&variables.to_string());
+    let watch = host.watch(request);
+    let item = host
+        .watched(watch)
+        .pop()
+        .unwrap_or_else(|| panic!("{file} {variables}: no answer"));
+    host.unwatch(watch);
+    let read = prepared.read(&item.answer);
+    json!({ "variables": variables, "answer": hex(&item.answer), "data": read["data"] })
+}
+
+/// A margin order's body, and a move's.
+fn margin_order(side: &str, amount: u64, limit: (u64, u64)) -> Vec<u8> {
+    psio::to_pssz(&(api::OrderInput {
+        market: 1,
+        mode: "MARGIN".into(),
+        side: side.into(),
+        amount,
+        limit: api::RatioInput {
+            quote: limit.0,
+            base: limit.1,
+        },
+        kind: "STANDARD".into(),
+        expires: None,
+        auto: false,
+    },))
+}
+
+fn margin_take(side: &str, amount: u64) -> Vec<u8> {
+    let worst = if side == "SELL" {
+        (1, 1_000)
+    } else {
+        (1_000, 1)
+    };
+    psio::to_pssz(&(
+        1u32,
+        side.to_string(),
+        amount,
+        api::RatioInput {
+            quote: worst.0,
+            base: worst.1,
+        },
+        0u64,
+        Some("MARGIN".to_string()),
+    ))
+}
+
+/// A chain on which every part is open, with one market (1: BASE/QUOTE, 0.1%) made by carol.
+fn margin_world() -> Host {
+    let mut host = Host::start();
+    host.act("ex", Action::Two(Action2::SetOpen { bits: 35 }))
+        .unwrap();
+    host.act(
+        "carol",
+        Action::CreateMarket {
+            base: BASE,
+            quote: QUOTE,
+            base_amount: 100_000_000,
+            quote_amount: 200_000_000,
+            fee_ppm: 1000,
+            base_name: String::new(),
+            quote_name: String::new(),
+        },
+    )
+    .unwrap();
+    host.block();
+    host
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -73,7 +159,11 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
                 .and_then(|n| n.strip_suffix(".graphql").map(String::from))
         })
         .collect();
-    let mut named: Vec<&str> = cases().iter().map(|c| c.0).collect();
+    let mut named: Vec<&str> = cases()
+        .iter()
+        .chain(margin_cases().iter())
+        .map(|c| c.0)
+        .collect();
     let mut found: Vec<&str> = files.iter().map(String::as_str).collect();
     named.sort();
     found.sort();
@@ -272,6 +362,193 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
     fixture.insert(
         "wallet-tokens-unread".into(),
         json!({ "answer": hex(&item.answer), "data": read["data"] }),
+    );
+    // THE MARGIN PLAY: alice moves collateral in, sells short at market (a loan), posts a margin order
+    // that borrows at its posting and a spot order, an hour passes, another margin order is posted and
+    // cancelled a day later (all it gives back pays the loan), and funds go out to the exchange balance
+    // and to her own. Then the margin account's query files, and the answers a page must word: quotes
+    // of margin orders accepted and refused, moves accepted and refused, her orders and her history.
+    let mut host = margin_world();
+    let positions =
+        Prepared::new(&std::fs::read_to_string(format!("{QUERIES}/positions.graphql")).unwrap());
+    // (Her margin account is watched throughout, as a page in Margin does.)
+    let _held = host.watch(positions.request(&json!({ "market": null }).to_string()));
+    fixture.insert(
+        "positions-nothing".into(),
+        answer_of(&mut host, "positions", json!({ "market": 1 })),
+    );
+    let sent = |host: &mut Host, method: &str, body: Vec<u8>| {
+        let receipt = host.intent(method, body);
+        assert_eq!(receipt.state, api::state::APPLIED, "{method}: {receipt:?}");
+        host.block();
+    };
+    sent(
+        &mut host,
+        "to_margin",
+        psio::to_pssz(&(1u32, QUOTE, 20_000_000u64)),
+    );
+    fixture.insert(
+        "positions-holds".into(),
+        answer_of(&mut host, "positions", json!({ "market": 1 })),
+    );
+    sent(&mut host, "take", margin_take("SELL", 1_000_000));
+    sent(
+        &mut host,
+        "place_limit",
+        margin_order("SELL", 500_000, (9, 4)),
+    );
+    sent(
+        &mut host,
+        "place_limit",
+        psio::to_pssz(&(api::OrderInput {
+            market: 1,
+            mode: "SPOT".into(),
+            side: "SELL".into(),
+            amount: 300_000,
+            limit: api::RatioInput { quote: 5, base: 2 },
+            kind: "STANDARD".into(),
+            expires: None,
+            auto: false,
+        },)),
+    );
+    host.block_after(3_600);
+    sent(
+        &mut host,
+        "place_limit",
+        margin_order("SELL", 400_000, (19, 8)),
+    );
+    let second = *host
+        .chain
+        .model
+        .orders
+        .iter()
+        .filter(|(_, o)| o.owner == "alice")
+        .map(|(id, _)| id)
+        .max()
+        .unwrap();
+    host.block_after(86_400);
+    sent(&mut host, "cancel", psio::to_pssz(&(second,)));
+    sent(
+        &mut host,
+        "to_spot",
+        psio::to_pssz(&(1u32, QUOTE, 1_000_000u64)),
+    );
+    sent(
+        &mut host,
+        "withdraw_margin",
+        psio::to_pssz(&(1u32, QUOTE, 2_000_000u64)),
+    );
+    for (name, variables) in margin_cases() {
+        let mut case = answer_of(&mut host, name, variables.clone());
+        let text = std::fs::read_to_string(format!("{QUERIES}/{name}.graphql")).unwrap();
+        case["request"] = json!(hex(&Prepared::new(&text).request(&variables.to_string())));
+        fixture.insert(name.to_string(), case);
+    }
+    let quote = |mode: &str, side: &str, amount: u64, limit: (u64, u64), at_least: Option<u64>| json!({ "market": 1, "mode": mode, "side": side, "amount": amount.to_string(), "limitQuote": limit.0.to_string(), "limitBase": limit.1.to_string(), "kind": "STANDARD", "atLeast": at_least.map(|a| a.to_string()) });
+    let moved = |token: u32, amount: u64, to: &str| json!({ "market": 1, "token": token, "amount": amount.to_string(), "to": to });
+    let held = host
+        .chain
+        .model
+        .ledger
+        .balance(&Address::margin("alice", 1), QUOTE);
+    for (name, file, variables) in [
+        ("orders-margin", "orders", json!({ "market": null })),
+        (
+            "history-margin",
+            "history",
+            json!({ "market": null, "what": null, "order": null, "last": 50, "before": null }),
+        ),
+        // A sale above the market: all of it waits, and its loan is taken at the posting.
+        (
+            "quote-margin-rests",
+            "quote",
+            quote("MARGIN", "SELL", 400_000, (9, 4), None),
+        ),
+        // A sale at market: it borrows at the trade.
+        (
+            "quote-margin-takes",
+            "quote",
+            quote("MARGIN", "SELL", 600_000, (1, 1_000), Some(0)),
+        ),
+        // A purchase at market of the token owed: it pays the loan down.
+        (
+            "quote-margin-repays",
+            "quote",
+            quote("MARGIN", "BUY", 300_000, (1_000, 1), Some(0)),
+        ),
+        // A purchase at market of more than is owed: the loan is paid back whole.
+        (
+            "quote-margin-clears",
+            "quote",
+            quote("MARGIN", "BUY", 30_000_000, (1_000, 1), Some(0)),
+        ),
+        // Refused: a loan at the posting of more than the collateral carries; a price off the grid; a
+        // loan of the market's other token.
+        (
+            "quote-under-opening",
+            "quote",
+            quote("MARGIN", "SELL", 30_000_000, (9, 4), None),
+        ),
+        (
+            "quote-off-grid",
+            "quote",
+            quote("MARGIN", "SELL", 400_000, (2_201, 1_000), None),
+        ),
+        (
+            "quote-owes-other",
+            "quote",
+            quote("MARGIN", "BUY", 30_000_000, (7, 4), None),
+        ),
+        // Moves: the token owed coming in pays the loan; out to the person's own balance; all of the
+        // collateral out; more than the account holds.
+        (
+            "move-in-repays",
+            "margin-move",
+            moved(BASE, 400_000, "MARGIN"),
+        ),
+        (
+            "move-to-wallet",
+            "margin-move",
+            moved(QUOTE, 500_000, "WALLET"),
+        ),
+        ("move-in-use", "margin-move", moved(QUOTE, held, "SPOT")),
+        (
+            "move-insufficient",
+            "margin-move",
+            moved(QUOTE, held + 1, "WALLET"),
+        ),
+    ] {
+        fixture.insert(name.into(), answer_of(&mut host, file, variables));
+    }
+    // A loan under the least one action may make (an account with collateral and no loan), and margin
+    // where it is not open (the chain of the first play).
+    let mut small = margin_world();
+    let _held = small.watch(positions.request(&json!({ "market": null }).to_string()));
+    sent(
+        &mut small,
+        "to_margin",
+        psio::to_pssz(&(1u32, QUOTE, 20_000_000u64)),
+    );
+    fixture.insert(
+        "quote-too-small".into(),
+        answer_of(
+            &mut small,
+            "quote",
+            quote("MARGIN", "SELL", 5_000, (1, 1_000), Some(0)),
+        ),
+    );
+    let mut closed = Host::with_market();
+    fixture.insert(
+        "margin-market-closed".into(),
+        answer_of(&mut closed, "margin-market", json!({ "market": 1 })),
+    );
+    fixture.insert(
+        "quote-not-open".into(),
+        answer_of(
+            &mut closed,
+            "quote",
+            quote("MARGIN", "SELL", 1_000_000, (9, 4), None),
+        ),
     );
     // A MARKET WHOSE MAKER NAMED ITS TWO TOKENS (the market of the play above has no names: its two are ""):
     // the list of markets as the plugin writes it then.

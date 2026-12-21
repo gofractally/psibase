@@ -6,8 +6,10 @@
 // which signs through Home's frame as it does for any app. Nothing here reads once, keeps a copy, or starts a
 // timer; `now()` is the device's clock, for "in 3 d" beside an order, and refreshes nothing.
 //
-// STAGE 2 (margin, lending) is on no network: its queries answer what an account without margin has, and its
-// intents are refused in the service's words (`margin not open`), as the plugin's own stage 2 intents are.
+// MARGIN is the plugin's own (CONTRACT-NOTES 18): the market's margin side, the person's margin account, what an
+// order or a move would do, each a live query; nothing of it is worked out here. WHAT THE PLUGIN HAS NO ANSWER FOR
+// (lending, the pool's exit over time, "pay back") is the mock-up's alone: its queries answer nothing here and its
+// intents are refused in the service's words (`margin not open`).
 import { account, preferences } from "@psibase/common-lib";
 
 import type * as H from "./hooks";
@@ -19,12 +21,15 @@ import candlesQuery from "./queries/candles.graphql";
 import hasPermissionQuery from "./queries/has-permission.graphql";
 import historyStateQuery from "./queries/history-state.graphql";
 import historyQuery from "./queries/history.graphql";
+import marginMarketQuery from "./queries/margin-market.graphql";
+import marginMoveQuery from "./queries/margin-move.graphql";
 import marketQuery from "./queries/market.graphql";
 import marketsQuery from "./queries/markets.graphql";
 import ordersQuery from "./queries/orders.graphql";
 import parsePriceQuery from "./queries/parse-price.graphql";
 import poolEntryQuery from "./queries/pool-entry.graphql";
 import poolHistoryQuery from "./queries/pool-history.graphql";
+import positionsQuery from "./queries/positions.graphql";
 import quoteQuery from "./queries/quote.graphql";
 import sidePoolsOfQuery from "./queries/side-pools-of.graphql";
 import stampQuery from "./queries/stamp.graphql";
@@ -56,9 +61,9 @@ const orderArg = (o: H.OrderInput): Methods["place_limit"]["args"]["order"] => (
 }); // prettier-ignore
 
 const NOT_OPEN = "margin not open";
-const NO_QUOTE: H.Quote = { base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, least_take: 0n, reach: null, refused: null };
+const NO_QUOTE: H.Quote = { base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, least_take: 0n, reach: null, refused: null, surcharge: 0n, refusal: null, margin: null };
 const notOpen = (): Promise<H.Receipt> => Promise.resolve({ state: "REFUSED", id: null, refused: NOT_OPEN });
-/** A stage 2 query on a network without stage 2: answered once, with what an account without margin has. */
+/** A query of the mock-up's alone: answered once, with nothing. */
 const fixed =
     <T>(value: T): H.Live<T> =>
     (handler) => {
@@ -145,7 +150,8 @@ export const hooks: H.ExHooks = {
     create_market: (base, quote, base_amount, quote_amount, fee_ppm, names) =>
         intent("create_market", { base, quote, base_amount: u64(base_amount), quote_amount: u64(quote_amount), fee_ppm, ...(names ? { base_name: names.base, quote_name: names.quote } : {}) }),
     place_limit: (order) => intent("place_limit", { order: orderArg(order) }),
-    take: (market, side, amount, worst_price, at_least) => intent("take", { market, side, amount: u64(amount), worst_price: ratio(worst_price), at_least: u64(at_least) }),
+    // (`mode`: the account the order pays from and is paid into; none said: the exchange balance)
+    take: (market, side, amount, worst_price, at_least, mode) => intent("take", { market, side, amount: u64(amount), worst_price: ratio(worst_price), at_least: u64(at_least), mode: mode ?? "SPOT" }),
     cancel: (order) => intent("cancel", { order: u64(order) }),
     cancel_all: (market) => intent("cancel_all", { market }),
     claim: (order) => intent("claim", { order: u64(order) }),
@@ -168,18 +174,31 @@ export const hooks: H.ExHooks = {
         say();
         return preferences.subscribe(say);
     },
-    features: fixed<H.Features>({ stage2: false }),
+    features: fixed<H.Features>({ stage2: false, margin: true }),
     now: () => Math.floor(Date.now() / 1000),
     sign_in: () => void account.signIn(),
     refresh: () => void flag("refresh"),
 
-    // ---- stage 2: on no network
-    margin_market: () => fixed<H.MarginMarket | null>(null),
+    // ---- margin: the plugin's own
+    margin_market: (market) => live<H.MarginMarket | null>(marginMarketQuery, { market }, "marginMarket", null),
+    positions: (market) => live<H.Position[]>(positionsQuery, { market }, "positions", []),
+    margin_move: (market, token, amount, to) => (handler) =>
+        watch<object, { marginMove?: unknown }, H.MoveQuote | null>(
+            marginMoveQuery,
+            { market, token, amount: u64(amount), to },
+            (data) => (data.marginMove === undefined || data.marginMove === null ? undefined : (shape(data.marginMove) as H.MoveQuote)),
+            handler,
+            undefined,
+            () => null,
+        ),
+
+    // ---- the mock-up's alone: on no network
+    lending_market: () => fixed<H.LendingMarket | null>(null),
     order_extras: fixed<H.OrderExtra[]>([]),
     margin_balances: () => fixed<H.MarginBalance[]>([]),
-    open_positions: fixed<H.Position[]>([]),
+    open_positions: fixed<H.Stage2Position[]>([]),
     exit: () => fixed<H.Exit | null>(null),
-    margin_quote: () => fixed<H.MarginQuote>({ earning: null, borrowed: null, ratio_after: null, line: null, refused: NOT_OPEN }),
+    margin_quote: () => fixed<H.Stage2Quote>({ earning: null, borrowed: null, ratio_after: null, line: null, refused: NOT_OPEN }),
     cancel_exit: notOpen,
     move_lending_order: notOpen,
     give_notice: notOpen,

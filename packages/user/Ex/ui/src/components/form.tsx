@@ -371,14 +371,14 @@ export function OrderForm(props: {
                                         <select id="kind" aria-label="Order" value={kind} onChange={(e) => { setKind(e.target.value as OrderKind); setMsg(""); }}>
                                             <option value="STANDARD">Standard</option>
                                             <option value="POST_ONLY">Post only</option>
-                                            {features.stage2 && <option value="LEND" disabled={mg}>Lend</option>}
+                                            {features.lending && <option value="LEND" disabled={mg}>Lend</option>}
                                         </select>
                                         <button className="info" id="kindinfo" aria-label="About these" aria-expanded={info} onClick={() => setInfo(!info)} onBlur={() => setInfo(false)}>i</button>
                                         {info && (
                                             <div id="kindpop" role="note">
                                                 <div><b>Standard</b><span>Trades what it can now; the rest waits.</span></div>
                                                 <div><b>Post only</b><span>Only waits. Not placed if it would trade now.</span></div>
-                                                {features.stage2 && <div><b>Lend</b><span>What waits can be borrowed and earns interest while inside the earning threshold. Moving it away or taking it back can need 24 h notice.</span></div>}
+                                                {features.lending && <div><b>Lend</b><span>What waits can be borrowed and earns interest while inside the earning threshold. Moving it away or taking it back can need 24 h notice.</span></div>}
                                             </div>
                                         )}
                                     </div>

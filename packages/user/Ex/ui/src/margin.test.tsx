@@ -60,16 +60,16 @@ const marginMarket = async () => (await first(mock().markets(100, null))).find((
 
 describe("the margin screens name a token one way: the page's component", () => {
     it("the order form: what is owed and held, each field's token, the most, what the order borrows and pays, each by the component and by its short name in this market; nothing of the form names a token beside it", async () => {
-        const doc = await page("margin=waiting&type=limit&amount=0.01");
-        await until("what the order borrows", () => !!doc.querySelector("#borrows [data-owed] .tok") && !!doc.querySelector("#est .tok"));
+        const doc = await page("margin=long&type=limit&amount=0.01");
+        await until("what the order borrows", () => !!doc.querySelector("#borrows [data-owed] .tok") && !!doc.querySelector("#owedafter [data-day] .tok") && !!doc.querySelector("#est .tok"));
         const m = await marginMarket(), names = waysToName(m), [btc, usd] = [m.base.id, m.quote.id]; // prettier-ignore
-        // the account: 2,500 USD owed and what a day of it costs; 0.05 BTC held
+        // the account: 4,000 USD owed and what a day of it costs; 0.1 BTC held
         expect([toks(doc, "#mowed"), toks(doc, "#mcoll")]).toEqual([[usd, usd], [btc]]);
-        expect([one(doc, "#mowed [data-owed]").textContent, one(doc, "#mcoll").textContent]).toEqual(["2,500 USD", "0.05 BTC"]);
+        expect([one(doc, "#mowed [data-owed]").textContent, one(doc, "#mcoll").textContent]).toEqual(["4,000 USD", "0.1 BTC"]);
         // the fields: the price and the total in the quote token, the amount and the most of it in the base token
         expect([toks(doc, "#f-price em"), toks(doc, "#mmax"), toks(doc, "#amount ~ em"), toks(doc, "#f-total em")]).toEqual([[usd], [btc], [btc], [usd]]);
-        // the lines: what it borrows (and what a day of that costs), and what it pays
-        expect([toks(doc, "#borrows"), toks(doc, "#est")]).toEqual([[usd, usd], [usd]]);
+        // the lines: what it borrows, what is owed after it (and what a day of that costs), and what it pays
+        expect([toks(doc, "#borrows"), toks(doc, "#owedafter"), toks(doc, "#est")]).toEqual([[usd], [usd, usd], [usd]]);
         // (every name drawn is the market's own short name for the token, with its coin)
         expect([...new Set([...doc.querySelectorAll("#form .tok")].map((e) => `${e.getAttribute("data-tok")}:${e.querySelector(".nm")?.textContent}:${e.querySelectorAll(".coin").length}`))].sort()).toEqual([`${usd}:USD:1`, `${btc}:BTC:1`].sort());
         // NOTHING BESIDE THE COMPONENT names a token in the form's figures (the button's reason is a sentence: below)
@@ -88,20 +88,20 @@ describe("the margin screens name a token one way: the page's component", () => 
         expect([one(doc, "#go").textContent, toks(doc, "#go"), (one(doc, "#go") as HTMLButtonElement).disabled]).toEqual(["Set stop loss", [], false]);
         // (the base token by a short name of 8 from the market's maker; the quote token by the person's own label)
         doc = await page("margin=long&tokens=long&type=limit&side=sell&price=70000&amount=0.2");
-        await until("the reason", () => (one(doc, "#go") as HTMLButtonElement).disabled && /waiting order/.test(one(doc, "#go").textContent ?? ""));
-        expect(one(doc, "#go").textContent).toBe("A waiting order can use up to 0.02187 BTCONPSI");
+        await until("the reason", () => (one(doc, "#go") as HTMLButtonElement).disabled && /owe/.test(one(doc, "#go").textContent ?? ""));
+        expect(one(doc, "#go").textContent).toBe("You owe My dollar savings in this market: repay it first");
         doc = await page("margin=waiting&tokens=long&type=limit&amount=0.01");
-        await until("the reason", () => (one(doc, "#go") as HTMLButtonElement).disabled && /waiting order/.test(one(doc, "#go").textContent ?? ""));
-        expect(one(doc, "#go").textContent).toBe("A waiting order can borrow up to 60 My dollar savings");
+        await until("the reason", () => (one(doc, "#go") as HTMLButtonElement).disabled && /collateral/.test(one(doc, "#go").textContent ?? ""));
+        expect(one(doc, "#go").textContent).toBe("0.01133 BTCONPSI more collateral needed");
     });
 
     it("the Positions row and its three sheets: the market, the position, what is held and owed, a waiting order's loan, every amount of a sheet and its title, each by the component", async () => {
         const doc = await page("margin=waiting&atab=positions");
-        await until("the position", () => !!doc.querySelector(".pos [data-borrowed] [data-day] .tok") && !!doc.querySelector(".pos .pwait [data-day] .tok"));
+        await until("the position", () => !!doc.querySelector(".pos [data-borrowed] [data-day] .tok") && !!doc.querySelector(".pos .pwait .loan .tok"));
         const m = await marginMarket(), names = waysToName(m), [btc, usd] = [m.base.id, m.quote.id]; // prettier-ignore
         expect([toks(doc, ".pos .pm"), toks(doc, ".pos [data-size]"), toks(doc, ".pos [data-coll]"), toks(doc, ".pos [data-borrowed]")]).toEqual([[btc, usd], [btc], [btc], [usd, usd]]);
-        // (the waiting buy: its amount in the base token; its loan, and what a day of it costs, in the quote token)
-        expect([toks(doc, ".pos .pwait .pwo"), toks(doc, ".pos .pwait .loan")]).toEqual([[btc], [usd, usd]]);
+        // (the waiting buy: its amount in the base token; its loan in the quote token)
+        expect([toks(doc, ".pos .pwait .pwo"), toks(doc, ".pos .pwait .loan")]).toEqual([[btc], [usd]]);
         expect(named(outside(doc, ".pos"), names)).toEqual([]);
 
         // CLOSE: what it sells and for how much, its fee, what it repays
@@ -127,13 +127,13 @@ describe("the margin screens name a token one way: the page's component", () => 
 
     it("an order that carries a loan, and a forced cover: the loan and what cancel repays, what was sold and repaid and charged, each by the component; the notice of the cancel names the token in words by the same short name", async () => {
         let doc = await page("margin=waiting&atab=orders");
-        await until("the order's loan line", () => !!doc.querySelector("tr.oloan[data-loan] [data-day] .tok"));
+        await until("the order's loan line", () => !!doc.querySelector("tr.oloan[data-loan] [data-owed] .tok"));
         const m = await marginMarket(), names = waysToName(m), [btc, usd] = [m.base.id, m.quote.id]; // prettier-ignore
         const loan = one(doc, "tr.oloan[data-loan]"), order = loan.getAttribute("data-loan"); // prettier-ignore
-        expect([toks(loan, ".loan"), toks(loan, "[data-repays]"), named(outside(doc, "tr.oloan[data-loan]"), names)]).toEqual([[usd, usd], [usd], []]);
+        expect([toks(loan, ".loan"), toks(loan, "[data-repays]"), named(outside(doc, "tr.oloan[data-loan]"), names)]).toEqual([[usd], [usd], []]);
         await press(doc, `[data-cancel="${order}"]`);
         await until("the notice of the cancel", () => /cancelled/.test(doc.querySelector("#toast")?.textContent ?? ""));
-        expect(one(doc, "#toast").textContent).toBe("Order cancelled: 2,500 USD repaid");
+        expect(one(doc, "#toast").textContent).toBe("Order cancelled: ≈ 2,500 USD repaid");
 
         doc = await page("margin=covered&atab=history");
         await until("the forced cover", () => !!doc.querySelector("tr.oloan[data-cover] .tok"));
@@ -145,7 +145,7 @@ describe("the margin screens name a token one way: the page's component", () => 
 
     it("THE HANDLE IS WRITTEN ONCE on the page, in the strip: not by the margin form, the Positions row, a waiting order's line, nor by any of the three sheets", async () => {
         const doc = await page("margin=waiting&type=limit&amount=0.01&atab=positions");
-        await until("the form and the position", () => !!doc.querySelector("#borrows [data-owed] .tok") && !!doc.querySelector(".pos .pwait [data-day] .tok"));
+        await until("the form and the position", () => !!doc.querySelector("#mowed [data-owed] .tok") && !!doc.querySelector(".pos .pwait .loan .tok"));
         const m = await marginMarket(), handles = [m.base.name!, m.quote.name!]; // prettier-ignore
         const counted = () => handles.map((h) => times(doc, h));
         expect([handles, [...doc.querySelectorAll("#pair .hd")].map((e) => e.textContent), counted()]).toEqual([["bridge-a.btc-main", "mybank.usd"], handles, [1, 1]]);
@@ -171,14 +171,18 @@ describe("a pool's shares in the margin screens", () => {
         const named4 = markets.find((m) => markets.some((of) => of.share_token === m.base.id))!, bare = { ...named4, base_name: "", quote_name: "" }; // prettier-ignore
         const shares = named4.base, word = shares.name!; // prettier-ignore
         expect([/^ex\.#\d+$/.test(word), named4.base_name]).toEqual([true, "BTCUSD"]);
-        const order = { id: 77n, market: named4.id, side: "SELL", kind: "STANDARD", price: { m: 512, x: 0 }, remaining: 150_000_000n, claimable: 0n, open: true, expires: null, auto: "NONE" } as unknown as Order;
+        const order = { id: 77n, market: named4.id, side: "SELL", kind: "STANDARD", price: { m: 512, x: 0 }, remaining: 150_000_000n, claimable: 0n, open: true, expires: null, auto: "NONE", mode: "MARGIN", cancel_repays: 150_000_000n, claim_repays: 0n } as unknown as Order;
         const extra: OrderExtra = { id: order.id, mode: "MARGIN", earning: false, interest: 0n, notice_ends: null, after_notice: null, borrowed: 150_000_000n };
-        const positions: Position[] = [{ market: named4.id, borrowed: { base: 400_000_000n, quote: 0n }, ratio: 0, line: null, free: { base: 0n, quote: 0n } }];
+        const none = { base: 0n, quote: 0n };
+        const positions: Position[] = [{
+            market: named4.id, held: none, in_orders: none, claimable: none,
+            owes: { token: shares.id, amount: 400_000_000n, collateral_token: named4.quote.id, collateral: 0n, rate_ppm: 0, interest_day: 0n, at: null, in_a_day: null, due_at: null, holds: true, borrowed: 400_000_000n, cost: 0n, entry: null, as_of: 0 },
+        }]; // prettier-ignore
         const cover = { seq: 9n, time: 0, what: "FORCED_COVER", market: named4.id, side: "BUY", order: null, token: shares.id, amount: 25_000_000n, incoming: false, base: 25_000_000n, quote: 320_000_000n, fee: 320_000n, avg: null, memo: "", final: true } as unknown as Entry;
         const shown: Record<string, { says: (string | undefined)[]; text: string; drawn: number; halves: number }> = {};
         for (const [name, m] of [["named by its maker", named4], ["not named", bare]] as [string, Market][]) {
-            const ctx = { user: "alice42", markets: markets.map((x) => (x.id === m.id ? m : x)), hooks, features: { stage2: true, margin: true } } as unknown as Page;
-            const repays = cancelRepays(order, extra, m, positions, ctx.markets), [amount, fee] = coverCells(cover, m); // prettier-ignore
+            const ctx = { user: "alice42", markets: markets.map((x) => (x.id === m.id ? m : x)), hooks, features: { stage2: true, margin: true, order_loan: true } } as unknown as Page;
+            const repays = cancelRepays(order, m, positions, ctx.markets), [amount, fee] = coverCells(cover, m); // prettier-ignore
             document.body.innerHTML = '<div id="root"></div>';
             root = createRoot(document.getElementById("root")!);
             await act(async () =>
@@ -203,8 +207,8 @@ describe("a pool's shares in the margin screens", () => {
             await act(async () => root!.unmount());
             root = null;
         }
-        expect(shown["named by its maker"].says).toEqual(["1.5 BTCUSD", "Cancel repays 1.5 BTCUSD", "1.5 BTCUSD", "0.25 BTCUSD", "32.00 USD0.10%", "Bought to repay 0.25 BTCUSD"]);
-        expect(shown["not named"].says).toEqual(["1.5 BTC/USD Pool", "Cancel repays 1.5 BTC/USD Pool", "1.5 BTC/USD Pool", "0.25 BTC/USD Pool", "32.00 US Dollar0.10%", "Bought to repay 0.25 BTC/USD Pool"]);
+        expect(shown["named by its maker"].says).toEqual(["1.5 BTCUSD", "Cancel repays ≈ 1.5 BTCUSD", "≈ 1.5 BTCUSD", "0.25 BTCUSD", "32.00 USD0.10%", "Bought to repay 0.25 BTCUSD"]);
+        expect(shown["not named"].says).toEqual(["1.5 BTC/USD Pool", "Cancel repays ≈ 1.5 BTC/USD Pool", "≈ 1.5 BTC/USD Pool", "0.25 BTC/USD Pool", "32.00 US Dollar0.10%", "Bought to repay 0.25 BTC/USD Pool"]);
         // (drawn four times, each time as the two coins of the pool, half of each)
         expect([shown["named by its maker"].drawn, shown["named by its maker"].halves, shown["not named"].drawn, shown["not named"].halves]).toEqual([4, 4, 4, 4]);
         // THE WALLET'S WORD FOR THE SHARES is written nowhere

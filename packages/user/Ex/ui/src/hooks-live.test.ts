@@ -110,6 +110,9 @@ describe("each query of the contract is one prepared live query, and its answer 
         quote: () => hooks.quote({ market: 1, mode: "SPOT", side: "BUY", amount: 15000n, limit: { quote: 19n, base: 10n }, kind: "STANDARD", expires: null, auto: false }, null),
         "pool-entry": () => hooks.pool_entry(1, 100000n, 0n),
         "parse-price": () => hooks.parse_price(1, "SELL", "205.5"),
+        "margin-market": () => hooks.margin_market(1),
+        positions: () => hooks.positions(null),
+        "margin-move": () => hooks.margin_move(1, 2, 1_000_000n, "SPOT"),
     };
 
     it("answers every query file there is", () => {
@@ -305,7 +308,7 @@ describe("a live query", () => {
         for (const query of host.opened) query.onItem({ block: 9, pending: false, followed: true, answer: new Uint8Array([2]) });
         expect(quotes.length).toBe(1);
         expect(quotes[0].refused?.length).toBeGreaterThan(0);
-        expect({ ...quotes[0], refused: null }).toEqual({ base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, least_take: 0n, reach: null, refused: null });
+        expect({ ...quotes[0], refused: null }).toEqual({ base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, least_take: 0n, reach: null, refused: null, surcharge: 0n, refusal: null, margin: null });
         expect(prices).toEqual([null]);
         // (And the plugin's own answers are what they were.)
         host.opened[0].onItem({ block: 9, pending: false, followed: true, answer: bytes(cases.quote.answer) });
@@ -319,6 +322,97 @@ describe("a live query", () => {
         hooks.session((s) => seen.push(s.user));
         host.state({ user: "alice" });
         expect(seen).toEqual([null, "alice"]);
+    });
+});
+
+/**
+ * THE MARGIN SIDE IS THE PLUGIN'S: each hook hands on what the plugin answered (the fixture's bytes, written by the
+ * plugin's own test over a margin play), in the contract's names, amounts as whole numbers. `said`: the plugin's answer
+ * as it read its own bytes, put into the contract's spelling by this test's own list of which fields are amounts.
+ */
+describe("the margin side, as the plugin says it", () => {
+    const AMOUNTS = new Set([
+        "borrowed", "minBorrow", "amount", "collateral", "interestDay", "cost", "base", "quote", "repays", "owesAfter", "most", "more", "mostBorrow", "least", "uses", "borrows",
+        "collateralAfter", "interestDayAfter", "cancelRepays", "claimRepays", "remaining", "claimable", "surcharge", "fee", "atMost", "rests", "returned", "minimum", "leastTake",
+        "repaid", "interest", "seq", "order",
+    ]); // prettier-ignore
+    const said = (v: unknown, ids = false): unknown =>
+        Array.isArray(v) ? v.map((x) => said(x, ids))
+        : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k.replace(/[A-Z]/g, (c) => "_" + c.toLowerCase()), (AMOUNTS.has(k) || (ids && k === "id")) && (typeof x === "number" || typeof x === "string") ? BigInt(x) : said(x)]))
+        : v; // prettier-ignore
+    const data = (name: string) => cases[name].data as Record<string, never>;
+    /** What a hook hands on when the plugin answers it with the bytes of `name`. */
+    const heard = <T,>(name: string, open: H.Live<T>): T => {
+        const host = play();
+        let value: T | undefined;
+        open((v) => (value = v));
+        host.answer(name);
+        return value as T;
+    };
+
+    it("the market's margin side: open, the collateral a loan must have, and of each token what is borrowed, the rate now and the least loan; where margin is not open it says so and has no sides", () => {
+        const side = heard("margin-market", hooks.margin_market(1))!;
+        expect(side).toEqual(said(data("margin-market").marginMarket));
+        expect([side.open, side.open_margin_ppm, typeof side.base!.borrowed, typeof side.base!.rate_ppm, typeof side.quote!.min_borrow]).toEqual([true, 1_250_000, "bigint", "number", "bigint"]);
+        expect(heard("margin-market-closed", hooks.margin_market(1))).toMatchObject({ open: false, base: null, quote: null });
+    });
+
+    it("the person's margin account: what it holds is the answer's own figure; what is owed, the collateral, a day's interest and the rate are read, and a forced-cover price the plugin does not know is null, not a figure", () => {
+        const [p] = heard("positions", hooks.positions(null));
+        expect(p).toEqual((said(data("positions").positions) as H.Position[])[0]);
+        const owes = p.owes!;
+        expect([typeof owes.amount, typeof owes.collateral, typeof owes.interest_day, owes.amount > owes.borrowed, owes.holds]).toEqual(["bigint", "bigint", "bigint", true, true]);
+        expect([owes.at, owes.in_a_day, owes.due_at]).toEqual([null, null, null]);
+        expect(p.held).toEqual({ base: 1n, quote: BigInt((data("positions").positions as { held: { quote: number } }[])[0].held.quote) });
+        // (an account that holds and owes nothing; one that only holds)
+        expect(heard("positions-nothing", hooks.positions(1))).toEqual([{ market: 1, held: { base: 0n, quote: 0n }, in_orders: { base: 0n, quote: 0n }, claimable: { base: 0n, quote: 0n }, owes: null }]);
+        expect(heard("positions-holds", hooks.positions(1))[0]).toMatchObject({ held: { base: 0n, quote: 20_000_000n }, owes: null });
+    });
+
+    it("a move's quote: what it repays, what is held and owed after, the most that can move; a refused one says its kind and figures", () => {
+        for (const name of ["margin-move", "move-in-repays", "move-to-wallet", "move-in-use", "move-insufficient"]) expect(heard(name, hooks.margin_move(1, 2, 1n, "SPOT"))).toEqual(said(data(name).marginMove));
+        const pays = heard("move-in-repays", hooks.margin_move(1, 1, 400_000n, "MARGIN"))!, held = heard("move-in-use", hooks.margin_move(1, 2, 1n, "SPOT"))!; // prettier-ignore
+        expect([pays.repays, pays.refused, typeof pays.owes_after]).toEqual([400_000n, null, "bigint"]);
+        expect([held.refusal!.kind, held.refusal!.token, held.refusal!.most === held.most, typeof held.most]).toEqual(["COLLATERAL_IN_USE", 2, true, "bigint"]);
+        expect(heard("move-insufficient", hooks.margin_move(1, 2, 1n, "WALLET"))!.refusal!.kind).toBe("INSUFFICIENT");
+    });
+
+    it("an order says its account, and a margin order what a cancel and a claim would repay now; a spot order says neither", () => {
+        const orders = heard("orders-margin", hooks.orders(null));
+        expect(orders).toEqual(said(data("orders-margin").orders, true));
+        expect(orders.map((o) => [o.mode, o.cancel_repays, o.claim_repays])).toEqual([["MARGIN", 500_000n, 0n], ["SPOT", null, null]]); // prettier-ignore
+    });
+
+    it("the quote of a margin order before the press: what it borrows (now, where it waits), uses and repays, what is owed after; a refused one says its kind with its figures", () => {
+        const order: H.OrderInput = { market: 1, mode: "MARGIN", side: "SELL", amount: 1n, limit: { quote: 9n, base: 4n }, kind: "STANDARD", expires: null, auto: false };
+        const quote = (name: string) => heard(name, hooks.quote(order, null));
+        for (const name of ["quote-margin-rests", "quote-margin-takes", "quote-margin-repays", "quote-margin-clears", "quote-under-opening", "quote-off-grid", "quote-owes-other", "quote-too-small", "quote-not-open"]) expect(quote(name)).toEqual(said(data(name).quote));
+        expect([quote("quote-margin-rests").margin!.borrows_now, quote("quote-margin-takes").margin!.borrows_now, quote("quote-margin-takes").margin!.borrows > 0n]).toEqual([true, false, true]);
+        expect([quote("quote-margin-repays").margin!.repays, quote("quote-margin-clears").margin!.owes_token, quote("quote-margin-clears").margin!.owes_after]).toEqual([300_000n, null, 0n]);
+        const refused = (name: string) => { const q = quote(name); return [q.margin, q.refusal!.kind]; }; // prettier-ignore
+        expect(["quote-under-opening", "quote-off-grid", "quote-owes-other", "quote-too-small", "quote-not-open"].map(refused)).toEqual([[null, "UNDER_OPENING"], [null, "OFF_GRID"], [null, "OWES_OTHER"], [null, "BORROW_TOO_SMALL"], [null, "NOT_OPEN"]]); // prettier-ignore
+        const under = quote("quote-under-opening").refusal!, off = quote("quote-off-grid").refusal!; // prettier-ignore
+        expect([typeof under.more, typeof under.most, typeof under.most_borrow, under.token, quote("quote-too-small").refusal!.least]).toEqual(["bigint", "bigint", "bigint", 2, 10_000n]);
+        // (the nearest prices stay grid prices: the page writes them as it writes an order's)
+        expect([off.below, off.above]).toEqual([{ m: 560, x: -8 }, { m: 576, x: -8 }]);
+    });
+
+    it("the history's margin lines: the account, what was borrowed, repaid and of that interest in the loan's token, and where a move went", () => {
+        const lines = heard("history-margin", hooks.history(null, null, null, 50, null)) as H.Entry[];
+        expect(lines).toEqual(said(data("history-margin").history));
+        expect(lines.map((e) => [e.what, e.mode, e.to, e.loan_token, e.borrowed, e.repaid, e.interest].join(" "))).toEqual((data("history-margin").history as Record<string, unknown>[]).map((e) => [e.what, e.mode, e.to, e.loanToken, e.borrowed, e.repaid, e.interest].join(" ")));
+        expect(lines.map((e) => e.what)).toEqual(["MOVE", "MOVE", "PAYOUT", "BORROW", "BORROW", "FILL", "MOVE"]);
+        expect(lines.filter((e) => e.what === "MOVE").map((e) => [e.to, e.incoming])).toEqual([["WALLET", false], ["SPOT", false], ["MARGIN", true]]); // prettier-ignore
+        expect([typeof lines[2].repaid, lines[2].amount, lines[2].loan_token, typeof lines[5].borrowed]).toEqual(["bigint", 0n, 1, "bigint"]);
+    });
+
+    it("nobody signed in: no margin account, and no quote of a move", () => {
+        const host = play("");
+        const seen: unknown[] = [];
+        hooks.positions(null)((v) => seen.push(v));
+        hooks.margin_move(1, 2, 1n, "SPOT")((v) => seen.push(v));
+        for (const query of host.opened) query.onItem({ block: 9, pending: false, followed: true, answer: new Uint8Array([2]) });
+        expect(seen).toEqual([[], null]);
     });
 });
 
@@ -366,7 +460,29 @@ describe("an intent", () => {
         expect(host.calls).toEqual([]);
         let features: H.Features | undefined;
         hooks.features((f) => (features = f));
-        expect(features).toEqual({ stage2: false });
+        // (on a network the margin screens are on; what the plugin has no answer for is off, each by its own flag)
+        expect(features).toEqual({ stage2: false, margin: true });
+    });
+
+    it("says the account it pays from: a market order of the margin account, and one of the exchange balance; a deposit straight into a market's margin account; each move by its own call", async () => {
+        const host = play();
+        const worst = { quote: 1n, base: 1000n };
+        await hooks.take(1, "SELL", 600_000n, worst, 0n, "MARGIN");
+        await hooks.take(1, "SELL", 600_000n, worst, 0n);
+        await hooks.place_limit({ market: 1, mode: "MARGIN", side: "SELL", amount: 5n, limit: { quote: 9n, base: 4n }, kind: "STANDARD", expires: null, auto: false });
+        await hooks.deposit(2, 7n, "MARGIN", 1, false);
+        await hooks.to_margin(1, 2, 11n);
+        await hooks.to_spot(1, 2, 12n);
+        await hooks.withdraw_margin(1, 2, 13n);
+        expect(host.calls).toEqual([
+            ["take", { market: 1, side: "SELL", amount: "600000", worst_price: { quote: "1", base: "1000" }, at_least: "0", mode: "MARGIN" }],
+            ["take", { market: 1, side: "SELL", amount: "600000", worst_price: { quote: "1", base: "1000" }, at_least: "0", mode: "SPOT" }],
+            ["place_limit", { order: { market: 1, mode: "MARGIN", side: "SELL", amount: "5", limit: { quote: "9", base: "4" }, kind: "STANDARD", expires: null, auto: false } }],
+            ["deposit", { token: 2, amount: "7", target: "MARGIN", market: 1, standing: false }],
+            ["to_margin", { market: 1, token: 2, amount: "11" }],
+            ["to_spot", { market: 1, token: 2, amount: "12" }],
+            ["withdraw_margin", { market: 1, token: 2, amount: "13" }],
+        ]);
     });
 
     it("a new market is sent with its two names as plain texts, and without them where none are given; a refusal's kind is handed on, and nothing of it where the plugin names none", async () => {

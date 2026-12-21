@@ -1,0 +1,1 @@
+query($market: Int) { positions(market: $market) { market held { base quote } inOrders { base quote } claimable { base quote } owes { token amount collateralToken collateral ratePpm interestDay at { base quote } inADay { base quote } dueAt holds borrowed cost entry { quote base } asOf } } }

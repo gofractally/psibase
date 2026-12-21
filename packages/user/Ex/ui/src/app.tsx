@@ -64,11 +64,18 @@ export function App() {
     const balances = useLive(`balances:${who}:${id}`, user ? () => hooks.balances(null) : null) ?? [];
     // (The wallet's own list of the person's tokens: asked while a new market is being made, and not otherwise.)
     const listed = useLive(`listed:${who}`, user && sheet?.kind === "new" ? () => hooks.wallet_tokens : null);
-    const extras = useLive(`extras:${who}`, user && stage2 ? () => hooks.order_extras : null) ?? [];
+    // MARGIN, as the plugin says it: the market's margin side, the person's margin account of the market shown, and
+    // every market in which they owe or hold (the Positions tab). Asked where `features.margin` is on.
+    const marginSide = useLive(`mside:${id}`, features.margin && id !== null ? () => hooks.margin_market(id) : null) ?? null;
+    const account = useLive(`macct:${who}:${id}`, user && features.margin && id !== null && marginSide?.open ? () => hooks.positions(id) : null) ?? [];
+    const positions = useLive(`mpos:${who}`, user && features.margin ? () => hooks.positions(null) : null) ?? [];
+    // (the mock-up's alone: lending, and the margin screens of the design before)
+    const extras = useLive(`extras:${who}`, user && (stage2 || features.order_loan) ? () => hooks.order_extras : null) ?? [];
     const marginBalances = useLive(`mbal:${who}:${id}`, user && stage2 && id !== null ? () => hooks.margin_balances(id) : null) ?? [];
-    const positions = useLive(`pos:${who}`, user && stage2 ? () => hooks.open_positions : null) ?? [];
-    const margin = useLive(`margin:${id}`, stage2 && id !== null ? () => hooks.margin_market(id) : null) ?? null;
-    const mode: Mode = id !== null && margin ? (modes[id] ?? (features.margin && asked.has("margin") ? "MARGIN" : "SPOT")) : "SPOT";
+    const before = useLive(`pos:${who}`, user && stage2 && !features.margin ? () => hooks.open_positions : null) ?? [];
+    const margin = useLive(`margin:${id}`, stage2 && id !== null ? () => hooks.lending_market(id) : null) ?? null;
+    const marginOpen = features.margin ? !!marginSide?.open : !!margin;
+    const mode: Mode = id !== null && marginOpen ? (modes[id] ?? (features.margin && asked.has("margin") ? "MARGIN" : "SPOT")) : "SPOT";
     const setMode = (m: Mode) => { if (id !== null) setModes((all) => ({ ...all, [id]: m })); }; // prettier-ignore
     // The newest rows of the history are held open here, whichever tab shows. One that could not be read is not an empty one.
     const tail = useLive(`history:${who}`, user ? () => hooks.history(null, null, null, HISTORY_PAGE, null) : null);
@@ -196,31 +203,31 @@ export function App() {
     return (
         <PageContext.Provider value={page}>
             <main id="app" data-ntab={ntab} data-stage2={stage2 ? "on" : "off"}>
-                <Strip market={market} stamp={stamp} punit={punit} margin={margin} marginMode={mode === "MARGIN"} />
+                <Strip market={market} stamp={stamp} punit={punit} />
                 <nav id="ntabs" aria-label="Sections">
                     {NTABS.map(([t, text]) => <button key={t} data-ntab={t} aria-pressed={t === ntab} onClick={() => setNtab(t)}>{text}</button>)}
                 </nav>
                 <ChartPanel
                     market={market} book={book} mode={chart} setMode={setChart} interval={interval} setInterval={setIv}
-                    punit={punit} setPunit={setPunit} zoom={zoom} setZoom={setZoom} margin={margin}
+                    punit={punit} setPunit={setPunit} zoom={zoom} setZoom={setZoom} margin={margin} rates={marginSide}
                     marked={markedOrder ? { order: markedOrder, lend: markedOrder.kind === "LEND" } : null} preview={lendPreview}
                 />
                 <Book market={market} book={book} mine={orders} onPick={pick} />
                 <Trades market={market} />
                 {features.margin && mode === "MARGIN" ? (
                     <MarginForm
-                        market={market} book={book} marginBalances={marginBalances} positions={positions} margin={margin} orders={orders} extras={extras} setMode={setMode}
+                        market={market} book={book} position={account.find((p) => p.market === market.id)} margin={marginSide} orders={orders} setMode={setMode}
                         picked={picked} onPending={onPending} onPlaced={(rested) => { if (rested) setAtab("orders"); }} open={setMsheet}
                     />
                 ) : (
                     <OrderForm
                         market={market} book={book} balances={balances} marginBalances={marginBalances} orderCount={orders.length} mode={mode} setMode={setMode}
-                        marginOpen={!features.margin || !!margin} picked={picked} onPending={onPending} onLendPreview={setLendPreview}
+                        marginOpen={!features.margin || marginOpen} picked={picked} onPending={onPending} onLendPreview={setLendPreview}
                         onPlaced={(rested) => { if (rested) setAtab("orders"); }}
                     />
                 )}
                 <Account
-                    market={market} orders={orders} extras={extras} stops={stops} balances={balances} marginBalances={marginBalances} positions={positions}
+                    market={market} orders={orders} extras={extras} stops={stops} balances={balances} marginBalances={marginBalances} positions={positions} before={before} marginOpen={marginOpen}
                     pending={pending} mode={mode} margin={margin} tab={atab} setTab={setAtab} marked={marked} setMarked={mark}
                     punit={punit} setPunit={setPunit} pages={pages} tail={tail && !isUnread(tail) ? tail : null} unread={unread !== null} kept={kept}
                     openMargin={setMsheet}

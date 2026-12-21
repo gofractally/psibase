@@ -1,6 +1,8 @@
 // MARGIN, THE FIGURES. One pure module: what a margin account is worth against what it owes (the margin level), what
 // of it is free, what its loan costs a day, where a forced cover would start (an estimate) and how interest moves
-// that price, what an order would do to it, the most an order can be, and why one would be refused. The page draws these and the dummy refuses by them; the exchange has the last word.
+// that price, what an order would do to it, the most an order can be, and why one would be refused.
+// THE DUMMY HOOKS' ARITHMETIC ALONE (the mock-up): hooks-dummy.ts answers the plugin's shapes from it. THE PAGE IMPORTS
+// NONE OF IT: every figure it draws is the plugin's own (hooks.ts PART 3).
 //
 // THE RULES (the exchange's; the owner, 2026-12-20):
 //  - COLLATERAL is what the margin account OF THAT MARKET holds, of its two tokens, at the price now. Nothing else.
@@ -22,8 +24,7 @@
 //
 // AMOUNTS HERE are whole units as numbers (the page turns atoms into them where it reads them): these are figures to
 // draw and limits to stay under, not money moved.
-import type { MarginBalance, MarginMarket, Market, Position, Side } from "../hooks";
-import { units } from "./num";
+import type { Side } from "../hooks";
 
 /** One market's margin account: what it holds of each token and what it owes of each. */
 export type Acct = { base: number; quote: number; debtBase: number; debtQuote: number };
@@ -31,16 +32,6 @@ export type Acct = { base: number; quote: number; debtBase: number; debtQuote: n
 export type Rules = { needed: number; closes: number };
 export const NO_ACCT: Acct = { base: 0, quote: 0, debtBase: 0, debtQuote: 0 };
 const EPS = 1e-9;
-
-export const rulesOf = (m: MarginMarket | null): Rules => ({ needed: (m?.creation_margin ?? 1250) / 1000, closes: (m?.maintenance_margin ?? 1250) / 1000 });
-/** The account as the hooks answer it: the balances of the market's margin account, and what its position owes. */
-export function accountOf(market: Market, held: MarginBalance[], position: Position | undefined): Acct {
-    const of = (id: number, precision: number) => units(held.find((b) => b.token.id === id)?.amount ?? 0n, precision);
-    return {
-        base: of(market.base.id, market.base.precision), quote: of(market.quote.id, market.quote.precision),
-        debtBase: units(position?.borrowed.base ?? 0n, market.base.precision), debtQuote: units(position?.borrowed.quote ?? 0n, market.quote.precision),
-    }; // prettier-ignore
-}
 
 /** In the quote token, at the price `P`. */
 export const collateral = (a: Acct, P: number): number => a.quote + a.base * P;

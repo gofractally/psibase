@@ -16,7 +16,8 @@
 import { type ClientPlugin, type ClientPluginState, clientPlugin } from "@psibase/common-lib";
 
 import { type PqlArtifact, loadPrepared } from "../../../../../external/psio/js/src/pql-prepared";
-import type { Ratio, Receipt } from "./hooks";
+import type { Receipt } from "./hooks";
+import { pxRatio, shape } from "./lib/shape";
 
 /** A 64-bit amount as the plugin's methods take it: decimal text. */
 type U64 = string;
@@ -31,7 +32,7 @@ export type Methods = {
     withdraw: { args: { token: number; amount: U64 }; result: Receipt };
     create_market: { args: { base: number; quote: number; base_amount: U64; quote_amount: U64; fee_ppm: number; base_name?: string; quote_name?: string }; result: Receipt };
     place_limit: { args: { order: OrderArg }; result: Receipt };
-    take: { args: { market: number; side: string; amount: U64; worst_price: RatioArg; at_least: U64 }; result: Receipt };
+    take: { args: { market: number; side: string; amount: U64; worst_price: RatioArg; at_least: U64; mode: string }; result: Receipt };
     cancel: { args: { order: U64 }; result: Receipt };
     cancel_all: { args: { market: number }; result: Receipt };
     claim: { args: { order: U64 }; result: Receipt };
@@ -59,34 +60,8 @@ export const setPlugin = (other: Plugin | undefined) => void (made = other);
 
 // ------------------------------------------------------------------ an answer in the page's shapes
 
-const snake = (name: string) => name.replace(/[A-Z]/g, (c) => "_" + c.toLowerCase());
-
-/** The fields that are 64-bit amounts or keys wherever they are numbers (hooks.ts: `Quantity`, `Seq`, `TradeSeq`, `OrderId`). */
-const WIDE = new Set([
-    "base", "quote", "fee_base", "fee_quote", "shares", "remaining", "claimable", "amount", "at_least", "wallet", "spot", "in_orders", "fee", "at_most",
-    "rests", "returned", "minimum", "least_take", "seq", "order", "size_quote", "borrowed", "lendable",
-]); // prettier-ignore
-/** The fields that are printed prices (lists 13, 14: `Px { m x }`), which the page's contract has as exact fractions. */
-const PRINTED = new Set(["last", "prev_close", "open", "high", "low", "close"]);
-
-/** A printed price, m * 2^x quote atoms per base atom, as the exact fraction it is. */
-export const pxRatio = (px: { m: number; x: number }): Ratio =>
-    px.x >= 0 ? { quote: BigInt(px.m) << BigInt(px.x), base: 1n } : { quote: BigInt(px.m), base: 1n << BigInt(-px.x) };
-
-/** An answer's data in the page's shapes. `ids`: the object's `id` is a 64-bit key too (an order's). */
-export const shape = (value: unknown, ids = false): unknown => {
-    if (Array.isArray(value)) return value.map((item) => shape(item, ids));
-    if (value === null || typeof value !== "object") return value;
-    const out: Record<string, unknown> = {};
-    for (const [name, field] of Object.entries(value)) {
-        const key = snake(name);
-        const number = typeof field === "number" || typeof field === "string";
-        if (PRINTED.has(key) && field !== null && typeof field === "object" && "m" in field) out[key] = pxRatio(field as { m: number; x: number });
-        else if (number && (WIDE.has(key) || (ids && key === "id"))) out[key] = BigInt(field as number | string);
-        else out[key] = shape(field, false);
-    }
-    return out;
-};
+// (The reading itself has no part of the plugin in it: lib/shape.ts.)
+export { pxRatio, shape };
 
 // ------------------------------------------------------------------ a watch
 

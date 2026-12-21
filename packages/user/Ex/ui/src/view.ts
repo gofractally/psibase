@@ -2,7 +2,7 @@
 // price and a refusal are put into a person's words.
 import { createContext, useContext } from "react";
 
-import type { AutoState, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
+import type { AutoState, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Refusal, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
 import { amount, fixed, gridNumber, priceDecimals, priceText, ratioNumber } from "./lib/num";
 
 /** A limit order sent and not yet answered: shown in Open orders as pending. */
@@ -163,6 +163,45 @@ export function expiryWords(auto: AutoState, at: string): { says: string; whileO
 export function stopWords(sell: boolean, state: StopState, here: boolean, price: string): { says: string; whileOpen: string | null } | null {
     if (state === "ARMED") return { says: `${sell ? "sells" : "buys"} when the price reaches ${price}`, whileOpen: here ? WHILE_THIS_DEVICE : null };
     return state === "ASK" ? { says: `asks when the price reaches ${price}`, whileOpen: null } : null;
+}
+
+/**
+ * A REFUSAL IS A KIND WITH FIGURES (hooks.ts `Refusal`; the plugin's kinds): THE ONE TABLE from a kind to the sentence
+ * that stands beside the button, which is off while the plugin says the action would be refused. A sentence speaks of
+ * what is owed or borrowed, the collateral, the pool, a price; of nothing else. `coin`: an amount of a token for
+ * reading (null token: the one the action is counted in).
+ */
+type Coin = (amount: Quantity, token: TokenId | null) => string;
+const cannotNow = (r: Refusal, coin: Coin) => "This loan cannot be taken at this collateral now" + (r.more !== null ? `: ${coin(r.more, r.token)} more needed` : "");
+export const REFUSALS: Record<string, (r: Refusal, coin: Coin, name: (token: TokenId | null) => string) => string> = {
+    NOT_OPEN: () => "Margin is not open yet",
+    NOT_THIS_MARKET: () => "This token is not one of this market's",
+    INSUFFICIENT: (r, coin) => (r.most !== null ? `Only ${coin(r.most, r.token)} available` : "Not enough balance"),
+    OWES_OTHER: (r, _coin, name) => `You owe ${name(r.token)} in this market: repay it first`,
+    BORROW_TOO_SMALL: (r, coin) => (r.least !== null ? `The least loan is ${coin(r.least, r.token)}` : "This loan is too small"),
+    UNDER_OPENING: (r, coin) => (r.more !== null ? `${coin(r.more, r.token)} more collateral needed` : "More collateral needed"),
+    COLLATERAL_IN_USE: () => "Your collateral is backing your loan",
+    DEBT_LIMIT: () => "The pool lends no more of this now",
+    RISK_GROUPS_IN_USE: cannotNow,
+    RISK_GROUP_FULL: cannotNow,
+    UNDER_MAINTENANCE: () => "Your collateral does not cover this loan",
+    POOL_LENT_OUT: () => "The pool cannot pay this out now",
+    COVER_DUE: () => "Your loan is at its forced-cover price",
+    OFF_GRID: () => "This price has too many digits here",
+};
+/**
+ * What a refusal says, and the presses it offers: `most`, the largest amount that passes (it fills the amount), with
+ * `borrows`, the most that can be borrowed, said beside it; `below`, `above`: the nearest prices that can be placed
+ * (each fills the price). A kind the table does not have is said in the plugin's own text, never nothing.
+ */
+export type Refused = { says: string; most: Quantity | null; borrows: Quantity | null; below: Price | null; above: Price | null };
+export function refusalSays(refused: string | null, refusal: Refusal | null, coin: Coin, name: (token: TokenId | null) => string): Refused | null {
+    if (refused === null) return null;
+    const none = { most: null, borrows: null, below: null, above: null };
+    const sentence = refusal ? REFUSALS[refusal.kind] : undefined;
+    if (!refusal || !sentence) return { says: words(refused), ...none };
+    // (INSUFFICIENT says its `most` in the sentence: what there is)
+    return { says: sentence(refusal, coin, name), most: refusal.kind !== "INSUFFICIENT" && refusal.most !== null && refusal.most > 0n ? refusal.most : null, borrows: refusal.most_borrow, below: refusal.below, above: refusal.above };
 }
 
 export const words = (refused: string): string => WORDS[refused] ?? refused.charAt(0).toUpperCase() + refused.slice(1);

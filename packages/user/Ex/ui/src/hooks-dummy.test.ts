@@ -606,8 +606,8 @@ describe("the contract's shape", () => {
     });
     it("with stage 2 off nothing of margin answers: queries are empty and intents say margin not open", async () => {
         const d = dummy();
-        expect(await now(d.features)).toEqual({ stage2: false });
-        expect(await now(d.margin_market(1))).toBeNull();
+        expect(await now(d.features)).toEqual({ stage2: false, lending: false, pay_back: false });
+        expect([await now(d.margin_market(1)), await now(d.lending_market(1)), await now(d.positions(null)), await now(d.margin_move(1, USD, 1n, "SPOT"))]).toEqual([null, null, [], null]);
         expect(await now(d.order_extras)).toEqual([]);
         expect(await now(d.margin_balances(1))).toEqual([]);
         expect(await now(d.open_positions)).toEqual([]);

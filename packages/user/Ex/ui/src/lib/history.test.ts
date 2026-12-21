@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { Entry } from "../hooks";
 import { HistoryPages, first } from "./history";
 
-const row = (seq: bigint, final: boolean): Entry => ({ seq, time: 0, what: "FILL", market: 1, side: "BUY", order: null, token: 1, amount: 1n, incoming: true, base: 1n, quote: 1n, fee: 0n, avg: { quote: 1n, base: 1n }, memo: "", final });
+const row = (seq: bigint, final: boolean): Entry => ({ seq, time: 0, what: "FILL", market: 1, side: "BUY", order: null, token: 1, amount: 1n, incoming: true, base: 1n, quote: 1n, fee: 0n, avg: { quote: 1n, base: 1n }, memo: "", final, mode: "SPOT", borrowed: null, repaid: null, interest: null, loan_token: null, to: null });
 
 /** Rows 1 .. : those at or under `finalTo` are final. */
 const source = (finalTo: bigint) => {

@@ -11,12 +11,15 @@
 // are built against the data here; with it off every stage-2 intent answers
 // `margin not open` and every stage-2 query answers nothing.
 import type {
-    Balance, Candle, Entry, ExHooks, Exit, Features, HistoryState, Level, Live, MarginBalance, MarginMarket, MarginQuote, Market, MarketId, Mode, Order, OrderExtra,
-    OrderInput, Pair, ParsedPrice, Permission, Pool, PoolEntry, PoolPoint, Position, Ppm, Price, Quantity, Quote, Ratio, Receipt, Scheme,
+    Balance, Candle, Entry, ExHooks, Exit, Features, HistoryState, LendingMarket, Level, Live, MarginBalance, MarginMarket, Market, MarketId, Mode, MoveQuote, MoveTo, Order, OrderExtra,
+    OrderInput, Owes, Pair, ParsedPrice, Permission, Pool, PoolEntry, PoolPoint, Position, Ppm, Price, Quantity, Quote, Ratio, Receipt, Refusal, Scheme, Stage2Position, Stage2Quote,
     Session, Settings, ShortNames, Side, Stamp, Stop, Time, TokenId, TokenInfo, Trade, What,
     Unread,
 } from "./hooks"; // prettier-ignore
-import { type Acct, type Rules, free as freeNow, level as levelOf, liqPrice, plan as marginPlan } from "./lib/margin";
+import {
+    type Acct, type Rules, collateral as collateralOf, costPerDay, free as freeNow, level as levelOf, liqPrice, maxMarket, maxWaiting, moved as movedBy, owed as owedOf, plan as marginPlan,
+    profit as profitOf, standing, step as stepOf,
+} from "./lib/margin"; // prettier-ignore
 import { isShortName } from "./lib/names";
 import { priceDecimals } from "./lib/num";
 import { buyRoom, enter, fee as feeOf, poolEntry, sellRoom } from "./lib/pool";
@@ -100,7 +103,7 @@ const N = (v: bigint): number => Number(v);
 const min = (a: bigint, b: bigint): bigint => (a < b ? a : b);
 
 type Lv = Level & { lendable: Quantity };
-type Ord = Omit<Order, "auto"> & { /** This order's own permission for its one later cancel: given when it was placed or its time set, withdrawn by the person. */ autoOn: boolean; due: boolean } & { mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: OrderExtra["after_notice"]; /** An order of the Margin account: what of `remaining` is a loan, taken when it was posted. */ loan: Quantity };
+type Ord = Omit<Order, "auto" | "mode" | "cancel_repays" | "claim_repays"> & { /** This order's own permission for its one later cancel: given when it was placed or its time set, withdrawn by the person. */ autoOn: boolean; due: boolean } & { mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: OrderExtra["after_notice"]; /** An order of the Margin account: what of `remaining` is a loan, taken when it was posted. */ loan: Quantity };
 type Ent = Omit<Entry, "final">;
 type Spec = { base: TokenId; quote: TokenId; price: number; vol: number; size: number };
 /** A market as the service keeps it: reserves X, Y; the fee pot FX, FY beside them; shares T; the product K its pool keeps (X * Y when it was made and after each entry and exit). */
@@ -108,7 +111,7 @@ type M = {
     id: MarketId; base: TokenId; quote: TokenId; fee: Ppm; share: TokenId; X: bigint; Y: bigint; FX: bigint; FY: bigint; T: bigint; K: bigint;
     /** The short names its maker gave its two tokens; null: none. */ names: ShortNames | null;
     spec: Spec; bids: Lv[]; asks: Lv[]; trades: Trade[]; candles: Map<number, Candle[]>; points: Map<number, PoolPoint[]>;
-    /** Fees taken since the pool's open points were last made. */ taken: Pair; borrowed: Pair; utilisation: { base: Ppm; quote: Ppm }; rate: { base: Ppm; quote: Ppm }; edge: MarginMarket["edge"];
+    /** Fees taken since the pool's open points were last made. */ taken: Pair; borrowed: Pair; utilisation: { base: Ppm; quote: Ppm }; rate: { base: Ppm; quote: Ppm }; edge: LendingMarket["edge"];
 }; // prettier-ignore
 
 /** The trades of a market the node keeps: its ring (`ex_index::tape::TAPE`; actions.md list (16)). */
@@ -370,7 +373,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     let seeding = true;
     function log(what: What, row: Partial<Ent> & { token: TokenId; amount: Quantity; incoming: boolean }, at?: Time) {
         const avg = what === "FILL" && row.base && row.quote ? { quote: row.quote, base: row.base } : null;
-        const e: Ent = { seq: nextSeq++, time: at ?? now(), what, market: null, side: null, order: null, base: null, quote: null, fee: null, avg, memo: "", ...row };
+        const e: Ent = { seq: nextSeq++, time: at ?? now(), what, market: null, side: null, order: null, base: null, quote: null, fee: null, avg, memo: "", mode: null, borrowed: null, repaid: null, interest: null, loan_token: null, to: null, ...row };
         if (options.index && !seeding && what !== "DEPOSIT" && what !== "WITHDRAW") return void unsaid.unshift(e);
         entries.unshift(e);
     }
@@ -585,6 +588,72 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         return min(has, B(Math.floor((freeNow(a, P, RULES) / (token === k.base ? P : 1)) * unit(token))));
     }
 
+    // ---------------------- the margin account as the plugin says it (hooks.ts PART 3): lib/margin.ts's figures, in its shapes
+    /** A price as the two reserves of a pool standing at it. */
+    const pairAt = (price: number, m: M): Pair => ratioOf(price, m);
+    function owesOf(a: Acct, m: M): Owes | null {
+        const P = poolPrice(m), short = a.debtBase * P > a.debtQuote, owed = short ? a.debtBase : a.debtQuote; // prettier-ignore
+        if (!(owed > 1e-9)) return null;
+        const token = short ? m.base : m.quote, other = short ? m.quote : m.base, rate = short ? m.rate.base : m.rate.quote; // prettier-ignore
+        const lv = levelOf(a, P), liq = liqPrice(a, RULES); // prettier-ignore
+        const then = liqPrice({ ...a, debtBase: a.debtBase + costPerDay(a.debtBase, m.rate.base), debtQuote: a.debtQuote + costPerDay(a.debtQuote, m.rate.quote) }, RULES);
+        // (the position: what the record says was bought or sold; a short without one, what is owed less what waits to be sold)
+        const waiting = N(orders.filter((o) => o.mode === "MARGIN" && o.side === "SELL").reduce((t, o) => t + o.remaining, 0n)) / unit(m.base);
+        const size = short ? Math.max(0, a.debtBase - waiting) : a.base, entry = record.size && record.entry ? record.entry : 0; // prettier-ignore
+        const pl = entry && size > 0 ? profitOf(short ? "SHORT" : "LONG", size, entry, P) : null;
+        return {
+            token, amount: get(borrowed, token), collateral_token: other, collateral: get(margin, other), rate_ppm: rate, interest_day: B(costPerDay(owed, rate) * unit(token)),
+            at: liq ? pairAt(liq, m) : null, in_a_day: then ? pairAt(then, m) : null, due_at: null, holds: lv >= RULES.needed - 1e-9,
+            borrowed: get(borrowed, token), cost: B(entry * size * unit(m.quote)), entry: entry ? ratioOf(entry, m) : null, as_of: now(),
+            level: Math.round(lv * 1e6), near: standing(lv, RULES) === "near",
+            profit: pl === null ? null : { amount: BigInt(Math.round(pl * unit(m.quote))), ppm: Math.round((pl / (entry * size)) * 1e6) },
+        }; // prettier-ignore
+    }
+    const marginPositions = (market: MarketId | null): Position[] => {
+        if (!user || !marginShow || (market !== null && market !== MARGIN_MARKET)) return [];
+        const m = M_(MARGIN_MARKET), mine = orders.filter((o) => o.mode === "MARGIN" && o.market === m.id); // prettier-ignore
+        const sum = (side: Side, of: (o: Ord) => bigint) => mine.filter((o) => o.side === side).reduce((t, o) => t + of(o), 0n);
+        return [{
+            market: m.id, held: { base: get(margin, m.base), quote: get(margin, m.quote) }, in_orders: { base: sum("SELL", (o) => o.remaining), quote: sum("BUY", (o) => o.remaining) },
+            claimable: { base: sum("BUY", (o) => o.claimable), quote: sum("SELL", (o) => o.claimable) }, owes: owesOf(macct(), m),
+        }]; // prettier-ignore
+    };
+    /** What a move would do now (`to` MARGIN: from the exchange balance). */
+    const marginMove = (market: MarketId, token: TokenId, amount: Quantity, to: MoveTo): MoveQuote | null => {
+        if (!user || !marginShow || market !== MARGIN_MARKET) return null;
+        const m = M_(market), a = macct(), P = poolPrice(m), into = to === "MARGIN"; // prettier-ignore
+        const said = (after: Acct, repays: number, most: Quantity | null, refused: string | null, refusal: Partial<Refusal> | null): MoveQuote => {
+            const owes = owesOf(after, m), lv = levelOf(after, P); // prettier-ignore
+            return {
+                repays: B(repays * unit(token)), held_after: { base: B(after.base * unit(m.base)), quote: B(after.quote * unit(m.quote)) }, owes_after: owes ? B((owes.token === m.base ? after.debtBase : after.debtQuote) * unit(owes.token)) : 0n,
+                holds_after: lv >= RULES.needed - 1e-9, most, refused, refusal: refusal && { kind: "", token, more: null, most: null, most_borrow: null, least: null, below: null, above: null, ...refusal },
+                level_after: isFinite(lv) ? Math.round(lv * 1e6) : null,
+            }; // prettier-ignore
+        };
+        if (token !== m.base && token !== m.quote) return said(a, 0, null, "not this market", { kind: "NOT_THIS_MARKET" });
+        const has = into ? get(spot, token) : get(margin, token), most = into ? has : movableOf(token); // prettier-ignore
+        if (amount > has) return said(a, 0, most, "insufficient funds", { kind: "INSUFFICIENT", most: has });
+        if (amount > most) return said(a, 0, most, "collateral in use", { kind: "COLLATERAL_IN_USE", most });
+        const does = movedBy(a, token === m.base ? "base" : "quote", N(amount) / unit(token), into, P, RULES);
+        return said(does.after, does.repays, most, null, null);
+    };
+    /** Of a margin order where the person owes: what a cancel, and a claim, would pay back now. */
+    const repaysOf = (o: Ord): { cancel_repays: Quantity | null; claim_repays: Quantity | null } => {
+        const owes = marginShow && o.mode === "MARGIN" ? owesOf(macct(), M_(o.market)) : null;
+        if (!owes) return { cancel_repays: null, claim_repays: null };
+        return { cancel_repays: offers(o) === owes.token ? min(owes.amount, o.remaining) : 0n, claim_repays: receives(o) === owes.token ? min(owes.amount, o.claimable) : 0n };
+    };
+    /** (Mock-up only.) The most an order of this side can be now, base atoms. */
+    const orderMost = (market: MarketId, side: Side, limit: Ratio, taking: boolean): Quantity => {
+        if (!user || !marginShow || market !== MARGIN_MARKET) return 0n;
+        const m = M_(market), a = macct(), P = poolPrice(m), fee = (2 * m.fee) / 1e6, buy = side === "BUY"; // prettier-ignore
+        const g = restsAt(limit, side), price = g ? priceOf(g, m) : 0, top = (buy ? m.asks : m.bids)[0]; // prettier-ignore
+        const best = top ? priceOf(top.price, m) : 0;
+        const crosses = !taking && price > 0 && (buy ? price >= Math.min(best || Infinity, P) : price <= Math.max(best, P));
+        const most = taking ? maxMarket(a, side, price, fee, P, RULES) : crosses ? Math.min(maxWaiting(a, side, price, P, RULES), maxMarket(a, side, price, fee, P, RULES)) : maxWaiting(a, side, price, P, RULES);
+        return B(Math.floor(most * (1 - 2e-6) * unit(m.base)));
+    };
+
     // -------------------------------------------------------- live queries
     const subs = new Set<{ parts: Part[]; run: () => void }>();
     const open = <T,>(parts: Part[], compute: () => T): Live<T> => (handler) => {
@@ -694,11 +763,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     }
 
     // ------------------------------------------------------ what an order does
-    type Plan = { q: Quote; t: TakenOf<Lv> | null; g: Price | null; mq: MarginQuote };
+    type Plan = { q: Quote; t: TakenOf<Lv> | null; g: Price | null; mq: Stage2Quote };
     function plan(order: OrderInput, atLeast: Quantity | null): Plan {
         const m = markets.get(order.market);
-        const q: Quote = { base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: order.amount, minimum: 0n, least_take: 0n, reach: null, refused: null };
-        const mq: MarginQuote = { earning: null, borrowed: null, ratio_after: null, line: null, refused: null };
+        const q: Quote = { base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: order.amount, minimum: 0n, least_take: 0n, reach: null, refused: null, surcharge: 0n, refusal: null, margin: null };
+        const mq: Stage2Quote = { earning: null, borrowed: null, ratio_after: null, line: null, refused: null };
         if (!m) return { q: { ...q, refused: "no market" }, t: null, g: null, mq };
         const bp = tok(m.base).precision, buy = order.side === "BUY", book = buy ? m.asks : m.bids, mg = order.mode === "MARGIN"; // prettier-ignore
         const pool = { base: m.X, quote: m.Y, k: m.K };
@@ -754,7 +823,34 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                 mq.borrowed = B(does.step.borrows * (buy ? uq : ub));
                 mq.ratio_after = isFinite(does.level) ? Math.round(1e6 / does.level) : 0;
                 mq.line = does.liq ? gridOf(does.liq, m) : null;
-                if (does.why) refuse("over the margin limit");
+                if (marginShow) {
+                    // (THE MARGIN SCREENS read the plugin's shapes: the same plan, said as the plugin says it)
+                    const a = macct(), after = does.step.after, P = poolPrice(m), price = priceOf(g, m), fee = (2 * m.fee) / 1e6; // prettier-ignore
+                    const paid = buy ? m.quote : m.base, got = buy ? m.base : m.quote; // prettier-ignore
+                    const no = (kind: string, text: string, figures: Partial<Refusal>) => { refuse(text); if (q.refused === text) q.refusal = { kind, token: null, more: null, most: null, most_borrow: null, least: null, below: null, above: null, ...figures }; }; // prettier-ignore
+                    if (after.debtBase > 1e-9 && after.debtQuote > 1e-9) no("OWES_OTHER", "owes the other token", { token: a.debtBase > 0 ? m.base : m.quote });
+                    else if (does.why) {
+                        // (the largest amount that passes, and what that one borrows)
+                        const top = atLeast !== null ? maxMarket(a, order.side, price, fee, P, RULES) : q.base > 0n ? Math.min(maxWaiting(a, order.side, price, P, RULES), maxMarket(a, order.side, price, fee, P, RULES)) : maxWaiting(a, order.side, price, P, RULES);
+                        const most = Math.floor(top * (1 - 2e-6) * ub);
+                        const at = atLeast !== null || q.base > 0n ? stepOf(a, order.side, { base: most / ub, quote: (most / ub) * price, fee: buy ? (most / ub) * price * fee : (most / ub) * fee }, null) : stepOf(a, order.side, null, { base: most / ub, quote: (most / ub) * price });
+                        if (does.why.kind === "free") no("COLLATERAL_IN_USE", "collateral in use", { token: paid, most: B(most) });
+                        else {
+                            const lack = RULES.needed * owedOf(after, P) - collateralOf(after, P), held = after.debtBase > 1e-9 ? m.quote : m.base; // prettier-ignore
+                            no("UNDER_OPENING", "under the opening margin", { token: held, more: B(Math.ceil((held === m.quote ? lack : lack / P) * unit(held))), most: B(most), most_borrow: B(at.borrows * unit(paid)) });
+                        }
+                    } else if (!q.refused) {
+                        const owes = after.debtBase > 1e-9 ? m.base : after.debtQuote > 1e-9 ? m.quote : null, lv = levelOf(after, P), liq = liqPrice(after, RULES); // prettier-ignore
+                        const owed = owes === m.base ? after.debtBase : after.debtQuote;
+                        q.margin = {
+                            uses: B(does.step.uses * unit(paid)), borrows: B(does.step.borrows * unit(paid)), borrows_now: !!waits && does.step.borrows > stepOf(a, order.side, traded, null).borrows + 1e-12,
+                            repays: B(does.step.repays * unit(got)), held_after: { base: B(after.base * ub), quote: B(after.quote * uq) }, owes_token: owes, owes_after: owes ? B(owed * unit(owes)) : 0n,
+                            collateral_after: owes ? B((owes === m.base ? after.quote : after.base) * unit(owes === m.base ? m.quote : m.base)) : 0n,
+                            interest_day_after: owes ? B(costPerDay(owed, owes === m.base ? m.rate.base : m.rate.quote) * unit(owes)) : 0n, holds_after: true,
+                            at_after: liq ? pairAt(liq, m) : null, in_a_day_after: null, level_after: isFinite(lv) ? Math.round(lv * 1e6) : null,
+                        }; // prettier-ignore
+                    }
+                } else if (does.why) refuse("over the margin limit");
             }
         }
         mq.refused = q.refused;
@@ -909,16 +1005,16 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         const ids = asked ?? tokens.map((t) => t.id).filter((id) => get(spot, id) > 0n || get(margin, id) > 0n || (get(wallet, id) > 0n && traded(id)) || inOrders(id) > 0n || claimable(id) > 0n).sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
         return ids.filter((id) => tokens.some((t) => t.id === id)).map((id) => ({ token: tok(id), wallet: reads ? get(wallet, id) : null, spot: get(spot, id), in_orders: inOrders(id), claimable: claimable(id) }));
     };
-    const positionRows = (): Position[] => {
+    const positionRows = (): Stage2Position[] => {
         if (!user || !stage2) return [];
         const m = M_(MARGIN_MARKET), a = macct(), lv = levelOf(a, poolPrice(m)), line = liqPrice(a, RULES); // prettier-ignore
         if (!isFinite(lv)) return [];
         return [{
             market: m.id, borrowed: { base: get(borrowed, m.base), quote: get(borrowed, m.quote) }, ratio: Math.min(9_990_000, Math.round(1e6 / lv)), line: line ? gridOf(line, m) : null,
-            free: { base: movableOf(m.base), quote: movableOf(m.quote) }, ...(marginShow ? { entry: record.size && record.entry ? ratioOf(record.entry, m) : null } : null),
+            free: { base: movableOf(m.base), quote: movableOf(m.quote) },
         }]; // prettier-ignore
     };
-    const publicOrder = (o: Ord): Order => ({ id: o.id, market: o.market, side: o.side, kind: o.kind, price: o.price, remaining: o.remaining, claimable: o.claimable, open: o.open, expires: o.expires, auto: o.expires === null ? "NONE" : o.due ? "DUE" : o.autoOn ? "ARMED" : "ASK" });
+    const publicOrder = (o: Ord): Order => ({ id: o.id, market: o.market, side: o.side, kind: o.kind, price: o.price, remaining: o.remaining, claimable: o.claimable, open: o.open, expires: o.expires, auto: o.expires === null ? "NONE" : o.due ? "DUE" : o.autoOn ? "ARMED" : "ASK", mode: o.mode, ...repaysOf(o) });
     /** A page of markets by id: at most 100, after the cursor (the id of the last of the page before). */
     const page = (all: M[], first: number, after: string | null): M[] => all.sort((a, b) => a.id - b.id).filter((m) => after === null || m.id > Number(after)).slice(0, Math.max(0, Math.min(first, 100)));
     const marginNotOpen = (): Promise<Receipt> => Promise.resolve({ state: "REFUSED", id: null, refused: "margin not open" });
@@ -1144,7 +1240,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // ------------------------------------------------------- the page's own
         session: open<Session>(["SESSION"], () => ({ user })),
         settings: open<Settings>([], () => ({ scheme: options.scheme ?? "auto", default_expiry: null, tolerance: 5000 })),
-        features: open<Features>([], () => ({ stage2, ...(marginShow ? { margin: true } : null) })),
+        // (the mock-up shows what no network has yet: every flag of what it draws is on)
+        features: open<Features>([], () => ({
+            stage2, lending: stage2, pay_back: stage2,
+            ...(marginShow ? { margin: true, order_loan: true, margin_stops: true, forced_cover: true, profit: true, order_most: true, margin_level: true } : null),
+        })),
         now,
         sign_in() {
             // Home signs somebody in; here, the sample person.
@@ -1161,8 +1261,21 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             changed("STAMP", "HISTORY", ...ALL, ...again());
         },
 
-        // ------------------------------------------------------------- stage 2
+        // ------------------------------------------------- margin, in the plugin's shapes
         margin_market: (id) => open<MarginMarket | null>(["MARKETS", "POOL", "BOOK", "RATE"], () => {
+            const m = markets.get(id);
+            if (!m || !marginShow) return null;
+            // (a market without a margin side: margin is not open there, and the page offers none)
+            if (id !== MARGIN_MARKET) return { market: id, open: false, open_margin_ppm: Math.round(NEEDED * 1e6), base: null, quote: null, as_of: now() };
+            const side = (token: TokenId, borrowed: Quantity, rate: Ppm) => ({ token, borrowed, rate_ppm: rate, min_borrow: B(unit(token) / 100) });
+            return { market: id, open: true, open_margin_ppm: Math.round(NEEDED * 1e6), base: side(m.base, m.borrowed.base, m.rate.base), quote: side(m.quote, m.borrowed.quote, m.rate.quote), as_of: now() };
+        }), // prettier-ignore
+        positions: (market) => open<Position[]>(["POSITIONS", "BALANCES", "POOL", "ORDERS", "SESSION", "RATE"], () => marginPositions(market)),
+        margin_move: (market, token, amount, to) => open<MoveQuote | null>(["POSITIONS", "BALANCES", "POOL", "ORDERS", "SESSION"], () => marginMove(market, token, amount, to)),
+        order_most: (market, side, limit, taking) => open<Quantity>(["POSITIONS", "BALANCES", "POOL", "BOOK", "ORDERS", "SESSION"], () => orderMost(market, side, limit, taking)),
+
+        // ------------------------------------------------------------- stage 2 (the mock-up's alone)
+        lending_market: (id) => open<LendingMarket | null>(["MARKETS", "POOL", "BOOK", "RATE"], () => {
             const m = markets.get(id);
             // (the margin screens of 2026-12-20: a market without a margin side has none, and the page offers none there)
             if (marginShow && id !== MARGIN_MARKET) return null;
@@ -1170,9 +1283,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         }), // prettier-ignore
         order_extras: open<OrderExtra[]>(["ORDERS", "BOOK", "SESSION"], () => (user && stage2 ? orders.map((o) => ({ id: o.id, mode: o.mode, earning: o.earning, interest: o.interest, notice_ends: o.notice_ends, after_notice: o.after_notice, ...(marginShow && o.loan > 0n ? { borrowed: o.loan } : null) })) : [])),
         margin_balances: (market) => open<MarginBalance[]>(["BALANCES", "POSITIONS", "POOL", "ORDERS", "SESSION"], () => (user && stage2 && market === MARGIN_MARKET ? [...margin.keys()].map((id) => ({ token: tok(id), amount: get(margin, id), movable: movableOf(id) })) : [])),
-        open_positions: open<Position[]>(["POSITIONS", "BALANCES", "POOL", "ORDERS", "SESSION"], positionRows),
+        open_positions: open<Stage2Position[]>(["POSITIONS", "BALANCES", "POOL", "ORDERS", "SESSION"], positionRows),
         exit: (market) => open<Exit | null>(["EXITS", "SESSION"], () => (user ? (exits.find((e) => e.market === market) ?? null) : null)),
-        margin_quote: (order, atLeast) => open<MarginQuote>(["POOL", "BOOK", "BALANCES", "ORDERS", "POSITIONS"], () => plan(order, atLeast).mq),
+        margin_quote: (order, atLeast) => open<Stage2Quote>(["POOL", "BOOK", "BALANCES", "ORDERS", "POSITIONS"], () => plan(order, atLeast).mq),
         cancel_exit: (market) => send(delay, () => {
             const e = exits.find((e) => e.market === market);
             if (!e) return "nothing done";
