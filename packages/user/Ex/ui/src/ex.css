@@ -522,3 +522,29 @@ dialog.wide{width:min(480px,calc(100vw - 24px))}
 #acct td.tk .tok,#acct td.tk .pair{max-width:100%}
 #acct td .tok{--tokw:clamp(4.6em,calc((100vw - 1280px)*.25 + 4.6em),9em)}
 #acct td.tk .tok{--tokw:none}
+
+/* ---- the exchange's name, and the bar of the places that are not a market (components/top.tsx) ---- */
+#brand{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 6px 0 2px;border-radius:8px;color:var(--ink);text-decoration:none;font-size:16px;font-weight:700;letter-spacing:-.01em}
+#brand:hover{background:var(--chip)}
+#brand .mark{flex:none;width:28px;height:28px}
+#brand .mark rect{fill:var(--accent)}
+#brand .mark path{fill:none;stroke:var(--accent-ink);stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+/* (in a market's strip the name takes the room the strip had to spare at 1280: the strip stays one row there. Its box
+   is a whole number of px wide, whatever the face its word is set in: what follows it in the strip stands on whole px) */
+#strip>#brand{flex:none;width:110px;margin-right:-12px;padding:0 4px 0 0;gap:7px;font-size:15px;white-space:nowrap}
+#strip>#brand .mark{width:26px;height:26px}
+@media (min-width:701px){ #strip{column-gap:18px} }
+#app[data-at]{display:block}
+#app[data-at]>*+*{margin-top:8px}
+#top{display:flex;align-items:center;gap:6px 18px;padding:6px 12px;min-height:58px;flex-wrap:wrap}
+#top nav{display:flex;gap:4px;margin-left:auto}
+#top nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;border-radius:999px;color:var(--ink2);text-decoration:none;font-weight:550}
+#top nav a:hover{background:var(--chip);color:var(--ink)}
+#top nav a[aria-current=page]{background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent);font-weight:650}
+#loading{min-height:240px}
+@media (max-width:700px){
+  #strip>#brand b{display:none}
+  #strip>#brand{width:auto;margin-right:-4px;padding:0}
+  #app[data-at]>*+*{margin-top:0}
+  #top{padding:6px 10px;border-radius:0;border-width:0 0 1px}
+}

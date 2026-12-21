@@ -9,6 +9,7 @@ import { levelBase } from "../lib/pool";
 import { useLive, useNarrow, useSize } from "../lib/use";
 import { FORCED_COVER, marketsAlike, prices, tokenLabel, usePage } from "../view";
 import { Pair, Tok } from "./token";
+import { Brand } from "./top";
 import { DepthChart, PoolChart, PriceChart, ZOOMS, zoomName, zoomStep } from "./charts";
 
 export const INTERVALS: [number, string][] = [[60, "1m"], [300, "5m"], [900, "15m"], [3600, "1h"], [14400, "4h"], [86400, "1d"]]; // prettier-ignore
@@ -43,6 +44,7 @@ export function Strip({ market, stamp, punit }: { market: Market; stamp: Stamp |
     }, []);
     return (
         <section className="panel" id="strip" ref={strip}>
+            <Brand />
             <button id="pick" aria-haspopup="listbox" aria-expanded={picking} onClick={() => setPicking(!picking)}>
                 <span id="pair"><Pair m={market} full plain /></span>
                 <span className="car" />

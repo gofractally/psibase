@@ -332,7 +332,8 @@ async function open(context, query, narrow) {
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e)));
     page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); }); // prettier-ignore
-    await page.goto(BASE + "?" + query);
+    // (A MARKET'S PAGE: the root is the landing page, so the address names the market, of the six sample markets unless the walk asks for others.)
+    await page.goto(BASE + "?" + query + "&market=1&markets=few");
     await page.waitForSelector("#strip #pair");
     const w = walker(page, narrow);
     w.errors = errors;

@@ -4,6 +4,7 @@ import { createContext, useContext } from "react";
 
 import type { AutoState, Entry, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Refusal, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
 import { NOT_READ, type Said, failureSaid, unreadSaid } from "./lib/failure";
+import type { Place } from "./lib/place";
 import { amount, gridNumber, marketPrice, pct, priceText, ratioNumber } from "./lib/num";
 
 /** A limit order sent and not yet answered: shown in Open orders as pending. */
@@ -27,6 +28,8 @@ export type Page = {
     read(): Promise<Said | null>;
     /** The market shown is changed. */
     go(market: MarketId): void;
+    /** The page moves to another place (lib/place.ts): the landing page, the list of all markets, a market, a page of the docs. */
+    to(place: Place): void;
     /** The market of these two tokens and this fee is shown as soon as the markets list has it (a market just made). */
     goWhenListed(base: TokenId, quote: TokenId, fee: number): void;
     /** A sheet is opened over the page. */

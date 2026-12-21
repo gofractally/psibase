@@ -1,0 +1,17 @@
+/* THE DOCS (docs/docs.tsx). The exchange's own palette and type (ex.css). */
+#docs{display:grid;grid-template-columns:260px minmax(0,1fr);gap:8px;align-items:start}
+#docs:not(:has(.doc)){grid-template-columns:minmax(0,1fr)}
+#doclist{padding:12px 14px}
+#doclist h2{margin:0 0 6px;font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ink2)}
+#doclist ol{margin:0;padding:0;list-style:none}
+#doclist a{display:flex;align-items:center;min-height:44px;padding:0 10px;border-radius:8px;color:var(--ink);text-decoration:none;font-weight:550}
+#doclist a:hover{background:var(--chip)}
+#doclist a[aria-current=page]{background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent);font-weight:650}
+#doclist small{display:block;padding:0 10px 8px;color:var(--ink2)}
+.doc{padding:20px 24px 28px}
+.doc h1{margin:0 0 12px;font-size:28px;line-height:1.15;letter-spacing:-.02em}
+@media (max-width:700px){
+  #docs{grid-template-columns:minmax(0,1fr)}
+  .doc{padding:16px 14px 24px}
+  .doc h1{font-size:24px}
+}

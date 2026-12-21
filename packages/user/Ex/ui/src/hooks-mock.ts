@@ -10,6 +10,10 @@
 //   ?markets=none                                 a network with no market yet
 //   ?markets=alike                                one market more that reads as the first does (BTC/USD) and is another
 //   ?markets=twin                                 one market more of the first market's two tokens, at another fee
+//   ?markets=few                                  the six sample markets and no more (absent: those and 21 more, a
+//                                                 network that looks live: the landing page's cards, the list of all)
+//   (the place, after `#`: lib/place.ts)          #home the landing page (also: nothing), #markets the list of all,
+//                                                 #market=1 a market, #docs and #doc=<name> the docs
 //   ?stage2=on                                    margin, lending and stops (dummy data)
 //   ?show=position | risk                         (with stage2) something borrowed; near its limit
 //   ?margin=none | empty | small | long | edge | risk | short | waiting | stops | covered | both
@@ -39,7 +43,8 @@
 //   ?answers=late                                 the order in which a node says its answers: every open query again
 //                                                 as it stands at a press, and what the press changed after its receipt
 //   ?receipt=noblock                              the receipts name no block (a host that says none)
-//   ?market=1..  ?tab=chart|book|trades|order|account  ?view=price|depth|pool|rate
+//   ?market=1..  (a market's page; without it and with no place after `#`, the landing page)
+//   ?tab=chart|book|trades|order|account  ?view=price|depth|pool|rate
 import type { Scheme, Undecided } from "./hooks";
 import { MARGIN_SHOWS, type MarginShow, type Show, makeDummy, pace } from "./hooks-dummy";
 
@@ -47,6 +52,7 @@ const query = new URLSearchParams(typeof location === "undefined" ? "" : locatio
 const scheme = query.get("scheme");
 const show = (query.get("show") ?? "") as Show;
 const margin = MARGIN_SHOWS.find((m) => m === query.get("margin")) as MarginShow | undefined;
+const which = query.get("markets");
 
 // (texts as they come: what the wallet's question came back as on a node, and a made-up one for the other kinds)
 const ASKED = "needs-user: tokens c8c6aa01f3: Wallet needs your OK: @ex wants to move 0.00197838 ex.#5.";
@@ -60,7 +66,7 @@ export const hooks = makeDummy({
     network: query.get("flags") === "network",
     margin,
     tokens: query.get("tokens") === "long" ? "long" : undefined,
-    markets: query.get("markets") === "none" ? "none" : query.get("markets") === "alike" ? "alike" : query.get("markets") === "twin" ? "twin" : undefined,
+    markets: which === "none" || which === "alike" || which === "twin" ? which : which === "few" ? undefined : "many",
     scheme: scheme === "dark" || scheme === "light" ? (scheme as Scheme) : "auto",
     delay: 250,
     tick: pace(query.get("tick")),

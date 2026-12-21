@@ -113,12 +113,23 @@ const addInStore = async (p) => {
     await page.locator('#store [data-store-app="ex"] a.app-open[data-open="ex"]').waitFor({ state: "visible", timeout: T });
     return listed;
 };
-/** Home's own way to a new app: the store's list, Add beside Exchange, and its icon on the home screen. The exchange's frame under the dock. */
+/**
+ * THE EXCHANGE OPENS AT ITS LANDING PAGE. Where the walk needs a market's page it goes in as a person does: by the
+ * landing page's one button (Start trading). A market's page that is shown already stays; a network with no market
+ * is left where it is ("none": the landing page says so itself, with New market).
+ */
+const intoTrading = async (p, page, frame) => {
+    const at = await until("the exchange: its landing page, or a market", async () => ((await frame.locator("#strip #pair").count()) ? "market" : (await frame.locator("#nomarkets").count()) ? "none" : (await frame.locator("#trade").count()) ? "landing" : undefined));
+    if (at === "landing") await press(p, page, frame, "#trade", "the landing page's one button: Start trading");
+    if (at !== "none") await frame.locator("#strip #pair").waitFor({ timeout: T });
+    return at;
+};
+/** Home's own way to a new app: the store's list, Add beside Exchange, and its icon on the home screen. The exchange's frame under the dock, at a market. */
 const addFromStore = async (p) => {
     await addInStore(p);
     await homeScreen(p);
     const frame = await openApp(p, "ex");
-    await frame.locator("#strip #pair").waitFor({ timeout: T });
+    await intoTrading(p, p.page, frame);
     return frame;
 };
 /** SET-UP: the person takes a token the producer's account sent (it waits until they do): Activity, the token's screen, its one button. */
@@ -597,7 +608,7 @@ try {
     };
 
     // ---------------------------------------------------------------- B2: the network's first market, made on the page
-    const bare = await until("the page: no market yet, or a market", async () => ((await exOne.count("#nomarkets")) ? "none" : (await exOne.count("#strip #pair")) ? "some" : undefined));
+    const bare = await intoTrading(one, one.page, exOne.scope);
     if (bare === "none") {
         await step(one, "B2 no market on the network yet: the page says so, with its one button; ONE makes the first from the page, of two tokens the wallet lists, paid in from the wallet with the market (1,000,000 aurum and 10 argent)", async () => {
             const { page } = one;
@@ -1350,7 +1361,7 @@ try {
         one.markPrompts();
         await signIn(one, A);
         const frame = await openApp(one, "ex");
-        await frame.locator("#strip #pair").waitFor({ timeout: T });
+        await intoTrading(one, one.page, frame);
         exOne = ex(one, one.page, frame);
         const { said } = await figures([["one", exOne], ["two", exTwo]], "after signing in again");
         const mine = [await exOne.available(GOLD), await exOne.available(SILVER)], theirs = [await exTwo.available(GOLD), await exTwo.available(SILVER)]; // prettier-ignore

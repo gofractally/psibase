@@ -19,7 +19,8 @@ type Happy = { happyDOM: { setURL(url: string): void } };
 let root: Root | null = null;
 /** `before`: with the dummy hooks made and nothing drawn yet (what a page asks as it is drawn can be answered otherwise). */
 async function page(query: string, before?: (mock: Dummy) => void) {
-    (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&" + query);
+    // (These are the tests of a MARKET's page, on the six sample markets: the address names the first market unless the test's own names one. The landing page's tests are landing.test.tsx.)
+    (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&" + query + "&market=1&markets=few");
     vi.resetModules();
     const { App } = await import("./app");
     before?.((globalThis as unknown as { exMock: Dummy }).exMock);
@@ -1385,7 +1386,7 @@ describe("the page", () => {
     // AN ACCOUNT IS A NUMBER (long account names, gofractally/psibase#2608): a name the coding does not hold is
     // hashed, and the text of its number (`#` and 13 characters) is another text of the same account.
     it("the person is one account under either text of its number: said by the other text, nothing of theirs is asked again; another account's is", async () => {
-        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off");
+        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&market=1&markets=few");
         vi.resetModules();
         const { hooks } = await import("#hooks");
         let say: (session: { user: string | null }) => void = () => undefined;

@@ -72,6 +72,9 @@ if (!at || !fs.existsSync(at)) {
 const pw = createRequire(path.join(at, path.sep))("playwright-core");
 const FILE = process.env.EX_FILE ?? path.join(here, "..", "mock-dist", "index.html");
 const ENGINES = (process.env.EX_ENGINES ?? "chromium,webkit").split(",");
+// A MARKET'S PAGE: the root is the landing page, so every address of this walk names the market (of the six sample
+// markets, unless the walk asks for others before it).
+const MARKET = "&market=1&markets=few";
 // (EX_KEPT=1: only the measure of the kept box, at every size)
 const ONLY_KEPT = !!process.env.EX_KEPT;
 // (EX_ONLY: only the parts it names; a part with a name is otherwise walked wherever the kept box is not all there is)
@@ -116,7 +119,7 @@ for (const engine of ENGINES) {
         const open = async (query) => {
             const page = await context.newPage();
             page.on("pageerror", (e) => ok(false, `a page error at ${query}`, e.message));
-            await page.goto(`file://${FILE}?tick=off&${query}${narrow ? "&tab=order" : ""}`);
+            await page.goto(`file://${FILE}?tick=off&${query}${narrow ? "&tab=order" : ""}${MARKET}`);
             await page.waitForSelector("#form #go");
             await page.waitForTimeout(500);
             return page;
@@ -156,7 +159,7 @@ for (const engine of ENGINES) {
             const page = await context.newPage();
             page.on("pageerror", (e) => ok(false, `a page error at ${query}`, e.message));
             if (high !== height) await page.setViewportSize({ width, height: high });
-            await page.goto(`file://${FILE}?tick=off&${query}${narrow ? `&tab=${tab}` : ""}`);
+            await page.goto(`file://${FILE}?tick=off&${query}${narrow ? `&tab=${tab}` : ""}${MARKET}`);
             await page.waitForSelector("#form #go", { state: "attached" });
             return page;
         };
@@ -1003,7 +1006,7 @@ for (const engine of ENGINES) {
         // count; the pane says there is none); a loan is one, and its row is there.
         for (const [state, query, want] of [["collateral and nothing owed", "margin=none", { count: null, rows: 0, none: true }], ["a loan", "margin=long", { count: "1", rows: 1, none: false }]]) {
             const page = await context.newPage();
-            await page.goto(`file://${FILE}?tick=off&${query}&atab=positions${narrow ? "&tab=account" : ""}`);
+            await page.goto(`file://${FILE}?tick=off&${query}&atab=positions${narrow ? "&tab=account" : ""}${MARKET}`);
             await page.waitForSelector("#nopos, #positions .pm");
             const tab = await page.evaluate(() => ({ count: document.querySelector("#n-pos")?.textContent ?? null, rows: document.querySelectorAll("#positions .pm").length, none: !!document.querySelector("#nopos") }));
             ok(JSON.stringify(tab) === JSON.stringify(want), `the Positions tab's count is not of what its pane lists: ${state}`, tab);
@@ -1035,7 +1038,7 @@ for (const engine of ENGINES) {
             const sheet = async (query, part) => {
                 const page = await context.newPage();
                 page.on("pageerror", (e) => ok(false, `a page error at ${query}`, e.message));
-                await page.goto(`file://${FILE}?tick=off&${query}&atab=positions${narrow ? "&tab=account" : ""}`);
+                await page.goto(`file://${FILE}?tick=off&${query}&atab=positions${narrow ? "&tab=account" : ""}${MARKET}`);
                 await page.waitForSelector("#positions [data-close]");
                 const before = await account(page);
                 await hit(page, "#positions [data-close]");
@@ -1100,7 +1103,7 @@ for (const engine of ENGINES) {
         // ---- the History table is no wider than its pane, with long token names
         {
             const page = await context.newPage();
-            await page.goto(`file://${FILE}?tick=off&margin=covered&tokens=long&atab=history${narrow ? "&tab=account" : ""}`);
+            await page.goto(`file://${FILE}?tick=off&margin=covered&tokens=long&atab=history${narrow ? "&tab=account" : ""}${MARKET}`);
             await page.waitForSelector("#hlines");
             await page.waitForTimeout(500);
             const wide = await page.evaluate(() => {
@@ -1135,7 +1138,7 @@ for (const engine of ENGINES) {
         // ---- two markets of the same two tokens: the Positions row names its market with its fee
         {
             const page = await context.newPage();
-            await page.goto(`file://${FILE}?tick=off&margin=long&markets=twin&tokens=long&atab=positions${narrow ? "&tab=account" : ""}`);
+            await page.goto(`file://${FILE}?tick=off&margin=long&markets=twin&tokens=long&atab=positions${narrow ? "&tab=account" : ""}${MARKET}`);
             await page.waitForSelector("#positions .pm");
             await page.waitForTimeout(500);
             const fee = await page.evaluate(() => {

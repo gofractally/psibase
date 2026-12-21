@@ -9,7 +9,10 @@ export default defineConfig({
     // (The live hooks' test reads the page's own prepared queries.)
     plugins: [pqlPrepared()],
     resolve: {
-        alias: [{ find: "#hooks", replacement: path.resolve(__dirname, "src/hooks-mock.ts") }],
+        alias: [
+            { find: "#hooks", replacement: path.resolve(__dirname, "src/hooks-mock.ts") },
+            { find: "#parts", replacement: path.resolve(__dirname, "src/parts-mock.ts") },
+        ],
     },
     esbuild: { jsx: "automatic" },
     test: {

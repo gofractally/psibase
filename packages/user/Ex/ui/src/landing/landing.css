@@ -1,0 +1,16 @@
+/* THE LANDING PAGE (landing/landing.tsx). The exchange's own palette and type (ex.css). */
+#landing>*+*{margin-top:8px}
+#pitch{padding:36px 28px}
+#pitch h1{margin:0;font-size:40px;line-height:1.08;letter-spacing:-.025em;max-width:18ch}
+.shead{display:flex;align-items:baseline;gap:12px;padding:18px 4px 8px}
+.shead h2{margin:0;font-size:20px;font-weight:650;letter-spacing:-.01em}
+.shead .more{margin-left:auto;display:inline-flex;align-items:center;min-height:44px;color:var(--accent);font-weight:600;text-decoration:none}
+.doors{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px}
+.door{display:flex;flex-direction:column;gap:6px;padding:14px;color:var(--ink);text-decoration:none}
+.door:hover{border-color:var(--ink3)}
+.door span{color:var(--ink2)}
+@media (max-width:700px){
+  #pitch{padding:24px 16px}
+  #pitch h1{font-size:30px}
+  .shead{padding:14px 10px 8px}
+}

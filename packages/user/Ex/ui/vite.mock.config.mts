@@ -77,7 +77,11 @@ export default defineConfig({
     base: "./",
     plugins: [mockEntry(), oneFile()],
     resolve: {
-        alias: [{ find: "#hooks", replacement: path.resolve(appDirectory, "src/hooks-mock.ts") }],
+        alias: [
+            { find: "#hooks", replacement: path.resolve(appDirectory, "src/hooks-mock.ts") },
+            // (ONE FILE: what the page on a network fetches when it is first opened is in the one script here)
+            { find: "#parts", replacement: path.resolve(appDirectory, "src/parts-mock.ts") },
+        ],
     },
     esbuild: { jsx: "automatic" },
     define: { "process.env.NODE_ENV": JSON.stringify("production") },

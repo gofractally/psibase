@@ -1,11 +1,16 @@
-// THE PAGE. It holds the live queries open, keeps what the person has
-// chosen (market, tabs, chart), and hands both to the panels. Everything
+// THE PAGE. It knows where it is (lib/place.ts: the landing page, the
+// list of all markets, a market, the docs), holds the live queries open,
+// keeps what the person has chosen (tabs, chart), and hands both to the
+// panels. What is not a market's page is loaded when it is opened
+// (parts.ts): a market's page fetches none of it. Everything
 // it knows comes through `#hooks` (src/hooks.ts); it starts no timer to
 // refresh. The one wake-up it sets is the plugin's (plugin.schema, "NO
 // POLLING"): at the earliest time an order of the person is to be
 // cancelled it calls `tick`, which reads nothing from the node.
 import { hooks } from "#hooks";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import { Docs, Landing, MarketsHome } from "#parts";
 
 import { Account, type AccountTab, HISTORY_PAGE } from "./components/account";
 import { zoomFor } from "./components/charts";
@@ -13,9 +18,12 @@ import { NewMarket, Sheets } from "./components/dialogs";
 import { OrderForm } from "./components/form";
 import { MarginForm, type MarginSheet, MarginSheets } from "./components/margin";
 import { Book, ChartPanel, type ChartMode, Details, Strip, Trades } from "./components/market";
-import type { Features, Level, MarketId, Mode, OrderId, Price, Receipt, Settings } from "./hooks";
+import { TopBar } from "./components/top";
+import type { Features, Level, MarketId, Mode, OrderId, Price, Receipt, Settings, Side } from "./hooks";
 import { accountKey } from "./lib/account";
 import { HistoryPages, first, isUnread, rowsOf } from "./lib/history";
+import { type Favs, autoFavourites, home } from "./lib/markets";
+import { LANDING, type Place, readPlace, samePlace, writePlace } from "./lib/place";
 import { useLive, useNarrow } from "./lib/use";
 import { brokeOff } from "./lib/failure";
 import { type Page, PageContext, type Pending, type Sheet, said } from "./view";
@@ -24,6 +32,7 @@ type NarrowTab = "chart" | "book" | "trades" | "order" | "account";
 const NTABS: [NarrowTab, string][] = [["chart", "Chart"], ["book", "Book"], ["trades", "Trades"], ["order", "Order"], ["account", "Account"]]; // prettier-ignore
 const DEFAULTS: Settings = { scheme: "auto", default_expiry: null, tolerance: 5000 };
 const NO_FEATURES: Features = { stage2: false };
+const NO_STARS: MarketId[] = [];
 const asked = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
 const oneOf = <T extends string>(v: string | null, all: readonly T[], or: T): T => (all.includes(v as T) ? (v as T) : or);
 
@@ -38,7 +47,34 @@ export function App() {
     const who = accountKey(user);
     const narrow = useNarrow();
 
-    const [marketId, setMarketId] = useState<MarketId | null>(() => (asked.get("market") ? Number(asked.get("market")) : null));
+    // WHERE THE PAGE IS (lib/place.ts: the address says it, and Back returns). `moves` counts the moves the person
+    // made on the page itself: a place moved to is read from its top, or from the part asked for; a place come back to
+    // by Back or Forward is where the browser left it.
+    const [place, setPlace] = useState<Place>(readPlace);
+    const [moves, setMoves] = useState(0);
+    const to = useCallback((next: Place) => {
+        if (!samePlace(readPlace(), next) || (next.at === "market" && next.side)) writePlace(next);
+        setPlace(next);
+        setMoves((n) => n + 1);
+        // (narrow: the order form is a tab of its own)
+        if (next.at === "market" && next.side) setNtab("order");
+    }, []);
+    const go = useCallback((market: MarketId, side: Side | null = null) => to({ at: "market", market, side }), [to]);
+    const setMarketId = useCallback((market: MarketId) => go(market), [go]);
+    useEffect(() => {
+        const read = () => setPlace(readPlace());
+        addEventListener("popstate", read);
+        addEventListener("hashchange", read);
+        return () => {
+            removeEventListener("popstate", read);
+            removeEventListener("hashchange", read);
+        };
+    }, []);
+    // (a market's page moved to is read from its top; the other places see to their own parts)
+    useEffect(() => {
+        if (moves && place.at === "market" && typeof scrollTo === "function") scrollTo(0, 0);
+    }, [moves, place.at]);
+    const marketId = place.at === "market" ? place.market : null;
     const [ntab, setNtab] = useState<NarrowTab>(() => oneOf(asked.get("tab"), ["chart", "book", "trades", "order", "account"], "chart"));
     const [atab, setAtab] = useState<AccountTab>(() => oneOf(asked.get("atab"), ["orders", "positions", "balances", "lending", "history", "pool"], "orders"));
     const [chart, setChart] = useState<ChartMode>(() => oneOf(asked.get("view"), ["price", "depth", "pool"], "price"));
@@ -58,7 +94,7 @@ export function App() {
     const [failed, setFailed] = useState<string | null>(null);
     const [wanted, setWanted] = useState<{ base: number; quote: number; fee: number } | null>(null);
 
-    const market = markets?.find((m) => m.id === marketId) ?? markets?.[0] ?? null;
+    const market = (marketId !== null && markets?.find((m) => m.id === marketId)) || null;
     const id = market?.id ?? null;
     const stage2 = features.stage2;
     const book = useLive(`book:${id}`, id !== null ? () => hooks.book(id) : null) ?? [];
@@ -99,6 +135,23 @@ export function App() {
     const unread = tail && isUnread(tail) ? tail.unread : null;
     const kept = useLive(`kept:${who}`, user ? () => hooks.history_state : null) ?? { behind: false, failed: null };
 
+    // THE PERSON'S FAVOURITES: the markets they starred (a setting of theirs), and by themselves the markets in which
+    // they have orders, shares of the pool or a position.
+    const stars = useLive(`stars:${who}`, user && home.favourites ? () => home.favourites! : null) ?? NO_STARS;
+    const auto = autoFavourites(markets ?? [], orders, balances, positions);
+    const favs: Favs = {
+        stars, auto, signedIn: !!user,
+        toggle(m) {
+            if (!user) return hooks.sign_in();
+            if (!auto.has(m)) void home.set_favourite?.(m, !stars.includes(m));
+        },
+    }; // prettier-ignore
+    // A market opened by a card's Sell (or Buy): the order form is on that side. (The form keeps its side itself.)
+    const side = market && place.at === "market" ? place.side : null;
+    useEffect(() => {
+        if (side) document.querySelector<HTMLButtonElement>(`#form .sides .${side === "SELL" ? "s" : "b"}:not([aria-pressed=true])`)?.click();
+    }, [side, market?.id]);
+
     // Dark, light or the device's: the person's setting.
     useEffect(() => {
         const root = document.documentElement;
@@ -130,7 +183,7 @@ export function App() {
         if (!made) return;
         setMarketId(made.id);
         setWanted(null);
-    }, [wanted, markets]);
+    }, [wanted, markets, setMarketId]);
 
     // The address may ask for the New market sheet (`sheet=new`; `shares=<market>`: of that market's pool shares; `amount=`: the Token amount).
     const wantSheet = useRef(asked.get("sheet") === "new");
@@ -180,13 +233,36 @@ export function App() {
                 setMarketId(m);
                 setMarkedId(null);
             },
+            to,
             goWhenListed: (base, quote, fee) => setWanted({ base, quote, fee }),
             open: setSheet,
         }),
-        [features, settings, user, markets, say],
+        [features, settings, user, markets, say, setMarketId, to],
     );
 
     const toasted = toast && <div id="toast" role="status" key={toast.n}>{toast.text}</div>;
+    // THE LANDING PAGE, THE LIST OF ALL MARKETS, THE DOCS: shown to everyone, signed in or not. (An address that names
+    // a market the network does not have is the landing page's.)
+    const shown: Place = place.at === "market" && markets && markets.length > 0 && !market ? LANDING : place;
+    if (shown.at !== "market")
+        return (
+            <PageContext.Provider value={page}>
+                <main id="app" data-at={shown.at}>
+                    <TopBar place={shown} />
+                    <Suspense fallback={<section className="panel" id="loading" aria-busy="true" />}>
+                        {shown.at === "landing" ? (
+                            <Landing part={shown.part} moves={moves} favs={favs} go={go} listed={!!markets} />
+                        ) : shown.at === "docs" ? (
+                            <Docs doc={shown.doc} part={shown.part} moves={moves} />
+                        ) : (
+                            markets && <MarketsHome favs={favs} stamp={stamp} go={go} />
+                        )}
+                    </Suspense>
+                </main>
+                {sheet?.kind === "new" && <NewMarket close={() => setSheet(null)} balances={balances} listed={listed} />}
+                {toasted}
+            </PageContext.Provider>
+        );
     // (No answer yet: nothing is said of the markets.)
     if (!markets) return <main id="app" data-ntab={ntab} />;
     // A NETWORK WITH NO MARKET YET: said, with the one thing to do about it.
