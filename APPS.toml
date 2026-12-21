@@ -41,8 +41,7 @@ owner = "btc-eth session"
 path = "apps/ethereum"
 account = "eth"
 tier = "optional"
-state = "needs work"
-reason = "no browser walk: the session model is changing (one signed-in user for all hosts, apps framed by the home page), so the page's walk waits for it; the money flow is walked from the command line"
+state = "live"
 owner = "btc-eth session"
 needs = ["signing", "eth-relay"]
 

@@ -36,7 +36,11 @@ apps/ethereum/
   offchain/contracts/ EthVault.sol, its build record and runtime hash; NOT deployed here
   offchain/fixtures/  makes the test evidence: the vault run in an EVM (its own workspace; native, NOT deployed)
   tools/              page-queries.mjs (prepares the page's queries), app-folder.mjs (lays out ethereum.app/)
-  tests/walk.sh       the first-time walk on a real chain, from the command line
+  tests/              the first-time walk on a real chain (the fourth of tools/check-app's checks)
+    walk.sh             the set-up, from the command line; then the two below
+    browser.mjs         a person in a browser: the page in Home's frame, the money flow watched on it
+    terminal.mjs        `clpsi open eth` beside the open page, as the same account
+    side.sh, lib.sh     everybody else, one step at a time, and the command line's own checks
   build.sh            ./build.sh makes ethereum.app/; ./build.sh test
 ```
 
@@ -53,6 +57,7 @@ the tool that prepares its queries).
 ./build.sh test                   # the rules (2), the test evidence (16), the plugin (24), the page (56), the terminal view (7), 5 tests on a simulated chain
 ./build.sh fixtures               # writes the Ethereum test evidence again (see below)
 ../../tools/check-app ethereum    # the four checks; deploys signing and eth-relay first
+VIEW=390x844 ../../tools/check-app ethereum   # the same, its walk in a window of that size
 ```
 
 ## What a client shows, and how it stays true
@@ -392,14 +397,29 @@ accepts by `runtime.keccak`: it is a change of the bridge, not of a test.
   newest 50 of each) with no search and no paging, and a deposit carries
   no time, so "Under way" is the withdrawals, then the deposits, each
   newest first.
-- **Not run: a client.** The plugin, the terminal view and the page are
-  tested behind a played host (the node, the wallet's and the relay's
-  plugins are the tests'; for the page, the plugin's answers are its own
-  bytes, played). None was run in `clpsi` or a browser against a node,
-  and the service's events were not read off a real node's stream: the
-  chain tests read them from the simulated chain, and `tests/walk.sh`
-  reads the deployed query service with the plugin's queries, but
-  listens to nothing.
+- **What was run in a real client, and what was not.** The walk
+  (`tests/walk.sh`, in `tools/check-app ethereum`) runs the page in
+  Chromium, in Home's frame, against a real node, as a person who signed
+  up there as `alicesmith` and added the app from the store: the relay
+  moving on, the deposit credited, a move out asked on the page, its
+  batch made, signed and settled, and a second one cancelled, each
+  looked at on the open page with nothing pressed and no reload as
+  `tests/side.sh` plays everybody else; the screens at 390 wide and
+  dark; `clpsi open eth` beside the open page as the same account (a
+  move out asked in the terminal shows on the page, its Cancel pressed
+  on the page shows in the terminal); and the app's own address typed
+  as a tab, which ends in Home. The walk's headers say what is held at
+  each step. NOT RUN: Safari, or any WebKit (in Playwright's WebKit the
+  network's own sign-up with a secret key did not end in Home on the
+  walk's chain, so the walk stops at its first step there); the wallet's
+  question when a withdrawal asks for more than the bridge holds for the
+  account; an Ethereum wallet sending a call the page shows; the
+  terminal view's `prove`, `make_batch`, `gather` and `claim_call`
+  against a node (the plugin's tests play them); a session lost, or a
+  node that stops sending events, while the page is open. The plugin's,
+  the page's and the terminal view's own tests stay behind a played host
+  (the node, the wallet's and the relay's plugins are the tests'; for
+  the page, the plugin's answers are its own bytes, played).
 - **The vault and an Ethereum node are outside programs.** The walk has no
   Ethereum node: it uses the test chain's blocks and proofs (above) and a
   TEST beacon chain.

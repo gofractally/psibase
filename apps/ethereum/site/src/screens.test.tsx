@@ -221,6 +221,8 @@ describe("the Bridge screen", () => {
         expect(text(id("state", row))).toBe("waiting for a batch");
         expect(id("pending", row)).toBeNull();
         expect(id("state", row)?.tagName).toBe("SPAN");
+        // (The request's number, as the plugin says it: what a walk holds the chain's own to.)
+        expect(row.getAttribute("data-request")).toBe("1");
         expect(text(id("held-amount"))).toBe("0.00198");
         expect(text(id("locked"))).toBe("0.00801");
         await press(id("cancel", row));

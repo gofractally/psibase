@@ -163,7 +163,7 @@ export const BridgeScreen = () => {
                             const batch = withdrawal.batch;
                             const shownBatch = batch !== null && batchOpen === batch;
                             return (
-                                <div className="flow" key={`${withdrawal.id}-${at}`} data-testid="withdrawal" data-pending={withdrawal.pending ? "" : undefined}>
+                                <div className="flow" key={`${withdrawal.id}-${at}`} data-testid="withdrawal" data-request={`${withdrawal.id}`} data-pending={withdrawal.pending ? "" : undefined}>
                                     <div className="t">
                                         <b>
                                             Move out <Amount units={withdrawal.amount} /> {TOKEN}
