@@ -8,7 +8,7 @@ use crate::picture::{
     Base, Candle, Clock, Ev, Gen, MarketP, Mine, MyOrder, Open, Point, Rank, Side, Trade, Two,
 };
 use ex_model::cover::Chase;
-use ex_model::margin::{Debt, Position, KIND_MARGIN};
+use ex_model::margin::{Debt, Position};
 use ex_model::params::MarginParams;
 use ex_model::wide::W;
 use ex_model::Price;
@@ -1173,12 +1173,12 @@ struct JOrder {
     open: bool,
 }
 impl JOrder {
-    /// (The picture keeps the kind as the order's row and its event have
-    /// it: a margin order's is its kind and [`KIND_MARGIN`].)
+    /// (The read says the kind as placed and the mode apart, as the
+    /// picture keeps them.)
     fn order(&self) -> Result<MyOrder, String> {
         let margin = match self.mode.as_str() {
-            "SPOT" => 0,
-            "MARGIN" => KIND_MARGIN,
+            "SPOT" => false,
+            "MARGIN" => true,
             other => return Err(format!("the exchange's answer: an order of mode {other}")),
         };
         Ok(MyOrder {
@@ -1190,7 +1190,8 @@ impl JOrder {
             generation: self.generation,
             s: self.shares,
             acc0: self.acc0,
-            kind: self.kind + margin,
+            kind: self.kind,
+            margin,
             remaining: self.remaining,
             earned: self.claimable,
             open: self.open,

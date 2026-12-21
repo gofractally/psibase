@@ -2,7 +2,7 @@
   "v": 1,
   "name": "margin-order",
   "rules": ["MG6", "MG1"],
-  "note": "A margin order borrows WHEN IT IS POSTED: bob's ask of 5,000,000 base he does not hold takes the loan from the pool's row at once (answer `borrowed`, kind 2 in the order's row and event 4), backed by his margin row alone at 1.25, and interest runs from that second. Cancelled in the same block, what rested returns to the margin row and pays the loan back whole. Posted again, ten minutes later carol buys through it; his claim lands in his MARGIN row, and he owes the base as before. Counted collateral never rests: a resting bid that would take most of his quote out of the row is `collateral in use`; one funded by the free part rests.",
+  "note": "A margin order borrows WHEN IT IS POSTED: bob's ask of 5,000,000 base he does not hold takes the loan from the pool's row at once (answer `borrowed`, kind 2 in the order's row and event 4), backed by his margin row alone at 1.25, and interest runs from that second. Cancelled in the same block, what rested returns to the margin row and pays the loan back whole. Posted again, ten minutes later carol buys through it; his claim lands in his MARGIN row, and he owes the base as before. Counted collateral never rests: a resting bid that would take most of his quote out of the row is `collateral in use`; one funded by the free part rests. A margin order placed POST_ONLY rests beside it, and both are open at the end: the final answer says each order's `kind` AS IT WAS PLACED (order 3 STANDARD, order 4 POST_ONLY) and its `mode` MARGIN apart, whatever number the rows and event 4 keep for a margin order (2 and 3).",
   "config": { "max_levels": 32, "min_take": "10000", "open": 35 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -414,6 +414,53 @@
           }
         ]
       }
+    },
+    {
+      "time": 1607,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 1, "side": 0, "amount": "1000000", "limit": { "quote": "776", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "4", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 776, "x": -3 }, "rested": "1000000", "returned": "0", "borrowed": "0", "repaid": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.17.1", "to": "ex.ex.19.4298965768", "amount": "97000000", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 776, "x": -3, "o": "4" } }
+        ],
+        "events": [
+          {
+            "name": "clockChanged",
+            "fields": [1, "1870095493415905", 1607, "0", "28535145055", "3053409456269"]
+          },
+          {
+            "name": "debtChanged",
+            "fields": [1, 1, "21474857045070577", "327680000000", "29247120867", 1000, 1607, "20565070577", "0", 1]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 776, -3, 3, "97000000", "97000000", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "4", 1, 0, 776, -3, 3, "97000000", "0", 3, true]
+          },
+          {
+            "name": "positionChanged",
+            "fields": [
+              "bob",
+              1,
+              ["0", "1306125000"],
+              1,
+              "327680000000",
+              558,
+              "5000000",
+              "500625000",
+              "0"
+            ]
+          }
+        ]
+      }
     }
   ],
   "final": {
@@ -424,13 +471,14 @@
       { "address": "ex.bob.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 2, "amount": "9999000000000", "terms": 35 },
       { "address": "ex.bob.17.1", "token": 1, "amount": "0", "terms": 37 },
-      { "address": "ex.bob.17.1", "token": 2, "amount": "1403125000", "terms": 37 },
+      { "address": "ex.bob.17.1", "token": 2, "amount": "1306125000", "terms": 37 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "10000008000000", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "9999197519559", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.ex.18.1", "token": 1, "amount": "992000000", "terms": 33 },
       { "address": "ex.ex.18.1", "token": 2, "amount": "100301855441", "terms": 33 },
+      { "address": "ex.ex.19.4298965768", "token": 2, "amount": "97000000", "terms": 1 },
       { "address": "ex.ex.19.4298965772", "token": 2, "amount": "97500000", "terms": 1 },
       { "address": "ex.ex.22.1", "token": 2, "amount": "0", "terms": 33 }
     ],
@@ -459,6 +507,9 @@
               "edges": [
                 {
                   "node": { "side": "BUY", "price": { "m": 780, "x": -3 }, "generation": 2, "remaining": "97500000", "shares": "97500000", "acc": "0" }
+                },
+                {
+                  "node": { "side": "BUY", "price": { "m": 776, "x": -3 }, "generation": 3, "remaining": "97000000", "shares": "97000000", "acc": "0" }
                 }
               ]
             }
@@ -474,13 +525,16 @@
         }
       },
       {
-        "query": "me(user: \"bob\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
+        "query": "me(user: \"bob\") { orders { edges { node { id market side kind mode price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 780, "x": -3 }, "generation": 2, "shares": "97500000", "acc0": "0", "remaining": "97500000", "claimable": "0", "open": true }
+                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "STANDARD", "mode": "MARGIN", "price": { "m": 780, "x": -3 }, "generation": 2, "shares": "97500000", "acc0": "0", "remaining": "97500000", "claimable": "0", "open": true }
+                },
+                {
+                  "node": { "id": "4", "market": 1, "side": "BUY", "kind": "POST_ONLY", "mode": "MARGIN", "price": { "m": 776, "x": -3 }, "generation": 3, "shares": "97000000", "acc0": "0", "remaining": "97000000", "claimable": "0", "open": true }
                 }
               ]
             }
@@ -497,7 +551,7 @@
         "query": "public { market(id: 1) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": { "clock": { "time": 1606, "slow": "1870091446787791", "variance": "0", "sample": "28535145055", "sum": "3024837077368", "deviation": "15490000", "sellLimit": "1025298386", "buyLimit": "102532914089" } }
+            "market": { "clock": { "time": 1607, "slow": "1870095493415905", "variance": "0", "sample": "28535145055", "sum": "3053409456269", "deviation": "15490000", "sellLimit": "1025293277", "buyLimit": "102533424957" } }
           }
         }
       },

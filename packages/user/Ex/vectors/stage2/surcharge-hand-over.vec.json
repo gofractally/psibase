@@ -217,13 +217,13 @@
         }
       },
       {
-        "query": "me(user: \"carol\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
+        "query": "me(user: \"carol\") { orders { edges { node { id market side kind mode price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 808, "x": -3 }, "generation": 0, "shares": "2000000", "acc0": "0", "remaining": "965386", "claimable": "104496014", "open": true }
+                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "mode": "SPOT", "price": { "m": 808, "x": -3 }, "generation": 0, "shares": "2000000", "acc0": "0", "remaining": "965386", "claimable": "104496014", "open": true }
                 }
               ]
             }
