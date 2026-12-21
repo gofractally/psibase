@@ -1,7 +1,11 @@
-// group-picture.mjs: THE NEW GROUP FORM AND A GROUP'S PICTURE, as brand-new accounts, in a headless Chromium
-// through the Home dock, against the scratch chain (~/agents/app/forum-build/chat/notes/README.md; chain-up.sh).
+// group-picture.mjs: THE NEW GROUP FORM AND A GROUP'S PICTURE, as brand-new accounts, in Home, on a chain started as
+// an operator starts one, in Chromium or in Playwright's WebKit (chat-lib.mjs: the browser, the devices with a
+// software passkey each, the sign-up, the app added and opened, the end of a run).
 //
-//   /opt/homebrew/opt/node@22/bin/node packages/user/Chat/e2e/group-picture.mjs
+//   PSIBASE_HOST=<host> PSIBASE_CA=<the directory that holds ca.pem> [HASHED_USER=1] [WALK_BROWSER=webkit]
+//       node packages/user/Chat/e2e/group-picture.mjs <https-port>
+//
+// NEEDS: the Chat package installed; the host's sign-up open with two invitations.
 //
 // WHAT IT PROVES (the owner, 2026-12-12: "We don't need a 'group with only me' button, it should just pre-populate
 // the group with me, and have a + button... also, where do I set the group icon?")
@@ -16,16 +20,15 @@
 //   - The second account, a member and not the admin, changes the picture from the sheet: the maker's open
 //     conversation shows the new one and says who changed it; after a reload it is still the new one.
 //
-// Two NEW accounts each run. PASS / FAIL lines; exit 1 on any FAIL.
-// Pictures: ~/agents/app/forum-build/chat/logs/group-picture/.
-import fs from "node:fs";
+// Two NEW accounts each run (names with a digit; readable, or hashed with HASHED_USER=1: an account the page shows
+// is compared under either of its texts). PASS / FAIL lines; exit 1 on any FAIL, on a RED (a press on something
+// that is not in the window) and on a refused passkey prompt. Pictures: the run folder (chat-lib.mjs).
 import path from "node:path";
 import zlib from "node:zlib";
 
-import { launch, newDevice, signUp, openApp, appFrame, testName, until, sleep, originOf } from "/Users/dlarimer/agents/app/forum-build/chat/notes/e2e/chat-lib.mjs";
+import { appFrame, byAccount, finish, isAccount, kindWords, launch, newDevice, openChat, originOf, press, runFolder, saysAccount, sheetOf, signUp, sleep, TAG, testName, textsOf, until } from "./chat-lib.mjs";
 
-const SHOTS = process.env.SHOTS ?? "/Users/dlarimer/agents/app/forum-build/chat/logs/group-picture";
-fs.mkdirSync(SHOTS, { recursive: true });
+const SHOTS = runFolder("group-picture");
 
 let failed = 0;
 const say = (ok, what, detail = "") => {
@@ -41,7 +44,6 @@ const hold = (ok, text) => {
 const devices = [];
 const shot = (d, name) => d.page.screenshot({ path: path.join(SHOTS, `${name}.png`) }).catch(() => undefined);
 const F = (d) => appFrame(d, "chat");
-const sheetOf = (d) => d.page.frames().find((f) => f.url().includes("/approve.html") && !f.isDetached());
 const step = async (what, fn) => {
     const t0 = Date.now();
     try {
@@ -72,7 +74,7 @@ const watch = (d) => {
                 const sheet = sheetOf(d);
                 if (!sheet) continue;
                 const allow = sheet.locator("button:visible", { hasText: /^Allow/ }).first();
-                if (await allow.count()) await allow.click({ timeout: 3000 });
+                if (await allow.count()) await press(allow);
             } catch {
                 // (The page went on meanwhile: looked at again.)
             }
@@ -88,24 +90,20 @@ const device = async (browser, label) => {
 };
 
 const wait = (what, fn, ms = 30000) => until(what, fn, ms, 200);
-/** Chat in the dock, at its list: through whatever the first open asks. */
-const openChat = async (d, at = "/") => {
-    await openApp(d, "chat", { path: at });
-    await until(`${d.account}'s Chat to show its list`, async () => ((await F(d)?.locator('[data-testid="shell"]').count().catch(() => 0)) ? true : undefined), 90000, 250);
-    return F(d);
-};
 const at = (d, id) => F(d).locator(`[data-testid="${id}"]`);
-const person = (d, account) => F(d).locator(`[data-testid="person"][data-person="${account}"]`);
+const person = (d, account) => F(d).locator(byAccount("person", "data-person", account));
+/** Whether one of `lines` is `words` said of the account, under either of its texts. */
+const saidOf = (lines, account, words) => textsOf(account).some((text) => lines.includes(`@${text} ${words}`));
 const msg = (d, text) => F(d).locator('[data-testid="message"]', { hasText: text });
 const stateOf = (d, text) => msg(d, text).first().getAttribute("data-state");
 /** Writes `text` and presses Send; waits until its bubble says one of `states`. Its state. */
 const write = async (d, text, states = ["sent", "delivered", "read"]) => {
     const box = at(d, "composer-text");
     await wait("the composer", () => box.isVisible());
-    await box.click();
+    await press(box);
     await box.pressSequentially(text, { delay: 5 });
     // (A phone's width: Enter makes a line, the button sends.)
-    await at(d, "send").click();
+    await press(at(d, "send"));
     await wait(`the bubble to say one of: ${states.join(", ")}`, async () => states.includes(await stateOf(d, text)), 40000);
     return stateOf(d, text);
 };
@@ -120,8 +118,8 @@ const typeName = async (d, name) => {
     await at(d, "people-filter").pressSequentially(name, { delay: 25 });
 };
 const newMessage = async (d) => {
-    if (await at(d, "back").count()) await at(d, "back").click();
-    await at(d, "nav-new").click();
+    if (await at(d, "back").count()) await press(at(d, "back"));
+    await press(at(d, "nav-new"));
     await wait("the picker", () => at(d, "people-filter").isVisible());
 };
 const rowOf = (d, title) => F(d).locator('[data-testid="conv-row"]', { hasText: title });
@@ -194,9 +192,10 @@ const sysLines = async (d) => (await at(d, "system-line").allInnerTexts()).map((
 
 // ------------------------------------------------------------------ the walk
 
-const [maker, joiner] = [process.argv[2] ?? testName("gpmake"), process.argv[3] ?? testName("gpjoin")];
+const [maker, joiner] = [testName("m"), testName("j")];
 const group = `Pictures ${Math.random().toString(36).slice(2, 6)}`;
-console.log(`accounts: ${maker} (makes the group), ${joiner} (added later)   chain: ${originOf("home")}   pictures: ${SHOTS}`);
+console.log(`${TAG} accounts: ${maker} (makes the group), ${joiner} (added later)   chain: ${originOf("home")}`);
+console.log(`${TAG} ${kindWords(maker, joiner)}`);
 const browser = await launch();
 const A = await device(browser, "maker");
 const B = await device(browser, "joiner");
@@ -214,13 +213,13 @@ try {
 
     // ============================================================ the form
     await step(`${maker}: New group starts with "You" in it, has no "only me" button and no rule text, and Create waits only for a name`, async () => {
-        await at(A, "nav-new-group").click();
+        await press(at(A, "nav-new-group"));
         await wait("the form", () => at(A, "group-name").isVisible());
         const members = await at(A, "group-member").evaluateAll((rows) => rows.map((r) => r.dataset.member));
-        hold(members.length === 1 && members[0] === maker, `the member list starts as: ${members}`);
+        hold(members.length === 1 && isAccount(members[0], maker), `the member list starts as: ${members}`);
         const you = flat(await at(A, "group-member").first().innerText());
-        hold(/^You\b/.test(you) && you.includes(`@${maker}`), `the maker's row says "${you}"`);
-        hold((await at(A, "group-member").first().locator(`[data-account="${maker}"]`).count()) === 1, "the maker's account is not drawn by the account component");
+        hold(/^You\b/.test(you) && saysAccount(you, maker), `the maker's row says "${you}"`);
+        hold((await at(A, "group-member").first().locator(textsOf(maker).map((text) => `[data-account="${text}"]`).join(", ")).count()) === 1, "the maker's account is not drawn by the account component");
         hold((await at(A, "group-member-remove").count()) === 0, "the maker can be taken out of the group");
         const form = flat(await at(A, "new-group").innerText());
         hold(!/only me|2 to 32|32 members/i.test(form), `the form says: "${form}"`);
@@ -232,18 +231,18 @@ try {
         return `members: "${you}"; buttons: ${buttons.filter(Boolean).join(" | ")}; Create ${await tall(at(A, "group-create"), "Create")} px, "+" ${await tall(at(A, "group-add"), '"+"')} px`;
     });
     await step(`${maker}: "+" opens the picker; ${joiner} is added and taken out again by its row's own button`, async () => {
-        await at(A, "group-add").click();
+        await press(at(A, "group-add"));
         await typeName(A, joiner);
         await wait(`${joiner} in the picker`, () => person(A, joiner).isVisible(), 15000);
         hold((await person(A, maker).count()) === 0, "the account itself is offered as a member to pick");
-        await person(A, joiner).click();
+        await press(person(A, joiner));
         await wait("two members in the form", async () => (await at(A, "group-member").count()) === 2);
-        const remove = F(A).locator(`[data-testid="group-member"][data-member="${joiner}"] [data-testid="group-member-remove"]`);
+        const remove = F(A).locator(textsOf(joiner).map((text) => `[data-testid="group-member"][data-member="${text}"] [data-testid="group-member-remove"]`).join(", "));
         const height = await tall(remove, "the row's remove button");
-        await remove.click();
+        await press(remove);
         await wait("one member again", async () => (await at(A, "group-member").count()) === 1);
         hold(await at(A, "group-create").isEnabled(), "Create is not offered for the maker alone");
-        await at(A, "group-add").click();
+        await press(at(A, "group-add"));
         return `the remove button is ${height} px high`;
     });
     await step(`${maker} taps the round picture and chooses a PNG far over the cap: the page makes it small and shows it`, async () => {
@@ -262,18 +261,18 @@ try {
         return `the PNG: 400x400, ${file.length} bytes; made: ${words(shown)}; the form says "${said}"`;
     });
     await step(`${maker} creates the group: its sheet, its conversation and the list show the picture, with the hash the plugin reports`, async () => {
-        await at(A, "group-create").click();
+        await press(at(A, "group-create"));
         await wait("the sheet", () => at(A, "info").isVisible());
         await wait("one member", async () => (await at(A, "member").count()) === 1);
         const onSheet = await picture("the picture on the sheet", at(A, "picture-preview"));
-        await at(A, "info-back").click();
+        await press(at(A, "info-back"));
         await wait("the conversation", () => at(A, "conversation").isVisible());
         first = await picture("the picture in the conversation's header", F(A).locator('[data-testid="conversation"] [data-testid="group-picture"]'));
         hold(first.said.length === 64 && first.pixels === onSheet.pixels, `the header's picture is not the sheet's`);
         const lines = await sysLines(A);
         hold(lines.includes("You changed the group’s picture"), `the lines: ${lines.join(" | ")}`);
         await shot(A, "maker-conversation");
-        await at(A, "back").click();
+        await press(at(A, "back"));
         await wait("the group in the list", () => row(A).isVisible());
         const inList = await picture("the picture in the list", row(A).locator('[data-testid="group-picture"]'));
         hold(inList.said === first.said && inList.pixels === first.pixels, "the list shows another picture");
@@ -283,35 +282,35 @@ try {
 
     // ============================================================ a member added later
     await step(`${maker} adds ${joiner} later, from the group's sheet`, async () => {
-        await row(A).click();
-        await at(A, "open-info").click();
+        await press(row(A));
+        await press(at(A, "open-info"));
         await wait("the sheet", () => at(A, "members-add").isVisible());
-        await at(A, "members-add").click();
+        await press(at(A, "members-add"));
         await typeName(A, joiner);
         await wait(`${joiner} in the picker`, () => person(A, joiner).isVisible(), 15000);
-        await person(A, joiner).click();
-        await at(A, "members-add-done").click();
+        await press(person(A, joiner));
+        await press(at(A, "members-add-done"));
         await wait("two members", async () => (await at(A, "member").count()) === 2, 40000);
-        await at(A, "info-back").click();
+        await press(at(A, "info-back"));
     });
     await step(`${joiner} accepts the request and sees THE SAME picture, and who set it`, async () => {
         const request = F(B).locator('[data-testid="request-row"]', { hasText: group });
         await wait(`the group at ${joiner}`, () => request.isVisible(), 60000);
         hold((await F(B).locator('[data-testid="request-row"] img').count()) === 0, "a request shows a picture before it is accepted");
-        await request.locator("button", { hasText: /^Accept$/ }).click();
+        await press(request.locator("button", { hasText: /^Accept$/ }));
         await wait("the conversation", () => at(B, "conversation").isVisible(), 20000);
         const theirs = await picture(`the picture at ${joiner}`, F(B).locator('[data-testid="conversation"] [data-testid="group-picture"]'));
         hold(theirs.said === first.said, `${joiner}'s plugin says ${theirs.said}, ${maker}'s ${first.said}`);
         hold(theirs.width === first.width && theirs.pixels === first.pixels, `${words(theirs)} is not ${words(first)}`);
         const lines = await sysLines(B);
-        hold(lines.includes(`@${maker} changed the group’s picture`), `the lines: ${lines.join(" | ")}`);
+        hold(saidOf(lines, maker, "changed the group’s picture"), `the lines: ${lines.join(" | ")}`);
         await shot(B, "joiner-conversation");
         return `${words(theirs)}; lines: ${lines.join(" | ")}`;
     });
 
     // ============================================================ a member changes it
     await step(`${joiner}, a member and not the admin, changes the picture from the sheet`, async () => {
-        await at(B, "open-info").click();
+        await press(at(B, "open-info"));
         await wait("the sheet", () => at(B, "picture-pick").isVisible());
         hold((await at(B, "member-remove").count()) === 0, `${joiner} is shown a way to remove members`);
         const before = await picture("the picture on the sheet", at(B, "picture-preview"));
@@ -320,7 +319,7 @@ try {
         await at(B, "picture-input").setInputFiles({ name: "checks.png", mimeType: "image/png", buffer: plain([220, 40, 40]) });
         await wait("the sheet to show another picture", async () => (await drawnOf(at(B, "picture-preview")).catch(() => before)).pixels !== before.pixels, 60000);
         if (await at(B, "info-error").count()) throw new Error(`the sheet says: ${flat(await at(B, "info-error").innerText())}`);
-        await at(B, "info-back").click();
+        await press(at(B, "info-back"));
         second = await picture(`the new picture at ${joiner}`, F(B).locator('[data-testid="conversation"] [data-testid="group-picture"]'), first.said);
         hold(second.said !== first.said && second.pixels !== first.pixels, "the picture did not change");
         const lines = await sysLines(B);
@@ -331,7 +330,7 @@ try {
     await step(`${maker}, whose conversation is open, sees the new picture and who changed it`, async () => {
         const theirs = await picture(`the new picture at ${maker}`, F(A).locator('[data-testid="conversation"] [data-testid="group-picture"]'), first.said);
         hold(theirs.said === second.said && theirs.pixels === second.pixels, `${maker} has ${theirs.said}, ${joiner} set ${second.said}`);
-        const lines = await wait("the line", async () => ((await sysLines(A)).includes(`@${joiner} changed the group’s picture`) ? sysLines(A) : undefined), 30000);
+        const lines = await wait("the line", async () => (saidOf(await sysLines(A), joiner, "changed the group’s picture") ? sysLines(A) : undefined), 30000);
         await shot(A, "maker-sees-the-change");
         return `${words(theirs)}; lines: ${lines.join(" | ")}`;
     });
@@ -340,7 +339,7 @@ try {
         await wait("the group in the list", () => row(A).isVisible(), 30000);
         const inList = await picture("the picture in the list", row(A).locator('[data-testid="group-picture"]'));
         hold(inList.said === second.said && inList.pixels === second.pixels, `after the reload the list shows ${inList.said}`);
-        await row(A).click();
+        await press(row(A));
         const inHead = await picture("the picture in the conversation", F(A).locator('[data-testid="conversation"] [data-testid="group-picture"]'));
         hold(inHead.said === second.said && inHead.pixels === second.pixels, "after the reload the conversation shows another picture");
         await shot(A, "maker-after-reload");
@@ -359,7 +358,5 @@ try {
         d.closed = true;
         await d.watching;
     }
-    await browser.close();
 }
-console.log(failed ? `${failed} FAILED` : "ALL PASSED");
-process.exit(failed ? 1 : 0);
+await finish(failed);
