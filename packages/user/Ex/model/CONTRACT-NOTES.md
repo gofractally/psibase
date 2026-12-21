@@ -10192,8 +10192,9 @@ every stream); each person holds 2^41 atoms of each token; THE MARKET IS MADE AT
 300.
 
 WHY SECOND 300, and what the first judge run showed. With the plays' market made at
-second 1, as the cover streams' is, play `long` DIFFERED from T at its second hourly sale:
-the surcharge in the take's fee, ours 71,323 atoms, T 70,417. The cause is neither model.
+second 1, as the cover streams' then was, play `long` DIFFERED from T at its second hourly
+sale: the surcharge in the take's fee, ours 71,323 atoms, T 70,417. The cause is neither
+model.
 The deviation's samples stand on whole multiples of 300 s of chain time in both. T's
 market is always made at second 0. A market made between two samples begins its running
 sum as the ruling of 20 Dec has it (`clock::Deviation::at`), a case T does not have: after
@@ -10238,8 +10239,8 @@ THREE THINGS OF THE MODEL THE PLAYS MADE PLAIN, all as T has them:
 - THE AVERAGE'S TEN MINUTES decide a forced sale's size after a one-block fall; an hourly
   touch finds what a daily one finds.
 
-NO EXISTING FILE MOVED with this commit (the cover and no chase world stays at second 1
-here; moving it to a whole sample is its own commit, owed).
+NO EXISTING FILE MOVED with this commit (the cover and no chase world stayed at second 1
+here).
 
 ## 20 Dec, 22:44: THE FORCED-COVER PRICE AS ONE FUNCTION (`cover::forced_cover`)
 
@@ -10290,7 +10291,63 @@ TESTS (`tests/forced_cover.rs`), each seen red from a fault planted in the model
 - the run beside it: play (a)'s first forced sale is made by the first hourly action
   after the pool came to stand under the function's price; the hour before, the pool
   stood above it. Red: CvDueSkipped (no sale is made).
-OWED: a direct test of `in_a_day` against a run that lets a day pass, and of `due_at`
-against a run that reaches it. Today both are held only through the read, by the hand
-tests of margin part 3 (`interest_makes_a_cover_due_at_the_moment_it_does` and the test
-of the line beside it), which now run through this function.
+`in_a_day` and `due_at` were held only through the read when this was written (the hand
+tests of margin part 3, `interest_makes_a_cover_due_at_the_moment_it_does` and the test of
+the line beside it, which run through this function); they are tested directly since the
+section below.
+
+## 20 Dec, 23:06: THE FORCED-COVER PRICE: THE DAY-ON FIGURE AND THE DUE TIME, EACH AGAINST A RUN
+
+Two more tests in `tests/forced_cover.rs`; the function and `LineOf` are untouched.
+(`scenarios2::play_model_then(name, ops, faults, then)` makes further steps after a play's
+first ones, as a play's own steps are made.)
+
+A DAY ON (`the_price_a_day_on_is_the_price_after_a_day_of_nothing_else`). `in_a_day` is the
+`at` the same position has after that day, PROVIDED NOTHING ELSE HAPPENS, and that means
+all of:
+- NOBODY TOUCHES THE MARKET IN THE DAY. The day is then one gap, and interest runs the
+  whole of it at the rate stored when it began (`accrue`, T `catch_up_gap`). A clock step
+  inside the day steps the rate, and the day's interest is another: "the stored rate
+  standing" in the function's doc is exactly this.
+- no cover falls due in the day (a cover in part rewrites the step's figure);
+- nobody else borrows or repays the token (the debt row is the token's whole debt);
+- no trade moves the pool's product.
+The run: play (a), long and short, right after the loan; a day with no action; one clock
+step. The run's `at` is the figure foretold, to the atom, and it is not the `at` of the
+day before; and the rule's own test, with the debt the RUN charged, holds at the foretold
+reserve and not an atom under. Red: CvLineOff, by the rule's test (the two figures of the
+function still agree with each other under it, both an atom under: that equality alone no
+planted fault reaches).
+
+THE DUE TIME (`interest_brings_the_cover_at_the_time_foretold_and_not_a_second_before`).
+Play (d): the rate at its top, the price standing still. The state is her loan and the
+first daily clock step after it, so that the average stands at the pool's own price
+(`due_at` reads the average as stored; a clock step moves it toward the pool). From there
+two runs, each one clock step and nothing else: a second before `due_at` she is not
+covered; at `due_at` she is. Red: CvDueSkipped (covered at neither).
+
+## 20 Dec, 23:08: THE COVER AND NO CHASE WORLD IS MADE AT A WHOLE SAMPLE TOO (`COVER_WORLD.start` 300)
+
+The fourteen streams (ten `cover-stream-*`, four `chase-*`) ran with our market made at
+second 1, between two samples of the deviation, where the first sample begins as ruled on
+20 Dec and the tested model has no case: the two held different variances, hidden under a
+deviation at its floor. Their world is now made at second 300, as the plays' is, and the
+judge compares the deviation's three stored figures and the deviation after every step of
+these streams too. Seen red in the cover world: `DeviationNotStepped` in `rising` ("the
+deviation (variance, sample, sum, one deviation)").
+
+WHAT MOVED: the fourteen files and no other. Each old file against the new, leaf by leaf,
+both walked in parallel (a difference of type, of keys or of a list's length would show a
+step, an event or a field added, dropped or reordered: there is none):
+- TIMES, each by exactly +299: a step's time; event 8's time; the debt event's time and
+  rate time; the pool event's time; a trade's time; a cover's time; the chase event's
+  `since`; in the final reads `chase.since` and `clock.time`. 1,566 leaves.
+- THE DEVIATION'S THREE STORED FIGURES, and nothing else: event 8's variance, sample and
+  sum, and the same three in the final `clock` read. 276 leaves. (The running sum of a
+  market made at a whole sample starts at nothing; made at second 1 it started at one
+  second of the first price.) The deviation itself stays at its floor in all fourteen, so
+  no band, no surcharge and no fee moves.
+NO amount, fee, level, reserve, debt, position or event order moves in any file.
+
+THE RULE FOR A MARKET MADE BETWEEN TWO SAMPLES keeps its own vector (`clock-first-sample`)
+and its hand test (`tests/hand2.rs`); nothing held it through these streams alone.

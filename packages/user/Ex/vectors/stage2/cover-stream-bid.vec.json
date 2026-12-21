@@ -23,7 +23,7 @@
   ],
   "steps": [
     {
-      "time": 1,
+      "time": 300,
       "sender": "lp",
       "action": "createMarket",
       "args": { "base": 1, "quote": 2, "baseAmount": "1000000000", "quoteAmount": "150000000000", "feePpm": 1000 },
@@ -75,25 +75,25 @@
           },
           {
             "name": "clockChanged",
-            "fields": [1, "2034731572592640", 1, "0", "31047539865", "31047539865"]
+            "fields": [1, "2034731572592640", 300, "0", "31047539865", "0"]
           },
           {
             "name": "poolChanged",
-            "fields": [1, "1000000000", "150000000000", "1000000000", "0", "0", 1]
+            "fields": [1, "1000000000", "150000000000", "1000000000", "0", "0", 300]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 1, "0", "0", "29247120867", 1, 1, "0", "0", 0]
+            "fields": [1, 1, "0", "0", "29247120867", 300, 300, "0", "0", 0]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "0", "0", "29247120867", 1, 1, "0", "0", 0]
+            "fields": [1, 2, "0", "0", "29247120867", 300, 300, "0", "0", 0]
           }
         ]
       }
     },
     {
-      "time": 1,
+      "time": 300,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -168,7 +168,7 @@
       }
     },
     {
-      "time": 1,
+      "time": 300,
       "sender": "lp",
       "action": "poke",
       "args": { "market": 1 },
@@ -180,7 +180,7 @@
       }
     },
     {
-      "time": 1,
+      "time": 300,
       "sender": "taker",
       "action": "toMargin",
       "args": { "market": 1, "token": 1, "amount": "47000" },
@@ -209,7 +209,7 @@
       }
     },
     {
-      "time": 1,
+      "time": 300,
       "sender": "taker",
       "action": "take",
       "args": { "market": 1, "mode": 1, "side": 0, "amount": "500000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
@@ -224,11 +224,11 @@
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "999500000", "150075037519", "1000000000", "0", "75113", 1]
+            "fields": [1, "999500000", "150075037519", "1000000000", "0", "75113", 300]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "322606297956483072", "4922581450752", "29247120867", 1, 1, "0", "0", 1]
+            "fields": [1, 2, "322606297956483072", "4922581450752", "29247120867", 300, 300, "0", "0", 1]
           },
           {
             "name": "traded",
@@ -241,7 +241,7 @@
               "500000",
               0,
               { "m": 2519100871, "x": -24 },
-              1,
+              300,
               "4294967296"
             ]
           },
@@ -263,7 +263,7 @@
       }
     },
     {
-      "time": 1,
+      "time": 300,
       "sender": "lender",
       "action": "placeLimit",
       "args": {
@@ -287,9 +287,9 @@
         ]
       }
     },
-    { "time": 1, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
+    { "time": 300, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
     {
-      "time": 1,
+      "time": 300,
       "sender": "other",
       "action": "take",
       "args": { "market": 1, "mode": 0, "side": 1, "amount": "1000000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
@@ -303,7 +303,7 @@
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "1000500000", "149925037482", "1000000000", "1002", "75113", 1]
+            "fields": [1, "1000500000", "149925037482", "1000000000", "1002", "75113", 300]
           },
           {
             "name": "traded",
@@ -316,16 +316,16 @@
               "1000000",
               0,
               { "m": 2514067703, "x": -24 },
-              1,
+              300,
               "4294967297"
             ]
           }
         ]
       }
     },
-    { "time": 1, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
+    { "time": 300, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
     {
-      "time": 3001,
+      "time": 3300,
       "sender": "maker",
       "action": "poke",
       "args": { "market": 1 },
@@ -336,18 +336,18 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "2034328315582963", 3001, "1451706044291", "31041345085", "31041345085"]
+            "fields": [1, "2034328315582963", 3300, "1461414732171", "31041345085", "0"]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "322607832423273160", "4922581450752", "29247120867", 1, 3001, "1534466790088", "0", 1]
+            "fields": [1, 2, "322607832423273160", "4922581450752", "29247120867", 300, 3300, "1534466790088", "0", 1]
           }
         ]
       }
     },
-    { "time": 3001, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
+    { "time": 3300, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
     {
-      "time": 3001,
+      "time": 3300,
       "sender": "other",
       "action": "take",
       "args": { "market": 1, "mode": 0, "side": 1, "amount": "1000000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
@@ -361,7 +361,7 @@
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "1001500000", "149775336995", "1000000000", "2004", "75113", 3001]
+            "fields": [1, "1001500000", "149775336995", "1000000000", "2004", "75113", 3300]
           },
           {
             "name": "traded",
@@ -374,16 +374,16 @@
               "1000000",
               0,
               { "m": 2509049605, "x": -24 },
-              3001,
+              3300,
               "8589934592"
             ]
           }
         ]
       }
     },
-    { "time": 3001, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
+    { "time": 3300, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
     {
-      "time": 6001,
+      "time": 6300,
       "sender": "maker",
       "action": "poke",
       "args": { "market": 1 },
@@ -394,22 +394,22 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "2033519700103272", 6001, "6406250216175", "31028964809", "31028964809"]
+            "fields": [1, "2033519700103272", 6300, "6449093745375", "31028964809", "0"]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 1, "0", "0", "27784764824", 3601, 1, "0", "0", 0]
+            "fields": [1, 1, "0", "0", "27784764824", 3900, 300, "0", "0", 0]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "322609366897361891", "4922581450752", "27784764824", 3601, 6001, "3068940878819", "0", 1]
+            "fields": [1, 2, "322609366897361891", "4922581450752", "27784764824", 3900, 6300, "3068940878819", "0", 1]
           }
         ]
       }
     },
-    { "time": 6001, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
+    { "time": 6300, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
     {
-      "time": 6001,
+      "time": 6300,
       "sender": "other",
       "action": "take",
       "args": { "market": 1, "mode": 0, "side": 1, "amount": "1000000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
@@ -423,7 +423,7 @@
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "1002500000", "149625935163", "1000000000", "3006", "75113", 6001]
+            "fields": [1, "1002500000", "149625935163", "1000000000", "3006", "75113", 6300]
           },
           {
             "name": "traded",
@@ -436,16 +436,16 @@
               "1000000",
               0,
               { "m": 2504046517, "x": -24 },
-              6001,
+              6300,
               "12884901888"
             ]
           }
         ]
       }
     },
-    { "time": 6001, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
+    { "time": 6300, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
     {
-      "time": 9001,
+      "time": 9300,
       "sender": "maker",
       "action": "poke",
       "args": { "market": 1 },
@@ -456,22 +456,22 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "2032709168908171", 9001, "8470162000338", "31016596887", "31016596887"]
+            "fields": [1, "2032709168908171", 9300, "8526808661389", "31016596887", "0"]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 1, "0", "0", "26395526583", 7201, 1, "0", "0", 0]
+            "fields": [1, 1, "0", "0", "26395526583", 7500, 300, "0", "0", 0]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "322610824654679948", "4922581450752", "26395526583", 7201, 9001, "4526698196876", "0", 1]
+            "fields": [1, 2, "322610824654679948", "4922581450752", "26395526583", 7500, 9300, "4526698196876", "0", 1]
           }
         ]
       }
     },
-    { "time": 9001, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
+    { "time": 9300, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
     {
-      "time": 9001,
+      "time": 9300,
       "sender": "other",
       "action": "take",
       "args": { "market": 1, "mode": 0, "side": 1, "amount": "1000000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
@@ -485,7 +485,7 @@
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "1003500000", "149476831092", "1000000000", "4008", "75113", 9001]
+            "fields": [1, "1003500000", "149476831092", "1000000000", "4008", "75113", 9300]
           },
           {
             "name": "traded",
@@ -498,16 +498,16 @@
               "1000000",
               0,
               { "m": 2499058377, "x": -24 },
-              9001,
+              9300,
               "17179869184"
             ]
           }
         ]
       }
     },
-    { "time": 9001, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
+    { "time": 9300, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
     {
-      "time": 12001,
+      "time": 12300,
       "sender": "maker",
       "action": "poke",
       "args": { "market": 1 },
@@ -518,22 +518,22 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "2031899427625891", 12001, "9323208820445", "31004241297", "31004241297"]
+            "fields": [1, "2031899427625891", 12300, "9385560630988", "31004241297", "0"]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 1, "0", "0", "25075750254", 10801, 1, "0", "0", 0]
+            "fields": [1, 1, "0", "0", "25075750254", 11100, 300, "0", "0", 0]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "322612209530389847", "4922581450752", "25075750254", 10801, 12001, "5911573906775", "0", 1]
+            "fields": [1, 2, "322612209530389847", "4922581450752", "25075750254", 11100, 12300, "5911573906775", "0", 1]
           }
         ]
       }
     },
-    { "time": 12001, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
+    { "time": 12300, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
     {
-      "time": 12001,
+      "time": 12300,
       "sender": "other",
       "action": "take",
       "args": { "market": 1, "mode": 0, "side": 1, "amount": "1000000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
@@ -547,7 +547,7 @@
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "1004500000", "149328023893", "1000000000", "5010", "75113", 12001]
+            "fields": [1, "1004500000", "149328023893", "1000000000", "5010", "75113", 12300]
           },
           {
             "name": "traded",
@@ -560,16 +560,16 @@
               "1000000",
               0,
               { "m": 2494085128, "x": -24 },
-              12001,
+              12300,
               "21474836480"
             ]
           }
         ]
       }
     },
-    { "time": 12001, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
+    { "time": 12300, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
     {
-      "time": 15001,
+      "time": 15300,
       "sender": "maker",
       "action": "poke",
       "args": { "market": 1 },
@@ -580,22 +580,22 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "2031090492718423", 15001, "9669055467160", "30991898013", "30991898013"]
+            "fields": [1, "2031090492718423", 15300, "9733720309130", "30991898013", "0"]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 1, "0", "0", "23821962742", 14401, 1, "0", "0", 0]
+            "fields": [1, 1, "0", "0", "23821962742", 14700, 300, "0", "0", 0]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "322613525167961889", "4922581450752", "23821962742", 14401, 15001, "7227211478817", "0", 1]
+            "fields": [1, 2, "322613525167961889", "4922581450752", "23821962742", 14700, 15300, "7227211478817", "0", 1]
           }
         ]
       }
     },
-    { "time": 15001, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
+    { "time": 15300, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
     {
-      "time": 15001,
+      "time": 15300,
       "sender": "other",
       "action": "take",
       "args": { "market": 1, "mode": 0, "side": 1, "amount": "1000000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
@@ -609,7 +609,7 @@
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "1005500000", "149179512681", "1000000000", "6012", "75113", 15001]
+            "fields": [1, "1005500000", "149179512681", "1000000000", "6012", "75113", 15300]
           },
           {
             "name": "traded",
@@ -622,16 +622,16 @@
               "1000000",
               0,
               { "m": 2489126710, "x": -24 },
-              15001,
+              15300,
               "25769803776"
             ]
           }
         ]
       }
     },
-    { "time": 15001, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
+    { "time": 15300, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
     {
-      "time": 18001,
+      "time": 18300,
       "sender": "maker",
       "action": "poke",
       "args": { "market": 1 },
@@ -642,22 +642,22 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "2030282362733914", 18001, "9802467912091", "30979567011", "30979567011"]
+            "fields": [1, "2030282362733914", 18300, "9868024965767", "30979567011", "0"]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 1, "0", "0", "22630864605", 18001, 1, "0", "0", 0]
+            "fields": [1, 1, "0", "0", "22630864605", 18300, 300, "0", "0", 0]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "322614775028752374", "4922581450752", "22630864605", 18001, 18001, "8477072269302", "0", 1]
+            "fields": [1, 2, "322614775028752374", "4922581450752", "22630864605", 18300, 18300, "8477072269302", "0", 1]
           }
         ]
       }
     },
-    { "time": 18001, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
+    { "time": 18300, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
     {
-      "time": 18001,
+      "time": 18300,
       "sender": "other",
       "action": "take",
       "args": { "market": 1, "mode": 0, "side": 1, "amount": "1000000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
@@ -671,7 +671,7 @@
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "1006500000", "149031296573", "1000000000", "7014", "75113", 18001]
+            "fields": [1, "1006500000", "149031296573", "1000000000", "7014", "75113", 18300]
           },
           {
             "name": "traded",
@@ -684,16 +684,16 @@
               "1000000",
               0,
               { "m": 2484183063, "x": -24 },
-              18001,
+              18300,
               "30064771072"
             ]
           }
         ]
       }
     },
-    { "time": 18001, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
+    { "time": 18300, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
     {
-      "time": 21001,
+      "time": 21300,
       "sender": "maker",
       "action": "poke",
       "args": { "market": 1 },
@@ -704,18 +704,18 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "2029475036035216", 21001, "9846925634758", "30967248266", "30967248266"]
+            "fields": [1, "2029475036035216", 21300, "9912779867859", "30967248266", "0"]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "322615962401103409", "4922581450752", "22630864605", 18001, 21001, "9664444620337", "0", 1]
+            "fields": [1, 2, "322615962401103409", "4922581450752", "22630864605", 18300, 21300, "9664444620337", "0", 1]
           }
         ]
       }
     },
-    { "time": 21001, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
+    { "time": 21300, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
     {
-      "time": 21001,
+      "time": 21300,
       "sender": "other",
       "action": "take",
       "args": { "market": 1, "mode": 0, "side": 1, "amount": "1000000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
@@ -731,7 +731,7 @@
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "1006734083", "148996644232", "1000000000", "8016", "75113", 21001]
+            "fields": [1, "1006734083", "148996644232", "1000000000", "8016", "75113", 21300]
           },
           {
             "name": "levelChanged",
@@ -748,7 +748,7 @@
               "234083",
               1,
               { "m": 2483027968, "x": -24 },
-              21001,
+              21300,
               "34359738368"
             ]
           }
@@ -756,7 +756,7 @@
       }
     },
     {
-      "time": 21001,
+      "time": 21300,
       "sender": "lender",
       "action": "claim",
       "args": { "order": "1" },
@@ -779,7 +779,7 @@
       }
     },
     {
-      "time": 24001,
+      "time": 24300,
       "sender": "maker",
       "action": "poke",
       "args": { "market": 1 },
@@ -790,22 +790,22 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "2029282021883098", 24001, "4439087047675", "30964366425", "30964366425"]
+            "fields": [1, "2029282021883098", 24300, "4468774749235", "30964366425", "0"]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 1, "0", "0", "21499321375", 21601, 1, "0", "0", 0]
+            "fields": [1, 1, "0", "0", "21499321375", 21900, 300, "0", "0", 0]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "322617149777824526", "4922581450752", "21499321375", 21601, 24001, "10851821341454", "0", 1]
+            "fields": [1, 2, "322617149777824526", "4922581450752", "21499321375", 21900, 24300, "10851821341454", "0", 1]
           }
         ]
       }
     },
-    { "time": 24001, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
+    { "time": 24300, "sender": "lender", "action": "claim", "args": { "order": "1" }, "expect": { "refused": "nothing done" } },
     {
-      "time": 24001,
+      "time": 24300,
       "sender": "ex",
       "action": "setParams",
       "args": {
@@ -882,19 +882,19 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "1006734083", "148996644232", "1000000000", "8410", "75113", 24001]
+            "fields": [1, "1006734083", "148996644232", "1000000000", "8410", "75113", 24300]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 1, "0", "0", "21499321375", 21601, 1, "0", "4294967296", 0]
+            "fields": [1, 1, "0", "0", "21499321375", 21900, 300, "0", "4294967296", 0]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "197905507044304596", "3019696809822", "21499321375", 21601, 24001, "10851821341454", "4085472198", 1]
+            "fields": [1, 2, "197905507044304596", "3019696809822", "21499321375", 21900, 24300, "10851821341454", "4085472198", 1]
           },
           {
             "name": "coverMade",
-            "fields": [1, 2, 2, 24001, "29036693", "196391", "197", "197", "0", "0", 386562, 1]
+            "fields": [1, 2, 2, 24300, "29036693", "196391", "197", "197", "0", "0", 386562, 1]
           },
           {
             "name": "levelChanged",
@@ -922,7 +922,7 @@
       }
     },
     {
-      "time": 24001,
+      "time": 24300,
       "sender": "lender",
       "action": "claim",
       "args": { "order": "1" },
@@ -1064,7 +1064,7 @@
         "query": "public { market(id: 1) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": { "clock": { "time": 24001, "slow": "2029282021883098", "variance": "4439087047675", "sample": "30964366425", "sum": "30964366425", "deviation": "15490000", "sellLimit": "1032216654", "buyLimit": "152768555306" } }
+            "market": { "clock": { "time": 24300, "slow": "2029282021883098", "variance": "4468774749235", "sample": "30964366425", "sum": "0", "deviation": "15490000", "sellLimit": "1032216654", "buyLimit": "152768555306" } }
           }
         }
       },

@@ -1418,9 +1418,10 @@ fn margin_faults_are_seen() {
 //   under the custody allowance, the pool, the fee pots) and the slow average, which goes
 //   with a cover's purchases.
 // - THE DEVIATION: its three stored figures and the deviation, after every step, in a world
-//   whose market is made at a whole sample (the plays'). The tested model's market is always
-//   made at second 0; ours in the cover streams' world at second 1, where the first sample
-//   begins as ruled on 20 Dec and the two variances differ under a deviation at its floor.
+//   whose market is made at a whole sample: the plays' world and the cover streams', both
+//   made at second 300. The tested model's market is always made at second 0. (A market
+//   made between two samples begins its first sample as ruled on 20 Dec, a case the tested
+//   model does not have; that rule has its own vector and hand test.)
 // - NO CHASE: after every step the chase row of each token (the tested model's clock begins
 //   before ours by the second ours was made at) and, after every action, the bands a pool
 //   leg pays for each token handed in: the surcharge's and the no chase bands, the greater
@@ -1500,9 +1501,9 @@ impl Both {
             return Err(format!("the slow average: ours {ours}, tested {tested}"));
         }
         // THE DEVIATION's three stored figures and the deviation itself, where our market
-        // was made at a whole sample as the tested model's always is. (Made between two
-        // samples ours begins its running sum as ruled on 20 Dec, a case the tested model
-        // does not have: the cover streams' world, where the deviation stays at its floor.)
+        // was made at a whole sample as the tested model's always is: every stream's world.
+        // (Made between two samples ours begins its running sum as ruled on 20 Dec, a case
+        // the tested model does not have.)
         if self.ahead % clock::SAMPLE == 0 {
             let dev = &self.ours.s2.markets[&MK].dev;
             let ours = (dev.variance, dev.sample, dev.sum, dev.one(2_500));
@@ -1887,6 +1888,12 @@ fn a_far_row_is_capped_as_the_tested_model_caps_it() {
 fn cover_faults_are_seen() {
     let streams = cover_streams();
     for (name, fault, says) in [
+        // (The deviation is compared in the cover streams' world too.)
+        (
+            "rising",
+            Fault::DeviationNotStepped,
+            "the deviation (variance, sample, sum, one deviation)",
+        ),
         ("rising", Fault::CvAlwaysWhole, "the covers made"),
         ("rising", Fault::CvRatioNotWritten, "the covers made"),
         (

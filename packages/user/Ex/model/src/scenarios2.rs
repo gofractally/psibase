@@ -230,14 +230,14 @@ pub struct StreamWorld {
     pub start: u32,
 }
 /// The cover and no chase streams' world: the opening margin at the line's own figure, so
-/// that a loan can stand near its line. Made at second 1, between two samples: in these
-/// streams the deviation never leaves its floor.
+/// that a loan can stand near its line. Made at second 300, a whole sample, as the plays'
+/// world is: the judge compares the deviation's stored figures in these streams too.
 pub const COVER_WORLD: StreamWorld = StreamWorld {
     precisions: (4, 4),
     pool: STREAM_POOL,
     rich: STREAM_RICH,
     open_margin: Some(1_000_000),
-    start: 1,
+    start: 300,
 };
 /// THE PLAYS' WORLD: token 1 stands for BTC (8 decimals), token 2 for USD (4); 1,000 BTC
 /// and 54,000,000 USD in the pool (a price of 54,000) at a fee of 0.1%; every parameter at
@@ -411,7 +411,7 @@ pub fn chase_streams() -> Vec<(&'static str, &'static str, Vec<StreamOp>)> {
 /// A stream as a vector's steps, in the world the judge runs it in: the five people with
 /// `STREAM_RICH` of each token, the pool of `STREAM_POOL`, every part open, the opening
 /// margin at the line's own figure (so that a position can stand near its line), all at
-/// second 1. Steps with no wait between them are one block.
+/// the world's first second. Steps with no wait between them are one block.
 fn stream_vector(name: &str, note: &str, stream: &[StreamOp]) -> (String, Value) {
     let rules: &[&str] = if ["crossing", "groups", "whole-ask"].contains(&name) {
         &["CV1", "CV2", "CV3", "CV4"]
@@ -1004,10 +1004,20 @@ fn play_fast() -> Vec<StreamOp> {
 /// This model as a play's first `ops` steps leave it (waits counted), `faults` planted
 /// from the market's making on; and the chain time then.
 pub fn play_model(name: &str, ops: usize, faults: crate::fault::Faults) -> (crate::Model, u32) {
+    play_model_then(name, ops, faults, &[])
+}
+
+/// The same, with the steps of `then` made after them as a play's own steps are made.
+pub fn play_model_then(
+    name: &str,
+    ops: usize,
+    faults: crate::fault::Faults,
+    then: &[StreamOp],
+) -> (crate::Model, u32) {
     let play = play_streams().iter().find(|p| p.0 == name).expect("a play");
     let mut d = Driver::new();
     d.st.m.faults = faults;
-    for op in &play.2[..ops] {
+    for op in play.2[..ops].iter().chain(then) {
         match *op {
             StreamOp::Wait(secs) => d.wait(secs),
             op => {
