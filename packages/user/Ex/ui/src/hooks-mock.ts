@@ -12,6 +12,8 @@
 //   ?markets=twin                                 one market more of the first market's two tokens, at another fee
 //   ?markets=few                                  the six sample markets and no more (absent: those and 21 more, a
 //                                                 network that looks live: the landing page's cards, the list of all)
+//   ?markets=late                                 the list of markets does not answer: the page as it stands on a
+//                                                 network until the list has come
 //   (the place, after `#`: lib/place.ts)          #home the landing page (also: nothing), #markets the list of all,
 //                                                 #market=1 a market, #docs and #doc=<name> the docs
 //   ?stage2=on                                    margin, lending and stops (dummy data)
@@ -25,7 +27,9 @@
 //                                                 (the button offers the take profit; where nothing is said Max
 //                                                 ends at the free part and a line names Take profit)
 //   ?flags=network                                the flags a network has (margin where the market's is open, nothing
-//                                                 of stage 2): the page as a network draws it, over the same figures
+//                                                 of stage 2): the page as a network draws it, over the same figures.
+//                                                 As on a network, nothing answers the cards' 24 hours or keeps a
+//                                                 star (hooks.ts, part 5): the cards are drawn of the list alone
 //   ?tokens=long                                  the margin market's two tokens go by names at their limit (a short
 //                                                 name of 8 characters; a long label of the person's own, cut with
 //                                                 "…"): for the layout check
@@ -48,7 +52,7 @@
 //                                                 account, or out of it) ?place=wallet|spot ?token=<id>
 //   ?market=1..  (a market's page; without it and with no place after `#`, the landing page)
 //   ?tab=chart|book|trades|order|account  ?view=price|depth|pool|rate
-import type { Scheme, Undecided } from "./hooks";
+import type { HomeHooks, Scheme, Undecided } from "./hooks";
 import { MARGIN_SHOWS, type MarginShow, type Show, makeDummy, pace } from "./hooks-dummy";
 
 const query = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
@@ -80,5 +84,9 @@ export const hooks = makeDummy({
     ...(query.get("answers") === "late" ? { answers: "late" as const } : {}),
     ...(query.get("receipt") === "noblock" ? { receipt: "noblock" as const } : {}),
 });
+// (?flags=network: what the live hooks do not answer is not answered here)
+if (query.get("flags") === "network") for (const k of ["market_stats", "favourites", "set_favourite"] as const) delete (hooks as Partial<HomeHooks>)[k];
+// (?markets=late: the list is asked for and never answered)
+if (which === "late") hooks.markets = () => () => () => undefined;
 // (For the walk: how often an older page of history was asked for.)
 (globalThis as { exMock?: unknown }).exMock = hooks;

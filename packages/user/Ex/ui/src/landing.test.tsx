@@ -109,6 +109,61 @@ describe("where an address leads", () => {
     });
 });
 
+describe("while the list of markets has not come", () => {
+    type Held = { markets(first: number, after: string | null): (handler: (...answer: unknown[]) => void) => () => void };
+    /** The page at an address, with the list's answer held back until `come` lets it through. */
+    async function openHeld(address: string) {
+        await shut();
+        setAddress(address);
+        vi.resetModules();
+        const { App } = await import("./app");
+        const { hooks } = (await import("#hooks")) as unknown as { hooks: Held };
+        const real = hooks.markets.bind(hooks);
+        let come = () => {};
+        vi.spyOn(hooks, "markets").mockImplementation((first, after) => (handler) => {
+            let stop = () => {};
+            come = () => void (stop = real(first, after)(handler));
+            return () => stop();
+        });
+        document.body.innerHTML = '<div id="root"></div>';
+        root = createRoot(document.getElementById("root")!);
+        await act(async () => root!.render(<App />));
+        return { doc: document, come: () => act(async () => come()) };
+    }
+
+    it("the landing page is whole, the cards' place is kept and the way into trading stands there and cannot be pressed yet; nothing says there is no market; then both are there", async () => {
+        const { doc, come } = await openHeld("?tick=off");
+        expect(at(doc)).toBe(LANDING);
+        expect(SECTIONS.filter((id) => doc.getElementById(id))).toEqual(SECTIONS);
+        expect(doc.querySelector("#landing #markets #groups")?.getAttribute("aria-busy")).toBe("true");
+        expect(doc.querySelectorAll("#landing .card").length).toBe(0);
+        expect(doc.querySelector("#nomarkets")).toBeNull();
+        expect(doc.body.textContent).not.toMatch(/no markets/i);
+        const way = () => { const a = doc.querySelector("#app .primary")!; return [a.id, a.textContent, a.getAttribute("aria-disabled"), a.getAttribute("href")]; }; // prettier-ignore
+        expect(way()).toEqual(["trade", "Start trading", "true", null]);
+        await press(doc.querySelector("#trade"));
+        expect(at(doc)).toBe(LANDING);
+        await come();
+        expect(doc.querySelector("#landing #markets #groups")?.hasAttribute("aria-busy")).toBe(false);
+        expect(doc.querySelectorAll("#landing .card").length).toBeGreaterThan(3);
+        expect(way().slice(0, 3)).toEqual(["trade", "Start trading", null]);
+        expect(way()[3]).toMatch(/^#market=\d+$/);
+        await press(doc.querySelector("#trade"));
+        expect(at(doc)).toMatch(/^market: ./);
+    });
+
+    it("a market's address and the list of all markets say nothing of the markets until it has, and then show them", async () => {
+        const market = await openHeld("?tick=off#market=2");
+        expect(market.doc.body.textContent).toBe("");
+        await market.come();
+        expect(at(market.doc)).toMatch(/^market: ./);
+        const list = await openHeld("?tick=off#markets");
+        expect(text(list.doc.querySelector("#app"))).toBe("ExchangeMarketsHow it works");
+        await list.come();
+        expect(list.doc.querySelectorAll("#app[data-at=markets] [data-mk]").length).toBeGreaterThan(3);
+    });
+});
+
 describe("the exchange's name", () => {
     it("one press on it leads to the landing page from a market, from the list of all markets and from a page of the docs; the address says so and Back returns", async () => {
         for (const [address, was] of [["?tick=off#market=3", /^market: ./], ["?tick=off#markets", /^markets: /], ["?tick=off#doc=money", /^docs: Where your money is$/], ["?tick=off#docs", /^docs: contents$/]] as const) {
@@ -149,6 +204,39 @@ describe("the top markets", () => {
         await press(doc.querySelector('#landing #markets .card[data-mk="3"] .open'));
         expect(at(doc)).toBe("market: " + pair);
         expect(location.hash).toBe("#market=3");
+    });
+});
+
+describe("the top markets where nothing answers their 24 hours or keeps a star (a network: the mock's ?flags=network)", () => {
+    it("are drawn of the list of markets alone: the price, the pool and the fee, a dash where the change and the volume would be, a level line, no star; the first markets made, and the way into trading opens the first of them", async () => {
+        const { doc } = await open("?tick=off&flags=network");
+        const cards = [...doc.querySelectorAll("#landing #markets .card")];
+        // (the list itself, as the hooks answer it: the eight made first are the eight lowest numbers)
+        const { hooks } = (await import("#hooks")) as unknown as { hooks: { markets(first: number, after: null): (handler: (list: { id: number }[]) => void) => () => void } };
+        let made: number[] = [];
+        await act(async () => hooks.markets(100, null)((list) => void (made = list.map((m) => m.id).sort((a, b) => a - b)))());
+        expect(made.length).toBeGreaterThan(8);
+        expect(cards.map((c) => Number(c.getAttribute("data-mk"))).sort((a, b) => a - b)).toEqual(made.slice(0, 8));
+        for (const card of cards) {
+            const stat = (name: string) => text([...card.querySelectorAll(".stat")].find((x) => x.querySelector("small")?.textContent === name)?.querySelector("b"));
+            expect(text(card.querySelector(".px b"))).toMatch(/^[\d.,]+$/);
+            expect([text(card.querySelector(".chg")), stat("Volume 24h")]).toEqual(["—", "—"]);
+            expect(stat("Pool")).toMatch(/^[\d.,]+[KMB]? \S/);
+            expect(stat("Fee")).toMatch(/^[\d.]+%$/);
+            expect([card.querySelectorAll(".spark.none").length, card.querySelectorAll(".spark:not(.none)").length, card.querySelectorAll(".star").length]).toEqual([1, 0, 0]);
+            expect([...card.querySelectorAll(".acts button")].map((b) => b.textContent)).toEqual(["Buy", "Sell"]);
+        }
+        expect(doc.querySelector("#trade")?.getAttribute("href")).toBe("#market=" + made[0]);
+        await press(cards[0].querySelector(".open"));
+        expect(at(doc)).toMatch(/^market: ./);
+    });
+
+    it("the list of all markets offers no Favourites and no star, and says a dash for what is not answered", async () => {
+        const { doc } = await open("?tick=off&flags=network#markets&list");
+        expect(doc.querySelectorAll("#app[data-at=markets] tr[data-mk]").length).toBeGreaterThan(8);
+        expect(doc.querySelectorAll("#app .star").length).toBe(0);
+        expect([...doc.querySelectorAll("#app[data-at=markets] button")].some((b) => /Favourites/.test(b.textContent ?? ""))).toBe(false);
+        expect(new Set([...doc.querySelectorAll("#app[data-at=markets] tr[data-mk] .chg")].map((c) => c.textContent))).toEqual(new Set(["—"]));
     });
 });
 

@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-landing.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>
-//   EX_ONLY=root,fits,name,card,docs,chart,parts,scheme,nobody,review   (only these parts, by name)
+//   EX_ONLY=root,early,fits,name,card,docs,chart,parts,scheme,nobody,review   (only these parts, by name)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -14,6 +14,9 @@
 // WHAT IT HOLDS, at 1280x800 and at 390x844, on a light and on a dark device:
 //   - "root": the root is the landing page and not a market; its headline is in view when it opens; one primary
 //     button is on the page; every section is there;
+//   - "early": UNTIL THE LIST OF MARKETS HAS COME (the mock's ?markets=late) the landing page is whole, the cards'
+//     place holds the outlines of a row of cards, the way into trading stands in its place and is not to be pressed,
+//     and neither it nor the list of all markets says that there is no market;
 //   - "fits": NOTHING IS WIDER THAN THE WINDOW on the landing page, the list of all markets, the docs' contents and
 //     every page of the docs: the page does not scroll sideways, no panel, table or drawing reaches past the window,
 //     and nothing of the landing page or the docs is cut off at the edge of the box it is in;
@@ -168,6 +171,29 @@ async function walk(engine, [width, height], device) {
             const there = await page.evaluate((ids) => ids.filter((id) => document.getElementById(id)?.getClientRects().length), SECTIONS);
             check("every section is there", there.length === SECTIONS.length, there.join(","));
             check("the doors are there", docs.length > 0);
+        }
+
+        if (part("early")) {
+            at("before the list of markets has come");
+            await open(page, "markets=late");
+            check("the landing page is there, whole", LANDING.test(await placeOf(page)) && (await page.evaluate((ids) => ids.every((id) => document.getElementById(id)?.getClientRects().length), SECTIONS)), await placeOf(page));
+            const s = await page.evaluate(() => {
+                const box = document.querySelector("#landing #markets #groups"), r = box?.getBoundingClientRect(), way = document.querySelector("#trade"); // prettier-ignore
+                const seen = (e) => { const b = e.getBoundingClientRect(); return b.width > 20 && b.left < r.right && b.top < r.bottom && b.bottom > r.top; }; // prettier-ignore
+                return {
+                    busy: box?.getAttribute("aria-busy") ?? null, high: r ? Math.round(r.height) : 0, outlines: box ? [...box.children].filter(seen).length : 0,
+                    cards: document.querySelectorAll("#landing .card").length, said: /no markets/i.test(document.body.innerText),
+                    way: way ? [way.textContent, way.getAttribute("aria-disabled"), way.getClientRects().length > 0, getComputedStyle(way).pointerEvents] : null,
+                }; // prettier-ignore
+            });
+            check("the cards' place is kept: outlines of cards in a row, and no card", s.busy === "true" && s.high >= 200 && s.outlines >= 1 && s.cards === 0, JSON.stringify(s));
+            check("nothing says that there is no market", !s.said);
+            check("the way into trading stands in its place and is not to be pressed yet", !!s.way && s.way[0] === "Start trading" && s.way[1] === "true" && s.way[2] && s.way[3] === "none", JSON.stringify(s.way));
+            const m = await measure(page);
+            check("nothing is wider than the window or cut off in its box", m.wide.length === 0, m.wide.slice(0, 4).join("; "));
+            await open(page, "markets=late", "#markets");
+            check("the list of all markets says nothing of the markets yet", !(await page.evaluate(() => /no markets/i.test(document.body.innerText) || !!document.querySelector("#app [data-mk]"))));
+            await open(page);
         }
 
         if (part("fits")) {

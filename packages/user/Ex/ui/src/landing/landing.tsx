@@ -6,7 +6,7 @@
 import { hooks } from "#hooks";
 import type { ReactNode } from "react";
 
-import { type Go, TopMarkets } from "../components/markets";
+import { Coming, type Go, TopMarkets } from "../components/markets";
 import { Link } from "../components/top";
 import { DOCS, type DocName } from "../docs/contents";
 import { C, Defs, DocLink, PARTS, type Part, here } from "../docs/kit";
@@ -179,7 +179,9 @@ export default function Landing({ part, moves, favs, go, listed }: { part: strin
                     {PROMISES.map(([k, title, says]) => <li key={k}><b>{title}</b><C k={k}>{says}</C></li>)}
                 </ul>
                 <div className="acts">
-                    {first !== undefined && <Link id="trade" className="primary" to={{ at: "market", market: first, side: null }}>Start trading</Link>}
+                    {/* (Until the list of markets has come the way into trading stands in its place and cannot be pressed: nothing moves when it can.) */}
+                    {first !== undefined ? <Link id="trade" className="primary" to={{ at: "market", market: first, side: null }}>Start trading</Link>
+                        : !listed && <a id="trade" className="primary" role="link" aria-disabled="true" aria-busy="true">Start trading</a>}
                     <Link className="quiet" to={{ at: "landing", part: "how" }}>How it works</Link>
                     <Link className="quiet" to={{ at: "landing", part: "limits" }}>Limits and fine print</Link>
                 </div>
@@ -190,7 +192,7 @@ export default function Landing({ part, moves, favs, go, listed }: { part: strin
                     <h2 id="markets-h">Top markets</h2>
                     {markets.length > 0 && <Link to={{ at: "markets" }} className="more">All markets</Link>}
                 </div>
-                {!listed ? null : markets.length ? (
+                {!listed ? <Coming /> : markets.length ? (
                     <TopMarkets favs={favs} go={go} />
                 ) : (
                     <div className="panel" id="nomarkets">

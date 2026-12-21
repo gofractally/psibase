@@ -1,35 +1,32 @@
 // THE PAGE. It knows where it is (lib/place.ts: the landing page, the
 // list of all markets, a market, the docs), holds the live queries open,
 // keeps what the person has chosen (tabs, chart), and hands both to the
-// panels. What is not a market's page is loaded when it is opened
-// (parts.ts): a market's page fetches none of it. Everything
+// panels. Each place is loaded when it is first opened (parts.ts), a
+// market's page too (trade.tsx): no place fetches another's. Everything
 // it knows comes through `#hooks` (src/hooks.ts); it starts no timer to
 // refresh. The one wake-up it sets is the plugin's (plugin.schema, "NO
 // POLLING"): at the earliest time an order of the person is to be
 // cancelled it calls `tick`, which reads nothing from the node.
 import { hooks } from "#hooks";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { Docs, Landing, MarketsHome } from "#parts";
+import { Docs, Landing, MarketsHome, NewMarket, Trade } from "#parts";
 
-import { Account, type AccountTab, HISTORY_PAGE } from "./components/account";
-import { zoomFor } from "./components/charts";
-import { NewMarket, Sheets } from "./components/dialogs";
-import { OrderForm } from "./components/form";
-import { MarginForm, type MarginSheet, MarginSheets } from "./components/margin";
-import { Book, ChartPanel, type ChartMode, Details, Strip, Trades } from "./components/market";
+// (Of a market's page the names of its choices alone: nothing of it is loaded by this file.)
+import type { AccountTab } from "./components/account";
+import type { MarginSheet } from "./components/margin";
+import type { ChartMode } from "./components/market";
 import { TopBar } from "./components/top";
-import type { Features, Level, MarketId, Mode, OrderId, Price, Receipt, Settings, Side } from "./hooks";
+import type { Features, MarketId, Mode, OrderId, Price, Receipt, Settings, Side } from "./hooks";
 import { accountKey } from "./lib/account";
-import { HistoryPages, first, isUnread, rowsOf } from "./lib/history";
+import { HISTORY_PAGE, HistoryPages, first, isUnread, rowsOf } from "./lib/history";
 import { type Favs, autoFavourites, home } from "./lib/markets";
 import { LANDING, type Place, readPlace, samePlace, writePlace } from "./lib/place";
-import { useLive, useNarrow } from "./lib/use";
+import { useLive } from "./lib/use";
 import { brokeOff } from "./lib/failure";
+import type { NarrowTab } from "./trade";
 import { type Page, PageContext, type Pending, type Sheet, said } from "./view";
 
-type NarrowTab = "chart" | "book" | "trades" | "order" | "account";
-const NTABS: [NarrowTab, string][] = [["chart", "Chart"], ["book", "Book"], ["trades", "Trades"], ["order", "Order"], ["account", "Account"]]; // prettier-ignore
 const DEFAULTS: Settings = { scheme: "auto", default_expiry: null, tolerance: 5000 };
 const NO_FEATURES: Features = { stage2: false };
 const NO_STARS: MarketId[] = [];
@@ -45,7 +42,6 @@ export function App() {
     const user = session?.user ?? null;
     // (What is held open for the person is keyed by the account's number: lib/account.ts.)
     const who = accountKey(user);
-    const narrow = useNarrow();
 
     // WHERE THE PAGE IS (lib/place.ts: the address says it, and Back returns). `moves` counts the moves the person
     // made on the page itself: a place moved to is read from its top, or from the part asked for; a place come back to
@@ -260,15 +256,13 @@ export function App() {
             <PageContext.Provider value={page}>
                 <main id="app" data-at={shown.at}>
                     <TopBar place={shown} />
-                    <Suspense fallback={<section className="panel" id="loading" aria-busy="true" />}>
-                        {shown.at === "landing" ? (
-                            <Landing part={shown.part} moves={moves} favs={favs} go={go} listed={!!markets} />
-                        ) : shown.at === "docs" ? (
-                            <Docs doc={shown.doc} part={shown.part} moves={moves} />
-                        ) : (
-                            markets && <MarketsHome favs={favs} stamp={stamp} go={go} />
-                        )}
-                    </Suspense>
+                    {shown.at === "landing" ? (
+                        <Landing part={shown.part} moves={moves} favs={favs} go={go} listed={!!markets} />
+                    ) : shown.at === "docs" ? (
+                        <Docs doc={shown.doc} part={shown.part} moves={moves} />
+                    ) : (
+                        markets && <MarketsHome favs={favs} stamp={stamp} go={go} />
+                    )}
                 </main>
                 {sheet?.kind === "new" && <NewMarket close={() => setSheet(null)} balances={balances} listed={listed} />}
                 {toasted}
@@ -294,60 +288,18 @@ export function App() {
             </PageContext.Provider>
         ); // prettier-ignore
 
-    const pick = (l: Level) => {
-        setPicked((p) => ({ price: l.price, n: (p?.n ?? 0) + 1 }));
-        if (narrow) setNtab("order");
-    };
-    // A row of the person's orders, marked on the depth chart.
-    const mark = (order: OrderId | null) => {
-        setMarkedId(order);
-        const o = order !== null ? orders.find((x) => x.id === order) : undefined;
-        const m = o && markets?.find((x) => x.id === o.market);
-        if (!o || !m) return;
-        setMarketId(m.id);
-        setChart("depth");
-        setZoom((z) => zoomFor(m, o.price, z));
-        if (narrow) setNtab("chart");
-    };
-    const markedOrder = marked !== null ? orders.find((o) => o.id === marked && o.market === market.id) : undefined;
-    const onPending = (p: Pending | null, key: number) => setPending((all) => (p ? [p, ...all] : all.filter((x) => x.key !== key)));
-
+    // A MARKET'S PAGE (trade.tsx), drawn of what is held open and chosen here.
     return (
         <PageContext.Provider value={page}>
-            <main id="app" data-ntab={ntab} data-stage2={stage2 ? "on" : "off"}>
-                <Strip market={market} stamp={stamp} punit={punit} />
-                <nav id="ntabs" aria-label="Sections">
-                    {NTABS.map(([t, text]) => <button key={t} data-ntab={t} aria-pressed={t === ntab} onClick={() => setNtab(t)}>{text}</button>)}
-                </nav>
-                <ChartPanel
-                    market={market} book={book} mode={chart} setMode={setChart} interval={interval} setInterval={setIv}
-                    punit={punit} setPunit={setPunit} zoom={zoom} setZoom={setZoom} margin={margin} rates={marginSide}
-                    marked={markedOrder ? { order: markedOrder, lend: markedOrder.kind === "LEND" } : null} preview={lendPreview}
-                />
-                <Book market={market} book={book} mine={orders} onPick={pick} />
-                <Trades market={market} />
-                {features.margin && mode === "MARGIN" ? (
-                    <MarginForm
-                        market={market} book={book} position={own} margin={marginSide} orders={orders} setMode={setMode}
-                        picked={picked} onPending={onPending} onPlaced={(rested) => { if (rested) setAtab("orders"); }} open={setMsheet}
-                    />
-                ) : (
-                    <OrderForm
-                        market={market} book={book} balances={balances} marginBalances={marginBalances} orderCount={orders.length} mode={mode} setMode={setMode}
-                        marginOpen={marginOpen} picked={picked} onPending={onPending} onLendPreview={setLendPreview}
-                        onPlaced={(rested) => { if (rested) setAtab("orders"); }}
-                    />
-                )}
-                <Account
-                    market={market} orders={orders} extras={extras} stops={stops} balances={balances} marginBalances={marginBalances} positions={positions} before={before} marginOpen={marginOpen}
-                    pending={pending} mode={mode} margin={margin} tab={atab} setTab={setAtab} marked={marked} setMarked={mark}
-                    punit={punit} setPunit={setPunit} pages={pages} tail={tail && !isUnread(tail) ? tail : null} unread={unread !== null} kept={kept}
-                    openMargin={setMsheet}
-                />
-                <Details market={market} book={book} stamp={stamp} margin={margin} orders={orders} extras={extras} unread={unread ?? kept.failed} failed={failed} />
-            </main>
-            <Sheets sheet={sheet} close={() => setSheet(null)} market={market} balances={balances} listed={listed} marginBalances={marginBalances} orders={orders} extras={extras} />
-            <MarginSheets sheet={msheet} close={() => setMsheet(null)} balances={balances} />
+            <Trade
+                market={market} stamp={stamp} book={book} orders={orders} stops={stops} balances={balances} listed={listed} extras={extras}
+                marginSide={marginSide} own={own} positions={positions} marginBalances={marginBalances} before={before} margin={margin}
+                marginOpen={marginOpen} mode={mode} setMode={setMode} tail={tail && !isUnread(tail) ? tail : null} unread={unread} kept={kept} pages={pages} failed={failed}
+                ntab={ntab} setNtab={setNtab} atab={atab} setAtab={setAtab} chart={chart} setChart={setChart} interval={interval} setInterval={setIv}
+                punit={punit} setPunit={setPunit} zoom={zoom} setZoom={setZoom} picked={picked} setPicked={setPicked} marked={marked} setMarked={setMarkedId}
+                pending={pending} setPending={setPending} lendPreview={lendPreview} setLendPreview={setLendPreview}
+                sheet={sheet} setSheet={setSheet} msheet={msheet} setMsheet={setMsheet} go={setMarketId}
+            />
             {toasted}
         </PageContext.Provider>
     ); // prettier-ignore

@@ -6,6 +6,9 @@
 // here.
 import type { Entry, Live, MarketId, Seq, Unread } from "../hooks";
 
+/** The rows of one page of the history, and of its live tail. */
+export const HISTORY_PAGE = 25;
+
 /** The answer says the history could not be read: by its shape, never by its words. */
 export const isUnread = (answer: Entry[] | Unread): answer is Unread => !Array.isArray(answer);
 /** An answer's rows. One that could not be read is no page: nothing is kept of it, and whoever asked is told. */

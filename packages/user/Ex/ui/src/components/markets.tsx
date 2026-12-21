@@ -138,6 +138,12 @@ function Shelves({ rows, byVolume, favs, go, trade }: { rows: Row[]; byVolume: b
         </div>
     ); // prettier-ignore
 }
+/**
+ * WHERE THE CARDS WILL BE, while what they are drawn of has not come: the outlines of a row of cards, as high as
+ * one. It says nothing: "no market" is not what it shows.
+ */
+export const Coming = () => <div id="groups" aria-busy="true">{[0, 1, 2, 3].map((n) => <i key={n} />)}</div>; // prettier-ignore
+
 /** Buy and Sell open the market with the order form on that side. Nobody signed in: Home is asked to sign somebody in, and the market is the place to come back to. */
 function useTrade(go: Go): Go {
     const page = usePage();
@@ -158,7 +164,7 @@ export function TopMarkets({ favs, go, most = 8 }: { favs: Favs; go: Go; most?: 
     const trade = useTrade(go);
     // (Where the build counts the trades, the cards wait for the count that orders them: they are not drawn in one
     // order and moved to another a moment later.)
-    if (home.market_stats && stats === undefined) return <div id="groups" aria-busy="true" />;
+    if (home.market_stats && stats === undefined) return <Coming />;
     return <Shelves rows={rows} byVolume={false} favs={favs} go={go} trade={trade} />;
 }
 

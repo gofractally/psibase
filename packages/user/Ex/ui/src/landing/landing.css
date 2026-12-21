@@ -19,7 +19,9 @@
 #pitch .quiet:hover,#landing .shead .more:hover{text-decoration:underline}
 
 /* (the top markets while their order is not known yet: the room of a row of cards) */
-#landing #groups[aria-busy]{min-height:266px}
+#landing #groups[aria-busy]{grid-template-columns:repeat(auto-fit,minmax(260px,1fr));grid-auto-rows:0;grid-template-rows:266px;height:266px;overflow:hidden}
+#landing #groups[aria-busy] i{height:266px;border:1px solid var(--line);border-radius:10px;background:var(--panel);opacity:.55}
+#landing a.primary[aria-disabled]{opacity:.55;pointer-events:none}
 
 /* a section's head */
 #landing .shead{display:flex;align-items:baseline;gap:12px;padding:20px 4px 8px}
