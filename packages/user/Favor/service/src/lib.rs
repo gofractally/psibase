@@ -692,10 +692,25 @@ pub mod service {
         );
         let (limit, accept) = (quantity(limit), quantity(accept));
         let sender = get_sender();
+        // The sender sets its side: where it had put this tie aside, it
+        // takes it up again (`Asides`).
+        let asides = Asides::read_write();
+        if let Some(mark) = asides.get_index_pk().get(&(sender, peer, unit)) {
+            asides.remove(&mark);
+        }
         let before = ties_of(sender, peer);
         let mut after = before.clone();
         if !after.iter().any(|row| row.unit == unit) {
             let key = pair_key(unit, sender, peer);
+            // The other's side of a new row: an offer (by whom, `store`
+            // says), or PUT ASIDE where the other put aside what the
+            // sender extended it in this unit before and has not taken it
+            // up. What was put aside stays aside though its row went.
+            let others = if asides.get_index_pk().get(&(peer, sender, unit)).is_some() {
+                class::ASIDE
+            } else {
+                class::OFFERED_BY_OTHERS
+            };
             after.push(Line {
                 // (Its id is given where it is written, if it is kept.)
                 id: 0,
@@ -713,9 +728,9 @@ pub mod service {
                 // set below, the other's is not set by this.
                 low_forward: false,
                 high_forward: false,
-                // (The other's: an offer, by whom `store` says.)
-                low_class: class::OFFERED_BY_OTHERS,
-                high_class: class::OFFERED_BY_OTHERS,
+                // (The sender's own is set below.)
+                low_class: others,
+                high_class: others,
                 room_into_low: 0,
                 room_into_high: 0,
                 revision: 0,
@@ -752,7 +767,14 @@ pub mod service {
     /// nothing either, nothing is on the tie and the row is deleted, as
     /// it is after any other action.)
     ///
-    /// The sender takes it up again with `set_line`.
+    /// WHAT WAS PUT ASIDE STAYS ASIDE until the sender takes it up again
+    /// with a `set_line` of its own for the tie. That it was put aside is
+    /// kept in a row of the sender's own (`Asides`) beside the tie's, so
+    /// it outlasts the tie's row: where `peer` ends what it extends (the
+    /// tie's row goes, nothing being on it) and extends it again, the new
+    /// row is put aside for the sender from the start, as it is where
+    /// `peer` only raises or lowers what it extends. Somebody whose good
+    /// will was put aside cannot bring it back among the sender's offers.
     #[action]
     fn set_aside(peer: AccountNumber, unit: Unit) {
         self::peer(peer);
@@ -779,6 +801,13 @@ pub mod service {
         }
         line.revision = line.revision.checked_add(1).expect("Revisions exhausted");
         store(&before, after);
+        Asides::read_write()
+            .put(&Aside {
+                owner: sender,
+                peer,
+                unit,
+            })
+            .unwrap();
     }
     #[action]
     fn set_receiving(request_only: bool) {

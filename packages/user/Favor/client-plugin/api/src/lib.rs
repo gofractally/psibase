@@ -410,9 +410,10 @@ interface! {
         /// and nothing of it is in effect. Only where you extend nothing
         /// on the tie and nothing stands on it. `peer` is told nothing by
         /// it: what they read of the tie is what they read of good will
-        /// nobody answered. `extend` takes it up again. It is of this one
-        /// tie: where `peer` ends what it extends, the tie is gone, and
-        /// what it extends later is a new offer.
+        /// nobody answered. It STAYS aside until you take it up again
+        /// with `extend`: also where `peer` ends what it extends and
+        /// extends it again, in this unit. (What `peer` extends in another
+        /// unit is another tie.)
         fn set_aside(peer: String, unit: u16) -> Done;
         /// A reference for ONE thing a person means to record: 16 bytes of
         /// the host's randomness (never a counter, never the clock). A

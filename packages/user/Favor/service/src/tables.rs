@@ -279,4 +279,35 @@ pub mod tables {
         /// One more than the number of `owner`'s last receipt.
         pub next: u64,
     }
+    #[table(name = "Asides", index = 8)]
+    #[derive(
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    /// WHAT AN ACCOUNT PUT ASIDE AND HAS NOT TAKEN UP AGAIN: `owner` put
+    /// aside what `peer` extends it in `unit` (`set_aside`). The tie's own
+    /// row says so too (`class::ASIDE`), but a tie's row is kept only
+    /// while something is on it. This row outlasts it, so that good will
+    /// that was put aside STAYS ASIDE where the one who extends it ends it
+    /// and extends it again: the tie's new row is made put aside.
+    ///
+    /// Written by `owner`'s `set_aside` and removed by `owner`'s
+    /// `set_line` for the tie, and by nothing else: an account has as
+    /// many of these as it put aside itself and has not taken up. Read
+    /// only where a tie's row is made. No query answers it.
+    pub struct Aside {
+        pub owner: AccountNumber,
+        pub peer: AccountNumber,
+        pub unit: Unit,
+    }
+    impl Aside {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, AccountNumber, Unit) {
+            (self.owner, self.peer, self.unit)
+        }
+    }
 }

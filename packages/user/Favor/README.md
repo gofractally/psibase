@@ -76,15 +76,23 @@ its offers. It is allowed where the account extends nothing on the tie and
 nothing stands on it; what the account accepts becomes nothing, and the tie
 is listed only under what it put aside. THE OTHER IS TOLD NOTHING BY IT:
 everything it can ask answers what it answered of good will nobody had
-answered. `set_line` takes the tie up again.
+answered. WHAT WAS PUT ASIDE STAYS ASIDE until the account takes the tie up
+again with a `set_line` of its own: where the other only raises or lowers
+what it extends, and also where it ends it and extends it again. That it
+was put aside is kept in a row of the account's own (`Asides`: the account,
+the other, the unit), which outlasts the tie's row; a tie's new row is made
+put aside where there is one. So somebody whose good will was put aside
+cannot bring it back among an account's offers, and an account has as many
+of these rows as it put aside itself and has not taken up. It is of one
+tie: what the same person extends in another unit is another offer.
 
 A TIE NOTHING IS ON IS NOT KEPT. Where neither side extends anything and
 nothing stands, the row is deleted, or never made, whatever either side
 accepted, kept, passed on or put aside: after `set_line`, `set_aside`,
 `settle` and `pay` alike. So an acceptance does not wait for an offer
-(accepting what nobody extends makes no row), what was put aside goes when
-the offer is withdrawn (the same offer made again is a new one: putting
-aside is no block), and `Lines` holds only ties something is on.
+(accepting what nobody extends makes no row), the row of what was put aside
+goes when the offer is withdrawn (that it was put aside is kept beside it,
+in `Asides`), and `Lines` holds only ties something is on.
 
 ### Passing favors on
 
@@ -225,7 +233,7 @@ real invite service passed need an `InviteService` package built with that
 | Action | Who | What |
 | --- | --- | --- |
 | `set_line(peer, unit, limit, accept, fee_ppm, forwarding)` | you | Your WHOLE side of your tie with `peer`: the good will you extend, how much of the good will they extend you accept (`routing::MAX_AMOUNT`: whatever they extend), what you keep of a favor you pass on to them, and whether favors between others may go by way of you. The tie becomes your own (class 0). The first one between two accounts makes the tie; the other side is not yet set (limit 0, accepts 0, fee 0, passes nothing on). Where nothing is on the tie after it, the row is deleted or not made. |
-| `set_aside(peer, unit)` | you | Puts your tie with `peer` aside (class 3; what you accept becomes 0). Only where you extend nothing on it and nothing stands on it ("A tie is put aside only where you extend nothing on it and nothing stands on it"); "No relationship with this person" where there is none. Nothing of `peer`'s side changes, and `peer` is told nothing. |
+| `set_aside(peer, unit)` | you | Puts your tie with `peer` aside (class 3; what you accept becomes 0). Only where you extend nothing on it and nothing stands on it ("A tie is put aside only where you extend nothing on it and nothing stands on it"); "No relationship with this person" where there is none. Nothing of `peer`'s side changes, and `peer` is told nothing. It stays aside until a `set_line` of your own for the tie, also where `peer` ends what it extends and extends it again (`Asides`). |
 | `pay(payee, unit, amount, max_total, encoded_route, reference, memo)` | you | Records a favor `payee` showed you, along the way a quote sealed. |
 | `settle(peer, unit, amount, nonce)` | you | Records that `peer` returned some of the favors you have shown them. |
 | `set_receiving(request_only)` | you | Whether a favor you showed somebody is recorded only against a request of yours. |

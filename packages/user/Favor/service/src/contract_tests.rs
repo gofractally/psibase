@@ -424,6 +424,7 @@ impl Fixture {
             rows!(Preference, Preferences),
             rows!(Request, Requests),
             rows!(Sequence, Sequences),
+            rows!(Aside, Asides),
         ]
     }
     #[track_caller]
@@ -5059,9 +5060,9 @@ fn putting_an_offer_aside_tells_the_offerer_nothing_and_outlasts_a_raised_offer(
 /// A TIE NOTHING IS ON IS NOT KEPT, whatever either side accepted, kept,
 /// passed on or put aside. Neither extends anything and nothing stands:
 /// the row is deleted, or not made. After `set_line` (an acceptance with
-/// no offer; an offer withdrawn, answered or not), after `set_aside` (what
-/// was put aside goes with the offer, and the same offer made again is a
-/// new one), after `settle` and after `pay` (the last of what stood is
+/// no offer; an offer withdrawn, answered or not), after `set_aside` (the
+/// row of what was put aside goes with the offer; that it was put aside
+/// is kept beside it), after `settle` and after `pay` (the last of what stood is
 /// returned on a tie nobody extends anything on any more). And where the
 /// row that goes was an account's own tie with the other, what the other
 /// extends it elsewhere is listed as anybody's again.
@@ -5087,8 +5088,8 @@ fn a_tie_nothing_is_on_is_deleted_whatever_was_set_on_it() {
     assert!(f.listed(B, "people").is_empty() && f.listed(D, "people").is_empty());
 
     // `set_aside`: the row is kept while the offer stands, and goes with
-    // it. Offered again, it is a new offer: putting aside is not kept
-    // against what somebody may extend later.
+    // it. Offered again, the new row is put aside still (the test after
+    // this one), until B takes it up, as it does below.
     f.ok(vec![offers(50 * S)]);
     f.ok(vec![Wrapper::pack_from(B).set_aside(D, USD)]);
     assert_eq!(f.ties(), 1);
@@ -5097,7 +5098,7 @@ fn a_tie_nothing_is_on_is_deleted_whatever_was_set_on_it() {
     assert_eq!(f.ties(), 0);
     f.reject(vec![Wrapper::pack_from(B).set_aside(D, USD)], NO_TIE);
     f.ok(vec![offers(50 * S)]);
-    assert_eq!(f.lists_with(B, "dan", USD), ["offersFromOthers"]);
+    assert_eq!(f.lists_with(B, "dan", USD), ["putAside"]);
 
     // `settle`: 10 stand in D's favor on a tie D then extends nothing on.
     // The row is kept for what stands, and deleted when the last of it is
@@ -5161,6 +5162,108 @@ fn a_tie_nothing_is_on_is_deleted_whatever_was_set_on_it() {
             (SHOWN_BY_YOU, "dan".to_string(), 10 * S),
         ]
     );
+}
+
+/// WHAT WAS PUT ASIDE STAYS ASIDE WHERE THE ONE WHO EXTENDS IT ENDS IT AND
+/// EXTENDS IT AGAIN. The tie's row goes when nothing is on it, and what
+/// B put aside is kept in a row of B's own (`Asides`), so the new row is
+/// put aside for B from the start: in the list of what B put aside and in
+/// no other, however often it is ended and extended, and whatever the
+/// amount. The one who extends it is answered what it was answered of good
+/// will nobody had answered. It is of one tie (another unit is another),
+/// and B's own `set_line` for the tie takes it up: after that, what is
+/// extended again is an offer again. The same for somebody B has a tie of
+/// its own with, whose offers are shown unasked.
+#[test]
+fn what_was_put_aside_stays_aside_when_it_is_ended_and_extended_again() {
+    let f = Fixture::new();
+    f.network();
+    let put_aside = |f: &Fixture| -> Vec<(AccountNumber, AccountNumber, Unit)> {
+        f.chain
+            .open::<Aside, Asides>()
+            .get_index_pk()
+            .iter()
+            .map(|row| (row.owner, row.peer, row.unit))
+            .collect()
+    };
+    // Somebody B has no tie with: D.
+    let offers =
+        |unit: Unit, amount: u64| Wrapper::pack_from(D).set_line(B, unit, amount, ALL, 0, true);
+    f.ok(vec![offers(USD, 50 * S)]);
+    assert_eq!(f.lists_with(B, "dan", USD), ["offersFromOthers"]);
+    // (All D can ask, of good will nobody has answered.)
+    let unanswered = f.all_it_can_ask(D, B, USD);
+    assert!(put_aside(&f).is_empty());
+    f.ok(vec![Wrapper::pack_from(B).set_aside(D, USD)]);
+    assert_eq!(put_aside(&f), [(B, D, USD)]);
+    // D ends it: the tie's row goes, and it is in no list of B's.
+    f.ok(vec![offers(USD, 0)]);
+    assert!(f.row_if(B, D, USD).is_none());
+    assert!(f.lists_with(B, "dan", USD).is_empty());
+    assert!(f.tie(D, B, USD).is_null());
+    // D extends it again: put aside still, and D cannot tell.
+    f.ok(vec![offers(USD, 50 * S)]);
+    f.rooms_agree();
+    assert_eq!(f.lists_with(B, "dan", USD), ["putAside"]);
+    assert_eq!(class_of(&f.row(B, D, USD), B), class::ASIDE);
+    let again = f.all_it_can_ask(D, B, USD);
+    assert!(
+        unanswered == again,
+        "the one who extends it is told something:\n{unanswered}\n{again}"
+    );
+    // Ended and extended once more, ten times as much: aside still, and
+    // nothing of it is in effect.
+    f.ok(vec![offers(USD, 0)]);
+    f.ok(vec![offers(USD, 500 * S)]);
+    assert_eq!(f.lists_with(B, "dan", USD), ["putAside"]);
+    f.unavailable(B, D, USD, 1, "stays-aside-01", None);
+    // It is of one tie: what D extends in hours is an offer.
+    f.ok(vec![offers(HOUR, 3 * S)]);
+    assert_eq!(f.lists_with(B, "dan", HOUR), ["offersFromOthers"]);
+    assert_eq!(put_aside(&f), [(B, D, USD)]);
+
+    // B takes it up with its own `set_line`: its own tie, and no longer
+    // put aside. What D ends and extends again after that is an offer.
+    f.ok(vec![Wrapper::pack_from(B).set_line(
+        D,
+        USD,
+        0,
+        10 * S,
+        0,
+        false,
+    )]);
+    assert_eq!(f.lists_with(B, "dan", USD), ["people"]);
+    assert!(put_aside(&f).is_empty());
+    f.ok(vec![offers(USD, 0), offers(HOUR, 0)]);
+    assert!(f.row_if(B, D, USD).is_none() && f.row_if(B, D, HOUR).is_none());
+    f.ok(vec![offers(USD, 50 * S)]);
+    assert_eq!(f.lists_with(B, "dan", USD), ["offersFromOthers"]);
+
+    // Somebody B has a tie of its own with: C extends B hours, which is
+    // among B's offers, shown unasked. Put aside, it does not come back
+    // there, at the same amount or at more.
+    let hours = |amount: u64| Wrapper::pack_from(C).set_line(B, HOUR, amount, ALL, 0, true);
+    f.ok(vec![hours(5 * S)]);
+    assert_eq!(f.lists_with(B, "carol", HOUR), ["offers"]);
+    f.ok(vec![Wrapper::pack_from(B).set_aside(C, HOUR)]);
+    for amount in [5 * S, 6 * S] {
+        f.ok(vec![hours(0)]);
+        assert!(f.lists_with(B, "carol", HOUR).is_empty());
+        f.ok(vec![hours(amount)]);
+        assert_eq!(f.lists_with(B, "carol", HOUR), ["putAside"]);
+    }
+    // (B's tie with C in USD is where it was.)
+    assert_eq!(f.lists_with(B, "carol", USD), ["people"]);
+    f.rooms_agree();
+    // Taken up while nothing is extended: no row is made, and it is no
+    // longer put aside.
+    f.ok(vec![hours(0)]);
+    f.ok(vec![Wrapper::pack_from(B).set_line(C, HOUR, 0, 0, 0, false)]);
+    assert!(f.row_if(B, C, HOUR).is_none());
+    assert!(put_aside(&f).is_empty());
+    f.ok(vec![hours(5 * S)]);
+    assert_eq!(f.lists_with(B, "carol", HOUR), ["offers"]);
+    f.rooms_agree();
 }
 
 /// AN INVITE'S TIE IS ACCEPTED BY TAKING THE INVITE. The newcomer accepts
