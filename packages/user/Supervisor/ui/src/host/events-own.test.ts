@@ -125,6 +125,8 @@ const setup = (listeners?: (log: string[]) => Listener[]) => {
             },
             token: () => "the-token",
             setTimeout: (run, ms) => timers.push({ run, ms }),
+            // (The floor under a person's moments at a node with no place is read by it: events-reconnect.test.ts.)
+            now: () => 1_000_000,
             random: () => 0,
         },
         {
@@ -295,6 +297,63 @@ describe("a plugin's subscription to a service that has a listener", () => {
         expect(s.sent().slice(before)).toEqual([{ subscribe: [FILES] }]);
         s.emits(13, event("ipfs", KIND_UI, 1n), event("ipfs", KIND_UI, 2n));
         expect(s.next()).toEqual(["files 13 ipfs/ui/2"]);
+    });
+});
+
+describe("at a node that has no place (1013), the listeners and the probe (events.ts, both halves of the top)", () => {
+    it("A PROBE'S ONE REQUEST IS THE LISTENERS' FILTERS, one for each service, and no query; one that comes to nothing tells no listener anything; and when the node says a probe is subscribed, each listener is heard from that block and what is subscribed to is asked then", () => {
+        const s = setup();
+        s.open(10);
+        s.socket.subscribe(1, "tokens", "{ q }");
+        expect(s.next()).toEqual(["files heard 10", "sites heard 10"]);
+        // The node has no place: the listeners are not heard, and the subscription ends.
+        s.made[0].onclose!({ code: 1013, reason: "full" });
+        expect(s.next()).toEqual(["files heard undefined", "sites heard undefined", "ended 1 no-place"]);
+        // (Its plugin asks the same again at once: held, and no connection is made for it.)
+        s.socket.subscribe(2, "tokens", "{ q }");
+        expect(s.made.length).toBe(1);
+        // THE PROBE, 30 s on: who this is and the listeners' filters, the block's among them. Nothing else.
+        expect(s.timers.at(-1)!.ms).toBe(30_000);
+        s.timers.at(-1)!.run();
+        s.made[1].onopen!({});
+        expect(s.made[1].sent).toEqual([{ token: "the-token", subscribe: [BLOCKS, FILES, SITES] }]);
+        // The node has no place for it either: nobody is told anything, and the next one is scheduled.
+        const timers = s.timers.length;
+        s.made[1].onclose!({ code: 1013, reason: "full" });
+        expect(s.next()).toEqual([]);
+        expect(s.timers.length).toBe(timers + 1);
+        // THE NEXT PROBE IS KEPT: the node's word is the answer to its first request, so each listener is heard from
+        // that block, and only now is the query asked.
+        s.timers.at(-1)!.run();
+        s.made[2].onopen!({});
+        expect(s.made[2].sent.length).toBe(1);
+        s.says("EventsSubscribed", { block: 30 });
+        expect(s.next()).toEqual(["files heard 30", "sites heard 30"]);
+        expect(s.made[2].sent.slice(1).map((asked) => asked.query?.sub)).toEqual([2]);
+        // (And their events come: under the node's number, as on any connection.)
+        s.emits(31, event("ipfs", KIND_UI, 2n), headIs(31));
+        expect(s.next()).toEqual(["files 31 ipfs/ui/2", "head 31"]);
+    });
+
+    it("A LISTENER REGISTERED WHILE A PROBE IS OPEN has its service's one filter sent on it, and no query goes with it; it is told a block with the next connection, like one registered on any open connection", () => {
+        const s = setup();
+        s.open(10);
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onclose!({ code: 1013, reason: "full" });
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.next();
+        s.timers.at(-1)!.run();
+        s.made[1].onopen!({});
+        s.socket.register(applied(s.log));
+        expect(s.made[1].sent).toEqual([{ token: "the-token", subscribe: [BLOCKS, FILES, SITES] }, { subscribe: [BLOCKS_AND_APPLIED] }]);
+        // The node keeps the probe: those of its first request are heard, the query is asked, and the state is live.
+        s.says("EventsSubscribed", { block: 30 });
+        expect(s.next()).toEqual(["files heard 30", "sites heard 30"]);
+        expect(s.made[1].sent.slice(2).map((asked) => asked.query?.sub)).toEqual([2]);
+        // (Its answer to the listener's filter tells nobody a block; the listener's events come all the same.)
+        s.says("EventsSubscribed", { block: 30 });
+        s.emits(31, event("transact", KIND_HISTORY, APPLIED_BIT), headIs(31));
+        expect(s.next()).toEqual(["applied 31 transact/history/2", "head 31"]);
     });
 });
 
