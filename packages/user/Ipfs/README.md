@@ -67,7 +67,7 @@ Built with the package: `/client/client-plugin.wasm` (`client-plugin/`) and `/cl
 ## An app's folder in a user's files (2026-12-11)
 
 An app keeps files for a user in the user's own files, in a folder of its own:
-`@<user>/apps/<app>/…` (the design book's Files page, IP-R15 to R17). The user's own hand
+`@<user>/apps/<app>/…` (the design book's Files page, IP-R15 to IP-R19). The user's own hand
 is not held by any of this: `/apps` is a folder of theirs like any other.
 
 **On chain** (`service/src/apps.rs`; three tables, all new, nothing older is touched):

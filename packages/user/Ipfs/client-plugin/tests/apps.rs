@@ -1600,3 +1600,53 @@ fn what_the_node_answers_about_ids_is_checked_and_a_bad_answer_is_a_fault_not_a_
         vec![Some(id_of_bytes(b"letter a")), None]
     );
 }
+
+/// The null account (an empty text reads as number 0) is nobody's: a read
+/// of "its" files, and a grant or its end for "it", are refused before
+/// the node is asked or sent anything.
+#[test]
+fn an_empty_account_or_app_is_refused_with_nothing_asked_of_the_node_and_nothing_submitted() {
+    let mut host = Host::start();
+    host.grants.insert("mail".into(), 10_000);
+    host.write("mail", "out/a", b"letter a").unwrap();
+    let (asked, submitted) = (host.asked.len(), host.submitted.len());
+    // A file of the same app's folder in "no account's" files.
+    let refusal = host
+        .app(
+            "mail",
+            "app_read_of",
+            psio::to_pssz(&(String::new(), "out/a".to_string())),
+        )
+        .unwrap_err();
+    assert!(refusal.contains(r#""" is not an account"#), "{refusal}");
+    // The Files page's own two that name an app: no grant to nobody, none ended.
+    let refusal = host
+        .view("app_set_quota", psio::to_pssz(&(String::new(), 500u64)))
+        .unwrap_err();
+    assert!(refusal.contains(r#""" is not an app"#), "{refusal}");
+    for delete in [false, true] {
+        let refusal = host
+            .view("app_end", psio::to_pssz(&(String::new(), delete)))
+            .unwrap_err();
+        assert!(refusal.contains(r#""" is not an app"#), "{refusal}");
+    }
+    assert_eq!(
+        host.asked.len(),
+        asked,
+        "the node was asked: {:?}",
+        &host.asked[asked..]
+    );
+    assert_eq!(host.submitted.len(), submitted, "{:?}", host.submitted);
+    // (An account that is one: answered as before.)
+    let read: Option<Vec<u8>> = psio::from_pssz(
+        &host
+            .app(
+                "mail",
+                "app_read_of",
+                psio::to_pssz(&("alice".to_string(), "out/a".to_string())),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(read.as_deref(), Some(&b"letter a"[..]));
+}
