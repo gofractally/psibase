@@ -27,6 +27,7 @@ real tokens of step 3 and the wallet's live queries (H2, 2026-12-18).
 | 13 | `Receipt`: `NEEDS_USER`, `ask` | plugin.schema has the plugin ANSWER `NEEDS_USER` with the wallet's page in `ask`. The real hosts do not work so (8, point 3): the plugin's own call must END in the wallet's `needs-user` failure for a host to take the person to the wallet. So the plugin passes that failure up as the wallet said it (`lib.rs::wallet_said`), and `NEEDS_USER` and `ask` are GONE from the plugin's receipt (`state` is APPLIED or REFUSED). The page's hooks keep a `NEEDS_USER` of their own, made from the library's `needsUser` (the wallet's sentence, and the hop its ONE button hands to `plugin.proceed`); the terminal view says the wallet's sentence. No address is built and no id is read on the page. |
 | 14 | Margin (part 2) | Section 18: `marginMarket`, `positions`, `marginMove`; `Order.mode`, `cancelRepays`, `claimRepays`; `Quote.surcharge`, `refusal`, `margin`; `take` has a `mode` (14's remark that it has none is of before); `Receipt.kind`; `Entry.mode`, `borrowed`, `repaid`, `interest`, `to` and the lines BORROW and MOVE; the margin level, `Owes.level` and the two quotes' `levelAfter`. `rateHistory` and `RatePoint` are GONE. The forced-cover price is null until a read of the service says it. |
 | 15 | A market's short names | Section 19: `create_market` has two more arguments, last and optional (`base_name`, `quote_name`); `Market.baseName`, `quoteName` ("" where none); the refusal kind BAD_NAME. |
+| 16 | Forced covers on the tape | Section 22.6: `Trade.cover` (Boolean, the last field): true, the row of `trades` is a forced cover's. |
 
 ## 2. How each part is kept live
 
@@ -1568,12 +1569,18 @@ now and the forced-cover price. How the service files a loan is in
 ### 18.3 How it is kept live
 
 - FOLDED (`wire::event`, `picture`): events 7 (a no-chase row, part 3:
-  section 22), 8 (the clock), 9 (the
+  section 22), 13 (a forced cover: a row of the tape and nothing else,
+  22.6), 8 (the clock), 9 (the
   surcharge pots), 10 (the person's position: only where the account is
   the person signed in), 11 (a token's debt row), 16 (a market's
   parameters), 17 (the parts that are open). The picture folded event
   by event is the picture a reload reads (tested). A reload re-reads;
   nothing repairs.
+- HEARD, NOTHING OF IT KEPT: 15 (a forced cover of the person's loan,
+  to its account alone). It changes no row of the picture (event 10 of
+  the same action says what is owed and held after it); it makes the
+  person's history lines due as of its block, with how the index
+  stands in its market asked beside them (22.4).
 - NOT FOLDED: 12 and 14, the exit queue (another job; the mock sends
   neither). HOW FAR A QUOTE IS OFF WHILE AN EXIT IS QUEUED, measured
   on the mock (a market of 100,000,000 / 200,000,000, fee 1,000 ppm,
@@ -1669,6 +1676,17 @@ READS (GraphQL, as today's):
    IS ANSWERED TOO (the model's `cover::chase_rows`): event 7 tells
    only writes, so a read that left ended rows out would differ from
    the picture kept by events. Null or absent: no row.
+7b. `public { trades(market, last, before) { seq side base quote
+   px { m x } time cover } }` (as the model declares it,
+   `ex_model::tape`): the market's tape, newest first, at most 100 a
+   read; `before`: a seq, the rows under it. `cover` IS NEW (21 Dec),
+   a Boolean and the LAST field, REQUIRED on every row (a row without
+   it is no answer the plugin takes): true, the row is a forced
+   cover's, made from event 13 by the model's
+   `tape::Row::of_cover`; false, a trade's (event 3). A cover one of
+   whose amounts is 0 has its number and NO ROW. Asked with every open
+   market (the newest 100) and for an older page (`before`: the oldest
+   number the device holds). 22.6.
 
 EVENTS (pssz, by number; in the fixed order of one action, part 3's:
 0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 3, 15, 10, 14, 5, 6, 17). Each
@@ -1698,6 +1716,27 @@ catch up, so a row changed without its event is shown stale.
 11. `{ market: u32, token: u32, sd: u128, shares: u128, rate: u128,
     rate_time: u32, time: u32, earned: u128, residual: u128,
     steps: u32 }`: a token's debt row. To everybody.
+13. `{ market: u32, token: u32, cause: u8, time: u32, bought: u64,
+    sold: u64, fee: u64, charge: u64, from_pool: u64, crossed: u64,
+    part_ppm: u32, accounts: u32, seq: u64 }` (the model's
+    `coverMade`, whole; `seq` is new, 21 Dec, the last field): to
+    everybody, one for each purchase a forced cover made. `seq`: the
+    cover's number in the ONE sequence trades and covers share (event
+    3's `seq`): block << 32 | the row's number in the block, so the
+    trade made after a cover in its block carries the number after.
+    The plugin reads `market`, `token`, `time`, `bought`, `sold` and
+    `seq`, and makes the tape's row from them by the model's function
+    (22.6).
+15. `{ account, market: u32, token: u32, sold: u64, repaid: u64,
+    charge: u64 }` (part 3, as the model declares it): TO ITS ACCOUNT
+    ALONE, one for each forced cover that touched that account's loan,
+    in the block of the action that made the cover (anybody's). The
+    plugin reads `account` and `market` and nothing else of it: the
+    figures a person is shown are the history line's (COVERED, below).
+    WHAT IT ASKS OF THE INDEX: the action that made the cover hands its
+    record of `market` in that same block, so `indexed(market) { handed
+    done }` counts it from that block on; else the history cannot say
+    that a cover's line is still to come.
 16. `{ market: u32, params: { the 25 of read 4, each u32, in that
     order } }`.
 17. `{ open: u32, built: u32 }`.
@@ -1783,8 +1822,8 @@ each figure is said so the service can get it the same way:
   `repaid`: its `repaid`; `loanToken`: its `token`, REQUIRED (a line
   without it is no answer the plugin takes); `mode` MARGIN; `borrowed`,
   `interest` 0; `order` null; `time` the block's. The plugin is told
-  to read its lines again by the wallet's own stream (the cover moved
-  the margin account's balance); it does not read event 15 itself.
+  to read its lines again by event 15 itself (which names the market,
+  so the read asks how the index stands in it: 22.4).
 
 THE ONE-ATOM FACT. A figure the plugin shows is as of the newest event
 it heard. A press lands in a later block; the service charges the
@@ -1806,6 +1845,15 @@ must compare at the same time, or allow that atom.
 - PART 3 (section 22): it plays forced covers as the model makes them,
   packs events 7, 13 and 15 from the model's own, says `ratio` on
   event 10 and on `me.margin`'s rows, and answers `market.chase`.
+- THE TAPE (22.6): the index's ring holds the model's rows
+  (`ex_model::tape::Row`, by the model's `tape::rows_of` of each
+  action: a row for each event 3 and for each event 13 that has one),
+  taken a block late as before; `trades` answers them with `cover`.
+  The type `TradeRow` is GONE (the ring's row is the model's). TEST
+  ONLY: `MockEx::cover_made(market, token, bought, sold)` says a forced
+  cover no play of the model makes (one of whose amounts is nothing):
+  event 13 with the block's next number TAKEN, its row (none where an
+  amount is 0) handed to the index; nothing else of the chain changes.
 - NOT REPRODUCED: events 12 and 14; the reads `coverLine` and
   `coverLineAfter` (the plugin asks neither).
 
@@ -2187,6 +2235,20 @@ figures alone, in the page's words (`ui`'s `components/margin.tsx`).
   terminal's model (the words; the amount of the other token, always
   the quote, with `+`, or what was paid back; the charge not drawn,
   in the loan's token, its token or its figure not read).
+- THE MARKET'S TRADES SAY A FORCED COVER (22.6): a cover's row is a
+  row of `Trades` like a trade's (the cover's own time, `Sell` or
+  `Buy`, its own price, the base it was of) with `Forced cover`, the
+  history's words, behind it; a trade's row is as it was. The market's
+  query asks `cover` with the rows. Tested for a short and for a
+  purchase on loan
+  (`the_tape_says_a_forced_cover_in_the_historys_words_and_a_trade_as_before`):
+  the side, the amount and the time against the exchange's own event,
+  the price the plugin's of that row; red under each of 3 faults in
+  the terminal's model (a cover's row saying nothing behind it; a
+  trade's row saying the words too; the mark not taken from the
+  answer) and of 2 in the mock's read (a cover's side turned; its
+  quote said as its base). The screen is opened after the cover, so
+  the rows are the node's read; the fold is the plugin's own tests'.
 - NO ACTION IS ON THIS SCREEN: funds are not moved in or out of the
   margin account from the terminal, and the terminal's order form
   places spot orders only. Neither was ordered.
@@ -2388,9 +2450,10 @@ The merge met no conflict. To build and pass on the model of part 3:
   part_ppm: u32, accounts: u32 }`, to everybody) and 15 (`{ account,
   market, token, sold, repaid, charge }`, to its account alone); and
   answers `market.chase` from the model's `cover::chase_rows`. The
-  plugin reads 7 (22.4). 13 it does not read (it names no account,
-  and the tape is not drawn from it here), nor 15: the history's line
-  of a cover is the index's (22.4), as every line is.
+  plugin reads 7 (22.4), and of 15 only that a cover of the person's
+  loan was made and in which market (22.4): the history's line of a
+  cover is the index's, as every line is. 13 (with its trailing `seq`,
+  21 Dec) it reads for the tape's row (22.6).
 
 ### 22.2 The forced-cover price: what it is, in a trader's words
 
@@ -2474,6 +2537,10 @@ reads; no event is folded that was not.
   removed) and gives them to the dry run, where the model's own take
   charges what the service charges. What is paid over the fee is in
   the quote's `surcharge`, as the price surcharge is; no new field.
+  (`Quote.fee` is the take's whole fee as the model's answer says it,
+  THE SURCHARGE IN IT; `Quote.surcharge` is that part of it, read as
+  what the dry run added to the market's surcharge pot of the token
+  handed over. A page that draws both does not add them.)
   COST: a row a token (two a market at the most) kept by key; nothing
   read again, nothing scanned. The line is read at `asOf`: in a silent
   market the quote stands still, as every figure does.
@@ -2496,12 +2563,19 @@ reads; no event is folded that was not.
   WHERE THE LINE COMES FROM: the exchange's index (`me.history`, a new
   kind COVERED: 18.4), like every line, so a reload reads it too.
   The mock's index writes it from the model's event 15. HOW THE PLUGIN
-  KNOWS TO READ AGAIN: the cover took collateral out of the margin
-  account, the wallet's live answer says the balance moved, and that
-  makes the lines due as of that block (`Lines::note`, as a deposit by
-  another does). No clock asks. LIMIT: such a note names no market, so
-  whether the index had taken that action's record is not asked
-  (`historyState.behind` cannot say a cover's line is missing).
+  KNOWS TO READ AGAIN (21 Dec): the exchange's own event 15, sent to
+  the covered account, of which the plugin takes the account and the
+  market (`wire::Covered`, `Ev::Covered`). It makes the lines due as of
+  that block AND names the market (`Lines::note(block, market)`, as an
+  action of the person's own does), so the read asks how the index
+  stands in that market beside the lines: where it has not taken every
+  record handed over, `historyState.behind` is true, as for any other
+  line. Nothing asks again by itself (no clock, no later block); the
+  person's next action or Refresh reads. (The wallet's live answer
+  says the margin account's balance moved and makes the lines due too,
+  as before; it names no market and so could not say "behind".) COST:
+  nothing kept and nothing scanned; one read of the newest lines for
+  the block, the same read every other note makes.
 - THE TERMINAL (`cli-view`): `Forced cover`, the market, what was sold
   with `−`, the cover's price; under it `Repaid` what of the loan, and
   `Charge` in the token it was taken in.
@@ -2565,6 +2639,21 @@ reads; no event is folded that was not.
   index no record of its own otherwise (the mock makes one for it; a
   poke that covers from the pool hands one anyway, and no play of
   mine covers through resting orders alone).
+- `a_forced_cover_whose_record_the_index_has_not_taken_leaves_the_history_behind`
+  (21 Dec): play (a), long. Her first cover (another's trade) the
+  index took: its lines, nothing behind. Then the index stands still
+  and another's poke covers her again: the lines are those of before
+  and `behind` is true. The index runs again in a block the device
+  hears nothing of, and she asks: both covers' lines, nothing behind.
+  Red under each of 9 faults, one at a time, each file put back. In
+  the plugin: event 15 not noted, noted without its market, or noted
+  for another market (`lib.rs`); looked for under another number, its
+  token read as its market, its account read wrongly (`wire.rs`);
+  asking again reading nothing, an index that has taken every record
+  still said behind (`history.rs`). In the mock: event 15 sent under
+  another number. NOT TESTED: that event 15 of ANOTHER account is left
+  alone (the mock sends it to its account only, so none reaches the
+  plugin; the arm compares the account as the order's does).
 - Two older assertions now hold the figures instead of their being
   null (`what_is_owed_has_the_interest_in_it_as_of_the_chains_time`,
   `a_margin_order_borrows_at_its_posting…`).
@@ -2592,6 +2681,135 @@ reads; no event is folded that was not.
   WHOLE (the play covers in part); the figures against a press that
   lands a block later (18.2's one-atom fact holds here too); a trade
   back that hands the pool BASE (after a short's cover); two no-chase
-  rows at once; a cover's line when the index lost its record; a
-  cover made in the person's OWN action (the line would come before
-  her own line of it).
+  rows at once; a cover made in the person's OWN action (the line
+  would come before her own line of it).
+
+### 22.6 Forced covers among the market's recent trades (21 Dec)
+
+Ordered by the coordinator: a cover's sale is a row of the market's
+tape, marked as a cover. First stopped (part 3 as merged then gave a
+cover no number among the trades and no read that held past covers);
+built on the model's tape step (`ex_model::tape`), merged here: event
+13 with a trailing `seq`, the ring keeping a row for each cover, the
+read's `cover`.
+
+- IN A TRADER'S WORDS. When the exchange sells collateral (or buys
+  back what was sold short) to pay a loan down, that sale is among the
+  market's recent trades like any other, and is said to be a forced
+  cover. Its price is what that sale itself got on average, its fee
+  in it: not a price the market's trades reached. Its time is the
+  second the cover was made, which can be earlier than its block's.
+  IT FEEDS NOTHING ELSE: not the last price, not the day's high, low
+  or volume, not a candle, not a pool point, not a row of the market
+  list. Unchanged on purpose for now (the coordinator's order).
+- THE SHAPE: ONE NEW FIELD, `Trade.cover`, a `Boolean!` and the last
+  field of `Trade`, named as the exchange's read names it: true, a
+  forced cover's row; false, a trade's. No other field changed its
+  meaning for a trade. The query is as it was with the field added:
+  `trades(market, last, before) { seq side base quote px { m x text }
+  time cover }`. On a cover's row: `side` SELL where the quote was
+  owed (base was sold for it), BUY where the base was owed (it was
+  bought back); `base`, `quote`: the two amounts, in the base and in
+  the quote (the fee is in what was sold, the charge is not); `px`:
+  the cover's own average, the quote over the base, printed as every
+  price is; `time`: the cover's own; `seq`: its own number.
+- THE NUMBERS. `seq` is ONE sequence for trades and covers: the trade
+  made after a cover in its block carries the number after. A COVER
+  ONE OF WHOSE AMOUNTS IS 0 HAS ITS NUMBER AND NO ROW (a price of 0 is
+  never on the tape), so the numbers of a block can have gaps.
+  `before` takes any number: a trade's, a cover's, or one with no
+  row.
+- WHERE IT COMES FROM. Event 13 (18.4; `wire::CoverMade`,
+  `Ev::CoverMade`) and `picture::Trade::of_cover`, which calls the
+  model's `tape::Row::of_cover(the market's base token, token, time,
+  bought, sold, seq, no faults)` and copies its answer: the plugin
+  works out no side, amount or price itself. The row goes into the
+  open market's tape under its number (`Open::apply`) and into nothing
+  else. A reload reads the same row from `trades` (18.4, 7b), where
+  `cover` is required. The picture's row has the mark, so the fold
+  against a reload (`agrees`) compares it.
+- COST. One row by key in the tape's map (by number), as a trade's; a
+  page is a range of that map. Nothing scanned, nothing read again.
+  The device keeps the newest 500 rows, covers among them.
+- LIMITS, AND WHAT WAS FOUND.
+  1. A PAGE OF OLDER ROWS KEPT ON THE DEVICE BEFORE THIS STEP
+     (`ClosedPage`, key `t/<market>/<before>`: kept as the node gave
+     it and never read again) has rows without `cover`, which is no
+     answer the plugin takes: that older page fails on that device
+     until its cache is erased (`forget`). No second way of reading
+     was built (no chain with the exchange is meant to live yet). Said
+     to the coordinator.
+  2. NOT OF THIS STEP, found by its tests: "the node has none older"
+     (`Reached.trades`) is set where a market is opened with fewer
+     than 100 rows and is not cleared when a later reload puts the
+     newest 100 in the tape's place; rows the node still has under
+     them are then not asked for. Not changed here; said to the
+     coordinator.
+  3. THE JOIN WITH THE REAL SERVICES (`tests/`, not run): the read's
+     text now asks `cover`, event 13's bytes end with `seq`, and a
+     trade's `seq` after a cover in its block is one more: it is red
+     against a service without the model's tape step.
+- THE TERMINAL: section 20.
+- TESTS (`client-plugin/tests/margin.rs`, on the mock playing the
+  model; what a view is told is held to THE EXCHANGE'S OWN EVENTS,
+  every event 3 and 13 the chain sent, read by the test's own hand: a
+  cover's side and amounts by the token owed, its price the quote over
+  the base, its own time, marked; no row where an amount is 0):
+  - `a_forced_cover_is_a_marked_row_of_the_tape_and_feeds_nothing_else`:
+    play (a), long. Another's trade covers her: the tape a view is
+    told has the cover's row and, under the number after, that
+    action's own trade, not marked; the picture kept by events is the
+    picture a reload reads. Another's poke covers her in a block with
+    no trade: the last price, the close before today, the day's
+    figures and the hour's candles are what they were. Two covers of
+    nothing (the mock is told them: 18.5) and a trade in one block:
+    each took a number, what was made next carries the number after,
+    neither has a row in what a view is told, and the fold is the
+    reload's.
+  - `a_shorts_forced_cover_is_a_purchase_on_the_tape`: play (a),
+    short: the cover's row is BUY, the base what was bought, the quote
+    what was sold for it, its own price and time, marked; the fold is
+    the reload's.
+  - `the_pages_of_the_tape_cross_a_forced_cover_and_a_number_without_a_row`:
+    more rows than a page on the chain before the device opens the
+    market, arranged so that the oldest of the newest 100 is a trade,
+    the number under it has no row and the row under that is a cover.
+    The first page is the newest 100. The page under it is the older
+    rows, the covers marked, read from the node in ONE read whose text
+    is the read of 18.4 (7b) with the oldest number held. From the
+    picture then, a page asked with the number that has no row begins
+    with the row under it, and a page asked with a cover's own number
+    begins with the row under the cover. A row of the read without
+    `cover` is refused.
+  - The older tests that compare the fold with a reload after a cover
+    (`a_forced_cover_in_part…`, `a_trade_back_after_a_forced_cover…`)
+    now compare the cover's row too.
+  - Red under each of 30 faults, one at a time, each file put back.
+    In the plugin (`picture.rs`): event 13 not folded; the cover's row
+    not marked; a trade's row marked; the row made with the quote
+    token as the market's base; bought and sold the wrong way round; a
+    cover feeding the last price and the day; a cover feeding the
+    candles; the row carrying the time of the newest event heard; the
+    row kept under the number after; a cover of nothing given a row.
+    (`wire.rs`): event 13 looked for under another number; its two
+    amounts read each as the other; the read's rows taken unmarked;
+    the read not asking the mark; a row without the mark taken as a
+    trade; a market opened with one row fewer than a page.
+    (`query.rs`): a view told every row unmarked; a page beginning
+    with the row of the number asked; the older page asked with the
+    number after the oldest held; a page asked with a number that has
+    no row, or with a cover's number, beginning at the top.
+    (`lib.rs`): an older page's rows not kept; a short older page not
+    saying the node has none older; only an empty older page saying
+    so. In the mock: event 13 packed without its number; the ring
+    keeping no row for a cover; the read marking no row; the cover of
+    nothing not taking its number; the ring keeping a row for a cover
+    of nothing; event 13 sent under another number.
+  - NOT TESTED: a cover of ANOTHER market than the open one being
+    left out of its tape (the tests have one market with covers); the
+    tape's 500 on the device and the ring's 240 with covers among the
+    rows that leave (the model's own test holds the ring's); a cover
+    of nothing as a play of the model (none makes one); the tape a
+    view is told after a real reload of the subscription (the fold is
+    held to a fresh read of the node by the plugin's own reader
+    instead).

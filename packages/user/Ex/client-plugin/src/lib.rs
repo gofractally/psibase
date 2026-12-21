@@ -590,6 +590,12 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
                                 }
                             }
                         }
+                        // A FORCED COVER TOUCHED THE PERSON'S LOAN, in an action of anybody's: its line is in an
+                        // answer as of this block, and the index is to have taken that action's record of the
+                        // market (asked with the lines, as after an action of the person's own).
+                        Ev::Covered { account, market } if account == user => {
+                            w.lines.note(update.block, Some(*market));
+                        }
                         _ => {}
                     }
                 }
