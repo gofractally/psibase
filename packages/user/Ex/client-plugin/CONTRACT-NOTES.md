@@ -25,6 +25,7 @@ real tokens of step 3 and the wallet's live queries (H2, 2026-12-18).
 | 11 | `withdraw` | The wallet's transfer alone (the wallet's `request_payment` out of the spot row into the person's own balance, asked each time), in a transaction of one action: it needs nothing of `ex`, also when `ex` is frozen. A deposit is `ex.open` and the wallet's transfer, in one transaction. |
 | 12 | `Entry`; `historyState` | A line is the exchange's own line of the person (`me.history`: a trade as the taker, a payout) or, of their transfers, a deposit or a withdrawal: nothing is put together from the legs of an action (lists 16, 17 are replaced: 4). `price` and `legs` are gone from `Entry`. NEW: `historyState { behind failed }`. |
 | 13 | `Receipt`: `NEEDS_USER`, `ask` | plugin.schema has the plugin ANSWER `NEEDS_USER` with the wallet's page in `ask`. The real hosts do not work so (8, point 3): the plugin's own call must END in the wallet's `needs-user` failure for a host to take the person to the wallet. So the plugin passes that failure up as the wallet said it (`lib.rs::wallet_said`), and `NEEDS_USER` and `ask` are GONE from the plugin's receipt (`state` is APPLIED or REFUSED). The page's hooks keep a `NEEDS_USER` of their own, made from the library's `needsUser` (the wallet's sentence, and the hop its ONE button hands to `plugin.proceed`); the terminal view says the wallet's sentence. No address is built and no id is read on the page. |
+| 14 | Margin (part 2) | Section 18: `marginMarket`, `positions`, `marginMove`; `Order.mode`, `cancelRepays`, `claimRepays`; `Quote.surcharge`, `refusal`, `margin`; `take` has a `mode` (14's remark that it has none is of before); `Receipt.kind`; `Entry.mode`, `borrowed`, `repaid`, `interest`, `to` and the lines BORROW and MOVE. `rateHistory` and `RatePoint` are GONE. The forced-cover price is null until a read of the service says it. |
 
 ## 2. How each part is kept live
 
@@ -1407,3 +1408,392 @@ byte what it was).
   render: the test keeps every render).
 - NOT TESTED in a browser by itself: the node walk's step that met it
   reads the sheet at once after it opens, and is the check there.
+
+## 18. Margin, part 2: what is owed, the quote before a press (2026-12-20)
+
+Ordered by the coordinator (20 Dec). The plugin and the mock learn the
+margin account of a market: what the person owes, the collateral, the
+interest now, the margin order that BORROWS AT ITS POSTING, and what an
+order or a move would do before it is pressed. No figure is worked out
+here: each is a call of the model crate (`ex-model`), on the picture.
+A position is spoken of as what is owed, the collateral, the interest
+now and the forced-cover price. How the service files a loan is in
+`Owes.details` alone, for behind "Details". Nothing words a loss.
+
+### 18.1 The seam, as built (what a page is given)
+
+- QUERIES (`api/schema.graphql` has each field's words):
+  `marginMarket(market)`: whether margin is open, the collateral a loan
+  must have (`openMarginPpm`), and of each token what is borrowed, the
+  rate now and the least loan. `positions(market)`: the person's margin
+  account, one a market: `held` (the WALLET's figure, live), `inOrders`
+  and `claimable` (of their margin orders of the market), `owes` (null:
+  nothing is owed). `marginMove(market, token, amount, to)`: what a move
+  to MARGIN, SPOT or WALLET would do now, and the most that can be
+  moved. `orders` says of each order its `mode` and, of a margin order
+  where the person owes, `cancelRepays` and `claimRepays`. `quote` says
+  the `surcharge` (the pool's protection, in `atMost`), a `refusal` (a
+  kind and its figures) and, of a MARGIN order that would be accepted,
+  `margin` (what it uses, borrows and pays back, and the account after
+  it). `history`: 18.6.
+- INTENTS, each only as the intent of a press: `place` with
+  `OrderInput.mode` MARGIN; `take` with a sixth argument `mode` (absent:
+  SPOT; the five-argument body still unpacks); `deposit` with the target
+  MARGIN and a market (the deposit and `toMargin` in one transaction;
+  no market: refused `no market`); `to_margin`, `to_spot`,
+  `withdraw_margin`. A refused receipt says `kind` where the service's
+  text is one of `Refusal`'s.
+- A REFUSAL IS A KIND AND FIGURES, worded by the page (`api::refusal`,
+  `Refusal`). The kind is found from the service's own text
+  (`preview::kind_of`: the model's `margin::text`, the grid's and the
+  ledger's `insufficient funds`); `refused` keeps the text itself.
+  BEFORE the press the kind is the FIRST test that fails, in the
+  service's order, because the action itself is run on the model as the
+  person (`preview::quote`, `preview::margin_move`). The figures:
+  `most` and `mostBorrow` (the largest amount that is not refused for
+  being too large, by `math::largest` over the same run, and what that
+  one borrows), `more` (UNDER_OPENING: the least collateral more with
+  which this same order passes), `least` (BORROW_TOO_SMALL: the
+  market's `minBorrow`), `token`, and `below` / `above` (OFF_GRID: the
+  nearest prices either side that are on the grid at their own distance
+  from the average: `clock::grid_bits`, `clock::on_grid`).
+- OPEN WITH THE OWNER, and so decided by nothing here: every risk group
+  in use is passed on as its own kind (RISK_GROUPS_IN_USE, the service's
+  `too many steps`); a market fee above the surcharge cap is not
+  looked at.
+- NAMES CHANGED OR DROPPED. Dropped: the query `rateHistory` and its
+  type `RatePoint` (the page's `rate-history.graphql` is its builder's
+  to take out; `tests/page.rs` leaves that one file aside until then);
+  the order kind word LEND (a row's kind is the kind as placed, and its
+  mode beside it). Added, all at the end of their shapes: `Order.mode`,
+  `cancelRepays`, `claimRepays`; `Quote.surcharge`, `refusal`, `margin`;
+  `Receipt.kind`; `Entry.mode`, `borrowed`, `repaid`, `interest`, `to`
+  (optional: `HistoryRow` is a table on the device, and an older row
+  must still read); `Entry.what` BORROW and MOVE. Kept:
+  `MARGIN_NOT_OPEN`, the service's text. `Balance.inOrders` and
+  `claimable` are of SPOT orders (a margin order's are its position's).
+
+### 18.2 Where each figure comes from
+
+- THE DRY RUN (`preview::model`): the pictured market as a model, with
+  stage 2 in it when the market's clock AND parameters are known (else
+  it runs as stage 1 does and margin is said closed there): the debt
+  rows; the person's loan on a group of its own (who else is filed with
+  it is not pictured); the pool's row as reserve + fees + surcharge pot
+  less what is lent (`Book::lent`); the margin account's two balances
+  as the wallet said them.
+- WHAT IS OWED: `margin::owed` of the position's units on the token's
+  debt row, so the interest charged up to the row's time is in it.
+  `interestDay`: `margin::interest` of that for 86,400 seconds at the
+  row's rate. `ratePpm`: the largest rate a year the model's `per_year`
+  does not put above the stored rate. `holds`: the service's opening
+  test (`margin::opening_ok`) on the pool as it stands.
+  `cancelRepays`, `claimRepays`: `margin::payment` with what the cancel
+  or the claim brings of the token owed.
+- ONE SOURCE FOR EVERY BALANCE SHOWN: `positions.held` is the wallet's
+  live `heldBy` answer (kind 17, the tag the market: `seam_held`), at
+  load and after. The exchange's event 10 carries the same two balances
+  and they are not shown from it. The two streams can differ for one
+  update; no figure was found wrong for longer.
+- `asOf`: every figure is as of the chain's time of the newest event
+  heard of the market (the clock's own time is one). NOTHING READS A
+  CLOCK: in a silent market the figures stand still. A PRESS LANDS IN A
+  LATER BLOCK, and the chain charges the interest of the seconds
+  between first, so a figure can differ by an atom from what the press
+  then does. MET while the tests were written: `cancelRepays` said
+  2,000,000; a second later the chain's cancel paid back 1,999,999.
+  The tests compare with the chain at the picture's own time, where
+  the figures are equal to the atom.
+- FILLED LATER BY A READ OF THE SERVICE, null today and worked out
+  nowhere: `Owes.at`, `inADay`, `dueAt` (the forced-cover price, the
+  same a day on, the time interest alone brings it: part 3's
+  `coverLine(account, market)`); `MarginQuote.atAfter`, `inADayAfter`
+  (part 3's `coverLineAfter(account, market, the action)`). Event 10
+  gains one trailing `ratio` with part 3; until then `holds` after a
+  forced cover is as the dry run's default has it.
+- WHO ELSE IS FILED WITH THE PERSON IS NOT PICTURED, so the dry run
+  files the loan on a risk group of its own. Two refusals are therefore
+  not foreseen rightly, and the same read of the service is what can
+  say them: RISK_GROUP_FULL made by other people's loans is never met
+  before the press (the service says it at the press); and once every
+  group of a token is in use (the debt row's `steps` at `stepsMax`) the
+  dry run says RISK_GROUPS_IN_USE for any new loan, also for one the
+  chain would file on a group that exists. The second is inside the
+  case that is open with the owner. Neither is tested.
+
+### 18.3 How it is kept live
+
+- FOLDED (`wire::event`, `picture`): events 8 (the clock), 9 (the
+  surcharge pots), 10 (the person's position: only where the account is
+  the person signed in), 11 (a token's debt row), 16 (a market's
+  parameters), 17 (the parts that are open). The picture folded event
+  by event is the picture a reload reads (tested). A reload re-reads;
+  nothing repairs.
+- NOT FOLDED: 12 and 14, the exit queue (another job; the mock sends
+  neither). HOW FAR A QUOTE IS OFF WHILE AN EXIT IS QUEUED, measured
+  on the mock (a market of 100,000,000 / 200,000,000, fee 1,000 ppm,
+  the default parameters; half the pool's shares asked out; a market
+  sale of 1,000,000): quoted 1,980,198; the chain pays 1,980,197 a
+  second later and 1,980,191 after ten minutes or after a day (7 in
+  1.98 million). One action takes at most ONE slice of at most
+  `exitGapCap` (600) seconds' worth, and the picture follows every
+  slice already taken by the pool row's own event: after 20 actions ten
+  minutes apart the quote (1,980,852) is what the chain pays a second
+  later, to the atom, and the chain pays 7 less ten minutes later. So
+  only the NEXT slice is missing. With no exit queued the amount is
+  exact at any distance in time; the surcharge alone moves with time
+  when the price stands away from its average (12,901 said; 12,930
+  charged ten minutes later, 12,949 a day later): that is `asOf`, not
+  the queue. These plays were run once and are not kept as tests.
+- WHAT "OPENING A MARKET" SUBSCRIBES TO (`marginMarket`, `positions`,
+  `marginMove`; `orders` opens nothing, and says its two figures only
+  of a market that is open): the same part as the trade page's
+  (`Part::Open`): one read of the market's row with its
+  stage 2 figures, the best levels of both sides (`picture::book_kept`),
+  the last 100 trades; then every event of the market. `positions` of
+  all markets opens each market in which the person owes or holds, at
+  most 100. A LIGHTER OPENING (the pool, clock, parameters and debt
+  rows alone) is possible and is NOT SMALL here: a fourth kind of part
+  with its own picture, fold, re-read and place in the one
+  subscription. Not built.
+- NO LINEAR SCAN. `orders(market)`: a range of the person's orders by
+  (market, id) (`Mine::by_market`, kept at every put and drop).
+  `positions(market)`: a lookup of the loan by market, of the wallet's
+  two rows by (market, token), the orders' range, and one dry run.
+  `positions` of all: the keys of what is owed and a pass over the
+  person's OWN margin rows as the wallet said them (two a market).
+  `marginMove`: about 66 dry runs (the most that can be moved is found
+  by halving). `quote` of a margin order: 2 dry runs; refused for being
+  too large, up to about 130. A dry run builds the pictured market
+  (the levels held), as every quote does. A page that asks at each
+  keystroke pays this at each.
+
+### 18.4 THE ONE LIST for the service's builder
+
+Written to be read alone. The client plugin was built against a mock
+that plays the model crate; everything below is what the plugin asks
+of the real service and query service, and each line can be tested.
+
+READS (GraphQL, as today's):
+
+1. `public { config { open } }`: an Int, the parts that are open on the
+   network as the model's bits (`params::bit`: 1 margin, 2 the price
+   band, 32 the exit queue). Asked with every open market; without it
+   the market's read fails.
+2. `public { market(id) { surcharge { base quote } } }`: the market's
+   two surcharge pots, in atoms. Null is read as 0 and 0.
+3. `market.clock { slow time variance sample sum }`: the market's clock
+   row. `time` an Int: the chain's time of its last step. `slow`,
+   `sample` (signed 64 bits), `variance` (unsigned 128), `sum` (signed
+   128): each as DECIMAL TEXT. Null: the market has no stage 2 row.
+4. `market.params { ... }`: every name of the model's
+   `MarginParams::fields`, each an Int, all 23 or the read fails:
+   `speedPpm slowWindow exitRatePpm exitDay exitGapCap
+   exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm
+   maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow
+   ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm
+   rateCeilingPpm rateInitialPpm rateCatchupMax`. Null: none.
+5. `market.debts { token sd shares rate rateTime time earned residual
+   steps }`: a list, one row for each token of the market that has a
+   debt row. `sd`, `shares`, `rate`, `earned`, `residual` (unsigned
+   128) as decimal text; `rateTime`, `time`, `steps` Ints.
+6. `me(user) { margin(first: 100) { edges { node { market token units
+   step principal cost } } pageInfo { hasNextPage endCursor } } }`: ONE
+   ROW FOR EACH MARKET IN WHICH THE PERSON OWES, and no row for a
+   margin account that only holds funds (balances are the wallet's to
+   say). `units` (unsigned 128) as decimal text; `step` a signed Int;
+   `principal`, `cost` in atoms. Answered to the person alone. The
+   plugin holds the first 100 and asks for no further page.
+7. An order's `mode` (`me { orders { ... node { mode } } }`): SPOT or
+   MARGIN; any other word fails the read. Its `kind` stays the kind as
+   placed, whatever number the row keeps for a margin order.
+
+EVENTS (pssz, by number; in the fixed order of one action: 0, 16, 8,
+12, 1, 9, 11, 2, 4, 3, 10, 14, 5, 6, 17). Each carries its row WHOLE,
+and is sent in the block of EVERY change to that row, a change made by
+the clock's step (interest charged) too: the plugin never re-reads to
+catch up, so a row changed without its event is shown stale.
+
+8. `{ market: u32, slow: i64, time: u32, variance: u128, sample: i64,
+   sum: i128 }`: the clock after its step. To everybody. Its `time` is
+   the time every figure of the market is said "as of".
+9. `{ market: u32, base: u64, quote: u64 }`: the two surcharge pots.
+10. `{ account, market: u32, held: [u64; 2], token: u32, units: u128,
+    step: i32, principal: u64, cost: u64 }`: TO ITS ACCOUNT ALONE,
+    after every action that changed the margin account or the loan.
+    `held`: the account's two balances, base then quote. `units` 0:
+    nothing is owed any more. (Part 3 adds one trailing field.)
+11. `{ market: u32, token: u32, sd: u128, shares: u128, rate: u128,
+    rate_time: u32, time: u32, earned: u128, residual: u128,
+    steps: u32 }`: a token's debt row. To everybody.
+16. `{ market: u32, params: { the 23 of read 4, each u32, in that
+    order } }`.
+17. `{ open: u32, built: u32 }`.
+
+12 and 14 (the exit queue) are not folded yet.
+
+ACTIONS the plugin sends, each only when a person pressed:
+
+- `take(market, mode, side, amount, worst price, at least)` and
+  `placeLimit(order)`: as today, with `mode` 1 for a margin order.
+- `toMargin`, `toSpot`, `withdrawMargin`: each with the three arguments
+  `(market: u32, token: u32, amount: u64)`. A deposit to a margin
+  account is the deposit's steps and `toMargin` in one transaction.
+
+REFUSALS. The page is given a kind where the refusal's text ENDS with
+one of the model's texts, so the service must refuse in these words:
+`margin not open`; `not this market's token`; `insufficient funds`;
+`owes the other token`; `borrow too small`; `too many steps`; `under
+the opening margin`; `collateral in use`; `over the debt limit`; `step
+full`; `under the maintenance margin`; `pool is lent out`; `not on the
+grid at this distance from the average`; and part 2's `a cover is due
+and part 3 is not built`. Before a press the plugin says the FIRST
+test that fails by running the model's own action, so the service's
+tests must come in the model's order.
+
+HISTORY (`me(user) { history(last, before) { n kind time market
+baseToken quoteToken side base quote fee order mode borrowed repaid
+interest to } }`). Five fields are new on EVERY line: `mode` (SPOT or
+MARGIN, never null), `borrowed`, `repaid`, `interest` (numbers, 0 when
+none), `to` (null but on a MOVED line). Two kinds are new. Where the
+mock gets each figure is said so the service can get it the same way:
+
+- `borrowed`: the sum of the action's own transfers marked as a loan
+  (the model's `margin::transfer::BORROW`); a take's and a placing's
+  answer says the same figure. Atoms of the token the action handed
+  over (a purchase's quote, a sale's base).
+- `repaid`: the sum of the action's transfers marked as a payment
+  (`margin::transfer::REPAY`). Atoms of the token owed.
+- `interest`: the part of `repaid` that was interest: `repaid` less
+  what the position's `principal` fell by, where the fall is the
+  principal BEFORE the action, plus `borrowed`, less the principal
+  AFTER it (never under 0).
+- TOOK, of a take or a placing that traded: as today, with `mode` the
+  order's and the three figures. (A margin order that traded AND left
+  a rest is this one line: the loan for the rest is in its `borrowed`.)
+- BORROWED (new): a margin placing that traded nothing and borrowed.
+  `side`, `order` (the resting order), `mode` MARGIN, `borrowed`;
+  `base`, `quote`, `fee` 0.
+- PAID, of a cancel, a claim or a cancelAll: as today. `mode` MARGIN
+  when the proceeds went to the margin account or a loan was paid
+  back. The line is written ALSO when the action paid no proceeds out
+  and only paid a loan back.
+- MOVED (new): `toMargin`, `toSpot`, `withdrawMargin`. `base` or
+  `quote`: the atoms moved, under the token moved, the other 0; `to`:
+  MARGIN, SPOT or WALLET; `mode` MARGIN. A move in of the token owed
+  pays the loan: its `repaid` and `interest` say so.
+- ENTERED, EXITED: as today; `mode` SPOT, the figures 0.
+
+THE ONE-ATOM FACT. A figure the plugin shows is as of the newest event
+it heard. A press lands in a later block; the service charges the
+interest of the seconds between FIRST and then acts. So what an action
+pays back, or the most that passes a test, can differ by an atom from
+what was shown a moment before (seen: 2,000,000 shown, 1,999,999 paid
+a second later). Nothing is wrong on either side; a test of the join
+must compare at the same time, or allow that atom.
+
+### 18.5 The mock (`mock-backends/src/ex.rs`)
+
+- It plays the model with the margin part open: the reads of 18.4, the
+  events 8, 9, 10, 11, 16, 17 packed from the model's own (`more.events`)
+  in the fixed order, event 10 to its account alone; the history lines
+  as 18.4 says. It also answers `config.marginOpen` and `built`, which
+  the plugin does not ask.
+- NOT REPRODUCED: events 12 and 14; part 3 (forced covers: 7, 13, 15,
+  `coverLine`).
+
+### 18.6 History
+
+- A line says `mode` (SPOT or MARGIN; null on a deposit or a
+  withdrawal, which the exchange has no line of) and, on a margin line,
+  `borrowed`, `repaid`, `interest` (0 where none; null on a spot line).
+- BORROW: a margin order that waits borrowed at its posting. `side`,
+  `order`; `token` and `amount`: what was borrowed (the quote token for
+  a purchase, the base for a sale); not incoming.
+- MOVE: `token`, `amount`; `to` MARGIN, SPOT or WALLET; `incoming` only
+  to MARGIN.
+- A payment's interest is said where it was paid, on the line of the
+  action that paid (a FILL, a PAYOUT, a MOVE), by the service's figure.
+- The terminal view shows the two new kinds by their kind word until
+  it words them.
+
+### 18.7 Tests
+
+Each was seen red under the planted faults named, one at a time, the
+file compared back after each.
+
+- `mock-backends/tests/margin.rs` (the mock against the model): the
+  events of a margin action in the fixed order; a position to its
+  account alone and a debt to everybody; the packed events unpack to
+  the model's rows; the reads; what is owed read by its person alone;
+  an order's kind and mode; interest at the clock's step; the lines.
+  Red under 21 faults in the mock: the order of the events left as
+  made; the position sent to everybody; principal and cost changed
+  places; a debt's read saying the units; what is owed answered to
+  anybody; an order's kind from the row's number; a margin order said
+  spot; the model not told the block's time; a line with no interest,
+  with nothing borrowed, said spot; a loan at posting leaving no line;
+  a cancel that only pays back leaving none; a block of these events
+  alone counted as no block; `marginOpen` false; the clock's read with
+  no time; a move in said to spot; the surcharge pot read as the fee
+  pot; event 17 with built for open; event 8 with the sample for the
+  average; event 11 with the rate's time for the time.
+- `client-plugin/tests/margin.rs`, each test with faults it was red
+  under (a fault that breaks much is named once, where it is most at
+  home):
+  `the_picture_folded_event_by_event_is_the_picture_a_reload_reads`
+  (the clock, the debt row, the parameters or the open parts not
+  folded; the pots swapped at the fold and at the load; a payment
+  leaving a stale position; the order index not kept at a drop; event
+  10 with nothing owed kept as a loan; event 11's rate and debt
+  swapped; the load's principal and cost swapped, an order's mode
+  lost, the debts or the open parts not read; margin said open
+  whatever the bit);
+  `another_persons_position_is_not_folded_into_mine` (another person's
+  event folded);
+  `what_is_owed_has_the_interest_in_it_as_of_the_chains_time` (the
+  interest left out; the rate one under; the market's borrowed without
+  interest; `asOf` not the chain's; what is owed looked up in another
+  market's row);
+  `a_margin_order_borrows_at_its_posting_and_the_quote_says_so_before_the_press`
+  (the quote not borrowing at the posting; `uses` saying all that is
+  handed over; margin orders in the spot balance and spot orders in
+  the margin account; an order's mode said wrong; a cancel paying back
+  only what a claim would; the clock's time not taken as the chain's);
+  `one_and_a_quarter_is_held_after_the_movement_and_the_figures_are_the_chains`
+  (a move's most not tested after it; an order's most tested before
+  it; `holds` not tested; the collateral missing one atom short; a
+  move's repayment not said; the margin account not the wallet's
+  figure);
+  `the_refusal_is_the_first_test_that_fails_in_the_services_order`
+  (the refusal of another test first; stage 2 not in the dry run; the
+  least loan not said; the grid's neighbours not at their own
+  distance; a refusal's kind not said in the receipt; the load's clock
+  time not the chain's);
+  `a_margin_market_order_is_quoted_as_the_chain_makes_it` (`repays`
+  not said; the collateral after taken from before; a take's mode not
+  sent);
+  `a_spot_quote_pays_the_surcharge_the_chain_charges` (the surcharge
+  not said);
+  `the_intents_move_funds_and_a_take_without_a_mode_is_spot` (a margin
+  deposit moving the wrong way; `to_spot` and `withdraw_margin`
+  sending each other's action; the wallet's margin rows not kept);
+  `a_margin_trade_a_loan_at_a_posting_a_payment_and_a_move_each_leave_their_line`
+  (borrowed and repaid swapped at the read; a loan's or a move's line
+  read as a payout; every line read as a margin line; the interest
+  said as all that was paid; the mode wrong; a loan's token the other
+  one; a move out said incoming; where a move went not said; loan
+  figures on a spot line; what was repaid not said).
+- `client-plugin/tests/seam.rs`: the wallet's rows read as the
+  exchange balance and the margin account
+  (`the_wallets_answer_is_read_by_the_query_prepared_against_the_wallets_own_schema`:
+  margin rows not read; a margin row read as the exchange balance).
+- NOT TESTED: the refusals POOL_LENT_OUT, RISK_GROUPS_IN_USE,
+  RISK_GROUP_FULL and COVER_DUE (no play reaches them; their kinds are
+  found from the text like the others); a figure against a press that
+  lands a block later (the one-atom fact is met, not held); `positions`
+  of more than one market; the 101st market in which a person owes;
+  the page fixture's margin queries (the page selects none yet).
+- NOT RUN: the join against the real service (`tests/`: its reads of
+  the new fields fail until the service's part 2 answers them); a
+  node; a browser; the terminal.
