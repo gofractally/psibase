@@ -225,7 +225,7 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                                 <td>{px.base(left)} <Tok t={m.base} m={m} /></td>
                                 <td className="hide-n">
                                     {gone ? <span className="tag wait">Cancelling</span>
-                                        : o.claimable > 0n ? <button className="mini when" data-collect={String(o.id)} onClick={(e) => { e.stopPropagation(); void page.act(hooks.claim(o.id), "Collected"); }}>Collect {amount(o.claimable, gets.precision, 6)} <Tok t={gets} m={m} /></button>
+                                        : o.claimable > 0n ? <button className="mini when" data-collect={String(o.id)} onClick={(e) => { e.stopPropagation(); void page.act(hooks.claim(o.id), "Collected"); }}>Collect <Of>{amount(o.claimable, gets.precision, 6)} <Tok t={gets} m={m} /></Of></button>
                                         : <span className="dim">—</span>}
                                 </td>
                                 <td className="hide-n">

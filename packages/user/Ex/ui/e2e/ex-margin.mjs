@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin,orders (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -25,6 +25,12 @@
 //   - "history": IN HISTORY A FIGURE AND ITS TOKEN ARE ONE LINE (the lines and the orders that rest above them), a
 //     pool's two amounts break only between the two, a short name is never cut, a name that is cut says the whole of
 //     itself to the pointer, the time of day is never broken, and no table is wider than its pane;
+//   - "sheet": THE CLOSE SHEET OPENS WITH THE FOCUS ON THE PART THAT IS CHOSEN (All), and no part that is not chosen
+//     has a ring, as it opens and after another part is pressed;
+//   - "coin": A COIN SHOWS ONE FACE: the front before it is turned over and the back after (the pointer over it, a
+//     press on a token), by what is visible and by what is painted at the coin's corner;
+//   - "orders": IN OPEN ORDERS A FIGURE AND ITS TOKEN ARE ONE LINE TOO (what is left, what a press collects, the
+//     loan under a margin order), with short and with long names, the table no wider than its pane;
 //   - the strip is the same one row in Margin as in Spot;
 //   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
 //     is open, each form leads to the other, and a market whose margin is not open offers no switch;
@@ -308,6 +314,114 @@ for (const engine of ENGINES) {
                 if (width > 1100 && width < 1500 && read.cut > 0) ok(read.twoLines && read.timeSpare !== null && read.timeSpare <= 2 && read.marketSpare !== null && read.marketSpare <= 2, `History, ${state}: names are cut while the time's or the market's column has room to spare`, { time: read.timeSpare, market: read.marketSpare, twoLines: read.twoLines });
                 if (long) ok(read.cut > 0, `History, ${state}: the walk's premise, a long name is cut`, read);
                 else if (state === "short names") ok(read.pool.length > 0 && read.resting > 0 && read.longNames > 0, `History, ${state}: the walk's premise, a pool's line, an order that rests and a name of more than five letters`, read);
+                await page.close();
+            }
+        }
+        // ---- "sheet": THE CLOSE SHEET OPENS WITH THE FOCUS ON THE PART THAT IS CHOSEN. The browser gives the focus to a
+        // sheet's first control, which here is "25%", and one engine (WebKit) draws its ring around what was given the
+        // focus so: a ring around 25% with All chosen. The focus is on All; nothing that is not chosen is ringed; and
+        // after another part is pressed nothing but that part is.
+        if (part("sheet") && !keptOnly) {
+            const page = await fresh("margin=long&atab=positions", { tab: "account" });
+            await page.waitForSelector("#positions [data-close]");
+            const look = () =>
+                page.evaluate(() => {
+                    const on = document.activeElement, says = (e) => e?.getAttribute("data-v") ?? e?.id ?? e?.tagName ?? null; // prettier-ignore
+                    const ringed = [...document.querySelectorAll("#dlg :focus-visible")];
+                    return { focus: says(on), chosen: says(document.querySelector('#c-part [aria-pressed="true"]')), ringed: ringed.map(says), wrong: ringed.filter((e) => e.getAttribute("aria-pressed") === "false").map(says) };
+                });
+            await tap(page, "#positions [data-close]");
+            await page.waitForSelector("#dlg #c-part");
+            const opened = await look();
+            ok(opened.chosen === "100" && opened.focus === "100" && opened.wrong.length === 0, "the Close sheet opens with the focus, or a ring, on a part that is not the chosen one", opened);
+            await tap(page, '#dlg #c-part [data-v="50"]');
+            await page.waitForFunction(() => document.querySelector('#c-part [aria-pressed="true"]')?.getAttribute("data-v") === "50");
+            const pressed = await look();
+            ok(pressed.wrong.length === 0 && pressed.focus !== "100" && pressed.focus !== "25", "after another part of the Close sheet is pressed, a part that is not chosen has the focus or a ring", pressed);
+            await page.close();
+        }
+
+        // ---- "coin": A COIN SHOWS ONE FACE. Before it is turned over, the front: the back is not visible, and what is
+        // PAINTED at the coin's corner, where the back's rounded square reaches and the round front does not, is what
+        // is painted beside the coin. Turned over (the pointer over it; and a press on a token that stands in no
+        // control), the back: the front is not visible, and the corner is painted otherwise. (An engine that paints
+        // the page with no depth drew the face turned away too, on top: seen in Playwright's WebKit.) With less motion
+        // asked for, a face changes at once.
+        if (part("coin") && !keptOnly) {
+            const page = await fresh("", { tab: "book" });
+            const COIN = "#pair .coin.turns";
+            await page.waitForSelector(COIN);
+            await page.waitForFunction((s) => [...document.querySelectorAll(`${s} img`)].every((i) => i.complete), COIN);
+            const faces = (selector) =>
+                page.evaluate((s) => {
+                    const coin = document.querySelector(s), b = coin.getBoundingClientRect(), look = (e) => (e ? getComputedStyle(e).visibility : null); // prettier-ignore
+                    return { front: look(coin.querySelector(".face:not(.back)")), back: look(coin.querySelector(".face.back")), turn: new DOMMatrixReadOnly(getComputedStyle(coin.querySelector(".faces")).transform).m11, left: b.left, top: b.top, size: b.width };
+                }, selector);
+            /** What is painted at a point: the bytes of a picture of that one point. */
+            const painted = async (x, y) => (await page.screenshot({ clip: { x: Math.floor(x), y: Math.floor(y), width: 1, height: 1 } })).toString("hex");
+            /** The coin's corner (inside the back's rounded square, outside the front's circle) and a point beside the coin. */
+            const corner = async (at) => ({ corner: await painted(at.left + 2, at.top + 2), beside: await painted(at.left - 3, at.top + at.size / 2) });
+            const turned = (selector) => page.waitForFunction((s) => { const c = document.querySelector(s); return new DOMMatrixReadOnly(getComputedStyle(c.querySelector(".faces")).transform).m11 < -0.999 && getComputedStyle(c.querySelector(".face.back")).visibility === "visible"; }, selector); // prettier-ignore
+            await page.mouse.move(1, 1);
+            const before = await faces(COIN), was = await corner(before);
+            ok(before.size >= 24 && before.turn > 0.999, "the walk's premise: the strip's coin is large enough to read its corner, and not turned", before);
+            ok(before.front === "visible" && before.back === "hidden", "a coin that is not turned over: its back is visible, or its front is not", before);
+            ok(was.corner === was.beside, "a coin that is not turned over: something is painted at its corner, where only the back's square reaches", was);
+            // the pointer over it: turned over
+            await page.mouse.move(before.left + before.size / 2, before.top + before.size / 2);
+            await turned(COIN);
+            const over = await faces(COIN), now = await corner(over);
+            ok(over.front === "hidden" && over.back === "visible", "a coin turned over: its front is visible, or its back is not", over);
+            ok(now.corner !== now.beside, "a coin turned over: nothing of the back is painted at its corner", now);
+            await page.mouse.move(1, 1);
+            // a press on a token that stands in no control turns its coin
+            const HEAD = "#bk-a .tok";
+            const head = await faces(`${HEAD} .coin.turns`);
+            await tap(page, HEAD);
+            await turned(`${HEAD} .coin.turns`);
+            const pressed = await faces(`${HEAD} .coin.turns`);
+            ok(head.front === "visible" && head.back === "hidden" && pressed.front === "hidden" && pressed.back === "visible", "a token pressed: before it the back is visible, or after it the front is", { head, pressed });
+            // (a face changes at the half of the turn: before it the coin is edge on, and neither face is the wrong one)
+            const half = await page.evaluate((s) => { const c = document.querySelector(s); return { wait: parseFloat(getComputedStyle(c.querySelector(".face")).transitionDelay), turn: parseFloat(getComputedStyle(c.querySelector(".faces")).transitionDuration) }; }, COIN); // prettier-ignore
+            ok(half.turn > 0 && Math.abs(half.wait * 2 - half.turn) < 0.001, "a coin's face does not change at the half of its turn", half);
+            // less motion asked for: a face changes at once
+            await page.emulateMedia({ reducedMotion: "reduce" });
+            const still = await page.evaluate((s) => { const c = getComputedStyle(document.querySelector(`${s} .face`)); return { property: c.transitionProperty, delay: c.transitionDelay, duration: c.transitionDuration }; }, COIN); // prettier-ignore
+            ok(still.property === "none" || (parseFloat(still.delay) === 0 && parseFloat(still.duration) === 0), "with less motion asked for, a coin's face waits before it changes", still);
+            await page.close();
+        }
+        // ---- "orders": IN OPEN ORDERS A FIGURE AND ITS TOKEN ARE ONE LINE TOO: what is left of an order, what a press
+        // collects ("Collect" may stand over its amount: the amount is not broken from its token), the loan under an
+        // order of the Margin account. With short and with long names; the table no wider than its pane. (The premise,
+        // on a wide page: an order with something to collect is there.)
+        if (part("orders") && !keptOnly) {
+            for (const [state, query] of [["short names", "atab=orders"], ["long names", "tokens=long&atab=orders"], ["a margin order that waits", "margin=waiting&atab=orders"]]) {
+                const page = await fresh(query, { tab: "account" });
+                await page.waitForSelector("#acct tr[data-mark]");
+                await page.evaluate(() => document.fonts.ready.then(() => true));
+                const read = await page.evaluate(() => {
+                    const pane = document.querySelector("#acct"), edge = pane.getBoundingClientRect();
+                    const boxes = (node) => { const r = document.createRange(); r.selectNodeContents(node); return [...r.getClientRects()].filter((b) => b.width > 0); }; // prettier-ignore
+                    const mid = (b) => (b.top + b.bottom) / 2;
+                    const split = [], out = [];
+                    let amounts = 0;
+                    for (const tok of pane.querySelectorAll("table .tok")) {
+                        const t = tok.getBoundingClientRect();
+                        if (!t.width) continue;
+                        let before = tok.previousSibling;
+                        while (before && !(before.nodeType === 3 && /\d/.test(before.textContent))) before = before.nodeType === 3 ? before.previousSibling : null;
+                        if (!before) continue;
+                        amounts++;
+                        const f = boxes(before), says = before.textContent + " " + tok.textContent;
+                        if (f.length !== 1 || Math.abs(mid(f[0]) - mid(t)) > 6 || f[0].right > t.left + 1) split.push(says);
+                        else if (t.right > edge.right + 0.5 || f[0].left < edge.left - 0.5) out.push(says);
+                    }
+                    const tables = [...pane.querySelectorAll("table")].map((t) => Math.ceil(t.getBoundingClientRect().width));
+                    return { split, out, amounts, collect: [...pane.querySelectorAll("[data-collect]")].filter((b) => b.getBoundingClientRect().width > 0 && b.querySelector(".tok")).length, tables, pane: pane.clientWidth, scrolls: pane.scrollWidth - pane.clientWidth };
+                });
+                ok(read.amounts > 2 && read.split.length === 0, `Open orders, ${state}: a figure and its token are not on one line`, read.split.slice(0, 4));
+                ok(read.out.length === 0 && read.tables.every((t) => t <= read.pane) && read.scrolls <= 0, `Open orders, ${state}: an amount is outside the pane, or the table is wider than it`, { out: read.out.slice(0, 4), tables: read.tables, pane: read.pane, scrolls: read.scrolls });
+                if (!narrow && state !== "a margin order that waits") ok(read.collect > 0, `Open orders, ${state}: the walk's premise, an order with something to collect`, read);
                 await page.close();
             }
         }

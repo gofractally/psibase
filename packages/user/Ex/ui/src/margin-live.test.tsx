@@ -350,6 +350,28 @@ describe("the Close sheet, on a network", () => {
     });
 });
 
+describe("a sheet opens with the focus on what is chosen", () => {
+    const sheet = (m: typeof import("./components/margin")) => <m.MarginSheets sheet={{ kind: "close", market: 1 }} close={() => undefined} balances={[]} />;
+    it("the Close sheet: the browser gives the focus to the sheet's first control, 25%; the page moves it to All, the part that is chosen, so that a ring drawn around the focus is around the choice", async () => {
+        // (THE BROWSER'S OWN RULE stands in for it here, where there is none: a sheet shown takes the focus to its first control.)
+        const dialog = HTMLDialogElement.prototype as { showModal?: () => void }, was = dialog.showModal, first: (string | null)[] = []; // prettier-ignore
+        dialog.showModal = function (this: HTMLDialogElement) {
+            this.setAttribute("open", "");
+            const control = this.querySelector<HTMLElement>("button, input, select");
+            control?.focus();
+            first.push(control?.getAttribute("data-v") ?? null, (document.activeElement as HTMLElement | null)?.getAttribute("data-v") ?? null);
+        };
+        try {
+            await mount("", LIVE, quoting("quote-margin-clears"), sheet);
+            const at = document.activeElement as HTMLElement | null;
+            expect([first, at?.parentElement?.id, at?.getAttribute("data-v"), at?.getAttribute("aria-pressed")]).toEqual([["25", "25"], "c-part", "100", "true"]);
+        } finally {
+            if (was) dialog.showModal = was;
+            else delete dialog.showModal;
+        }
+    });
+});
+
 /**
  * WHAT A CLOSE LEAVES. The judge here is THE SERVICE'S OWN RULE, as the tested model has it (none of the sheet's
  * figures is worked out here; the order the sheet SENDS is put before the rule):
