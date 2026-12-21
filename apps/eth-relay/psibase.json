@@ -2,11 +2,18 @@
     "account": "ethrelay",
     "code": {
         "server/service.wasm": "",
+        "server/query.wasm": "+1",
         "server/validate.wasm": "+255"
     },
     "dependencies": {
         "transact": {
             "reason": "the claims of the transaction an action runs in, and the chain's clock"
+        },
+        "http": {
+            "reason": "passes HTTP requests to the query service, which the relay's client plugin reads once"
+        },
+        "supervisor": {
+            "reason": "runs the relay's client plugin, which keeps the relay's state for the apps that show it"
         },
         "setcode": {
             "reason": "sets the account's code when the folder is deployed; the validator's isVerify flag is set there by the network's producers"

@@ -14,7 +14,7 @@
 #   PSIBASE_SRC     a psibase checkout that CMake has configured
 #   PSIBASE_BUILD   its build tree (cargo-psibase and psitest are in there,
 #                   and PSIO's JavaScript where the tree has built it)
-#   WASI_SDK_PREFIX a wasi-sdk (default: the one the build tree was configured with)
+#   WASI_SDK_PREFIX a wasi-sdk (default: the one the build tree was configured with, or downloaded)
 #
 # THE PAGE'S QUERIES. What the page shows of the bridge is the answer of
 # live queries of the client plugin (site/src/queries/*.graphql). They are
@@ -30,6 +30,11 @@ PATH="$PSIBASE_BUILD/rust/release:$PSIBASE_BUILD:$PATH"
 export PATH PSIBASE_BUILD
 if [ -z "${WASI_SDK_PREFIX:-}" ] && [ -f "$PSIBASE_BUILD/CMakeCache.txt" ]; then
     WASI_SDK_PREFIX=$(sed -n 's/^WASI_SDK_PREFIX:[A-Z]*=//p' "$PSIBASE_BUILD/CMakeCache.txt")
+fi
+# A build tree that was not given a wasi-sdk downloaded its own, and its
+# cache does not name it: that one is used then.
+if [ -z "${WASI_SDK_PREFIX:-}" ] && [ -x "$PSIBASE_BUILD/wasi-sdk-prefix/src/wasi-sdk/bin/clang" ]; then
+    WASI_SDK_PREFIX=$PSIBASE_BUILD/wasi-sdk-prefix/src/wasi-sdk
 fi
 
 # The tester `cargo psibase` runs: `psitest` of the build tree, or, where the
@@ -55,6 +60,7 @@ if [ -n "${WASI_SDK_PREFIX:-}" ]; then
     CC_wasm32_wasip1=${CC_wasm32_wasip1:-$WASI_SDK_PREFIX/bin/clang}
     AR_wasm32_wasip1=${AR_wasm32_wasip1:-$WASI_SDK_PREFIX/bin/llvm-ar}
     export CC_wasm32_wasip1 AR_wasm32_wasip1
+    echo "wasi-sdk: $WASI_SDK_PREFIX"
 fi
 
 case "${1:-}" in

@@ -168,7 +168,9 @@ export class Supervisor {
      * Whether this page uses the legacy supervisor (something asked for it).
      * `clientPlugin()` reads this to choose its frame: a page that uses both
      * shares the legacy frame; a page that uses only the host gets the
-     * host-only one.
+     * host-only one. (So outside the dock. In the dock, where the dock
+     * carries, the client plugin of either kind of page is carried by the
+     * dock, and this decides nothing there: client-plugin.ts.)
      */
     public static get inUse(): boolean {
         return !!Supervisor.instance;
