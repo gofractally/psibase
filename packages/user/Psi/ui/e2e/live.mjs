@@ -47,8 +47,9 @@
 //  17. the account sets its Wallet to accept psi (the Wallet's own setting, by its plugin, called from the terminal);
 //  18. the third pool matures: redeemed straight from the pool. The Wallet lets psi in now: no question is asked, the
 //      psi is in the account's own balance in the one press, nothing waits and nothing is held at psi.
-// A press on the Wallet's question that does not land is said, with its reason, and made again (`press`); the walk
-// names every such press in a NOTE line above its count.
+// A press on the Wallet's question that does not land (it threw, or the sheet still asks after it) is said, with
+// its reason, and made again (`press`); the walk names every such press in a NOTE line above its count, and an
+// answer the sheet REFUSED in its own words is a FAIL line besides.
 // NOT WALKED HERE: Supply while nobody is signed in or the Wallet cannot say; btc paid into the day's pool; the page
 // while the node sends no changes; WebKit's own passkey. The unit tests in ../src/page.test.ts draw the first two
 // from recorded answers. WebKit is Playwright's WebKit: NOT Safari.
@@ -516,6 +517,8 @@ say(`11. Home's Appearance (ground / words / table): Dark, the page is ${dark.sa
 const later = [];
 /** Presses on the Wallet's question that did not land at first and were made again: each with its reason. */
 const missedPresses = [];
+/** Answers the Wallet's sheet refused in its own words ("Not declined: ..."): each is a FAIL line of the walk. */
+const sheetRefused = [];
 if (process.env.WALK_LATER === "1") {
     const LATER_PAYS = 10, LONG = 1000 * Number(process.env.WALK_LATER_WAIT ?? 900);
     view = await until("psi's page in Home's frame, for the later steps", async () => psiFrame());
@@ -524,36 +527,84 @@ if (process.env.WALK_LATER === "1") {
     const saidNow = () => view.evaluate(() => { const s = document.getElementById("said"); return s && !s.hidden ? s.textContent : ""; });
     // (A press, the Wallet's question answered where it asks one (approved, or with `answer` "decline" declined), and
     // the sentence the page then says.
-    // THE ANSWER IS RECORDED AS GIVEN ONLY ONCE ITS PRESS HAS LANDED. `until` drops what a look throws, and this
-    // recorded the answer BEFORE the picture and the press: when either threw once (the sheet's frame made again
-    // between the look and the press, or its button not reached in the time a press is given), no later look pressed
-    // again, the question stood, and the walk stopped two minutes on with nothing said of why. Now a press that
-    // throws is kept with its reason; if a later look finds the question still standing with its button live, that
-    // press did not land: it is said, kept for the NOTE at the walk's end, and made again. (A press that threw and
-    // whose question is gone at the next look did land: nothing is said of it.)
+    // AN ANSWER HAS LANDED ONLY WHEN THE SHEET NO LONGER ASKS WITH ITS BUTTON LIVE. `until` drops what a look throws,
+    // and this recorded the answer BEFORE the picture and the press: when either threw once (the sheet's frame made
+    // again between the look and the press, or its button not reached in the time a press is given), or when the
+    // press was made and the sheet did not take it (it puts the question back, its button live, and says "Not
+    // declined: ..." when its call is refused), no later look pressed again, the question stood, and the walk stopped
+    // two minutes on with nothing said of why. Now every look that finds the question standing with its button live
+    // asks what became of the press before it:
+    //   - IT THREW: said at once with its reason; a miss, and the press is made again. (A press that threw and whose
+    //     question is gone, or whose button is not live, at the next look did land: nothing more is said of it.)
+    //   - IT WAS MADE, AND `STANDS_MS` LATER THE SHEET STILL ASKS: a miss, and the press is made again. Where the
+    //     sheet says in its own words that it did not take the answer (its `#status`, marked bad), that is THE
+    //     WALLET REFUSING AN ANSWER, the page's fault and not the press's: a FAIL line of the walk, with the words.
+    // Every miss is kept for the NOTE at the walk's end. `MAX_PRESSES` presses on one question, and the walk stops.)
+    // (WHERE THE SHEET'S ANSWER BUTTON STANDS, from the first sight of the question on: kept in the sheet's own
+    // window, each change with its time, and read only when a press did not land. A sheet whose buttons move after
+    // they are drawn puts another button under a press that is on its way: the press is lost on a button that is
+    // held back, or answers the other way. Seen on 21 Dec 2026: the buttons went down by one button's height a
+    // moment after the question was drawn, and a press on Decline went to where Approve, still held back, then was.)
+    const watchButton = (f, id) => f.evaluate((id) => {
+        const el = document.getElementById(id);
+        if (!el || window.__stood) return;
+        const t0 = performance.now();
+        window.__stood = [];
+        const look = () => {
+            const top = Math.round(el.getBoundingClientRect().top), view = window.innerHeight, scrolled = Math.round(window.scrollY);
+            const last = window.__stood[window.__stood.length - 1];
+            if (!last || last.top !== top || last.view !== view || last.scrolled !== scrolled) window.__stood.push({ ms: Math.round(performance.now() - t0), top, view, scrolled });
+            if (performance.now() - t0 < 20000 && window.__stood.length < 40) requestAnimationFrame(look);
+        };
+        look();
+    }, id).catch(() => {});
+    const stood = async (f) => {
+        const seen = await f.evaluate(() => window.__stood ?? []).catch(() => []);
+        if (seen.length < 2) return seen.length ? "; its button did not move after the question was first seen" : "";
+        const moved = seen.some((x) => x.top !== seen[0].top);
+        return `; ${moved ? "ITS BUTTON MOVED" : "THE SHEET WAS MADE ANOTHER HEIGHT, its button where it was,"} after the question was first seen (ms after: the button's top, the sheet's height, scrolled): ${seen.map((x) => `${x.ms}: ${x.top}, ${x.view}, ${x.scrolled}`).join(" / ")}`;
+    };
+    const STANDS_MS = 1500, MAX_PRESSES = 4;
     const press = async (button, sentence, what, answer = "approve") => {
         await uncovered(`before ${what}`);
         const t0 = Date.now();
-        let asked = "", answered = false, threw = "", misses = 0;
+        let asked = "", pressedAt = 0, threw = "", misses = 0;
         await button.click();
         await until(`"${sentence}" after ${what}`, async () => {
             const f = home.frames().find((x) => x.parentFrame() === home.mainFrame() && hostOf(x) === `tokens.${root}` && x.url().includes("/approve.html"));
-            if (f && !answered && (await f.locator("#decide:not([hidden]) #approve").isVisible().catch(() => false))) {
-                if (!asked) { asked = `${words(await f.locator("#asker").innerText())} ${words(await f.locator("#asks").innerText())}`; await shot(`later-wallet-asks-${answer}`).catch(() => {}); }
+            if (f && (await f.locator("#decide:not([hidden]) #approve").isVisible().catch(() => false))) {
+                if (!asked) { await watchButton(f, answer); asked = `${words(await f.locator("#asker").innerText())} ${words(await f.locator("#asks").innerText())}`; await shot(`later-wallet-asks-${answer}`).catch(() => {}); }
                 // (Its button live: not while the sheet holds Approve back for a moment, and not while an answer is on its way.)
                 if (await f.locator(`#${answer}`).isEnabled().catch(() => false)) {
-                    if (threw) {
-                        misses++;
-                        missedPresses.push(`${what}, "${answer}", time ${misses}: ${threw}`);
-                        say(`    THE PRESS ON THE WALLET'S "${answer}" DID NOT LAND (${what}, time ${misses}): ${threw}; the question still stands, pressed again`);
-                        threw = "";
+                    let why = "";
+                    if (threw) why = threw;
+                    else if (pressedAt && Date.now() - pressedAt >= STANDS_MS) {
+                        const status = await f.locator("#status").evaluate((s) => ({ bad: s.classList.contains("bad"), text: s.textContent ?? "" })).catch(() => ({ bad: false, text: "" }));
+                        const said = words(status.text).slice(0, 200);
+                        why = said ? `the press was made and the sheet ${status.bad ? "refused it, saying" : "still asks, saying"} "${said}"` : "the press was made and the sheet did nothing";
+                        if (said && status.bad) sheetRefused.push(`${what}, "${answer}": "${said}"`);
                     }
-                    try {
-                        await f.locator(`#${answer}`).click({ timeout: 10000 });
-                        answered = true;
-                    } catch (e) {
-                        threw = words(String(e?.message ?? e)).slice(0, 240) || "the press threw with no word";
-                        say(`    (the press on the Wallet's "${answer}" threw, ${what}: ${threw}; looked at again)`);
+                    if (why) {
+                        why += await stood(f);
+                        misses++;
+                        missedPresses.push(`${what}, "${answer}", time ${misses}: ${why}`);
+                        if (misses >= MAX_PRESSES) {
+                            say(`WALK STOPPED: the Wallet's "${answer}" was pressed ${misses} times ${what} and the question still stands: ${why}`);
+                            if (shots) await home.screenshot({ path: path.join(shots, "stopped.png") }).catch(() => {});
+                            await stop(1);
+                        }
+                        say(`    THE PRESS ON THE WALLET'S "${answer}" DID NOT LAND (${what}, time ${misses}): ${why}; the question still stands, pressed again`);
+                        threw = "";
+                        pressedAt = 0;
+                    }
+                    if (!pressedAt) {
+                        try {
+                            await f.locator(`#${answer}`).click({ timeout: 10000 });
+                            pressedAt = Date.now();
+                        } catch (e) {
+                            threw = words(String(e?.message ?? e)).slice(0, 240) || "the press threw with no word";
+                            say(`    (the press on the Wallet's "${answer}" threw, ${what}: ${threw}; looked at again)`);
+                        }
                     }
                 }
             }
@@ -741,6 +792,7 @@ if (process.env.WALK_LATER === "1") {
     say(`    redeemed from the pool: the Wallet asked ${redeemed3.asked ? `"${redeemed3.asked.slice(0, 120)}"` : "nothing"}; the page said so ${redeemed3.ms} ms after the press; the account's own ${fix(wallet18.own)} psi then ${fix(walletLanded.own)}; waiting, sent by psi: ${waits18.length ? waits18.map(fix).join(" + ") : "nothing"}; the Wallet's terminal view: Yours ${fix(view18.own)} psi, "${view18.waiting}"; held at psi: ${fix(held18)} psi then ${fix(held18After)}`);
     later.push([`18 where the Wallet accepts psi it is asked nothing and the redeemed psi is the account's own in the one press: its balance rose by the bonds redeemed, nothing waits, and the figure at psi did not rise (${fix(wallet18.own)} + ${bought3} = ${fix(walletLanded.own)}; waiting ${fix(sum(waits18))}; at psi ${fix(held18)} then ${fix(held18After)})`, bought3 !== "?" && !redeemed3.asked && same(walletLanded.own, wallet18.own + num(bought3)) && waits18.length === 0 && held18After === held18]);
     later.push(["12 to 18 the page was not loaded again", (await view.evaluate(() => window.__laterMark)) === markL]);
+    if (sheetRefused.length) later.push([`12 to 18 the Wallet's sheet took every answer it was given (it refused ${sheetRefused.length}, and took the same answer when it was pressed again: ${sheetRefused.join(" | ")})`, false]);
     await uncovered("after the later steps");
 }
 
