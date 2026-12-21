@@ -1,7 +1,7 @@
 //! AN APP'S FOLDER IN A USER'S FILES (the design book's Files page,
 //! IP-R15 to IP-R19): `files.<network>/@<user>/apps/<app>/…`.
 //!
-//! FOR ANOTHER APP'S PLUGIN (`app_request` to `app_read_of`). The host
+//! FOR ANOTHER APP'S PLUGIN (`app_request` to `app_read_id`). The host
 //! says which app is calling (the broker's stamp on the request; nothing
 //! in a call names an app), and the plugin works only inside
 //! `apps/<that app>/` of the signed-in user's files: paths are relative
@@ -20,6 +20,13 @@
 //!
 //! A file that is not there is an ordinary answer (none): the user may
 //! have deleted it, and an app does not depend on what it stores here.
+//!
+//! A FILE BY ITS CONTENT ID (`app_read_id`, gofractally/psibase#2982) is
+//! the one read that is not of an app's folder: a small stored file,
+//! whoever's files name it. It hands an app nothing that is not
+//! everybody's: the store answers a file by its id to whoever asks, in
+//! both of its tiers, and reads nothing about who that is (its query
+//! service's chunk door and `GET /ipfs/<id>`).
 //!
 //! TODAY: the `files` tier only (`tier::FILES`; `x-files` has no folders
 //! of accounts yet), and a file of at most 1,048,576 bytes, written in
@@ -46,6 +53,9 @@ pub const MAX_FILE: usize = 1_048_576;
 /// The bytes of a content id in binary: CID version 1, the codec (0x55 a
 /// file of one chunk), sha2-256 (0x12), 32, the digest. Fixed.
 pub const ID_BYTES: usize = 36;
+
+/// The most bytes `app_read_id` hands out: one chunk.
+pub const MAX_READ_ID: usize = 1_048_576;
 
 /// What an app may store and does.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -136,6 +146,21 @@ interface! {
         fn app_remove_from(tx: u64, path: String);
         /// A file of the SAME app's folder in another account's files.
         fn app_read_of(account: String, path: String) -> Option<Vec<u8>>;
+        /// A STORED FILE OF ONE CHUNK, BY ITS CONTENT ID (`ID_BYTES`),
+        /// whoever's files name it. `most`: the most bytes the caller
+        /// takes, 1 to `MAX_READ_ID`. None: the store has no file under
+        /// that id. Asks nobody, and is the same whoever is signed in.
+        ///
+        /// The file's SIZE is asked first: one larger than `most` is
+        /// refused and no byte of it is fetched. What is answered is at
+        /// most `most` bytes whose sha2-256 is the id's (the store is
+        /// believed about neither).
+        ///
+        /// Refused, each in its own words: bytes that are not a content
+        /// id; an id that is not of one chunk (a file of several, a
+        /// folder); `most` of 0 or over `MAX_READ_ID`; a file larger
+        /// than `most`; bytes that are not the id's.
+        fn app_read_id(id: [u8; 36], most: u32) -> Option<Vec<u8>>;
 
         // ---- for the Files app's own view ----
         /// Every app that keeps something for the user or may: the Apps list.

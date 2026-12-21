@@ -16,7 +16,7 @@
 //! host is asked to show the page, and the caller is told `needs-user`.
 
 use crate::api::apps::{
-    events, tier, ApiHandler, AppEntry, AppFolder, GrantRequest, Usage, MAX_FILE,
+    events, tier, ApiHandler, AppEntry, AppFolder, GrantRequest, Usage, MAX_FILE, MAX_READ_ID,
 };
 use crate::node;
 use ipfs_core::{self as core, Cid};
@@ -176,12 +176,19 @@ async fn read_at(account: &str, path: &str) -> Result<Option<Vec<u8>>> {
     }
     let bytes = node::chunk(&cid).await?;
     if core::sha256(&bytes) != cid.digest {
-        return Err(Error::new(
-            "the file store sent bytes that are not that file's",
-        ));
+        return Err(Error::new(NOT_THAT_FILE));
     }
     Ok(Some(bytes))
 }
+
+const NOT_THAT_FILE: &str = "the file store sent bytes that are not that file's";
+
+// What `app_read_id` refuses, each in its own words (gofractally/psibase#2982).
+const NOT_AN_ID: &str = "that is not a content id";
+const NOT_ONE_CHUNK: &str =
+    "a file is read by its id only where it is one chunk: that id names a file of several, or a folder";
+const NOT_A_MOST: &str = "say the most bytes to read: 1 to 1,048,576";
+const TOO_LARGE: &str = "that file is larger than the most asked for";
 
 /// What the chain says of a `setAppPath` with no grant.
 const NO_GRANT: &str = "that app has no grant to store in your files";
@@ -387,6 +394,35 @@ impl ApiHandler for Apps {
             .map_err(|_| Error::new(format!("{account} is not an account")))?
             .to_string();
         read_at(&account, &full(&app, &names)).await
+    }
+
+    async fn app_read_id(&self, id: [u8; 36], most: u32) -> Result<Option<Vec<u8>>> {
+        calling_app()?;
+        // (Everything that can be refused from what the caller said is
+        // refused before the store is asked anything.)
+        let cid = Cid::from_bytes(&id).ok_or_else(|| Error::new(NOT_AN_ID))?;
+        if !cid.is_raw() {
+            return Err(Error::new(NOT_ONE_CHUNK));
+        }
+        if most == 0 || most as usize > MAX_READ_ID {
+            return Err(Error::new(NOT_A_MOST));
+        }
+        // The size first: of a file that is too large, no byte is fetched.
+        let Some(size) = node::file_size(&cid).await? else {
+            return Ok(None);
+        };
+        if size > most as u64 {
+            return Err(Error::new(TOO_LARGE));
+        }
+        // The store is believed about neither the size nor the bytes.
+        let bytes = node::chunk(&cid).await?;
+        if bytes.len() > most as usize {
+            return Err(Error::new(TOO_LARGE));
+        }
+        if core::sha256(&bytes) != cid.digest {
+            return Err(Error::new(NOT_THAT_FILE));
+        }
+        Ok(Some(bytes))
     }
 
     // ---- the Files app's own view ----
