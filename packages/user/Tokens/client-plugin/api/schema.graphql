@@ -184,6 +184,30 @@ type Query {
   Who may select it, and how it fails, is as for `userBalances`.
   """
   acceptances(first: Int!): AcceptanceOfConnection
+  """
+  The user's tokens as the person's own list shows them: in the
+  order they put them in, each under the name they gave it (beside
+  its unique name, never in its place), with a figure only for what
+  is not zero, and grouped by issuer where they asked for that. The
+  first hundred of the user's tokens (`more` says there are others).
+  `search`: what a person typed to find a token; a list of more
+  than 8 tokens is narrowed to those whose own name or unique name
+  has it, or whose issuer is exactly the account typed (held by its
+  number); empty: the whole list. The names, the order and the
+  groups are kept on this device, by the account's number, and are
+  nowhere on chain. Answered again when the person changes one of
+  them, and when a token's row changes. Null and failing as
+  `balances`.
+  """
+  tokenList(search: String!): TokenList
+  """
+  The person's own name for each of these tokens (at most 100), in
+  the order given: the name they gave it on this device
+  (`name_token`), empty where they gave none. Kept on this device
+  and nowhere on chain. Answered again when the person names a
+  token. It fails with `not-signed-in` if nobody is signed in.
+  """
+  ownNames(tokens: [Int!]!): [String!]
 }
 
 """
@@ -1405,4 +1429,98 @@ type AcceptanceOf {
   tokenId: Int!
   "`accepted::ACCEPTED` or `accepted::REJECTED`."
   state: String!
+}
+
+"""
+The user's tokens as their own list shows them: in the order the
+person put them in, under the names they gave them, grouped by issuer
+where they asked for that.
+"""
+type TokenList {
+  """
+  Grouped by issuer: one group an issuer, in the person's order of
+  issuers. Not grouped: one group of every token. None where no
+  token is listed.
+  """
+  groups: [TokenGroup!]!
+  "The list is grouped by issuer (`group_by_issuer`)."
+  byIssuer: Boolean!
+  """
+  The user has more tokens than [`own_list::SEARCH_FROM`]: a view
+  offers to search the list.
+  """
+  searchable: Boolean!
+  """
+  The user has more tokens than the wallet holds (its first
+  hundred): those past them are not in this list.
+  """
+  more: Boolean!
+  """
+  What was searched for matched no token: [`own_list::NO_MATCH`].
+  Empty otherwise.
+  """
+  noMatch: String!
+  """
+  This is only what a search found: every group is open whatever
+  the person folded, and a view offers no fold while it is so (a
+  fold pressed here would be kept and seen only when the search is
+  cleared).
+  """
+  searched: Boolean!
+}
+
+"""
+The tokens of one issuer in the person's list; or every token, where
+the list is not grouped.
+"""
+type TokenGroup {
+  """
+  The issuer whose tokens these are; empty: the list is not grouped
+  by issuer, and this is its one group.
+  """
+  issuer: String!
+  """
+  The person folded this issuer's group away (`fold_issuer`): a view
+  shows its head and none of its tokens. Never while a search is
+  answered: what was searched for is shown.
+  """
+  folded: Boolean!
+  "The group's tokens, in the person's order."
+  tokens: [ListedToken!]!
+}
+
+"""
+A token as the person's own list shows it ([`TokenList`]): what
+[`TokenFigures`] says of it, with the person's own name for it and a
+line only for a figure that is not zero.
+"""
+type ListedToken {
+  "The token's details."
+  token: TokenInfo!
+  """
+  The token as it is called, its unique name: "psi", "Token #3". A
+  view shows it beside `own_name`, never replaced by it.
+  """
+  tokenName: String!
+  """
+  The person's own name for the token, kept on this device
+  (`name_token`); empty: they gave it none.
+  """
+  ownName: String!
+  "The wallet's page of the token: the path `/token/<id>`."
+  route: String!
+  """
+  Of Yours, Held for you and Held by you, in this order, those that
+  are not zero: no figure of a token nothing of which is the
+  person's now.
+  """
+  figures: [Figure!]!
+  "Something waits for the user to claim."
+  waiting: Boolean!
+  "As [`TokenFigures::to_claim`]."
+  toClaim: String!
+  "As [`TokenFigures::status`]."
+  status: String!
+  "The accounts written `@name` in `to_claim`."
+  names: [String!]!
 }
