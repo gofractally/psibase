@@ -30,12 +30,13 @@ mod picture;
 #[path = "common/picture2.rs"]
 mod picture2;
 use ex_model::check::{check_invariants, check_state};
+use ex_model::cover::CoverEvent;
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::{flags, terms};
 use ex_model::margin;
 use ex_model::math::mul_div_floor;
 use ex_model::model::{Action, Answer, OrderInput};
-use ex_model::stage2::Action2;
+use ex_model::stage2::{Action2, Event2};
 use ex_model::wide::{w, W};
 use ex_model::{Address, Ledger, Model, Outcome, Pair, Ratio, Token};
 use picture::Picture;
@@ -155,11 +156,14 @@ fn near(rng: &mut Rng, m: &Model, market: u32) -> Ratio {
 /// (Kinds 15 to 18 are margin's, sized by what the sender's margin rows
 /// hold; they weigh nothing in the flavours before 4, whose streams are so
 /// the same actions as they were.)
-const WEIGHTS: [[u64; 19]; 5] = [
+/// (Flavour 5 is flavour 4 with no 1.25: positions open at their line, and forced
+/// covers are made.)
+const WEIGHTS: [[u64; 19]; 6] = [
     [8, 4, 8, 8, 8, 6, 4, 5, 2, 4, 1, 2, 1, 4, 1, 0, 0, 0, 0],
     [12, 22, 10, 3, 2, 1, 1, 8, 5, 3, 1, 0, 0, 2, 0, 0, 0, 0, 0],
     [4, 4, 4, 22, 20, 12, 10, 8, 3, 2, 1, 2, 1, 6, 0, 0, 0, 0, 0],
     [2, 1, 1, 5, 14, 9, 7, 10, 1, 1, 0, 18, 3, 1, 0, 0, 0, 0, 0],
+    [5, 2, 4, 2, 1, 1, 0, 5, 0, 6, 0, 0, 0, 1, 2, 9, 18, 8, 4],
     [5, 2, 4, 2, 1, 1, 0, 5, 0, 6, 0, 0, 0, 1, 2, 9, 18, 8, 4],
 ];
 
@@ -231,7 +235,7 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
             // To the band's edge: more than the band lets through, at any price.
             // (In the margin flavour three in four are purchases: the price trends
             // up over the blocks, and those who owe base come to their line.)
-            let side = if flavour == 4 && rng.below(4) != 0 {
+            let side = if flavour >= 4 && rng.below(4) != 0 {
                 0
             } else {
                 (rng.below(2)) as u8
@@ -582,7 +586,11 @@ struct Seen {
     rested: u32,
     interest: u32,
     positions_most: u32,
-    cover_due_at: Option<u32>,
+    /// Forced covers made (events 13): in part, whole; by cause 0, 1, 2. Positions
+    /// covered (events 15).
+    covers: [u32; 2],
+    causes: [u32; 3],
+    covered: u32,
 }
 
 /// What a stream knows of one EXIT row, from the outcomes alone.
@@ -838,10 +846,20 @@ fn stream(
 ) -> Result<Seen, String> {
     let mut rng = Rng(seed ^ (flavour as u64) << 32);
     let mut m = start(faults);
-    if flavour == 4 {
+    if flavour >= 4 {
         // Margin opens (bit 1, beside the protections and the exit queue).
         m.apply(1, "ex", &Action::Two(Action2::SetOpen { bits: 35 }))
             .expect("margin opens");
+    }
+    if flavour == 5 {
+        // No 1.25: a loan is held to the line alone, and stands at it.
+        let markets: Vec<u32> = m.s2.markets.keys().copied().collect();
+        for market in markets {
+            let mut params = m.s2.markets[&market].params;
+            params.pos.open_margin_ppm = 1_000_000;
+            m.apply(1, "ex", &Action::Two(Action2::SetParams { market, params }))
+                .expect("the params");
+        }
     }
     check_state(&m)?;
     let mut seen = Seen::default();
@@ -852,7 +870,7 @@ fn stream(
         if i == steps / 2 {
             pictures.push((Picture::read(&m), Picture2::read(&m)));
         }
-        let gap = if flavour == 4 {
+        let gap = if flavour >= 4 {
             margin_tick(&mut rng)
         } else {
             tick(&mut rng)
@@ -886,6 +904,18 @@ fn stream(
                     seen.repaid += (lent.repaid > 0) as u32;
                     if let (true, Answer::Place(p)) = (order, &out.result) {
                         seen.rested += (p.rested > 0) as u32;
+                    }
+                }
+                for e in &out.more.events {
+                    match e {
+                        Event2::Cover(CoverEvent::CoverMade {
+                            cause, part_ppm, ..
+                        }) => {
+                            seen.covers[(*part_ppm == 0) as usize] += 1;
+                            seen.causes[*cause as usize] += 1;
+                        }
+                        Event2::Cover(CoverEvent::Covered { .. }) => seen.covered += 1,
+                        _ => {}
                     }
                 }
                 let charged =
@@ -949,12 +979,6 @@ fn stream(
                 // The service's own alarms never fire on honest input.
                 if text.starts_with("fault:") && !shadow_only {
                     return Err(said(text));
-                }
-                // UNTIL PART 3: a forced cover is due here and none is built. The
-                // stream ends by that name; what was checked up to here stands.
-                if text == margin::text::COVER_DUE {
-                    seen.cover_due_at = Some(i);
-                    break;
                 }
                 *seen.refused.entry(text).or_default() += 1;
             }
@@ -1034,6 +1058,13 @@ fn the_streams_keep_every_invariant() {
 }
 
 const MARGIN_SEEDS: [u64; 6] = [21, 22, 23, 24, 25, 26];
+/// One more seed for the cover streams (flavour 5): its stream meets a cover that interest
+/// made due INSIDE a gap where an invariant sees the gap ignored (rule 4c). One of the six
+/// did until a trade back began to pay (no chase): every take after a cover moved, and with
+/// them where each stream goes. (Of the seeds 21 to 59, 44 meets it by rule 4c and five
+/// more by rule 18 (b); the fault is held as well by its named check in `tests/margin.rs`,
+/// by the judge and by the cover stream files.)
+const GAP_SEED: u64 = 44;
 
 /// FLAVOUR 4, margin open: every invariant of the step check and both
 /// pictures after every accepted action, as in the other flavours, up to the
@@ -1043,12 +1074,17 @@ const MARGIN_SEEDS: [u64; 6] = [21, 22, 23, 24, 25, 26];
 /// name is given where a cover is due is held by `tests/margin.rs`,
 /// `a_cover_that_is_due_fails_the_stream`, with its planted fault.)
 #[test]
-fn the_margin_streams_keep_every_invariant_until_a_cover_is_due() {
+fn the_margin_streams_keep_every_invariant_through_forced_covers() {
     let mut all = Seen::default();
-    let mut ends = vec![];
     for seed in MARGIN_SEEDS {
         let seen = fuzz(seed, 4, STEPS, Faults::NONE).unwrap_or_else(|t| panic!("{t}"));
-        ends.push((seed, seen.cover_due_at));
+        for i in 0..2 {
+            all.covers[i] += seen.covers[i];
+        }
+        for i in 0..3 {
+            all.causes[i] += seen.causes[i];
+        }
+        all.covered += seen.covered;
         for (k, n) in seen.accepted {
             *all.accepted.entry(k).or_default() += n;
         }
@@ -1068,8 +1104,9 @@ fn the_margin_streams_keep_every_invariant_until_a_cover_is_due() {
     println!("flavour 4: accepted {:?}", all.accepted);
     println!("flavour 4: refused {:?}", all.refused);
     println!(
-        "flavour 4: takes that borrowed {}, orders that borrowed {}, actions that paid back {}, margin orders resting {}, actions that found interest charged {}, most positions at once {}, same block {}; (seed, the step where a cover was due): {ends:?}",
-        all.borrowed[0], all.borrowed[1], all.repaid, all.rested, all.interest, all.positions_most, all.same_block
+        "flavour 4: takes that borrowed {}, orders that borrowed {}, actions that paid back {}, margin orders resting {}, actions that found interest charged {}, most positions at once {}, same block {}; forced covers in part {}, whole {}; by interest inside a gap {}, at the clock step {}, before the sender's action {}; positions covered {}",
+        all.borrowed[0], all.borrowed[1], all.repaid, all.rested, all.interest, all.positions_most, all.same_block,
+        all.covers[0], all.covers[1], all.causes[0], all.causes[1], all.causes[2], all.covered
     );
     // Not streams of refusals: margin was worked before any stream ended.
     let moved = |name: &str| all.accepted.get(name).copied().unwrap_or(0);
@@ -1083,6 +1120,37 @@ fn the_margin_streams_keep_every_invariant_until_a_cover_is_due() {
             && moved("toMargin") >= 500
             && moved("toSpot") + moved("withdrawMargin") >= 200,
         "margin was not worked"
+    );
+}
+
+/// The same streams with no 1.25 (flavour 5): positions open at their line, and
+/// the price's drift and interest bring them past it. Every invariant of the
+/// step check is held through the covers; among them that no group is left
+/// past its line and NO DEFAULT (`cover::check_state`).
+#[test]
+fn the_cover_streams_keep_every_invariant() {
+    let mut all = Seen::default();
+    for seed in MARGIN_SEEDS.into_iter().chain([GAP_SEED]) {
+        let seen = fuzz(seed, 5, STEPS, Faults::NONE).unwrap_or_else(|t| panic!("{t}"));
+        for i in 0..2 {
+            all.covers[i] += seen.covers[i];
+        }
+        for i in 0..3 {
+            all.causes[i] += seen.causes[i];
+        }
+        all.covered += seen.covered;
+        for (k, n) in seen.refused {
+            *all.refused.entry(k).or_default() += n;
+        }
+    }
+    println!("flavour 5: refused {:?}", all.refused);
+    println!(
+        "flavour 5: forced covers in part {}, whole {}; inside a gap {}, at the clock step {}, before the sender's action {}; positions covered {}",
+        all.covers[0], all.covers[1], all.causes[0], all.causes[1], all.causes[2], all.covered
+    );
+    assert!(
+        all.covers[0] >= 20 && all.causes[0] >= 10 && all.causes[2] >= 1 && all.covered >= 20,
+        "the streams made no covers to speak of"
     );
 }
 
@@ -1117,6 +1185,37 @@ fn the_margin_streams_find_each_planted_fault() {
         println!("{fault:?}: {}", &text[..text.len().min(130)]);
         assert!(
             expected.split('|').any(|e| text.starts_with(e)),
+            "{fault:?}: expected {expected}, got {text}"
+        );
+    }
+}
+
+/// No vanity, covers: with a fault planted in the model's covers the cover
+/// streams report what it breaks. (A cover that is whole where a part would
+/// do, a charge of another size, a ratio written without its hair, and the
+/// filing under a written ratio break nothing a stream's invariants see in
+/// these seeds: each is held by its named check in `tests/margin.rs`.)
+#[test]
+fn the_cover_streams_find_each_planted_fault() {
+    let cases: &[(Fault, &str)] = &[
+        (Fault::CvDueSkipped, "cover: market"),
+        (Fault::CvAtPoolPrice, "I1"),
+        (Fault::CvCollateralStays, "I1"),
+        (Fault::CvAverageStays, "C2"),
+        (Fault::CvAfterAction, "I14"),
+        // (Rule 4c's check plays the entry again by the plain rules.)
+        (Fault::CvGapIgnored, "4c"),
+    ];
+    for (fault, expected) in cases {
+        let found = MARGIN_SEEDS
+            .iter()
+            .chain([&GAP_SEED])
+            .find_map(|seed| fuzz(*seed, 5, STEPS, Faults::one(*fault)).err());
+        let text =
+            found.unwrap_or_else(|| panic!("{fault:?}: 10,500 actions and no invariant failed"));
+        println!("{fault:?}: {}", &text[..text.len().min(130)]);
+        assert!(
+            text.starts_with(expected),
             "{fault:?}: expected {expected}, got {text}"
         );
     }
