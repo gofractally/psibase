@@ -74,9 +74,13 @@ class Liquidity extends PluginInterface {
         );
     }
 
+    get quoteLp() {
+        return this._call<[Pool, TokenAmount, TokenAmount], string>("quoteLp");
+    }
+
     get addLiquidity() {
         return this._call<
-            [poolId: number, firstDeposit: TokenAmount, secondDeposit: TokenAmount]
+            [poolId: number, firstDeposit: TokenAmount, secondDeposit: TokenAmount, minLp: string]
         >("addLiquidity");
     }
 
@@ -84,6 +88,8 @@ class Liquidity extends PluginInterface {
         return this._call<
             [
                 amount: TokenAmount,
+                minA: TokenAmount,
+                minB: TokenAmount,
             ]
         >("removeLiquidity");
     }

@@ -23,7 +23,7 @@ mod errors;
 use errors::ErrorType;
 use psibase::services::token_types::{Decimal, Quantity};
 
-use psibase::services::token_swap::{mul_div, PPM};
+use psibase::services::token_swap::{mul_div, quote_deposit, PPM};
 
 use crate::{
     bindings::{
@@ -47,7 +47,7 @@ define_trust! {
         ",
     }
     functions {
-        None => [quote, quote_remove_liquidity, quote_add_liquidity, quote_single_sided_remove],
+        None => [quote, quote_lp, quote_remove_liquidity, quote_add_liquidity, quote_single_sided_remove],
         High => [swap, new_pool, add_liquidity, remove_liquidity],
     }
 }
@@ -196,11 +196,13 @@ impl Liquidity for TokenSwapPlugin {
         pool_id: u32,
         first_deposit: TokenAmount,
         second_deposit: TokenAmount,
+        min_lp: String,
     ) -> Result<(), Error> {
         assert_authed(FunctionName::add_liquidity)?;
 
         let packed_args = psio::to_pssz(&token_swap::action_structs::add_liquidity {
             pool_id,
+            min_lp: decimal_to_u64(pool_id, &min_lp)?.into(),
             token_a: first_deposit.token_id,
             token_b: second_deposit.token_id,
             amount_a: credit_to_service(first_deposit, "Liquidity deposit")?,
@@ -211,6 +213,23 @@ impl Liquidity for TokenSwapPlugin {
             <token_swap::action_structs::add_liquidity as psio::interface::Method>::NAME,
             &packed_args,
         )
+    }
+
+    fn quote_lp(pool: WitPool, a: TokenAmount, b: TokenAmount) -> Result<String, Error> {
+        assert_authed(FunctionName::quote_lp)?;
+        let (ra, rb) = match (a.token_id, b.token_id) {
+            ids if ids == (pool.token_a_id, pool.token_b_id) => (&pool.a_balance, &pool.b_balance),
+            ids if ids == (pool.token_b_id, pool.token_a_id) => (&pool.b_balance, &pool.a_balance),
+            _ => return Err(ErrorType::TokenDoesNotExist.into()),
+        };
+        let (_, _, minted) = quote_deposit(
+            decimal_to_u64(a.token_id, &a.amount)?.into(),
+            decimal_to_u64(b.token_id, &b.amount)?.into(),
+            decimal_to_u64(a.token_id, ra)?.into(),
+            decimal_to_u64(b.token_id, rb)?.into(),
+            decimal_to_u64(pool.id, &pool.liquidity_token_supply)?.into(),
+        );
+        u64_to_decimal(pool.id, minted.value)
     }
 
     fn quote_single_sided_remove(
@@ -262,11 +281,13 @@ impl Liquidity for TokenSwapPlugin {
         Ok((pool_token_amount, a_amount, b_amount))
     }
 
-    fn remove_liquidity(amount: TokenAmount) -> Result<(), Error> {
+    fn remove_liquidity(amount: TokenAmount, min_a: TokenAmount, min_b: TokenAmount) -> Result<(), Error> {
         assert_authed(FunctionName::remove_liquidity)?;
 
         let packed_args = psio::to_pssz(&token_swap::action_structs::remove_liquidity {
             pool_id: amount.token_id,
+            min_a: (min_a.token_id, reserve_amount_to_quantity(min_a)?),
+            min_b: (min_b.token_id, reserve_amount_to_quantity(min_b)?),
             lp_amount: credit_to_service(amount, "Liquidity removal")?,
         });
 

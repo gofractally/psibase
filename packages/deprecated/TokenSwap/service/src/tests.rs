@@ -291,6 +291,27 @@ mod tests {
     }
 
     #[psibase::test_case(packages("TokenSwap"))]
+    fn liquidity_minimums_bind_both_sides(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        let alice = account!("alice");
+        setup_user(&chain, alice);
+        let (pool, _, a, b) = initialise_pool(&chain, alice, 100_000.into(), 100_000.into());
+        for token in [a, b] {
+            tokens_credit(&chain, token, alice, account!("token-swap"), 100.into());
+        }
+        let add = |min: u64| Wrapper::push_from(&chain, alice)
+            .add_liquidity(pool, a, b, 100.into(), 100.into(), min.into());
+        add(101).match_error("below minimum LP amount")?;
+        add(100).get()?;
+        tokens_credit(&chain, pool, alice, account!("token-swap"), 100.into());
+        let remove = |x: u64, y: u64| Wrapper::push_from(&chain, alice)
+            .remove_liquidity(pool, 100.into(), (b, y.into()), (a, x.into()));
+        remove(101, 100).match_error("below minimum token")?;
+        remove(100, 101).match_error("below minimum token")?;
+        remove(100, 100).get()?;
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("TokenSwap"))]
     fn test_adding_liquidity(chain: psibase::Chain) -> Result<(), psibase::Error> {
         let alice = account!("alice");
         setup_user(&chain, alice);
@@ -307,7 +328,7 @@ mod tests {
             vec![(token_a, -100), (token_b, -100)],
             || {
                 Wrapper::push_from(&chain, alice)
-                    .add_liquidity(pool_id, token_a, token_b, 100.into(), 200.into())
+                    .add_liquidity(pool_id, token_a, token_b, 100.into(), 200.into(), 100.into())
                     .get()
                     .unwrap();
             },
@@ -337,7 +358,7 @@ mod tests {
             vec![(token_a, -5000), (token_b, -5000)],
             || {
                 Wrapper::push_from(&chain, alice)
-                    .add_liquidity(pool_id, token_a, token_b, 5000.into(), 5000.into())
+                    .add_liquidity(pool_id, token_a, token_b, 5000.into(), 5000.into(), 5000.into())
                     .get()
                     .unwrap();
             },
@@ -361,7 +382,7 @@ mod tests {
             ],
             || {
                 Wrapper::push_from(&chain, alice)
-                    .remove_liquidity(pool_id, remove_amount.into())
+                    .remove_liquidity(pool_id, remove_amount.into(), (token_a, 2500.into()), (token_b, 2500.into()))
                     .get()
                     .unwrap();
             },

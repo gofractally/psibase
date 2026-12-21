@@ -14,6 +14,31 @@ pub fn mul_div(a: Quantity, b: Quantity, c: Quantity) -> Quantity {
     (res as u64).into()
 }
 
+/// Return the accepted deposits and minted LP amount for the caller's token order.
+pub fn quote_deposit(
+    max_a: Quantity,
+    max_b: Quantity,
+    reserve_a: Quantity,
+    reserve_b: Quantity,
+    supply: Quantity,
+) -> (Quantity, Quantity, Quantity) {
+    // Compare before narrowing: the unconstrained side may exceed u64.
+    let optimal_b =
+        u128::from(max_a.value) * u128::from(reserve_b.value) / u128::from(reserve_a.value);
+    let (a, b) = if optimal_b <= u128::from(max_b.value) {
+        (max_a, (optimal_b as u64).into())
+    } else {
+        (mul_div(max_b, reserve_a, reserve_b), max_b)
+    };
+    let share = |amount: Quantity, reserve: Quantity| {
+        u128::from(amount.value) * u128::from(supply.value) / u128::from(reserve.value)
+    };
+    let minted = u64::try_from(share(a, reserve_a).min(share(b, reserve_b)))
+        .expect("LP amount overflow")
+        .into();
+    (a, b, minted)
+}
+
 pub fn swap(
     incoming_amount: Quantity,
     incoming_reserve: Quantity,
@@ -254,6 +279,7 @@ pub mod Service {
     /// * `token_b` -   Token B ID.
     /// * `amount_a`   - Maximum amount of token A the caller wishes to add
     /// * `amount_b`   - Maximum amount of token B the caller wishes to add
+    /// * `min_lp` - Minimum acceptable newly minted LP amount
     #[action]
     fn add_liquidity(
         pool_id: TID,
@@ -261,6 +287,7 @@ pub mod Service {
         token_b: TID,
         amount_a: Quantity,
         amount_b: Quantity,
+        min_lp: Quantity,
     ) {
         unimplemented!()
     }
@@ -273,8 +300,14 @@ pub mod Service {
     /// # Arguments
     /// * `pool_id`    - Liquidity token ID that identifies the pool
     /// * `lp_amount`  - Amount of liquidity tokens to redeem / burn
+    /// * `min_a`, `min_b` - Required returns, each paired with its reserve token ID
     #[action]
-    fn remove_liquidity(pool_id: TID, lp_amount: Quantity) {
+    fn remove_liquidity(
+        pool_id: TID,
+        lp_amount: Quantity,
+        min_a: (TID, Quantity),
+        min_b: (TID, Quantity),
+    ) {
         unimplemented!()
     }
 
@@ -353,6 +386,19 @@ mod path_tests {
             token_a_fee_ppm: fee_ppm,
             token_b_fee_ppm: fee_ppm,
         }
+    }
+
+    #[test]
+    fn deposit_quote_uses_the_limiting_reserve() {
+        let q = Quantity::from;
+        assert_eq!(
+            quote_deposit(q(100), q(250), q(1000), q(2000), q(1500)),
+            (q(100), q(200), q(150))
+        );
+        assert_eq!(
+            quote_deposit(q(250), q(100), q(2000), q(1000), q(1500)),
+            (q(200), q(100), q(150))
+        );
     }
 
     #[test]

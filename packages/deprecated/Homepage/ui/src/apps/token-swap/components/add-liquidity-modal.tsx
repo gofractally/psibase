@@ -1,5 +1,6 @@
 import { Loader2, Plus } from "lucide-react";
 
+import { homepage, usePluginFunctionQuery } from "@shared/lib/plugins";
 import { TokenAmount } from "@shared/lib/plugins/token-swap";
 import {
     AlertDialog,
@@ -13,6 +14,7 @@ import {
 import { Button } from "@shared/shadcn/ui/button";
 
 import { useAddLiquidity } from "../hooks/use-add-liquidity";
+import { usePools } from "../hooks/use-pools";
 import { useToken } from "../hooks/use-token";
 import { AmountSummary } from "./amount-summary";
 
@@ -37,8 +39,17 @@ export const AddLiquidityModal = ({
 
     const { data: secondDepositToken } = useToken(secondDeposit?.tokenId);
 
+    const { data: pools } = usePools();
+    const pool = pools?.find((p) => p.id === poolId);
+    const { data: minLp } = usePluginFunctionQuery(
+        homepage.dex.liquidity.quoteLp,
+        [pool!, firstDeposit!, secondDeposit!],
+        { enabled: !!(show && pool && firstDeposit && secondDeposit) },
+    );
+
     const trigger = async () => {
-        await addLiquidity([poolId!, firstDeposit!, secondDeposit!]);
+        if (!pool || !firstDeposit || !secondDeposit || !minLp) return;
+        await addLiquidity([pool.id, firstDeposit, secondDeposit, minLp]);
         if (onSuccess) {
             onSuccess();
         }
@@ -88,6 +99,7 @@ export const AddLiquidityModal = ({
                     />
                 </div>
 
+                <p>Minimum LP tokens: {minLp ?? "—"}</p>
                 <AlertDialogFooter className="mt-6 flex-col gap-3 sm:flex-row">
                     <AlertDialogCancel
                         onClick={() => {
@@ -102,7 +114,7 @@ export const AddLiquidityModal = ({
                         onClick={() => {
                             trigger();
                         }}
-                        disabled={isPending}
+                        disabled={isPending || !minLp}
                         className="order-1 sm:order-2"
                     >
                         {isPending ? (

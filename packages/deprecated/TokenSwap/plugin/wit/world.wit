@@ -79,7 +79,9 @@ interface liquidity {
     /// * `pool-id`     - The ID of the target pool (also the ID of the liquidity token)
     /// * `a-deposit`   - The amount to deposit of one of the pool's reserve tokens
     /// * `b-deposit`   - The amount to deposit of the other reserve token
-    add-liquidity: func(pool-id: u32, a-deposit: token-amount, b-deposit: token-amount) -> result<_, error>;
+    /// `min-lp` is the minimum decimal LP amount the depositor will accept.
+    add-liquidity: func(pool-id: u32, a-deposit: token-amount, b-deposit: token-amount, min-lp: string) -> result<_, error>;
+    quote-lp: func(pool: pool, a-deposit: token-amount, b-deposit: token-amount) -> result<string, error>;
 
     /// Calculates the exact amount of the second token required to add liquidity while maintaining
     /// the current pool price ratio.
@@ -104,7 +106,7 @@ interface liquidity {
     ///
     /// Parameters:
     /// * `amount`        - The LP token amount of LP tokens to burn
-    remove-liquidity: func(amount: token-amount) -> result<_, error>;
+    remove-liquidity: func(amount: token-amount, min-a: token-amount, min-b: token-amount) -> result<_, error>;
 
     /// Calculates how many LP tokens must be burned to withdraw a desired amount of one reserve token.
     ///

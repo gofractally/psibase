@@ -49,7 +49,8 @@ export const RemoveLiquidityModal = ({
     );
 
     const trigger = async () => {
-        await removeLiquidity([amount!]);
+        if (!amount || !firstWithdrawal || !secondWithdrawal) return;
+        await removeLiquidity([amount, firstWithdrawal, secondWithdrawal]);
         if (onSuccess) {
             onSuccess();
         }
@@ -71,12 +72,10 @@ export const RemoveLiquidityModal = ({
 
                 <div className="mt-3 space-y-4">
                     <AmountSummary
-                        amount={
-                            Number(firstWithdrawal?.amount).toString() || ""
-                        }
+                        amount={firstWithdrawal?.amount ?? ""}
                         tokenId={firstWithdrawal?.tokenId}
                         iconHash={firstWithdrawalSymbol?.iconHash}
-                        label="Withdrawal #1"
+                        label="Minimum withdrawal #1"
                         title={
                             firstWithdrawalSymbol?.symbol ||
                             `ID: ${firstWithdrawal?.tokenId}`
@@ -88,12 +87,10 @@ export const RemoveLiquidityModal = ({
                     </div>
 
                     <AmountSummary
-                        amount={
-                            Number(secondWithdrawal?.amount).toString() ?? ""
-                        }
+                        amount={secondWithdrawal?.amount ?? ""}
                         tokenId={secondWithdrawal?.tokenId}
                         iconHash={secondWithdrawalSymbol?.iconHash}
-                        label="Withdrawal #2"
+                        label="Minimum withdrawal #2"
                         title={
                             secondWithdrawalSymbol?.symbol ||
                             `ID: ${secondWithdrawal?.tokenId}`
@@ -115,7 +112,9 @@ export const RemoveLiquidityModal = ({
                         onClick={() => {
                             trigger();
                         }}
-                        disabled={isPending}
+                        disabled={
+                            isPending || !firstWithdrawal || !secondWithdrawal
+                        }
                         className="order-1 sm:order-2"
                     >
                         {isPending ? (

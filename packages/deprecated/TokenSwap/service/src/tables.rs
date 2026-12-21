@@ -3,7 +3,7 @@ pub mod tables {
 
     use async_graphql::{ComplexObject, SimpleObject};
     use psibase::services::nft::NID;
-    use psibase::services::token_swap::{swap, Wrapper as TokenSwap, PPM};
+    use psibase::services::token_swap::{quote_deposit, swap, Wrapper as TokenSwap, PPM};
     use psibase::services::{token_types::{Decimal, Quantity, TID}, tokens::{TokenRecord, Wrapper as Tokens}};
     use psibase::{
         abort_message, get_sender, AccountNumber, Memo, ServiceWrapper, Table, };
@@ -299,43 +299,13 @@ pub mod tables {
             }
         }
 
-        fn quote_pool_token_contribution(
-            &self,
-            amount_a: Quantity,
-            amount_b: Quantity,
-            reserve_a_balance: Quantity,
-            reserve_b_balance: Quantity,
-        ) -> Quantity {
-            let total_liquidity = self.pool_token_supply();
-
-            let lp_tokens_from_a_deposit = mul_div(amount_a, total_liquidity, reserve_a_balance);
-            let lp_tokens_from_b_deposit = mul_div(amount_b, total_liquidity, reserve_b_balance);
-
-            lp_tokens_from_a_deposit.min(lp_tokens_from_b_deposit)
-        }
-
-        fn balance_liquidity_contribution_ratio(
-            amount_a_desired: Quantity,
-            amount_b_desired: Quantity,
-            reserve_a_balance: Quantity,
-            reserve_b_balance: Quantity,
-        ) -> (Quantity, Quantity) {
-            let amount_a_optimal = mul_div(amount_b_desired, reserve_a_balance, reserve_b_balance);
-            let amount_b_optimal = mul_div(amount_a_desired, reserve_b_balance, reserve_a_balance);
-
-            if amount_b_optimal <= amount_b_desired {
-                (amount_a_desired, amount_b_optimal)
-            } else {
-                (amount_a_optimal, amount_b_desired)
-            }
-        }
-
         pub fn add_liquidity(
             &self,
             token_a_id: TID,
             token_b_id: TID,
             amount_a_deposit: Quantity,
             amount_b_deposit: Quantity,
+            min_lp: Quantity,
         ) {
             assert!(amount_a_deposit.value > 0, "amount a must be non-zero");
             assert!(amount_b_deposit.value > 0, "amount b must be non-zero");
@@ -350,21 +320,15 @@ pub mod tables {
                 "pool does not have sufficient reserves",
             );
 
-            let (amount_a, amount_b) = Self::balance_liquidity_contribution_ratio(
+            let (amount_a, amount_b, minted) = quote_deposit(
                 amount_a_deposit,
                 amount_b_deposit,
                 reserve_a_balance,
                 reserve_b_balance,
+                self.pool_token_supply(),
             );
-
-            let lp_tokens_to_mint = self.quote_pool_token_contribution(
-                amount_a,
-                amount_b,
-                reserve_a_balance,
-                reserve_b_balance,
-            );
-
-            assert!(lp_tokens_to_mint.value > 0, "no liquidity to mint");
+            assert!(min_lp.value > 0, "minimum LP amount must be positive");
+            assert!(minted >= min_lp, "below minimum LP amount");
 
             reserve_a.debit_from_sender(amount_a);
             reserve_b.debit_from_sender(amount_b);
@@ -372,8 +336,8 @@ pub mod tables {
             reserve_a.deposit_into_reserve(amount_a);
             reserve_b.deposit_into_reserve(amount_b);
 
-            self.mint_pool_tokens(lp_tokens_to_mint);
-            self.credit_sender_pool_tokens(lp_tokens_to_mint);
+            self.mint_pool_tokens(minted);
+            self.credit_sender_pool_tokens(minted);
             if token_a_id < token_b_id {
                 self.on_liquidity_mod(true, token_a_id, token_b_id, amount_a, amount_b);
             } else {
@@ -400,21 +364,29 @@ pub mod tables {
             );
         }
 
-        pub fn remove_liquidity(&self, liquidity_amount: Quantity) {
+        pub fn remove_liquidity(
+            &self,
+            liquidity_amount: Quantity,
+            min_a: (TID, Quantity),
+            min_b: (TID, Quantity),
+        ) {
             assert!(
                 liquidity_amount.value > 0,
                 "liquidity amount must be positive"
             );
-            self.debit_lp_tokens_from_sender(liquidity_amount);
+            let (min_a, min_b) = if min_a.0 < min_b.0 { (min_a, min_b) } else { (min_b, min_a) };
+            assert!(min_a.1.value > 0 && min_b.1.value > 0, "minimum returns must be positive");
 
             let pool_token_supply = self.pool_token_supply();
-            let (a_reserve, b_reserve) = self.reserves();
+            let (a_reserve, b_reserve) = self.reserves_in_order(min_a.0, min_b.0);
 
             let a_amount = a_reserve.pool_token_entitlement(liquidity_amount, pool_token_supply);
             let b_amount = b_reserve.pool_token_entitlement(liquidity_amount, pool_token_supply);
 
-            assert!(a_amount.value > 0, "no a token reserve balance to return");
-            assert!(b_amount.value > 0, "no b token reserve balance to return");
+            assert!(a_amount >= min_a.1, "below minimum token A amount");
+            assert!(b_amount >= min_b.1, "below minimum token B amount");
+
+            self.debit_lp_tokens_from_sender(liquidity_amount);
 
             a_reserve.withdraw_and_credit_to_sender(a_amount, "Withdrawal 1/2".into());
             b_reserve.withdraw_and_credit_to_sender(b_amount, "Withdrawal 2/2".into());

@@ -125,6 +125,7 @@ pub mod service {
     /// * `token_b` -   Token B ID.
     /// * `amount_a`   - Maximum amount of token A the caller wishes to add
     /// * `amount_b`   - Maximum amount of token B the caller wishes to add
+    /// * `min_lp` - Minimum acceptable newly minted LP amount
     #[action]
     fn add_liquidity(
         pool_id: TID,
@@ -132,8 +133,9 @@ pub mod service {
         token_b: TID,
         amount_a: Quantity,
         amount_b: Quantity,
+        min_lp: Quantity,
     ) {
-        Pool::get_assert(pool_id).add_liquidity(token_a, token_b, amount_a, amount_b);
+        Pool::get_assert(pool_id).add_liquidity(token_a, token_b, amount_a, amount_b, min_lp);
     }
 
     /// Removes liquidity from a pool and returns the proportional share of both tokens.
@@ -144,9 +146,15 @@ pub mod service {
     /// # Arguments
     /// * `pool_id`    - Liquidity token ID that identifies the pool
     /// * `lp_amount`  - Amount of liquidity tokens to redeem / burn
+    /// * `min_a`, `min_b` - Required returns, each paired with its reserve token ID
     #[action]
-    fn remove_liquidity(pool_id: TID, lp_amount: Quantity) {
-        Pool::get_assert(pool_id).remove_liquidity(lp_amount);
+    fn remove_liquidity(
+        pool_id: TID,
+        lp_amount: Quantity,
+        min_a: (TID, Quantity),
+        min_b: (TID, Quantity),
+    ) {
+        Pool::get_assert(pool_id).remove_liquidity(lp_amount, min_a, min_b);
     }
 
     /// Executes a token swap, potentially through multiple pools (multi-hop).

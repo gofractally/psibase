@@ -88,9 +88,11 @@ interface liquidity {
     use host:types/types.{error};
     use token-swap:plugin/types.{tid, pool, token-amount};
 
-    add-liquidity: func(pool-id: u32, a-deposit: token-amount, b-deposit: token-amount) -> result<_, error>;
+    /// `min-lp` is the minimum decimal LP amount the depositor will accept.
+    add-liquidity: func(pool-id: u32, a-deposit: token-amount, b-deposit: token-amount, min-lp: string) -> result<_, error>;
+    quote-lp: func(pool: pool, a-deposit: token-amount, b-deposit: token-amount) -> result<string, error>;
     quote-add-liquidity: func(pool: pool, amount: token-amount) -> result<string, error>;
-    remove-liquidity: func(amount: token-amount) -> result<_, error>;
+    remove-liquidity: func(amount: token-amount, min-a: token-amount, min-b: token-amount) -> result<_, error>;
     quote-single-sided-remove: func(pool: pool, user-pool-token-balance: option<string>, desired-amount: token-amount) -> result<tuple<token-amount, token-amount, token-amount>, error>;
     new-pool: func(a-deposit: token-amount, b-deposit: token-amount, nft-id: option<u32>) -> result<_, error>;
     quote-remove-liquidity: func(pool: pool, amount: string) -> result<tuple<token-amount, token-amount>, error>;

@@ -279,9 +279,15 @@ impl Liquidity for HomepagePlugin {
         pool_id: u32,
         a_deposit: TokenAmount,
         b_deposit: TokenAmount,
+        min_lp: String,
     ) -> Result<(), Error> {
         assert_caller_self();
-        token_swap::plugin::liquidity::add_liquidity(pool_id, &a_deposit, &b_deposit)
+        token_swap::plugin::liquidity::add_liquidity(pool_id, &a_deposit, &b_deposit, &min_lp)
+    }
+
+    fn quote_lp(pool: Pool, a: TokenAmount, b: TokenAmount) -> Result<String, Error> {
+        assert_caller_self();
+        token_swap::plugin::liquidity::quote_lp(&pool, &a, &b)
     }
 
     fn quote_add_liquidity(pool: Pool, amount: TokenAmount) -> Result<String, Error> {
@@ -289,9 +295,9 @@ impl Liquidity for HomepagePlugin {
         token_swap::plugin::liquidity::quote_add_liquidity(&pool, &amount)
     }
 
-    fn remove_liquidity(amount: TokenAmount) -> Result<(), Error> {
+    fn remove_liquidity(amount: TokenAmount, min_a: TokenAmount, min_b: TokenAmount) -> Result<(), Error> {
         assert_caller_self();
-        token_swap::plugin::liquidity::remove_liquidity(&amount)
+        token_swap::plugin::liquidity::remove_liquidity(&amount, &min_a, &min_b)
     }
 
     fn quote_single_sided_remove(
