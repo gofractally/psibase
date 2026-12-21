@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { sheetGone, sheetGreeted, sheetLoaded, sheetOpened, sheetSaid, sheetStands } from "./ask-hold";
+import { STANDING_MS } from "../../../CommonApi/common/packages/common-lib/src/standing";
+import { ASK_HOLD_MS, sheetGone, sheetGreeted, sheetLoaded, sheetOpened, sheetSaid, sheetStands } from "./ask-hold";
 import { ASK_SHEET } from "./ask-sheet";
 
 // (Each of these is held against faults planted in ask-hold.ts: src/ask-hold.faults.mjs.)
@@ -113,5 +114,17 @@ describe("a page that went elsewhere in the sheet's frame", () => {
         // (Gone before it ever greeted: the same.)
         const never = sheetSaid(sheetGreeted(sheetLoaded(sheetGone(sheetOpened(HOLD)), 100), 150), 300, 200);
         expect(sheetStands(never, 1e9)).toEqual({ shown: false, held: true, height: undefined, again: undefined });
+    });
+});
+
+describe("Home's hold and the time a page's own buttons must have stood (the library's figure)", () => {
+    /** A sheet held for Home's hold, whose frame loaded and whose page said hello and its height, all at 1000. */
+    const up = () => sheetSaid(sheetGreeted(sheetLoaded(sheetOpened(ASK_HOLD_MS), 1000), 1000), 300, 1000);
+    it("still holds the page when the page's own buttons have stood for their time, and for Home's margin after it: a page that heard of the move late is ready when Home lets go", () => {
+        expect(sheetStands(up(), 1000 + STANDING_MS).held).toBe(true);
+        expect(sheetStands(up(), 1000 + STANDING_MS + 199).held).toBe(true);
+    });
+    it("lets go when that margin is over, and no later", () => {
+        expect(sheetStands(up(), 1000 + STANDING_MS + 200).held).toBe(false);
     });
 });

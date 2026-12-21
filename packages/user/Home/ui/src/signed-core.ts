@@ -37,6 +37,7 @@
 //
 // NOTHING HERE RUNS ON A CLOCK, BUT ONE WAIT: a moment is read when something comes into view and again at a press;
 // and the notice waits `SIGNED_HOLD_MS` once, from when its line is in view, before it says the person has seen it.
+import { ASK_HOLD_MS } from "./ask-hold";
 import { BACKGROUND_SECTION, BACKGROUND_WORDS } from "./background-core";
 import type { SignedAsked, SignedElsewhere, SignedHooks, SignedLine, SignedOver, SignedRow, SignedSaid, SignedWhy } from "./hooks";
 import { SECTIONS } from "./settings-core";
@@ -102,11 +103,12 @@ export const SIGNED_WORDS = {
 /** The way to the switch, as the question says it: Home, its settings, then the section the switch is in. */
 export const signedWay = () => `${SIGNED_WORDS.home} / ${BACKGROUND_WORDS.settings} / ${SECTIONS.find((section) => section.id === BACKGROUND_SECTION)?.name ?? ""}`;
 /**
- * How long the question is in view before "Allow" or "Not now" is taken. THE SUPERVISOR REFUSES LEAVE GIVEN SOONER
- * THAN 1200 ms (`too-soon`): this is never less, so that no press Home takes is refused for that. And how long the
- * notice's line is in view before the person is said to have seen it.
+ * How long the question is in view before "Allow" or "Not now" is taken: Home's one hold (ask-hold.ts `ASK_HOLD_MS`).
+ * THE SUPERVISOR REFUSES LEAVE GIVEN SOONER THAN 1200 ms (`too-soon`): this is never less, so that no press Home
+ * takes is refused for that (held by a test). And how long the notice's line is in view before the person is said to
+ * have seen it.
  */
-export const SIGNED_HOLD_MS = 1200;
+export const SIGNED_HOLD_MS = ASK_HOLD_MS;
 const isWhy = (word: string): word is SignedWhy => Object.prototype.hasOwnProperty.call(WHY, word);
 const noAnswer = (): SignedSaid => ({ ok: false, why: "no-answer" });
 

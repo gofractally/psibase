@@ -34,6 +34,7 @@
 //
 // NOTHING HERE RUNS ON A CLOCK: the moment a question came into view is read when it comes and again at a press. No
 // app is named.
+import { ASK_HOLD_MS } from "./ask-hold";
 import type { BackgroundActed, BackgroundAnswer, BackgroundAsked, BackgroundHooks, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy } from "./hooks";
 import { SECTIONS } from "./settings-core";
 
@@ -90,10 +91,11 @@ export const BACKGROUND_WORDS = {
 export const BACKGROUND_SECTION = "apps";
 export const backgroundWay = () => `${BACKGROUND_WORDS.settings} › ${SECTIONS.find((section) => section.id === BACKGROUND_SECTION)?.name ?? ""}`;
 /**
- * How long a question is in view before "Allow" or "Not now" is taken. THE SUPERVISOR REFUSES AN "ALLOW" THAT COMES
- * SOONER THAN 1200 ms (`too-soon`): this is never less, so that no press Home takes is refused for that.
+ * How long a question is in view before "Allow" or "Not now" is taken: Home's one hold (ask-hold.ts `ASK_HOLD_MS`).
+ * THE SUPERVISOR REFUSES AN "ALLOW" THAT COMES SOONER THAN 1200 ms (`too-soon`): this is never less, so that no press
+ * Home takes is refused for that (held by a test).
  */
-export const BACKGROUND_HOLD_MS = 1200;
+export const BACKGROUND_HOLD_MS = ASK_HOLD_MS;
 const isWhy = (word: string): word is BackgroundWhy => Object.prototype.hasOwnProperty.call(WHY, word);
 
 /**

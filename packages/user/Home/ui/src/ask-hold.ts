@@ -31,10 +31,19 @@
 //
 // Nothing here touches the page and nothing here reads a clock: every time is handed in, of one clock that never
 // runs backwards (the caller's), in milliseconds.
+// (The library's file by its path, as the dock reads every part of it: one constant of it is in the dock's own files.)
+import { STANDING_MS } from "../../../CommonApi/common/packages/common-lib/src/standing";
 import { sheetHeight } from "./ask-sheet";
 
-/** How long the sheet of another app's question must have stood still before its page takes a press or a key (and how long the dock's own question about a host takes none after it came up: main.ts `hostHeld`). */
-export const ASK_HOLD_MS = 1200;
+/**
+ * HOME'S HOLD: how long the sheet of another app's question must have stood still before its page takes a press or
+ * a key, and how long each question Home draws itself takes none after it came up (main.ts `hostHeld`, `holdCarried`;
+ * background-core.ts, signed-core.ts). THE FIGURE IS THE LIBRARY'S, `STANDING_MS`: how long a page that asks holds
+ * its OWN buttons after they moved. HOME'S IS THAT AND A MARGIN OF ITS OWN, said here and nowhere else. The page in
+ * the sheet hears of a move after the dock made it (a new size is told to it at a later picture), and counts from
+ * then: a sheet Home no longer holds over a page that still holds its own buttons would look ready and take nothing.
+ */
+export const ASK_HOLD_MS = STANDING_MS + 200;
 
 export type SheetHold = {
     /** How long the sheet must have stood still before its page takes a press or a key. */

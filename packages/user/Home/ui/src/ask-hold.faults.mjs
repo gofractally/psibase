@@ -12,7 +12,7 @@
 // every test green is a hole in the tests, and a test no fault turns red shows nothing: either is printed and the run
 // fails. (The form of src/open-apps.faults.mjs.)
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -29,7 +29,11 @@ const LOADED = "(sheet.loadedAt !== undefined ? sheet : { ...sheet, loadedAt: no
 const GREETED = "(sheet.greetedAt !== undefined ? sheet : { ...sheet, greetedAt: now });";
 
 /** [what goes wrong, the text as it is (it must be there exactly once), the text with the fault]. */
+const HOME_HOLD = "export const ASK_HOLD_MS = STANDING_MS + 200;";
 const RULE_FAULTS = [
+    ["Home's hold is shorter than the time a page's own buttons must have stood", HOME_HOLD, "export const ASK_HOLD_MS = STANDING_MS - 200;"],
+    ["Home's hold is the time a page's own buttons must have stood, with no margin of Home's", HOME_HOLD, "export const ASK_HOLD_MS = STANDING_MS;"],
+    ["Home's hold lasts ten times its margin longer", HOME_HOLD, "export const ASK_HOLD_MS = STANDING_MS + 2000;"],
     ["the page is drawn at its hello, whatever was said of its height", DRAWN, "if (greetedAt === undefined) return { shown: false, held: true, height, again: undefined };\n    if (height === undefined || changedAt === undefined) return { shown: true, held: true, height, again: undefined };"],
     ["a page that is not drawn takes a press", DRAWN, DRAWN.replace("held: true", "held: false")],
     ["a height said before the hello does not count: the page is not drawn", DRAWN, DRAWN.replace("changedAt === undefined)", "changedAt === undefined || changedAt < greetedAt)")],
@@ -144,6 +148,9 @@ const clean = () => {
 };
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => (clean(), process.exit(130)));
 
+/** A copy's text: what it imports from outside this package by a path from `src` (the library's files) is read from where that path leads from here. */
+const OUTSIDE = '"../../../CommonApi/';
+const fromHere = (text) => text.replaceAll(OUTSIDE, `"${path.resolve(here, "../../../CommonApi")}/`);
 const tag = (set, n) => `${set.name}-${String(n).padStart(3, "0")}`;
 let holes = 0;
 /** The tests no planted fault has turned red: a test that stays here shows nothing. */
@@ -161,8 +168,8 @@ try {
             // (Under `src`, where this package's own configuration of the tests looks for them.)
             const dir = path.join(scratch, "src", tag(set, n));
             mkdirSync(dir, { recursive: true });
-            writeFileSync(path.join(dir, set.model), model);
-            for (const file of [...set.beside, set.tests]) copyFileSync(path.join(here, file), path.join(dir, file));
+            writeFileSync(path.join(dir, set.model), fromHere(model));
+            for (const file of [...set.beside, set.tests]) writeFileSync(path.join(dir, file), fromHere(readFileSync(path.join(here, file), "utf8")));
         });
     }
     const report = path.join(scratch, "report.json");
