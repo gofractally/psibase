@@ -33,6 +33,9 @@ pub struct Node {
     pub requests: Vec<Value>,
     /// The oldest first, as the service keeps them.
     pub history: Vec<Value>,
+    /// The number of the account's newest entry, where a test's history
+    /// rows do not say it (`newestEntry` answers the greater of the two).
+    pub entry: u64,
 }
 
 /// A tie as the query service gives it: its figures are `favor_core`'s.
@@ -115,6 +118,19 @@ fn asked<'a>(query: &'a str, name: &str) -> Option<&'a str> {
     query.contains(&format!("{name} {{")).then_some("")
 }
 
+/// What the played host does when it is asked what accounts are called
+/// (`account_names`).
+#[derive(Default)]
+pub enum Naming {
+    /// It answers, in the order asked.
+    #[default]
+    Answers,
+    /// It has no such call: "no such method".
+    NoSuchCall,
+    /// The node could not be read: the call fails, with this (`kind: text`).
+    Fails(String),
+}
+
 #[derive(Default)]
 pub struct Host {
     pub store: Store,
@@ -134,10 +150,31 @@ pub struct Host {
     /// it goes. Otherwise the node answers it at once and its next block
     /// follows: the plugin is sent the service's events from then on.
     pub hold_subscriptions: bool,
-    /// What the host says hashed accounts are called, by number.
+    /// What the host says hashed accounts are called, by number. An
+    /// account that is not here has no stored spelling: the host answers
+    /// the text of its number, as the hosts do.
     pub names: BTreeMap<u64, String>,
+    /// What the host does when it is asked what accounts are called.
+    pub naming: Naming,
     /// Each time the plugin asked what accounts are called: the numbers.
     pub named: Vec<Vec<u64>>,
+    /// A read whose query has this text in it is not made: the host says
+    /// this failure of it (`kind: text`), as of a node it could not read.
+    pub failing: Vec<(String, String)>,
+    /// A read whose query has this text in it the service refuses: the
+    /// answer is this error, and no data.
+    pub refusing: Vec<(String, String)>,
+    /// The requests the plugin let go of before they ended (a
+    /// subscription it dropped), in order.
+    pub let_go: Vec<u64>,
+    /// The host does not say which block an answer of the node is of.
+    pub unstamped: bool,
+    /// The host does not say which block a transaction was applied in.
+    pub unstamped_applied: bool,
+    /// A read is not answered when it is made: what the node has then is
+    /// its answer, and `answer_reads` delivers it.
+    pub hold_reads: bool,
+    held_reads: Vec<(u64, Vec<u8>)>,
     /// Every other request to the host, by method.
     pub other: Vec<String>,
     replies: BTreeMap<u64, Envelope>,
@@ -167,6 +204,13 @@ impl Host {
         host
     }
 
+    /// Another account signs in, at the host: the plugin learns of it
+    /// where it next asks the host who is signed in.
+    pub fn signs_in(&mut self, user: &str) {
+        broker::login(plugin, user, "favor", "c0ffee");
+        self.serve();
+    }
+
     fn stamp(&self) -> Option<Stamp> {
         Some(Stamp {
             number: self.node.block,
@@ -174,10 +218,50 @@ impl Host {
         })
     }
 
+    /// What the host says a transaction applied in the node's block now
+    /// became.
+    fn applied_now(&self) -> Vec<u8> {
+        psio::to_pssz(&Applied {
+            id: "cd".repeat(32),
+            block: self.stamp().filter(|_| !self.unstamped_applied),
+        })
+    }
+
     fn answer(&self, query: &str) -> String {
+        if let Some((_, message)) = self.refusing.iter().find(|(has, _)| query.contains(has)) {
+            return json!({"data": null, "errors": [{"message": message}]}).to_string();
+        }
         let mut data = serde_json::Map::new();
         if let Some(args) = asked(query, "people") {
             data.insert("people".into(), connection(&self.node.ties, args));
+        }
+        // (One tie by its key: the row, or null where there is none.)
+        if let Some(args) = asked(query, "tie") {
+            let peer = args
+                .split("peer: \"")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .unwrap_or_else(|| panic!("the plugin read {query}"));
+            let unit: u64 = args
+                .split("unit: ")
+                .nth(1)
+                .and_then(|rest| rest.trim().parse().ok())
+                .unwrap_or_else(|| panic!("the plugin read {query}"));
+            let row = self.node.ties.iter().find(|row| {
+                row["peer"].as_str() == Some(peer) && row["unit"].as_u64() == Some(unit)
+            });
+            data.insert("tie".into(), row.cloned().unwrap_or(Value::Null));
+        }
+        // (The number of the account's newest entry, at this block.)
+        if query.contains("newestEntry") {
+            let listed = self
+                .node
+                .history
+                .iter()
+                .filter_map(|row| row["id"].as_u64())
+                .max()
+                .unwrap_or(0);
+            data.insert("newestEntry".into(), json!(self.node.entry.max(listed)));
         }
         if asked(query, "settings").is_some() {
             data.insert(
@@ -214,6 +298,10 @@ impl Host {
                     }
                     continue;
                 }
+                if envelope.to == HOST && envelope.method == CANCEL {
+                    self.let_go.push(psio::from_pssz(&envelope.body).unwrap());
+                    continue;
+                }
                 if envelope.to != HOST || envelope.request == 0 {
                     continue;
                 }
@@ -233,12 +321,25 @@ impl Host {
                     "read" => {
                         let a: args::read = psio::from_pssz(&envelope.body).unwrap();
                         let query = String::from_utf8(a.request.body.clone()).unwrap();
+                        if let Some((_, failure)) =
+                            self.failing.iter().find(|(has, _)| query.contains(has))
+                        {
+                            let failure = psio::to_pssz(failure);
+                            self.reads.push(query);
+                            broker::reply(plugin, envelope.request, ERROR, failure);
+                            continue;
+                        }
                         let answer = self.answer(&query);
                         self.reads.push(query);
-                        psio::to_pssz(&Stamped {
+                        let answer = psio::to_pssz(&Stamped {
                             body: answer.into_bytes(),
-                            block: self.stamp(),
-                        })
+                            block: self.stamp().filter(|_| !self.unstamped),
+                        });
+                        if self.hold_reads {
+                            self.held_reads.push((envelope.request, answer));
+                            continue;
+                        }
+                        answer
                     }
                     "submit" => {
                         let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
@@ -248,19 +349,33 @@ impl Host {
                             continue;
                         }
                         self.node.block += 1;
-                        psio::to_pssz(&Applied {
-                            id: "cd".repeat(32),
-                            block: self.stamp(),
-                        })
+                        self.applied_now()
                     }
                     "account_names" => {
                         let a: args::account_names = psio::from_pssz(&envelope.body).unwrap();
                         let names: Vec<String> = a
                             .numbers
                             .iter()
-                            .map(|number| self.names.get(number).cloned().unwrap_or_default())
+                            .map(|number| {
+                                self.names.get(number).cloned().unwrap_or_else(|| {
+                                    psibase_client_plugin::names::AccountNumber::new(*number).text()
+                                })
+                            })
                             .collect();
                         self.named.push(a.numbers);
+                        let failure = match &self.naming {
+                            Naming::Answers => None,
+                            Naming::NoSuchCall => Some(
+                                psibase_client_plugin::Error::unknown_method("account_names")
+                                    .message()
+                                    .to_string(),
+                            ),
+                            Naming::Fails(failure) => Some(failure.clone()),
+                        };
+                        if let Some(failure) = failure {
+                            broker::reply(plugin, envelope.request, ERROR, psio::to_pssz(&failure));
+                            continue;
+                        }
                         psio::to_pssz(&names)
                     }
                     "sleep" => {
@@ -270,28 +385,7 @@ impl Host {
                     "subscribe" => {
                         self.subscriptions.push(envelope.request);
                         if !self.hold_subscriptions {
-                            let block = self.node.block;
-                            for update in [
-                                Update {
-                                    block,
-                                    answer: Some(
-                                        br#"{"data":{"settings":{"routingReady":true}}}"#.to_vec(),
-                                    ),
-                                    events: vec![],
-                                },
-                                Update {
-                                    block: block + 1,
-                                    answer: None,
-                                    events: vec![],
-                                },
-                            ] {
-                                broker::reply(
-                                    plugin,
-                                    envelope.request,
-                                    NEXT,
-                                    psio::to_pssz(&update),
-                                );
-                            }
+                            self.answer_subscription(envelope.request);
                         }
                         continue;
                     }
@@ -306,15 +400,49 @@ impl Host {
         panic!("the plugin never came to rest");
     }
 
+    /// The node answers the subscription `request` at its block now, and
+    /// its next block follows: the service's events come from then on.
+    fn answer_subscription(&self, request: u64) {
+        let block = self.node.block;
+        for update in [
+            Update {
+                block,
+                answer: Some(br#"{"data":{"settings":{"routingReady":true}}}"#.to_vec()),
+                events: vec![],
+            },
+            Update {
+                block: block + 1,
+                answer: None,
+                events: vec![],
+            },
+        ] {
+            broker::reply(plugin, request, NEXT, psio::to_pssz(&update));
+        }
+    }
+
+    /// The newest subscription, which was held, is answered now: the
+    /// plugin is sent the service's events from the node's next block on.
+    pub fn follow(&mut self) {
+        let request = *self.subscriptions.last().expect("a subscription");
+        self.answer_subscription(request);
+        self.serve();
+    }
+
     /// The transactions that were held are applied, in the node's next block.
     pub fn applied(&mut self) {
         for request in std::mem::take(&mut self.held) {
             self.node.block += 1;
-            let body = psio::to_pssz(&Applied {
-                id: "cd".repeat(32),
-                block: self.stamp(),
-            });
+            let body = self.applied_now();
             broker::reply(plugin, request, OK, body);
+        }
+        self.serve();
+    }
+
+    /// The reads that were held are answered, each with what the node
+    /// had when it was made.
+    pub fn answer_reads(&mut self) {
+        for (request, answer) in std::mem::take(&mut self.held_reads) {
+            broker::reply(plugin, request, OK, answer);
         }
         self.serve();
     }
@@ -349,6 +477,13 @@ impl Host {
             ERROR,
             psio::to_pssz(&psibase_client_plugin::failure(kind, "as the host says it")),
         );
+        self.serve();
+    }
+
+    /// The newest subscription ends and the host says no reason.
+    pub fn end_subscription_unsaid(&mut self) {
+        let request = *self.subscriptions.last().expect("a subscription");
+        broker::reply(plugin, request, OK, Vec::new());
         self.serve();
     }
 

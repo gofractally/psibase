@@ -121,6 +121,11 @@ pub fn settings() -> String {
     format!("settings {{ {SETTINGS} }}")
 }
 
+/// The number of the account's newest history entry, as query text:
+/// asked IN THE SAME ANSWER as ties or history, it is the entry those are
+/// as of ([`the_newest_entry`]).
+pub const NEWEST_ENTRY: &str = "newestEntry";
+
 /// The history, the caller's page turned to the service's order.
 pub fn history(page: &Page) -> String {
     paged("history", &from_the_end(page), ENTRY)
@@ -412,6 +417,12 @@ pub fn people_of(data: &Value, block: u32) -> Result<Connection<api::Tie>> {
 
 pub fn the_tie(data: &Value) -> Result<Option<api::Tie>> {
     Ok(field::<Option<TieRow>>(data, "tie")?.map(tie_of))
+}
+
+/// The number of the account's newest history entry at the block of
+/// this answer (0: it has none).
+pub fn the_newest_entry(data: &Value) -> Result<u64> {
+    field::<u64>(data, NEWEST_ENTRY)
 }
 
 pub fn the_settings(data: &Value) -> Result<api::Settings> {

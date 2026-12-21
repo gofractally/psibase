@@ -17,11 +17,18 @@
 //!   settings: Settings
 //!   history(first: Int): History           # the newest first
 //!   requests: Requests
+//!   notFollowed: NotFollowed               # null: the chain is followed
 //! }
 //! ```
 //!
-//! All of it is THE SIGNED-IN ACCOUNT'S OWN, and this app's own views'
-//! alone: with nobody signed in every field fails with [`NOT_SIGNED_IN`].
+//! All of it but `notFollowed` is THE SIGNED-IN ACCOUNT'S OWN, and this
+//! app's own views' alone: with nobody signed in each of those fields
+//! fails with [`NOT_SIGNED_IN`].
+//!
+//! A FIELD THAT COULD NOT BE ANSWERED NOW (the node refused the read it
+//! needs, the host could not say what an account is called) fails with
+//! the words of that failure, and the query stays open: it is answered
+//! again when something it selects changes.
 //!
 //! WHERE AN ANSWER COMES FROM. The plugin holds the account's picture of
 //! Favor: read from the node once, when a query first selects it, and
@@ -30,7 +37,8 @@
 //! node is not asked again because time passed or to be sure.
 //!
 //! Each item says the block it is as of, whether the service's events are
-//! followed (`followed`), and `pending`: it includes something the person
+//! followed (`followed`; why not, where they are not, is the field
+//! `notFollowed`), and `pending`: it includes something the person
 //! did here that the chain has not yet said. What is pending is marked
 //! where it is (`pending` of a tie, a request, an entry, the settings).
 //! The next item replaces it: with the chain's word, or with what was
@@ -118,6 +126,21 @@ pub struct Tie {
     pub their_forwarding: bool,
     /// It includes something you did here that the chain has not yet said.
     pub pending: bool,
+}
+
+/// Why what you are answered does not follow the chain by itself now.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct NotFollowed {
+    /// The kind of the failure the subscription to the service's events
+    /// ended with, as the host named it: `lost` (the connection to the
+    /// node), `too-slow`, `reset` (the chain went another way), `no-place`
+    /// (the node follows no more subscribers now), or another. Empty
+    /// where no failure was said.
+    pub kind: String,
+    /// The failure's words.
+    pub text: String,
 }
 
 /// The people you have a tie with.
@@ -225,6 +248,12 @@ pub struct Requests {
     pub rows: Vec<Request>,
     /// You made more requests than are given here.
     pub more: bool,
+    /// The chain's own time these are as of, in seconds since 1970: the
+    /// time of the node's answer they were last read from (0: not read
+    /// yet). The chain's time now is this or later. A request whose
+    /// `expiresAt` is before it has run out; of the others this does not
+    /// say. It is the chain's, never a clock of the device.
+    pub chain_time: u32,
 }
 
 /// Your settings, and whether the network is set up.
