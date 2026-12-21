@@ -171,22 +171,25 @@ pub mod tables {
         psio::JsonText,
         psio::Serde,
     )]
+    /// A request somebody made: a row while it can still be used, or has
+    /// run out and was not withdrawn. It is DELETED when it is used
+    /// (`pay`) and when its owner withdraws it (`revoke_request`).
     pub struct Request {
-        /// Its name: the SHA-256 of its secret, as its 32 bytes.
-        #[primary_key]
-        pub hash: [u8; 32],
+        /// Whose it is. A request is kept under its owner and its name:
+        /// what another account makes under the same name is another row,
+        /// and takes nothing from this one.
         pub owner: AccountNumber,
+        /// Its name: the SHA-256 of its secret, as its 32 bytes.
+        pub hash: [u8; 32],
         pub unit: Unit,
         /// Zero permits any positive amount; otherwise payment must match exactly.
         pub amount: u64,
         pub expires_at: i64,
         pub payer: Option<AccountNumber>,
-        pub consumed: bool,
-        pub revoked: bool,
     }
     impl Request {
-        #[secondary_key(1)]
-        fn by_owner(&self) -> (AccountNumber, [u8; 32]) {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, [u8; 32]) {
             (self.owner, self.hash)
         }
     }

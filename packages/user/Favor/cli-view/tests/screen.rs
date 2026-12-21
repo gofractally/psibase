@@ -240,13 +240,11 @@ impl World {
                 })
             }
             "revoke_request" => {
+                // The chain deletes a withdrawn request: it is listed no more.
                 let hash = psio::from_pssz::<args::revoke_request>(b).unwrap().hash;
-                let request = self
-                    .requests
-                    .iter_mut()
-                    .find(|request| request.hash == hash)
-                    .expect("a request");
-                (request.revoked, request.secret) = (true, None);
+                let listed = self.requests.len();
+                self.requests.retain(|request| request.hash != hash);
+                assert_eq!(self.requests.len() + 1, listed, "a request");
                 ok(&done("Request revoked: it cannot be used any more."))
             }
             other => panic!("the view asked its plugin for {other}"),
@@ -965,6 +963,53 @@ fn a_return_tried_again_is_sent_under_the_same_reference() {
     assert_eq!(references(&w)[2], [2; 16]);
 }
 
+/// A request is listed while it can be used, and after it ran out until
+/// it is withdrawn: those are the two states there are (by the chain's
+/// time). One that ran out is withdrawn as any other, and is gone.
+#[test]
+fn a_request_that_ran_out_is_listed_until_it_is_withdrawn() {
+    let mut world = world();
+    let now = world.settings.server_time;
+    world.requests = vec![
+        api::Request {
+            hash: [0xa1; 32],
+            unit: PSI,
+            amount: 5 * P,
+            expires_at: now - 1,
+            ..Default::default()
+        },
+        api::Request {
+            hash: [0xb2; 32],
+            unit: PSI,
+            expires_at: now + 600,
+            from: "bob".into(),
+            ..Default::default()
+        },
+    ];
+    let mut w = world.open();
+    w.key("q");
+    assert_eq!(w.line("State"), "Request State Amount For Good until");
+    assert!(w
+        .line("a1a1a1a1a1a1")
+        .starts_with("> a1a1a1a1a1a1 ran out 5.00 PSI anybody"));
+    assert!(w
+        .line("b2b2b2b2b2b2")
+        .starts_with("b2b2b2b2b2b2 open any PSI @bob"));
+    w.key("v");
+    assert!(w
+        .flat()
+        .contains("Revoke request a1a1a1a1a1a1? It cannot be used any more. y: yes"));
+    w.key("y");
+    assert_eq!(
+        psio::from_pssz::<args::revoke_request>(&w.last("revoke_request").body)
+            .unwrap()
+            .hash,
+        [0xa1; 32]
+    );
+    assert!(!w.screen().contains("a1a1a1a1a1a1"), "{}", w.screen());
+    assert!(w.line("b2b2b2b2b2b2").starts_with("> b2b2b2b2b2b2 open"));
+}
+
 #[test]
 fn a_request_is_made_shown_with_its_secret_and_revoked() {
     let mut w = world().open();
@@ -1003,14 +1048,19 @@ fn a_request_is_made_shown_with_its_secret_and_revoked() {
         [0xc0; 32],
         "the request's name, as its bytes"
     );
-    assert!(w.line("c0c0c0c0c0c0").contains("revoked"));
+    // It is gone from the list (the chain deleted it), and its secret
+    // from the screen: there is no "revoked" row to show.
     assert!(w
         .screen()
         .contains("Request revoked: it cannot be used any more."));
+    assert!(!w.screen().contains("c0c0c0c0c0c0"), "{}", w.screen());
+    assert!(w.screen().contains("No requests yet. n makes one."));
+    assert!(!w.screen().contains(&"5e".repeat(32)), "{}", w.screen());
+    // With none on the list, v asks nothing.
+    w.asked.clear();
     w.key("v");
-    assert!(w
-        .screen()
-        .contains("Only a request that can still be used is revoked."));
+    w.key("y");
+    assert!(w.asked.iter().all(|asked| asked.method != "revoke_request"));
     // A number of days out of range is said before anything is asked.
     w.key("n");
     w.key("Up");

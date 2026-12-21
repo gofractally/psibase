@@ -184,7 +184,10 @@ mod service {
     }
 
     /// A request you made: somebody who holds its secret may record a
-    /// favor you showed them, once, until it runs out.
+    /// favor you showed them, once, until it runs out. It is listed while
+    /// it can still be used, and after it ran out until you withdraw it.
+    /// One that was used or withdrawn is not listed: its row is deleted
+    /// (what is left of a used one is the favor's entry in `history`).
     #[derive(psio::GraphqlObject)]
     pub struct Request {
         /// Its name: the SHA-256 of its secret, as its 32 bytes.
@@ -193,12 +196,11 @@ mod service {
         pub unit: u16,
         /// In the unit's smallest steps; 0: any amount.
         pub amount: u64,
-        /// Seconds since 1970.
+        /// When it runs out: seconds since 1970. Past `settings`'
+        /// `serverTime`, it opens nothing any more.
         pub expires_at: u32,
         /// The one account it is for; none: whoever holds the secret.
         pub from: Option<String>,
-        pub used: bool,
-        pub revoked: bool,
     }
 
     #[derive(psio::GraphqlObject)]
@@ -391,7 +393,7 @@ mod service {
             else {
                 return Ok(nothing(&asked));
             };
-            let index = Requests::with_service(favor::SERVICE).get_index_by_owner();
+            let index = Requests::with_service(favor::SERVICE).get_index_pk();
             let keyed = |request: favor::Request| (request.hash, request);
             let rows = if asked.from_end {
                 taken(index.range(range).rev().map(keyed), asked.limit, true)
@@ -405,8 +407,6 @@ mod service {
                     amount: request.amount,
                     expires_at: seconds(request.expires_at),
                     from: request.payer.map(account_name).transpose()?,
-                    used: request.consumed,
-                    revoked: request.revoked,
                 })
             };
             Ok(connection(

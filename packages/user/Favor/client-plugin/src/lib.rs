@@ -124,8 +124,7 @@ fn plain(error: Error) -> Error {
         ("Account does not exist", "There is no such account."),
         ("Choose someone other than yourself", "Choose somebody other than yourself."),
         ("request already exists", "That request exists already. Try again."),
-        ("request not found", "There is no such request."),
-        ("belongs to someone else", "That request is somebody else's."),
+        ("request not found", "You have no such request: it may have been used or withdrawn already."),
         ("Choose an expiry within 30 days", "A request is good for at most 30 days."),
     ] {
         if text.contains(has) {
@@ -359,7 +358,7 @@ impl ApiHandler for Plugin {
             let Some(row) = kept.get(&request.hash).await? else {
                 continue;
             };
-            if request.used || request.revoked || u64::from(request.expires_at) < now {
+            if u64::from(request.expires_at) < now {
                 // A secret that opens nothing any more is not kept.
                 kept.erase(&request.hash).await?;
             } else {

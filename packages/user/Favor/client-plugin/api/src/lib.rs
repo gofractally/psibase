@@ -175,7 +175,11 @@ pub struct Entry {
 }
 
 /// A request you made: whoever holds its secret may record a favor you
-/// showed them against it, once, until it runs out.
+/// showed them against it, once, until it runs out. It is listed while it
+/// can be used, and after it ran out until you withdraw it
+/// (`revoke_request`). One that was used or withdrawn is on no list any
+/// more: the chain deletes it. What is left of a used one is the favor's
+/// entry in `history`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Request {
     /// Its name: the SHA-256 of its secret, as its 32 bytes. (A view
@@ -186,12 +190,11 @@ pub struct Request {
     pub unit: u16,
     /// In the unit's smallest steps; 0: any amount.
     pub amount: u64,
-    /// Seconds since 1970.
+    /// When it runs out: seconds since 1970, by the chain's time
+    /// (`Settings::server_time`). Past it the request opens nothing.
     pub expires_at: u32,
     /// The one account it is for; empty: whoever holds the secret.
     pub from: String,
-    pub used: bool,
-    pub revoked: bool,
     /// Its secret (32 bytes), if THIS DEVICE made it and it can still be
     /// used; none otherwise. What the other person is given (`quote`'s
     /// `request_secret`).

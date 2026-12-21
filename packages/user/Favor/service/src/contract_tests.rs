@@ -1046,10 +1046,13 @@ fn request_validation_owner_authorization_and_receiving_settings() {
         vec![create(hash, USD, S, expiry, None)],
         "Payment request already exists",
     );
+    // A request is withdrawn by its owner only: the name is looked up
+    // under the sender, and A has none under it.
     f.reject(
         vec![Wrapper::pack_from(A).revoke_request(hash)],
-        "This payment request belongs to someone else",
+        "Payment request not found",
     );
+    assert!(f.stored_request(C, &hash).is_some());
     f.reject(
         vec![Wrapper::pack_from(C).revoke_request([0; 32])],
         "Payment request not found",
@@ -1066,16 +1069,13 @@ fn request_validation_owner_authorization_and_receiving_settings() {
     f.unavailable(A, C, USD, S, "needs-request", None);
     f.ok(vec![Wrapper::pack_from(C).set_receiving(false)]);
     f.preview(A, C, S, "open-receive", None);
-    // Revocation is idempotent, owned by C, and does not erase the request.
+    // Withdrawing is C's, and deletes the request: a second withdrawal
+    // finds none.
     f.ok(vec![Wrapper::pack_from(C).revoke_request(hash)]);
-    f.ok(vec![Wrapper::pack_from(C).revoke_request(hash)]);
-    assert!(
-        f.chain
-            .open::<Request, Requests>()
-            .get_index_pk()
-            .get(&hash)
-            .unwrap()
-            .revoked
+    assert!(f.stored_request(C, &hash).is_none());
+    f.reject(
+        vec![Wrapper::pack_from(C).revoke_request(hash)],
+        "Payment request not found",
     );
 }
 
@@ -1136,8 +1136,9 @@ fn fixed_flexible_and_restricted_requests_are_checked_in_query_and_payment() {
     f.unavailable(A, C, USD, 2 * S, "used-invoice", Some(&secret));
     let mut replay = q.clone();
     replay.reference = refer("invoice-pay2");
-    // Re-sealing with the test-only master key reaches the consumed-request check,
-    // rather than failing on the original reference or envelope authentication.
+    // Re-sealing with the test-only master key reaches the request's check
+    // (the request was used, so its row is gone), rather than failing on the
+    // original reference or envelope authentication.
     let e = Envelope::parse(&q.encoded_route).unwrap();
     let mut c = e.context.clone();
     c.reference = replay.reference;
@@ -1154,14 +1155,10 @@ fn fixed_flexible_and_restricted_requests_are_checked_in_query_and_payment() {
     let flexible = f.request(C, 3, 0, None, 3600);
     let q = f.preview(D, C, 1, "flexible-001", Some(&flexible));
     f.ok(vec![q.action(D)]);
-    assert!(
-        f.chain
-            .open::<Request, Requests>()
-            .get_index_pk()
-            .get(&crypto::secret_hash(&flexible))
-            .unwrap()
-            .consumed
-    );
+    // Used: its row is gone.
+    assert!(f
+        .stored_request(C, &crypto::secret_hash(&flexible))
+        .is_none());
 }
 
 #[test]
@@ -1181,16 +1178,133 @@ fn policy_changes_revocation_and_request_expiry_invalidate_issued_routes() {
     let secret = f.request(C, 5, S, None, 10);
     let q = f.preview(A, C, S, "expired-inv1", Some(&secret));
     let env = Envelope::parse(&q.encoded_route).unwrap();
-    let request = f
-        .chain
-        .open::<Request, Requests>()
-        .get_index_pk()
-        .get(&crypto::secret_hash(&secret))
-        .unwrap();
+    let request = f.stored_request(C, &crypto::secret_hash(&secret)).unwrap();
     assert_eq!(env.context.expires_at, request.expires_at);
     f.chain.start_block_after(Seconds::from_ticks(11).into());
     f.reject(vec![q.action(A)], INVALID);
     f.unavailable(A, C, USD, S, "expired-query", Some(&secret));
+}
+
+impl Fixture {
+    /// The request `owner` made under `name`, as it is stored; none if
+    /// there is none.
+    fn stored_request(&self, owner: AccountNumber, name: &[u8; 32]) -> Option<Request> {
+        self.chain
+            .open::<Request, Requests>()
+            .get_index_pk()
+            .get(&(owner, *name))
+    }
+    /// The names of the requests the query lists for `owner`.
+    fn listed_requests(&self, owner: AccountNumber) -> Vec<Value> {
+        self.field(owner, "{requests(first:50){nodes{hash}}}", "requests")["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| node["hash"].clone())
+            .collect()
+    }
+}
+
+/// A request is its owner's, and is kept under (owner, name). A name is
+/// public once its `create_request` is on its way; somebody who copies it
+/// and creates it first takes nothing from the owner: the owner's own
+/// `create_request` still succeeds, its secret still opens a quote on the
+/// owner's terms, and the other's row opens nothing for the owner's payer.
+#[test]
+fn a_request_is_kept_under_its_owner_and_another_accounts_same_name_takes_nothing_from_it() {
+    let f = Fixture::new();
+    f.network();
+    f.line(D, A, 100 * S, 0, true);
+    let secret = [9; 32];
+    let name = crypto::secret_hash(&secret);
+    let create = |who, amount: u64, payer| {
+        Wrapper::pack_from(who).create_request(name, USD, amount, f.time() + 3600, payer)
+    };
+    // D copies the name and creates it first, on terms of its own.
+    f.ok(vec![create(D, S, None)]);
+    // C's own request under that name is made all the same,
+    f.ok(vec![create(C, 2 * S, Some(A))]);
+    // and is refused only where C already has it.
+    f.reject(
+        vec![create(C, 3 * S, None)],
+        "Payment request already exists",
+    );
+    assert_eq!(f.stored_request(C, &name).unwrap().amount, 2 * S);
+    assert_eq!(f.stored_request(D, &name).unwrap().amount, S);
+    // Each is listed its own, and only its own.
+    assert_eq!(f.listed_requests(C), [json!(name)]);
+    assert_eq!(f.listed_requests(D), [json!(name)]);
+    assert!(f.listed_requests(A).is_empty());
+    // C's secret opens a quote on C's terms for C's payer. D's row opens
+    // nothing for it: what D's row says (any payer, S) is not asked.
+    f.unavailable(A, C, USD, S, "not-ds-terms-1", Some(&secret));
+    f.unavailable(B, C, USD, 2 * S, "not-ds-payer-1", Some(&secret));
+    let q = f.preview(A, C, 2 * S, "own-request-01", Some(&secret));
+    // Each withdraws its own, and only its own: D's leaves C's as it was,
+    f.ok(vec![Wrapper::pack_from(D).revoke_request(name)]);
+    assert!(f.stored_request(D, &name).is_none());
+    assert_eq!(f.stored_request(C, &name).unwrap().amount, 2 * S);
+    // and one who has none under the name has none to withdraw.
+    f.reject(
+        vec![Wrapper::pack_from(A).revoke_request(name)],
+        "Payment request not found",
+    );
+    f.ok(vec![q.action(A)]);
+    assert_eq!(f.in_favor(C, B), 2 * S as i64);
+}
+
+/// A request's row is there while the request can be used, or has run out
+/// and was not withdrawn. Used (in `pay`) or withdrawn, the row is
+/// DELETED: what is left of a used one is the history entry of the favor.
+/// One that ran out stays until its owner withdraws it.
+#[test]
+fn a_request_is_deleted_when_it_is_used_and_when_it_is_withdrawn() {
+    let f = Fixture::new();
+    f.network();
+    let used = f.request(C, 11, S, None, 3600);
+    let withdrawn = f.request(C, 12, S, None, 3600);
+    let ran_out = f.request(C, 13, S, None, 10);
+    let name = |secret: &[u8; 32]| crypto::secret_hash(secret);
+    let withdraw = |secret: &[u8; 32]| Wrapper::pack_from(C).revoke_request(name(secret));
+    assert_eq!(f.listed_requests(C).len(), 3);
+
+    // Used: the row goes with the `pay` that used it.
+    let q = f.preview(A, C, S, "used-request-1", Some(&used));
+    f.ok(vec![q.action(A)]);
+    assert!(f.stored_request(C, &name(&used)).is_none());
+    f.unavailable(A, C, USD, S, "used-request-2", Some(&used));
+    // There is nothing of it left to withdraw.
+    f.reject(vec![withdraw(&used)], "Payment request not found");
+
+    // Withdrawn: the row goes with the withdrawal; a quote made before it
+    // is refused when it is applied, and a second withdrawal finds none.
+    let q = f.preview(A, C, S, "withdrawn-001", Some(&withdrawn));
+    f.ok(vec![withdraw(&withdrawn)]);
+    assert!(f.stored_request(C, &name(&withdrawn)).is_none());
+    f.reject(vec![q.action(A)], INVALID);
+    f.unavailable(A, C, USD, S, "withdrawn-002", Some(&withdrawn));
+    f.reject(vec![withdraw(&withdrawn)], "Payment request not found");
+
+    // Run out: it opens nothing, and its row stays until C withdraws it.
+    f.chain.start_block_after(Seconds::from_ticks(11).into());
+    f.unavailable(A, C, USD, S, "ran-out-00001", Some(&ran_out));
+    assert!(f.stored_request(C, &name(&ran_out)).is_some());
+    assert_eq!(f.listed_requests(C), [json!(name(&ran_out))]);
+    f.ok(vec![withdraw(&ran_out)]);
+    assert!(f.stored_request(C, &name(&ran_out)).is_none());
+    assert!(f.listed_requests(C).is_empty());
+    assert_eq!(
+        f.chain
+            .open::<Request, Requests>()
+            .get_index_pk()
+            .iter()
+            .count(),
+        0
+    );
+
+    // What is left of the used one is the favor's entry in both histories.
+    assert_eq!(f.told(A), [(SHOWN_TO_YOU, "carol".to_string(), S)]);
+    assert_eq!(f.told(C), [(SHOWN_BY_YOU, "alice".to_string(), S)]);
 }
 
 #[test]
@@ -2221,7 +2335,10 @@ fn only_the_signed_in_account_is_answered_and_only_about_itself() {
     assert_eq!(out["data"]["people"]["nodes"], json!([{"peer": "bob"}]));
     assert_eq!(out["data"]["history"]["nodes"], json!([]));
     // A itself.
-    let mine = f.query(Some(A), "{people{nodes{peer}} history{nodes{id kind peer}} requests{nodes{hash from used revoked}}}");
+    let mine = f.query(
+        Some(A),
+        "{people{nodes{peer}} history{nodes{id kind peer}} requests{nodes{hash from}}}",
+    );
     let mut peers: Vec<&str> = mine["data"]["people"]["nodes"]
         .as_array()
         .unwrap()
@@ -2236,7 +2353,7 @@ fn only_the_signed_in_account_is_answered_and_only_about_itself() {
     );
     assert_eq!(
         mine["data"]["requests"]["nodes"],
-        json!([{"hash": crypto::secret_hash(&secret), "from": null, "used": false, "revoked": false}])
+        json!([{"hash": crypto::secret_hash(&secret), "from": null}])
     );
 
     // No field takes an account to answer about: the schema has no such argument.
@@ -2959,8 +3076,6 @@ fn the_client_plugins_queries_are_answered_and_read() {
             request.unit,
             request.amount,
             request.from.as_str(),
-            request.used,
-            request.revoked,
             request.secret
         ),
         (
@@ -2968,8 +3083,6 @@ fn the_client_plugins_queries_are_answered_and_read() {
             USD.0,
             25 * S / 10,
             "bob",
-            false,
-            false,
             None
         )
     );

@@ -60,6 +60,11 @@ pub fn request_only(user: AccountNumber) -> bool {
         .get(&user)
         .is_some_and(|p| p.request_only)
 }
+/// The request of `payee`'s that a favor is to be recorded against, if
+/// one is named: `payee`'s own row under that name, and no other
+/// account's. A name `payee` has no request under opens nothing (it was
+/// never made, or it was used or withdrawn: the row is deleted then), and
+/// neither does one that has run out or whose terms are not these.
 pub fn check_request(
     hash: Option<&[u8; crypto::HASH]>,
     payee: AccountNumber,
@@ -77,12 +82,9 @@ pub fn check_request(
     };
     let r = Requests::with_service(Wrapper::SERVICE)
         .get_index_pk()
-        .get(hash)
+        .get(&(payee, *hash))
         .ok_or(INVALID)?;
-    if r.owner != payee
-        || r.unit != unit
-        || r.consumed
-        || r.revoked
+    if r.unit != unit
         || r.expires_at < time
         || (r.amount != 0 && r.amount != amount)
         || r.payer.is_some_and(|p| p != payer)
@@ -429,6 +431,11 @@ pub mod service {
     }
     /// `hash`: the request's name, the SHA-256 of a secret its maker
     /// keeps (32 bytes). `amount` in the unit's smallest steps; 0: any amount.
+    ///
+    /// The request is the sender's, kept under (sender, name): it is
+    /// refused only where the SENDER has a request under that name
+    /// already. What another account made under the same name is that
+    /// account's, and is not looked at.
     #[action]
     fn create_request(
         hash: RequestName,
@@ -446,38 +453,35 @@ pub mod service {
         if let Some(p) = payer {
             peer(p);
         }
+        let owner = get_sender();
         let table = Requests::read_write();
         assert!(
-            table.get_index_pk().get(&hash).is_none(),
+            table.get_index_pk().get(&(owner, hash)).is_none(),
             "Payment request already exists"
         );
         table
             .put(&Request {
+                owner,
                 hash,
-                owner: get_sender(),
                 unit,
                 amount,
                 expires_at,
                 payer,
-                consumed: false,
-                revoked: false,
             })
             .unwrap();
     }
+    /// The sender withdraws its own request of this name: the row is
+    /// deleted. One the sender does not have (never made, used, or
+    /// withdrawn already) is refused with "Payment request not found". A
+    /// request that ran out stays until its owner withdraws it so.
     #[action]
     fn revoke_request(hash: RequestName) {
         let table = Requests::read_write();
-        let mut r = table
+        let r = table
             .get_index_pk()
-            .get(&hash)
+            .get(&(get_sender(), hash))
             .expect("Payment request not found");
-        assert_eq!(
-            r.owner,
-            get_sender(),
-            "This payment request belongs to someone else"
-        );
-        r.revoked = true;
-        table.put(&r).unwrap();
+        table.remove(&r);
     }
     /// The complete encoded route is an action argument. Objective execution
     /// authenticates and checks only its rows; search is subjective query work.
@@ -584,9 +588,10 @@ pub mod service {
                 })
                 .unwrap();
         }
-        if let Some(mut r) = invoice {
-            r.consumed = true;
-            Requests::read_write().put(&r).unwrap();
+        // A request is used once: its row goes with the favor recorded
+        // against it. What is left of it is this favor's entry.
+        if let Some(r) = invoice {
+            Requests::read_write().remove(&r);
         }
         Payments::read_write()
             .put(&Payment {

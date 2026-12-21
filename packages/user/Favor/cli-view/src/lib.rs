@@ -337,12 +337,11 @@ pub fn kept_on_the_way(entry: &api::Entry, units: &Units) -> String {
     }
 }
 
+/// A request that is listed can be used ("open") or has run out, by the
+/// chain's time (`now`; 0: not known yet). One that was used or withdrawn
+/// is not listed at all: the chain deletes it.
 fn state_of(request: &api::Request, now: u32) -> &'static str {
-    if request.revoked {
-        "revoked"
-    } else if request.used {
-        "used"
-    } else if now != 0 && request.expires_at < now {
+    if now != 0 && request.expires_at < now {
         "ran out"
     } else {
         "open"
@@ -684,6 +683,15 @@ async fn load_requests(more: bool) {
                 .extend(read.edges.into_iter().map(|edge| edge.node));
             ui.chosen_request = ui.chosen_request.min(ui.requests.len().saturating_sub(1));
             ui.loaded = true;
+            // A request made here that is not on the whole list was used
+            // or withdrawn: its secret opens nothing, and is not shown.
+            if ui.more_requests.is_none()
+                && ui.made.as_ref().is_some_and(|made| {
+                    !ui.requests.iter().any(|request| request.hash == made.hash)
+                })
+            {
+                ui.made = None;
+            }
         }),
         Err(error) => say(Err(error)),
     }
@@ -932,6 +940,12 @@ async fn confirmed(what: Confirm) {
         }
         Confirm::Revoke(hash) => match command().revoke_request(hash).await {
             Ok(done) => {
+                // It is gone, and so is its secret from this screen.
+                with(|ui| {
+                    if ui.made.as_ref().is_some_and(|made| made.hash == hash) {
+                        ui.made = None;
+                    }
+                });
                 load_requests(false).await;
                 say(Ok(done.text));
             }
@@ -1062,14 +1076,15 @@ impl ViewHandler for View {
                 "m" => load_requests(true).await,
                 "r" => load_requests(false).await,
                 "v" => match with(|ui| ui.requests.get(ui.chosen_request).cloned()) {
-                    Some(request) if !request.used && !request.revoked => {
+                    // Any request on the list is withdrawn so: one that
+                    // can be used, and one that ran out and is only in the way.
+                    Some(request) => {
                         with(|ui| ui.confirm = Some(Confirm::Revoke(request.hash)));
                         say(Ok(format!(
                             "Revoke request {}? It cannot be used any more. y: yes",
                             short(&request.hash)
                         )));
                     }
-                    Some(_) => refuse("Only a request that can still be used is revoked."),
                     None => {}
                 },
                 _ => {}

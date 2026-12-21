@@ -86,7 +86,7 @@ pub fn newest_first<T>(mut page: Connection<T>) -> Connection<T> {
 
 pub const TIE: &str = "peer unit shownToYou shownByYou youExtend theyExtend canFlowToYou canFlowToThem yourFeePpm theirFeePpm yourForwarding theirForwarding";
 pub const ENTRY: &str = "id kind unit peer amount from to received sent earned memo time";
-pub const REQUEST: &str = "hash unit amount expiresAt from used revoked";
+pub const REQUEST: &str = "hash unit amount expiresAt from";
 pub const SETTINGS: &str = "requestOnly routingReady serverTime";
 pub const QUOTE: &str = "payee unit amount fee total expiresAt reference encodedRoute";
 
@@ -338,8 +338,6 @@ pub struct RequestRow {
     amount: u64,
     expires_at: u32,
     from: Option<String>,
-    used: bool,
-    revoked: bool,
 }
 
 /// The request, without what only this device knows (its secret).
@@ -350,8 +348,6 @@ pub fn request_of(row: RequestRow) -> api::Request {
         amount: row.amount,
         expires_at: row.expires_at,
         from: row.from.unwrap_or_default(),
-        used: row.used,
-        revoked: row.revoked,
         secret: None,
     }
 }

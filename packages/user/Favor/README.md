@@ -161,8 +161,8 @@ real invite service passed need an `InviteService` package built with that
 | `pay(payee, unit, amount, max_total, encoded_route, reference, memo)` | you | Records a favor `payee` showed you, along the way a quote sealed. |
 | `settle(peer, unit, amount, nonce)` | you | Records that `peer` returned some of the favors you have shown them. |
 | `set_receiving(request_only)` | you | Whether a favor you showed somebody is recorded only against a request of yours. |
-| `create_request(hash, unit, amount, expires_at, payer)` | you | A request: whoever holds its secret may record a favor you showed them, once. |
-| `revoke_request(hash)` | you | Ends a request. |
+| `create_request(hash, unit, amount, expires_at, payer)` | you | A request of yours: whoever holds its secret may record a favor you showed them, once. Refused only where YOU have a request of that name already. |
+| `revoke_request(hash)` | you | Withdraws your request of that name: its row is deleted. |
 | `invite_favor(newcomer, inviter, amount)` | the invite service | An invite's favor, in `PSI`. |
 | `rotate_key(secret)` | the account `favor` | Provisions the key quotes are sealed with. |
 
@@ -184,12 +184,31 @@ way is (see "Finding a way").
 #### A request's name
 
 A request is named by the SHA-256 of its secret: `hash`, 32 BYTES, in
-`create_request` and `revoke_request`, as the key of the `Requests` table and
-of its by-owner index, and in the sealed envelope. Its secret is 32 bytes of
-the host's randomness, which the maker's client plugin makes and keeps on the
-device; the chain never has it. Neither is text anywhere: the service reads
-no hex, and only a view writes a name or a secret as hex digits, for a person
-to read or to hand to somebody.
+`create_request` and `revoke_request` and in the sealed envelope. Its secret
+is 32 bytes of the host's randomness, which the maker's client plugin makes
+and keeps on the device; the chain never has it. Neither is text anywhere:
+the service reads no hex, and only a view writes a name or a secret as hex
+digits, for a person to read or to hand to somebody.
+
+#### Whose a request is, and how long its row lasts
+
+`Requests` is keyed by (owner, name). A request is its owner's: `pay` and a
+quote look a name up under the PAYEE, `revoke_request` under the sender, and
+`create_request` refuses a name only where the sender has it already. A name
+is public from the moment its `create_request` is on its way, so anybody can
+make a request of their own under it first; that is their row, under their
+account, and it takes nothing from the owner's: the owner's `create_request`
+still succeeds, its secret opens a quote on the owner's terms, and the other
+row opens nothing for a favor the owner showed.
+
+A request's row is DELETED when it is used (by the `pay` that records a favor
+against it) and when its owner withdraws it (`revoke_request`). No row says
+"used" or "withdrawn": what is left of a used request is the favor's entry in
+both histories. A request that RAN OUT opens nothing, and its row STAYS until
+its owner withdraws it: nothing but an action deletes a row, and no action is
+sent for somebody. Once a row is gone its owner may make a request of the
+same name again (with the same secret, which whoever was given it still
+holds); the client plugin never does, it makes a new secret each time.
 
 #### A receipt's kind
 
@@ -254,7 +273,7 @@ another service's proxy is answered as nobody.
 | `tie(peer, unit)` | One tie, or null. |
 | `settings` | `requestOnly`, `routingReady`, `serverTime`. |
 | `history(first, last, before, after)` | What was recorded for you, oldest first. |
-| `requests(first, last, before, after)` | The requests you made, by name (`hash`, 32 bytes). |
+| `requests(first, last, before, after)` | Your requests that are still there (usable, or run out and not withdrawn), by name (`hash`, 32 bytes): `hash`, `unit`, `amount`, `expiresAt`, `from`. |
 | `quote(payee, unit, amount, reference, requestSecret)` | A sealed way to record a favor. `reference` is 16 bytes and `requestSecret` 32: bytes, as an entry's `kind` is a number. |
 
 A `unit` is its code and an amount a whole number in every argument and
@@ -400,10 +419,15 @@ where it is not zero). An invite's entry (6, 7) has no note.
 {
   "hash": <32 bytes>,
   "unit": 840, "amount": 500, "expires_at": 1796864400,
-  "from": "", "used": false, "revoked": false,
+  "from": "",
   "secret": <32 bytes, or null>
 }
 ```
+
+A request is listed while it can be used, and after it ran out (its
+`expires_at` is behind `settings`' `server_time`) until it is withdrawn. One
+that was used or withdrawn is on no list: the chain deletes it, and what is
+left of a used one is the favor's entry in `history`.
 
 `hash` is the request's name and `secret` its secret: 32 bytes each, in the
 form the host gives a page bytes, never text of the plugin's making. A view
@@ -463,7 +487,11 @@ except for `record_return`).
   (`reference()`). The same reference records once: a second try is
   refused, and nothing is recorded twice.
 - `set_receiving({"request_only": true})`.
-- `revoke_request({"hash": <32 bytes>})`: the request of this name.
+- `revoke_request({"hash": <32 bytes>})`: withdraws your request of this
+  name, one that can still be used or one that ran out. The chain deletes
+  it. One that is not there any more (used, or withdrawn already) is refused
+  with "You have no such request: it may have been used or withdrawn
+  already."
 - `create_request({"unit": 840, "amount": 500, "valid_seconds": 3600, "from": ""})`
   → `Made`. `valid_seconds` is at most 30 days. The plugin makes the secret
   (32 bytes of the host's randomness), keeps it on this device and puts only
@@ -501,6 +529,11 @@ file. It is a view of the client plugin and nothing else.
 | A quote | `y` record it; Esc back |
 
 Lists are read 25 rows at a time.
+
+The Requests screen lists the requests that are still there, each "open" or
+"ran out" by the chain's time. A used or withdrawn request is not listed
+(the chain deletes it; a used one's trace is the favor in History), and `v`
+withdraws whichever is chosen, open or run out.
 
 The form for good will opens on your side of the tie as it stands. Where
 your side is not yet set (the other one made the tie: `side_is_set` of
