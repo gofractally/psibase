@@ -2,15 +2,19 @@
 // ever sent back to be fixed. The preview under the fields says what the
 // order would do now: what fills, where the rest rests (the grid price back
 // from what was typed), what is returned. Refusals are the service's own,
-// shown in a person's words.
-import { useEffect, useMemo, useRef, useState } from "react";
+// shown in a person's words: while an order would be refused now the button
+// is off and says why itself, before any press.
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Balance, Level, MarginBalance, Market, Mode, OrderInput, OrderKind, Price, Quote, Ratio, Side } from "../hooks";
-import { clean, fieldText, parseAmount, pct, stamp, typedStamp, typedTime } from "../lib/num";
+import { clean, fieldText, parseAmount, pct, shortStamp, stamp, typedStamp, typedTime } from "../lib/num";
 import { quoteCeil, quoteFloor, withinReach } from "../lib/price";
 import { first } from "../lib/history";
-import { useLive } from "../lib/use";
+import { unreadSaid } from "../lib/failure";
+import { useKept, useLive } from "../lib/use";
 import { type Pending, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, stopWords, tokenLabel, usePage, words } from "../view";
+import { Answer, type Answered, calmly, useUnread } from "./answer";
+import { Tok } from "./token";
 
 type OrderType = "limit" | "market" | "stop";
 const MAX_ORDERS = 256;
@@ -43,7 +47,7 @@ export function OrderForm(props: {
 }) {
     const { market, book, mode } = props; // prettier-ignore
     const page = usePage(), { hooks, features, settings } = page, px = prices(market); // prettier-ignore
-    const base = tokenLabel(market.base, page.markets), quote = tokenLabel(market.quote, page.markets); // prettier-ignore
+    const base = tokenLabel(market.base, page.markets, market), quote = tokenLabel(market.quote, page.markets, market); // prettier-ignore
     const [side, setSide] = useState<Side>("BUY");
     const [type, setType] = useState<OrderType>("limit");
     const [price, setPrice] = useState("");
@@ -55,8 +59,10 @@ export function OrderForm(props: {
     const [kind, setKind] = useState<OrderKind>("STANDARD");
     const [info, setInfo] = useState(false);
     const [expires, setExpires] = useState(settings.default_expiry === null ? "none" : String(settings.default_expiry));
+    /** The Advanced fold is open: the person's choice for this visit to the market (kept nowhere). */
+    const [adv, setAdv] = useState(false);
     const [expAt, setExpAt] = useState("");
-    const [msg, setMsg] = useState("");
+    const [msg, setMsg] = useState<Answered>("");
     const [busy, setBusy] = useState(false);
     const nextKey = useRef(1);
     const buy = side === "BUY", mg = mode === "MARGIN", sharesMarket = page.markets.some((m) => m.share_token === market.base.id); // prettier-ignore
@@ -73,7 +79,7 @@ export function OrderForm(props: {
     const known = book.length > 0;
     useEffect(() => {
         typed.current = false;
-        setAmount(""); setTotal(""); setMsg(""); setWorstTyped(false); // prettier-ignore
+        setAmount(""); setTotal(""); setMsg(""); setWorstTyped(false); setAdv(false); // prettier-ignore
     }, [market.id]);
     useEffect(() => {
         if (typed.current) return;
@@ -91,6 +97,16 @@ export function OrderForm(props: {
         if (a) setTotal(totalField(a * v));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [props.picked?.n]);
+    // The (i)'s note is closed by a press anywhere else. (Not every browser gives a pressed button the focus: that the
+    // (i) loses it is not enough, and the note would stay over the fold's line.)
+    useEffect(() => {
+        if (!info) return;
+        const close = (e: Event) => {
+            if (!(e.target instanceof Element && e.target.closest("#kindinfo"))) setInfo(false);
+        };
+        document.addEventListener("pointerdown", close);
+        return () => document.removeEventListener("pointerdown", close);
+    }, [info]);
     // Margin is not for a market on pool shares; a stop is the Spot account's.
     useEffect(() => {
         if (mg && type === "stop") setType("limit");
@@ -100,7 +116,8 @@ export function OrderForm(props: {
 
     // ---- what was typed, as the plugin reads it
     const amount = parseAmount(amountText, px.bp);
-    const parsed = useLive(`pp:${market.id}:${side}:${price}`, type !== "market" && price ? () => hooks.parse_price(market.id, side, price) : null) ?? null;
+    // (A reading of a price: undefined while the plugin has not answered; null: it answered that this is no price.)
+    const parsed = useLive(`pp:${market.id}:${side}:${price}`, type !== "market" && price ? () => hooks.parse_price(market.id, side, price) : null);
     // a market order's worst price: from what is offered now, unless the person typed one
     const autoWorst = useMemo(() => {
         const ref = bestNumber(buy ? "SELL" : "BUY") || px.last;
@@ -109,13 +126,16 @@ export function OrderForm(props: {
     }, [book, buy, px.last, settings.tolerance]);
     // (a field the person has emptied stays empty for them to type in; until they have, the order goes by the price worked out)
     const worstShown = worstTyped ? worst : autoWorst, worstText = worstShown || autoWorst; // prettier-ignore
-    const worstParsed = useLive(`pw:${market.id}:${side}:${worstText}`, type === "market" && worstText ? () => hooks.parse_price(market.id, side, worstText) : null) ?? null;
+    const worstParsed = useLive(`pw:${market.id}:${side}:${worstText}`, type === "market" && worstText ? () => hooks.parse_price(market.id, side, worstText) : null);
 
     const limit: Ratio | null = type === "market" ? (worstParsed?.limit ?? null) : (parsed?.limit ?? null);
     const expiry = () => expiryTime(expires, expAt, hooks.now());
     const order: OrderInput | null = limit && type !== "stop" ? { market: market.id, mode, side, amount, limit, kind: type === "market" ? "STANDARD" : kind, expires: null, auto: true } : null;
     const atLeast = type === "market" ? (whole ? amount : 0n) : null;
     const q = useLive(`q:${key(order)}:${atLeast}`, order ? () => hooks.quote(order, atLeast) : null);
+    // (A reading that refuses says why, and not what the order would have done. How much there is inside the worst price,
+    // where the whole of the order is not there, is the reading of the same order filled as far as it goes.)
+    const part = useLive(`qp:${key(order)}`, order && q?.refused === "filled too little" ? () => hooks.quote(order, 0n) : null);
     const mq = useLive(`mq:${key(order)}:${atLeast}`, order && features.stage2 && (mg || kind === "LEND") ? () => hooks.margin_quote(order, atLeast) : null);
 
     // A worst price typed past what one order reaches is set back to it.
@@ -175,30 +195,102 @@ export function OrderForm(props: {
     const sum = q ? (buy ? q.quote + q.fee + restsQuote : q.quote + restsQuote) : 0n;
     // WHAT IS TOO SMALL. A limit order is held by the minimum of its price (one grid position). A market order (a take) is
     // held by the exchange's least ALONE: what it hands over, its fee with it, in the token it pays with. Either is said
-    // with its figure while the amount is typed, and a press sends nothing.
+    // with its figure while the amount is typed.
     const taking = type === "market" && !mg;
-    const under = !taking && !!q && amount > 0n && q.minimum > 0n && amount < q.minimum;
-    const minimumText = under && q ? `Minimum ${px.base(q.minimum)} ${base} at this price` : "";
-    const leastText = (does: Quote) => `Minimum ${buy ? px.quote(does.least_take) + " " + quote : px.base(does.least_take) + " " + base}`;
-    const smallText = taking && amount > 0n && q?.refused === "order too small" ? leastText(q) : "";
+    const underMinimum = (does: Quote) => !taking && amount > 0n && does.minimum > 0n && amount < does.minimum;
+    const under = !!q && underMinimum(q);
+    const tooSmall = (does: Quote): string | null => {
+        if (underMinimum(does)) return `Minimum ${px.base(does.minimum)} ${base}`;
+        if (taking && amount > 0n && does.refused === "order too small") return `Minimum ${buy ? px.quote(does.least_take) + " " + quote : px.base(does.least_take) + " " + base}`;
+        return null;
+    };
+    /**
+     * WHY THE ORDER AS TYPED WOULD NOT GO NOW, in a person's words; null: it would go. `does`: the plugin's reading of
+     * the order; `fits`: its reading of the same order filled as far as it goes, read where the whole of it is refused.
+     * THE ONE PLACE THESE WORDS ARE MADE: they are the button's own words while they hold, and it is off; a press made
+     * before the reading had come is answered with the same. They are short: the button says them on one line.
+     */
+    const whyNot = (does: Quote, fits: Quote | null): string | null => {
+        // (a reading that could not be had says nothing of the order: the page's words for what failed the read)
+        if (does.unread !== undefined) return unreadSaid(does.unread).text;
+        const small = tooSmall(does);
+        if (small || !does.refused) return small;
+        if (does.refused === "insufficient funds") return `Not enough ${buy ? quote : base}`;
+        if (does.refused !== "filled too little") return words(does.refused);
+        // (what is there to take: nothing, where that reading is itself refused for anything but what the person has)
+        const there = fits && (!fits.refused || fits.refused === "insufficient funds") ? fits.base : 0n;
+        return there > 0n ? `Only ${px.base(there)} ${base} available` : words("nothing done");
+    };
+    /**
+     * Whether what that reason comes of is a control INSIDE THE ADVANCED FOLD: an order's kind (one that only waits, at
+     * a price that would trade now), a market order's worst price and its All or nothing (what is there inside that price).
+     */
+    const causeFolded = (does: Quote): boolean => !tooSmall(does) && (type === "market" ? does.refused === "filled too little" || does.refused === "nothing done" : does.refused === "would cross");
 
     const full = type === "limit" && props.orderCount >= MAX_ORDERS;
     let goText = (buy ? "Buy " : "Sell ") + base, goClass = buy ? "" : "s", action: "trade" | "signin" | "deposit" | "transfer" = "trade"; // prettier-ignore
     if (!page.user) [goText, goClass, action] = ["Sign in", "n", "signin"];
     else if (nothingHeld && !mg) [goText, goClass, action] = ["Deposit", "n", "deposit"];
     else if (nothingHeld && mg) [goText, goClass, action] = ["Transfer " + quote, "n", "transfer"];
-    else if (full) goText = "Order limit reached";
+
+    /**
+     * THE BUTTON IS OFF WHILE THE ORDER AS TYPED WOULD NOT GO, AND THE REASON IS ITS OWN WORDS (`off`): nobody presses to
+     * be told, and the reason is where the eye already is, in view wherever the button is. No amount: "Enter an amount".
+     * No price, or one that is none: "Enter a price". Otherwise what the plugin's reading of the order says (`whyNot`).
+     * It has its side's colour only while it can be pressed. Under it (`#msg`) stands only what a press was answered with.
+     *
+     * NO FLASH BETWEEN TWO KEYS. Each key typed asks a new reading, and for a moment there is none: through that moment
+     * what the reading before it left stands, the grey and its words. It is dropped with the market, the side, the
+     * order's type and kind, the account and the person, and when the amount is emptied. Where nothing is kept and no
+     * reading has come the button can be pressed, and the press waits for the reading (`place`).
+     */
+    const priceText = type === "market" ? worstText : price, noPrice = type === "market" ? "Enter a worst price" : "Enter a price"; // prettier-ignore
+    const read = type === "market" ? worstParsed : parsed;
+    // (undefined: a reading has not come. A stop has a price to be read and no reading of what it would do.)
+    // (With the words: whether their cause is inside the fold. A market order's price is its worst price, which is.)
+    const priceAsked: [string, boolean] = [noPrice, type === "market"];
+    const says: [string | null, boolean] | undefined = read === undefined ? undefined : read === null ? priceAsked : type === "stop" ? [null, false] : !q || (q.refused === "filled too little" && !part) ? undefined : [whyNot(q, part ?? null), causeFolded(q)];
+    const scope = `${page.user}:${market.id}:${mode}:${side}:${type}:${kind}:${amount === 0n}`;
+    const verdict = useKept(scope, says?.[0]), verdictFolded = useKept(scope, says?.[1]); // prettier-ignore
+    // A READING THAT COULD NOT BE HAD: the button says so in the page's words for that kind of failure (`whyNot`), and
+    // what failed the read stands under the button behind "Details" for as long as the button says it (kept between
+    // two keys as the button's words are).
+    const unread = useUnread(scope, q);
+    const unreadDetails = useMemo(() => (unread?.raw ? { ...unread, text: "" } : null), [unread]);
+    const trade = action === "trade";
+    const [off, offFolded]: [string | null, boolean] = !trade ? [null, false] : full ? ["Order limit reached", false] : amount === 0n ? ["Enter an amount", false] : !priceText ? priceAsked : [verdict ?? null, !!verdict && !!verdictFolded];
+
+    /**
+     * THE ADVANCED FOLD holds what an order seldom needs: a limit order's kind and its time, a market order's worst
+     * price and All or nothing. It is closed to begin with, at every market and every load. CLOSED, ITS LINE SAYS WHAT
+     * IS SET INSIDE IT that a plain order does not have (a kind that is not Standard, a time, a worst price of the
+     * person's own, All or nothing), so nothing a person chose is out of sight; with none of them it says "Advanced"
+     * alone. IT OPENS ITSELF when the button goes off for a reason whose cause is inside it (once, as the reason comes:
+     * closed again by the person it stays closed while that reason stands).
+     */
+    const setInside: string[] =
+        type === "limit"
+            ? [kind === "POST_ONLY" ? "Post only" : kind === "LEND" ? "Lend" : "", expires === "none" ? "" : expires === "custom" ? `expires ${shortStamp(expiry() ?? 0)}` : `expires in ${(EXPIRIES.find(([v]) => v === expires)?.[1] ?? "").toLowerCase()}`]
+            : type === "market"
+              ? [worstTyped && worst && worst !== autoWorst ? `worst price ${px.text(Number(worst))}` : "", whole ? "all or nothing" : ""]
+              : [];
+    // (the line's words: each a piece that is not broken in two, where the line is too short for all of them)
+    const advSays = ["Advanced", ...(adv ? [] : setInside.filter((s) => s))];
+    useEffect(() => {
+        if (offFolded) setAdv(true);
+    }, [offFolded]);
 
     /**
      * THE PRESS GOES BY WHAT IS TYPED. What the form shows of it is the plugin's reading (the price as the fraction it
      * is; what the order would do now). Where a reading has not arrived when the button is pressed, the press asks
-     * for it and waits for the answer: an order leaves, or the word under the button says why not. Never nothing.
-     * Resolves to the words of why not, or null.
+     * for it and waits for the answer: an order leaves, or the word under the button says why not (`whyNot`: the words
+     * the button says by itself once that reading is there). Never nothing. Resolves to the words of why not (the
+     * form's own, or the page's for a failure of the sending), or null.
      */
-    const place = async (text: string, noPrice: string): Promise<string | null> => {
-        const read = (type === "market" ? worstParsed : parsed) ?? (await first(hooks.parse_price(market.id, side, text)));
-        if (!read) return noPrice;
-        const limit = read.limit;
+    const place = async (text: string): Promise<Answered | null> => {
+        const priced = read ?? (await first(hooks.parse_price(market.id, side, text)));
+        if (!priced) return noPrice;
+        const limit = priced.limit;
         if (type === "stop") {
             // a stop sells or buys once the price passes its trigger; its worst price is the trigger moved by the person's tolerance
             const worstPrice: Ratio = buy ? { quote: limit.quote * BigInt(1_000_000 + settings.tolerance), base: limit.base * 1_000_000n } : { quote: limit.quote * BigInt(1_000_000 - settings.tolerance), base: limit.base * 1_000_000n };
@@ -210,9 +302,9 @@ export function OrderForm(props: {
         // (the order shown is this same one whenever its price had been read: then what it would do is on the form already)
         const sent: OrderInput = order ?? { market: market.id, mode, side, amount, limit, kind: type === "market" ? "STANDARD" : kind, expires: null, auto: true };
         const does = (order && q) || (await first(hooks.quote(sent, atLeast)));
-        if (!taking && does.minimum > 0n && amount < does.minimum) return `Minimum ${px.base(does.minimum)} ${base} at this price`;
-        if (taking && does.refused === "order too small") return leastText(does);
-        if (does.refused) return does.refused === "insufficient funds" ? `Not enough ${buy ? quote : base}` : does.refused === "filled too little" ? `Not filled: ${px.base(does.base)} ${base} available at that price` : words(does.refused);
+        const fits = does.refused === "filled too little" ? (order && part) || (await first(hooks.quote(sent, 0n))) : null;
+        const no = whyNot(does, fits);
+        if (no) return no;
         const rests = does.rests > 0n && does.rests_at ? { price: does.rests_at, base: does.rests } : null;
         const pendingKey = nextKey.current++;
         if (rests) props.onPending({ key: pendingKey, market: market.id, side, ...rests }, pendingKey);
@@ -227,19 +319,19 @@ export function OrderForm(props: {
     };
     const submit = async () => {
         if (action === "signin") return hooks.sign_in();
-        if (action === "deposit") return page.open({ kind: "fund", what: "deposit", token: market.quote.id });
+        if (action === "deposit") return page.open({ kind: "fund", what: "deposit", token: market.quote.id, within: market.id });
         if (action === "transfer") return page.open({ kind: "transfer", token: market.quote.id });
-        if (!amount) return setMsg("Enter an amount");
-        const text = type === "market" ? worstText : price, noPrice = type === "market" ? "Enter a worst price" : "Enter a price"; // prettier-ignore
-        if (!text) return setMsg(noPrice);
+        // (The button is off while it has a reason: no press comes here with one.)
+        if (off !== null) return;
         setMsg("");
         setBusy(true);
-        const refused = await place(text, noPrice);
+        const refused = await place(priceText);
         setBusy(false);
         if (refused) setMsg(refused);
     };
 
     const ratio = mq?.ratio_after ?? null, limitRatio = 1e6 / 1.25; // prettier-ignore
+    const answered: Answered = trade ? (msg === off || msg === "" ? (unread && unreadDetails && off === unread.text ? unreadDetails : "") : msg) : msg || (q && tooSmall(q)) || "";
     return (
         <section className="panel" id="form">
             {features.stage2 && (
@@ -260,12 +352,12 @@ export function OrderForm(props: {
             {type !== "market" && (
                 <label className="fld" id="f-price">
                     <span id="l-price">{type === "stop" ? "Trigger price" : "Price"}</span>
-                    <div className="inp"><input id="price" inputMode="decimal" autoComplete="off" placeholder="0" value={price} onChange={(e) => typePrice(e.target.value)} /><em>{quote}</em></div>
+                    <div className="inp"><input id="price" inputMode="decimal" autoComplete="off" placeholder="0" value={price} onChange={(e) => typePrice(e.target.value)} /><em><Tok t={market.quote} m={market} /></em></div>
                 </label>
             )}
             <label className="fld">
                 <span>Amount</span>
-                <div className="inp"><input id="amount" inputMode="decimal" autoComplete="off" placeholder="0" value={amountText} onChange={(e) => typeAmount(e.target.value)} /><em>{base}</em></div>
+                <div className="inp"><input id="amount" inputMode="decimal" autoComplete="off" placeholder="0" value={amountText} onChange={(e) => typeAmount(e.target.value)} /><em><Tok t={market.base} m={market} /></em></div>
             </label>
             <div className="pct">
                 {[25, 50, 75, 100].map((p) => <button key={p} onClick={() => fill(p)}>{p === 100 ? "Max" : p + "%"}</button>)}
@@ -273,67 +365,74 @@ export function OrderForm(props: {
             {type !== "stop" && (
                 <label className="fld" id="f-total">
                     <span>Total</span>
-                    <div className="inp"><input id="total" inputMode="decimal" autoComplete="off" placeholder="0" value={total} onChange={(e) => typeTotal(e.target.value)} /><em>{quote}</em></div>
+                    <div className="inp"><input id="total" inputMode="decimal" autoComplete="off" placeholder="0" value={total} onChange={(e) => typeTotal(e.target.value)} /><em><Tok t={market.quote} m={market} /></em></div>
                 </label>
             )}
-            {type === "limit" && (
-                <div className="fld" id="f-kind">
-                    <span>Order</span>
-                    <div className="kind">
-                        <select id="kind" aria-label="Order" value={kind} onChange={(e) => { setKind(e.target.value as OrderKind); setMsg(""); }}>
-                            <option value="STANDARD">Standard</option>
-                            <option value="POST_ONLY">Post only</option>
-                            {features.stage2 && <option value="LEND" disabled={mg}>Lend</option>}
-                        </select>
-                        <button className="info" id="kindinfo" aria-label="About these" aria-expanded={info} onClick={() => setInfo(!info)} onBlur={() => setInfo(false)}>i</button>
-                        {info && (
-                            <div id="kindpop" role="note">
-                                <div><b>Standard</b><span>Trades what it can now; the rest waits.</span></div>
-                                <div><b>Post only</b><span>Only waits. Not placed if it would trade now.</span></div>
-                                {features.stage2 && <div><b>Lend</b><span>What waits can be borrowed and earns interest while inside the earning threshold. Moving it away or taking it back can need 24 h notice.</span></div>}
-                            </div>
+            {type !== "stop" && (
+                <>
+                    <button className="fold" id="adv" aria-expanded={adv} aria-controls="advbox" onClick={() => setAdv(!adv)}>{advSays.map((s, i) => <Fragment key={s}>{i > 0 && " "}<span className={i ? "set" : undefined}>{s}{i < advSays.length - 1 && " ·"}</span></Fragment>)}</button>
+                    <div id="advbox" hidden={!adv}>
+                        {adv && type === "limit" && (
+                            <>
+                                <div className="fld" id="f-kind">
+                                    <span>Order</span>
+                                    <div className="kind">
+                                        <select id="kind" aria-label="Order" value={kind} onChange={(e) => { setKind(e.target.value as OrderKind); setMsg(""); }}>
+                                            <option value="STANDARD">Standard</option>
+                                            <option value="POST_ONLY">Post only</option>
+                                            {features.stage2 && <option value="LEND" disabled={mg}>Lend</option>}
+                                        </select>
+                                        <button className="info" id="kindinfo" aria-label="About these" aria-expanded={info} onClick={() => setInfo(!info)} onBlur={() => setInfo(false)}>i</button>
+                                        {info && (
+                                            <div id="kindpop" role="note">
+                                                <div><b>Standard</b><span>Trades what it can now; the rest waits.</span></div>
+                                                <div><b>Post only</b><span>Only waits. Not placed if it would trade now.</span></div>
+                                                {features.stage2 && <div><b>Lend</b><span>What waits can be borrowed and earns interest while inside the earning threshold. Moving it away or taking it back can need 24 h notice.</span></div>}
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                                <div className="fld" id="f-exp">
+                                    <span>Expires</span>
+                                    <div className="kind">
+                                        <select id="expires" aria-label="Expires" value={expires} onChange={(e) => { setExpires(e.target.value); if (e.target.value === "custom" && !expAt) setExpAt(typedStamp(hooks.now() + 86400)); }}>
+                                            {EXPIRIES.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
+                                        </select>
+                                    </div>
+                                    {expires === "custom" && (
+                                        <div className="inp" id="f-expat" style={{ marginTop: 8 }}>
+                                            <input id="expat" inputMode="numeric" autoComplete="off" placeholder="YYYY-MM-DD HH:MM" aria-label="Expires at" value={expAt} onChange={(e) => setExpAt(dateTyped(e.target.value))} onBlur={() => setExpAt(typedStamp(expiry() ?? hooks.now() + 86400))} />
+                                        </div>
+                                    )}
+                                </div>
+                            </>
+                        )}
+                        {adv && type === "market" && (
+                            <>
+                                <label className="fld" id="f-worst">
+                                    <span>Worst price</span>
+                                    <div className="inp"><input id="worst" inputMode="decimal" autoComplete="off" placeholder="0" value={worstShown} onChange={(e) => { setWorst(clean(e.target.value, px.typed)); setWorstTyped(true); setMsg(""); }} /><em><Tok t={market.quote} m={market} /></em></div>
+                                </label>
+                                <label className="check" id="f-whole">
+                                    <input id="whole" type="checkbox" checked={whole} onChange={(e) => { setWhole(e.target.checked); setMsg(""); }} />
+                                    <span>All or nothing</span>
+                                </label>
+                            </>
                         )}
                     </div>
-                </div>
+                </>
             )}
             {mq && mq.earning !== null && kind === "LEND" && type === "limit" && (
                 <div id="lendchip">{mq.earning ? <span className="tag b" data-earning="true">● Earning</span> : <span className="tag warn" data-earning="false">▲ Not earning at this price</span>}</div>
-            )}
-            {type === "market" && (
-                <>
-                    <label className="fld" id="f-worst">
-                        <span>Worst price</span>
-                        <div className="inp"><input id="worst" inputMode="decimal" autoComplete="off" placeholder="0" value={worstShown} onChange={(e) => { setWorst(clean(e.target.value, px.typed)); setWorstTyped(true); setMsg(""); }} /><em>{quote}</em></div>
-                    </label>
-                    <label className="check" id="f-whole">
-                        <input id="whole" type="checkbox" checked={whole} onChange={(e) => { setWhole(e.target.checked); setMsg(""); }} />
-                        <span>All or nothing</span>
-                    </label>
-                </>
-            )}
-            {type === "limit" && (
-                <div className="fld" id="f-exp">
-                    <span>Expires</span>
-                    <div className="kind">
-                        <select id="expires" aria-label="Expires" value={expires} onChange={(e) => { setExpires(e.target.value); if (e.target.value === "custom" && !expAt) setExpAt(typedStamp(hooks.now() + 86400)); }}>
-                            {EXPIRIES.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
-                        </select>
-                    </div>
-                    {expires === "custom" && (
-                        <div className="inp" id="f-expat" style={{ marginTop: 8 }}>
-                            <input id="expat" inputMode="numeric" autoComplete="off" placeholder="YYYY-MM-DD HH:MM" aria-label="Expires at" value={expAt} onChange={(e) => setExpAt(dateTyped(e.target.value))} onBlur={() => setExpAt(typedStamp(expiry() ?? hooks.now() + 86400))} />
-                        </div>
-                    )}
-                </div>
             )}
             <div className="sum">
                 {/* what the app does later with no press: the person's permission is this choice in this form */}
                 {type === "limit" && expires !== "none" && expiry() !== null && <div className="note" id="exp-does">{expiryWords("ARMED", stamp(expiry() ?? 0)).says} {WHILE_ANY_DEVICE}</div>}
                 {type === "stop" && limit && <div className="note" id="stop-does">{stopWords(!buy, "ARMED", true, px.text(px.ratio(limit)))?.says} {WHILE_THIS_DEVICE}</div>}
-                <div><span>Available</span><b id="avail">{page.user ? (buy ? px.quote(have, px.qp) + " " + quote : px.base(have, px.bp) + " " + base) : "—"}</b></div>
+                <div><span>Available</span><b id="avail">{page.user ? <>{buy ? px.quote(have, px.qp) : px.base(have, px.bp)} <Tok t={buy ? market.quote : market.base} m={market} /></> : "—"}</b></div>
                 {type === "limit" && q && q.base > 0n && <div id="r-fills"><span>Fills to</span><b id="fills">{px.text(Number(price) || 0)}</b></div>}
                 {type === "limit" && parsed && (!q || q.rests > 0n || amount === 0n) && (
-                    <div id="r-rests"><span>Rests at</span><b id="rests" className="rest">{parsed.shown}</b></div>
+                    <div id="r-rests"><span>Rests at</span><b id="rests" className="rest">{px.rests(parsed.shown)}</b></div>
                 )}
                 {type === "market" && <div id="r-avg"><span>Avg. price</span><b id="avg">{q && q.base > 0n ? px.text(px.ratio(q)) : "—"}</b></div>}
                 {type === "market" && reachText && <div id="r-reach"><span>One order reaches to</span><b id="reach">{reachText} now</b></div>}
@@ -341,7 +440,7 @@ export function OrderForm(props: {
                     <div id="r-est"><span id="l-est">{buy ? "You pay" : "You get"}</span><b id="est">{amount && q && sum > 0n ? (type === "market" ? "≈ " : "") + px.quote(sum, px.qp) + " " + quote : "—"}</b></div>
                 )}
                 {type !== "stop" && feeText && <div id="r-fee"><span id="l-fee">Fee {pct(market.fee_ppm)}</span><b id="fee">{feeText}</b></div>}
-                {type !== "stop" && q && q.returned > 0n && amount > 0n && !under && <div id="r-returned"><span>Returned</span><b id="returned">{px.base(q.returned)} {base}</b></div>}
+                {type !== "stop" && q && q.returned > 0n && amount > 0n && !under && <div id="r-returned"><span>Returned</span><b id="returned">{px.base(q.returned)} <Tok t={market.base} m={market} /></b></div>}
                 {mg && type !== "stop" && mq && (
                     <>
                         <div id="r-borrow"><span>Borrow</span><b id="borrow">{mq.borrowed !== null ? (buy ? px.quote(mq.borrowed, px.qp) + " " + quote : px.base(mq.borrowed, px.bp) + " " + base) : "—"}</b></div>
@@ -350,8 +449,9 @@ export function OrderForm(props: {
                     </>
                 )}
             </div>
-            <button id="go" className={goClass} disabled={busy || (action === "trade" && full)} onClick={() => void submit()}>{goText}</button>
-            <div id="msg" role="status">{msg || minimumText || smallText}</div>
+            <button id="go" className={goClass} disabled={busy || off !== null} onClick={() => void submit()}>{off ?? (action === "trade" ? <>{buy ? "Buy " : "Sell "}<Tok t={market.base} m={market} /></> : action === "transfer" ? <>Transfer <Tok t={market.quote} m={market} /></> : goText)}</button>
+            {/* (What a press was answered with; not what the button says itself by now. To somebody the button does not trade for, signed out or with nothing held, the minimums are said here and nothing of what they have.) */}
+            <div id="msg" role="status" className={calmly(answered) ? "calm" : undefined}><Answer answer={answered} /></div>
         </section>
     ); // prettier-ignore
 }

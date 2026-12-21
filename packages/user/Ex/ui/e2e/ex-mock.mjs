@@ -47,6 +47,7 @@ let checks = 0;
 const fail = (text) => { throw new Error(text); }; // prettier-ignore
 const ok = (cond, text) => { checks++; if (!cond) fail(text); }; // prettier-ignore
 
+const oneLine = (text) => text.replace(/[ \t]*\n[ \t]*/g, " ").trim();
 /** One page of the walk, with the rules of a press. */
 function walker(page, narrow) {
     const w = {
@@ -119,7 +120,17 @@ function walker(page, narrow) {
             await w.see(selector);
             await page.selectOption(selector, value);
         },
-        text: (selector) => page.locator(selector).first().innerText(),
+        // (What is read: the words as they are drawn. A token is a box of its own in its line, a coin and a name: the
+        // break the browser's reading puts around such a box is no break on the page.)
+        text: async (selector) => oneLine(await page.locator(selector).first().innerText()),
+        attr: (selector, name) => page.locator(selector).first().getAttribute(name),
+        /** The market as the strip names it: its two tokens by their short names. */
+        pair: () => page.evaluate(() => [...document.querySelectorAll("#pair .nm")].map((e) => e.textContent).join("/")),
+        /** A token of the New market sheet is chosen: its row is pressed, then the entry in the list under it. */
+        async pick(id, value) {
+            await w.press(`#${id}`);
+            await w.press(`#${id}-list [data-v="${value}"]`);
+        },
         value: (selector) => page.locator(selector).first().inputValue(),
         count: (selector) => page.locator(selector).count(),
         async until(what, test, ms = 4000) {
@@ -130,7 +141,149 @@ function walker(page, narrow) {
                 await page.waitForTimeout(40);
             }
         },
+        /**
+         * THE SHEET AS IT IS FILLED IN WOULD BE REFUSED: its button is off and its line says why, with no press. The line
+         * is in the window, and none of its words is cut off.
+         */
+        async sheetOff(reason) {
+            await w.until(`the sheet's button off, saying: ${reason}`, async () => (await page.isDisabled("#ok")) && (await w.text("#dmsg")) === reason);
+            const r = await page.evaluate(() => {
+                const line = document.querySelector("#dmsg"), b = line.getBoundingClientRect(); // prettier-ignore
+                return { inside: b.width > 0 && b.height > 0 && b.left >= -0.5 && b.top >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5, whole: line.scrollWidth <= line.clientWidth + 1 };
+            });
+            ok(r.inside, `the sheet's reason is not in the window: ${reason}`);
+            ok(r.whole, `the sheet's reason is cut off: ${reason}`);
+        },
         toast: (text) => w.until(`toast "${text}"`, async () => (await w.count("#toast")) > 0 && (await w.text("#toast")).includes(text)),
+        /**
+         * THE ORDER AS TYPED WOULD NOT GO: the form's button is off and `reason` is its own words, with no press; nothing
+         * stands under it (but "Details", where `details`). The button is in the window as the window stands (`scrolled`: after the person has scrolled
+         * down to it: a form made longer by an order's time is longer than a low window), its words are on one line
+         * and none of them cut off, and it is drawn as one that cannot be pressed: not in the colour it has when it
+         * can. Answers the words.
+         */
+        async refused(reason, { scrolled = false, details = false } = {}) {
+            const says = typeof reason === "string" ? (text) => text === reason : (text) => reason.test(text);
+            await w.until(`the button off, saying: ${reason}`, async () => says(await w.text("#go")) && (await page.isDisabled("#go")));
+            if (scrolled) await page.locator("#go").scrollIntoViewIfNeeded();
+            const r = await page.evaluate(() => {
+                const inside = (e) => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 && b.left >= -0.5 && b.top >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5; }; // prettier-ignore
+                const go = document.querySelector("#go"), words = document.createRange(), box = go.getBoundingClientRect(); // prettier-ignore
+                words.selectNodeContents(go);
+                const lines = new Set([...words.getClientRects()].map((q) => Math.round(q.top))).size, text = words.getBoundingClientRect(); // prettier-ignore
+                const off = getComputedStyle(go).backgroundColor, cursor = getComputedStyle(go).cursor; // prettier-ignore
+                // (the colour the same button has when it can be pressed: read, and nothing is drawn in between)
+                go.disabled = false;
+                const on = getComputedStyle(go).backgroundColor;
+                go.disabled = true;
+                return { go: inside(go), lines, cut: text.left < box.left - 0.5 || text.right > box.right + 0.5 || text.top < box.top - 0.5 || text.bottom > box.bottom + 0.5, on, off, cursor, under: document.querySelector("#msg").textContent };
+            });
+            ok(r.go, "the button that is off and says why is not in the window");
+            ok(r.lines === 1 && !r.cut, `the off button's words are not on one line inside it: "${await w.text("#go")}" (${r.lines} lines${r.cut ? ", cut off" : ""})`);
+            // (`details`: a reading that could not be had; what failed it is behind "Details" there, closed, and no word beside it)
+            ok(r.under === (details ? "Details" : ""), `${details ? "not Details alone, closed, under the button" : "the reason is said a second time under the button"}: "${r.under}"`);
+            ok(r.off !== r.on && r.cursor === "not-allowed", `the button that is off is drawn as one to press (${r.off}; to press: ${r.on}; pointer ${r.cursor})`);
+            return w.text("#go");
+        },
+        /** Nothing is said against the order as typed: the button is its side's (Buy ..., Sell ...) and to press, and nothing stands under it. */
+        async goes(what) {
+            await w.until(`the button to press: ${what}`, async () => /^(Buy|Sell) /.test(await w.text("#go")) && (await w.text("#msg")) === "" && !(await page.isDisabled("#go")));
+        },
+        /**
+         * THE ORDER FORM'S ADVANCED FOLD, `state`: "closed" or "open", and its line saying `says`. The line is a button
+         * a screen reader is told the state of, as wide as the form's fields and at least 44 px high, its words whole
+         * inside it; it stands under the form's fields and over what the order does and the button. Closed, none of
+         * the fold's controls is on the page; open, those of the order's type are shown inside it.
+         */
+        async fold(state, says) {
+            const open = state === "open";
+            await w.until(`the Advanced fold ${state}, saying: ${says}`, async () => (await w.count("#adv")) === 1 && (await page.getAttribute("#adv", "aria-expanded")) === String(open) && (await page.locator("#adv").evaluate((e) => e.textContent)) === says);
+            const r = await page.evaluate(() => {
+                const line = document.querySelector("#adv"), b = line.getBoundingClientRect(), box = document.querySelector("#advbox"), words = document.createRange(); // prettier-ignore
+                words.selectNodeContents(line);
+                const text = words.getBoundingClientRect(), field = document.querySelector("#amount").closest(".inp").getBoundingClientRect(); // prettier-ignore
+                const shown = (e) => { const q = e.getBoundingClientRect(); return q.width > 0 && q.height > 0; }; // prettier-ignore
+                const market = !document.querySelector("#f-price");
+                return {
+                    tag: line.tagName, controls: line.getAttribute("aria-controls"), boxHidden: box.hidden, boxShown: shown(box), // prettier-ignore
+                    w: b.width, h: b.height, field: field.width, cut: text.left < b.left - 0.5 || text.right > b.right + 0.5 || text.top < b.top - 0.5 || text.bottom > b.bottom + 0.5, // prettier-ignore
+                    under: b.top >= document.querySelector("#amount").getBoundingClientRect().bottom - 0.5 && b.top >= document.querySelector(".pct").getBoundingClientRect().bottom - 0.5, // prettier-ignore
+                    over: b.bottom <= document.querySelector("#avail").getBoundingClientRect().top + 0.5 && b.bottom <= document.querySelector("#go").getBoundingClientRect().top + 0.5, // prettier-ignore
+                    there: ["#kind", "#kindinfo", "#expires", "#worst", "#whole"].filter((s) => document.querySelector(s)).join(" "),
+                    inside: (market ? ["#worst", "#whole"] : ["#kind", "#kindinfo", "#expires"]).filter((s) => { const e = document.querySelector(s); return e && shown(e) && box.contains(e); }).join(" "),
+                    want: market ? "#worst #whole" : "#kind #kindinfo #expires",
+                };
+            });
+            ok(r.tag === "BUTTON" && r.controls === "advbox", `the fold's line is no button that names what it opens (${r.tag}, ${r.controls})`);
+            ok(r.h >= 43.5 && Math.abs(r.w - r.field) <= 1, `the fold's line is ${Math.round(r.w)}x${Math.round(r.h)} px: not as wide as a field (${Math.round(r.field)}) or under 44 px high`);
+            ok(!r.cut, `the fold's words are cut off: "${says}"`);
+            ok(r.under && r.over, "the fold's line is not between the form's fields and what the order does");
+            if (open) ok(!r.boxHidden && r.boxShown && r.there === r.want && r.inside === r.want, `the fold is open and shows inside it "${r.inside}" (on the page: "${r.there}"), not "${r.want}"`);
+            else ok(r.boxHidden && !r.boxShown && r.there === "", `the fold is closed, and on the page are: ${r.there || "its box"}`);
+        },
+        /**
+         * (Narrow; and wide where the device is touched: `touched`.) EVERY TOKEN THAT STANDS IN NO CONTROL IS PRESSED
+         * OVER AT LEAST 44 PX each way. MEASURED: from the token's middle, point by point to the left and to the right,
+         * then up and down, as far as a press is still the token's. Less than 44 px is allowed only where the way ends
+         * at a control or at a chart (which is read by touching it), which keep their own press, or at another token.
+         * WHAT IS DRAWN OF A TOKEN IS ITS OWN PRESS: at
+         * the middle of its coin and of its name, whatever token stands near. NO CONTROL LOSES A PRESS TO A TOKEN: at
+         * its middle and just inside each of its edges the press is not that of a token outside it. AND NOTHING MOVED
+         * FOR IT: with the press boxes taken away, every coin and every name is where it was, and no pane holds more
+         * than it did.
+         */
+        async tokenAreas(where, touched = false) {
+            if (!narrow && !touched) return;
+            const r = await page.evaluate(() => {
+                const CONTROL = "button,a,label,summary,[role=option],input,select";
+                const shown = (e) => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(e).visibility !== "hidden" && !e.closest("dialog:not([open])"); }; // prettier-ignore
+                const says = (e) => e.textContent.trim().slice(0, 18);
+                const small = [], lost = []; // prettier-ignore
+                for (const t of document.querySelectorAll(".tok")) {
+                    if (t.closest(CONTROL) || !shown(t)) continue;
+                    t.scrollIntoView({ block: "center", inline: "nearest" });
+                    const b = t.getBoundingClientRect(), cx = b.left + b.width / 2, cy = b.top + b.height / 2; // prettier-ignore
+                    for (const part of t.querySelectorAll(":scope > .coin, :scope > .nm, :scope > .nh > .nm")) {
+                        const p = part.getBoundingClientRect(), at = document.elementFromPoint(p.left + p.width / 2, p.top + p.height / 2); // prettier-ignore
+                        if (p.width > 0 && !(at && t.contains(at))) small.push(`${says(t)}: a press on what is drawn of it is ${at ? `${at.tagName.toLowerCase()}${at.id ? "#" + at.id : ""}'s (${says(at)})` : "nobody's"}`);
+                    }
+                    /** How far from the middle the press is the token's, going by (dx, dy); and whether what ends it keeps a press of its own. */
+                    const reach = (dx, dy) => {
+                        for (let n = 0; n <= 60; n++) {
+                            const at = document.elementFromPoint(cx + dx * n, cy + dy * n);
+                            if (!at || !t.contains(at)) return { far: n - 0.5, kept: !!at && (!!at.closest(CONTROL) || !!at.closest(".tok") || !!at.closest("svg")), by: at ? `${at.tagName.toLowerCase()}${at.id ? "#" + at.id : ""}` : "the window's edge" };
+                        }
+                        return { far: 60, kept: false, by: "" };
+                    };
+                    const [left, right, up, down] = [reach(-1, 0), reach(1, 0), reach(0, -1), reach(0, 1)];
+                    const wide = left.far + right.far, high = up.far + down.far; // prettier-ignore
+                    if (wide < 43.5 && !left.kept && !right.kept) small.push(`${says(t)}: ${wide} px wide (${left.far} to ${left.by}, ${right.far} to ${right.by})`);
+                    if (high < 43.5 && !up.kept && !down.kept) small.push(`${says(t)}: ${high} px high (${up.far} up to ${up.by}, ${down.far} down to ${down.by})`);
+                }
+                for (const c of document.querySelectorAll(CONTROL)) {
+                    if (!shown(c)) continue;
+                    c.scrollIntoView({ block: "center", inline: "nearest" });
+                    const b = c.getBoundingClientRect(), mx = b.left + b.width / 2, my = b.top + b.height / 2; // prettier-ignore
+                    for (const [x, y] of [[mx, my], [b.left + 2, my], [b.right - 2, my], [mx, b.top + 2], [mx, b.bottom - 2]]) {
+                        const tok = document.elementFromPoint(x, y)?.closest(".tok");
+                        if (tok && !c.contains(tok) && !tok.contains(c)) lost.push(`${says(c)} to ${says(tok)}`);
+                    }
+                }
+                return { small, lost };
+            });
+            ok(r.small.length === 0, `${where}: a token is pressed over less than 44 px: ${r.small.join("; ")}`);
+            ok(r.lost.length === 0, `${where}: a control loses a press to a token: ${r.lost.join("; ")}`);
+            const place = () => page.evaluate(() => [
+                ...[...document.querySelectorAll(".tok, .tok > .coin, .tok > .nm, .tok > .nh")].map((e) => { const b = e.getBoundingClientRect(); return `${e.textContent.trim().slice(0, 14) || "a coin"} at ${[b.left, b.top, b.width, b.height].map((v) => Math.round(v * 2) / 2).join(" ")}`; }),
+                ...[...document.querySelectorAll("html, #acct, #form, #book, #trades, dialog[open]")].map((e) => `${e.id || e.tagName.toLowerCase()} holds ${e.scrollWidth}x${e.scrollHeight}`),
+            ]); // prettier-ignore
+            const larger = await place();
+            const plain = await page.addStyleTag({ content: ".tok::before{content:none!important}" });
+            const without = await place();
+            await plain.evaluate((e) => e.remove());
+            const moved = larger.findIndex((at, i) => at !== without[i]);
+            ok(larger.length === without.length && moved < 0, `${where}: the tokens' press boxes move the page: ${larger[moved]}, without them ${without[moved]}`);
+        },
         /** Narrow: the section's tab is pressed first. */
         async section(name) {
             if (narrow) await w.press(`#ntabs [data-ntab="${name}"]`);
@@ -140,6 +293,35 @@ function walker(page, narrow) {
             await w.press(`#atabs [data-atab="${name}"]`);
         },
         mock: (expr) => page.evaluate(expr),
+        /**
+         * THE POOL TAB NEVER SCROLLS INSIDE ITS PANE. Its figures and every button of it are in view: inside the pane
+         * and, the panel brought into the window as a person scrolls to it, inside the window (a narrow page scrolls as
+         * a whole: there only the pane is looked at, which has no scroll of its own). `charts`: "drawn": the three
+         * charts take the room that is left, whole, at their least height or more; "none": the pool has no history,
+         * which one short line says; "left out": less than their least is left, and they are not drawn.
+         */
+        async poolPane(charts, where) {
+            await w.atab("pool");
+            await w.until(`the pool's figures and its charts (${charts}) ${where}`, async () => (await w.count("#poolsize")) > 0 && (await w.count("#poolchart svg")) === (charts === "drawn" ? 1 : 0) && (await w.count("#poolchart.none")) === (charts === "none" ? 1 : 0));
+            await page.locator("#account").scrollIntoViewIfNeeded();
+            const r = await page.evaluate((wide) => {
+                const pane = document.querySelector("#acct"), box = pane.getBoundingClientRect(); // prettier-ignore
+                const within = (e) => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 && b.top >= box.top - 0.5 && b.bottom <= box.bottom + 0.5 && (!wide || (b.top >= -0.5 && b.bottom <= innerHeight + 0.5 && b.left >= -0.5 && b.right <= innerWidth + 0.5)); }; // prettier-ignore
+                const chart = document.querySelector("#poolchart"), svg = chart.querySelector("svg"); // prettier-ignore
+                return {
+                    scroll: pane.scrollHeight, client: pane.clientHeight, own: getComputedStyle(pane).overflowY, // prettier-ignore
+                    out: [...pane.querySelectorAll(".pool .stat, .pool .acts button, [data-unredeem]")].filter((e) => !within(e)).map((e) => e.textContent.trim().slice(0, 28)),
+                    buttons: pane.querySelectorAll(".pool .acts button").length, figures: pane.querySelectorAll(".pool .stat").length, // prettier-ignore
+                    chart: chart.getBoundingClientRect().height, svg: svg ? svg.getBoundingClientRect().height : 0, whole: !svg || within(svg), says: svg ? "" : chart.textContent.trim(), // prettier-ignore
+                };
+            }, !narrow);
+            ok(r.scroll <= r.client, `${where}: the Pool tab scrolls inside its pane (${r.scroll} px in ${r.client})`);
+            if (narrow) ok(r.own === "visible", `${where}: on a narrow page the Pool tab's pane has a scroll of its own (${r.own})`);
+            ok(r.figures === 5 && r.buttons > 0 && r.out.length === 0, `${where}: not in view on the Pool tab: ${r.out.join("; ") || "no figures or no button"}`);
+            if (charts === "drawn") ok(r.svg >= 160 && r.whole, `${where}: the pool's charts are not whole in the room that is left (${Math.round(r.svg)} px high in ${Math.round(r.chart)})`);
+            if (charts === "none") ok(r.says === "No history yet" && r.chart <= 36, `${where}: no history is not said in one short line ("${r.says}", ${Math.round(r.chart)} px high)`);
+            if (charts === "left out") ok(r.says === "" && r.chart < 160, `${where}: the charts are left out, yet ${Math.round(r.chart)} px are left for them ("${r.says}")`);
+        },
     };
     return w;
 }
@@ -178,11 +360,11 @@ async function stage1(context, narrow, scheme, tag) {
     const lum = bg.match(/\d+/g).slice(0, 3).reduce((s, v) => s + Number(v), 0);
     ok(scheme === "dark" ? lum < 200 : lum > 560, `${scheme}: the page's background is ${bg}`);
 
-    ok((await w.text("#pair")) === "BTC/USD", "the first market is not BTC/USD");
+    ok((await w.pair()) === "BTC/USD", "the first market is not BTC/USD");
     ok((await w.text("#live")).includes("Live"), "not marked Live");
     ok(/Today/.test(await w.text("#strip")) && /^(▲ \+|▼ -?)\d+\.\d\d%$/.test((await w.text("#chg")).trim()), "the change since 00:00 UTC is not shown as Today");
     // stage 2 is off: none of it is on the page
-    for (const s of ["#modes", "#marginbox", '[data-atab="lending"]', '[data-atab="positions"]', "#kind option[value=LEND]"]) ok((await w.count(s)) === 0, `stage 2 is off but ${s} is on the page`);
+    for (const s of ["#modes", "#marginbox", '[data-atab="lending"]', '[data-atab="positions"]']) ok((await w.count(s)) === 0, `stage 2 is off but ${s} is on the page`);
     ok(!(await w.text(".types")).includes("Stop"), "stage 2 is off but Stop is offered");
     ok(!(await w.text("#mode")).includes("Rate"), "stage 2 is off but the Rate chart is offered");
     await w.targets("the first view");
@@ -207,9 +389,33 @@ async function stage1(context, narrow, scheme, tag) {
     await w.until("the 1d candles", async () => (await w.count("#plot svg")) === 1);
     await w.press("#mode button:nth-child(2)");
     await w.until("the depth chart", async () => (await w.text("#ohlc")).includes("Pool") && (await w.text("#ohlc")).includes("Orders"));
-    ok((await w.count("#zooms button")) === 6, "the depth chart's six zooms are not there");
+    ok((await page.locator("#zooms button").allInnerTexts()).join(" ") === "0.5% 1% 2% 5% 10% 25% 50% All", `the depth chart's eight zooms are not there: ${(await page.locator("#zooms button").allInnerTexts()).join(" ")}`);
+    // all eight on one line and in the window, at a phone's width too
+    const zooms = await page.evaluate(() => [...document.querySelectorAll("#zooms button")].map((b) => { const r = b.getBoundingClientRect(); return { top: Math.round(r.top), left: r.left, right: r.right, in: innerWidth }; })); // prettier-ignore
+    ok(zooms.every((z) => z.top === zooms[0].top && z.left >= -0.5 && z.right <= z.in + 0.5), `the zooms are not on one line in the window: ${JSON.stringify(zooms.map((z) => [z.top, Math.round(z.left), Math.round(z.right)]))}`);
     await w.press("#zooms button:nth-child(4)");
     ok((await page.getAttribute("#zooms button:nth-child(4)", "aria-pressed")) === "true", "the zoom pressed is not the zoom shown");
+    // HALF THE PRICE EACH SIDE: the pool's line is seen to be the curve it is. Half way out the sellers' side stands over
+    // the straight line from the price to the edge (it flattens: 7.5% of the edge's height at the middle) and the
+    // buyers' side under it (it steepens: 12.7%); and the orders still step on it.
+    await w.press("#zooms button:nth-child(7)");
+    const drawn = await page.evaluate(() => {
+        const points = (path) => (path.getAttribute("d").match(/-?[\d.]+,-?[\d.]+/g) ?? []).map((s) => s.split(",").map(Number));
+        return ["up", "down"].map((side) => {
+            const pool = points(document.querySelector(`#plot .depth-${side} .poolcurve`)), total = points(document.querySelector(`#plot .depth-${side} .ordersline`)); // prettier-ignore
+            const [x0, y0] = pool[0], [x1, y1] = pool[pool.length - 1], half = (x0 + x1) / 2; // prettier-ignore
+            const [xm, ym] = pool.reduce((a, q) => (Math.abs(q[0] - half) < Math.abs(a[0] - half) ? q : a));
+            const chord = y0 + ((y1 - y0) * (xm - x0)) / (x1 - x0);
+            // (the picture's y grows downward: over the chord is a smaller y)
+            return { off: (chord - ym) / (y0 - y1), high: y0 - y1, steps: total.filter((q, i) => i > 0 && q[0] === total[i - 1][0] && Math.abs(q[1] - total[i - 1][1]) >= 1).length };
+        });
+    });
+    const [buyers, sellers] = drawn;
+    ok(sellers.high > 20 && sellers.off > 0.06 && sellers.off < 0.09, `at 50% the sellers' side of the pool's line is not the curve (over the chord by ${sellers.off.toFixed(3)} of ${sellers.high.toFixed(0)} px; the rule gives 0.075)`);
+    ok(buyers.high > 20 && buyers.off < -0.11 && buyers.off > -0.14, `at 50% the buyers' side of the pool's line is not the curve (under the chord by ${(-buyers.off).toFixed(3)} of ${buyers.high.toFixed(0)} px; the rule gives 0.127)`);
+    ok(buyers.steps > 0 && sellers.steps > 0, `at 50% the orders' steps are not to be seen (buyers ${buyers.steps}, sellers ${sellers.steps})`);
+    if (!narrow) await shot(w, `${tag} depth at 50`);
+    await w.press("#zooms button:nth-child(4)");
     await w.press("#mode button:nth-child(3)");
     await w.until("the pool chart", async () => (await w.count("#plot svg")) === 1 && (await w.count("#punit button")) === 2);
     await w.press("#punit button:nth-child(2)");
@@ -218,14 +424,14 @@ async function stage1(context, narrow, scheme, tag) {
 
     // ---- the market picker
     await w.press("#pick");
-    ok((await w.count("#picker [data-mk]")) === 4, "the picker does not list four markets");
-    ok((await w.text("#picker")).includes("Side pool of BTC/USD"), "the side pool is not named as one");
+    ok((await w.count("#picker [data-mk]")) === 6, "the picker does not list the six sample markets");
+    ok((await page.locator("#picker .sidetag").first().textContent()) === "Side pool of BTC/USD", "the side pool is not named as one");
     await w.targets("the picker");
     await w.press('#picker [data-mk="2"]');
-    await w.until("ETH/USD shown", async () => (await w.text("#pair")) === "ETH/USD");
+    await w.until("ETH/USD shown", async () => (await w.pair()) === "My ether/USD");
     await w.press("#pick");
     await w.press('#picker [data-mk="1"]');
-    await w.until("BTC/USD shown", async () => (await w.text("#pair")) === "BTC/USD");
+    await w.until("BTC/USD shown", async () => (await w.pair()) === "BTC/USD");
 
     // ---- a price picked in the book goes into the form
     await w.section("book");
@@ -238,39 +444,95 @@ async function stage1(context, narrow, scheme, tag) {
     await w.section("order");
     await w.type("#price", "63,900.12345678x9");
     ok((await w.value("#price")) === "63900.1234", `what was typed became "${await w.value("#price")}", not 63900.1234`);
+    // no amount yet: the button asks for one, and is off
+    ok((await w.value("#amount")) === "", "an amount is typed already");
+    await w.refused("Enter an amount");
     // 63900.1234 USD a BTC is 6.39001234 quote atoms a base atom: back from it on the grid is 817 * 2^-7 = 6.3828125
     await w.until("rests at 63,828.125", async () => (await w.count("#rests")) > 0 && (await w.text("#rests")) === "63,828.125");
     await w.type("#amount", "0.01");
     await w.until("you pay 638.2813 USD", async () => (await w.text("#est")).startsWith("638.2813"));
     ok((await w.value("#total")) !== "", "the total does not follow the amount");
-    // the smallest order: one grid position at this price is ceil(10^8 / 817) = 122400 atoms
+    await w.goes("0.01 BTC");
+    // the smallest order: one grid position at this price is ceil(10^8 / 817) = 122400 atoms. Under it the button is off,
+    // and the minimum is said while the amount is typed
     await w.type("#amount", "0.001");
-    await w.until("the minimum is said", async () => (await w.text("#msg")) === "Minimum 0.001224 BTC at this price");
-    const before = (await w.count("#n-orders")) ? Number(await w.text("#n-orders")) : 0;
+    await w.refused("Minimum 0.001224 BTC");
+    // more than the person has (25,000 USD): the button is off and says so, with no press ...
+    await w.type("#amount", "900000");
+    await w.refused("Not enough USD");
+    if (!narrow) await shot(w, `${tag} order refused`);
+    // ... and brought under it by ONE key (10.01, and its 1 taken away: the field is never empty in between) the
+    // button is to press again
+    await w.type("#amount", "10.01");
+    await w.refused("Not enough USD");
+    for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("Backspace");
+    ok((await w.value("#amount")) === "0.01", `the amount is "${await w.value("#amount")}", not 0.01`);
+    await w.goes("0.01 BTC, which she has");
+    const before =(await w.count("#n-orders")) ? Number(await w.text("#n-orders")) : 0;
+    // ---- THE ADVANCED FOLD. Closed to begin with: its line says Advanced alone, and the order's kind and its time are
+    // not on the page. An order at the form's own choices is placed with the fold never opened.
+    await w.fold("closed", "Advanced");
     await w.press("#go");
-    await page.waitForTimeout(400);
-    ok(Number(await w.text("#n-orders")) === before, "an order under the minimum was placed");
-    // expiration: "Until cancelled" is what is chosen to begin with
+    await w.toast("Order placed");
+    await w.until("one more open order", async () => Number(await w.text("#n-orders")) === before + 1);
+    // the whole line is the control: pressed at its left end it opens, at its right end it closes
+    const line = await page.locator("#adv").boundingBox();
+    await page.mouse.click(line.x + 5, line.y + line.height / 2);
+    await w.fold("open", "Advanced");
+    await page.mouse.click(line.x + line.width - 5, line.y + line.height / 2);
+    await w.fold("closed", "Advanced");
+    // opened: the order's kinds, with the (i) that says what they are, and its time: "Until cancelled" to begin with
+    await w.press("#adv");
+    await w.fold("open", "Advanced");
     ok((await w.value("#expires")) === "none" && (await page.locator("#expires option:checked").innerText()) === "Until cancelled", "Until cancelled is not preselected");
     ok((await page.locator("#kind option").allInnerTexts()).join("|") === "Standard|Post only", "the order kinds are not Standard and Post only");
     await w.press("#kindinfo");
     ok((await w.count("#kindpop div")) === 2 && (await w.text("#kindpop")).includes("Only waits"), "the (i) does not say what the kinds are");
+    // (the note is closed by a press anywhere else: it does not stay over the fold's line, whatever the browser does with the focus)
+    await w.press("#amount");
+    ok((await w.count("#kindpop")) === 0, "the (i)'s note stays open after a press elsewhere");
+    await w.targets("the limit form, its fold open");
+    // POST ONLY, FOR A DAY, set through the fold. Closed again, its line says both, and the order placed is that one:
+    // its row says Post only and when it is cancelled
+    const postOnly = async () => {
+        await w.atab("orders");
+        const rows = await page.locator("#acct tr[data-mark]").filter({ hasText: "Post only" }).filter({ hasText: "cancels at" }).count();
+        await w.section("order");
+        return rows;
+    };
+    const were = await postOnly();
+    await w.choose("#kind", "POST_ONLY");
     await w.choose("#expires", "86400");
+    await w.press("#adv");
+    await w.fold("closed", "Advanced · Post only · expires in 1 day");
+    await shot(w, `${tag} order advanced set`);
     await w.type("#amount", "0.01");
+    await w.goes("0.01 BTC, post only, for a day");
+    await w.targets("the limit form, its fold closed");
     await w.press("#go");
     await w.toast("Order placed");
-    await w.until("one more open order", async () => Number(await w.text("#n-orders")) === before + 1);
-    // post only at a price that would trade now is not placed
-    await w.choose("#kind", "POST_ONLY");
+    await w.until("one more open order", async () => Number(await w.text("#n-orders")) === before + 2);
+    ok((await postOnly()) === were + 1, "the order placed with the fold closed is not a Post only order with a time");
+    await w.fold("closed", "Advanced · Post only · expires in 1 day");
+    // post only at a price that would trade now cannot be placed: said, with no press. The cause is inside the fold,
+    // which opens by itself on it
     await w.type("#price", "70000");
     await w.type("#amount", "0.01");
-    await w.press("#go");
-    await w.until("post only refused", async () => (await w.text("#msg")) === "This price would trade now");
+    await w.refused("This price would trade now", { scrolled: true });
+    await w.fold("open", "Advanced");
     await w.choose("#kind", "STANDARD");
-    await w.targets("the limit form");
+    await w.choose("#expires", "none");
+    await w.goes("the same as a standard order");
+    await w.press("#adv");
+    await w.fold("closed", "Advanced");
 
     // ---- a market order: fill what fits, unless ticked
     await w.press(".types button:nth-child(2)");
+    // (its worst price and All or nothing are inside the fold, closed as it was left)
+    await w.fold("closed", "Advanced");
+    await w.press("#adv");
+    await w.fold("open", "Advanced");
     ok((await w.count("#f-price")) === 0 && Number(await w.value("#worst")) > 64000, "a market order has no worst price filled in");
     ok(/^[\d,.]+ now$/.test(await w.text("#reach")), `"One order reaches to <price> now" is not shown: ${await w.text("#reach")}`);
     ok(!(await page.isChecked("#whole")), "All or nothing is ticked to begin with");
@@ -281,11 +543,17 @@ async function stage1(context, narrow, scheme, tag) {
     await w.until("a part is returned", async () => (await w.count("#returned")) > 0);
     const back = num(await w.text("#returned"));
     ok(back > 0.25 && back < 0.3, `returned ${back} of 0.3`);
-    // ... and ticked "All or nothing" it is refused whole
+    await w.goes("a market order that is filled in part");
+    // ... and ticked "All or nothing" it cannot go: the button is off and says how much there is, with no press
     await w.press("#whole");
     ok(await page.isChecked("#whole"), "the tick did not take");
-    await w.press("#go");
-    await w.until("all or nothing refused", async () => (await w.text("#msg")).startsWith("Not filled:"));
+    const only = await w.refused(/^Only [\d.]+ BTC available$/);
+    ok(Math.abs(num(only) + back - 0.3) < 1e-9, `"${only}", and ${back} of 0.3 would come back`);
+    // (closed, the fold's line says the price and the tick that the button's reason comes of)
+    await w.press("#adv");
+    await w.fold("closed", "Advanced · worst price 64,010.00 · all or nothing");
+    await w.refused(/^Only [\d.]+ BTC available$/);
+    await w.press("#adv");
     await w.press("#whole");
     await w.type("#worst", "64400");
     await w.type("#amount", "0.05");
@@ -293,24 +561,42 @@ async function stage1(context, narrow, scheme, tag) {
     await w.targets("the market form");
     await w.press("#go");
     await w.toast("Bought 0.05 BTC");
-    // the market minimum: a sale under the exchange's least (0.0001 BTC) is told its figure while it is typed, and a press sends nothing
+    // the market minimum: a sale under the exchange's least (0.0001 BTC) is told its figure while it is typed, and the button is off
     await w.press(".sides .s");
     await w.type("#amount", "0.00005");
-    await w.until("the market minimum is said", async () => (await w.text("#msg")) === "Minimum 0.0001 BTC");
-    await w.press("#go");
-    await w.until("the press is answered", async () => !(await page.isDisabled("#go")));
-    ok((await w.text("#msg")) === "Minimum 0.0001 BTC" && ((await w.count("#toast")) === 0 || !(await w.text("#toast")).startsWith("Sold")), "a sale under the market minimum was sent");
+    await w.refused("Minimum 0.0001 BTC");
     await w.press(".sides .b");
     await w.press(".types button:nth-child(1)");
 
-    // keys alone reach the form's controls
+    // keys alone reach the form's controls (the button, when the order as typed would go): the fold's line, and while
+    // the fold is open what is inside it
+    await w.type("#amount", "0.01");
     await w.type("#price", "64000");
+    await w.goes("0.01 BTC at 64,000");
+    await w.fold("open", "Advanced");
+    const tab = context.browser().browserType().name() === "webkit" ? "Alt+Tab" : "Tab";
+    const focused = () => page.evaluate(() => document.activeElement?.id || document.activeElement?.textContent?.trim().slice(0, 12));
     const reached = [];
     for (let i = 0; i < 12; i++) {
-        await page.keyboard.press(context.browser().browserType().name() === "webkit" ? "Alt+Tab" : "Tab");
-        reached.push(await page.evaluate(() => document.activeElement?.id || document.activeElement?.textContent?.trim().slice(0, 12)));
+        await page.keyboard.press(tab);
+        reached.push(await focused());
     }
-    ok(reached.includes("amount") && reached.includes("go") && reached.includes("kind") && reached.includes("expires"), `the keys reach only: ${reached.join(", ")}`);
+    ok(["amount", "adv", "kind", "expires", "go"].every((id) => reached.includes(id)), `the keys reach only: ${reached.join(", ")}`);
+    // THE FOLD BY KEYS. Enter on its line closes it, and the next key is on the button: nothing of the fold is there
+    // to be reached. Space opens it, and the next key is on the order's kind.
+    await page.focus("#adv");
+    await page.keyboard.press("Enter");
+    await w.fold("closed", "Advanced");
+    await page.keyboard.press(tab);
+    ok((await focused()) === "go", `with the fold closed the key after its line is on "${await focused()}", not on the button`);
+    await page.focus("#adv");
+    await page.keyboard.press("Space");
+    await w.fold("open", "Advanced");
+    await page.keyboard.press(tab);
+    ok((await focused()) === "kind", `with the fold open the key after its line is on "${await focused()}", not on the order's kind`);
+    await page.focus("#adv");
+    await page.keyboard.press("Enter");
+    await w.fold("closed", "Advanced");
 
     // ---- open orders
     await w.atab("orders");
@@ -347,6 +633,10 @@ async function stage1(context, narrow, scheme, tag) {
     await w.press('#acct tr[data-token="2"] [data-fund="deposit"]');
     ok((await w.count("#d-side")) === 0, "stage 2 is off but a deposit asks Spot or Margin");
     await w.targets("the deposit sheet");
+    // Nothing typed, then more than her wallet has: the button is off and the sheet's line says why, with no press.
+    await w.sheetOff("Enter an amount");
+    await w.type("#d-amt", "82000.0001");
+    await w.sheetOff("More than in your wallet");
     await w.type("#d-amt", "1,000.5");
     ok((await w.value("#d-amt")) === "1000.5", "the amount typed is not made a number");
     await w.press("#ok");
@@ -385,10 +675,11 @@ async function stage1(context, narrow, scheme, tag) {
     await w.targets("history");
 
     // ---- the pool: enter with one token, exit, sell shares
-    await w.atab("pool");
-    await w.until("the pool chart", async () => (await w.count("#poolchart svg")) === 1);
+    await w.poolPane("drawn", "with its history");
     await w.targets("the pool");
     const shares = async () => num((await w.text("#myshares")).split("·")[0]);
+    /** In a line of more than one amount: each amount and the token it is of are one piece of one line (there is at least one such piece). */
+    const oneLineEach = (selector) => page.evaluate((sel) => { const all = [...document.querySelector(sel).querySelectorAll(".of")]; return all.length > 0 && all.every((e) => e.getClientRects().length === 1 && !!e.querySelector(".tok")); }, selector); // prettier-ignore
     const s0 = await shares();
     await w.press('[data-pool="join"]');
     await w.targets("the enter sheet");
@@ -403,12 +694,15 @@ async function stage1(context, narrow, scheme, tag) {
     await w.press('[data-pool="join"]');
     await w.type("#p-base", "0.1");
     await w.type("#p-quote", "9999999");
-    await w.press("#ok");
-    await w.until("too much is refused", async () => (await w.text("#dmsg")) === "Not enough balance");
+    await w.sheetOff("Not enough balance");
     await w.press("dialog .foot .ghost");
     await w.press('[data-pool="leave"]');
+    await w.sheetOff("Enter an amount");
+    await w.type("#x-amt", "99999");
+    await w.sheetOff("More than your shares");
     await w.type("#x-amt", "1");
     ok(/BTC \+ .* USD/.test(await w.text("#x-out")), "the exit does not say what comes out");
+    ok(await oneLineEach("#x-out"), "the exit: an amount and its token stand on two lines");
     await w.press("#ok");
     await w.toast("Exited pool");
     await w.until("one share fewer", async () => Math.abs((await shares()) - (s0 + get - 1)) < 0.0002);
@@ -416,7 +710,9 @@ async function stage1(context, narrow, scheme, tag) {
     await w.atab("history");
     await w.until("the pool's lines", async () => (await w.count('#hlines tr[data-what="EXIT"]')) > 0 && (await w.count('#hlines tr[data-what="ENTER"]')) > 0);
     for (const [what, word] of [["ENTER", "Enter pool"], ["EXIT", "Exit pool"]]) {
-        const cells = await page.locator(`#hlines tr[data-what="${what}"]`).first().locator("td").allInnerTexts();
+        // (What the cells say, whatever their lines: where the table is short of room a figure may stand over its token,
+        // and the engines differ in what they call the space the line broke at.)
+        const cells = (await page.locator(`#hlines tr[data-what="${what}"]`).first().locator("td").allTextContents()).map((t) => t.replace(/\s+/g, " ").trim());
         ok(cells[1] === word && /^[\d,.]+ BTC \+ [\d,.]+ USD$/.test(cells[3]), `the history's ${word} line says "${cells[1]}", "${cells[3]}"`);
     }
     await w.atab("pool");
@@ -427,7 +723,7 @@ async function stage1(context, narrow, scheme, tag) {
     await w.until("the sale's preview", async () => (await w.text("#s-get")).startsWith("≈"));
     await w.press("#ok");
     await w.toast("Sold");
-    await w.until("the shares' market", async () => (await w.text("#pair")) === "BTC/USD Pool/USD");
+    await w.until("the shares' market", async () => (await w.pair()) === "BTCUSD/USD");
 
     // ETH/USD's shares have none: one can be made, by anybody
     await w.press("#pick");
@@ -445,17 +741,23 @@ async function stage1(context, narrow, scheme, tag) {
     await w.type("#m-fee", "25");
     ok((await w.value("#m-fee")) === "10.00", "a fee over the most allowed is not set back");
     await w.type("#m-fee", "0.3");
+    // The shares' short name in the market is offered from their pool's market's two; its maker types another, in small
+    // letters and with a stroke, and the box holds capitals and no stroke.
+    ok((await w.value("#m-base-name")) === "ETHUSD", `the shares' short name is offered as "${await w.value("#m-base-name")}"`);
+    await w.type("#m-base-name", "eth-lp");
+    ok((await w.value("#m-base-name")) === "ETHLP", `a short name typed as eth-lp stands as "${await w.value("#m-base-name")}"`);
+    await w.pick("m-quote", "2");
     await w.press("#m-bmax");
     await w.type("#m-q", "900");
     await w.press("#ok");
     await w.toast("Market created");
-    await w.until("the new market is shown", async () => (await w.text("#pair")) === "ETH/USD Pool/USD" && (await w.text("#feestat")) === "0.30%");
+    await w.until("the new market is shown", async () => (await w.pair()) === "ETHLP/USD" && (await w.text("#feestat")) === "0.30%");
     await w.press("#pick");
-    ok((await w.count("#picker [data-mk]")) === 5, "the new market is not in the picker");
+    ok((await w.count("#picker [data-mk]")) === 7, "the new market is not in the picker");
     await w.press("#newmk");
     ok((await w.text("dialog h3")) === "New market" && !(await page.isDisabled("#m-base")), "New market does not open");
-    await w.press("#ok");
-    await w.until("nothing typed is refused", async () => (await w.text("#dmsg")) !== "");
+    // Nothing typed: the sheet's button is off and its line says why, with no press.
+    await w.sheetOff("Enter both amounts");
     await w.press("dialog .foot .ghost");
     ok((await w.count("dialog")) === 0, "Cancel does not close the sheet");
 
@@ -463,7 +765,7 @@ async function stage1(context, narrow, scheme, tag) {
     await w.section("chart");
     await w.press("#details summary");
     const details = await w.text("#detailtext");
-    ok(details.includes("market 5") && details.includes("while this app is open on one of your devices"), "Details does not say the plumbing");
+    ok(details.includes("market 7") && details.includes("while this app is open on one of your devices"), "Details does not say the plumbing");
     const body = await page.evaluate(() => [...document.querySelectorAll("#app > .panel:not(#details)")].map((e) => e.textContent).join(" "));
     for (const word of ["atoms", "ppm", "plugin", "(m, x)", "block "]) ok(!body.includes(word), `"${word}" is said outside Details`);
     await done(w, `${tag} stage1`);
@@ -476,7 +778,7 @@ async function states(context, narrow, tag) {
     await w.section("order");
     ok((await w.text("#go")) === "Sign in", "signed out, the form does not offer Sign in");
     await w.press("#go");
-    await w.until("signed in", async () => (await w.text("#go")) === "Buy BTC");
+    await w.until("signed in", async () => (await w.text("#go")) === "Enter an amount");
     await done(w, `${tag} signedout`);
 
     // nothing at the exchange yet
@@ -558,6 +860,8 @@ async function stage2(context, narrow, tag) {
     const { page } = w;
     await w.section("order");
     ok((await w.count("#modes button")) === 2, "stage 2 is on but Spot / Margin is not offered");
+    await w.fold("closed", "Advanced");
+    await w.press("#adv");
     ok((await page.locator("#kind option").allInnerTexts()).join("|") === "Standard|Post only|Lend", "stage 2 is on but Lend is not offered");
     ok((await w.text(".types")).includes("Stop"), "stage 2 is on but Stop is not offered");
     await w.targets("the form with stage 2");
@@ -565,6 +869,11 @@ async function stage2(context, narrow, tag) {
     await w.choose("#kind", "LEND");
     await w.type("#amount", "0.01");
     await w.until("earning or not is said", async () => (await w.count("#lendchip [data-earning]")) === 1);
+    // (closed, the fold's line says Lend, and whether the order would earn stays in view under it)
+    await w.press("#adv");
+    await w.fold("closed", "Advanced · Lend");
+    ok((await w.count("#lendchip [data-earning]")) === 1, "with the fold closed a lend order no longer says whether it would earn");
+    await w.press("#adv");
     await w.choose("#kind", "STANDARD");
     // a stop
     await w.press(".types button:nth-child(3)");
@@ -617,11 +926,450 @@ async function stage2(context, narrow, tag) {
     await w.section("chart");
     await w.press("#mode button:nth-child(3)");
     await w.until("the rate chart", async () => (await w.text("#mode button:nth-child(3)")) === "Rate" && (await w.count("#plot svg")) === 1 && (await w.count("#rtok button")) === 2);
+    // THE POOL TAB WITH AN EXIT THAT WAITS: its line takes room from the charts. Less than their least is left, so they
+    // are left out, and the figures, the buttons and the line's Cancel stay in view; the exit cancelled, they are back.
+    // (A narrow page scrolls as a whole: its charts have a height of their own.)
+    await w.poolPane("drawn", "in stage 2");
+    await w.press('[data-pool="leave"]');
+    await w.type("#x-amt", "1");
+    await w.press("#ok");
+    await w.until("the exit waits", async () => (await w.count("#acct [data-unredeem]")) === 1);
+    await w.poolPane(narrow ? "drawn" : "left out", "with an exit that waits");
+    await w.press("#acct [data-unredeem]");
+    await w.until("the exit is cancelled", async () => (await w.count("#acct [data-unredeem]")) === 0);
+    await w.poolPane("drawn", "with the exit cancelled");
     await done(w, `${tag} stage2`);
+}
+
+// ------------------------------------------- tokens as they are: long, unnamed, alike
+const LONG = ["bridge-a-custody-trust.btc-main-settled", "intercontinentalexchange+255.usd-savings-2027-a"];
+/**
+ * TOKENS AS THEY ARE: handles as long as a handle can be, a token of no name but its handle, one the person labelled,
+ * two that are called the same. A handle is written whole in the market's strip and in a list a token is picked from,
+ * and nowhere else. Everywhere else a token is its coin and a short name on one line; a name too long for its place
+ * is cut with "…", never makes the place wider, and is shown whole at a press. A coin turns over to its issuer's.
+ */
+async function tokens(context, narrow, scheme, tag) {
+    let w = await open(context, `tick=off&scheme=${scheme}&market=5`, narrow);
+    let { page } = w;
+    const turned = (selector) => page.evaluate((s) => getComputedStyle(document.querySelector(s)).transform.replace(/\s/g, "").startsWith("matrix3d(-1,0,0,0,0,1"), selector);
+    /** A press on a token: at its middle, where it is in the window and nothing is over it. (It is no control: the 44 px of one are not asked of it.) */
+    const pressToken = async (selector) => {
+        const el = page.locator(selector).first();
+        await el.scrollIntoViewIfNeeded();
+        const r = await el.evaluate((e) => {
+            const b = e.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2, at = document.elementFromPoint(x, y); // prettier-ignore
+            return { x, y, inside: b.width > 0 && b.left >= -0.5 && b.top >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5, top: !!at && e.contains(at) };
+        });
+        ok(r.inside && r.top, `a token is not where it can be pressed: ${selector}`);
+        await page.mouse.click(r.x, r.y);
+    };
+
+    // ---- the market between the two longest handles: short names, and under each its handle, whole
+    ok((await w.pair()) === "BTCS/USD27", `the market of the two long handles is called ${await w.pair()}`);
+    const strip = await page.evaluate(() => [...document.querySelectorAll("#pair .hd")].map((e) => { const b = e.getBoundingClientRect(); return { text: e.textContent, cut: e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1, inside: b.width > 0 && b.left >= -0.5 && b.right <= innerWidth + 0.5 }; })); // prettier-ignore
+    ok(strip.map((h) => h.text).join(" ") === LONG.join(" "), `the strip's handles are: ${strip.map((h) => h.text).join(" ")}`);
+    ok(strip.every((h) => !h.cut && h.inside), "a handle of the strip is cut off or outside the window");
+    // A handle of two lines: the two evened out, and never a few characters alone on the second.
+    const lines = await page.evaluate(() => [...document.querySelectorAll("#pair .hd")].map((hd) => {
+        const rows = new Map(), walker = document.createTreeWalker(hd, NodeFilter.SHOW_TEXT); // prettier-ignore
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) for (let i = 0; i < n.length; i++) { const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + 1); const b = r.getBoundingClientRect(), key = Math.round(b.top); rows.set(key, { text: (rows.get(key)?.text ?? "") + n.data[i], width: (rows.get(key)?.width ?? 0) + b.width }); }
+        return [...rows.values()];
+    })); // prettier-ignore
+    for (const rows of lines) {
+        const says = rows.map((r) => r.text).join(" | ");
+        if (rows.length === 2) ok(Math.min(rows[0].width, rows[1].width) >= 0.5 * Math.max(rows[0].width, rows[1].width), `the two lines of a handle of the strip are not evened out: ${says}`);
+    }
+    // Everywhere else, section by section: a coin and a name on one line, and no handle written.
+    for (const part of ["chart", "book", "order", "account"]) {
+        await w.section(part);
+        const short = await page.evaluate(() => [...document.querySelectorAll("#app .tok")].filter((t) => !t.closest("#pair") && t.getBoundingClientRect().width > 0).map((t) => ({
+            name: t.querySelector(".nm")?.textContent ?? "", coin: !!t.querySelector(".coin") && t.querySelector(".coin").getBoundingClientRect().width > 0, handle: !!t.querySelector(".hd"),
+            lines: t.getBoundingClientRect().height / parseFloat(getComputedStyle(t).fontSize), title: t.title,
+        }))); // prettier-ignore
+        if (part !== "chart") ok(short.length > 0, `no token is drawn in ${part}`);
+        const wrong = short.filter((t) => !t.name || !t.coin || t.handle || t.lines > 2 || !t.title);
+        ok(wrong.length === 0, `${part}: not a coin and a short name on one line: ${wrong.map((t) => `${t.name} (${t.lines.toFixed(1)} lines)`).join(", ")}`);
+        await w.overflow(`the long-handled market, ${part}`);
+        await w.tokenAreas(`the long-handled market, ${part}`);
+    }
+    // ON THE NARROW PAGE A TOKEN IS PRESSED OVER 44 PX, in every tab of the account, and nothing moved for it.
+    if (narrow) {
+        for (const tab of ["orders", "balances", "history", "pool"]) {
+            await w.atab(tab);
+            await w.tokenAreas(`the account's ${tab}`);
+        }
+        // TOKENS OF THE SHORTEST NAMES (a letter: here every name is cut to that width): 44 px still, and no pane is wider for
+        // it. In a table a token's press box grows away from the table's edge.
+        const shortest = await page.addStyleTag({ content: ".tok>.nm{max-width:1ch!important}" });
+        for (const tab of ["history", "balances"]) {
+            await w.atab(tab);
+            await w.tokenAreas(`names of one letter, the account's ${tab}`);
+            await w.overflow(`names of one letter, the account's ${tab}`);
+        }
+        await shortest.evaluate((e) => e.remove());
+    }
+    await w.section("order");
+    ok((await w.text("#avail")).endsWith("USD27"), `the form's Available is in "${await w.text("#avail")}"`);
+
+    // ---- her balances: a token of no name but a long handle is cut with "…", on one line, in a row as high as any
+    await w.atab("balances");
+    const row = '#acct tr[data-token="11"]';
+    const cut = await page.evaluate((sel) => {
+        const name = document.querySelector(`${sel} .tok .nm`), other = document.querySelector('#acct tr[data-token="1"]'); // prettier-ignore
+        return { cut: name.scrollWidth > name.clientWidth + 1, dots: getComputedStyle(name).textOverflow, high: name.closest("tr").getBoundingClientRect().height, plain: other.getBoundingClientRect().height, title: name.closest(".tok").title };
+    }, row);
+    ok(cut.cut && cut.dots === "ellipsis", "a name too long for its column is not cut with …");
+    ok(Math.abs(cut.high - cut.plain) < 1, `the row of a long name is ${cut.high} px high, a row of a short one ${cut.plain}`);
+    ok(cut.title === LONG[0], `the pointer over a cut name is told "${cut.title}"`);
+    await w.overflow("balances with a long name");
+    // A PRESS ON IT shows the whole of it, in the window and over everything, and turns its coin; a press elsewhere puts both back.
+    await pressToken(`${row} .tok`);
+    await w.until("the whole of a token at a press on it", async () => (await w.count(`${row} .tok .whole`)) === 1);
+    const whole = await page.evaluate((sel) => {
+        const e = document.querySelector(`${sel} .tok .whole`), b = e.getBoundingClientRect(), at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); // prettier-ignore
+        const name = document.querySelector(`${sel} .tok > .nm`).getBoundingClientRect();
+        return { text: e.textContent, inside: b.left >= -0.5 && b.top >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5, top: !!at && e.contains(at), cut: e.scrollWidth > e.clientWidth + 1, under: b.top - name.bottom, left: b.left - name.left };
+    }, row);
+    ok(whole.text === LONG[0], `a press on a cut name shows "${whole.text}"`);
+    ok(whole.inside && whole.top && !whole.cut, "the whole of a token is outside the window, under something, or cut off");
+    // (by what is drawn of the token, not by the larger box a narrow page presses it over)
+    ok(whole.under >= 0 && whole.under <= 10, `the whole of a token stands ${whole.under} px under its name`);
+    await w.until("its coin turned over", () => turned(`${row} .tok .coin .faces`));
+    await w.atab("balances");
+    await w.until("a press elsewhere puts the token back", async () => (await w.count(`${row} .tok .whole`)) === 0 && !(await turned(`${row} .tok .coin .faces`)));
+    // UNDER THE POINTER (a wide page has one) a coin turns to its issuer's picture.
+    if (!narrow) {
+        await page.hover('#acct tr[data-token="2"] .coin');
+        await w.until("a coin under the pointer turns over", () => turned('#acct tr[data-token="2"] .coin .faces'));
+        ok((await w.attr('#acct tr[data-token="2"] .coin .face.back', "src")) !== (await w.attr('#acct tr[data-token="2"] .coin .face:not(.back)', "src")), "the other side of a coin is the same picture");
+    }
+
+    // ---- two tokens called the same: each its own coin everywhere, and its own handle in the strip
+    await w.press("#pick");
+    await w.targets("the picker");
+    await w.press('#picker [data-mk="6"]');
+    await w.until("the look-alike market", async () => (await w.pair()) === "USD/USD");
+    const alike = await page.evaluate(() => ({
+        strip: [...document.querySelectorAll("#pair .tok")].map((t) => [t.querySelector(".hd").textContent, t.querySelector(".face").getAttribute("src")]),
+        book: ["#bk-a", "#bk-p"].map((s) => document.querySelector(`${s} .tok .face`).getAttribute("src")),
+    }));
+    ok(alike.strip[0][0] === "mybanc.usd" && alike.strip[1][0] === "mybank.usd", `the look-alike's handles in the strip: ${alike.strip.map((t) => t[0]).join(" ")}`);
+    ok(alike.strip[0][1] !== alike.strip[1][1] && alike.book[0] === alike.strip[0][1] && alike.book[1] === alike.strip[1][1], "two tokens called the same are not drawn each with its own coin");
+    await w.overflow("the look-alike market");
+    await done(w, `${tag} tokens`);
+
+    // ---- rows of one list that read alike: those, and only those, with their handles under their names
+    w = await open(context, `tick=off&scheme=${scheme}&markets=alike&atab=balances`, narrow);
+    page = w.page;
+    await w.section("account");
+    // (a handle counts where a person can read it: drawn, and inside the window)
+    const held = await page.evaluate(() => [...document.querySelectorAll("#acct tbody tr[data-token]")].map((r) => { const hd = r.querySelector(".held .tok .hd"), b = hd?.getBoundingClientRect(); return `${r.getAttribute("data-token")} ${hd && b.width > 0 && b.left >= -0.5 && b.right <= innerWidth + 0.5 ? hd.textContent : ""}`.trim(); })); // prettier-ignore
+    ok(held.filter((r) => r.includes(" ")).join(", ") === "2 mybank.usd, 9 mybanc.usd", `her balances write a handle under: ${held.join(", ")}`);
+    await w.overflow("balances with two tokens that read alike");
+    await w.tokenAreas("balances with two tokens that read alike");
+    await w.press("#pick");
+    await w.targets("the menu with two markets that read alike");
+    const menu = await page.evaluate(() => [...document.querySelectorAll("#picker [data-mk]")].map((r) => {
+        const hds = [...r.querySelectorAll("b > .pair .hd")].filter((e) => { const b = e.getBoundingClientRect(); return b.width > 0 && b.left >= -0.5 && b.right <= innerWidth + 0.5; }); // prettier-ignore
+        return { is: `${r.getAttribute("data-mk")} ${[...r.querySelectorAll("b > .pair .nm")].map((e) => e.textContent).join("/")} ${hds.map((e) => e.textContent).join(" ")}`.trim(), marked: hds.length > 0 };
+    }));
+    ok(menu.filter((m) => m.marked).map((m) => m.is).join(", ") === "1 BTC/USD bridge-a.btc-main mybank.usd, 7 BTC/USD bridge-a.btc-main mybanc.usd", `the menu writes handles in: ${menu.map((m) => m.is).join(", ")}`);
+    await w.overflow("the menu with two markets that read alike");
+    await shot(w, `${tag} alike menu`);
+    await w.press('#picker [data-mk="7"]');
+    await w.until("the other BTC/USD, by its dollar's handle", () => page.evaluate(() => [...document.querySelectorAll("#pair .hd")].map((e) => e.textContent).join(" ") === "bridge-a.btc-main mybanc.usd"));
+    await done(w, `${tag} alike`);
+
+    // ---- a new market of such tokens: each row shows its token in full, the lists too; the short names are its maker's
+    w = await open(context, `tick=off&scheme=${scheme}&sheet=new`, narrow);
+    page = w.page;
+    await page.waitForSelector("dialog[open] #m-base");
+    const fits = () => page.evaluate(() => { const d = document.querySelector("dialog[open]"); return d.scrollHeight <= d.clientHeight + 1; }); // prettier-ignore
+    await w.targets("the new market sheet");
+    if (!narrow) ok(await fits(), "the new market sheet scrolls inside itself");
+    await w.press("#m-quote");
+    const entries = await page.evaluate(() => [...document.querySelectorAll("#m-quote-list [role=option] .tok")].map((t) => ({ handle: t.querySelector(".hd")?.textContent, cut: [...t.querySelectorAll(".hd,.nm")].some((e) => e.scrollWidth > e.clientWidth + 1) })));
+    ok(entries.some((e) => e.handle === LONG[1]) && entries.some((e) => e.handle === LONG[0]), "the list of tokens does not write the long handles whole");
+    ok(entries.every((e) => !e.cut), "a token of the list is cut off");
+    ok((await w.count('#m-quote-list [data-v="other"]')) === 0, "the wallet is shown, yet the list ends with Other…");
+    await w.targets("the list of tokens");
+    await w.overflow("the list of tokens");
+    await w.press('#m-quote-list [data-v="10"]');
+    ok((await page.locator("#m-quote .hd").textContent()) === LONG[1], "the row of the token chosen does not write its handle whole");
+    ok((await w.value("#m-quote-name")) === "USDSAVIN", `the short name offered for it is "${await w.value("#m-quote-name")}"`);
+    // Its maker types another: small letters are capitals, a space and a mark are not taken; emptied, Create is off and says why.
+    await w.type("#m-quote-name", "sav 27!");
+    ok((await w.value("#m-quote-name")) === "SAV27", `a short name typed as "sav 27!" stands as "${await w.value("#m-quote-name")}"`);
+    await w.type("#m-b", "100");
+    await w.type("#m-q", "99");
+    await w.until("the sheet's amounts are written with the short names", async () => /^1 USD = 0\.990* SAV27$/.test(await w.text("#m-price")));
+    ok(!(await page.isDisabled("#ok")), `two tokens, two names and two amounts, yet Create is off: ${await w.text("#dmsg")}`);
+    await w.type("#m-quote-name", "");
+    await w.sheetOff("Enter a short name");
+    await w.type("#m-quote-name", "sav27");
+    await w.until("named again, the market can be made", async () => !(await page.isDisabled("#ok")));
+    if (!narrow) ok(await fits(), "the new market sheet, filled in, scrolls inside itself");
+    await w.overflow("the new market sheet, filled in");
+    await shot(w, `${tag} new market sheet`);
+    await w.press("dialog .foot .ghost");
+    await done(w, `${tag} new market`);
+
+    // ---- a pair a pool prices (the first market's shares against its Token): the one amount fills the other
+    w = await open(context, `tick=off&scheme=${scheme}&sheet=new&shares=1`, narrow);
+    page = w.page;
+    await page.waitForSelector("dialog[open] #m-b");
+    const both = async () => `${await w.value("#m-b")} | ${await w.value("#m-q")}`;
+    ok((await w.text("#m-now")) === "1 BTCUSD = 2 BTCMAIN", `the price of the shares is said as "${await w.text("#m-now")}"`);
+    await w.type("#m-b", "0.4");
+    await w.until("the other amount is filled", async () => (await both()) === "0.4 | 0.8");
+    await w.type("#m-q", "0.5");
+    await w.until("and the first from the other", async () => (await both()) === "0.25 | 0.5");
+    await w.type("#m-q", "");
+    await w.until("emptied, the other is empty", async () => (await both()) === " | ");
+    await w.sheetOff("Enter an amount");
+    await w.press("#m-bmax");
+    await w.until("all of the one is as much as the other covers", async () => (await both()) === "0.5 | 1");
+    ok(!(await page.isDisabled("#ok")), `both amounts filled, yet Create is off: ${await w.text("#dmsg")}`);
+    if (!narrow) ok(await fits(), "the new market sheet of a priced pair scrolls inside itself");
+    await w.overflow("the new market sheet of a priced pair");
+    await done(w, `${tag} priced pair`);
 }
 
 // ----------------------------------------------- a network with no market yet
 /** THE FIRST MARKET, made from the page by a person who has two tokens in the wallet and nothing at the exchange. */
+// A YOUNG MARKET (one candle, two, three, five, nine): the times under its candles never stand over one another,
+// and none is cut off at the chart's edge; there is always one. (One candle stands 16 px from the edge: its time is
+// wider than twice that.)
+async function young(context, narrow, tag) {
+    for (const candles of [1, 2, 3, 5, 9, 120]) {
+        const w = await open(context, `tick=off&candles=${candles}`, narrow);
+        await w.section("chart");
+        await w.until(`the chart of ${candles} candles`, async () => (await w.count("#plot .candle")) > 0);
+        const drawn = await w.page.evaluate(() => {
+            const plot = document.querySelector("#plot svg").getBoundingClientRect();
+            return { candles: document.querySelectorAll("#plot .candle").length, times: [...document.querySelectorAll("#plot text.tm")].map((t) => { const b = t.getBoundingClientRect(); return { text: t.textContent, left: b.left - plot.left, right: b.right - plot.left }; }) };
+        }); // prettier-ignore
+        const says = drawn.times.map((t) => `${t.text} ${t.left.toFixed(0)}-${t.right.toFixed(0)}`).join(", ");
+        ok(drawn.candles >= Math.min(candles, 2) && drawn.candles <= candles, `the chart of ${candles} candles draws ${drawn.candles}`);
+        ok(drawn.times.length >= 1, `a chart of ${candles} candles has no time under it`);
+        ok(drawn.times.every((t) => t.left >= -0.5), `a chart of ${candles} candles: a time is cut off at the left edge: ${says}`);
+        ok(drawn.times.every((t, i) => i === 0 || t.left >= drawn.times[i - 1].right + 2), `a chart of ${candles} candles: its times stand over one another: ${says}`);
+        if (candles === 2) await shot(w, `${tag} two candles`);
+        await done(w, `${tag} young ${candles}`);
+    }
+}
+
+// ------------------------------------------------ a press that failed
+// WHAT A PRESS THAT DID NOT DO ITS WORK IS ANSWERED WITH: the page's own words for the kind of failure, in the sheet
+// (or under the form's button) and at the foot of the page. The text as it came stands nowhere a person sees until
+// "Details" beside those words is pressed, and then under them only. The sheet stays open with what was typed, and
+// its button asks again. (What came back on a node when the wallet's question was closed was printed whole.)
+const ASKED = "needs-user: tokens c8c6aa01f3: Wallet needs your OK: @ex wants to move 0.00197838 ex.#5.";
+const SENDING = "host: request 41 of alice42 at node-7";
+/** What fails a reading of what an order would do, naming no kind; and the words of each kind that has its own, for a reading. */
+const UNREAD = "quote 41 of alice42 could not be read at node-7";
+const UNREAD_KINDS = [
+    ["instance-ended", "Interrupted. Try again"], ["not-signed-in", "Sign in"], ["no-place", "The network is busy"], ["lost", "Connection lost"], ["too-slow", "Connection too slow"],
+    ["reset", "Out of date. Try again"], ["refused", "Not available now"], ["key-replaced", "Sign in again"], ["out-of-fuel", "Out of fuel"], ["not-allowed", "Not allowed"],
+    ["vault-locked", "Locked. Unlock with your passkey"], ["vault-apart", "Not available on this page"], ["other-passkey", "Another passkey is needed"],
+    // (kinds whose words are a press's: nobody pressed)
+    ["host", "Not available now"], ["unknown-outcome", "Not available now"], ["declined", "Not available now"], ["chain", "Not available now"], ["needs-user", "Not available now"],
+]; // prettier-ignore
+const CAME = /needs-user|c8c6|Wallet needs|@ex|0\.00197838|ex\.#5|request 41|alice42|node-7/;
+async function failures(context, narrow, tag) {
+    const w = await open(context, "tick=off", narrow);
+    const { page } = w;
+    /** The next press that sends something is answered so (the dummy hooks' `fail`). */
+    const play = (refused, how) => page.evaluate(([r, h]) => window.exMock.fail(r, h ?? undefined), [refused, how ?? null]);
+    /** Nothing of a failure's text is written where a person sees it (what is folded away is not), but in `but`. */
+    const unseen = async (where, but = null) => {
+        const text = await page.evaluate((but) => {
+            const raw = but && document.querySelector(but);
+            return document.body.innerText.replace(raw ? raw.innerText : "", "");
+        }, but);
+        ok(!CAME.test(text), `${where}: the failure's text as it came is on the page: "${(text.match(CAME) ?? [""])[0]}"`);
+    };
+    /** A line's words are said as a reason is: in the colour it has without being an answer at all, or not. */
+    const calm = (id) => page.evaluate((id) => {
+        const at = document.querySelector(id), now = getComputedStyle(at).color, was = at.className;
+        at.className = "";
+        const plain = getComputedStyle(at).color;
+        at.className = was;
+        return now !== plain;
+    }, id);
+    const details = async (id, where, came = ASKED) => {
+        ok((await page.getAttribute(`${id} .det`, "aria-expanded")) === "false" && (await w.count(`${id} .raw`)) === 0, `${where}: Details are open before they are pressed`);
+        await w.press(`${id} .det`);
+        const r = await page.evaluate((id) => {
+            const raw = document.querySelector(`${id} .raw`), b = raw?.getBoundingClientRect();
+            const det = document.querySelector(`${id} .det`).getBoundingClientRect();
+            return raw ? { text: raw.textContent, under: b.top - det.bottom } : null;
+        }, id);
+        ok(r !== null && r.text === came, `${where}: Details pressed do not show the text as it came ("${r?.text}")`);
+        ok(r.under >= -0.5, `${where}: the press of Details lies over the text under it (${(-r.under).toFixed(0)} px)`);
+        await unseen(`${where}, Details open`, `${id} .raw`);
+    };
+
+    // ---- A SHEET. The wallet's question is closed with no answer.
+    await w.atab("balances");
+    await w.press('#acct tr[data-token="2"] [data-fund="deposit"]');
+    await w.type("#d-amt", "5");
+    await play(ASKED, "closed");
+    await w.press("#ok");
+    await w.toast("Not approved");
+    ok((await w.count("dialog[open]")) === 1, "the sheet did not stay open");
+    await w.until("the sheet says Not approved", async () => (await w.count("#dlg #dmsg .said")) === 1 && (await w.text("#dlg #dmsg .said")) === "Not approved");
+    await unseen("the wallet's question closed");
+    ok(await calm("#dlg #dmsg"), "Not approved is said as an error is");
+    await w.targets("the sheet after a press that failed");
+    await details("#dlg #dmsg", "the sheet");
+    await shot(w, `${tag} a failed press and its details`);
+    // A failure of the sending, in the same sheet: its few words, as an error, and its Details closed again.
+    await play(SENDING);
+    await w.press("#ok");
+    await w.toast("Could not be sent");
+    await w.until("the sheet says Could not be sent", async () => (await w.text("#dlg #dmsg .said")) === "Could not be sent");
+    ok(!(await calm("#dlg #dmsg")), "a failure of the sending is said as a reason is");
+    ok((await page.getAttribute("#dlg #dmsg .det", "aria-expanded")) === "false", "the Details of a new failure come open");
+    await unseen("a failure of the sending");
+    // The second press asks again: answered with yes, the deposit is made and the sheet closes.
+    await w.press("#ok");
+    await w.toast("Deposited");
+    await w.until("the sheet closes", async () => (await w.count("dialog[open]")) === 0);
+
+    // ---- A ROW'S PRESS has no line of its own: the word at the foot says it, and the row stays.
+    await w.atab("orders");
+    await play(ASKED, "busy");
+    await w.press("#acct tr[data-mark]:first-of-type [data-cancel]");
+    await w.toast("The wallet was asking something else. Try again");
+    await unseen("an order's Cancel");
+
+    // ---- THE ORDER FORM: under its button.
+    await w.section("order");
+    await w.type("#price", "60000");
+    await w.type("#amount", "0.01");
+    await w.goes("0.01 BTC at 60,000");
+    await play(ASKED, "blocked");
+    await w.press("#go");
+    await w.toast("Blocked. Allow it in Home's Settings › Apps");
+    await w.until("the form says Blocked", async () => (await w.count("#msg .said")) === 1 && (await w.text("#msg .said")) === "Blocked. Allow it in Home's Settings › Apps");
+    await unseen("the order form");
+    ok((await calm("#msg")) && (await w.value("#amount")) === "0.01" && !(await page.locator("#go").isDisabled()), "the form after a blocked question: not calm, or the amount gone, or the button off");
+    await w.targets("the form after a press that failed");
+    await details("#msg", "the form");
+    await shot(w, `${tag} a failed order and its details`);
+    await w.press("#go");
+    await w.toast("Order placed");
+
+    // ---- A READING THAT COULD NOT BE HAD (what the order typed would do). Nobody pressed: the button is off and says
+    // so, in the page's words for the kind of what failed the read; that text is under the button behind Details, and
+    // nowhere else. Had again, the button is to press and nothing stands under it.
+    const unreadable = (why) => page.evaluate((why) => window.exMock.unreadable(why), why);
+    await unreadable(UNREAD);
+    await w.type("#price", "60000");
+    await w.type("#amount", "0.02");
+    await w.refused("Not available now", { details: true });
+    ok((await w.count("#msg .said")) === 0, "the button's words are said a second time under it");
+    await unseen("a reading that could not be had");
+    await w.targets("the form, a reading that could not be had");
+    await details("#msg", "the form, a reading that could not be had", UNREAD);
+    await shot(w, `${tag} a reading not had and its details`);
+    // each kind's words are the button's own: on one line, none cut off, and the Details of each come closed
+    for (const [i, [kind, says]] of UNREAD_KINDS.entries()) {
+        await unreadable(`${kind}: request 41 of alice42 at node-7`);
+        await w.type("#amount", i % 2 ? "0.02" : "0.03");
+        await w.refused(says, { details: true });
+    }
+    await unseen("a reading that could not be had, by its kind");
+    await shot(w, `${tag} a reading not had by its kind`);
+    // (had again: the form says what the order would cost, which only a reading says)
+    await unreadable(null);
+    await w.type("#amount", "0.01");
+    await w.until("what the order would cost is read again", async () => /^[\d,.]+ USD$/.test(await w.text("#est")));
+    await w.goes("0.01 BTC at 60,000");
+    // IN A SHEET (pool shares sold): it is the reason the sheet's button is off, with Details beside it.
+    await w.atab("pool");
+    await w.press('[data-pool="sell"]');
+    await unreadable(UNREAD);
+    await w.type("#s-amt", "1");
+    await w.until("the sheet says Not available now, its button off", async () => (await w.count("#dlg #dmsg .said")) === 1 && (await w.text("#dlg #dmsg .said")) === "Not available now" && (await page.isDisabled("#ok")));
+    await details("#dlg #dmsg", "the sheet, a reading that could not be had", UNREAD);
+    await shot(w, `${tag} a sheet's reading not had and its details`);
+    await done(w, `${tag} failures`);
+
+    // ---- THE MOCK'S ADDRESS plays a failure of every press (for a look at it): `?fail=`.
+    const m = await open(context, "tick=off&fail=closed&atab=balances", narrow);
+    await m.atab("balances");
+    await m.press('#acct tr[data-token="2"] [data-fund="deposit"]');
+    await m.type("#d-amt", "5");
+    await m.press("#ok");
+    await m.toast("Not approved");
+    // (and the next press as well: its answer is a new one, whose Details are closed, in the sheet still open)
+    await m.press("#dlg #dmsg .det");
+    await m.press("#ok");
+    await m.until("the second press fails as the first", async () => (await m.count('dialog[open] #dmsg .det[aria-expanded="false"]')) === 1);
+    await done(m, `${tag} failures by the address`);
+    // (and `?unread=` a reading that cannot be had, by its kind)
+    const u = await open(context, "tick=off&unread=lost", narrow);
+    await u.section("order");
+    await u.type("#price", "60000");
+    await u.type("#amount", "0.01");
+    await u.refused("Connection lost", { details: true });
+    await done(u, `${tag} a reading not had by the address`);
+}
+
+// ------------------------------------------------ two markets of one pair
+// TWO MARKETS OF THE SAME TWO TOKENS ARE TOLD APART BY THEIR FEE (`?markets=twin`: one market more of BTC and USD, at
+// 0.30%; the first is at 0.10%). The menu's two rows differ by the fee each row says; a market's cell in the open
+// orders, and the name of each pool's shares in the balances, have the fee after the name: a piece of its own, shown
+// whole inside its cell however short the name before it is cut.
+async function twins(context, narrow, tag) {
+    const w = await open(context, "tick=off&markets=twin", narrow);
+    const { page } = w;
+    /** The fees written after names (`selector`), as drawn: each one's words, and whether it is shown whole inside its cell. */
+    const fees = async (where, selector, want) => {
+        const got = await page.evaluate((selector) => [...document.querySelectorAll(selector)].map((f) => {
+            const b = f.getBoundingClientRect(), box = f.closest("td").getBoundingClientRect(); // prettier-ignore
+            return { text: f.textContent.trim(), whole: b.width > 0 && b.height > 0 && b.left >= box.left - 0.5 && b.right <= box.right + 0.5 && b.left >= -0.5 && b.right <= innerWidth + 0.5 };
+        }), selector);
+        const texts = got.map((f) => f.text).sort();
+        ok(JSON.stringify(texts) === JSON.stringify(want), `${where}: the fees after the names are ${JSON.stringify(texts)}`);
+        ok(got.every((f) => f.whole), `${where}: a fee after a name is not shown whole inside its cell`);
+    };
+    // THE MENU: every row's fee is in view inside the row; the two rows of BTC/USD differ by theirs; the market that is
+    // the side pool of one of the two says of which, by its fee, and its row is no wider for it.
+    await w.press("#pick");
+    const rows = await page.evaluate(() => [...document.querySelectorAll("#picker [data-mk]")].map((r) => {
+        const fee = r.querySelector(":scope > .fee"), b = fee?.getBoundingClientRect(), box = r.getBoundingClientRect(); // prettier-ignore
+        const tag = r.querySelector(".sidetag"), words = document.createRange(), price = r.querySelector(":scope > span:not(.fee)").getBoundingClientRect(); // prettier-ignore
+        if (tag) words.selectNodeContents(tag);
+        return { name: [...r.querySelectorAll("b > .pair .nm")].map((n) => n.textContent).join("/"), fee: fee ? fee.innerText.trim() : null, shown: !!b && b.width > 0 && b.height > 0 && b.left >= box.left - 0.5 && b.right <= box.right + 0.5, side: tag?.innerText.replace(/\s+/g, "") ?? null, under: !!tag && words.getBoundingClientRect().right > price.left + 0.5 };
+    }));
+    const two = rows.filter((r) => r.name === "BTC/USD").map((r) => r.fee).sort();
+    ok(JSON.stringify(two) === '["0.10%","0.30%"]', `the menu's two rows of BTC/USD say the fees ${JSON.stringify(two)}`);
+    ok(rows.every((r) => r.shown), `a row of the menu does not have its fee in view inside it: ${rows.filter((r) => !r.shown).map((r) => r.name).join(", ")}`);
+    // (its words as they are drawn, whatever their lines: the engines differ in what they call the space a line broke at)
+    const side = rows.filter((r) => r.side !== null).map((r) => r.side);
+    ok(JSON.stringify(side) === '["SidepoolofBTC/USD0.10%"]', `the side pool's row says ${JSON.stringify(side)} (its words without their spaces)`);
+    ok(!rows.some((r) => r.under), "the side pool's words run under its row's price");
+    await shot(w, `${tag} two markets of one pair in the menu`);
+    await w.press('#picker [data-mk="8"]');
+    await w.until("the second market is shown, at its fee", async () => (await w.text("#feestat")) === "0.30%" && (await w.pair()) === "BTC/USD");
+    // HER OPEN ORDERS: three in the first, one in the second (and one in ETH/USD, which is the only market of its two tokens).
+    await w.atab("orders");
+    await fees("open orders", "#acct tr[data-mark] .pair-fee > .fee", ["0.10%", "0.10%", "0.10%", "0.30%"]);
+    // (the two names are whole beside their fee: it went under them where the column is tight)
+    const cut = await page.evaluate(() => [...document.querySelectorAll("#acct tr[data-mark] .pair-fee .nm")].filter((n) => n.scrollWidth > n.clientWidth + 1).map((n) => n.textContent));
+    ok(cut.length === 0, `open orders: a name is cut short beside its market's fee: ${cut.join(", ")}`);
+    await shot(w, `${tag} two markets of one pair in the open orders`);
+    // HER BALANCES: the shares of each of the two pools.
+    await w.atab("balances");
+    await fees("balances", "#acct tr[data-token] .held .tok > .fee", ["0.10%", "0.30%"]);
+    await shot(w, `${tag} two pools of one pair in the balances`);
+    await done(w, `${tag} two markets of one pair`);
+}
+
 async function firstMarket(context, narrow, tag) {
     const page = await context.newPage();
     const errors = [];
@@ -638,29 +1386,100 @@ async function firstMarket(context, narrow, tag) {
     ok((await w.text("#nomarkets")).replace(/\s+/g, " ").trim() === "No markets New market", "a network with no market does not say so with the one thing to do");
     ok((await shown("main button")) === 1, "more than one thing to do is offered on a network with no market");
     await press("#firstmarket");
-    await w.targets("the new market sheet, the wallet not shown");
-    // Nothing at the exchange and the wallet not shown: one thing to do.
-    ok((await w.text("dialog h3")) === "New market" && (await w.text("#ok")) === "Show wallet", "with the wallet not shown the sheet does not offer to show it");
-    ok((await shown("dialog .primary")) === 1 && (await w.count("#m-b")) === 0 && (await page.isDisabled("#m-base")), "more than the one thing to do is offered");
-    await press("#ok");
-    await w.until("the person's tokens, as the wallet lists them", async () => (await w.text("#ok")) === "Create" && (await w.count("#m-base option")) === 3);
+    // Nothing at the exchange and the wallet not shown: the press that opened the sheet is the ask. (The sample wallet says yes.)
+    await w.until("the person's tokens, as the wallet lists them", async () => (await w.count("dialog h3")) > 0 && (await w.text("#ok")) === "Create");
     await w.targets("the new market sheet");
-    ok((await w.value("#m-base")) === "1" && (await w.value("#m-quote")) === "2", "the first two of the person's tokens are not the ones chosen");
+    ok((await w.attr("#m-base", "data-v")) === "1" && (await w.attr("#m-quote", "data-v")) === "2", "the first two of the person's tokens are not the ones chosen");
+    // The list under a row: every token of hers with its handle whole, and no "Other…" (the wallet is shown: all is listed).
+    await w.press("#m-base");
+    const listed = await page.locator("#m-base-list [role=option]").evaluateAll((all) => all.map((o) => o.querySelector(".hd")?.textContent ?? o.textContent));
+    ok(listed.join(" ") === "psi mybank.usd bridge-a.btc-main mybanc.usd intercontinentalexchange+255.usd-savings-2027-a", `the list of her tokens is: ${listed.join(" ")}`);
+    await w.targets("the list of tokens");
+    await w.press("#m-base");
+    ok((await w.count("#m-base-list")) === 0, "a second press of the row does not close its list");
     ok((await w.text("#m-bmax")) === "50,000 PSI" && (await w.text("#m-qmax")) === "82,000 USD", `what there is of each is not what is in the wallet: ${await w.text("#m-bmax")} | ${await w.text("#m-qmax")}`);
     ok((await shown("dialog .primary")) === 1 && (await w.count("#d-read")) === 0, "the sheet has more than its one primary action");
     await w.type("#m-b", "1000");
     await w.type("#m-q", "250");
     await press("#ok");
     await w.toast("Market created");
-    await w.until("the market made is the one shown", async () => (await w.count("#pair")) > 0 && (await w.text("#pair")) === "PSI/USD" && (await w.text("#feestat")) === "0.10%");
-    ok(presses === 3, `the first market took ${presses} presses, not 3`);
+    await w.until("the market made is the one shown", async () => (await w.count("#pair")) > 0 && (await w.pair()) === "PSI/USD" && (await w.text("#feestat")) === "0.10%");
+    ok(presses === 2, `the first market took ${presses} presses, not 2`);
     ok((await w.count("dialog")) === 0, "the sheet did not close");
     // What it took came out of the wallet: all of it is in the pool, and the shares are the person's.
     await w.atab("balances");
     await w.press('#acct tr[data-token="1"] [data-fund="deposit"]');
-    await w.until("what is left in the wallet", async () => (await w.count("#d-max")) > 0 && (await w.text("#d-max")) === "49,000 PSI");
+    await w.until("what is left in the wallet", async () => (await w.count("#d-max")) > 0 && (await w.text("#d-max")) === "49,000 psi");
     await w.press("dialog .foot .ghost");
+    // A market made a moment ago has no history: the Pool tab says so in one line, and nothing of it is out of view.
+    await w.poolPane("none", "of a market made a moment ago");
+    await w.targets("the pool of a new market");
     await done(w, `${tag} first market`);
+}
+
+/** A market with no history yet: the first market of a network, made by its presses (looked at step by step in `firstMarket`). */
+async function newMarket(context) {
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await page.goto(BASE + "?tick=off&markets=none&show=nowallet");
+    await page.waitForSelector("#firstmarket");
+    const w = walker(page, false);
+    w.errors = errors;
+    await w.press("#firstmarket");
+    await w.until("the person's tokens, as the wallet lists them", async () => (await w.count("#ok")) > 0 && (await w.text("#ok")) === "Create");
+    await w.type("#m-b", "1000");
+    await w.type("#m-q", "250");
+    await w.press("#ok");
+    await w.until("the market made is the one shown", async () => (await w.count("#pair")) > 0 && (await w.pair()) === "PSI/USD");
+    return w;
+}
+/** THE POOL TAB IN WINDOWS OF THREE SIZES, with the sample history and with none: it never scrolls inside its pane. */
+// ---------------------------------------------------------- a wide device that is touched
+/**
+ * A WIDE WINDOW OF A DEVICE THAT IS TOUCHED (a tablet): a token is pressed over 44 px there too, in every tab of the
+ * account, and A TABLE'S HEADING STAYS OVER THE ROWS THAT PASS UNDER IT, whatever of a row is drawn over its press box.
+ */
+async function touched(context, tag) {
+    const w = await open(context, "tick=off", false);
+    const { page } = w;
+    ok(await page.evaluate(() => matchMedia("(pointer:coarse)").matches), "the window of a device that is touched does not say that it is");
+    await w.tokenAreas("touched, the page", true);
+    for (const tab of ["orders", "balances", "history", "pool"]) {
+        await w.atab(tab);
+        await w.tokenAreas(`touched, the account's ${tab}`, true);
+    }
+    await w.atab("history");
+    const over = await page.evaluate(() => {
+        const pane = document.querySelector("#acct"), heads = [...pane.querySelectorAll("th")].filter((h) => h.getBoundingClientRect().width > 0), wrong = []; // prettier-ignore
+        const room = pane.scrollHeight - pane.clientHeight;
+        for (let top = 0; top <= Math.min(room, 96); top += 4) {
+            pane.scrollTop = top;
+            for (const h of heads) {
+                const b = h.getBoundingClientRect();
+                for (let x = b.left + 1; x < b.right; x += 6) {
+                    const at = document.elementFromPoint(x, b.top + b.height / 2);
+                    if (at && !at.closest("th") && pane.contains(at)) wrong.push(`${at.textContent.trim().slice(0, 14)} over "${h.textContent.trim()}"`);
+                }
+            }
+        }
+        pane.scrollTop = 0;
+        return { room, heads: heads.length, wrong: [...new Set(wrong)] };
+    });
+    ok(over.room >= 96 && over.heads > 3, `the history does not scroll under its heading here (${over.room} px, ${over.heads} headings)`);
+    ok(over.wrong.length === 0, `a row passing under the table's heading is drawn over it: ${over.wrong.join("; ")}`);
+    await done(w, `${tag} touched`);
+}
+
+const POOL_SIZES = [[1280, 900], [1440, 900], [1280, 720]]; // prettier-ignore
+async function poolTab(context, size) {
+    let w = await open(context, "tick=off", false);
+    await w.poolPane("drawn", `at ${size}, with its history`);
+    await done(w, `the pool tab ${size}`);
+    await w.page.close();
+    w = await newMarket(context);
+    await w.poolPane("none", `at ${size}, of a market made a moment ago`);
+    await done(w, `the pool tab ${size}, no history`);
 }
 
 // --------------------------------------------------------------------- run
@@ -675,10 +1494,11 @@ try {
     });
     for (const engine of ENGINES) {
         const browser = await pw[engine].launch({ headless: true });
-        for (const [width, height] of SIZES) {
+        const sizes = [...SIZES.map((s) => [...s, false]), ...(process.env.EX_POOL === "off" ? [] : POOL_SIZES.map((s) => [...s, true]))];
+        for (const [width, height, pool] of sizes) {
             const narrow = width <= 700;
-            const run = async (name, device, walk) => {
-                const context = await browser.newContext({ viewport: { width, height }, ignoreHTTPSErrors: true, colorScheme: device, hasTouch: false, timezoneId: ZONE, locale: "en-US" });
+            const run = async (name, device, walk, touch = false) => {
+                const context = await browser.newContext({ viewport: { width, height }, ignoreHTTPSErrors: true, colorScheme: device, hasTouch: touch, timezoneId: ZONE, locale: "en-US" });
                 const start = Date.now(), at = checks; // prettier-ignore
                 try {
                     await walk(context);
@@ -691,6 +1511,10 @@ try {
                 await context.close();
             };
             const tag = `${engine}-${width}`;
+            if (pool) {
+                await run("the pool tab", "light", (c) => poolTab(c, `${width}x${height}`));
+                continue;
+            }
             // the device's own scheme is the opposite of the person's setting each time: the setting wins
             for (const scheme of SCHEMES) await run(`stage 1, ${scheme}`, scheme === "dark" ? "light" : "dark", (c) => stage1(c, narrow, scheme, `${tag}-${scheme}`));
             // Auto: the device's
@@ -702,7 +1526,12 @@ try {
             });
             await run("states", "light", (c) => states(c, narrow, tag));
             await run("the first market", "dark", (c) => firstMarket(c, narrow, tag));
+            await run("a young market's chart", "light", (c) => young(c, narrow, tag));
+            await run("a press that failed", "dark", (c) => failures(c, narrow, tag));
+            await run("two markets of one pair", "light", (c) => twins(c, narrow, tag));
+            for (const scheme of SCHEMES) await run(`tokens, ${scheme}`, scheme === "dark" ? "light" : "dark", (c) => tokens(c, narrow, scheme, `${tag}-${scheme}`));
             await run("stage 2 switch on", "light", (c) => stage2(c, narrow, tag));
+            if (!narrow) await run("a wide device that is touched", "light", (c) => touched(c, tag), true);
         }
         await browser.close();
     }

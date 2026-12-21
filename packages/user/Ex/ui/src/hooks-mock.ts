@@ -8,26 +8,46 @@
 //   ?index=behind | failed                        the person's own trades and payouts are not said until Refresh (the
 //                                                 exchange has not said them; the read of them did not come)
 //   ?markets=none                                 a network with no market yet
+//   ?markets=alike                                one market more that reads as the first does (BTC/USD) and is another
+//   ?markets=twin                                 one market more of the first market's two tokens, at another fee
 //   ?stage2=on                                    margin, lending and stops (dummy data)
 //   ?show=position | risk                         (with stage2) something borrowed; near its limit
 //   ?scheme=dark | light                          the person's setting; absent: Auto (the device's)
-//   ?tick=off                                     the market stands still
+//   ?tick=off | <milliseconds>                    the market stands still; or trades at that pace (once a second where
+//                                                 nothing is said; never faster than five times a second)
+//   ?candles=<n>                                  the sample markets are young: so many candles of history each
+//   ?fail=<kind>                                  every press that sends something fails, in that way: a kind of the
+//                                                 plugin library (declined, needs-user, host, unknown-outcome, lost,
+//                                                 out-of-fuel, ...), or how the wallet's question ended with no answer
+//                                                 (closed | busy | blocked | cannot-show)
+//   ?unread=<kind>                                what an order would do cannot be read: what fails the read names that
+//                                                 kind of the plugin library (lost, too-slow, ...; any other word, as
+//                                                 "plain", is no kind)
 //   ?market=1..  ?tab=chart|book|trades|order|account  ?view=price|depth|pool|rate
-import type { Scheme } from "./hooks";
-import { type Show, makeDummy } from "./hooks-dummy";
+import type { Scheme, Undecided } from "./hooks";
+import { type Show, makeDummy, pace } from "./hooks-dummy";
 
 const query = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
 const scheme = query.get("scheme");
 const show = (query.get("show") ?? "") as Show;
 
+// (texts as they come: what the wallet's question came back as on a node, and a made-up one for the other kinds)
+const ASKED = "needs-user: tokens c8c6aa01f3: Wallet needs your OK: @ex wants to move 0.00197838 ex.#5.";
+const HOW = ["closed", "busy", "blocked", "cannot-show"];
+const failing = (kind: string | null): { refused: string; undecided?: Undecided } | undefined =>
+    !kind ? undefined : HOW.includes(kind) ? { refused: ASKED, undecided: kind as Undecided } : kind === "needs-user" ? { refused: ASKED } : kind === "declined" ? { refused: "declined" } : { refused: `${kind}: request 41 of alice42 at node-7` };
+
 export const hooks = makeDummy({
     show,
     stage2: query.get("stage2") === "on",
-    markets: query.get("markets") === "none" ? "none" : undefined,
+    markets: query.get("markets") === "none" ? "none" : query.get("markets") === "alike" ? "alike" : query.get("markets") === "twin" ? "twin" : undefined,
     scheme: scheme === "dark" || scheme === "light" ? (scheme as Scheme) : "auto",
     delay: 250,
-    tick: query.get("tick") === "off" ? 0 : 3000,
+    tick: pace(query.get("tick")),
     index: query.get("index") === "behind" ? "behind" : query.get("index") === "failed" ? "failed" : undefined,
+    ...(/^\d+$/.test(query.get("candles") ?? "") ? { candles: Number(query.get("candles")) } : {}),
+    fail: failing(query.get("fail")),
+    ...(query.get("unread") ? { unread: `${query.get("unread")}: request 41 of alice42 at node-7` } : {}),
 });
 // (For the walk: how often an older page of history was asked for.)
 (globalThis as { exMock?: unknown }).exMock = hooks;

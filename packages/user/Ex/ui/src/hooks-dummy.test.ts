@@ -1,10 +1,10 @@
 // The dummy hooks answer the page as the plugin will: these tests hold the
 // answers the views are built on. Every one goes through the contract
 // (src/hooks.ts) and nothing else.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Balance, Entry, Live, Order, OrderInput, PoolPoint, Quote, Ratio, Stop } from "./hooks";
-import { type Dummy, type DummyOptions, TAPE_KEPT, UNREAD_WORDS, makeDummy } from "./hooks-dummy";
+import { type Dummy, type DummyOptions, TAPE_KEPT, UNREAD_WORDS, makeDummy, pace } from "./hooks-dummy";
 import { HistoryPages, first, rowsOf } from "./lib/history";
 import { enter } from "./lib/pool";
 import { gridRatio, minimumBase, parsePrice, quoteCeil, restsAt } from "./lib/price";
@@ -439,18 +439,33 @@ describe("the pool", () => {
         const all = await now(d.markets(100, null)), m = all.at(-1)!; // prettier-ignore
         expect(all.length).toBe(count + 2);
         expect(m).toMatchObject({ fee_ppm: 3000, pool: { base: 100_000_000n, quote: 3_200_000n, shares: 100_000_000n } });
-        expect((await spot(d, m.share_token)).token.name).toBeNull();
+        // (the wallet knows a pool's shares by their issuer and their number, and by no name)
+        expect((await spot(d, m.share_token)).token.name).toBe(`ex.#${m.share_token}`);
         expect((await spot(d, m.share_token)).spot).toBe(100_000_000n);
         expect(await d.create_market(USD, 4, 100_000_000n, 3_200_000n, 3000)).toMatchObject({ state: "REFUSED", refused: "market exists" });
+    });
+    it("a market keeps the short names its maker gave its two tokens, and one made with none has none; a name that is not one to eight capitals and digits is refused and nothing is made", async () => {
+        const d = dummy(), before = await now(d.markets(100, null)); // prettier-ignore
+        // (every sample market has its maker's two; the look-alike's maker called both USD)
+        expect(before.map((m) => [m.base_short, m.quote_short])).toEqual([["BTC", "USD"], ["ETH", "USD"], ["PSI", "USD"], ["BTCUSD", "USD"], ["BTCS", "USD27"], ["USD", "USD"]]);
+        for (const bad of ["", "btc", "BT C", "BTC-1", "ABCDEFGHI"]) {
+            expect([bad, await d.create_market(4, 1, 100n, 100n, 700, { base: bad, quote: "PSI" })]).toEqual([bad, expect.objectContaining({ state: "REFUSED", refused: "bad short name" })]);
+            expect([bad, await d.create_market(4, 1, 100n, 100n, 700, { base: "ETH", quote: bad })]).toEqual([bad, expect.objectContaining({ state: "REFUSED", refused: "bad short name" })]);
+        }
+        expect((await now(d.markets(100, null))).length).toBe(before.length);
+        expect((await d.create_market(4, 1, 100n, 100n, 700, { base: "ETH2", quote: "ABCDEFGH" })).state).toBe("APPLIED");
+        expect((await d.create_market(4, 1, 100n, 100n, 800)).state).toBe("APPLIED");
+        expect((await now(d.markets(100, null))).slice(before.length).map((m) => [m.fee_ppm, m.base_short, m.quote_short])).toEqual([[700, "ETH2", "ABCDEFGH"], [800, null, null]]);
     });
     it("on a network with no market the person has nothing at the exchange and the wallet lists their tokens; the first market is paid in from the wallet, and stands", async () => {
         const d = dummy({ markets: "none" });
         expect([await now(d.markets(100, null)), await now(d.balances(null)), await now(d.orders(null))]).toEqual([[], [], []]);
         const lines = async () => (await now(d.wallet_tokens))!.map((b) => [b.token.id, b.token.name, b.wallet, b.spot]);
-        expect(await lines()).toEqual([[1, "PSI", 500_000_000n, 0n], [2, "USD", 820_000_000n, 0n], [3, "BTC", 25_000_000n, 0n]]); // prettier-ignore
+        // (each by its handle, as the wallet writes it: the longest a handle can be among them)
+        expect(await lines()).toEqual([[1, "psi", 500_000_000n, 0n], [2, "mybank.usd", 820_000_000n, 0n], [3, "bridge-a.btc-main", 25_000_000n, 0n], [9, "mybanc.usd", 640_000_000n, 0n], [10, "intercontinentalexchange+255.usd-savings-2027-a", 90_000_000n, 0n]]); // prettier-ignore
         // More than the wallet has: refused, and nothing has moved.
         expect(await d.create_market(1, USD, 500_000_001n, 2_500_000n, 1000)).toMatchObject({ state: "REFUSED", refused: "insufficient funds" });
-        expect((await lines()).map((l) => l[2])).toEqual([500_000_000n, 820_000_000n, 25_000_000n]);
+        expect((await lines()).map((l) => l[2])).toEqual([500_000_000n, 820_000_000n, 25_000_000n, 640_000_000n, 90_000_000n]);
         expect((await d.create_market(1, USD, 10_000_000n, 2_500_000n, 1000)).state).toBe("APPLIED");
         const all = await now(d.markets(100, null));
         expect(all.map((m) => [m.base.id, m.quote.id, m.fee_ppm, m.pool.base, m.pool.quote])).toEqual([[1, USD, 1000, 10_000_000n, 2_500_000n]]);
@@ -476,7 +491,7 @@ describe("the pool", () => {
         const closed = dummy({ markets: "none", show: "nowallet" });
         expect(await now(closed.wallet_tokens)).toBeNull();
         await closed.request_read();
-        expect((await now(closed.wallet_tokens))!.map((b) => b.token.id)).toEqual([1, 2, 3]);
+        expect((await now(closed.wallet_tokens))!.map((b) => b.token.id)).toEqual([1, 2, 3, 9, 10]);
     });
 });
 
@@ -519,7 +534,7 @@ describe("live data, never asked for twice", () => {
     });
     it("markets come by id, a page at a time; the change shown is since 00:00 UTC (prev_close, day)", async () => {
         const d = dummy(), all = await now(d.markets(100, null)); // prettier-ignore
-        expect(all.map((m) => m.id)).toEqual([1, 2, 3, 4]);
+        expect(all.map((m) => m.id)).toEqual([1, 2, 3, 4, 5, 6]);
         expect((await now(d.markets(2, null))).map((m) => m.id)).toEqual([1, 2]);
         expect((await now(d.markets(2, "2"))).map((m) => m.id)).toEqual([3, 4]);
         expect((await now(d.markets(1000, null))).length).toBeLessThanOrEqual(100);
@@ -593,7 +608,7 @@ describe("the contract's shape", () => {
     });
     it("with stage 2 off nothing of margin answers: queries are empty and intents say margin not open", async () => {
         const d = dummy();
-        expect(await now(d.features)).toEqual({ stage2: false });
+        expect(await now(d.features)).toEqual({ stage2: false, short_names: true });
         expect(await now(d.margin_market(1))).toBeNull();
         expect(await now(d.order_extras)).toEqual([]);
         expect(await now(d.margin_balances(1))).toEqual([]);
@@ -615,5 +630,24 @@ describe("the contract's shape", () => {
         expect((await held()).amount).toBe(btc.amount - btc.movable / 2n);
         expect((await d.deposit(BTC, 1_000_000n, "MARGIN", 1, false)).state).toBe("APPLIED");
         expect((await held()).amount).toBe(btc.amount - btc.movable / 2n + 1_000_000n);
+    });
+});
+
+describe("the sample market's pace", () => {
+    it("is once a second where the address says nothing, the address's own number otherwise and never under 200 ms; off, it stands still", () => {
+        expect([pace(null), pace(""), pace("off"), pace("500"), pace("3000"), pace("199"), pace("0"), pace("-40"), pace("soon")]).toEqual([1000, 1000, 0, 500, 3000, 200, 200, 200, 1000]);
+    });
+    it("at that pace others trade: after twenty seconds the markets stand as after twenty trades of others, and not as they began", async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        try {
+            const paced = dummy({ tick: pace(null) }), twin = dummy(), still = dummy(); // prettier-ignore
+            const pools = async (d: Dummy) => (await now(d.markets(100, null))).map((m) => [m.id, m.pool.base, m.pool.quote]);
+            await vi.advanceTimersByTimeAsync(20_000);
+            for (let i = 0; i < 20; i++) twin.tick_once();
+            expect(await pools(paced)).toEqual(await pools(twin));
+            expect(await pools(twin)).not.toEqual(await pools(still));
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

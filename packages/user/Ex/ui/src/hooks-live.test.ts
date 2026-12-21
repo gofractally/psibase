@@ -285,7 +285,7 @@ describe("a live query", () => {
         expect(seen[2]![0].spot).toBe(BigInt(cases.model.spot));
     });
 
-    it("the two readings a press of the form's button waits for ALWAYS answer: where the plugin's answer cannot be had, the quote is a refusal with the reason and the price is not one", () => {
+    it("the two readings a press of the form's button waits for ALWAYS answer: where the plugin's answer cannot be had, the quote is a refusal that says so and the price is not one", () => {
         const host = play();
         const quotes: H.Quote[] = [], prices: (H.ParsedPrice | null)[] = []; // prettier-ignore
         hooks.quote({ market: 1, mode: "SPOT", side: "BUY", amount: 15000n, limit: { quote: 19n, base: 10n }, kind: "STANDARD", expires: null, auto: false }, null)((q) => quotes.push(q));
@@ -293,8 +293,9 @@ describe("a live query", () => {
         // (An answer that cannot be read at all.)
         for (const query of host.opened) query.onItem({ block: 9, pending: false, followed: true, answer: new Uint8Array([2]) });
         expect(quotes.length).toBe(1);
-        expect(quotes[0].refused?.length).toBeGreaterThan(0);
-        expect({ ...quotes[0], refused: null }).toEqual({ base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, least_take: 0n, reach: null, refused: null });
+        // (the refusal says that it was not read; what failed the read is beside it, for the page to keep behind Details, and is no part of the refusal)
+        expect([quotes[0].refused, typeof quotes[0].unread, (quotes[0].unread ?? "").length > 0]).toEqual(["not read", "string", true]);
+        expect({ ...quotes[0], unread: "" }).toEqual({ base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, least_take: 0n, reach: null, refused: "not read", unread: "" });
         expect(prices).toEqual([null]);
         // (And the plugin's own answers are what they were.)
         host.opened[0].onItem({ block: 9, pending: false, followed: true, answer: bytes(cases.quote.answer) });
@@ -355,6 +356,7 @@ describe("an intent", () => {
         expect(host.calls).toEqual([]);
         let features: H.Features | undefined;
         hooks.features((f) => (features = f));
-        expect(features).toEqual({ stage2: false });
+        // (nor does the service keep a market's short names yet: the page asks a market's maker for none)
+        expect(features).toEqual({ stage2: false, short_names: false });
     });
 });

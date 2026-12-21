@@ -13,10 +13,12 @@
 import type {
     Balance, Candle, Entry, ExHooks, Exit, Features, HistoryState, Level, Live, MarginBalance, MarginMarket, MarginQuote, Market, MarketId, Mode, Order, OrderExtra,
     OrderInput, Pair, ParsedPrice, Permission, Pool, PoolEntry, PoolPoint, Position, Ppm, Price, Quantity, Quote, RatePoint, Ratio, Receipt, Scheme,
-    Session, Settings, Side, Stamp, Stop, Time, TokenId, TokenInfo, Trade, What,
-    Unread,
+    Session, Settings, ShortNames, Side, Stamp, Stop, Time, TokenId, TokenInfo, Trade, What,
+    Undecided, Unread,
 } from "./hooks"; // prettier-ignore
-import { fixed, priceDecimals } from "./lib/num";
+import { unreadQuote } from "./lib/failure";
+import { isShortName } from "./lib/names";
+import { priceDecimals } from "./lib/num";
 import { buyRoom, enter, fee as feeOf, poolEntry, sellRoom } from "./lib/pool";
 import { baseCeil, baseFloor, compare, gridRatio, leastTake, minimumBase, parsePrice, quoteCeil, quoteFloor, rank, reach, restsAt, samePrice, step, stopReached, tooSmall } from "./lib/price";
 import { type TakenOf, take } from "./lib/take";
@@ -26,8 +28,13 @@ export type Show = "" | "empty" | "signedout" | "busy" | "position" | "risk" | "
 export const UNREAD_WORDS = "the node refused the query (500)";
 export type DummyOptions = {
     show?: Show;
-    /** "none": a network on which no market has been made yet (the person has tokens in the wallet, nothing at the exchange). */
-    markets?: "none";
+    /**
+     * "none": a network on which no market has been made yet (the person has tokens in the wallet, nothing at the exchange).
+     * "alike": one market more, which reads as the first does (BTC/USD) and is not it: its dollar is the look-alike.
+     * "twin": one market more of the first market's two tokens, at another fee (0.30%); the person has an order in it,
+     * shares of its pool and a trade.
+     */
+    markets?: "none" | "alike" | "twin";
     stage2?: boolean;
     scheme?: Scheme;
     /** Milliseconds between an intent and its being applied; 0: the next microtask. */
@@ -36,6 +43,8 @@ export type DummyOptions = {
     tick?: number;
     /** The clock stands still at the start (tests). */
     frozen?: boolean;
+    /** How many candles of history each sample market has (absent: 120). A young market has two or three. */
+    candles?: number;
     /** The least a market order hands over, in atoms of the token paid with (held to one whole token). The service's default: 10,000. */
     minTake?: bigint;
     /**
@@ -43,8 +52,24 @@ export type DummyOptions = {
      * exchange has not said them yet. "failed": the read of them did not come.
      */
     index?: "behind" | "failed";
+    /** Every intent fails so (`Dummy.fail`, with no end). */
+    fail?: { refused: string; undecided?: Undecided };
+    /** What an order would do cannot be read (`Dummy.unreadable`): what fails the read, as it would come. */
+    unread?: string;
 };
 export type Dummy = ExHooks & {
+    /**
+     * THE NEXT INTENT FAILS, whatever it is, and nothing reaches the exchange: it is answered with this refusal, as it
+     * would come (`kind: text`), and with how the wallet's question ended where that is said. `times`: so many intents
+     * (absent: one; 0: none any more).
+     */
+    fail(refused: string, undecided?: Undecided, times?: number): void;
+    /**
+     * WHAT AN ORDER WOULD DO CANNOT BE READ from now on: every reading asked for is answered as the live hooks answer
+     * one whose read failed, with this as what failed it (`kind: text`, or a text that names no kind). Null: readings
+     * are had again.
+     */
+    unreadable(why: string | null): void;
     /** How often a page of history older than the newest was asked for (tests and the walk). */
     asked: { history: string[] };
     /** One trade by somebody else, now. */
@@ -80,12 +105,40 @@ type Spec = { base: TokenId; quote: TokenId; price: number; vol: number; size: n
 /** A market as the service keeps it: reserves X, Y; the fee pot FX, FY beside them; shares T; the product K its pool keeps (X * Y when it was made and after each entry and exit). */
 type M = {
     id: MarketId; base: TokenId; quote: TokenId; fee: Ppm; share: TokenId; X: bigint; Y: bigint; FX: bigint; FY: bigint; T: bigint; K: bigint;
+    /** The short names its maker gave its two tokens; null: none. */ names: ShortNames | null;
     spec: Spec; bids: Lv[]; asks: Lv[]; trades: Trade[]; candles: Map<number, Candle[]>; points: Map<number, PoolPoint[]>;
     /** Fees taken since the pool's open points were last made. */ taken: Pair; borrowed: Pair; utilisation: { base: Ppm; quote: Ppm }; rate: { base: Ppm; quote: Ppm }; edge: MarginMarket["edge"];
 }; // prettier-ignore
 
 /** The trades of a market the node keeps: its ring (`ex_index::tape::TAPE`; actions.md list (16)). */
 export const TAPE_KEPT = 240;
+
+/**
+ * THE PACE OF THE SAMPLE MARKET as the address says it (`?tick=`): milliseconds between two trades by others. Nothing
+ * said: once a second. "off": 0, the market stands still. A number: that many, and never under 200.
+ */
+export const pace = (tick: string | null): number => {
+    if (tick === "off") return 0;
+    const ms = tick === null || tick.trim() === "" ? NaN : Number(tick);
+    return Number.isFinite(ms) ? Math.max(200, Math.floor(ms)) : 1000;
+};
+
+const picture = (svg: string): string => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">${svg}</svg>`)}`;
+/** A sample coin: a disc and a mark on it, as a picture's address. */
+const coin = (fill: string, mark: string): string => picture(`<circle cx="16" cy="16" r="16" fill="${fill}"/>${mark}`);
+/** A sample issuer's picture: a block and the issuer's letters on it. */
+const issuer = (fill: string, letters: string): string =>
+    picture(`<rect width="32" height="32" rx="7" fill="${fill}"/><text x="16" y="21.500" text-anchor="middle" font-family="system-ui,sans-serif" font-size="13" font-weight="700" fill="#fff">${letters}</text>`);
+const DOLLAR = '<path d="M16 6v20M21 11.5c-1-2-3-2.800-5-2.800-2.800 0-5 1.500-5 3.800 0 5 10 2.500 10 7.500 0 2.300-2.200 3.800-5 3.800-2.200 0-4.200-1-5.200-3" fill="none" stroke="#fff" stroke-width="2.400" stroke-linecap="round"/>';
+const COINS = {
+    psi: coin("#2456d6", '<path d="M9 9v5a7 7 0 0 0 14 0V9M16 7v18" fill="none" stroke="#fff" stroke-width="2.600" stroke-linecap="round"/>'),
+    usd: coin("#1f9d55", DOLLAR),
+    // (the look-alike's: the same mark on a green a shade apart, with a ring)
+    usd2: coin("#23a05b", DOLLAR + '<circle cx="16" cy="16" r="14" fill="none" stroke="#fff" stroke-width="1"/>'),
+    btc: coin("#f7931a", '<path d="M12 8v16M12 9h6a3.500 3.500 0 0 1 0 7h-6M12 16h7a4 4 0 0 1 0 8h-7M15 6v3M19 6v3M15 23v3M19 23v3" fill="none" stroke="#fff" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"/>'),
+    sav: coin("#0f6e6e", '<path d="M8 22l5-7 4 4 7-10" fill="none" stroke="#fff" stroke-width="2.600" stroke-linecap="round" stroke-linejoin="round"/>'),
+};
+const ISSUERS = { mybank: issuer("#14532d", "MB"), mybanc: issuer("#7c2d12", "MC"), bridge: issuer("#1e3a8a", "BA"), ice: issuer("#334155", "IE") };
 
 export function makeDummy(options: DummyOptions = {}): Dummy {
     const show = options.show ?? "";
@@ -106,16 +159,33 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     };
 
     // ------------------------------------------------------------ tokens
+    // THE SAMPLE TOKENS are as tokens are: a handle of an issuer and a name, no capitals, of any length the token
+    // service allows (Tokens core/src/name.rs: an issuer's text of at most 28 characters, a dot, a name of at most 18:
+    // 47 at the longest). This stands in for the WALLET, whose answer for a token says, each apart: the person's own
+    // label, the name its issuer gave it, its coin and its issuer's picture.
+    type Said = { issuer_name?: string; own_name?: string; coin?: string; issuer_coin?: string };
+    const token = (id: TokenId, handle: string, precision: number, said: Said = {}): TokenInfo =>
+        ({ id, name: handle, precision, listable: true, own_name: said.own_name ?? null, issuer_name: said.issuer_name ?? null, coin: said.coin ?? null, issuer_coin: said.issuer_coin ?? null }); // prettier-ignore
+    /** A pool's shares are a token of their own, which the wallet knows by its issuer and its number: the page names it by its market. */
+    const shareToken = (id: TokenId, precision: number): TokenInfo => ({ id, name: `ex.#${id}`, precision, listable: true });
     const tokens: TokenInfo[] = [
-        { id: 1, name: "PSI", precision: 4, listable: true },
-        { id: 2, name: "USD", precision: 4, listable: true },
-        { id: 3, name: "BTC", precision: 8, listable: true },
-        { id: 4, name: "ETH", precision: 8, listable: true },
-        // a pool's shares are a token of their own, unnamed (builder default B7): the page names it by its market
-        { id: 5, name: null, precision: 8, listable: true },
-        { id: 6, name: null, precision: 8, listable: true },
-        { id: 7, name: null, precision: 4, listable: true },
-        { id: 8, name: null, precision: 8, listable: true },
+        token(1, "psi", 4, { coin: COINS.psi }), // the handle alone: no issuer, no name but the handle
+        token(2, "mybank.usd", 4, { issuer_name: "US Dollar", coin: COINS.usd, issuer_coin: ISSUERS.mybank }),
+        token(3, "bridge-a.btc-main", 8, { issuer_name: "Bitcoin", coin: COINS.btc, issuer_coin: ISSUERS.bridge }),
+        token(4, "etherfund.eth", 8, { issuer_name: "Ether", own_name: "My ether" }), // the person's own label; no picture of either
+        shareToken(5, 8),
+        shareToken(6, 8),
+        shareToken(7, 4),
+        shareToken(8, 8),
+        // A LOOK-ALIKE of token 2: another issuer's token of the same name and nearly the same coin.
+        token(9, "mybanc.usd", 4, { issuer_name: "US Dollar", coin: COINS.usd2, issuer_coin: ISSUERS.mybanc }),
+        // the longest handles there can be
+        token(10, "intercontinentalexchange+255.usd-savings-2027-a", 4, { issuer_name: "Savings Dollar 2027", coin: COINS.sav, issuer_coin: ISSUERS.ice }),
+        token(11, "bridge-a-custody-trust.btc-main-settled", 8),
+        shareToken(12, 8),
+        shareToken(13, 4),
+        ...(options.markets === "alike" ? [shareToken(14, 8)] : []),
+        ...(options.markets === "twin" ? [shareToken(15, 8)] : []),
     ];
     const tok = (id: TokenId) => tokens.find((t) => t.id === id)!;
     const unit = (id: TokenId) => 10 ** tok(id).precision;
@@ -123,7 +193,23 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         1: { base: 3, quote: 2, price: 64000, vol: 0.0016, size: 0.6 },
         2: { base: 4, quote: 2, price: 3200, vol: 0.0022, size: 9 },
         3: { base: 1, quote: 2, price: 0.25, vol: 0.003, size: 60000 },
-        4: { base: 5, quote: 2, price: 128000, vol: 0.0012, size: 0.25 }, // a market whose base is the BTC/USD pool's share token
+        4: { base: 5, quote: 2, price: 128000, vol: 0.0012, size: 0.25 }, // a market whose base is the first market's pool's share token
+        5: { base: 11, quote: 10, price: 64100, vol: 0.0014, size: 0.4 }, // between the two longest handles
+        6: { base: 9, quote: 2, price: 1.0002, vol: 0.0004, size: 9000 }, // the look-alike against what it looks like
+        7: { base: 3, quote: 9, price: 63950, vol: 0.0018, size: 0.3 }, // (`markets: "alike"`) the first market's coin against the look-alike dollar
+        8: { base: 3, quote: 2, price: 64010, vol: 0.0016, size: 0.2 }, // (`markets: "twin"`) the first market's two tokens again, at another fee
+    };
+    // THE SHORT NAMES the maker of each sample market gave its two tokens. The look-alike's maker called both "USD":
+    // what tells the two apart is their coins, and their handles where the page writes them whole.
+    const NAMES: Record<number, ShortNames> = {
+        1: { base: "BTC", quote: "USD" },
+        2: { base: "ETH", quote: "USD" },
+        3: { base: "PSI", quote: "USD" },
+        4: { base: "BTCUSD", quote: "USD" },
+        5: { base: "BTCS", quote: "USD27" },
+        6: { base: "USD", quote: "USD" },
+        7: { base: "BTC", quote: "USD" }, // its maker's names are the first market's: the two read alike in a list
+        8: { base: "BTC", quote: "USD" },
     };
     type Pr = { base: TokenId; quote: TokenId };
     const scale = (s: Pr) => unit(s.quote) / unit(s.base);
@@ -180,16 +266,20 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
 
     // -------------------------------------------------------- the state
     const markets = new Map<MarketId, M>();
-    const newMarket = (id: MarketId, s: Spec, fee: Ppm, X: bigint, Y: bigint, share: TokenId): M => ({
-        id, base: s.base, quote: s.quote, fee, share, X, Y, FX: 0n, FY: 0n, T: X, K: X * Y, spec: s, bids: [], asks: [], trades: [], candles: new Map(), points: new Map(),
+    const newMarket = (id: MarketId, s: Spec, fee: Ppm, X: bigint, Y: bigint, share: TokenId, names: ShortNames | null): M => ({
+        id, base: s.base, quote: s.quote, fee, share, names, X, Y, FX: 0n, FY: 0n, T: X, K: X * Y, spec: s, bids: [], asks: [], trades: [], candles: new Map(), points: new Map(),
         taken: { base: 0n, quote: 0n }, borrowed: { base: 0n, quote: 0n }, utilisation: { base: 0, quote: 0 }, rate: { base: 0, quote: 0 }, edge: { bid: null, ask: null },
     }); // prettier-ignore
-    for (const id of [1, 2, 3, 4]) {
+    for (const id of options.markets === "alike" ? [1, 2, 3, 4, 5, 6, 7] : options.markets === "twin" ? [1, 2, 3, 4, 5, 6, 8] : [1, 2, 3, 4, 5, 6]) {
         const s = SPEC[id], pb = s.size * 70; // prettier-ignore
-        const m = newMarket(id, s, [0, 1000, 1500, 3000][id] || 1000, B(pb * unit(s.base)), B(pb * s.price * unit(s.quote)), 4 + id);
+        const m = newMarket(id, s, id === 8 ? 3000 : [0, 1000, 1500, 3000][id] || 1000, B(pb * unit(s.base)), B(pb * s.price * unit(s.quote)), id <= 4 ? 4 + id : 7 + id, NAMES[id]);
+        // (the two markets of the long and the look-alike handles draw from a seed of their own: what the others are is as it was)
+        const save = seed;
+        if (id > 4) seed = 7000 + id;
         m.bids = levels(id, "BUY", 48);
         m.asks = levels(id, "SELL", 48);
         m.trades = makeTrades(id, 30);
+        if (id > 4) seed = save;
         markets.set(id, m);
     }
     // (A network with no market yet: none of these is on it. One made there is.)
@@ -200,8 +290,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const poolOf = (token: TokenId) => [...markets.values()].find((m) => m.share === token);
 
     let user: string | null = show === "signedout" ? null : "alice42";
-    const spot = new Map<TokenId, bigint>([[2, 250_000_000n], [3, 75_000_000n], [4, 400_000_000n], [1, 120_000_000n], [5, 1_200_000_000n]]); // prettier-ignore
-    const wallet = new Map<TokenId, bigint>([[1, 500_000_000n], [2, 820_000_000n], [3, 25_000_000n]]); // prettier-ignore
+    const spot = new Map<TokenId, bigint>([[2, 250_000_000n], [3, 75_000_000n], [4, 400_000_000n], [1, 120_000_000n], [5, 1_200_000_000n], [11, 30_000_000n]]); // prettier-ignore
+    const wallet = new Map<TokenId, bigint>([[1, 500_000_000n], [2, 820_000_000n], [3, 25_000_000n], [9, 640_000_000n], [10, 90_000_000n]]); // prettier-ignore
     const margin = new Map<TokenId, bigint>(stage2 ? [[2, 80_000_000n]] : []);
     const borrowed = new Map<TokenId, bigint>();
     const MARGIN_MARKET = 1; // in this simulation the Margin account belongs to one market
@@ -297,6 +387,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         log("FILL", { market: 2, side: "SELL", token: 2, amount: 15_990_000n, incoming: true, base: 50_000_000n, quote: 15_990_000n, fee: 50_051n }, NOW - 9100);
         log("PAYOUT", { market: 1, order: 9098n, token: 3, amount: 4_000_000n, incoming: true, base: 4_000_000n }, NOW - 5400);
         log("FILL", { market: 1, side: "BUY", token: 3, amount: 10_000_000n, incoming: true, base: 10_000_000n, quote: 63_984_400n, fee: 64_049n }, NOW - 2600);
+        if (options.markets === "twin") log("FILL", { market: 8, side: "BUY", token: 3, amount: 2_000_000n, incoming: true, base: 2_000_000n, quote: 12_802_000n, fee: 38_406n }, NOW - 2000);
     }
     seeding = false;
     /** A record is final when its time is not after that of the last final block: here, two seconds back. */
@@ -315,6 +406,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             // (this one the person asked to be asked about: its permission is withdrawn)
             Object.assign(orders[0], { expires: NOW + 3, autoOn: false });
         }
+        if (options.markets === "twin") { orders.push(makeOrder(9115n, 8, "BUY", 4, 0.03, 0, false, null)); spot.set(15, 40_000_000n); } // prettier-ignore
         if (show === "busy") for (let i = orders.length; i < MAX_ORDERS; i++) orders.push(makeOrder(9200n + BigInt(i), 1, i % 2 ? "SELL" : "BUY", 6 + ((i >> 1) % 60), 0.002 + (i % 7) * 0.001, 0, false, NOW + (2 + (i % 5)) * 86400));
         if (stage2) stops = [{ id: "s311", market: 1, side: "SELL", trigger: ratioOf(61000, SPEC[1]), amount: 10_000_000n, worst_price: ratioOf(60500, SPEC[1]), at_least: 0n, state: "ARMED", made: NOW - 7200, device: "this", here: true, watching: true, tx: null, refused: null }];
         // the person's own orders are part of the book's levels
@@ -464,9 +556,16 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         timers.add(t);
     };
     /** An intent: applied a moment later. `apply` returns the service's words of refusal, or nothing, or what its receipt says beside. */
+    let failing: { refused: string; undecided?: Undecided; left: number } | null = options.fail ? { ...options.fail, left: Infinity } : null;
+    let unread: string | null = options.unread ?? null;
     const send = (wait: number, apply: () => string | void | { more: boolean }, ...parts: Part[]): Promise<Receipt> =>
         new Promise((done) =>
             later(wait, () => {
+                if (failing) {
+                    const { refused, undecided } = failing;
+                    if (--failing.left <= 0) failing = null;
+                    return done({ state: "REFUSED", id: null, refused, ...(undecided ? { undecided } : {}) });
+                }
                 const said = user ? apply() || null : "not signed in";
                 const refused = typeof said === "string" ? said : null;
                 if (!refused) block++;
@@ -480,7 +579,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     // ----------------------------------------------------- candles, pool
     function series(m: M, iv: number): Candle[] {
         let rows = m.candles.get(iv);
-        if (!rows) m.candles.set(iv, (rows = makeCandles(m.id, iv, m.id <= 4 ? 120 : 0)));
+        if (!rows) m.candles.set(iv, (rows = makeCandles(m.id, iv, m.id <= 6 ? (options.candles ?? 120) : 0)));
         return rows;
     }
     /** A trade goes into the newest candle of each interval, as the plugin's picture folds a trade it is told of. */
@@ -537,7 +636,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // today's candle (from 00:00 UTC), and the last price before it
         const day = days[0]?.start === today ? days[0] : null, before = day ? days[1] : days[0]; // prettier-ignore
         return {
-            id: m.id, base: tok(m.base), quote: tok(m.quote), fee_ppm: m.fee, share_token: m.share, side_pool_of: sidePoolOf(m),
+            id: m.id, base: tok(m.base), quote: tok(m.quote), fee_ppm: m.fee, share_token: m.share, base_short: m.names?.base ?? null, quote_short: m.names?.quote ?? null, side_pool_of: sidePoolOf(m),
             pool: { base: m.X, quote: m.Y, fee_base: m.FX, fee_quote: m.FY, shares: m.T }, best_bid: m.bids[0]?.price ?? null, best_ask: m.asks[0]?.price ?? null,
             last, prev_close: before?.close ?? null, day: day ? { ...day } : null,
         }; // prettier-ignore
@@ -820,7 +919,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             return { behind: unsaidNow && options.index === "behind", failed: user && (show === "unread" || (unsaidNow && options.index === "failed")) ? UNREAD_WORDS : null };
         }),
         has_permission: () => open<Permission>(["SESSION"], () => ({ read: !!user, deposit: false })),
-        quote: (order, atLeast) => open<Quote>(["POOL", "BOOK", "BALANCES", "ORDERS"], () => plan(order, atLeast).q),
+        quote: (order, atLeast) => open<Quote>(["POOL", "BOOK", "BALANCES", "ORDERS"], () => (unread !== null ? unreadQuote(unread) : plan(order, atLeast).q)),
         pool_entry: (market, base, quote) => open<PoolEntry>(["POOL", "BALANCES"], () => {
             const m = markets.get(market), e = poolEntry(m ? poolOf_(m) : { base: 0n, quote: 0n, fee_base: 0n, fee_quote: 0n, shares: 0n }, base, quote, m?.fee ?? 0, m?.K ?? 0n); // prettier-ignore
             const refused = !m ? "no market" : base <= 0n && quote <= 0n ? "zero amount" : user && (get(spot, m.base) < base || get(spot, m.quote) < quote) ? "insufficient funds" : e.shares <= 0n ? "too few shares" : null;
@@ -831,12 +930,15 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (!m) return null;
             const b = tok(m.base), q = tok(m.quote), limit = parsePrice(text, b.precision, q.precision, side), g = limit && restsAt(limit, side); // prettier-ignore
             if (!limit || !g) return null;
-            const v = priceOf(g, m), d = priceDecimals(v); // prettier-ignore
-            return { limit, rests_at: g, shown: v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: Math.max(d, q.precision) }) || fixed(v, d) };
+            // (As the plugin writes it: plain decimal text, no grouping, no trailing zeros, as many places as say it.)
+            const v = priceOf(g, m), places = Math.max(priceDecimals(v), q.precision); // prettier-ignore
+            return { limit, rests_at: g, shown: v.toFixed(places).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") };
         }), // prettier-ignore
 
         // ---------------------------------------------- plugin.schema: intents
         // (`show=nowallet`: the wallet has not let this app read yet. No wallet to ask here: what is asked is taken as allowed.)
+        fail: (refused, undecided, times = 1) => void (failing = times > 0 ? { refused, undecided, left: times } : null),
+        unreadable: (why) => void (unread = why),
         request_read: () => send(0, () => void (reads = true), "SESSION", "BALANCES"),
         deposit,
         withdraw: (token, amount) => send(delay, () => {
@@ -846,8 +948,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             add(wallet, token, amount);
             log("WITHDRAW", { token, amount, incoming: false });
         }, "BALANCES"), // prettier-ignore
-        create_market: (base, quote, baseAmount, quoteAmount, fee) => send(delay, () => {
+        create_market: (base, quote, baseAmount, quoteAmount, fee, names) => send(delay, () => {
             if (base === quote) return "same token";
+            if (names && !(isShortName(names.base) && isShortName(names.quote))) return "bad short name";
             if (!tokens.some((t) => t.id === base) || !tokens.some((t) => t.id === quote)) return "no token";
             if (fee > 100_000) return "bad fee";
             if (listedMarkets().some((m) => m.fee === fee && ((m.base === base && m.quote === quote) || (m.base === quote && m.quote === base)))) return "market exists";
@@ -863,10 +966,10 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                 log("DEPOSIT", { token: id, amount, incoming: true });
             }
             const id = Math.max(...markets.keys()) + 1, share = Math.max(...tokens.map((t) => t.id)) + 1; // prettier-ignore
-            tokens.push({ id: share, name: null, precision: tok(base).precision, listable: true });
+            tokens.push(shareToken(share, tok(base).precision));
             const spec: Spec = { base, quote, price: N(quoteAmount) / unit(quote) / (N(baseAmount) / unit(base)), vol: 0.002, size: N(baseAmount) / unit(base) / 400 };
             SPEC[id] = spec;
-            markets.set(id, newMarket(id, spec, fee, baseAmount, quoteAmount, share));
+            markets.set(id, newMarket(id, spec, fee, baseAmount, quoteAmount, share, names ? { ...names } : null));
             add(spot, base, -baseAmount);
             add(spot, quote, -quoteAmount);
             add(spot, share, baseAmount);
@@ -982,7 +1085,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // ------------------------------------------------------- the page's own
         session: open<Session>(["SESSION"], () => ({ user })),
         settings: open<Settings>([], () => ({ scheme: options.scheme ?? "auto", default_expiry: null, tolerance: 5000 })),
-        features: open<Features>([], () => ({ stage2 })),
+        features: open<Features>([], () => ({ stage2, short_names: true })),
         now,
         sign_in() {
             // Home signs somebody in; here, the sample person.

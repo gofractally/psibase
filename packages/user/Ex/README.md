@@ -39,7 +39,10 @@ is not there stops the packing.
 
 - With the tools of `build/env.sh` only (no cmake build): `bash site.sh`
   builds the site, `bash tests/run.sh [filter]` calls it, packs `Ex.psi`
-  and runs the chain tests in psitest.
+  and runs the chain tests in psitest. `site.sh` finds the tree from where
+  it lies and names no folder of a machine: where the `node` found first is
+  not the tree's (`.nvmrc`), `EX_NODE_BIN` in `build/env.sh` names the
+  folder of the right one.
 - With cmake: the targets `Ex_js` (the page) and `ExClientPlugin` (the two
   modules) are dependencies of the package `Ex` (the block of `Ex` in the
   root `CMakeLists.txt`). These lines were written and never run here.
@@ -54,7 +57,10 @@ is not there stops the packing.
 | ex model | in `model`: `cargo test --target <host>`, then `ex-vec check`, `faults`, `coverage` | the rules alone; the vectors are its output |
 
 The page with the dummy hooks, in one file: `yarn mock` in `ui`
-(`mock-dist/index.html`); its headless walk is `node e2e/ex-mock.mjs`.
+(`mock-dist/index.html`); its headless walk is `node e2e/ex-mock.mjs`,
+which is told two places of the machine and guesses neither:
+`EX_PLAYWRIGHT` (the `node_modules` folder that holds `playwright-core`)
+and `EX_SERVE` (a script that serves one file over https on loopback).
 The mock has an entry of its own (`src/main-mock.tsx`): it is on no
 network, has no Home, and is handed nowhere. `?markets=none` is a network
 with no market yet, `?show=nowallet` a wallet that has not been shown.
@@ -69,7 +75,7 @@ walks load the Playwright that is cached on the machine (`PLAYWRIGHT`).
 |---|---|---|
 | the chain | `node chain.mjs` (stays up); `node chain-ask.mjs install <Ex.psi> [--reinstall]`, `... stop` | boots the node with its gate on, hands the producer over by passkey (no test flag), installs the package |
 | ex walk production | `node production-people.mjs` | two people sign up and in with passkeys (Chromium's own authenticator) and each sends one transaction |
-| ex walk chromium, ex walk webkit | `EX_VEC=<ex-vec> [ENGINE=webkit] node ex-walk.mjs` | two people under Home's dock (1280 light; 390 dark), two tokens of different places (4 and 8): added in the store's list behind the App Store's icon and opened by its icon on Home's home screen, the network's first market made from the page and paid in from the wallet (on a chain that has none), wallet read and deposits, a market of their own and what the page then says is in the wallet (looked at, nothing pressed; `STOP=figure` ends the run there), a limit order and a take, collect, cancel by press and at its time (typed in the device's time, which is not UTC), the pool, a press made at once, history (the pool entered and left and the market made are lines, with what was pooled of both tokens), withdraw; the exchange's own address in a tab (signed in: handed to Home at the same place; signed out: the network's sign-in page, which names that place to come back to; another person signed in); sign out, another person in the same browser, and in again. Every figure is compared with the model's (`ex-vec`), to the atom |
+| ex walk chromium, ex walk webkit | `EX_VEC=<ex-vec> [ENGINE=webkit] node ex-walk.mjs` | two people under Home's dock (1280 light; 390 dark), two tokens of different places (4 and 8): added in the store's list behind the App Store's icon and opened by its icon on Home's home screen, the network's first market made from the page and paid in from the wallet (on a chain that has none), wallet read and deposits, a deposit that is not approved (the wallet's question closed by Home's own ×, then answered Decline: the sheet says each in the page's own words, the text as it came is behind Details, and it asks again with what was typed; `STOP=said` ends the run there), a market of their own (the sheet's two tokens still stand once its fields are typed) and what the page then says is in the wallet (looked at, nothing pressed; `STOP=figure` ends the run there), a limit order and a take, collect, cancel by press and at its time (typed in the device's time, which is not UTC), the pool, a press made at once, history (the pool entered and left and the market made are lines, with what was pooled of both tokens), withdraw; the exchange's own address in a tab (signed in: handed to Home at the same place; signed out: the network's sign-in page, which names that place to come back to; another person signed in); sign out, another person in the same browser, and in again. Every figure is compared with the model's (`ex-vec`), to the atom |
 
 ON THE SHARED WALK CHAIN (the keeper of `packages/system/MultiAuth/ui/e2e`,
 https on port 8631; 2026-12-20, head 9a13cbc66c) the three walks were run
@@ -97,11 +103,13 @@ hand-off. With a keeper of this shape the admin's token is asked of it;
 with none, the hand-off's own `token` is given to the command line, or no
 token. The producer's account is `prod` in every case (the tokens the
 walk makes are named after it). The keeper and its asker refuse to run
-with these variables. NOT RUN ON A CHAIN THIS WAY: checked by syntax and
-by starts with no chain up (the default, a variable missing, the
-keeper's refusal, how the command line is called with and without a
-token and a proxy, and the walk as far as the tool's own refusal of a
-key file that is not there). `production-people.mjs` also needs, in
+with these variables. RUN THIS WAY on the shared walk chain (2026-12-21,
+head bb810134d4): `ex-walk.mjs` whole, in Chromium and in Playwright
+WebKit (which is not Safari), the proxy taken from `EX_WALK_PROXY_PORT`.
+One of the two people had a name of the hashed kind, given from outside
+by that chain's loader (the walk draws readable names only): under it
+the exchange was added, opened and used as under a readable one.
+`production-people.mjs` was NOT run this way: it also needs, in
 `EX_WALK_OUT/walk`, the copy of Home's walk library the keeper makes for
 its own chain, and a chain with no test flag.
 

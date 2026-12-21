@@ -16,12 +16,13 @@ import type { Level, MarketId, Mode, OrderId, Price, Receipt, Settings } from ".
 import { accountKey } from "./lib/account";
 import { HistoryPages, first, isUnread, rowsOf } from "./lib/history";
 import { useLive, useNarrow } from "./lib/use";
-import { type Page, PageContext, type Pending, type Sheet, words } from "./view";
+import { brokeOff } from "./lib/failure";
+import { type Page, PageContext, type Pending, type Sheet, said } from "./view";
 
 type NarrowTab = "chart" | "book" | "trades" | "order" | "account";
 const NTABS: [NarrowTab, string][] = [["chart", "Chart"], ["book", "Book"], ["trades", "Trades"], ["order", "Order"], ["account", "Account"]]; // prettier-ignore
 const DEFAULTS: Settings = { scheme: "auto", default_expiry: null, tolerance: 5000 };
-const NO_FEATURES = { stage2: false };
+const NO_FEATURES = { stage2: false, short_names: false };
 const asked = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
 const oneOf = <T extends string>(v: string | null, all: readonly T[], or: T): T => (all.includes(v as T) ? (v as T) : or);
 
@@ -50,6 +51,8 @@ export function App() {
     const [lendPreview, setLendPreview] = useState<number | null>(null);
     const [sheet, setSheet] = useState<Sheet | null>(null);
     const [toast, setToast] = useState<{ text: string; n: number } | null>(null);
+    /** The text of the last failure as it came: for Details alone. */
+    const [failed, setFailed] = useState<string | null>(null);
     const [wanted, setWanted] = useState<{ base: number; quote: number; fee: number } | null>(null);
 
     const market = markets?.find((m) => m.id === marketId) ?? markets?.[0] ?? null;
@@ -103,6 +106,15 @@ export function App() {
         setWanted(null);
     }, [wanted, markets]);
 
+    // The address may ask for the New market sheet (`sheet=new`; `shares=<market>`: of that market's pool shares; `amount=`: the Token amount).
+    const wantSheet = useRef(asked.get("sheet") === "new");
+    useEffect(() => {
+        if (!wantSheet.current || !markets || !user) return;
+        wantSheet.current = false;
+        const of = markets.find((m) => m.id === Number(asked.get("shares"))), amount = asked.get("amount"); // prettier-ignore
+        setSheet({ kind: "new", ...(of ? { shares: { token: of.share_token, of: of.id } } : {}), ...(amount ? { amount } : {}) });
+    }, [markets, user]);
+
     const hide = useRef<ReturnType<typeof setTimeout> | null>(null);
     const say = useCallback((text: string) => {
         setToast((t) => ({ text, n: (t?.n ?? 0) + 1 }));
@@ -120,12 +132,15 @@ export function App() {
             markets: markets ?? [],
             toast: say,
             // (Where the wallet must ask the person first, Home shows the wallet's page over this one and the intent waits.)
+            // A FAILURE IS SAID BY ITS KIND, in the page's own words, here and wherever the caller writes what this resolves
+            // to. The word at the foot of the page is those words and never the text as it came.
             async act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string)) {
-                const r = await intent.catch((e: unknown): Receipt => ({ state: "REFUSED", id: null, refused: e instanceof Error ? e.message : String(e) }));
-                if (r.state === "APPLIED") return say(typeof done === "string" ? done : done(r)), null;
-                const refused = words(r.refused ?? "refused");
-                say(refused);
-                return refused;
+                const r = await intent.catch((e: unknown) => brokeOff(e));
+                if ("state" in r && r.state === "APPLIED") return say(typeof done === "string" ? done : done(r)), null;
+                const no = "state" in r ? said(r) : r;
+                say(no.text);
+                setFailed(no.raw);
+                return no;
             },
             read() {
                 return this.act(hooks.request_read(), "Wallet shown");
@@ -203,7 +218,7 @@ export function App() {
                     pending={pending} mode={mode} margin={margin} tab={atab} setTab={setAtab} marked={marked} setMarked={mark}
                     punit={punit} setPunit={setPunit} pages={pages} tail={tail && !isUnread(tail) ? tail : null} unread={unread !== null} kept={kept}
                 />
-                <Details market={market} book={book} stamp={stamp} margin={margin} orders={orders} extras={extras} unread={unread ?? kept.failed} />
+                <Details market={market} book={book} stamp={stamp} margin={margin} orders={orders} extras={extras} unread={unread ?? kept.failed} failed={failed} />
             </main>
             <Sheets sheet={sheet} close={() => setSheet(null)} market={market} balances={balances} listed={listed} marginBalances={marginBalances} orders={orders} extras={extras} />
             {toasted}
