@@ -545,6 +545,9 @@ pub mod tables {
         /// A host (with its port, if the address names one) that is sent
         /// to as on any node. Empty: none.
         pub closed: String,
+        /// The `Retry-After` the push service says, as it writes it
+        /// ("0", a date). Empty: `retry_after` seconds, or none.
+        pub retry_text: String,
     }
     impl Test {
         #[primary_key]
@@ -1936,8 +1939,11 @@ pub mod service {
         let written =
             test_row().filter(|test| test.status != 0 && test.closed != wake.endpoint.authority());
         if let Some(test) = written {
-            // (No seconds: the push service says no time.)
-            let retry_after = (test.retry_after != 0).then(|| test.retry_after.to_string());
+            // (No seconds and no text: the push service says no time.)
+            let retry_after = match test.retry_text.is_empty() {
+                false => Some(test.retry_text.clone()),
+                true => (test.retry_after != 0).then(|| test.retry_after.to_string()),
+            };
             subjective_tx! {
                 let table = SentTable::new();
                 let n = table.get_index_pk().iter().next_back().map_or(0, |sent| sent.n + 1);
@@ -2988,6 +2994,23 @@ pub mod service {
         closed: Option<String>,
         /// False: the devices are not looked at after.
         look: Option<bool>,
+        /// The `Retry-After` the push service says, as it writes it.
+        #[serde(rename = "retryAfterText")]
+        retry_text: Option<String>,
+        /// The count that is kept of the looks, set to this whatever
+        /// the rows are: as after two calls at once that arranged the
+        /// same look.
+        #[serde(rename = "looksCounted")]
+        looks_counted: Option<u64>,
+        /// A wake-up on its way to a device, on this socket: as after a
+        /// send whose socket opened. (A simulated node opens none.)
+        sending: Option<PlantSending>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct PlantSending {
+        socket: i32,
+        device: String,
     }
 
     /// ONLY ON A TEST NODE: what its wake-ups are answered with instead
@@ -3019,7 +3042,21 @@ pub mod service {
                 if let Some(closed) = &set.closed {
                     row.closed = closed.clone();
                 }
+                if let Some(retry_text) = &set.retry_text {
+                    row.retry_text = retry_text.clone();
+                }
                 table.put(&row).unwrap();
+                if let Some(n) = set.looks_counted {
+                    let looks = LooksTable::new();
+                    let mut row = looks.get_index_pk().get(&()).unwrap_or_default();
+                    row.n = n;
+                    looks.put(&row).unwrap();
+                }
+                if let Some(device) = set.sending.as_ref().and_then(|plant| {
+                    Some((plant.socket, wire::device_of_text(&plant.device)?))
+                }) {
+                    SendingTable::new().put(&Sending { socket: device.0, device: device.1 }).unwrap();
+                }
             }
             // (As many looks as are arranged for the devices that are
             // due at one time: a simulated node fires no timer.)
@@ -3091,6 +3128,8 @@ pub mod service {
                 // one was gone through.
                 "looksCounted": looks_row.n,
                 "arranging": looks_row.calls,
+                // The wake-ups whose answers are awaited, by socket.
+                "sendings": SendingTable::read().get_index_pk().iter().take(1024).count(),
                 "outlet": outlet.map(|row| row.on),
             }),
         )

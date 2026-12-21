@@ -4450,3 +4450,126 @@ fn a_request_arranges_for_the_soonest_few_times_however_many_wait(
     );
     Ok(())
 }
+
+// ---- the third review: the count of looks, a device removed with a wake-up on its way, whose failure a refusal is ----
+
+/// A push service's row in the operator's figures.
+fn service_row(chain: &Chain, name: &str) -> Value {
+    operator(chain, "GET", "/figures", None)["services"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|service| service["service"] == name)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// What the node's HTTP service tells x-notify of a wake-up it sent on
+/// `socket`: the push service's answer (`onPush`), or that none came
+/// (`onFail`).
+fn push_answer(chain: &Chain, socket: i32, status: Option<u16>) -> TransactionTrace {
+    let reply = |status: u16| HttpReply {
+        status,
+        contentType: String::new(),
+        body: Vec::new().into(),
+        headers: Vec::new(),
+    };
+    let (method, data) = match status {
+        Some(status) => (method!("onPush"), psio::to_pssz(&(socket, reply(status)))),
+        None => (
+            method!("onFail"),
+            psio::to_pssz(&(socket, None::<HttpReply>)),
+        ),
+    };
+    chain.run_action(
+        RunMode::RPC,
+        false,
+        Action {
+            sender: account!("x-http"),
+            service: Wrapper::SERVICE,
+            method,
+            rawData: data.into(),
+        },
+    )
+}
+
+/// A WAKE-UP THE NODE'S HTTP SERVICE SAYS FAILED (`onFail`: no socket
+/// opened, or nothing came back) IS SETTLED AT ONCE AS ONE THAT DID NOT
+/// LEAVE: what it was charged is given back, what it was for waits again,
+/// nothing is counted against the device, and its socket is forgotten.
+/// (A simulated node opens no socket, so no answer comes by itself: the
+/// test's door writes the socket's row, and the test makes the call the
+/// node's HTTP service makes.)
+#[psibase::test_case(packages("Tokens"))]
+fn a_wake_up_the_node_says_failed_is_settled_at_once_and_charges_nobody(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    // (An app nobody answers for: nothing waits for its words.)
+    let ghost = account!("ghost");
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        ghost,
+    );
+    operator(
+        &chain,
+        "POST",
+        "/test",
+        Some(json!({ "closed": "fcm.googleapis.com" })),
+    );
+    let trace = hand_as(
+        &chain,
+        AccountNumber::new(0),
+        100,
+        now(&chain),
+        vec![event(ghost, 0, &[ALICE], b"one")],
+    );
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    assert!(look_ends(&chain));
+    let usage =
+        |chain: &Chain| operator(chain, "GET", "/usage?account=alice", None)["apps"][0].clone();
+    // On its way: decided and charged.
+    let row = test(&chain)["devices"][0].clone();
+    assert!(row["sending"].as_u64().unwrap() != 0, "{row}");
+    assert_eq!(row["tokens"], 9, "{row}");
+    assert_eq!(usage(&chain)["hour"], 1);
+    assert_eq!(service_row(&chain, "fcm.googleapis.com")["minute"], 1);
+
+    operator(
+        &chain,
+        "POST",
+        "/test",
+        Some(json!({ "sending": { "socket": 7, "device": device }, "look": false })),
+    );
+    assert_eq!(test(&chain)["sendings"], 1);
+    let at = now(&chain);
+    let failed = push_answer(&chain, 7, None);
+    assert!(failed.error.is_none(), "{:?}", failed.error);
+
+    let state = test(&chain);
+    let row = &state["devices"][0];
+    assert_eq!(row["sending"], 0, "{row}");
+    assert_eq!(row["unanswered"], 1, "{row}");
+    assert_eq!(row["failed"], 0, "{row}");
+    assert_eq!(row["tokens"], 10, "{row}");
+    let hold = row["hold"].as_u64().unwrap();
+    assert!(hold >= at + 60_000 && hold <= at + 70_000, "{row} at {at}");
+    assert_eq!(state["notices"][0]["woken"], false, "{state}");
+    assert_eq!(state["sendings"], 0, "{state}");
+    let app = usage(&chain);
+    assert_eq!(app["hour"], 0, "{app}");
+    assert_eq!(app["sent"], 0, "{app}");
+    let day = figures(&chain);
+    assert_eq!(day["notLeft"], 1, "{day}");
+    assert_eq!(day["failed"], 0, "{day}");
+    assert_eq!(service_row(&chain, "fcm.googleapis.com")["minute"], 0);
+    // An answer that comes on that socket after is nobody's.
+    let late = push_answer(&chain, 7, Some(410));
+    assert!(late.error.is_none(), "{:?}", late.error);
+    assert_eq!(test(&chain)["devices"].as_array().unwrap().len(), 1);
+    Ok(())
+}
