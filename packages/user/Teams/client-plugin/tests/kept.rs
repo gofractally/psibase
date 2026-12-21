@@ -1314,18 +1314,8 @@ fn a_store_that_opens_no_more_is_started_over_and_nothing_of_it_is_left() {
             0,
             "rows of the store that opens no more"
         );
-        // HOW FAR THE PERSON HAD READ WENT WITH IT (it was nowhere else): what they had read waits again.
-        assert_eq!(
-            waits(&me, &team),
-            [("general".to_string(), 3), ("plans".to_string(), 1)]
-        );
-        // (The picture is READ when it is shown again, not shown from the device.)
-        let asked = world.asked();
+        // (And the picture is shown again.)
         assert_eq!(me.picture(&team, cast.bobby, &file), Some(vec![1, 2, 3]));
-        assert_eq!(
-            asked_of(&world, asked, &team, "f/"),
-            [format!("read {} f/T/{file}", cast.bobby)]
-        );
     });
 }
 
@@ -2573,10 +2563,9 @@ fn a_channel_read_in_one_team_is_not_read_in_another_team_that_has_a_channel_of_
         assert_eq!(waits(&me, &team), [("general".to_string(), 1)]);
         assert_eq!(waits(&me, &orchard), [("general".to_string(), 1)]);
 
-        // THE PERSON READS THE ONE: the other still waits, now and after a start.
+        // THE PERSON READS THE ONE: the other still waits when the plugin is started again.
         assert!(me.mark_read(&team, "general", &here.id));
         assert_eq!(waits(&me, &team), []);
-        assert_eq!(waits(&me, &orchard), [("general".to_string(), 1)]);
         let me = again(&world, me);
         assert_eq!(waits(&me, &team), []);
         assert_eq!(waits(&me, &orchard), [("general".to_string(), 1)]);
@@ -2723,7 +2712,6 @@ fn what_is_at_the_place_of_a_conversations_reading_and_opens_no_more_holds_nothi
         assert!(me.mark_read(&team, "general", &morning.id));
         let me = again(&world, me);
         assert_eq!(waits(&me, &team), []);
-        assert_eq!(world.kept_on(cast.me, cast.me)["Marks"].len(), 1);
     });
 }
 

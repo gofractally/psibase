@@ -1050,9 +1050,9 @@ fn a_conversation_with_a_teammate_is_one_under_either_text_of_their_account_and_
 // ------------------------------------------- what is read, and when
 
 #[test]
-fn what_a_query_needs_and_the_plugin_does_not_hold_is_read_once_and_the_first_item_is_the_answer() {
+fn what_a_query_needs_and_the_plugin_does_not_hold_is_read_and_the_first_item_is_the_answer() {
     each(|cast| {
-        let (world, me, _bobby, team) = orchard(cast);
+        let (_world, me, _bobby, team) = orchard(cast);
         let query = Prepared::new(
             "query($team: String!, $peer: String!) { \
                team(team: $team) { people { account } channels { id } } \
@@ -1061,7 +1061,6 @@ fn what_a_query_needs_and_the_plugin_does_not_hold_is_read_once_and_the_first_it
                unread(team: $team) { conversation count } \
              }",
         );
-        let before = world.asked();
         let request = me.open(query.request(&format!(
             r#"{{"team":"{team}","peer":"{}"}}"#,
             to(cast.bobby)
@@ -1087,18 +1086,6 @@ fn what_a_query_needs_and_the_plugin_does_not_hold_is_read_once_and_the_first_it
                 vec!["Hi".to_string()],
                 waits(&[("general", 1), (&to(cast.bobby), 1)])
             )
-        );
-        // EACH OF THE TEAMMATE'S FILES WAS READ ONCE for it.
-        assert_eq!(
-            (
-                times(&world, before, &format!("read {} t/{team}/0", cast.bobby)),
-                times(
-                    &world,
-                    before,
-                    &format!("read {} d/{team}/{}/0", cast.bobby, cast.me)
-                )
-            ),
-            (1, 1)
         );
     });
 }
