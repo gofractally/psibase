@@ -15,6 +15,8 @@
 // CAN SEE: before every press the control must be shown, inside the window,
 // on top at its own centre, and (narrow) at least 44 px high and wide.
 // After every press nothing is wider than the window.
+//
+// THE PERSON'S SCHEME IS GIVEN TWO WAYS AT ONCE, by the address (?scheme=, read by the dummy hooks) and by the cookie a network keeps it in (read by the node's script in a network build's head): on a network the two are one setting, so the walk holds over a build with a network's files as well (EX_FILE).
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -43,6 +45,10 @@ const BASE = `https://127.0.0.1:${PORT}/`;
 const ZONE = "Asia/Kolkata";
 
 if (!fs.existsSync(FILE)) throw new Error("no mock build: run `yarn mock` first");
+/** A network's build keeps the page's script in a file of its own, a module its document names; the mock is one file with its script inside it. */
+const OWN_MODULE = /<script type="module"[^>]*\ssrc="([^"]+)"/.exec(fs.readFileSync(FILE, "utf8"))?.[1] ?? null;
+/** The person's scheme as a network keeps it on a device: the cookie of the user's preferences, for the account in front. */
+const schemeCookie = (scheme) => ({ name: "psibase-preferences", value: encodeURIComponent(JSON.stringify({ now: "walker", of: { walker: { appearance: scheme } } })), url: BASE });
 
 let checks = 0;
 const fail = (text) => { throw new Error(text); }; // prettier-ignore
@@ -332,6 +338,9 @@ async function open(context, query, narrow) {
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e)));
     page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); }); // prettier-ignore
+    // (the person's scheme, where the address gives one, is given as a network gives it too: the header says why)
+    const chosen = /(?:^|&)scheme=(dark|light)(?:&|$)/.exec(query)?.[1];
+    if (chosen) await context.addCookies([schemeCookie(chosen)]);
     // (A MARKET'S PAGE: the root is the landing page, so the address names the market, of the six sample markets unless the walk asks for others.)
     await page.goto(BASE + "?" + query + "&market=1&markets=few");
     await page.waitForSelector("#strip #pair");
@@ -339,6 +348,32 @@ async function open(context, query, narrow) {
     w.errors = errors;
     await w.overflow("at the start");
     return w;
+}
+/**
+ * BEFORE THE PAGE'S OWN SCRIPT HAS RUN the root already says the person's scheme: the document's head asks for the
+ * script that sets it (on a network the page's own copy of the node's), and it is answered. The page's module is held
+ * back while the root is read, then let go. Only a build that keeps the page's script in a file of its own has a
+ * "before": the mock is one file.
+ */
+async function beforeItsScript(context, scheme) {
+    await context.addCookies([schemeCookie(scheme)]);
+    const page = await context.newPage();
+    let letGo;
+    const held = new Promise((go) => (letGo = go));
+    await page.route((url) => url.pathname === OWN_MODULE, async (route) => { await held; await route.continue().catch(() => undefined); }); // prettier-ignore
+    const answered = [];
+    page.on("response", (r) => answered.push(`${r.status()} ${new URL(r.url()).pathname}`));
+    await page.goto(BASE + `?tick=off&scheme=${scheme}&market=1&markets=few`, { waitUntil: "commit" });
+    // (the document is read to its end: every script of it that is not held has run)
+    await page.waitForFunction(() => document.readyState !== "loading", null, { timeout: 8000 }).catch(() => undefined);
+    const root = await page.evaluate(() => ({ scheme: document.documentElement.dataset.scheme ?? null, canvas: document.documentElement.style.colorScheme || null, drawn: !!document.querySelector("#root > *"), asks: document.querySelector("head script[src]:not([type=module])")?.getAttribute("src") ?? null }));
+    // (the walk's own footing, not a check of the page: nothing was held back, so there is no "before" to read)
+    if (root.drawn) fail("the page's own script ran while the walk held it back");
+    ok(root.asks !== null && answered.includes(`200 ${root.asks}`), `the document's head asks for no script of the person's scheme that is answered: it asks for ${root.asks}; answered: ${answered.join(", ")}`);
+    ok(root.scheme === scheme && root.canvas === scheme, `before the page's own script has run the root says ${root.scheme} (canvas: ${root.canvas}), not the person's ${scheme}`);
+    letGo();
+    await page.waitForSelector("#strip #pair");
+    await page.close();
 }
 const done = async (w, name) => {
     ok(w.errors.length === 0, `${name}: errors on the page: ${w.errors.join(" | ")}`);
@@ -1526,12 +1561,13 @@ try {
                 continue;
             }
             // the device's own scheme is the opposite of the person's setting each time: the setting wins
+            if (OWN_MODULE) for (const scheme of SCHEMES) await run(`the person's scheme before the page's own script, ${scheme}`, scheme === "dark" ? "light" : "dark", (c) => beforeItsScript(c, scheme));
             for (const scheme of SCHEMES) await run(`stage 1, ${scheme}`, scheme === "dark" ? "light" : "dark", (c) => stage1(c, narrow, scheme, `${tag}-${scheme}`));
-            // Auto: the device's
+            // Auto: the device's (the root says no scheme, or, where a node's script holds it, the device's own)
             await run("auto follows the device", "dark", async (c) => {
                 const w = await open(c, "tick=off", narrow);
                 const lum = (await w.page.evaluate(() => getComputedStyle(document.body).backgroundColor)).match(/\d+/g).slice(0, 3).reduce((s, v) => s + Number(v), 0);
-                ok(lum < 200 && (await w.page.evaluate(() => document.documentElement.dataset.scheme)) === undefined, "Auto does not follow a dark device");
+                ok(lum < 200 && [undefined, "dark"].includes(await w.page.evaluate(() => document.documentElement.dataset.scheme)), "Auto does not follow a dark device");
                 await done(w, `${tag} auto`);
             });
             await run("states", "light", (c) => states(c, narrow, tag));
