@@ -71,8 +71,10 @@ pub struct Core {
     pub user: String,
     pub me: Account,
     pub identity: Option<Rc<Identity>>,
-    /// The account whose seed is open here (`unlock`), by its number: what
-    /// is held is that account's, whoever is signed in. None: no seed is.
+    /// The account whose seed was opened here last (`unlock`), by its
+    /// number. It stays when the seed is dropped because another account
+    /// signed in ([`drop_anothers`]): that account is refused until it
+    /// opens its own ([`mine`]). None: no seed was opened yet.
     pub owned: Option<Account>,
     /// Raised at every `unlock`: a task of an earlier one stops.
     pub epoch: u64,
@@ -273,25 +275,63 @@ pub fn identity() -> Result<Rc<Identity>> {
 }
 
 impl Core {
-    /// A seed is open here and it is ANOTHER account's than the one signed
-    /// in (the two by their numbers). What is held is the account's whose
-    /// seed was opened, whoever signs in afterwards.
+    /// The seed that was opened here last is ANOTHER account's than the
+    /// one signed in (the two by their numbers).
     pub fn anothers(&self) -> bool {
         self.owned.is_some_and(|owner| owner != self.me)
+    }
+
+    /// A seed is open here, and it is the signed-in account's: what is
+    /// held is that account's. (Another's is dropped when this one signs
+    /// in, [`drop_anothers`]; whose it was stays, so that alone does not
+    /// say that a seed is open.)
+    pub fn open(&self) -> bool {
+        self.identity.is_some() && !self.anothers()
     }
 }
 
 /// THE CHECK OF EVERY METHOD THAT ANSWERS OR CHANGES AN ACCOUNT'S CHAT DATA:
-/// what is held here is the signed-in account's to ask for. Where the seed
-/// that is open is another account's ([`Core::anothers`]) it fails with
-/// `locked`, as the queries do: that account is told nothing of what is
-/// held and changes nothing of it. Where no seed is open it passes, and the
-/// method says what it always said on a device whose seed is not open.
+/// what this plugin holds, or held last, is the signed-in account's to ask
+/// for. Where the seed that was opened here last is another account's
+/// ([`Core::anothers`]) it fails with `locked`: that account is told
+/// nothing and changes nothing, until it opens its own seed. Where no seed
+/// was opened, or the account's own was, it passes, and the method says
+/// what it always said.
 pub fn mine() -> Result<()> {
     if with(|core| core.anothers()) {
-        return Err(Error::new(api::live::LOCKED));
+        return Err(Error::new(api::LOCKED));
     }
     Ok(())
+}
+
+/// AN ACCOUNT WAS SIGNED IN (`login`; the plugin's memory says who).
+/// THE PLUGIN'S OWN GUARD: no host signs a second account into a live
+/// instance today (one user per instance), and nothing here leans on that.
+/// Where the seed that is open is ANOTHER account's, IT IS DROPPED, at
+/// this first moment the plugin knows of it: the identity and everything
+/// that was opened under it leave memory, so that what runs with no
+/// method called (an event's mail, the held mails, the catch-up, the
+/// flush) finds no seed, and nothing is sent or taken in that account's
+/// name while another is signed in. What the device keeps stays, sealed:
+/// the account opens its seed again as at a first use. Whose seed it was
+/// stays too ([`Core::owned`]), and so do the knocks, which are no
+/// seed's. Nothing is said.
+pub fn drop_anothers() {
+    if !with(|core| core.anothers()) {
+        return;
+    }
+    direct::forget();
+    with(|core| {
+        *core = Core {
+            user: std::mem::take(&mut core.user),
+            me: core.me,
+            owned: core.owned,
+            epoch: core.epoch,
+            started: core.started,
+            knocks: std::mem::take(&mut core.knocks),
+            ..Core::default()
+        };
+    });
 }
 
 /// The accounts that knocked at the signed-in account since this plugin
@@ -3668,6 +3708,11 @@ pub async fn unlock(seed: [u8; 32]) -> Result<()> {
         None => Vec::new(),
     };
 
+    // THE ACCOUNT THAT ASKED IS NO LONGER THE ONE SIGNED IN (another signed in while the store was
+    // read): nothing is opened. The seed is not that account's.
+    if with(|core| core.me != me) {
+        return Err(Error::new(api::LOCKED));
+    }
     direct::forget();
     with(|core| {
         let (epoch, started) = (core.epoch + 1, core.started);

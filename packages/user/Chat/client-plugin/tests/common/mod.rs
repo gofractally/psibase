@@ -458,6 +458,9 @@ pub struct Host {
     pub names_say: BTreeMap<u64, String>,
     /// This host answers `account_names` with one name fewer than it was asked.
     pub names_short: bool,
+    /// THIS ACCOUNT SIGNS IN while the plugin waits for the next row it asked the store for (the
+    /// host's `login` comes before that row).
+    pub sign_in_at_read: Option<String>,
 }
 
 /// What the host says where the node did not answer a query.
@@ -508,6 +511,7 @@ impl Host {
             names_fail: None,
             names_say: BTreeMap::new(),
             names_short: false,
+            sign_in_at_read: None,
         };
         broker::login(plugin, user, "chat", CHAIN_ID);
         host.serve(None);
@@ -515,7 +519,7 @@ impl Host {
     }
 
     /// Another account is signed in to this instance: the broker's `login` again, to a module that
-    /// holds what the account before it opened.
+    /// holds what the account before it opened. (No host does so today: one user per instance.)
     pub fn sign_in(&mut self, user: &str) {
         self.user = user.to_string();
         broker::login(plugin, user, "chat", CHAIN_ID);
@@ -660,6 +664,10 @@ impl Host {
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
                         self.reads.push((a.table.clone(), a.key.clone()));
+                        if let Some(other) = self.sign_in_at_read.take() {
+                            self.user = other.clone();
+                            broker::login(plugin, &other, "chat", CHAIN_ID);
+                        }
                         psio::to_pssz(&self.store.get(&a.table, &a.key))
                     }
                     "table_range" => {

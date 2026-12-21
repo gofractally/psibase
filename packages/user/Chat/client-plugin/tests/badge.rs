@@ -652,7 +652,7 @@ fn while_the_seed_is_not_open_the_badge_is_nothing_and_opening_it_says_what_wait
 }
 
 #[test]
-fn another_account_signed_in_is_told_nothing_of_the_account_whose_seed_is_open() {
+fn another_account_signed_in_is_told_nothing_of_the_account_whose_seed_was_open() {
     let world = World::new();
     let (alice, _others) = alice_who_knows(&world, &[BOBBY]);
     mail(
@@ -672,12 +672,18 @@ fn another_account_signed_in_is_told_nothing_of_the_account_whose_seed_is_open()
     );
     assert_eq!(heard(&world, &alice), [of(1, &[&first])]);
 
-    // CAROL IS SIGNED IN to the same instance, which still holds alice's open seed and her conversations.
+    // CAROL IS SIGNED IN to the same instance: alice's seed, which was open, is dropped there and then
+    // (the guard of a sign-in), and carol is told what the plugin knows of carol: nothing.
     alice.on(|host| host.sign_in(CAROL));
     assert_eq!(raised(&alice), [Badge::default()]);
     assert_eq!(badge(&alice), Badge::default());
-    // ALICE AGAIN: her badge is what it was, and is said to her as her first.
+    // ALICE AGAIN: HER SEED IS NOT OPEN ANY MORE, so nothing is said of what waits for her, as at a
+    // first use of the device.
     alice.on(|host| host.sign_in(ALICE));
+    assert_eq!(raised(&alice), [Badge::default()]);
+    assert_eq!(badge(&alice), Badge::default());
+    // She opens it: the device kept what she had not read, and her badge is what it was.
+    alice.unlock();
     assert_eq!(raised(&alice), [of(1, &[&first])]);
     assert_eq!(badge(&alice), of(1, &[&first]));
 }

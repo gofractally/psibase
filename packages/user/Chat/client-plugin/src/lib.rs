@@ -701,6 +701,8 @@ impl ApiHandler for Chat {
             core.user = user;
             !std::mem::replace(&mut core.started, true)
         });
+        // (A seed that is open and is another account's than this one is dropped, here and now.)
+        engine::drop_anothers();
         if first {
             pcp::spawn(engine::follow());
         }

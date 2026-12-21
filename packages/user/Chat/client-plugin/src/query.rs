@@ -146,10 +146,10 @@ impl Root {
         }
     }
 
-    /// Whether the seed that is open here is the signed-in account's:
-    /// what is held is that account's.
+    /// Whether a seed is open here and is the signed-in account's: what
+    /// is held is that account's.
     fn open() -> bool {
-        with(|core| core.owned == Some(core.me))
+        with(|core| core.open())
     }
 
     /// One page of the list `request`, from the order.
@@ -202,17 +202,12 @@ impl Root {
     /// Who is signed in, and how the account's chat identity stands on
     /// this device and on the chain. Answered also before the seed is open.
     fn status(&self) -> Status {
-        let (mine, mut status) = with(|core| {
-            (
-                core.owned == Some(core.me),
-                crate::status_of(core, &self.user),
-            )
-        });
+        let (mine, mut status) = with(|core| (core.open(), crate::status_of(core, &self.user)));
         // (The seed that is open is the account's: all of it is in memory.)
         if mine {
             return status;
         }
-        // (No seed is open, or another account's is, of which `status_of` says nothing: the device's
+        // (No seed is open, or another account's was, of which `status_of` says nothing: the device's
         // id is the one this device keeps for the account that is signed in.)
         match &self.device {
             Some(device) => status.device = device.clone(),

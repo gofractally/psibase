@@ -158,12 +158,8 @@ async fn line_of(identity: &Identity, conv: &Id) -> Result<Option<Line>> {
 /// THE BADGE AS IT IS NOW, and the account it is of. Under the lock.
 pub async fn now() -> Result<(String, Badge)> {
     let user = host::user();
-    // What the plugin KNOWS of this account: nothing, while the seed that is open here is not its own.
-    let Some(identity) = with(|core| {
-        core.identity
-            .clone()
-            .filter(|_| core.owned == Some(core.me))
-    }) else {
+    // What the plugin KNOWS of this account: nothing, while no seed of its own is open here.
+    let Some(identity) = with(|core| core.identity.clone().filter(|_| core.open())) else {
         return Ok((user, Badge::default()));
     };
     let touched = TOUCHED.take();

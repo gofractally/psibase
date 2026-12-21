@@ -757,15 +757,23 @@ fn another_account_signed_in_is_answered_nothing_of_the_account_whose_seed_is_op
                 "device": "", "introducer": mine.introducer, "pending": 0})
         );
 
-        // The first account again: what is held is its own.
-        let user = user.to_string();
-        me.on(move |host| host.sign_in(&user));
+        // The first account again. ITS SEED IS NOT OPEN ANY MORE: it was dropped when Carol signed in.
+        // The open query says so, and nothing of what was held.
+        let owner = user.to_string();
+        me.on(move |host| host.sign_in(&owner));
+        let (_, said) = query.last(&me);
+        assert_eq!(said["data"]["conversations"], Value::Null);
+        assert_eq!(said["errors"][0]["message"], json!("locked"));
+        assert_eq!(said["data"]["status"]["unlocked"], json!(false));
+
+        // It opens its seed as at a first use: what it has is said again.
+        let _: Status = me.call("unlock", (seed(user),));
         let (_, said) = query.last(&me);
         assert_eq!(
             said["data"]["conversations"]["nodes"],
             json!([{"conv": with_bobby}])
         );
-        assert_eq!(said["data"]["status"], status_json(&mine));
+        assert_eq!(said["data"]["status"]["unlocked"], json!(true));
     });
 }
 
@@ -1246,7 +1254,8 @@ fn the_lines_fail_as_locked_and_another_account_that_opens_its_seed_reads_its_ow
             (&json!([]), &json!(conv))
         );
 
-        // Bobby signs in: the seed that is open is not his, and nothing is said of the conversation.
+        // Bobby signs in: the seed that was open is not his (it is dropped), and nothing is said of the
+        // conversation.
         me.on(|host| host.sign_in(BOBBY));
         for open in [&lines, &info] {
             let (_, says) = open.last(&me);
