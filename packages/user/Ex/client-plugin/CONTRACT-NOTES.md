@@ -1458,6 +1458,8 @@ now and the forced-cover price. How the service files a loan is in
   market's `minBorrow`), `token`, and `below` / `above` (OFF_GRID: the
   nearest prices either side that are on the grid at their own distance
   from the average: `clock::grid_bits`, `clock::on_grid`).
+  `leastOrder` (none passes, for the smallest order is too large:
+  section 21).
 - OPEN WITH THE OWNER, and so decided by nothing here: every risk group
   in use is passed on as its own kind (RISK_GROUPS_IN_USE, the service's
   `too many steps`); a market fee above the surcharge cap is not
@@ -1472,7 +1474,8 @@ now and the forced-cover price. How the service files a loan is in
   `loanToken` (optional: `HistoryRow` is a table on the device, and an
   older row must still read); `Entry.what` BORROW and MOVE; and THE
   MARGIN LEVEL as a figure beside each `holds` (18.2): `Owes.level`,
-  `MarginQuote.levelAfter`, `MoveQuote.levelAfter`. Kept:
+  `MarginQuote.levelAfter`, `MoveQuote.levelAfter`; and
+  `Refusal.leastOrder` (section 21). Kept:
   `MARGIN_NOT_OPEN`, the service's text. `Balance.inOrders` and
   `claimable` are of SPOT orders (a margin order's are its position's).
 
@@ -2181,3 +2184,106 @@ figures alone, in the page's words (`ui`'s `components/margin.tsx`).
   the screen itself (the words alone are tested there). NOT RUN: the
   screen in a real terminal host (`module.rs` draws what the model
   says and is not built here).
+
+## 21. No amount is offered that the order's own minimum refuses (2026-12-20)
+
+Ordered by the coordinator (20 Dec). The most a refusal offers must
+never be under the smallest order at that price, where the order of
+that amount would be refused again; and where none passes for that
+reason the refusal says the smallest order. The comparison is the
+plugin's, which holds the book and the rules; a page makes none.
+
+- WHAT WAS SO ALREADY: `most` is said only where the order of that
+  amount runs through on the model as the person (18.1), so an amount
+  under the smallest order was never offered: `most` and `mostBorrow`
+  were null there, with nothing saying why.
+- THE NAME ADDED: `Refusal.leastOrder`, last in its shape. Nothing is
+  renamed or dropped. It is NOT `least`, the least LOAN of
+  BORROW_TOO_SMALL.
+- WHAT IT SAYS: none passes, for the smallest order of this kind at
+  this price is too large. Under it the service refuses the order as
+  too small; from it on, as too large. UNIT: atoms of the BASE token,
+  the unit the order's `amount` and `most` are in, whichever side.
+- WHERE IT COMES FROM: the service tests an order's size before any
+  test that says too much (the model's `place` and `take`: `order too
+  small` comes first). So in the search for `most` every amount under
+  the smallest order counts as not too large, and where the largest
+  such amount is itself refused as too small, one atom more is the
+  smallest order: the size test let it through (it is refused as too
+  large). No figure of the plugin's own: the two refusals are the
+  model's, of this same order. A LIMIT ORDER: the model's `too_small`
+  (the minimum at its price, `Quote.minimum`). A MARKET ORDER: the
+  model's `least_take`, measured on what the order HANDS OVER, the fee
+  in it (`Quote.leastTake`: of a sale base atoms, of a purchase QUOTE
+  atoms): said here as the amount of base whose order hands over as
+  much on the book as pictured (a sale's least of 10,000 with a 0.1%
+  fee: 9,990; a purchase's least of 100 quote atoms at a price near 2:
+  49 base atoms). COST: none. The run of the largest amount was made
+  already; its refusal is read.
+- WHEN IT IS SAID: of an order's quote refused with a kind that says a
+  `most` (UNDER_OPENING, COLLATERAL_IN_USE, DEBT_LIMIT,
+  UNDER_MAINTENANCE, RISK_GROUP_FULL, POOL_LENT_OUT), where no amount
+  from the smallest order up passes. That is also so where no amount
+  at all is not too large: the smallest order is then one atom, and 1
+  is said (met only where the least loan and the least a market order
+  hands over are one atom each). A `most` EQUAL to the smallest order
+  is offered, and nothing more is said.
+- WHEN IT IS NULL THOUGH NONE PASSES: the smallest order is not too
+  large, and the order of the largest amount that is not too large is
+  refused for something else. MET: its loan would be under the least
+  loan (`marginMarket`'s `minBorrow`). With the model's default least
+  loan of 10,000 atoms, which is over most smallest orders, this is
+  the usual case of a small collateral: `most`, `mostBorrow` and
+  `leastOrder` are then all null and the refusal's kind and `more`
+  are what a page has. NOT MET: a limit order that would neither
+  trade nor make a share at its level (the model says `nothing done`,
+  not too small).
+- NO CASE WITHOUT A SINGLE SMALLEST ORDER was found: for each kind of
+  order the model refuses too small an order by one test, which a
+  larger amount passes.
+- THE MOCK answers no refusal's figures (`most`, `more`, `leastOrder`
+  are the plugin's, made on the picture): nothing in it changed. THE
+  TERMINAL words no refusal of a margin order: its order form places
+  spot orders only and its quote asks for `refused` alone; nothing in
+  it changed.
+- Tests (`client-plugin/tests/margin.rs`), each figure held to what
+  the CHAIN does with this same order from the margin account: one
+  atom under `leastOrder` it says `order too small`, at `leastOrder`
+  it refuses for the collateral; a `most` it makes, and one atom more
+  it refuses for the collateral.
+  `a_limit_sale_on_loan_is_offered_from_the_smallest_order_at_its_price_on`
+  (none passes; then collateral an atom at a time: the first amount
+  offered IS the smallest order; then the least loan set one atom
+  over the smallest order: none passes and no smallest order is
+  said, and the order of that size says BORROW_TOO_SMALL with no
+  smallest order),
+  `a_limit_purchase_on_loan_under_the_smallest_order_at_its_price_is_not_offered`,
+  `a_market_sale_on_loan_under_the_least_it_may_hand_over_is_not_offered`
+  (and the least raised to all that the sale of the most hands over:
+  still offered; one atom more: none passes),
+  `a_market_purchase_on_loan_under_the_least_it_may_hand_over_is_not_offered`
+  (the least in quote atoms, the figure in base atoms),
+  `where_no_amount_at_all_passes_the_smallest_order_is_said_all_the_same`,
+  `a_refusal_that_offers_no_most_says_no_smallest_order` (NOT_OPEN,
+  OFF_GRID, OWES_OTHER), and one line in
+  `one_and_a_quarter_is_held_after_the_movement_and_the_figures_are_the_chains`
+  (a refused move says none).
+  Red under each of 20 faults in `preview.rs`, one at a time: the
+  smallest order never said; said one atom under; one atom over; said
+  as the quote's own figures have it (a market order's as what it
+  hands over, a purchase's in the quote token); the most, or a loan
+  of it, said beside the smallest order; the refusal named as another
+  kind; a smallest order said where an amount passes; the most one
+  atom over; one atom under; a most equal to the smallest order not
+  offered; a smallest order said where it is the least loan that
+  refuses; another refusal taken for too small an order; nothing said
+  where no amount at all is not too large; an amount under the
+  smallest order counted as too large in the search for the most; and
+  a smallest order said by a loan under the least, by a loan of the
+  other token, by a price off the grid, by every refusal, by a
+  refused move.
+- NOT TESTED: `leastOrder` beside the other kinds that say a `most`
+  (COLLATERAL_IN_USE of an order, DEBT_LIMIT, UNDER_MAINTENANCE,
+  RISK_GROUP_FULL, POOL_LENT_OUT: no play reaches them with a small
+  amount; the code is the same for all six); a post-only order; a
+  limit order that crosses the book; the `nothing done` case above.
