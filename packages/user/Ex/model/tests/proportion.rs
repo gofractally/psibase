@@ -142,6 +142,8 @@ fn planted(rng: &mut Rng) -> Model {
             unclaimed: [0, 0],
             last: None,
             next_g: 0,
+            base_name: String::new(),
+            quote_name: String::new(),
         };
         // Three places for bids at and under a centre, three for asks over
         // it; the centre anywhere from four grid prices under the pool's
@@ -271,6 +273,8 @@ fn built(rng: &mut Rng) -> Model {
                 base_amount: x0,
                 quote_amount: y0,
                 fee_ppm: FEES[rng.below(5) as usize],
+                base_name: String::new(),
+                quote_name: String::new(),
             },
         )
         .expect("a market");
