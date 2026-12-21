@@ -426,8 +426,10 @@ input[type="checkbox"]:focus-visible {
     flex: 1 1 220px;
     min-width: 0;
 }
+/* (What a call does names an Ethereum address, which has no place to break: it wraps where the line ends.) */
 .call p {
     margin-top: 12px;
+    overflow-wrap: anywhere;
 }
 .list {
     margin: 0;

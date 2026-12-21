@@ -310,12 +310,33 @@ const look = (label, fn) =>
 const chain = (label, ...args) => look(label, async () => void side(...args));
 
 // WHAT FITS A WINDOW. Of the app's own document: nothing is wider than the window, nothing scrolls sideways
-// inside itself, and everything that can be pressed is at least 44 px high.
+// inside itself, no words run out of the part that holds them, and everything that can be pressed is at least
+// 44 px high.
 const measure = () =>
     view().evaluate(() => {
         const named = (el) => (el.getAttribute("data-testid") ?? el.textContent ?? el.tagName).trim().slice(0, 40);
         const seen = [...document.querySelectorAll("body *")].filter((el) => el.checkVisibility());
+        // (Words that do not wrap leave their own part while the part, and the page, stay as wide as they were:
+        // each run of text is held to the box that lays it out.)
+        const holder = (node) => {
+            let el = node.parentElement;
+            while (el && ["inline", "contents"].includes(getComputedStyle(el).display)) el = el.parentElement;
+            return el;
+        };
+        const spills = [];
+        const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+            if (node.textContent.trim() === "") continue;
+            const el = holder(node);
+            if (!el || !el.checkVisibility() || el.closest("select, input, textarea, script, style") || getComputedStyle(el).overflowX !== "visible") continue;
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const words = range.getBoundingClientRect();
+            const within = el.getBoundingClientRect();
+            if (words.width > 0 && (words.right > within.right + 1 || words.left < within.left - 1)) spills.push(`${named(el)} (to ${Math.round(words.right)}, its part ends at ${Math.round(within.right)})`);
+        }
         return {
+            spills,
             window: window.innerWidth,
             wide: document.documentElement.scrollWidth,
             out: seen.filter((el) => el.getBoundingClientRect().right > window.innerWidth + 0.5 || el.getBoundingClientRect().left < -0.5).map(named),
@@ -334,6 +355,7 @@ const fits = async (where) => {
     check(m.window <= NARROW.width, `${where}: the app's window is ${m.window} wide in a ${NARROW.width} tab`);
     check(m.wide <= m.window && m.out.length === 0, `${where}: the page is ${m.wide} wide in a window of ${m.window}; out of it: ${m.out.join(", ")}`);
     check(m.sideways.length === 0, `${where}: scrolls sideways: ${m.sideways.join(", ")}`);
+    check(m.spills.length === 0, `${where}: words run out of their part: ${m.spills.join(", ")}`);
     check(m.low.length === 0, `${where}: lower than 44 px: ${m.low.map((el) => `${el.what} (${el.height})`).join(", ")}`);
     return m;
 };
@@ -1182,13 +1204,30 @@ await look(`the batch's part at ${NARROW.width} wide, opened from a row in batch
     return `the call's data, ${(data.length - 2) / 2} bytes, is ${hex.width} wide in a part of ${hex.part}, on ${hex.lines} lines`;
 });
 
-await look(`at ${NARROW.width} wide: no part of the Move out form, the Relay screen or About is wider than the window, and everything that can be pressed is at least 44 px high; and with the device set to dark the page is drawn dark`, async () => {
+await look(`at ${NARROW.width} wide: no part of the Move out form, of Move in for a coin with its two calls, of Bring another token with its call, of the Relay screen or of About is wider than the window, no words run out of their part, and everything that can be pressed is at least 44 px high; and with the device set to dark the page is drawn dark`, async () => {
     await press(eth.getByTestId("open-out"));
     await eth.getByTestId("out-amount").fill("0.0001");
     await eth.getByTestId("out-to").fill(TO_SHOWN);
     await fits("the Move out form");
     await shot("16-move-out-390", { whole: true });
     await press(eth.locator('[data-testid="move-out"] button[type="button"]'));
+    // FAULT CAUGHT: what a call does, which names an Ethereum address in its words, drawn past the right edge of
+    // its form (the form and the page stayed 390 wide, so only the words' own measure tells).
+    await press(eth.getByTestId("open-in"));
+    await eth.getByTestId("in-coin").selectOption({ label: C2 });
+    await eth.getByTestId("in-amount").fill("2.5");
+    await press(eth.getByTestId("in-ask"));
+    await eth.getByTestId("move-in").getByTestId("call-text").nth(1).waitFor({ timeout: T });
+    await fits("Move in for a coin, with its two calls");
+    await shot("16a-move-in-a-coin-390", { whole: true });
+    await press(eth.locator('[data-testid="move-in"] button[type="button"]').last());
+    await press(eth.getByTestId("open-bring"));
+    await eth.getByTestId("bring-contract").fill(NOT_A_COIN);
+    await press(eth.getByTestId("bring-ask"));
+    await eth.getByTestId("bring").getByTestId("call-text").waitFor({ timeout: T });
+    await fits("Bring another token, with its call");
+    await shot("16b-bring-another-token-390", { whole: true });
+    await press(eth.getByTestId("bring").locator('button[type="button"]').last());
     await press(eth.getByTestId("tab-relay"));
     await eth.getByTestId("slot").waitFor({ timeout: T });
     await fits("the Relay screen");
