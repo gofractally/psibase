@@ -6,7 +6,7 @@ import { type KeyboardEvent, type ReactNode, createContext, useContext, useEffec
 import type { Balance, MarginBalance, Market, Order, OrderExtra, PoolEntry, Quantity, Ratio, Receipt, Target, TokenInfo } from "../hooks";
 import { first } from "../lib/history";
 import { isShortName, shortFromHandle, shortName } from "../lib/names";
-import { amount as show, clean, fieldText, fixed, parseAmount, pct, pow10, priceDecimals, ratioNumber, trim, typedStamp } from "../lib/num";
+import { amount as show, clean, fieldText, marketPrice, parseAmount, pct, pow10, trim, typedStamp } from "../lib/num";
 import { pairFill, sharesWorth } from "../lib/pool";
 import { baseFloor, fit, rank } from "../lib/price";
 import { useKept, useLive } from "../lib/use";
@@ -423,7 +423,8 @@ export function NewMarket({ shares, amount, close, balances, listed }: Pick<Comm
         : x > available(base) ? `Not enough ${tokenLabel(tb, page.markets, within)}`
         : y > available(quote) ? `Not enough ${tokenLabel(tq, page.markets, within)}` : null; // prettier-ignore
     const send = () => (showWallet ? hooks.request_read() : hooks.create_market(base, quote, x, y, feePpm, naming ? { base: nb, quote: nq } : undefined));
-    const price = (a: Quantity, b: Quantity, ta: TokenInfo, tb_: TokenInfo) => { const v = ratioNumber({ quote: b, base: a }, ta.precision, tb_.precision); return fixed(v, priceDecimals(v)); }; // prettier-ignore
+    // (the price the two amounts make, written as a market's price line writes a price: `marketPrice`, the one function for a price's places and rounding)
+    const price = (a: Quantity, b: Quantity, ta: TokenInfo, tb_: TokenInfo) => marketPrice({ pool: { base: a, quote: b }, last: null, base: ta, quote: tb_ }).text;
     const one = fill && tb && tq ? (fill.one === "base" ? { t: tb, in: tq, worth: fill.toQuote(pow10(tb.precision)) } : { t: tq, in: tb, worth: fill.toBase(pow10(tq.precision)) }) : null;
     const row = (k: "b" | "q", id: string, label: string, t: TokenInfo | undefined, value: string, type: (v: string) => void, all: (v: string) => void, set: (id: number) => void, fixedToken: boolean) => {
         const filling = !showWallet && !asking && t && open !== k;
