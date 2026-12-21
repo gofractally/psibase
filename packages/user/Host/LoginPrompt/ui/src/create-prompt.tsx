@@ -27,6 +27,7 @@ import { Spinner } from "@shared/shadcn/ui/spinner";
 
 import { useConnectAccount } from "./hooks/use-connect-account";
 import { useCreateAccount } from "./hooks/use-create-account";
+import { CALLED_WORDS, leaveField, quietProps } from "./lib/quiet";
 
 export const CreatePrompt = () => {
     const [key, setKey] = useState<string>("");
@@ -71,6 +72,8 @@ export const CreatePrompt = () => {
         try {
             const privateKey = await createAccountMutation.mutateAsync(name);
             setKey(pemToB64(privateKey));
+            // (The key's step takes this one's place: the field the person was in is left.)
+            leaveField();
             setStep("2_SAVE");
         } catch (error) {
             console.error("Failed to secure account:");
@@ -164,13 +167,11 @@ export const CreatePrompt = () => {
                             <createForm.AppField
                                 name="account"
                                 children={(field) => (
+                                    // (Nobody's sign-in: the library's words, given last. What a
+                                    // name may be is said above the field.)
                                     <field.TextField
-                                        label="Account name"
-                                        placeholder="Account name"
-                                        autoComplete="off"
-                                        autoCorrect="off"
-                                        spellCheck={false}
                                         endContent={validatingEndContent()}
+                                        {...quietProps(CALLED_WORDS)}
                                     />
                                 )}
                                 asyncDebounceMs={500}
