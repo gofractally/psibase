@@ -32,7 +32,7 @@ import { baseFloor, quoteCeil } from "../lib/price";
 import { useKept, useLive } from "../lib/use";
 import { type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
 import { Answer, type Answered, calmly, useUnread } from "./answer";
-import { EXPIRIES, dateTyped, expiryTime } from "./form";
+import { EXPIRIES, FeeLines, dateTyped, expiryTime } from "./form";
 import { Of, Pair, Tok } from "./token";
 
 import "../margin.css";
@@ -410,7 +410,8 @@ export function MarginForm(props: {
     // YOU PAY IS THE QUOTE'S: what the order takes, as the plugin says it (the trade, the fee, what the pool's protection
     // charges, what rests): no sum of the page's. (You get, of a sale: what it trades for, and what the rest would.)
     const sum = q ? (buy ? q.at_most : q.quote + restsQuote) : 0n;
-    const feeText = q && q.fee > 0n ? (buy ? <>{px.quote(q.fee, px.qp)} <Tok t={market.quote} m={market} /></> : <>{px.base(q.fee, px.bp)} <Tok t={market.base} m={market} /></>) : null; // prettier-ignore
+    // (what the trade is charged, in the token handed over: a purchase the quote token, a sale the base)
+    const charged = (atoms: Quantity) => (buy ? <>{px.quote(atoms, px.qp)} <Tok t={market.quote} m={market} /></> : <>{px.base(atoms, px.bp)} <Tok t={market.base} m={market} /></>); // prettier-ignore
     // (the account holds more of what the order pays with than can wait: the rest is sold at a price by a take profit;
     // the line stands once the amount is at the most that can wait, or nothing can)
     const heldPaid = units(buy ? held.quote : held.base, paid.precision), mostPaid = units(most, px.bp) * (buy ? typedPrice : 1); // prettier-ignore
@@ -544,7 +545,7 @@ export function MarginForm(props: {
                         {type === "limit" && parsed && (!q || q.rests > 0n || amount === 0n) && <div id="r-rests"><span>Rests at</span><b id="rests" className="rest">{px.rests(parsed.shown)}</b></div>}
                         {type === "market" && <div id="r-avg"><span>Avg. price</span><b id="avg">{q && q.base > 0n ? px.text(px.ratio(q)) : "—"}</b></div>}
                         <div id="r-est"><span id="l-est">{buy ? "You pay" : "You get"}</span><b id="est">{amount && q && sum > 0n ? <>{type === "market" ? "≈ " : ""}{px.quote(sum, px.qp)} <Tok t={market.quote} m={market} /></> : "—"}</b></div>
-                        {feeText && <div id="r-fee"><span id="l-fee">Fee {pct(market.fee_ppm)}</span><b id="fee">{feeText}</b></div>}
+                        <FeeLines q={q} rate={market.fee_ppm} write={charged} />
                     </>
                 )}
             </div>
@@ -719,9 +720,9 @@ function CloseSheet({ market: id, close }: { market: MarketId; close: () => void
             <Seg id="c-part" items={[[25, "25%"], [50, "50%"], [75, "75%"], [100, "All"]]} value={of} set={setOf} />
             <div className="sum">
                 <div><span>{long ? "Sells" : "Buys"}</span><b id="c-amount">{q && q.base > 0n ? px.base(q.base) : px.base(amount)} {b}</b></div>
-                <div><span>{long ? "For" : "Pays"}</span><b id="c-for">{q && q.base > 0n ? <>≈ {px.quote(long ? q.quote : q.quote + q.fee, 2)} {qn}</> : "—"}</b></div>
+                <div><span>{long ? "For" : "Pays"}</span><b id="c-for">{q && q.base > 0n ? <>≈ {px.quote(long ? q.quote : q.at_most, 2)} {qn}</> : "—"}</b></div>
                 <div><span>Avg. price</span><b id="c-avg">{q && q.base > 0n ? px.text(px.ratio(q)) : "—"}</b></div>
-                <div><span>Fee {pct(m.fee_ppm)}</span><b id="c-fee">{q && q.fee > 0n ? <>{long ? px.base(q.fee) : px.quote(q.fee)} {long ? b : qn}</> : "—"}</b></div>
+                <FeeLines q={q} rate={m.fee_ppm} write={(atoms) => <>{long ? px.base(atoms) : px.quote(atoms)} {long ? b : qn}</>} at="c-" dash />
                 <div><span>Repays</span><b id="c-repays">{does ? <>≈ {read(does.repays, t, long ? 2 : 0)} <Tok t={t} m={m} /></> : "—"}</b></div>
                 {does && (clear
                     ? <div><span>Comes back</span><b id="c-back">≈ {read(does.held_after.quote, m.quote, 2)} {qn}</b></div>

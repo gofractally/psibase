@@ -228,6 +228,39 @@ describe("Max and the parts of it, in the mock-up", () => {
     });
 });
 
+describe("a trade back after the mock-up's forced cover (`?margin=covered`)", () => {
+    it("a purchase at the market says Fee without the rate and the surcharge right under it, the mock-up's own figures in the quote token, in the margin form and in the spot form, and You pay is what the mock-up says the order takes; a sale says the fee with the market's rate and no surcharge", async () => {
+        const { amount } = await import("./lib/num");
+        const { parsePrice } = await import("./lib/price");
+        const lines = (doc: Document) => {
+            const said = (id: string) => doc.querySelector(id)?.textContent?.replace(/\s+/g, " ").trim() ?? null;
+            return [said("#l-fee"), said("#fee"), doc.querySelector("#r-fee")?.nextElementSibling?.id === "r-surcharge" ? [said("#l-surcharge"), said("#surcharge")] : null, said("#est")];
+        };
+        const doc = await page("margin=covered&type=market&side=buy&amount=0.01");
+        await until("the fee line", () => !!doc.querySelector("#fee .tok"));
+        const m = await marginMarket(), usd = (atoms: bigint) => `${amount(atoms, m.quote.precision, m.quote.precision)} USD`; // prettier-ignore
+        // (what the mock-up answers for that purchase: its worst price is not reached, so the trade is the same at any)
+        const q = await first(mock().quote({ market: 1, mode: "MARGIN", side: "BUY", amount: 1_000_000n, limit: parsePrice("70000", m.base.precision, m.quote.precision, "BUY")!, kind: "STANDARD", expires: null, auto: false }, 0n));
+        expect([q.surcharge > 0n, q.fee > q.surcharge, q.at_most]).toEqual([true, true, q.quote + q.fee]);
+        expect(lines(doc)).toEqual(["Fee", usd(q.fee), ["of which surcharge", usd(q.surcharge)], "≈ " + usd(q.at_most)]);
+        // THE SPOT FORM, the same purchase typed there
+        await press(doc, "#modes button:first-child");
+        await act(async () => ([...doc.querySelectorAll(".types button")].find((b) => b.textContent === "Market") as HTMLElement).click());
+        const field = doc.querySelector("#amount") as HTMLInputElement;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "0.01");
+            field.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        await until("the spot form's fee line", () => doc.querySelector("#form")?.getAttribute("data-mode") !== "margin" && !!doc.querySelector("#surcharge"));
+        expect(lines(doc)).toEqual(["Fee", usd(q.fee), ["of which surcharge", usd(q.surcharge)], "≈ " + usd(q.at_most)]);
+        await act(async () => root?.unmount());
+        // A SALE there pays the fee alone
+        const sale = await page("margin=covered&type=market&side=sell&amount=0.01");
+        await until("the sale's fee line", () => !!sale.querySelector("#fee .tok"));
+        expect([lines(sale)[0], lines(sale)[2], sale.querySelector("#r-surcharge")]).toEqual(["Fee 0.10%", null, null]);
+    });
+});
+
 describe("two markets of the same two tokens (`?markets=twin`): the margin tables tell them apart by the fee, as the page's own tables do", () => {
     const cell = (e: Element | null | undefined) => e?.textContent?.replace(/\s+/g, " ").trim() ?? null;
     /** A market's name in a place: its words, and the fee as the piece of its own after the two names (null: no fee is written). */

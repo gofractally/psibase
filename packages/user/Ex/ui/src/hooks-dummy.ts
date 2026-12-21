@@ -176,6 +176,13 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const RULES: Rules = { needed: NEEDED, closes: marginShow ? 1.055 : NEEDED };
     /** What a forced cover charges, of what it sells (ppm). */
     const COVER_CHARGE = 1000;
+    /**
+     * `covered`: A TRADE BACK AFTER THE FORCED COVER PAYS OVER THE FEE. The exchange sold base into the pool; whoever
+     * buys base there next is held to the price before that sale, and the pool keeps the difference: it is charged with
+     * the fee and said apart (`Quote.surcharge`, inside `Quote.fee`), as the plugin says it. Of what the purchase
+     * trades (ppm). The mock-up keeps that time open for as long as the state is shown.
+     */
+    const COVER_SURCHARGE = 9000;
     const delay = options.delay ?? 0;
     const minTake = options.minTake ?? 10_000n;
     const T0 = Date.now();
@@ -820,6 +827,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         q.least_take = leastTake(minTake, tok(buy ? m.quote : m.base).precision);
         let t: TakenOf<Lv> | null = null;
         const refuse = (text: string) => void (q.refused ??= text);
+        /** (`covered`: a purchase in the covered market pays over the fee. The trade's fee then holds both, and the pool is paid both.) */
+        const charged = (t: TakenOf<Lv>): TakenOf<Lv> => {
+            q.surcharge = cover && m.id === MARGIN_MARKET && buy && t.base > 0n ? feeOf(t.quote, COVER_SURCHARGE) : 0n;
+            return q.surcharge > 0n ? { ...t, fee: t.fee + q.surcharge } : t;
+        };
         if (mg && !stage2) refuse("margin not open");
         if (order.kind === "LEND" && !stage2) refuse("bad kind");
         if (order.amount <= 0n) refuse("zero amount");
@@ -828,7 +840,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         q.minimum = minimumBase(g, bp);
         if (atLeast !== null) {
             // a market order: trades inside its worst price; nothing rests
-            t = take(pool, book, order.side, order.amount, order.limit, MAX_LEVELS, m.fee);
+            t = charged(take(pool, book, order.side, order.amount, order.limit, MAX_LEVELS, m.fee));
             Object.assign(q, { base: t.base, quote: t.quote, fee: t.fee, levels: t.levels, returned: t.left });
             if (order.amount > 0n && t.base < atLeast) refuse("filled too little");
             else if (order.amount > 0n && t.base === 0n) refuse("nothing done");
@@ -844,7 +856,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                 if (crosses) refuse("would cross");
                 else Object.assign(q, { rests_at: g, rests: order.amount, returned: 0n });
             } else {
-                t = take(pool, book, order.side, order.amount, order.limit, MAX_LEVELS, m.fee);
+                t = charged(take(pool, book, order.side, order.amount, order.limit, MAX_LEVELS, m.fee));
                 const rest = t.left, waits = rest > 0n && t.ended !== "levels" && !tooSmall(rest, g, bp); // prettier-ignore
                 Object.assign(q, { base: t.base, quote: t.quote, fee: t.fee, levels: t.levels, rests_at: waits ? g : null, rests: waits ? rest : 0n, returned: waits ? 0n : rest });
                 if (order.amount > 0n && t.base === 0n && !waits) refuse("nothing done");

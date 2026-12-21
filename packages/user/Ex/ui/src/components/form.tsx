@@ -4,11 +4,11 @@
 // from what was typed), what is returned. Refusals are the service's own,
 // shown in a person's words: while an order would be refused now the button
 // is off and says why itself, before any press.
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
-import type { Balance, Level, MarginBalance, Market, Mode, OrderInput, OrderKind, Price, Quote, Ratio, Side } from "../hooks";
+import type { Balance, Level, MarginBalance, Market, Mode, OrderInput, OrderKind, Ppm, Price, Quantity, Quote, Ratio, Side } from "../hooks";
 import { clean, fieldText, parseAmount, pct, shortStamp, stamp, typedStamp, typedTime } from "../lib/num";
-import { quoteCeil, quoteFloor, withinReach } from "../lib/price";
+import { quoteFloor, withinReach } from "../lib/price";
 import { first } from "../lib/history";
 import { unreadSaid } from "../lib/failure";
 import { useKept, useLive } from "../lib/use";
@@ -34,6 +34,25 @@ export const expiryTime = (choice: string, typed: string, now: number): number |
     const t = typedTime(typed);
     return Math.max(now + 60, t === null ? now + 86400 : t);
 };
+
+/**
+ * THE FEE LINE OF AN ORDER (the spot form's, the margin form's, and the Close sheet's: `at` is put before its ids
+ * there), from the plugin's quote. The quote's `fee` is all the trade is charged: "Fee" with the market's rate beside
+ * it, and the figure. WHERE THE QUOTE SAYS A SURCHARGE (the pool charges over the fee; it is inside `fee`): the figure
+ * is not that rate of the trade, so the label is "Fee" alone, and right under it "of which surcharge" with the quote's
+ * own figure, in the same token, written the same way (`write`). Nothing is subtracted and nothing divided. No fee:
+ * nothing is drawn (`dash`: the line with a dash, where the lines of a sheet stand before their figures come).
+ */
+export function FeeLines({ q, rate, write, at = "", dash = false }: { q: Pick<Quote, "fee" | "surcharge"> | null | undefined; rate: Ppm; write: (atoms: Quantity) => ReactNode; at?: string; dash?: boolean }) {
+    const fee = q && q.fee > 0n ? q.fee : null, over = fee !== null && !!q && q.surcharge > 0n; // prettier-ignore
+    if (fee === null && !dash) return null;
+    return (
+        <>
+            <div id={at + "r-fee"}><span id={at + "l-fee"}>{over ? "Fee" : `Fee ${pct(rate)}`}</span><b id={at + "fee"}>{fee !== null ? write(fee) : "—"}</b></div>
+            {over && <div id={at + "r-surcharge"} className="of"><span id={at + "l-surcharge"}>of which surcharge</span><b id={at + "surcharge"}>{write(q.surcharge)}</b></div>}
+        </>
+    ); // prettier-ignore
+}
 
 export function OrderForm(props: {
     market: Market; book: Level[]; balances: Balance[]; marginBalances: MarginBalance[]; orderCount: number;
@@ -192,9 +211,12 @@ export function OrderForm(props: {
     };
 
     // ---- the preview
-    const feeText = q && q.fee > 0n ? (buy ? px.quote(q.fee, px.qp) + " " + quote : px.base(q.fee, px.bp) + " " + base) : null;
-    const restsQuote = q?.rests_at && q.rests > 0n ? (buy ? quoteCeil(q.rests, q.rests_at) : quoteFloor(q.rests, q.rests_at)) : 0n;
-    const sum = q ? (buy ? q.quote + q.fee + restsQuote : q.quote + restsQuote) : 0n;
+    // (what the trade is charged, in the token handed over: a purchase the quote token, a sale the base)
+    const charged = (atoms: Quantity) => (buy ? px.quote(atoms, px.qp) + " " + quote : px.base(atoms, px.bp) + " " + base);
+    // YOU PAY IS THE QUOTE'S: what the order takes, as the plugin says it (the trade, the fee and what is charged over
+    // it, what waits): no sum of the page's. YOU GET, of a sale, is in the other token, which the quote says no one
+    // figure of: what it trades for, and what the part that waits would bring at its price.
+    const sum = q ? (buy ? q.at_most : q.quote + (q.rests_at && q.rests > 0n ? quoteFloor(q.rests, q.rests_at) : 0n)) : 0n;
     // WHAT IS TOO SMALL. A limit order is held by the minimum of its price (one grid position). A market order (a take) is
     // held by the exchange's least ALONE: what it hands over, its fee with it, in the token it pays with. Either is said
     // with its figure while the amount is typed.
@@ -441,7 +463,7 @@ export function OrderForm(props: {
                 {type !== "stop" && (
                     <div id="r-est"><span id="l-est">{buy ? "You pay" : "You get"}</span><b id="est">{amount && q && sum > 0n ? (type === "market" ? "≈ " : "") + px.quote(sum, px.qp) + " " + quote : "—"}</b></div>
                 )}
-                {type !== "stop" && feeText && <div id="r-fee"><span id="l-fee">Fee {pct(market.fee_ppm)}</span><b id="fee">{feeText}</b></div>}
+                {type !== "stop" && <FeeLines q={q} rate={market.fee_ppm} write={charged} />}
                 {type !== "stop" && q && q.returned > 0n && amount > 0n && !under && <div id="r-returned"><span>Returned</span><b id="returned">{px.base(q.returned)} <Tok t={market.base} m={market} /></b></div>}
                 {mg && type !== "stop" && mq && (
                     <>

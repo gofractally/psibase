@@ -311,12 +311,13 @@ describe("a market order", () => {
 });
 
 describe("a quote says what the order takes", () => {
+    /** What an applied action took from the exchange balance of a token. */
+    const fall = async (d: Dummy, token: number, send: () => Promise<{ state: string }>) => {
+        const before = (await spot(d, token)).spot;
+        expect((await send()).state).toBe("APPLIED");
+        return before - (await spot(d, token)).spot;
+    };
     it("`at_most` is what leaves the balance the order pays from, to the atom, as the plugin says it: of a purchase that waits; of one at the market, the trade and its fee and not the most it could have cost; of one that trades and waits; of a sale, in the base token", async () => {
-        const fall = async (d: Dummy, token: number, send: () => Promise<{ state: string }>) => {
-            const before = (await spot(d, token)).spot;
-            expect((await send()).state).toBe("APPLIED");
-            return before - (await spot(d, token)).spot;
-        };
         // (a purchase that waits: what waits)
         let d = dummy();
         const waits = limit("BUY", "63900.1234", 1_000_000n), q1 = await now(d.quote(waits, null)); // prettier-ignore
@@ -333,6 +334,24 @@ describe("a quote says what the order takes", () => {
         d = dummy();
         const floor = price("60000", "SELL"), q4 = await now(d.quote(limit("SELL", "60000", 1_000_000n), 0n)); // prettier-ignore
         expect([q4.base, q4.at_most, await fall(d, BTC, () => d.take(1, "SELL", 1_000_000n, floor, 0n))]).toEqual([1_000_000n, q4.base + q4.fee, q4.at_most]);
+    });
+
+    it("after the mock-up's forced cover a purchase in that market pays over the fee, as the plugin says a trade back: the surcharge is said apart and is INSIDE the fee, `at_most` holds both, and that is what the purchase takes and what its history line says it was charged; a sale there, a purchase in another market, and the same purchase where nothing was covered pay the fee alone", async () => {
+        const worst = price("70000", "BUY"), buys = limit("BUY", "70000", 1_000_000n); // prettier-ignore
+        const d = dummy({ margin: "covered" }), back = await now(d.quote(buys, 0n)), plain = await now(dummy({ margin: "long" }).quote(buys, 0n)); // prettier-ignore
+        // (the same trade in both; only what is charged differs, by the surcharge)
+        expect([plain.surcharge, back.surcharge > 0n, [back.base, back.quote], back.fee, back.at_most]).toEqual([0n, true, [plain.base, plain.quote], plain.fee + back.surcharge, back.quote + plain.fee + back.surcharge]);
+        // (the same of an order of the margin account, and of a limit order that trades)
+        const onLoan = await now(d.quote({ ...buys, mode: "MARGIN" }, 0n)), crossing = await now(d.quote(limit("BUY", "64010", 30_000_000n), null)); // prettier-ignore
+        expect([onLoan.surcharge, crossing.surcharge > 0n, crossing.fee > crossing.surcharge]).toEqual([back.surcharge, true, true]);
+        // (a sale there; a purchase in another market: the fee alone)
+        const second = (await now(d.market(2)))!;
+        const sale = await now(d.quote(limit("SELL", "60000", 1_000_000n), 0n)), other = await now(d.quote({ ...buys, market: 2, amount: 10n ** BigInt(second.base.precision) / 100n, limit: parsePrice("4000", second.base.precision, second.quote.precision, "BUY") as Ratio }, 0n)); // prettier-ignore
+        expect([sale.fee > 0n, sale.surcharge, other.fee > 0n, other.surcharge]).toEqual([true, 0n, true, 0n]);
+        // (the press: what it takes is the quote's figure, and its line of the history says all it was charged)
+        expect(await fall(d, USD, () => d.take(1, "BUY", 1_000_000n, worst, 0n))).toBe(back.at_most);
+        const line = ((await now(d.history(1, ["FILL"], null, 1, null))) as Entry[])[0];
+        expect([line.side, line.base, line.fee]).toEqual(["BUY", back.base, back.fee]);
     });
 });
 

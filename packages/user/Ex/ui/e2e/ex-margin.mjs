@@ -197,6 +197,48 @@ for (const engine of ENGINES) {
             await page.close();
         }
 
+        // ---- a trade back after a forced cover pays over the fee: "Fee" without the rate, and right under it the surcharge,
+        // a part of it in the same token; You pay is more than the trade by that fee. In Margin and, typed again, in Spot.
+        {
+            const page = await open("margin=covered&type=market&side=buy&amount=0.01");
+            const lines = () =>
+                page.evaluate(() => {
+                    const says = (s) => document.querySelector(s)?.textContent.replace(/\s+/g, " ").trim() ?? null;
+                    const figure = (s) => { const t = says(s), n = t && /^(≈ )?([\d,]*\.?\d+) (\S.*)$/.exec(t); return n ? { n: Number(n[2].replace(/,/g, "")), token: n[3] } : null; }; // prettier-ignore
+                    const fee = document.querySelector("#r-fee"), under = fee?.nextElementSibling, a = fee?.getBoundingClientRect(), b = under?.getBoundingClientRect(); // prettier-ignore
+                    under?.scrollIntoView({ block: "center" });
+                    const c = under?.getBoundingClientRect(), top = c && document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2); // prettier-ignore
+                    return {
+                        mode: document.querySelector("#form").getAttribute("data-mode"), label: says("#l-fee"), fee: figure("#fee"), under: under?.id ?? null, word: says("#l-surcharge"), surcharge: figure("#surcharge"), pay: figure("#est"),
+                        below: a && b ? Math.round(b.top - a.bottom) : null, within: !!c && c.left >= 0 && c.right <= window.innerWidth && c.width > 0, seen: !!top && !!under && under.contains(top),
+                    };
+                });
+            const holds = (l) => l.label === "Fee" && l.under === "r-surcharge" && l.word === "of which surcharge" && !!l.fee && !!l.surcharge && l.surcharge.token === l.fee.token && l.surcharge.n > 0 && l.surcharge.n < l.fee.n;
+            const margin = await lines();
+            ok(margin.mode === "margin" && holds(margin), "after the forced cover a purchase's fee line in Margin is not Fee alone with the surcharge under it, a part of it in the same token", margin);
+            ok(margin.below !== null && margin.below >= -4 && margin.below <= 6 && margin.within && margin.seen, "the surcharge's line is not right under the fee line, within the window and to be seen", margin);
+            await page.evaluate(() => window.scrollTo(0, 0));
+            await press(page, "#modes button:first-child");
+            await press(page, ".types button:nth-child(2)");
+            ok((await page.textContent('.types button[aria-pressed="true"]')) === "Market", "Market was pressed in Spot and is not the order type");
+            await press(page, "#amount");
+            await page.fill("#amount", "0.01");
+            await page.waitForTimeout(500);
+            const spot = await lines();
+            ok(spot.mode !== "margin" && holds(spot), "after the forced cover a purchase's fee line in Spot is not Fee alone with the surcharge under it, a part of it in the same token", spot);
+            ok(spot.below !== null && spot.below >= -4 && spot.below <= 6 && spot.within && spot.seen, "the surcharge's line in Spot is not right under the fee line, within the window and to be seen", spot);
+            // (the same purchase in both forms is charged the same and pays the same; and what it pays holds the fee)
+            ok(!!spot.fee && !!margin.fee && spot.fee.n === margin.fee.n && spot.surcharge?.n === margin.surcharge?.n && !!spot.pay && spot.pay.n === margin.pay?.n && spot.pay.n > spot.fee.n, "the two forms do not say the same fee, surcharge and You pay of the same purchase", { margin, spot });
+            await page.evaluate(() => window.scrollTo(0, 0));
+            await inView(page, "Spot, a trade back after a forced cover");
+            // (a sale there pays the fee alone: the rate is beside the word, and no line under it)
+            await press(page, ".sides .s");
+            await page.waitForTimeout(500);
+            const sale = await page.evaluate(() => ({ label: document.querySelector("#l-fee")?.textContent ?? null, under: document.querySelector("#r-surcharge") !== null }));
+            ok(sale.label === "Fee 0.10%" && !sale.under, "a sale after the forced cover does not say the fee with the market's rate, or says a surcharge", sale);
+            await page.close();
+        }
+
         // ---- a quote that could not be read: said on the button by its kind, the text behind Details under it
         {
             const page = await open("margin=long&type=limit&amount=0.01&unread=lost");

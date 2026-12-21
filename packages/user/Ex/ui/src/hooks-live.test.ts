@@ -429,6 +429,19 @@ describe("the margin side, as the plugin says it", () => {
         expect([typeof lines[2].repaid, lines[2].amount, lines[2].loan_token, typeof lines[5].borrowed]).toEqual(["bigint", 0n, 1, "bigint"]);
     });
 
+    it("WHAT A QUOTE'S FEE HOLDS, in every quote the plugin played: all the trade is charged, the surcharge a part of it (hooks.ts says so, and the forms' fee line and You pay stand on it); what the order takes is the trade, that fee and what waits, and nothing beside", () => {
+        const order: H.OrderInput = { market: 1, mode: "SPOT", side: "BUY", amount: 1n, limit: { quote: 1n, base: 1n }, kind: "STANDARD", expires: null, auto: false };
+        const played = Object.keys(cases).filter((name) => { const q = (cases[name].data as { quote?: { base: number; fee: number } } | undefined)?.quote; return !!q && q.base > 0 && q.fee > 0; }); // prettier-ignore
+        const told = played.map((name) => ({ name, buy: (cases[name].variables as { side: string }).side === "BUY", q: heard(name, hooks.quote(order, 0n)) }));
+        // (the trades of the plays: with a surcharge and without, purchases and sales, the trade back after the forced cover among them)
+        const over = told.filter((t) => t.q.surcharge > 0n);
+        expect([over.length >= 4, over.some((t) => t.buy), over.some((t) => !t.buy), over.some((t) => t.name === "quote-after-cover"), told.length > over.length]).toEqual([true, true, true, true, true]);
+        // THE SURCHARGE IS INSIDE THE FEE: under it wherever there is one
+        expect(over.map((t) => [t.name, t.q.fee > t.q.surcharge])).toEqual(over.map((t) => [t.name, true]));
+        // WHAT THE ORDER TAKES is the trade and the fee (none of these waits): were the surcharge beside the fee, it would be more
+        expect(told.map((t) => [t.name, t.q.rests, t.q.at_most])).toEqual(told.map((t) => [t.name, 0n, (t.buy ? t.q.quote : t.q.base) + t.q.fee]));
+    });
+
     it("the history's forced cover: what was sold and paid back, the cover's price, and the charge with the token it is counted in", () => {
         const lines = heard("history-cover", hooks.history(null, null, null, 50, null)) as H.Entry[];
         expect(lines).toEqual(said(data("history-cover").history));

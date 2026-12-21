@@ -253,10 +253,16 @@ export type Entry = {
 export type Quote = {
     base: Quantity;
     quote: Quantity;
+    /**
+     * ALL THAT THE TRADE IS CHARGED, in atoms of the token handed over (BUY: the quote token; SELL: the base token):
+     * the market's fee AND what the pool charges over it (`surcharge`), TOGETHER, as the exchange's trade says its fee.
+     * Where `surcharge` is over 0 it is therefore NOT the market's rate of the trade: a form then writes "Fee" without
+     * the rate, and the surcharge on a line of its own under it. The page subtracts nothing and divides nothing.
+     */
     fee: Quantity;
     /**
-     * What the order takes from the balance it pays from, in the token paid: the trade, the fee, what the pool's
-     * protection charges (`surcharge`) and what rests. The margin form's "You pay" of a purchase is this figure.
+     * What the order takes from the balance it pays from, in the token paid: the trade, `fee` (the surcharge in it)
+     * and what rests. A form's "You pay" of a purchase is this figure, and no sum of the page's.
      */
     at_most: Quantity;
     levels: number;
@@ -282,7 +288,10 @@ export type Quote = {
      * order filled as far as it goes for how much there is.)
      */
     refused: string | null;
-    /** What the pool's protection charges on top of the fee, in atoms of the token handed over (it is in `at_most`). 0: none. */
+    /**
+     * THE PART OF `fee` that the pool charges over the market's fee (a trade far from the pool's average price; a trade
+     * back after a forced cover), in atoms of the same token. It is INSIDE `fee`, and so inside `at_most`. 0: none.
+     */
     surcharge: Quantity;
     /** Why the order would be refused, as a kind and its figures, where the plugin knows the refusal by kind; else null (`refused` has the text). */
     refusal: Refusal | null;

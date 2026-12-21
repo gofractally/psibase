@@ -3,13 +3,15 @@
 // wrote over a margin play, in the contract's shapes as the live hooks hand them on), with the flags a network has
 // (`margin` alone). Every figure the screens draw is compared with the plugin's answer, never with one worked out
 // here; what the plugin does not know (null) is not drawn; a refusal is the plugin's kind, worded by the one table,
-// with the button off; what the plugin has no answer for is not on the page.
+// with the button off; what the plugin has no answer for is not on the page. THE SPOT FORM's fee line and "You pay"
+// are held here too, over the same answers of the play to a forced cover (the trade back pays over the fee).
 import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Entry, ExHooks, Features, Market, MarginMarket, MoveQuote, Order, Position, Quote, Receipt, Refusal } from "./hooks";
 import { about, amount, units } from "./lib/num";
+import { quoteFloor } from "./lib/price";
 import { shape } from "./lib/shape";
 import fixture from "./queries/answers.fixture.json";
 import type { Page } from "./view";
@@ -68,10 +70,10 @@ const isPrice = (wrote: string | null, at: { base: bigint; quote: bigint }, m: M
 };
 
 /** The screens' context: the hooks answer the plugin's bytes; `calls` is every intent sent. */
-async function mount(query: string, features: Features, hooks: Partial<ExHooks>, draw: (m: typeof import("./components/margin")) => React.ReactNode, markets: Market[] = [market]) {
+async function mount(query: string, features: Features, hooks: Partial<ExHooks>, draw: (m: typeof import("./components/margin"), f: typeof import("./components/form")) => React.ReactNode, markets: Market[] = [market]) {
     (window as unknown as Happy).happyDOM.setURL("https://ex.test/?" + query);
     vi.resetModules();
-    const margin = await import("./components/margin");
+    const margin = await import("./components/margin"), spot = await import("./components/form"); // prettier-ignore
     const { PageContext } = await import("./view");
     const calls: unknown[][] = [];
     const sent = (name: string) => (...args: unknown[]) => (calls.push([name, ...args]), Promise.resolve(APPLIED)); // prettier-ignore
@@ -91,13 +93,19 @@ async function mount(query: string, features: Features, hooks: Partial<ExHooks>,
     } as unknown as Page; // prettier-ignore
     document.body.innerHTML = '<div id="root"></div>';
     root = createRoot(document.getElementById("root")!);
-    const drawn = (node: (m: typeof margin) => React.ReactNode) => act(async () => root!.render(<PageContext.Provider value={page}>{node(margin)}</PageContext.Provider>));
+    const drawn = (node: (m: typeof margin, f: typeof spot) => React.ReactNode) => act(async () => root!.render(<PageContext.Provider value={page}>{node(margin, spot)}</PageContext.Provider>));
     await drawn(draw);
     await settle();
     /** `again`: the same screen drawn anew with other properties (the same component, as on a change of market). */
     return Object.defineProperty(calls, "again", { value: drawn }) as unknown[][] & { again: typeof drawn };
 }
 const quoting = (name: string) => ({ quote: () => (h: (v: Quote) => void) => (h(said<Quote>(name, "quote")), () => undefined) }) as unknown as Partial<ExHooks>;
+/** The hooks answer this quote, whatever is asked. */
+const answering = (q: Quote | null) => ({ quote: () => (h: (v: Quote) => void) => (q && h(q), () => undefined) }) as unknown as Partial<ExHooks>;
+/** "Fee" with a market's rate, as the fee line's label has it where nothing is charged over the fee. */
+const feeAt = (m: Market) => `Fee ${(m.fee_ppm / 1e4).toFixed(2)}%`;
+/** The fee line of a form or a sheet (`at`: what stands before its ids): its label, its figure, and what stands RIGHT UNDER it if that is the surcharge's line (its words, its figure). */
+const feeLines = (at = "") => [text(`#${at}l-fee`), text(`#${at}fee`), document.querySelector(`#${at}r-fee`)?.nextElementSibling?.id === at + "r-surcharge" ? [text(`#${at}l-surcharge`), text(`#${at}surcharge`)] : null];
 const formOf = (market: Market, account: Position | undefined = position, margin: MarginMarket = side, waiting: Order[] = orders) => (m: typeof import("./components/margin")) => <m.MarginForm market={market} book={[]} position={account} margin={margin} orders={waiting} setMode={() => undefined} picked={null} onPending={() => undefined} onPlaced={() => undefined} open={() => undefined} />;
 const form = formOf(market);
 
@@ -204,6 +212,26 @@ describe("the margin order form, on a network", () => {
         expect([waits.quote, waits.fee, waits.rests > 0n, waits.at_most > 0n]).toEqual([0n, 0n, true, true]);
         await mount("type=limit&side=buy&price=1.9&amount=1.5", LIVE, quoting("quote"), form);
         expect(text("#est")).toBe(`${amount(waits.at_most, 2, 2)} issuer.#2`);
+        // IT IS THAT ONE FIGURE, AND NO SUM OF THE QUOTE'S OTHERS: the same answer with it seven atoms over what its
+        // trade, its fee and what waits come to is written as it stands
+        await mount("type=market&side=buy&amount=0.001", LIVE, answering({ ...back, at_most: back.at_most + 7n }), formOf(coverMarket, covered, coverSide, []), [coverMarket]);
+        expect([back.at_most, text("#est")]).toEqual([back.quote + back.fee, `≈ ${amount(back.at_most + 7n, 4, 4)} issuer.#2`]);
+    });
+
+    it("the fee line: Fee with the market's rate and the quote's fee; where the quote says a surcharge, Fee alone with the quote's fee, and right under it the surcharge, the quote's own figure in the same token: of a purchase the quote token, of a sale the base", async () => {
+        const plain = said<Quote>("quote-cover-price", "quote"), back = said<Quote>("quote-after-cover", "quote"), sale = said<Quote>("quote-margin-takes", "quote"); // prettier-ignore
+        // (the plugin's answers: none; a part of the fee, which is then far over the market's rate of the trade)
+        expect([plain.surcharge, back.surcharge > 0n, back.fee > back.surcharge, back.fee > (back.quote * BigInt(coverMarket.fee_ppm) * 2n) / 1_000_000n, sale.surcharge > 0n, sale.fee > sale.surcharge]).toEqual([0n, true, true, true, true, true]);
+        await mount("type=market&side=buy&amount=0.1", LIVE, quoting("quote-cover-price"), formOf(coverMarket, { ...bought, owes: null }, coverSide, []), [coverMarket]);
+        expect([feeAt(coverMarket), feeLines()]).toEqual(["Fee 0.10%", [feeAt(coverMarket), `${amount(plain.fee, 4, 4)} issuer.#2`, null]]);
+        expect(document.querySelector("#r-surcharge")).toBeNull();
+        await mount("type=market&side=buy&amount=0.001", LIVE, quoting("quote-after-cover"), formOf(coverMarket, covered, coverSide, []), [coverMarket]);
+        expect(feeLines()).toEqual(["Fee", `${amount(back.fee, 4, 4)} issuer.#2`, ["of which surcharge", `${amount(back.surcharge, 4, 4)} issuer.#2`]]);
+        await mount("type=market&side=sell&amount=60", LIVE, quoting("quote-margin-takes"), form);
+        expect(feeLines()).toEqual(["Fee", `${amount(sale.fee, 4, 4)} issuer.#1`, ["of which surcharge", `${amount(sale.surcharge, 4, 4)} issuer.#1`]]);
+        // (an order that trades nothing is charged nothing: no fee line)
+        await mount("type=limit&side=buy&price=1.9&amount=1.5", LIVE, quoting("quote"), form);
+        expect([document.querySelector("#r-fee"), document.querySelector("#r-surcharge")]).toEqual([null, null]);
     });
 
     it("an order the plugin would refuse: the button is off before any press, its words are the kind's sentence with the plugin's figures, and what the refusal offers is a press that fills the field", async () => {
@@ -280,6 +308,76 @@ describe("the margin order form, on a network", () => {
         // NO MOST: nothing to fill
         await mount("type=limit&side=sell&price=225&amount=3000", WITH_MAX, { ...quoting("quote-margin-rests"), ...most(0n) }, form);
         expect([parts(), text("#mmax")]).toEqual([off, "—"]);
+    });
+});
+
+describe("the Close sheet, on a network", () => {
+    const sheet = (m: typeof import("./components/margin")) => <m.MarginSheets sheet={{ kind: "close", market: 1 }} close={() => undefined} balances={[]} />;
+    it("what a short pays to buy back is the quote's own figure; its fee line is the forms': Fee alone with the surcharge under it where the quote says one, Fee with the market's rate where it says none, and a dash until the quote has come", async () => {
+        const clears = said<Quote>("quote-margin-clears", "quote");
+        expect([owes.token, clears.surcharge > 0n, clears.fee > clears.surcharge, clears.at_most]).toEqual([market.base.id, true, true, clears.quote + clears.fee]);
+        await mount("", LIVE, quoting("quote-margin-clears"), sheet);
+        expect(feeLines("c-")).toEqual(["Fee", `${amount(clears.fee, 2, 2)} issuer.#2`, ["of which surcharge", `${amount(clears.surcharge, 2, 2)} issuer.#2`]]);
+        expect(text("#c-for")).toBe(`≈ ${amount(clears.at_most, 2, 2)} issuer.#2`);
+        // (that one figure, and no sum of the quote's others; and the same answer with no surcharge)
+        await mount("", LIVE, answering({ ...clears, at_most: clears.at_most + 700n, surcharge: 0n }), sheet);
+        expect([text("#c-for"), feeLines("c-"), feeAt(market)]).toEqual([`≈ ${amount(clears.at_most + 700n, 2, 2)} issuer.#2`, [feeAt(market), `${amount(clears.fee, 2, 2)} issuer.#2`, null], "Fee 0.30%"]);
+        // (no quote yet: the line is there with a dash, as the sheet's other lines are)
+        await mount("", LIVE, answering(null), sheet);
+        expect([feeLines("c-"), text("#c-for")]).toEqual([[feeAt(market), "—", null], "—"]);
+    });
+});
+
+describe("the spot form, over the plugin's answers of the play to a forced cover", () => {
+    const spotIn = (market: Market) => (_m: unknown, f: typeof import("./components/form")) => <f.OrderForm market={market} book={[]} balances={[]} marginBalances={[]} orderCount={0} mode="SPOT" setMode={() => undefined} picked={null} onPending={() => undefined} onLendPreview={() => undefined} onPlaced={() => undefined} />;
+    /** The form with an order typed: at the market, or at a price; a purchase, or a sale. */
+    const typed = async (q: Quote | null, market: Market, order: { sell?: boolean; price?: string; amount: string }) => {
+        await mount("", LIVE, answering(q), spotIn(market), [market]);
+        if (order.sell) await press(".sides .s");
+        if (order.price === undefined) await act(async () => ([...document.querySelectorAll(".types button")].find((b) => b.textContent === "Market") as HTMLElement).click());
+        else await type("#price", order.price);
+        await type("#amount", order.amount);
+        await settle();
+    };
+    const back = said<Quote>("quote-after-cover", "quote");
+
+    it("You pay is the quote's own figure, and no sum of the page's: of a trade back after a forced cover, of a purchase that waits, of a refused reading that has figures; a reading without figures has a dash", async () => {
+        await typed(back, coverMarket, { amount: "0.001" });
+        expect([text("#l-est"), text("#est")]).toEqual(["You pay", `≈ ${amount(back.at_most, 4, 4)} issuer.#2`]);
+        // (that one figure: the same answer with it seven atoms over what its trade and its fee come to)
+        await typed({ ...back, at_most: back.at_most + 7n }, coverMarket, { amount: "0.001" });
+        expect([back.at_most, text("#est")]).toEqual([back.quote + back.fee, `≈ ${amount(back.at_most + 7n, 4, 4)} issuer.#2`]);
+        // (a purchase at a price that trades nothing and waits: what waits)
+        const waits = said<Quote>("quote", "quote");
+        await typed(waits, market, { price: "1.9", amount: "1.5" });
+        expect([waits.quote, waits.rests > 0n, text("#est")]).toEqual([0n, true, `${amount(waits.at_most, 2, 2)} issuer.#2`]);
+        // (a reading that is refused and says what the order would take: still that figure)
+        const refused = said<Quote>("quote-owes-other", "quote");
+        await typed(refused, market, { price: "1.75", amount: "3000" });
+        expect([refused.refused !== null, refused.at_most > 0n, text("#est")]).toEqual([true, true, `${amount(refused.at_most, 2, 2)} issuer.#2`]);
+        // (a reading that is refused and has no figures: a dash)
+        const none = said<Quote>("quote-off-grid", "quote");
+        await typed(none, market, { price: "2.201", amount: "40" });
+        expect([none.at_most, text("#est")]).toEqual([0n, "—"]);
+    });
+
+    it("You get, of a sale, is not that figure (it is of the token handed over): what the sale trades for, as the quote says it, and what the part that waits would bring at its price", async () => {
+        const sale = said<Quote>("quote-margin-takes", "quote"), rests = said<Quote>("quote-margin-rests", "quote"); // prettier-ignore
+        await typed(sale, market, { sell: true, amount: "60" });
+        expect([text("#l-est"), text("#est"), sale.at_most === sale.quote]).toEqual(["You get", `≈ ${amount(sale.quote, 2, 2)} issuer.#2`, false]);
+        await typed(rests, market, { sell: true, price: "2.25", amount: "40" });
+        expect([rests.quote, text("#est"), rests.at_most === quoteFloor(rests.rests, rests.rests_at!)]).toEqual([0n, `${amount(quoteFloor(rests.rests, rests.rests_at!), 2, 2)} issuer.#2`, false]);
+    });
+
+    it("the fee line: Fee with the market's rate and the quote's fee; where the quote says a surcharge, Fee alone with the quote's fee and right under it the surcharge, the quote's own figure in the same token", async () => {
+        const plain = said<Quote>("quote-cover-price", "quote"), sale = said<Quote>("quote-margin-takes", "quote"); // prettier-ignore
+        await typed(plain, coverMarket, { amount: "0.1" });
+        expect([feeLines(), document.querySelector("#r-surcharge")]).toEqual([[feeAt(coverMarket), `${amount(plain.fee, 4, 4)} issuer.#2`, null], null]);
+        await typed(back, coverMarket, { amount: "0.001" });
+        expect(feeLines()).toEqual(["Fee", `${amount(back.fee, 4, 4)} issuer.#2`, ["of which surcharge", `${amount(back.surcharge, 4, 4)} issuer.#2`]]);
+        // (a sale is charged in the base token: both lines in it)
+        await typed(sale, market, { sell: true, amount: "60" });
+        expect(feeLines()).toEqual(["Fee", `${amount(sale.fee, 4, 4)} issuer.#1`, ["of which surcharge", `${amount(sale.surcharge, 4, 4)} issuer.#1`]]);
     });
 });
 
