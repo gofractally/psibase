@@ -267,6 +267,30 @@ pub struct MarginParams {
     pub surchargeCapPpm: u32,
     /// The least one deviation is, in millionths of the price.
     pub deviationFloorPpm: u32,
+    // MARGIN PART 2's fifteen (the model's `PositionParams`), in its order.
+    /// The 1.25: collateral counts at 1,000,000 / this in the opening test.
+    pub openMarginPpm: u32,
+    pub maintMarginPpm: u32,
+    pub penaltyPpm: u32,
+    /// A token's debt against the pool's reserve of it; 0: none.
+    pub debtLimitPpm: u32,
+    /// The scale of a step's capacity; 0: none.
+    pub stepCapPpm: u32,
+    /// The most occupied steps a token.
+    pub stepsMax: u32,
+    /// The least loan of one action, atoms.
+    pub minBorrow: u32,
+    /// Seconds.
+    pub ratePeriod: u32,
+    pub rateGainPpm: u32,
+    pub rateMaxStepPpm: u32,
+    pub rateTargetPpm: u32,
+    /// Parts per million a year, as the two after it.
+    pub rateFloorPpm: u32,
+    pub rateCeilingPpm: u32,
+    pub rateInitialPpm: u32,
+    /// The most rate steps one clock step makes.
+    pub rateCatchupMax: u32,
 }
 
 /// The UI events' numbers (`event-wire`) and their data: the pssz record

@@ -213,6 +213,7 @@ fn declared() -> MarginParams {
         exitGenerationsMax: 8,
         surchargeCapPpm: 30_000,
         deviationFloorPpm: 2_500,
+        ..MarginParams::defaults()
     }
 }
 
@@ -454,6 +455,7 @@ fn set_params_of_the_defaults_and_of_a_market(chain: Chain) -> Result<(), Error>
         exitGenerationsMax: 4,
         surchargeCapPpm: 20_000,
         deviationFloorPpm: 5_000,
+        ..MarginParams::defaults()
     };
     let done = b.set_params(EX, 0, wider);
     assert_eq!(done.refused, None);

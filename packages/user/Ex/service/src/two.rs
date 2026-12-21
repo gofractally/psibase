@@ -46,6 +46,23 @@ impl MarginParams {
             exit_generations_max: self.exitGenerationsMax,
             surcharge_cap_ppm: self.surchargeCapPpm,
             deviation_floor_ppm: self.deviationFloorPpm,
+            pos: ex_model::margin::PositionParams {
+                open_margin_ppm: self.openMarginPpm,
+                maint_margin_ppm: self.maintMarginPpm,
+                penalty_ppm: self.penaltyPpm,
+                debt_limit_ppm: self.debtLimitPpm,
+                step_cap_ppm: self.stepCapPpm,
+                steps_max: self.stepsMax,
+                min_borrow: self.minBorrow,
+                rate_period: self.ratePeriod,
+                rate_gain_ppm: self.rateGainPpm,
+                rate_max_step_ppm: self.rateMaxStepPpm,
+                rate_target_ppm: self.rateTargetPpm,
+                rate_floor_ppm: self.rateFloorPpm,
+                rate_ceiling_ppm: self.rateCeilingPpm,
+                rate_initial_ppm: self.rateInitialPpm,
+                rate_catchup_max: self.rateCatchupMax,
+            },
         }
     }
     pub fn of(p: &model::MarginParams) -> MarginParams {
@@ -58,6 +75,21 @@ impl MarginParams {
             exitGenerationsMax: p.exit_generations_max,
             surchargeCapPpm: p.surcharge_cap_ppm,
             deviationFloorPpm: p.deviation_floor_ppm,
+            openMarginPpm: p.pos.open_margin_ppm,
+            maintMarginPpm: p.pos.maint_margin_ppm,
+            penaltyPpm: p.pos.penalty_ppm,
+            debtLimitPpm: p.pos.debt_limit_ppm,
+            stepCapPpm: p.pos.step_cap_ppm,
+            stepsMax: p.pos.steps_max,
+            minBorrow: p.pos.min_borrow,
+            ratePeriod: p.pos.rate_period,
+            rateGainPpm: p.pos.rate_gain_ppm,
+            rateMaxStepPpm: p.pos.rate_max_step_ppm,
+            rateTargetPpm: p.pos.rate_target_ppm,
+            rateFloorPpm: p.pos.rate_floor_ppm,
+            rateCeilingPpm: p.pos.rate_ceiling_ppm,
+            rateInitialPpm: p.pos.rate_initial_ppm,
+            rateCatchupMax: p.pos.rate_catchup_max,
         }
     }
     /// The build's own defaults: the model's.

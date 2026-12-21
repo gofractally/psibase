@@ -319,7 +319,7 @@
   "service": "ex",
   "what": "the number of each event, and the record that is its data (pssz, the fields in this order)",
   "path": "packages/user/Ex/service/src/lib.rs",
-  "line": 274,
+  "line": 298,
   "symbol": "pub mod ui {",
   "max": 265
  }

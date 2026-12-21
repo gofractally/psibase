@@ -315,6 +315,21 @@ mod service {
         exit_generations_max: u32,
         surcharge_cap_ppm: u32,
         deviation_floor_ppm: u32,
+        open_margin_ppm: u32,
+        maint_margin_ppm: u32,
+        penalty_ppm: u32,
+        debt_limit_ppm: u32,
+        step_cap_ppm: u32,
+        steps_max: u32,
+        min_borrow: u32,
+        rate_period: u32,
+        rate_gain_ppm: u32,
+        rate_max_step_ppm: u32,
+        rate_target_ppm: u32,
+        rate_floor_ppm: u32,
+        rate_ceiling_ppm: u32,
+        rate_initial_ppm: u32,
+        rate_catchup_max: u32,
     }
 
     fn params_of(p: &ex::MarginParams) -> Params {
@@ -327,6 +342,21 @@ mod service {
             exit_generations_max: p.exitGenerationsMax,
             surcharge_cap_ppm: p.surchargeCapPpm,
             deviation_floor_ppm: p.deviationFloorPpm,
+            open_margin_ppm: p.openMarginPpm,
+            maint_margin_ppm: p.maintMarginPpm,
+            penalty_ppm: p.penaltyPpm,
+            debt_limit_ppm: p.debtLimitPpm,
+            step_cap_ppm: p.stepCapPpm,
+            steps_max: p.stepsMax,
+            min_borrow: p.minBorrow,
+            rate_period: p.ratePeriod,
+            rate_gain_ppm: p.rateGainPpm,
+            rate_max_step_ppm: p.rateMaxStepPpm,
+            rate_target_ppm: p.rateTargetPpm,
+            rate_floor_ppm: p.rateFloorPpm,
+            rate_ceiling_ppm: p.rateCeilingPpm,
+            rate_initial_ppm: p.rateInitialPpm,
+            rate_catchup_max: p.rateCatchupMax,
         }
     }
 

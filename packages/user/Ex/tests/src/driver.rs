@@ -240,6 +240,21 @@ impl Run {
                     exitGenerationsMax: field("exitGenerationsMax"),
                     surchargeCapPpm: field("surchargeCapPpm"),
                     deviationFloorPpm: field("deviationFloorPpm"),
+                    openMarginPpm: field("openMarginPpm"),
+                    maintMarginPpm: field("maintMarginPpm"),
+                    penaltyPpm: field("penaltyPpm"),
+                    debtLimitPpm: field("debtLimitPpm"),
+                    stepCapPpm: field("stepCapPpm"),
+                    stepsMax: field("stepsMax"),
+                    minBorrow: field("minBorrow"),
+                    ratePeriod: field("ratePeriod"),
+                    rateGainPpm: field("rateGainPpm"),
+                    rateMaxStepPpm: field("rateMaxStepPpm"),
+                    rateTargetPpm: field("rateTargetPpm"),
+                    rateFloorPpm: field("rateFloorPpm"),
+                    rateCeilingPpm: field("rateCeilingPpm"),
+                    rateInitialPpm: field("rateInitialPpm"),
+                    rateCatchupMax: field("rateCatchupMax"),
                 };
                 b.set_params(sender, arg(args, "market") as u32, params)
             }

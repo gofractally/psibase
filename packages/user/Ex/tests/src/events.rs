@@ -38,6 +38,21 @@ pub fn params_json(p: &crate::MarginParams) -> Value {
         "exitGenerationsMax": p.exitGenerationsMax,
         "surchargeCapPpm": p.surchargeCapPpm,
         "deviationFloorPpm": p.deviationFloorPpm,
+        "openMarginPpm": p.openMarginPpm,
+        "maintMarginPpm": p.maintMarginPpm,
+        "penaltyPpm": p.penaltyPpm,
+        "debtLimitPpm": p.debtLimitPpm,
+        "stepCapPpm": p.stepCapPpm,
+        "stepsMax": p.stepsMax,
+        "minBorrow": p.minBorrow,
+        "ratePeriod": p.ratePeriod,
+        "rateGainPpm": p.rateGainPpm,
+        "rateMaxStepPpm": p.rateMaxStepPpm,
+        "rateTargetPpm": p.rateTargetPpm,
+        "rateFloorPpm": p.rateFloorPpm,
+        "rateCeilingPpm": p.rateCeilingPpm,
+        "rateInitialPpm": p.rateInitialPpm,
+        "rateCatchupMax": p.rateCatchupMax,
     })
 }
 
