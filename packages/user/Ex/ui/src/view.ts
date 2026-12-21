@@ -2,7 +2,7 @@
 // price and a refusal are put into a person's words.
 import { createContext, useContext } from "react";
 
-import type { AutoState, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Refusal, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
+import type { AutoState, Entry, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Refusal, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
 import { type Said, failureSaid } from "./lib/failure";
 import { amount, fixed, gridNumber, priceDecimals, priceText, ratioNumber } from "./lib/num";
 
@@ -205,6 +205,36 @@ export function refusalSays(refused: string | null, refusal: Refusal | null, coi
     if (!refusal || !sentence) return { says: words(refused), ...none };
     // (INSUFFICIENT says its `most` in the sentence: what there is)
     return { says: sentence(refusal, coin, name), most: refusal.kind !== "INSUFFICIENT" && refusal.most !== null && refusal.most > 0n ? refusal.most : null, borrows: refusal.most_borrow, below: refusal.below, above: refusal.above };
+}
+
+// ------------------------------------------------------------------ the history's lines of the margin account
+// THE WORDS ARE THE TERMINAL'S (cli-view: the same lines, said the same way).
+
+/**
+ * A payout that paid the person nothing and paid a loan back (a margin order cancelled before it earned anything:
+ * what it gave back went to the loan). Such a line is worded as the payment it was; none of it is a payout.
+ */
+export const repaidAlone = (e: Pick<Entry, "what" | "amount" | "repaid" | "loan_token">): boolean => e.what === "PAYOUT" && e.amount === 0n && e.repaid !== null && e.loan_token !== null;
+/**
+ * The word of a line that only a margin account has: a move into it, back to the exchange balance or out to the
+ * wallet; a loan made when an order was posted; a payment of the loan alone. `order`: the line names its order after
+ * the word. Null: the line is not one of these.
+ */
+export function marginLine(e: Pick<Entry, "what" | "amount" | "repaid" | "loan_token" | "order" | "to">): { word: string; order: boolean } | null {
+    if (repaidAlone(e)) return e.order !== null ? { word: "Repaid from order", order: true } : { word: "Repaid from cancelled orders", order: false };
+    if (e.what === "BORROW") return e.order !== null ? { word: "Borrowed for order", order: true } : { word: "Borrowed", order: false };
+    const moved = e.what === "MOVE" ? (e.to === "MARGIN" ? "Moved to margin" : e.to === "SPOT" ? "Moved to spot" : e.to === "WALLET" ? "Moved to wallet" : null) : null;
+    return moved ? { word: moved, order: false } : null;
+}
+/**
+ * UNDER A LINE OF THE MARGIN ACCOUNT, each on a line of its own: what the action borrowed, what it paid back of the
+ * loan, and how much of what it paid was interest, in the loan's token. A figure of 0 has no line. (A loan's own line
+ * has what was borrowed as its amount, and the line of a payment alone what was paid back: neither says it twice.)
+ */
+export function loanLines(e: Pick<Entry, "what" | "amount" | "repaid" | "loan_token" | "borrowed" | "interest">): [string, Quantity][] {
+    if (e.loan_token === null) return [];
+    const lines: [string, Quantity | null][] = [["Borrowed", e.what === "BORROW" ? null : e.borrowed], ["Repaid", repaidAlone(e) ? null : e.repaid], ["of which interest", e.interest]]; // prettier-ignore
+    return lines.filter((line): line is [string, Quantity] => line[1] !== null && line[1] > 0n);
 }
 
 export const words = (refused: string): string => WORDS[refused] ?? refused.charAt(0).toUpperCase() + refused.slice(1);

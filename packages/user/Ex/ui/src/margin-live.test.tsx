@@ -8,8 +8,8 @@ import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ExHooks, Features, Market, MarginMarket, MoveQuote, Order, Position, Quote, Receipt, Refusal } from "./hooks";
-import { about, units } from "./lib/num";
+import type { Entry, ExHooks, Features, Market, MarginMarket, MoveQuote, Order, Position, Quote, Receipt, Refusal } from "./hooks";
+import { about, amount, units } from "./lib/num";
 import { shape } from "./lib/shape";
 import fixture from "./queries/answers.fixture.json";
 import type { Page } from "./view";
@@ -263,6 +263,83 @@ describe("a move, on a network", () => {
         expect([(document.querySelector("#ok") as HTMLButtonElement).disabled, text("#dmsg"), text("#mv-max")]).toEqual([true, "Your collateral is backing your loan", coin(held.most!, 2)]);
         await press("#ok");
         expect(calls).toEqual([]);
+    });
+});
+
+describe("the history's lines of a margin account, in the terminal's words", () => {
+    /** The plugin's own lines of the margin play, newest first: a withdrawal from margin, a move back, a cancel that paid the loan, two loans at posting, a margin sale, the move in. */
+    const lines = said<Entry[]>("history-margin", "history");
+
+    it("each line's word, whether it names its order, and what stands under it: what it borrowed, repaid, and the interest in that; a figure of 0 has no line and nothing is said twice", async () => {
+        const { marginLine, loanLines } = await import("./view");
+        expect(lines.map((e) => [e.what, e.to, marginLine(e), loanLines(e)])).toEqual([
+            ["MOVE", "WALLET", { word: "Moved to wallet", order: false }, []],
+            ["MOVE", "SPOT", { word: "Moved to spot", order: false }, []],
+            // (a cancel that paid her nothing and paid the loan: the line's amount is what was paid back, so only the interest stands under it)
+            ["PAYOUT", null, { word: "Repaid from order", order: true }, [["of which interest", lines[2].interest]]],
+            ["BORROW", null, { word: "Borrowed for order", order: true }, []],
+            ["BORROW", null, { word: "Borrowed for order", order: true }, []],
+            // (a trade of the margin account is worded as a trade; what it borrowed stands under it)
+            ["FILL", null, null, [["Borrowed", lines[5].borrowed]]],
+            ["MOVE", "MARGIN", { word: "Moved to margin", order: false }, []],
+        ]);
+        expect([lines[2].amount, lines[2].repaid! > 0n, lines[2].interest! > 0n, lines[5].borrowed! > 0n, lines[3].borrowed! > 0n]).toEqual([0n, true, true, true, true]);
+        // (what the play has no line of: several orders' cancel that paid the loan alone; a loan that names no order; a
+        // payment that also paid her something keeps the payout's words and says what was paid back under it)
+        const payout = lines[2], loan = lines[3]; // prettier-ignore
+        expect([marginLine({ ...payout, order: null }), marginLine({ ...loan, order: null }), marginLine({ ...payout, amount: 5n })]).toEqual([{ word: "Repaid from cancelled orders", order: false }, { word: "Borrowed", order: false }, null]);
+        expect(loanLines({ ...payout, amount: 5n })).toEqual([["Repaid", payout.repaid], ["of which interest", payout.interest]]);
+        // (a line that is not the margin account's has nothing under it, whatever figures it carries)
+        expect(loanLines({ ...payout, amount: 5n, loan_token: null })).toEqual([]);
+    });
+
+    it("the History table draws them so: the word, the order's number after it, the amount in its token, and the loan's lines under their line in the loan's token", async () => {
+        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=history");
+        vi.resetModules();
+        const { hooks } = await import("#hooks");
+        hooks.features = (handler) => (handler(LIVE), () => undefined);
+        let listed: Market | null = null;
+        hooks.market(1)((v) => (listed = v))();
+        const { base, quote } = listed!; // prettier-ignore
+        // (the play's market is the mock-up's first market here: its base token stands for the play's token 1, its quote token for 2)
+        const here = (token: number | null) => (token === 1 ? base.id : token === 2 ? quote.id : token);
+        const drawn = lines.map((e) => ({ ...e, token: here(e.token)!, loan_token: here(e.loan_token) }));
+        hooks.history = () => (handler) => (handler(drawn), () => undefined);
+        const { App } = await import("./app");
+        document.body.innerHTML = '<div id="root"></div>';
+        root = createRoot(document.getElementById("root")!);
+        await act(async () => root!.render(<App />));
+        for (let i = 0; i < 100 && !document.querySelector('#hlines tr[data-what="MOVE"]'); i++) await settle();
+        const cells = (r: Element) => [...r.querySelectorAll("td")].map((c) => (c.textContent ?? "").replace(/\s+/g, " ").trim());
+        const rows = [...document.querySelectorAll("#hlines tbody tr")].map((r) => [r.getAttribute("data-what") ?? "under", cells(r)[1], cells(r)[3]]);
+        const of = (atoms: bigint | null, t: typeof base) => `${amount(atoms!, t.precision)} ${t.id === base.id ? "BTC" : "USD"}`;
+        expect(rows.filter((r) => r[0] !== "FILL")).toEqual([
+            ["MOVE", "Moved to wallet", of(lines[0].amount, quote)],
+            ["MOVE", "Moved to spot", of(lines[1].amount, quote)],
+            ["PAYOUT", "Repaid from order #3", of(lines[2].repaid, base)],
+            ["under", "of which interest", of(lines[2].interest, base)],
+            ["BORROW", "Borrowed for order #3", of(lines[3].amount, base)],
+            ["BORROW", "Borrowed for order #1", of(lines[4].amount, base)],
+            ["under", "Borrowed", of(lines[5].borrowed, base)],
+            ["MOVE", "Moved to margin", of(lines[6].amount, quote)],
+        ]);
+        // (the margin sale is a trade as any, and its loan's line stands right under it)
+        expect(rows.map((r) => r[0] + ":" + r[1]).slice(5, 8)).toEqual(["BORROW:Borrowed for order #1", "FILL:Sold", "under:Borrowed"]);
+    });
+
+    it("a forced cover's line is the mock-up's: with a network's flags it is not in the table", async () => {
+        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=covered&atab=history");
+        vi.resetModules();
+        const { hooks } = await import("#hooks");
+        let said: Entry[] = [];
+        (hooks.history(null, null, null, 100, null) as (h: (v: Entry[]) => void) => () => void)((v) => (said = v))();
+        hooks.features = (handler) => (handler(LIVE), () => undefined);
+        const { App } = await import("./app");
+        document.body.innerHTML = '<div id="root"></div>';
+        root = createRoot(document.getElementById("root")!);
+        await act(async () => root!.render(<App />));
+        for (let i = 0; i < 100 && !document.querySelector("#hlines tbody tr"); i++) await settle();
+        expect([said.some((e) => e.what === "FORCED_COVER"), document.querySelectorAll("#hlines tbody tr").length > 0, document.querySelector('#hlines tr[data-what="FORCED_COVER"]'), document.querySelector("#hlines tr[data-cover]")]).toEqual([true, true, null, null]);
     });
 });
 

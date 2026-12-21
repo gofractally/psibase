@@ -8,7 +8,7 @@ import { about, amount, pct, shortStamp, stamp, units } from "../lib/num";
 import { carried, poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
 import { useLive, useSize } from "../lib/use";
-import { type Pending, expiryWords, prices, stopWords, tokensAlike, usePage } from "../view";
+import { type Pending, expiryWords, loanLines, marginLine, prices, repaidAlone, stopWords, tokensAlike, usePage } from "../view";
 import { Pair, Tok } from "./token";
 import { PoolChart } from "./charts";
 import { RatioBar } from "./form";
@@ -478,8 +478,10 @@ function History(props: { tail: Entry[]; /** The newest rows were answered. */ k
                     </thead>
                     <tbody>
                         {rows.map((e) => {
-                            const m = M(e.market);
-                            const t = page.markets.flatMap((x) => [x.base, x.quote]).find((x) => x.id === e.token);
+                            // (a forced cover's line is the mock-up's until the plugin says one)
+                            if (e.what === "FORCED_COVER" && !page.features.forced_cover) return null;
+                            const m = M(e.market), known = page.markets.flatMap((x) => [x.base, x.quote]); // prettier-ignore
+                            const t = known.find((x) => x.id === e.token), loan = e.loan_token !== null ? known.find((x) => x.id === e.loan_token) : undefined; // prettier-ignore
                             const own: ReactNode = t ? <>{amount(e.amount, t.precision)} <Tok t={t} m={m} /></> : String(e.amount);
                             let amt: ReactNode = own, price = "—", fee: ReactNode = "—", what = WHAT[e.what] ?? e.what, cls = ""; // prettier-ignore
                             if (m) {
@@ -504,11 +506,16 @@ function History(props: { tail: Entry[]; /** The newest rows were answered. */ k
                                 // THE PERSON'S PRICE is the average of the trade, by the one text function: never the tape's.
                                 if (e.avg) price = px.text(px.ratio(e.avg));
                             }
+                            // A LINE ONLY A MARGIN ACCOUNT HAS (a move, a loan made at an order's posting, a payment of the loan
+                            // alone): the terminal's words; a payment alone has what was paid back as its amount.
+                            const line = marginLine(e);
+                            if (line) [what, cls] = [line.word, line.word.length > 16 ? "long" : ""];
+                            if (repaidAlone(e) && loan) amt = <>{amount(e.repaid ?? 0n, loan.precision)} <Tok t={loan} m={m} /></>;
                             return (
                                 <Fragment key={String(e.seq)}>
                                 <tr data-seq={String(e.seq)} data-final={String(e.final)} data-what={e.what}>
                                     <td className="dim">{shortStamp(e.time)}</td>
-                                    <td className="wrap" style={{ textAlign: "left" }}><span className={"tag " + cls}>{what}</span>{e.what === "PAYOUT" && e.order !== null && <> <span className="dim" data-order>#{String(e.order)}</span></>}</td>
+                                    <td className="wrap" style={{ textAlign: "left" }}><span className={"tag " + cls}>{what}</span>{(e.what === "PAYOUT" || line?.order) && e.order !== null && <> <span className="dim" data-order>#{String(e.order)}</span></>}</td>
                                     <td className="hide-n wrap">{m ? <Pair m={m} /> : "—"}</td>
                                     <td className="wrap">{amt}</td>
                                     <td className="hide-n" data-price>{price}</td>
@@ -516,6 +523,17 @@ function History(props: { tail: Entry[]; /** The newest rows were answered. */ k
                                 </tr>
                                 {/* (margin: under a forced cover, what of the loan it repaid) */}
                                 {e.what === "FORCED_COVER" && m && <CoverRow e={e} m={m} span={6} />}
+                                {/* (margin: under the line, what it borrowed and paid back of the loan, and the interest in that) */}
+                                {loan && loanLines(e).map(([word, atoms]) => (
+                                    <tr key={word} className="hloan" data-loan-line={word}>
+                                        <td />
+                                        <td className="wrap dim" style={{ textAlign: "left" }}>{word}</td>
+                                        <td className="hide-n" />
+                                        <td className="wrap">{amount(atoms, loan.precision)} <Tok t={loan} m={m} /></td>
+                                        <td className="hide-n" />
+                                        <td className="hide-n" />
+                                    </tr>
+                                ))}
                                 </Fragment>
                             ); // prettier-ignore
                         })}

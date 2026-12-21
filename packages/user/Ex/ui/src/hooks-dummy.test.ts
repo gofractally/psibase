@@ -20,6 +20,19 @@ afterEach(() => {
     made = [];
 });
 const now = <T,>(live: Live<T>) => first(live);
+
+describe("the mock-up's margin account", () => {
+    it("a move into margin, back to the exchange balance and out to the wallet each leave the history line the plugin leaves: a MOVE that says where to", async () => {
+        const d = dummy({ margin: "empty" });
+        expect([(await d.to_margin(1, 2, 5_000n)).state, (await d.to_spot(1, 2, 3_000n)).state, (await d.withdraw_margin(1, 2, 1_000n)).state]).toEqual(["APPLIED", "APPLIED", "APPLIED"]);
+        const rows = rowsOf(await now(d.history(null, ["MOVE"], null, 3, null)));
+        expect(rows.map((e) => [e.what, e.to, e.mode, e.market, e.token, e.amount, e.incoming])).toEqual([
+            ["MOVE", "WALLET", "MARGIN", 1, 2, 1_000n, false],
+            ["MOVE", "SPOT", "MARGIN", 1, 2, 3_000n, false],
+            ["MOVE", "MARGIN", "MARGIN", 1, 2, 5_000n, true],
+        ]);
+    });
+});
 const spot = async (d: Dummy, token: number) => (await now(d.balances([token])))[0] as Balance;
 const BTC = 3, USD = 2; // prettier-ignore
 const price = (text: string, side: "BUY" | "SELL") => parsePrice(text, 8, 4, side) as Ratio;

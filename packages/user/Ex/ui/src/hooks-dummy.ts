@@ -1237,20 +1237,22 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (get(spot, token) < amount) return "insufficient funds";
             add(spot, token, -amount);
             marginGets(token, amount);
-        }, "BALANCES", "POSITIONS"), // prettier-ignore
+            log("MOVE", { market, token, amount, incoming: true, mode: "MARGIN", to: "MARGIN" });
+        }, "BALANCES", "POSITIONS", "HISTORY"), // prettier-ignore
         to_spot: (market, token, amount) => marginOf(market) ? marginNotOpen() : send(delay, () => {
             if (amount <= 0n) return "zero amount";
             if (amount > movableOf(token)) return "would breach maintenance margin";
             add(margin, token, -amount);
             add(spot, token, amount);
-        }, "BALANCES", "POSITIONS"), // prettier-ignore
+            log("MOVE", { market, token, amount, incoming: false, mode: "MARGIN", to: "SPOT" });
+        }, "BALANCES", "POSITIONS", "HISTORY"), // prettier-ignore
         withdraw_margin: (market, token, amount) => marginOf(market) ? marginNotOpen() : send(delay, () => {
             if (amount <= 0n) return "zero amount";
             if (amount > movableOf(token)) return "would breach maintenance margin";
             add(margin, token, -amount);
             add(wallet, token, amount);
-            log("WITHDRAW", { token, amount, incoming: false });
-        }, "BALANCES", "POSITIONS"), // prettier-ignore
+            log("MOVE", { market, token, amount, incoming: false, mode: "MARGIN", to: "WALLET" });
+        }, "BALANCES", "POSITIONS", "HISTORY"), // prettier-ignore
 
         // ------------------------------------------------------- the page's own
         session: open<Session>(["SESSION"], () => ({ user })),
