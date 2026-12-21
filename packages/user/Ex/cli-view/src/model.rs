@@ -84,6 +84,12 @@ pub const INTEREST_IN_IT: &str = "of which interest";
 /// what paid the loan and paid the person nothing: the line says what was paid back, and nothing of a payout.
 pub const REPAID_FROM: &str = "Repaid from order";
 pub const REPAID_FROM_ALL: &str = "Repaid from cancelled orders";
+/// A FORCED COVER (the page's words, components/account.tsx and margin.tsx): the exchange sold some of the
+/// margin account's collateral and paid the loan down with it. The line's amount is what was sold, out of
+/// the account, and its price the cover's own; under it, each on a line of its own, what of the loan that
+/// paid back and the charge, in the token it was taken in.
+pub const FORCED_COVER: &str = "Forced cover";
+pub const CHARGE: &str = "Charge";
 /// Funds moved into a market's margin account, back to the exchange balance, or out to the person's own.
 pub const MOVED_TO_MARGIN: &str = "Moved to margin";
 /// A market's margin account, in the page's words (components/margin.tsx): what is borrowed and what it costs
@@ -129,6 +135,7 @@ fn line_word(e: &HistoryRow) -> String {
         ("PAYOUT", _, None) => PAID_OUT_ALL.into(),
         ("BORROW", _, Some(order)) => format!("{BORROWED_FOR} #{order}"),
         ("BORROW", _, None) => BORROWED.into(),
+        ("FORCED_COVER", _, _) => FORCED_COVER.into(),
         ("MOVE", _, _) => match e.to.as_deref() {
             Some("MARGIN") => MOVED_TO_MARGIN.into(),
             Some("SPOT") => MOVED_TO_SPOT.into(),
@@ -413,6 +420,9 @@ pub struct HistoryRow {
     pub loan_token: Option<u32>,
     /// Funds moved: MARGIN, SPOT or WALLET.
     pub to: Option<String>,
+    /// A forced cover: its charge, in atoms of `fee_token` (the token the exchange sold).
+    pub fee: Option<u64>,
+    pub fee_token: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1101,6 +1111,8 @@ impl Model {
                             interest: e.interest,
                             loan_token: e.loan_token,
                             to: e.to,
+                            fee: e.fee,
+                            fee_token: e.fee_token,
                         })
                         .collect();
                     self.history_known = true;
@@ -2018,6 +2030,15 @@ pub fn lines(model: &Model) -> Vec<String> {
                     // (All that the order gave back went to the loan: the line's amount is what was paid
                     // back, of the loan's token, out of the account.)
                     (Some((repaid, loan)), _, _) => vec![one("−", repaid, &model.token(loan))],
+                    // (A forced cover: what the exchange sold of the collateral, out of the account. It sold
+                    // base where base was sold, and quote where base was bought back.)
+                    (None, "FORCED_COVER", Some(m)) => {
+                        let (sold, token) = match e.side.as_deref() {
+                            Some("SELL") => (e.base, &m.base),
+                            _ => (e.quote, &m.quote),
+                        };
+                        vec![one("−", sold.unwrap_or_default(), token)]
+                    }
                     (None, "PAYOUT" | "ENTER" | "EXIT", Some(m)) => {
                         [(e.base, &m.base), (e.quote, &m.quote)]
                             .into_iter()
@@ -2063,6 +2084,16 @@ pub fn lines(model: &Model) -> Vec<String> {
                             ));
                         }
                     }
+                }
+                // A FORCED COVER'S CHARGE, on a line of its own, in the token it was taken in (the one sold).
+                // (Only a forced cover's line names the token of its charge.)
+                if let Some((charge, of)) = e.fee.zip(e.fee_token) {
+                    let empty = String::new;
+                    let figure = one("", charge, &model.token(of));
+                    rows.push((
+                        " ",
+                        vec![empty(), CHARGE.to_string(), empty(), figure, empty()],
+                    ));
                 }
             }
             let columns = [

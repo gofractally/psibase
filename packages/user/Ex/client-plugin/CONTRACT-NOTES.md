@@ -1770,6 +1770,21 @@ each figure is said so the service can get it the same way:
   MARGIN, SPOT or WALLET; `mode` MARGIN. A move in of the token owed
   pays the loan: its `repaid` and `interest` say so.
 - ENTERED, EXITED: as today; `mode` SPOT, the figures 0.
+- COVERED (new, part 3; section 22.4): ONE LINE FOR EACH EVENT 15, OF
+  THE ACCOUNT THE EVENT IS SENT TO, which is the covered one and not
+  the action's sender: the only line the index writes for anybody but
+  the sender. Written before the sender's own line of the same action
+  (a cover is made before the action's own effect); an action that
+  leaves its sender no line (a poke) hands the record all the same.
+  The event's own three figures and nothing worked out: where the
+  QUOTE was owed, `side` SELL, `base` the event's `sold`, `quote` its
+  `repaid`; where the BASE was owed, `side` BUY, `base` its `repaid`,
+  `quote` its `sold`. `fee`: its `charge` (atoms of the token SOLD);
+  `repaid`: its `repaid`; `loanToken`: its `token`, REQUIRED (a line
+  without it is no answer the plugin takes); `mode` MARGIN; `borrowed`,
+  `interest` 0; `order` null; `time` the block's. The plugin is told
+  to read its lines again by the wallet's own stream (the cover moved
+  the margin account's balance); it does not read event 15 itself.
 
 THE ONE-ATOM FACT. A figure the plugin shows is as of the newest event
 it heard. A press lands in a later block; the service charges the
@@ -1809,6 +1824,8 @@ must compare at the same time, or allow that atom.
   to MARGIN.
 - A payment's interest is said where it was paid, on the line of the
   action that paid (a FILL, a PAYOUT, a MOVE), by the service's figure.
+- FORCED_COVER (part 3, section 22.4): the exchange sold collateral
+  and paid the loan down; a line though the person did nothing.
 - THE TERMINAL VIEW (`cli-view/src/model.rs`, `Screen::History`) words
   them. THE PAGE'S HISTORY HAS NO WORDS FOR THESE LINES YET, so these
   are the terminal's own choice, kept near the words the page has on
@@ -2158,6 +2175,18 @@ figures alone, in the page's words (`ui`'s `components/margin.tsx`).
   exchange files a loan (`Owes.details`): never. The rate a year, the
   entry price, what the account's orders hold: not asked for by the
   order, the page has them.
+- THE HISTORY SCREEN SAYS A FORCED COVER (part 3, 22.4):
+  the line `Forced cover`, its market, the amount what the exchange
+  sold of the collateral with `−` (base where it sold base, quote
+  where it bought base back), the price the cover's own; under it
+  `Repaid` with what of the loan was paid back (the loan's token) and
+  `Charge` (the token sold, as the line names it). Tested for a short and for a
+  purchase on loan
+  (`the_history_says_a_forced_cover_what_it_sold_what_it_paid_back_and_its_charge`),
+  against the plugin's own line; red under each of 11 faults in the
+  terminal's model (the words; the amount of the other token, always
+  the quote, with `+`, or what was paid back; the charge not drawn,
+  in the loan's token, its token or its figure not read).
 - NO ACTION IS ON THIS SCREEN: funds are not moved in or out of the
   margin account from the terminal, and the terminal's order form
   places spot orders only. Neither was ordered.
@@ -2359,8 +2388,9 @@ The merge met no conflict. To build and pass on the model of part 3:
   part_ppm: u32, accounts: u32 }`, to everybody) and 15 (`{ account,
   market, token, sold, repaid, charge }`, to its account alone); and
   answers `market.chase` from the model's `cover::chase_rows`. The
-  plugin reads 7 (22.4); 13 it does not read (it names no account,
-  and the tape is not drawn from it here).
+  plugin reads 7 (22.4). 13 it does not read (it names no account,
+  and the tape is not drawn from it here), nor 15: the history's line
+  of a cover is the index's (22.4), as every line is.
 
 ### 22.2 The forced-cover price: what it is, in a trader's words
 
@@ -2448,6 +2478,34 @@ reads; no event is folded that was not.
   read again, nothing scanned. The line is read at `asOf`: in a silent
   market the quote stands still, as every figure does.
 
+- THE HISTORY SAYS THE FORCED COVER. `Entry.what` gains
+  `FORCED_COVER`, a line of the person's history made by an action of
+  ANYBODY's (the exchange's doing). `side`: SELL, base was sold (quote
+  was owed); BUY, base was bought back with quote (base was owed).
+  `base`, `quote`: the two amounts, the one sold and the one paid
+  back, the charge in what was sold; `avg`: the cover's own price;
+  `token`, `amount`: the token owed and what of the loan was paid back
+  (`incoming` false); `repaid`, `loanToken`: the same, as on every
+  margin line; `interest` null (the exchange says none of a cover's
+  payment); `fee`: THE CHARGE, and `feeToken` (NEW FIELD of `Entry`,
+  last; null on every other line) the token it is atoms of, which is
+  the token SOLD. NOTHING IS CONVERTED: the page's own shape had the
+  charge "in the quote token"; a long's cover sells base and its
+  charge is base. The coordinator's ruling (20 Dec): passed on as the
+  exchange says it, the token named in a field.
+  WHERE THE LINE COMES FROM: the exchange's index (`me.history`, a new
+  kind COVERED: 18.4), like every line, so a reload reads it too.
+  The mock's index writes it from the model's event 15. HOW THE PLUGIN
+  KNOWS TO READ AGAIN: the cover took collateral out of the margin
+  account, the wallet's live answer says the balance moved, and that
+  makes the lines due as of that block (`Lines::note`, as a deposit by
+  another does). No clock asks. LIMIT: such a note names no market, so
+  whether the index had taken that action's record is not asked
+  (`historyState.behind` cannot say a cover's line is missing).
+- THE TERMINAL (`cli-view`): `Forced cover`, the market, what was sold
+  with `−`, the cover's price; under it `Repaid` what of the loan, and
+  `Charge` in the token it was taken in.
+
 ### 22.5 Tests
 
 `client-plugin/tests/margin.rs`, on the mock playing the model:
@@ -2487,6 +2545,26 @@ reads; no event is folded that was not.
   read; the load reading no row, swapping the prices, or not asking;
   the mock sending no event 7, swapping its prices, or leaving out a
   row whose window has ended.
+- `a_forced_cover_is_a_line_of_the_covered_persons_history`: play
+  (a), long and short, to her first cover by another's trade, and
+  five minutes on a second by another's poke. Her history, she having
+  done nothing, is exactly the chain's events to her (sold, paid back,
+  charge; the side, the token owed and the token of the charge by the
+  loan's side), newest first and not said to be behind; what the lines
+  say was sold is what left her margin account; a cover's line without
+  its loan's token is refused. Red under each of 19 faults: in the
+  plugin, the side not said; the base named as the token owed; the
+  amount what was sold; said to have come in; the charge not said,
+  named in the token owed, or naming no token; the price upside down;
+  interest said as 0; the line said as a trade; the two amounts
+  swapped; the line read as a payout; a line without its loan's token
+  taken. In the mock: no line for a covered account; the line written
+  for the sender; sold and paid back swapped; no charge; always a
+  sale; the charge said as what was paid back.
+  NOT RED, and so not claimed: an action that covers and hands the
+  index no record of its own otherwise (the mock makes one for it; a
+  poke that covers from the pool hands one anyway, and no play of
+  mine covers through resting orders alone).
 - Two older assertions now hold the figures instead of their being
   null (`what_is_owed_has_the_interest_in_it_as_of_the_chains_time`,
   `a_margin_order_borrows_at_its_posting…`).
@@ -2512,4 +2590,8 @@ reads; no event is folded that was not.
   world (it is null in the older test's world and a time in play
   (a)'s; both are held to the function); a cover of the person's loan
   WHOLE (the play covers in part); the figures against a press that
-  lands a block later (18.2's one-atom fact holds here too).
+  lands a block later (18.2's one-atom fact holds here too); a trade
+  back that hands the pool BASE (after a short's cover); two no-chase
+  rows at once; a cover's line when the index lost its record; a
+  cover made in the person's OWN action (the line would come before
+  her own line of it).

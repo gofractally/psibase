@@ -339,6 +339,9 @@ pub enum Kind {
     Exited,
     Borrowed,
     Moved,
+    /// A forced cover touched the person's loan (margin part 3): the
+    /// exchange's doing, in an action of anybody's.
+    Covered,
 }
 
 /// One line of `me.history` as the exchange answers it.
@@ -404,6 +407,34 @@ pub fn entry(l: &Line) -> Entry {
             // (The loan's token is the exchange's to say: a loan's line has it.)
             token: l.loan_token.unwrap_or_default(),
             amount: l.borrowed,
+            ..common
+        };
+    }
+    if l.kind == Kind::Covered {
+        // (The exchange sold collateral and paid the loan down with it. The charge is of the token sold,
+        // which is the one of the market's two that is not owed.)
+        return Entry {
+            what: what::FORCED_COVER.into(),
+            side: Some(l.side.clone()),
+            token: l.loan_token.unwrap_or_default(),
+            amount: l.repaid,
+            incoming: false,
+            base: Some(l.base),
+            quote: Some(l.quote),
+            fee: Some(l.fee),
+            fee_token: l.loan_token.map(|owed| {
+                if owed == l.base_token {
+                    l.quote_token
+                } else {
+                    l.base_token
+                }
+            }),
+            avg: (l.base != 0).then_some(Ratio {
+                quote: l.quote,
+                base: l.base,
+            }),
+            // (The exchange says no interest of a cover's payment.)
+            interest: None,
             ..common
         };
     }

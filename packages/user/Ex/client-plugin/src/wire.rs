@@ -1552,10 +1552,15 @@ pub fn lines(body: &[u8]) -> Result<(Vec<Line>, Option<Stand>), String> {
                 "EXITED" => crate::history::Kind::Exited,
                 "BORROWED" => crate::history::Kind::Borrowed,
                 "MOVED" => crate::history::Kind::Moved,
+                "COVERED" => crate::history::Kind::Covered,
                 other => return Err(format!("the exchange's answer: a line of kind {other}")),
             };
-            // (A loan's line is of a token: the exchange says which.)
-            if kind == crate::history::Kind::Borrowed && l.loan_token.is_none() {
+            // (A loan's line and a forced cover's are of a token: the exchange says which.)
+            let of_a_loan = [
+                crate::history::Kind::Borrowed,
+                crate::history::Kind::Covered,
+            ];
+            if of_a_loan.contains(&kind) && l.loan_token.is_none() {
                 return Err(missing("history.loanToken"));
             }
             Ok(Line {

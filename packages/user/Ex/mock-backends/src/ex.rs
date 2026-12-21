@@ -36,6 +36,9 @@ pub const LINE_EXITED: u8 = 4;
 /// row.
 pub const LINE_BORROWED: u8 = 5;
 pub const LINE_MOVED: u8 = 6;
+/// MARGIN, PART 3 (assumed of the index): a forced cover touched the person's loan. One line for each
+/// event 15, of ITS account (the covered one, whoever sent the action).
+pub const LINE_COVERED: u8 = 7;
 /// Where a move's funds went (`LineRow::to`).
 pub const TO_MARGIN: u8 = 1;
 pub const TO_SPOT: u8 = 2;
@@ -813,6 +816,7 @@ fn kind_word(kind: u8) -> &'static str {
         LINE_EXITED => "EXITED",
         LINE_BORROWED => "BORROWED",
         LINE_MOVED => "MOVED",
+        LINE_COVERED => "COVERED",
         _ => "PAID",
     }
 }
@@ -893,6 +897,10 @@ pub struct PersonIndex {
 pub struct Handed {
     pub market: u32,
     pub line: Option<(String, LineRow)>,
+    /// MARGIN, PART 3 (assumed of the index): the lines of the accounts whose loans the action's forced
+    /// covers touched, one for each event 15 and in their order. A cover is made before the action's own
+    /// effect, so these are written before the sender's own line.
+    pub covered: Vec<(String, LineRow)>,
 }
 
 #[derive(Debug, Clone)]
@@ -1119,7 +1127,8 @@ impl MockEx {
             // the sender's lines and to nobody else's.
             for h in &b.handed {
                 *self.done.entry(h.market).or_default() += 1;
-                if let Some((who, line)) = &h.line {
+                // (The covered accounts' lines first, then the sender's own.)
+                for (who, line) in h.covered.iter().chain(&h.line) {
                     let person = self.people.entry(who.clone()).or_default();
                     person.lines.push_back(*line);
                     person.written += 1;
@@ -1184,7 +1193,16 @@ impl MockEx {
             self.tokens
                 .record(self.time, *token, from, to, *amount, sender, "", "");
         }
-        let handed = self.handed(sender, action, &out, &principal, order_was);
+        // (An action that covered somebody hands the index a record though it leaves the sender no line.)
+        let covered = self.covered(&out);
+        let handed = match self.handed(sender, action, &out, &principal, order_was) {
+            Some(h) => Some(Handed { covered, ..h }),
+            None => covered.first().map(|(_, l)| l.market).map(|market| Handed {
+                market,
+                line: None,
+                covered,
+            }),
+        };
         let open = self.blocks.last_mut().expect("an open block");
         open.events.extend(out.events.iter().cloned());
         open.sent.extend(in_order(&out));
@@ -1407,7 +1425,54 @@ impl MockEx {
         Some(Handed {
             market,
             line: line.map(|l| (sender.to_string(), l)),
+            covered: vec![],
         })
+    }
+
+    /// MARGIN, PART 3 (assumed of the index): THE LINE OF A FORCED COVER, one for each event 15 of the
+    /// action, of the account the event is sent to. The event's own three figures and nothing worked out:
+    /// `sold` (atoms of the collateral's token that left the margin account, the charge in it), `repaid`
+    /// (atoms of the token owed) and `charge` (atoms of the token sold). Where the QUOTE was owed, base
+    /// was sold for it: `side` SELL, `base` what was sold, `quote` what was paid back. Where the BASE was
+    /// owed, base was bought back with quote: `side` BUY, `base` what was paid back, `quote` what was
+    /// sold. `fee`: the charge; `repaid` and `loanToken`: what was paid back, and of which token; `mode`
+    /// MARGIN. No interest is said on it.
+    fn covered(&self, out: &Outcome) -> Vec<(String, LineRow)> {
+        out.more
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event2::Cover(CoverEvent::Covered {
+                    account,
+                    market,
+                    token,
+                    sold,
+                    repaid,
+                    charge,
+                }) => {
+                    let sell = *token == self.model.markets.get(market)?.quote;
+                    let (base, quote) = if sell {
+                        (*sold, *repaid)
+                    } else {
+                        (*repaid, *sold)
+                    };
+                    Some((
+                        account.clone(),
+                        LineRow {
+                            side: if sell { ASK } else { BID },
+                            base,
+                            quote,
+                            fee: *charge,
+                            mode: 1,
+                            repaid: *repaid,
+                            loan_token: *token,
+                            ..LineRow::of(LINE_COVERED, *market, self.time)
+                        },
+                    ))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// The line of a pool entered or left: what was pooled, and nothing else.

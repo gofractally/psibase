@@ -2922,6 +2922,100 @@ fn the_history_says_funds_moved_a_loan_and_a_payment_with_its_interest_in_the_to
     );
 }
 
+/// A FORCED COVER IN THE HISTORY, in the page's words. Alice owes on a loan (a short sale: BTC; a purchase:
+/// USD); bob's trades move the price against her hour by hour, and once the market's average has followed far
+/// enough one of them (an action of his, not hers) makes the exchange sell some of her collateral for the loan.
+/// Her history then has the line "Forced cover": what was sold of her collateral, out of the account, at the
+/// cover's own price; and under it what of the loan that paid back, and the charge in the token it was taken
+/// in (the one sold). The figures are the plugin's own of that line.
+#[test]
+fn the_history_says_a_forced_cover_what_it_sold_what_it_paid_back_and_its_charge() {
+    // (Her loan's side, what she puts in first, and the side of bob's trades: against her.)
+    for (short, own, against) in [
+        (true, (QUOTE, 200_000u64), 0u8),
+        (false, (BASE, 100_000), 1),
+    ] {
+        let mut open = margin_markets("alice");
+        let put = Action::ToMargin {
+            market: 1,
+            token: own.0,
+            amount: own.1,
+        };
+        does(&mut open, put);
+        does(&mut open, margin_take(short as u8, 200_000));
+        let owed = |open: &Open| {
+            let book = &open.host.chain.model.s2.margin;
+            book.positions
+                .get(&("alice".to_string(), 1))
+                .map_or(0, |p| p.units)
+        };
+        let opened = owed(&open);
+        // (One trade moves the price only so far from the market's average: hour by hour.)
+        for _ in 0..12 {
+            open.host.block_after(3_600);
+            let worst = if against == 0 { (1_000, 1) } else { (1, 1_000) };
+            open.host
+                .act("bob", take(1, against, 3_000_000, worst.0, worst.1))
+                .unwrap();
+            open.block();
+            if owed(&open) < opened {
+                break;
+            }
+        }
+        assert!(owed(&open) < opened, "this play covers her");
+        open.press("4");
+        assert_eq!(open.model.screen, Screen::History);
+        let said = open.host.now(
+            "{ history(last: 100, what: [\"FORCED_COVER\"]) { side base quote fee feeToken repaid loanToken avg { quote base } } }",
+        );
+        let c = &said["history"][0];
+        // (A short: BTC was owed and bought back with her USD. A purchase on loan: her BTC was sold for the USD owed.)
+        let (side, loan, sold) = if short {
+            ("BUY", BASE, QUOTE)
+        } else {
+            ("SELL", QUOTE, BASE)
+        };
+        assert_eq!(
+            (
+                c["side"].as_str(),
+                figure(&c["loanToken"]),
+                figure(&c["feeToken"])
+            ),
+            (Some(side), loan as u64, sold as u64),
+            "{said}"
+        );
+        let of = |token: u32, atoms: &serde_json::Value| match token {
+            BASE => format!("{} BTC", model::amount(figure(atoms), 4, 4)),
+            _ => format!("{} USD", model::amount(figure(atoms), 2, 2)),
+        };
+        // (The newest line is the first under the heading: its own cells, then the two lines under it.)
+        let shown = lines(&open.model);
+        let head = shown
+            .iter()
+            .position(|l| l.contains("Time") && l.contains("What"))
+            .unwrap_or_else(|| panic!("no history:\n{}", open.text()));
+        let price = model::fixed(
+            figure(&c["avg"]["quote"]) as f64 / figure(&c["avg"]["base"]) as f64 * 100.0,
+            2,
+        );
+        let was_sold = if short { &c["quote"] } else { &c["base"] };
+        assert_eq!(
+            [
+                cells(&shown[head + 1])[2..].join(" "),
+                cells(&shown[head + 2]).join(" "),
+                cells(&shown[head + 3]).join(" ")
+            ],
+            [
+                format!("Forced cover BTC/USD −{} {price}", of(sold, was_sold)),
+                format!("Repaid {}", of(loan, &c["repaid"])),
+                format!("Charge {}", of(sold, &c["fee"])),
+            ],
+            "{}",
+            open.text()
+        );
+    }
+}
+
 /// What a table's rows are of: each row's first cell, whole, with the spaces inside it (the rows from `from`
 /// down to the first empty line).
 fn named(open: &Open, from: usize) -> Vec<String> {

@@ -25,6 +25,7 @@ pub mod what {
     pub const EXIT: &str = "EXIT";
     pub const BORROW: &str = "BORROW";
     pub const MOVE: &str = "MOVE";
+    pub const FORCED_COVER: &str = "FORCED_COVER";
 }
 
 /// One transfer between the person and `ex`, as the history walks it: its

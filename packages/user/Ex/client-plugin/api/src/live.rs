@@ -269,7 +269,17 @@ shape! {
     /// posting and did not trade (`side`, `order`; `token`, `amount`: what
     /// was borrowed). MOVE: funds moved into or out of a margin account
     /// (`token`, `amount`; `to`: MARGIN, SPOT or WALLET; `incoming`: into
-    /// the margin account). `seq`: the line's place in the list,
+    /// the margin account). FORCED_COVER (margin; the exchange's doing,
+    /// in an action of anybody's): the exchange sold some of the margin
+    /// account's collateral and paid the loan down with it. `side`: SELL,
+    /// base was sold (quote was owed); BUY, base was bought back with
+    /// quote (base was owed). `base`, `quote`: the two amounts, the one
+    /// sold and the one paid back, the charge in what was sold; `avg`:
+    /// quote over base, the cover's own price; `token`, `amount`: the
+    /// token owed and what of the loan was paid back (not `incoming`:
+    /// nothing came to the person); `fee`: THE CHARGE, in atoms of
+    /// `feeToken`, which is the token SOLD (the collateral's), as the
+    /// exchange takes it: nothing is converted here. `seq`: the line's place in the list,
     /// and what `before` takes. `final`: the line is older than an hour, or
     /// (a deposit, a withdrawal) is kept on the device. `mode`: of a line
     /// of the exchange's own, SPOT or MARGIN (the person's margin account
@@ -280,6 +290,10 @@ shape! {
     /// exchange's own figures); null otherwise. `loanToken`: the token
     /// of the loan the action borrowed or paid back, which those three
     /// are atoms of (one loan a market, of one token); null: neither.
+    /// A forced cover's line says `repaid` and `loanToken` and no
+    /// `interest` (null: the exchange says none of it). `feeToken`: the
+    /// token `fee` is atoms of, on a FORCED_COVER line; null on every
+    /// other line (a trade's fee is as it was).
     pub struct Entry {
         pub seq: u64,
         pub time: u32,
@@ -303,6 +317,7 @@ shape! {
         pub interest: Option<u64>,
         pub to: Option<String>,
         pub loan_token: Option<u32>,
+        pub fee_token: Option<u32>,
     }
 }
 
