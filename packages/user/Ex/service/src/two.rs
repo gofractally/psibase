@@ -65,6 +65,10 @@ impl MarginParams {
                 rate_initial_ppm: self.rateInitialPpm,
                 rate_catchup_max: self.rateCatchupMax,
             },
+            cover: ex_model::cover::CoverParams {
+                cover_min: self.coverMin,
+                chase_window: self.chaseWindow,
+            },
         }
     }
     pub fn of(p: &model::MarginParams) -> MarginParams {
@@ -92,6 +96,8 @@ impl MarginParams {
             rateCeilingPpm: p.pos.rate_ceiling_ppm,
             rateInitialPpm: p.pos.rate_initial_ppm,
             rateCatchupMax: p.pos.rate_catchup_max,
+            coverMin: p.cover.cover_min,
+            chaseWindow: p.cover.chase_window,
         }
     }
     /// The build's own defaults: the model's.

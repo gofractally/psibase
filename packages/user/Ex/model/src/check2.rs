@@ -281,6 +281,17 @@ pub fn check_step(
         } else {
             b.slow
         };
+        // Margin, part 3: and it went with every purchase a forced cover made from the
+        // pool, by the pool's own move (T `nc_note`).
+        let want = out
+            .more
+            .cover_legs
+            .iter()
+            .filter(|leg| leg.market == *id)
+            .fold(want, |at, leg| {
+                at + ((clock::lq(leg.after.0, leg.after.1) - clock::lq(leg.before.0, leg.before.1))
+                    << 16)
+            });
         if m2.slow != want {
             return fail(format!("C2: market {id}: the average is {} after a gap of {} s; the pool as the earlier block left it gives {want}", m2.slow, m2.time - b.time));
         }
@@ -396,7 +407,9 @@ pub fn check_step(
     queue_step(before, sender, action, after, out)?;
     // I13: the transfers of an action.
     if let Some(most) = most_transfers(before, action) {
-        if out.transfers.len() > most {
+        // (A forced cover's transfers are not the action's own.)
+        let cover = crate::cover::transfer::COVER.0;
+        if out.transfers.iter().filter(|t| t.data.w != cover).count() > most {
             return fail(format!(
                 "I13: {action:?} sent {} transfers ({}); at most {most}",
                 out.transfers.len(),
@@ -488,16 +501,24 @@ fn queue_step(
             if !first.net && pots != [before.markets[id].sx, before.markets[id].sy] {
                 return fail(format!("18s: market {id}: the slice of the clock step was not taken from the surcharge pot as the block found it"));
             }
-            if !first.net
-                && (x, fx, y, fy, t)
-                    != (
-                        before.markets[id].x,
-                        before.markets[id].fx,
-                        before.markets[id].y,
-                        before.markets[id].fy,
-                        before.markets[id].t,
-                    )
-            {
+            // (Margin, part 3: or as the clock step's own covers left it: the pool after one
+            // of their purchases, the fee pots with no more than their fees and charges.)
+            let b = &before.markets[id];
+            let covered = out
+                .more
+                .cover_legs
+                .iter()
+                .any(|leg| leg.market == *id && leg.after == (x, y));
+            let fees = if out.more.cover_market == *id {
+                out.more.cover_pots
+            } else {
+                [0, 0]
+            };
+            let found = ((x, y) == (b.x, b.y) || covered)
+                && (b.fx..=b.fx + fees[0]).contains(&fx)
+                && (b.fy..=b.fy + fees[1]).contains(&fy)
+                && t == b.t;
+            if !first.net && !found {
                 return fail(format!("18s: market {id}: the slice of the clock step was not taken from the pool as the block found it"));
             }
             if waiting != first.waiting || first.of as u128 > waiting {
@@ -609,6 +630,12 @@ fn queue_step(
         if leavers && before.s2.is_open(bit::QUEUE) {
             let (b, a) = (&before.markets[id], &after.markets[id]);
             for (t, (was, is)) in [(b.fx, a.fx), (b.fy, a.fy)].into_iter().enumerate() {
+                // (Part 3: and a forced cover's fee and charge.)
+                let was = if out.more.cover_market == *id {
+                    was + out.more.cover_pots[t]
+                } else {
+                    was
+                };
                 if is as u128 + pot_out[t] as u128 != was as u128 + dust[t] as u128 {
                     return fail(format!("I12: market {id} token {t}: the fee pot went from {was} to {is} in {action:?}; the slices took {} and the generations that went leave {}", pot_out[t], dust[t]));
                 }

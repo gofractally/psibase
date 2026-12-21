@@ -300,6 +300,12 @@ pub struct MarginParams {
     pub rateInitialPpm: u32,
     /// The most rate steps one clock step makes.
     pub rateCatchupMax: u32,
+    // MARGIN PART 3's two (the model's `CoverParams`), in its order. Kept
+    // and told; read by nothing until forced covers are built.
+    /// The least debt a cover in part buys, atoms.
+    pub coverMin: u32,
+    /// Seconds: how long after a cover the no-chase row holds; 0: off.
+    pub chaseWindow: u32,
 }
 
 /// The UI events' numbers (`event-wire`) and their data: the pssz record
@@ -353,6 +359,11 @@ pub mod ui {
         pub step: i32,
         pub principal: u64,
         pub cost: u64,
+        /// PART 3: the collateral a unit that a forced cover in part wrote
+        /// on the step the position stands on, 256 bits as four u64 limbs,
+        /// the least first (the bytes of psio's `Uint256`); 0: none wrote
+        /// one. Until covers are built none is made, and this is 0.
+        pub ratio: [u64; 4],
     }
 
     /// 11, to everybody: a token's debt in a market after an action that

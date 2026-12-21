@@ -242,11 +242,16 @@ pub fn cover_check<W: World>(w: &mut W, market: u32) -> R<()> {
         let ref_d = model::ref_reserve(p.k, slow, quote);
         let ratio = ratio_at(Some(&lowest), step_of(&lowest));
         if !model::line_ok(d.shares, d.sd, ratio, ref_d, p.k, m.fee_ppm, &pp) {
-            return Err(text::COVER_DUE);
+            return Err(COVER_DUE);
         }
     }
     Ok(())
 }
+
+/// UNTIL FORCED COVERS ARE BUILT (part 3): after the action a step is past
+/// its line and a cover would be made. The action is refused in the
+/// service's own words (the model makes the cover, and has no such text).
+pub const COVER_DUE: &str = "a cover is due and part 3 is not built";
 
 /// The three moves.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -555,7 +560,7 @@ impl<'a, W: World> Act<'a, W> {
             } else if took_out {
                 text::IN_USE
             } else {
-                text::COVER_DUE
+                text::PAST_LINE
             });
         };
         let stored = self.w.step(id, d, step);

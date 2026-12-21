@@ -6,6 +6,11 @@
 //!   that token (event 11 carries the row whole).
 //! - `me.margin`: an account's row is the file's LAST `positionChanged` of
 //!   that account and market (event 10), and no row where its `units` is 0.
+//! - part 3's three shapes the plugin's reads already ask, with part 2's
+//!   truth: a position's `ratio` is the one of the file's last
+//!   `positionChanged` (0 in every file played), a market's `chase` is empty, and
+//!   the tape has one row for each `traded` of the file, each `cover` false.
+//!   The three reads are asked in the plugin's own words.
 //! - an order's `mode` and `kind`: those of the `placeLimit` step whose
 //!   answer named the order.
 //! - `me.history`: a line for each step that leaves its sender one, by the
@@ -183,12 +188,45 @@ pub(super) fn check(run: &Run, vector: &Value, day: u32) -> R<()> {
         .filter(|s| s["action"] == "createMarket" && !s["expect"]["refused"].is_string())
         .map(|s| num(&s["expect"]["result"]))
         .collect();
+    let mut covers = 0;
     for market in &markets {
-        let query = format!("{{ public {{ market(id: {market}) {{ debts {{ token sd shares rate rateTime time earned residual steps }} }} }} }}");
-        let mut got = ask(&run.b.chain, None, &query)
-            .map_err(|e| format!("margin reads: debts of market {market}: {e}"))?["public"]
-            ["market"]["debts"]
-            .clone();
+        // The market's part of the plugin's read, and its tape, in its words.
+        let query = format!("{{ public {{ market(id: {market}) {{ surchargePot {{ base quote }} clock {{ slow time variance sample sum }} params {{ coverMin chaseWindow }} debts {{ token sd shares rate rateTime time earned residual steps }} chase {{ token top low since }} }} trades(market: {market}, last: 100) {{ seq side base quote px {{ m x }} time cover }} }} }}");
+        let whole = ask(&run.b.chain, None, &query)
+            .map_err(|e| format!("margin reads: market {market}: {e}"))?;
+        if whole["public"]["market"]["chase"] != json!([]) {
+            return Err(format!(
+                "margin reads: market {market}'s chase is {}, and part 3 is not built",
+                whole["public"]["market"]["chase"]
+            ));
+        }
+        let traded = events()
+            .filter(|e| e["name"] == "traded" && num(&e["fields"][0]) == *market)
+            .count();
+        let tape = whole["public"]["trades"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if tape.len() != traded.min(100) || tape.iter().any(|t| t["cover"] != false) {
+            return Err(format!(
+                "margin reads: market {market}'s tape is {}, the vector states {traded} `traded` and no cover",
+                Value::Array(tape)
+            ));
+        }
+        covers += tape.len();
+        // The two figures of part 3: the file's last `paramsChanged` of the market.
+        let stated = events()
+            .filter(|e| e["name"] == "paramsChanged" && num(&e["fields"][0]) == *market)
+            .last()
+            .map(|e| json!({ "coverMin": e["fields"][1]["coverMin"], "chaseWindow": e["fields"][1]["chaseWindow"] }))
+            .ok_or("margin reads: the vector states no `paramsChanged` of the market")?;
+        if !same(&stated, &whole["public"]["market"]["params"]) {
+            return Err(format!(
+                "margin reads: market {market}'s params say {}, the vector's last `paramsChanged` {stated}",
+                whole["public"]["market"]["params"]
+            ));
+        }
+        let mut got = whole["public"]["market"]["debts"].clone();
         for row in got.as_array_mut().ok_or("margin reads: no `debts`")? {
             row["token"] = json!(run.named(num(&row["token"]) as u32));
             for name in ["rateTime", "time"] {
@@ -228,7 +266,7 @@ pub(super) fn check(run: &Run, vector: &Value, day: u32) -> R<()> {
     let mut positions: BTreeMap<(String, u64), Value> = BTreeMap::new();
     for e in events().filter(|e| e["name"] == "positionChanged") {
         let f = &e["fields"];
-        positions.insert((text(&f[0]).to_string(), num(&f[1])), json!({ "market": f[1], "token": f[3], "units": f[4], "step": f[5], "principal": f[6], "cost": f[7] }));
+        positions.insert((text(&f[0]).to_string(), num(&f[1])), json!({ "market": f[1], "token": f[3], "units": f[4], "step": f[5], "principal": f[6], "cost": f[7], "ratio": f[8] }));
     }
     let lines = lines_of(vector);
     let mut modes: BTreeMap<u64, (&str, &str)> = BTreeMap::new();
@@ -256,7 +294,7 @@ pub(super) fn check(run: &Run, vector: &Value, day: u32) -> R<()> {
     for name in vector["accounts"].as_array().unwrap() {
         let name = text(name);
         let who = acct(name);
-        let query = format!("{{ me(user: \"{who}\") {{ margin(first: 100) {{ edges {{ node {{ market token units step principal cost }} }} pageInfo {{ hasNextPage }} }} orders {{ edges {{ node {{ id mode kind }} }} }} history(last: 100) {{ {LINE} }} }} }}");
+        let query = format!("{{ me(user: \"{who}\") {{ margin(first: 100) {{ edges {{ node {{ market token units step principal cost ratio }} }} pageInfo {{ hasNextPage endCursor }} }} orders {{ edges {{ node {{ id mode kind }} }} }} history(last: 100) {{ {LINE} }} }} }}");
         let got = ask(&run.b.chain, Some(who), &query)
             .map_err(|e| format!("margin reads: {name}: {e}"))?["me"]
             .clone();
@@ -329,7 +367,7 @@ pub(super) fn check(run: &Run, vector: &Value, day: u32) -> R<()> {
         }
     }
     println!(
-        "stage 2 vector: margin reads held to the file: {} debt rows, {owing} positions, {orders} orders' modes, {said} lines",
+        "stage 2 vector: margin reads held to the file: {} debt rows, {owing} positions, {orders} orders' modes, {said} lines, {covers} tape rows",
         debts.len()
     );
     Ok(())

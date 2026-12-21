@@ -163,6 +163,7 @@ mod service {
             quote: t.quote,
             px: px(t.px.into()),
             time: t.time,
+            cover: false,
         }
     }
 
@@ -331,6 +332,8 @@ mod service {
         rate_ceiling_ppm: u32,
         rate_initial_ppm: u32,
         rate_catchup_max: u32,
+        cover_min: u32,
+        chase_window: u32,
     }
 
     fn params_of(p: &ex::MarginParams) -> Params {
@@ -358,6 +361,8 @@ mod service {
             rate_ceiling_ppm: p.rateCeilingPpm,
             rate_initial_ppm: p.rateInitialPpm,
             rate_catchup_max: p.rateCatchupMax,
+            cover_min: p.coverMin,
+            chase_window: p.chaseWindow,
         }
     }
 
@@ -426,6 +431,21 @@ mod service {
         step: i32,
         principal: u64,
         cost: u64,
+        /// The collateral a unit that a forced cover in part wrote on the
+        /// group the loan is filed with, decimal digits of 256 bits; "0":
+        /// none wrote one (the figure is the ladder's own of `step`).
+        /// PART 3: until it is built no cover is made, and this is "0".
+        ratio: String,
+    }
+
+    /// A no-chase row of a market (part 3). `top`, `low`: decimal digits
+    /// of signed 64 bits.
+    #[derive(SimpleObject)]
+    struct Chase {
+        token: u32,
+        top: String,
+        low: String,
+        since: u32,
     }
 
     #[derive(SimpleObject)]
@@ -463,6 +483,12 @@ mod service {
 
     #[ComplexObject]
     impl Market {
+        /// The market's no-chase rows. PART 3: a forced cover writes one;
+        /// until it is built there is none, and nothing is read.
+        async fn chase(&self) -> Vec<Chase> {
+            Vec::new()
+        }
+
         /// The market's debt rows, the base token's first: one for each
         /// of its two tokens that has one. Two rows of `ex` read by their
         /// keys (market, token), and only where this field is asked.
@@ -508,6 +534,9 @@ mod service {
         quote: u64,
         px: Px,
         time: u32,
+        /// The row is a forced cover's. PART 3: until it is built no
+        /// cover is made, and every row says false.
+        cover: bool,
     }
     /// What a line of the person's own history is.
     #[derive(Enum, Copy, Clone, Eq, PartialEq)]
@@ -1507,7 +1536,22 @@ mod service {
         /// are its market's: one row of `ex` read by its key for each
         /// market the lines name. A query reads the index as of the block
         /// it is answered at: a line is here as of its action's own block.
-        async fn history(&self, last: Option<i32>, before: Option<u64>) -> Vec<HistoryLine> {
+        ///
+        /// THE MARGIN PART of a line (`mode`, `borrowed`, `repaid`,
+        /// `interest`, `loanToken`, `to`) is a row of its own in `ex+2`
+        /// under the line's key: read only where one of the six is asked,
+        /// by the same ranges of keys as the lines, and a row counts for
+        /// the line in its slot only where it carries that line's number.
+        async fn history(
+            &self,
+            ctx: &Context<'_>,
+            last: Option<i32>,
+            before: Option<u64>,
+        ) -> Vec<HistoryLine> {
+            let asked = ["mode", "borrowed", "repaid", "interest", "loanToken", "to"]
+                .iter()
+                .any(|name| ctx.look_ahead().field(name).exists());
+            let loans = indexed::<_, ex_index::tables::LoanTable>().get_index_pk();
             let Some(head) = indexed::<_, ex_index::tables::PersonTable>()
                 .get_index_pk()
                 .get(&self.user)
@@ -1523,8 +1567,17 @@ mod service {
                     .range((self.user, run.low)..=(self.user, run.high))
                     .rev()
                     .take(run.rows());
+                // slot -> the margin part kept there.
+                let mut parts = std::collections::BTreeMap::new();
+                if asked {
+                    for part in loans.range((self.user, run.low)..=(self.user, run.high)) {
+                        parts.insert(part.slot, part);
+                    }
+                }
                 for row in rows {
                     let l = row.line;
+                    let n = run.line(row.slot);
+                    let part = parts.get(&row.slot).filter(|p| p.n == n);
                     let (base_token, quote_token) = *tokens.entry(l.market).or_insert_with(|| {
                         markets
                             .get_index_pk()
@@ -1552,16 +1605,16 @@ mod service {
                         px: px(l.px.into()),
                         order: (l.order != 0).then_some(l.order),
                         seq: l.seq,
-                        mode: if l.mode == 0 {
-                            Mode::Spot
-                        } else {
+                        mode: if part.is_some() {
                             Mode::Margin
+                        } else {
+                            Mode::Spot
                         },
-                        borrowed: l.borrowed,
-                        repaid: l.repaid,
-                        interest: l.interest,
-                        loan_token: (l.loan_token != 0).then_some(l.loan_token),
-                        to: match l.to {
+                        borrowed: part.map_or(0, |p| p.borrowed),
+                        repaid: part.map_or(0, |p| p.repaid),
+                        interest: part.map_or(0, |p| p.interest),
+                        loan_token: part.map(|p| p.token).filter(|t| *t != 0),
+                        to: match part.map_or(0, |p| p.to) {
                             ex::index::TO_MARGIN => Some(Destination::Margin),
                             ex::index::TO_SPOT => Some(Destination::Spot),
                             ex::index::TO_WALLET => Some(Destination::Wallet),
@@ -1607,6 +1660,7 @@ mod service {
                         step: p.step,
                         principal: p.principal,
                         cost: p.cost,
+                        ratio: "0".to_string(),
                     },
                 )
             }));

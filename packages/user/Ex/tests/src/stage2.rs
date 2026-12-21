@@ -102,6 +102,18 @@ pub fn not_played(v: &Value) -> Option<String> {
                 "the action `{action}` is of a part this build does not have"
             ));
         }
+        // Margin, part 3: a forced cover is made in the vector.
+        let cover = step["expect"]["events"].as_array().and_then(|events| {
+            events
+                .iter()
+                .filter_map(|e| e["name"].as_str())
+                .find(|name| ["coverMade", "covered", "chaseChanged"].contains(name))
+        });
+        if let Some(name) = cover {
+            return Some(format!(
+                "it states the event `{name}`: forced covers (margin part 3) are not built"
+            ));
+        }
     }
     None
 }
@@ -142,6 +154,8 @@ fn config_params(p: &Value) -> R<crate::MarginParams> {
         rateCeilingPpm: field("rateCeilingPpm"),
         rateInitialPpm: field("rateInitialPpm"),
         rateCatchupMax: field("rateCatchupMax"),
+        coverMin: field("coverMin"),
+        chaseWindow: field("chaseWindow"),
     })
 }
 

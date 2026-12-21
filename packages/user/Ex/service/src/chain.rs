@@ -471,6 +471,7 @@ impl World for OnChain {
                     step: pos.as_ref().map_or(0, |p| p.step),
                     principal: pos.as_ref().map_or(0, |p| p.principal),
                     cost: pos.as_ref().map_or(0, |p| p.cost),
+                    ratio: [0; 4],
                 };
                 stream(
                     &Audience::of(&[account.value]),

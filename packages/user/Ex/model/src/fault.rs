@@ -156,7 +156,39 @@ faults! {
     MgStepCapOff = "", "a step holds any debt";
     MgDebtLimitOff = "", "a loan past the debt limit";
     MgOutUntested = "", "collateral leaves the margin row whatever it backs";
-    MgCoverSilent = "", "a step past its line and nobody says a cover is due";
+    CvAlwaysWhole = "cover-stream", "a due step is covered whole where a part is enough";
+    CvRatioNotWritten = "cover-stream", "after a cover in part the step keeps its number's figure";
+    CvRatioNoHair = "cover-stream", "the ratio a cover in part writes is not taken a hair down";
+    CvChargeDropped = "cover-stream", "a cover takes no charge";
+    CvChargeDoubled = "cover-stream", "a cover takes the charge twice";
+    CvDueSkipped = "cover-stream", "the lowest step past its line is passed over";
+    CvAfterAction = "cover-stream", "covers are made after the action's own effect";
+    CvAtPoolPrice = "cover-stream", "the covered pay the pool's price before the purchase, not what it cost";
+    CvNoDefaultSilent = "", "the no-default check says nothing";
+    CvAverageStays = "cover-stream", "the slow average does not go with a cover's purchase from the pool";
+    CvGapIgnored = "cover-stream", "interest over a gap is charged at once; a step it made due inside the gap is covered at its end";
+    CvCollateralStays = "cover-stream", "the covered keep in their rows what the cover cost";
+    CvLineOff = "", "the read of the forced-cover price answers one atom under the least reserve that holds";
+    CvFiledAtLadder = "cover-filing", "a position is filed on a step whose written ratio is above its collateral";
+    CvNoCross = "cover-stream", "whole covers of both tokens in one round do not pay each other: each buys all it owes";
+    CvFeeOnCrossed = "cover-stream", "a whole cover pays the market's fee on the part the other token's cover paid too";
+    CvSurplusTaken = "cover-stream", "what a whole cover leaves of a group's counted collateral is not left to its members";
+    CvFillsUnpaid = "cover-stream", "the orders a cover bought from are not paid: the pool's row keeps it";
+    CvChargeNotBooked = "cover-stream", "a cover's charge is taken from the covered and counted in no pot";
+    CvDustNotBooked = "cover-stream", "what a cover's rounding leaves is taken and booked nowhere";
+    ChaseNotWritten = "chase", "a cover that bought from the pool writes no chase row";
+    ChaseTopForgotten = "chase", "a cover inside a standing window takes the pool's price before it for the top, though the standing price is further";
+    ChaseFallNotStraight = "chase", "the standing price stays at the top until the window ends, not falling in a straight line";
+    ChaseWindowOff = "chase", "the row still speaks at the window's last second";
+    ChaseEventNotSent = "chase", "a chase row is written and event 7 is not sent";
+        ChaseZeroWrites = "", "with `chaseWindow` 0 a cover writes a chase row all the same";
+    ChaseBandOffByOne = "chase", "each no chase band begins where the next one should";
+    ChaseCapOff = "", "a no chase band pays more than 900,000 ppm";
+    ChaseDropsSurcharge = "chase", "while a chase row stands a pool leg pays the no chase bands alone, also where the surcharge's band is the greater";
+        ChaseReadDropsEnded = "chase", "the market's read leaves out a chase row whose window has ended";
+    ChaseBandsEachRound = "chase", "a take lays the no chase bands out again at every round, from the reserve as it then stands";
+    CvCostEvenly = "cover-stream", "the groups of a whole cover pay equal shares of what was sold, not by what each owed";
+    CvSurplusToFirst = "cover-stream", "what a whole cover leaves of a group goes to its first member, not to each by his units";
     MgCollateralPooled = "", "a loan's collateral is moved to the pool's row";
     MgLineAtSpot = "", "the line reads the pool as it stands, not the slow average";
     MgLadderEndsAtT = "", "the ladder ends at the tested model's 700 steps";
@@ -230,6 +262,20 @@ faults! {
     ClockSweep = "timeless-2", "an action steps the clock of every market, not only the one it names (a queue slice applied by a sweep)";
     TakeFeeRoundsDown = "take-pool", "a take's fee rounded down";
     TakeSkipsLevels = "take-level", "a take passes over the book's levels and fills from the pool alone";
+    // The tape (src/tape.rs, 21 Dec): a forced cover is a row of it. The vectors hold events,
+    // not the ring's rows: all but the first are held by tests/tape.rs.
+    TpCoverSeqNotTaken = "cover-stream", "a cover reads the next number of its block's tape and does not take it: the cover or the trade made next in the block carries the same seq";
+    TpCoverNotKept = "", "the ring keeps no row for a cover: a read after the block answers the trades alone";
+    TpCoverUnmarked = "", "a cover's row in the ring is marked as a trade's";
+    TpTradeMarked = "", "a trade's row in the ring is marked as a cover's";
+    TpCoverSideTurned = "", "a cover's row has its side turned: a purchase where quote was owed, a sale where base was owed";
+    TpCoverAmountsTurned = "", "a cover's row has its two amounts the wrong way round";
+    TpCoverPxOfPool = "", "a cover's row carries the pool's price after it, as a trade's does, not what was sold over what was bought";
+    TpCoverBlockTime = "", "a cover's row carries the block's time, not the cover's own (event 13's `time`)";
+    TpBeforeInclusive = "", "the read's `before` answers the row of that seq too: a page begins with the row the last one ended with";
+    TpBeforeSkipsOne = "", "the read's `before` passes over the newest row under it: that row is in no page";
+    TpRingOneMore = "", "the ring keeps one row more than its 240";
+    TpCoverZeroRowKept = "", "a cover one of whose amounts is 0 gets a row on the tape all the same, at a price of 0";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault
