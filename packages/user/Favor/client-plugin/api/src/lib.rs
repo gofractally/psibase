@@ -151,13 +151,19 @@ pub struct Entry {
     /// The one other person it is about; empty for a favor passed on.
     pub peer: String,
     /// The favor's size: what was shown, passed on or returned. In the
-    /// unit's smallest steps, as every amount of the record is.
+    /// unit's smallest steps, as every amount of the record is. The same
+    /// for both whom a favor is about.
     pub amount: u64,
     /// Who it reached you from, and who it went on to from you; empty
     /// where there is none. Both are set for a favor passed on.
     pub from: String,
     pub to: String,
-    /// What reached you, and what went on from you.
+    /// What reached you, and what went on from you. For a favor shown
+    /// to you ([`kind::SHOWN_TO_YOU`], which you recorded;
+    /// [`kind::INVITE_SHOWN_TO_YOU`], your inviter's): the favor's size,
+    /// and what was put on your side for it, which is the favor and what
+    /// those it went by way of kept (`sent - received`; the same where
+    /// nobody kept anything).
     pub received: u64,
     pub sent: u64,
     /// What you kept of a favor you passed on; 0 otherwise.
@@ -392,20 +398,19 @@ mod tests {
         assert!(MAX_AMOUNT < (1 << 53));
         for places in 0..=MAX_PLACES {
             for amount in [MAX_AMOUNT, MAX_AMOUNT - 1, 2 * MAX_AMOUNT, u64::MAX] {
-                // The digits, with the point taken out, are the amount
-                // again (with the zeros a whole number leaves off).
+                // What is written reads back as the amount: no digit is
+                // lost (only trailing zeros past the second place are
+                // left off).
                 let text = shown(amount, places);
-                let digits: String = text.chars().filter(|c| *c != '.').collect();
-                let steps: u64 = if text.contains('.') {
-                    digits.parse().unwrap()
-                } else {
-                    digits.parse::<u64>().unwrap() * 10u64.pow(u32::from(places))
-                };
-                assert_eq!(steps, amount, "{text} with {places} places");
+                assert_eq!(
+                    favor_core::typed(&text, places),
+                    Some(amount),
+                    "{text} with {places} places"
+                );
             }
         }
-        assert_eq!(shown(MAX_AMOUNT, 2), "90000000000000");
-        assert_eq!(shown(MAX_AMOUNT, 8), "90000000");
+        assert_eq!(shown(MAX_AMOUNT, 2), "90000000000000.00");
+        assert_eq!(shown(MAX_AMOUNT, 8), "90000000.00");
         assert_eq!(shown(MAX_AMOUNT - 1, 8), "89999999.99999999");
         assert_eq!(shown(u64::MAX, 9), "18446744073.709551615");
     }

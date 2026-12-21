@@ -159,9 +159,12 @@ pub struct Entry {
     pub from: String,
     /// Who it went on to from you; empty where it went on to nobody.
     pub to: String,
-    /// What reached you.
+    /// What reached you. A favor shown to you (kinds 1 and 6) reached
+    /// you by no tie: this is the favor's size.
     pub received: u64,
-    /// What went on from you.
+    /// What went on from you. For a favor shown to you (kinds 1 and 6):
+    /// what was put on your side, the favor and what those on the way
+    /// kept of it (`sent - received`).
     pub sent: u64,
     /// What you kept of a favor you passed on; 0 otherwise.
     pub earned: u64,

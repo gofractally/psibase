@@ -260,12 +260,12 @@ impl Units {
         }
     }
 
-    /// An amount of a unit as its figure alone: `1.50`, `200`.
+    /// An amount of a unit as its figure alone: `1.50`, `200.00`.
     pub fn figure(&self, amount: u64, code: u16) -> String {
         api::shown(amount, self.of(code).map_or(0, |unit| unit.places))
     }
 
-    /// An amount of a unit: `1.50 USD`, `200 PSI`.
+    /// An amount of a unit: `1.50 USD`, `200.00 PSI`.
     pub fn say(&self, amount: u64, code: u16) -> String {
         format!("{} {}", self.figure(amount, code), self.letters(code))
     }
@@ -350,6 +350,21 @@ pub fn told(entry: &Entry, units: &Units) -> String {
         kind::INVITE_SHOWN_TO_YOU => format!("@{peer} invited you: the fuel and the welcome gift your account began with, a favor of {favor}"),
         kind::INVITE_SHOWN_BY_YOU => format!("You invited @{peer}: the fuel and the welcome gift, a favor of {favor}"),
         _ => format!("{favor} with @{peer}"),
+    }
+}
+
+/// What follows the note of a favor you recorded, where those it went by
+/// way of kept a part: what they kept, and what was put on your side (the
+/// favor and that part). Nothing where nobody kept anything.
+pub fn kept_on_the_way(entry: &Entry, units: &Units) -> String {
+    if entry.kind == kind::SHOWN_TO_YOU && entry.sent > entry.amount {
+        format!(
+            "; {} was kept on the way: {} is on your side",
+            units.say(entry.sent - entry.amount, entry.unit),
+            units.say(entry.sent, entry.unit)
+        )
+    } else {
+        String::new()
     }
 }
 
@@ -497,12 +512,14 @@ fn redraw() {
                     lines.push(Line::styled("History", head));
                     lines.push(Line::styled("  What was recorded for you, the newest first.", dim));
                     lines.push(Line::from(""));
-                    lines.push(Line::styled(format!("  {:<6} {:<21} {}", "No.", "When", "What"), dim));
+                    // Two spaces stand between when and what in every row: a time is 20 letters
+                    // and the heading is set over it; a waiting row's "when" is its own length.
+                    lines.push(Line::styled(format!("  {:<6} {:<20}  {}", "No.", "When", "What"), dim));
                     for entry in ui.entries.iter().skip(ui.scroll.min(ui.entries.len().saturating_sub(1))).take(room) {
                         let note = if entry.memo.is_empty() { String::new() } else { format!("  “{}”", entry.memo) };
                         // What the chain has not yet said has no number and no time.
                         let (number, time) = if entry.pending { ("…".to_string(), PENDING.to_string()) } else { (entry.id.to_string(), when(entry.time)) };
-                        lines.push(Line::from(format!("  {number:<6} {time:<21} {}{note}", told(entry, &ui.units))));
+                        lines.push(Line::from(format!("  {number:<6} {time:<20}  {}{note}{}", told(entry, &ui.units), kept_on_the_way(entry, &ui.units))));
                     }
                     if ui.entries.is_empty() && ui.entries_known {
                         lines.push(Line::from("  Nothing was recorded yet."));
@@ -1416,7 +1433,7 @@ mod tests {
         };
         assert_eq!(
             standing(&tie, &units),
-            "Favor @bob showed you: 200 PSI. Return the favor when you can."
+            "Favor @bob showed you: 200.00 PSI. Return the favor when you can."
         );
         (tie.unit, tie.shown_to_you, tie.shown_by_you) = (840, 0, 350);
         assert_eq!(
@@ -1435,7 +1452,13 @@ mod tests {
         assert_eq!(units.say(1, 414), "0.001 KWD");
         assert_eq!(units.say(1, 1000), "0.00000001 BTC");
         assert_eq!(units.say(150, 840), "1.50 USD");
-        assert_eq!(units.say(20_000, 840), "200 USD");
+        assert_eq!(units.say(20_000, 840), "200.00 USD");
+        // No trailing zeros past the second place: one rule (favor-core `shown`).
+        assert_eq!(units.say(100_000, 1000), "0.001 BTC");
+        assert_eq!(units.say(100_000_000, 1000), "1.00 BTC");
+        assert_eq!(units.say(12_345, 1002), "1.2345 PSI");
+        assert_eq!(units.say(1_500, 414), "1.50 KWD");
+        assert_eq!(units.say(7, 392), "7 JPY");
         // A unit that is not of the list is said by its number, whole.
         assert_eq!(units.say(150, 7), "150 unit 7");
     }

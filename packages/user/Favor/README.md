@@ -230,7 +230,7 @@ The chain keeps none of them (no history event, nothing for SQL).
 | No. | Event | Emitted by | Sent to | What it says |
 | --- | --- | --- | --- | --- |
 | 0 | `Extended` | `set_line`, `invite_favor` | the two of the tie | The tie WHOLE as the action left it: the good will each extends, what each keeps, whether each passes favors on, and how it stands. |
-| 1 | `Recorded` | `pay`, once for each account on the way | that account alone | That account's own part: the record's number and time, the neighbour the favor reached it from and how much, the neighbour it went on to and how much. The one who recorded it is also told whom they named and their note; the one it was for, who recorded it, the note and the request of theirs it used up. |
+| 1 | `Recorded` | `pay`, once for each account on the way | that account alone | That account's own part: the record's number and time, the neighbour the favor reached it from and how much, the neighbour it went on to and how much. The one who recorded it is also told the favor's size (as what reached them, with no neighbour: the amount they typed themselves, so nobody is told anything new; what was put on their side is what went on), whom they named and their note; the one it was for, who recorded it, the note and the request of theirs it used up. |
 | 2 | `Returned` | `settle` | the two of the tie | Who recorded it, who returned the favor, how much, its number and time. |
 | 3 | `Invited` | `invite_favor`, after its `Extended` | the newcomer and the inviter | The entry of their two histories. It moves nothing: the `Extended` before it carries the tie. |
 | 4 | `Receiving` | `set_receiving` | the sender | The setting. |
@@ -383,9 +383,9 @@ draws its people first and never waits for this call.
 ```json
 {
   "id": "42", "kind": 1, "unit": 840,
-  "peer": "carol", "amount": 2020,
+  "peer": "carol", "amount": 2000,
   "from": "", "to": "bob",
-  "received": 0, "sent": 2020, "earned": 0,
+  "received": 2000, "sent": 2020, "earned": 0,
   "memo": "Helped me move", "time": 1796860800
 }
 ```
@@ -403,8 +403,11 @@ draws its people first and never waits for this call.
 
 `kind` is a number (the interface names them: `kind::SHOWN_TO_YOU` is 1); it
 is the one the service stored. `from` and `to` are empty where there is
-none. For kind 1, `amount` is what was put on your side, including what
-those who passed it on kept. An invite's entry (6, 7) has no note.
+none. `amount` is THE FAVOR'S SIZE, the same for both whom a favor is
+about. For a favor shown to you (kinds 1 and 6) `received` is that size too
+and `sent` is what was put on your side for it: the favor and what those who
+passed it on kept (`sent - received`; a view says "… was kept on the way"
+where it is not zero). An invite's entry (6, 7) has no note.
 
 `requests({"page": Page})` → a connection of `Request`:
 
@@ -447,7 +450,7 @@ given:
 `record_favor({"quote": Quote, "memo": "Helped me move"})` → `Done`:
 
 ```json
-{"text": "Recorded: a favor of 20 USD that @carol showed you.", "block": 0, "transaction": "a3f1...", "reference": <16 bytes>}
+{"text": "Recorded: a favor of 20.00 USD that @carol showed you.", "block": 0, "transaction": "a3f1...", "reference": <16 bytes>}
 ```
 
 A quote is good for about a minute. `memo` is at most 256 bytes; no note is
@@ -578,9 +581,13 @@ not on a timer.
 - The time on the settings screen, and whether a request is said to have run
   out, are from this device's clock: a hint. The chain decides.
 
-An amount is shown with its unit's places and letters (`3.50 HOUR`,
-`200 PSI`, `0.00000001 BTC`), from the plugin's list of units, which the
-view reads once. A form's fields are THE ONE PLACE WHERE TYPED WORDS BECOME A
+An amount is shown by ONE RULE (`shown` of `favor-core`, which every
+sentence of the plugin and every row of the view calls): at least two
+decimal places where the unit has two or more, all of the unit's places
+where it has fewer, and beyond that no trailing zeros (`3.50 HOUR`,
+`200.00 PSI`, `1.2345 PSI`, `0.001 BTC`, `7 JPY`); exact, never rounded.
+The unit's letters and places come from the plugin's list of units, which
+the view reads once. A form's fields are THE ONE PLACE WHERE TYPED WORDS BECOME A
 UNIT AND AN AMOUNT: the unit by its letters (`USD`, in either case), the
 amount as digits with at most the unit's places after a point (`1.5` of
 `USD` is 150 steps; `JPY` takes no point). It is exact: no floating-point

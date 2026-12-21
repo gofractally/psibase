@@ -492,7 +492,7 @@ mod tests {
 
         let entry = |id: u32| {
             format!(
-                r#"{{"cursor":"c{id}","node":{{"id":"{id}","kind":1,"unit":1002,"peer":"bob","amount":100000000,"from":null,"to":"bob","received":0,"sent":100000000,"earned":0,"memo":"","time":7}}}}"#
+                r#"{{"cursor":"c{id}","node":{{"id":"{id}","kind":1,"unit":1002,"peer":"bob","amount":100000000,"from":null,"to":"bob","received":100000000,"sent":100000000,"earned":0,"memo":"","time":7}}}}"#
             )
         };
         let answer = format!(

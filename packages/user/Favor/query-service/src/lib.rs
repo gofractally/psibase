@@ -138,13 +138,18 @@ mod service {
         /// The one other person it is about; none for a favor passed on.
         pub peer: Option<String>,
         /// The favor's size: what was shown, passed on or returned. In
-        /// the unit's smallest steps, as every amount here is.
+        /// the unit's smallest steps, as every amount here is. The same
+        /// for both whom a favor is about.
         pub amount: u64,
         /// Who it reached you from, where it reached you from somebody.
         pub from: Option<String>,
         /// Who it went on to from you, where it did.
         pub to: Option<String>,
-        /// What reached you, and what went on from you.
+        /// What reached you, and what went on from you. For a favor
+        /// shown to you (kind 1, which you recorded; kind 6, your
+        /// inviter's): the favor's size, and what was put on your side for
+        /// it, which is the favor and what those it went by way of kept
+        /// (`sent - received`; the same where nobody kept anything).
         pub received: u64,
         pub sent: u64,
         /// What you kept of a favor you passed on.
