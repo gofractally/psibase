@@ -49,6 +49,12 @@
 // be as it is typed (`cleanName`, `cleanPerson`), by the facts of the rule
 // the hooks answer and by no number or letter of this file's own.
 //
+// A BUTTON THAT IS OFF SAYS WHY, AT THE BUTTON: while a name is typed and
+// the account cannot be made, one short line stands right above "Create
+// shared account" with the first thing that is in the way (`reasonOf`), and
+// the button is described by it. Nothing typed: the button is just off, and
+// no line.
+//
 // ONE PRESS, ONE TRANSACTION: `create` and an answer to an invitation are
 // each asked once per press, and not again while one is on its way.
 //
@@ -148,6 +154,29 @@ export const clampNeeded = (needed: number, people: number): number => Math.max(
 /** (That whoever makes it is among its people is the page's: its row has no remove.) */
 export const sendable = (rule: NameRule, draft: Draft): boolean =>
     fits(rule, draft.name) && draft.people.length >= 1 && new Set(draft.people).size === draft.people.length && !draft.people.includes(draft.name) && Number.isInteger(draft.needed) && draft.needed >= 1 && draft.needed <= draft.people.length;
+
+/**
+ * WHY A DRAFT WITH A NAME TYPED CANNOT BE SENT, in one short line for the button it keeps off: the first thing in
+ * the way, the name's own by the facts of the rule. "": no name is typed (the button is just off), or it can be sent.
+ */
+export const reasonOf = (rule: NameRule, draft: Draft): string => {
+    const name = draft.name;
+    if (!name || sendable(rule, draft)) return "";
+    if (!fits(rule, name)) {
+        const missing = marksOf(rule, name).find((mark) => !mark.met);
+        if (missing?.id === "length") return [...name].length < rule.min ? `Name too short: ${rule.min} characters at least` : `Name too long: ${rule.max} characters at most`;
+        if (missing?.id === "digit") return "Name needs a digit";
+        if (missing?.id === "end") return "Name cannot end with a hyphen";
+        // (Every mark is met, and it is still not what typing leaves: the rule changed under what was typed.)
+        return "Name cannot be written this way";
+    }
+    if (draft.people.includes(name)) return "The account cannot be one of its own people";
+    if (new Set(draft.people).size !== draft.people.length) return "Somebody is named twice";
+    if (!draft.people.length) return "Nobody is in it";
+    return `Approvals needed: 1 to ${draft.people.length}`;
+};
+/** The id of that line, which the button is described by while it is there. */
+export const WHY_ID = "create-why";
 
 type Form = { at: "form"; name: string; people: string[]; adding: string; needed: number; chosen: boolean; busy: boolean; problem: string };
 type Done = { at: "done"; draft: Draft; busy: boolean; problem: string };
@@ -354,6 +383,15 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
                 ),
             ),
         );
+        /** The line at the button: there, right above it, while a name is typed and `draft` cannot be sent; and the button described by it. */
+        const explain = (draft: Draft) => {
+            const reason = reasonOf(now, draft);
+            made.querySelector(`#${WHY_ID}`)?.remove();
+            if (reason) send.before(el("p", { class: "why", id: WHY_ID }, reason));
+            if (reason) send.setAttribute("aria-describedby", WHY_ID);
+            else send.removeAttribute("aria-describedby");
+        };
+        explain(draftOf(at));
         input.addEventListener("input", () => {
             if (screen.at !== "form") return;
             const name = cleanName(now, input.value);
@@ -362,6 +400,7 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
             made.querySelector(NEEDS)?.replaceWith(marks(now, name));
             made.querySelector("#problem")?.remove();
             send.disabled = !sendable(now, draftOf(screen));
+            explain(draftOf(screen));
         });
         adding.addEventListener("input", () => {
             if (screen.at !== "form") return;

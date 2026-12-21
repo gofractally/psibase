@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { why } from "./hooks";
 import { type DummyOptions, SAMPLE_RULE, type SampleGroup, makeDummy } from "./hooks-dummy";
-import { clampNeeded, cleanName, cleanPerson, majority, mount, sendable } from "./page";
+import { clampNeeded, cleanName, cleanPerson, majority, mount, reasonOf, sendable } from "./page";
 
 const settle = async () => {
     for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done, 0));
@@ -250,6 +250,114 @@ describe("creating", () => {
         await page.press('[data-person="zed"] button');
         await page.press("#create");
         expect(page.q("#created-row")!.dataset.account).toBe("teamspace2");
+    });
+});
+
+// A BUTTON THE PAGE KNOWS WOULD BE REFUSED IS OFF WITH THE REASON SHOWN, at the button. (Found with a name of 6
+// letters, "danllc", at 1 of 1: the button was off, the one thing that said why was a small grey mark under the
+// field, and the last thing above the button was "1 of 1", which was taken for the reason.)
+describe("why the button is off, said at the button", () => {
+    type Page = Awaited<ReturnType<typeof open>>;
+    const create = (page: Page) => page.q<HTMLButtonElement>("#create")!;
+    const lines = (page: Page) => [...page.root.querySelectorAll<HTMLElement>("#create-why")];
+    const said = (page: Page) => lines(page).map((line) => line.textContent);
+
+    it("stands right above the button while a name is typed and the account cannot be made, once", async () => {
+        const page = await open();
+        page.type("#handle", "d");
+        page.type("#handle", "danllc");
+        expect(create(page).disabled).toBe(true);
+        expect(lines(page)).toHaveLength(1);
+        expect(lines(page)[0].nextElementSibling).toBe(create(page));
+    });
+    it("says which way the length is wrong, with the rule's own number", async () => {
+        const page = await open();
+        page.type("#handle", "danllc");
+        expect(said(page)).toEqual(["Name too short: 8 characters at least"]);
+        const other = await open({ rule: { ...SAMPLE_RULE, min: 12 } });
+        other.type("#handle", "danllc");
+        expect(said(other)).toEqual(["Name too short: 12 characters at least"]);
+        // (Typing cuts a name at the rule's longest: too long is said of a name that came some other way.)
+        expect(reasonOf(SAMPLE_RULE, { name: "a".repeat(25), people: ["alice"], needed: 1 })).toBe("Name too long: 24 characters at most");
+    });
+    it("says the first other thing a name still needs: a digit, an end that is no hyphen", async () => {
+        const digit = await open({ rule: { ...SAMPLE_RULE, digit: true } });
+        digit.type("#handle", "ourteams");
+        expect(said(digit)).toEqual(["Name needs a digit"]);
+        const page = await open();
+        page.type("#handle", "ourteam-");
+        expect(said(page)).toEqual(["Name cannot end with a hyphen"]);
+        expect(reasonOf(SAMPLE_RULE, { name: "our_team", people: ["alice"], needed: 1 })).toBe("Name cannot be written this way");
+    });
+    it("is not there while nothing is typed: the button is just off", async () => {
+        const page = await open();
+        expect(create(page).disabled).toBe(true);
+        expect(lines(page)).toEqual([]);
+        page.type("#handle", "danllc");
+        page.type("#handle", "");
+        expect(create(page).disabled).toBe(true);
+        expect(lines(page)).toEqual([]);
+    });
+    it("is gone when the account can be made", async () => {
+        const page = await open();
+        page.type("#handle", "danllc");
+        expect(lines(page)).toHaveLength(1);
+        page.type("#handle", "danllc12");
+        expect(create(page).disabled).toBe(false);
+        expect(lines(page)).toEqual([]);
+    });
+    it("is what the button is described by while it is there", async () => {
+        const page = await open();
+        page.type("#handle", "danllc");
+        const by = create(page).getAttribute("aria-describedby");
+        expect(by).toBe(lines(page)[0].id);
+        expect(document.getElementById(by!)!.textContent).toBe("Name too short: 8 characters at least");
+    });
+    it("and the button is described by nothing when it is not there", async () => {
+        const page = await open();
+        expect(create(page).hasAttribute("aria-describedby")).toBe(false);
+        page.type("#handle", "danllc");
+        page.type("#handle", "danllc12");
+        expect(create(page).hasAttribute("aria-describedby")).toBe(false);
+        page.type("#handle", "danllc");
+        page.type("#handle", "");
+        expect(create(page).hasAttribute("aria-describedby")).toBe(false);
+    });
+    it("stays as it is while the people and the number change, which are not the reason", async () => {
+        const page = await open();
+        page.type("#handle", "danllc");
+        await page.add("bob");
+        expect(page.needed()).toBe("2 of 2");
+        expect(said(page)).toEqual(["Name too short: 8 characters at least"]);
+        await page.press("#fewer");
+        expect(page.needed()).toBe("1 of 2");
+        expect(said(page)).toEqual(["Name too short: 8 characters at least"]);
+        expect(create(page).getAttribute("aria-describedby")).toBe("create-why");
+        expect(lines(page)[0].nextElementSibling).toBe(create(page));
+    });
+    it("says that the account is among its own people, and no longer once it is not", async () => {
+        const page = await open({ accounts: ["alice", "ourteam12"] });
+        await page.add("ourteam12");
+        expect(lines(page)).toEqual([]);
+        page.type("#handle", "ourteam12");
+        expect(create(page).disabled).toBe(true);
+        expect(said(page)).toEqual(["The account cannot be one of its own people"]);
+        expect(create(page).getAttribute("aria-describedby")).toBe("create-why");
+        await page.press('[data-person="ourteam12"] button');
+        expect(said(page)).toEqual([]);
+        expect(create(page).disabled).toBe(false);
+    });
+    it("has words for what the form itself never lets happen: somebody twice, nobody, a number out of reach", () => {
+        expect(reasonOf(SAMPLE_RULE, { name: "ourteam12", people: ["alice", "bob", "bob"], needed: 1 })).toBe("Somebody is named twice");
+        expect(reasonOf(SAMPLE_RULE, { name: "ourteam12", people: [], needed: 0 })).toBe("Nobody is in it");
+        expect(reasonOf(SAMPLE_RULE, { name: "ourteam12", people: ["alice", "bob"], needed: 3 })).toBe("Approvals needed: 1 to 2");
+        expect(reasonOf(SAMPLE_RULE, { name: "ourteam12", people: ["alice"], needed: 1 })).toBe("");
+        expect(reasonOf(SAMPLE_RULE, { name: "", people: [], needed: 0 })).toBe("");
+    });
+    it("leaves the marks under the field as they are", async () => {
+        const page = await open();
+        page.type("#handle", "danllc");
+        expect([...page.root.querySelectorAll<HTMLElement>("[data-mark]")].map((mark) => [mark.dataset.mark, mark.dataset.met, mark.textContent])).toEqual([["length", "false", "8–24 characters"]]);
     });
 });
 
