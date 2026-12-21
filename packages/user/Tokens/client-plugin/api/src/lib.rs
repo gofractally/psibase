@@ -3954,6 +3954,10 @@ interface! {
         /// the same two addresses as payment <j>: one line for one
         /// movement`); and any line `request_payment` would refuse, in
         /// its words after `payment <k>: ` (lines are counted from 1).
+        /// A memo over 80 bytes or an amount over 40 bytes is refused at
+        /// decoding, without naming the line: the two bounds are
+        /// [`Payment`]'s own, and the arguments are decoded before the
+        /// plugin's code runs (`request_payments: bad arguments: ...`).
         ///
         /// `back`: as for `request_payment`. Another app's plugin, signed
         /// in.

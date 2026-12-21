@@ -481,7 +481,7 @@ fn a_destination_written_as_the_text_of_a_number_is_refused_and_nothing_is_kept(
         assert!(out.iter().all(|e| e.method != "present"));
         assert_eq!(
             (
-                rows(&store, "Asking"),
+                rows(&store, "Asked"),
                 rows(&store, "Approved"),
                 rows(&store, "StandingTo")
             ),
@@ -538,7 +538,7 @@ fn a_payment_request_is_recorded_as_asked_under_an_id_that_cannot_be_guessed() {
     assert_ne!(other, id);
     // The same request asked again while it waits: the same record.
     assert_eq!(recorded(&mut store, "shop", &buy("1.5", "bob")), id);
-    assert_eq!(rows(&store, "Asking"), 2);
+    assert_eq!(rows(&store, "Asked"), 2);
     // It is in the list of what waits, for the wallet's Permissions screen.
     let list: Connection<api::Asking> = psio::from_pssz(
         &asks(
@@ -812,7 +812,7 @@ fn a_plugin_that_sends_for_another_apps_view_asks_for_no_payment() {
     }
     assert_eq!(
         (
-            rows(&store, "Asking"),
+            rows(&store, "Asked"),
             rows(&store, "StandingTo"),
             rows(&store, "Standing"),
             rows(&store, "Approved")
@@ -856,7 +856,7 @@ fn nobody_at_a_terminal_is_not_a_decline_the_request_stays_askable_and_an_approv
         (id.as_str(), "pending", None)
     );
     assert_eq!((r.first_time, r.first_approved), (true, None));
-    assert_eq!((rows(&store, "Asking"), rows(&store, "Approved")), (1, 0));
+    assert_eq!((rows(&store, "Asked"), rows(&store, "Approved")), (1, 0));
     let list: Connection<api::Asking> = psio::from_pssz(
         &asks(
             &mut store,
@@ -880,7 +880,7 @@ fn nobody_at_a_terminal_is_not_a_decline_the_request_stays_askable_and_an_approv
         assert!(!out.iter().any(|e| e.method.starts_with("tx_add")));
     }
     assert_eq!(request(&mut store, &id).unwrap().state, "pending");
-    assert_eq!(rows(&store, "Asking"), 1);
+    assert_eq!(rows(&store, "Asked"), 1);
     // Somebody comes: the user approves that same request in the wallet's view.
     NOBODY_THERE.with(|nobody| nobody.set(false));
     decide(&mut store, &id, true).unwrap();
@@ -929,7 +929,7 @@ fn a_decline_is_for_that_request_only_and_adds_nothing() {
             .any(|e| e.method.starts_with("tx_add") || e.method == "present"),
         "nothing is added, and the user is not brought back"
     );
-    assert_eq!(rows(&store, "Asking"), 0, "heard once: off the record");
+    assert_eq!(rows(&store, "Asked"), 0, "heard once: off the record");
     assert_eq!(rows(&store, "Approved"), 0, "a decline notes no approval");
     // The user repeats the action in the app: a new request.
     assert_ne!(recorded(&mut store, "shop", &buy("1.5", "bob")), id);
@@ -1079,7 +1079,7 @@ fn in_future_gives_a_permission_for_that_app_token_and_destination_with_the_user
         "nobody is asked"
     );
     assert_eq!(
-        rows(&store, "Asking"),
+        rows(&store, "Asked"),
         0,
         "and nothing is recorded as a request"
     );
@@ -1179,7 +1179,7 @@ fn a_request_and_an_approval_nobody_came_back_for_run_out() {
     assert!(!out.iter().any(|e| e.method.starts_with("tx_add")));
     assert_eq!(request(&mut store, &id).unwrap_err(), NO_REQUEST);
     assert_eq!(
-        rows(&store, "Asking"),
+        rows(&store, "Asked"),
         1,
         "the one that ran out left the table"
     );
@@ -1202,7 +1202,7 @@ fn an_app_cannot_fill_the_table() {
         "{said}"
     );
     assert!(!out.iter().any(|e| e.method == "present"));
-    assert_eq!(rows(&store, "Asking"), api::MAX_WAITING);
+    assert_eq!(rows(&store, "Asked"), api::MAX_WAITING);
     // One that waits already is still answered with its own id.
     assert!(ids.contains(&recorded(&mut store, "shop", &buy("3", "bob"))));
     // Another app has its own count.
@@ -1212,7 +1212,7 @@ fn an_app_cannot_fill_the_table() {
     let again = recorded(&mut store, "shop", &buy("9", "bob"));
     assert!(!ids.contains(&again));
     assert_eq!(
-        rows(&store, "Asking"),
+        rows(&store, "Asked"),
         2,
         "the shop's new one, and the bank's (which leaves when the bank next asks)"
     );
@@ -1244,7 +1244,7 @@ fn where_to_return_is_a_path_on_the_askers_own_origin_and_is_given_only_after_th
         );
         assert!(!out.iter().any(|e| e.method == "present"));
     }
-    assert_eq!(rows(&store, "Asking"), 0);
+    assert_eq!(rows(&store, "Asked"), 0);
     let asked = Buy {
         back: "/funds?draft=7",
         ..buy("1.5", "bob")
@@ -1369,7 +1369,7 @@ fn only_the_users_own_tokens_are_asked_for_and_what_cannot_be_paid_is_refused_be
             ..buy("1", "bob")
         },
     );
-    assert_eq!(rows(&store, "Asking"), 0);
+    assert_eq!(rows(&store, "Asked"), 0);
     // What somebody holds FOR the user is the user's: asked for.
     recorded(
         &mut store,
@@ -1458,7 +1458,7 @@ fn an_app_asks_to_bring_home_only_what_it_holds_for_the_user_and_only_to_the_use
             ..home("shop")
         },
     );
-    assert_eq!(rows(&store, "Asking"), 0);
+    assert_eq!(rows(&store, "Asked"), 0);
     // ITS OWN HOLDING, HOME: the user is asked; approved, the wallet adds the transfer out of the holding, once.
     // (What the shop holds for her there, 2.0000, is read at the node: the wallet's tables do not have the row.)
     node_says(
@@ -1972,7 +1972,7 @@ fn a_list_is_one_request_and_one_yes_adds_every_line_in_the_order_given() {
         id,
         "asked again while it waits: the same request"
     );
-    assert_eq!(rows(&store, "Asking"), 1, "one record for the list");
+    assert_eq!(rows(&store, "Asked"), 1, "one record for the list");
     let r = request(&mut store, &id).unwrap();
     assert_eq!(
         (r.asker.as_str(), r.sender.as_str(), r.user.as_str()),
@@ -2092,7 +2092,7 @@ fn a_declined_list_adds_nothing_and_is_heard_once() {
     let (reply, out) = pays_all(&mut store, "shop", &list, "");
     assert_eq!(reply, Ok(false));
     nothing_added(&out);
-    assert_eq!((rows(&store, "Asking"), rows(&store, "Approved")), (0, 0));
+    assert_eq!((rows(&store, "Asked"), rows(&store, "Approved")), (0, 0));
     // Each line asked for by itself afterwards is a request of its own: nothing of the list was approved.
     for one in &list {
         let (reply, out) = pays_all(&mut store, "shop", std::slice::from_ref(one), "");
@@ -2179,7 +2179,7 @@ fn a_list_of_eight_lines_takes_one_of_the_eight_waiting_places() {
     let list: Vec<api::Payment> = names.iter().map(|to| psi("1", to, "")).collect();
     assert_eq!(list.len(), api::MAX_PAYMENTS);
     let id = recorded_all(&mut store, "shop", &list);
-    assert_eq!(rows(&store, "Asking"), 1);
+    assert_eq!(rows(&store, "Asked"), 1);
     assert_eq!(request(&mut store, &id).unwrap().payments.len(), 8);
     // Seven more requests of the app's wait beside it; the ninth is refused.
     for n in 2..=api::MAX_WAITING {
@@ -2189,7 +2189,7 @@ fn a_list_of_eight_lines_takes_one_of_the_eight_waiting_places() {
             &buy(["2", "3", "4", "5", "6", "7", "8"][n - 2], "bob"),
         );
     }
-    assert_eq!(rows(&store, "Asking"), api::MAX_WAITING);
+    assert_eq!(rows(&store, "Asked"), api::MAX_WAITING);
     let (reply, out) = pays_all(
         &mut store,
         "shop",
@@ -2202,7 +2202,7 @@ fn a_list_of_eight_lines_takes_one_of_the_eight_waiting_places() {
         "{said}"
     );
     assert!(!out.iter().any(|e| e.method == "present"));
-    assert_eq!(rows(&store, "Asking"), api::MAX_WAITING);
+    assert_eq!(rows(&store, "Asked"), api::MAX_WAITING);
 }
 
 /// REFUSED WHOLE, IN WORDS, BEFORE ANYTHING IS RECORDED OR ASKED: no
@@ -2262,7 +2262,7 @@ fn a_list_is_refused_whole_in_words_before_anything_is_recorded() {
         );
         assert_eq!(
             (
-                rows(&store, "Asking"),
+                rows(&store, "Asked"),
                 rows(&store, "Approved"),
                 rows(&store, "StandingTo")
             ),
@@ -2304,7 +2304,7 @@ fn a_list_is_refused_whole_in_words_before_anything_is_recorded() {
         Ok(false)
     );
     assert!(!out.iter().any(|e| e.method == "present"));
-    assert_eq!(rows(&store, "Asking"), 0);
+    assert_eq!(rows(&store, "Asked"), 0);
     // WHO ASKS is the broker's stamp: a view, the wallet itself, and a
     // plugin that sends for another app's page ask for nothing.
     for from in [VIEW, "shop/view", "tokens"] {
@@ -2331,7 +2331,7 @@ fn a_list_is_refused_whole_in_words_before_anything_is_recorded() {
             && said.starts_with(&format!("{}: bank may not ", api::NOT_THE_CALLER)),
         "{said}"
     );
-    assert_eq!(rows(&store, "Asking"), 0);
+    assert_eq!(rows(&store, "Asked"), 0);
     // And the list that is good is taken.
     recorded_all(
         &mut store,
@@ -2387,7 +2387,7 @@ fn standing_permissions_answer_for_a_list_only_when_they_cover_every_line() {
         ]
     );
     assert_eq!(
-        rows(&store, "Asking"),
+        rows(&store, "Asked"),
         0,
         "and nothing is recorded as a request"
     );

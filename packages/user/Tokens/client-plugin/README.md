@@ -304,7 +304,7 @@ so it cannot name another origin whatever the network's domain is. In this order
    user's balance, within the limits): counted as `pay` counts, the action added, `true`.
    `to` = the app's own balance is today's permission (`Standing`, shared with `pay`); any
    other destination has its own row (`StandingTo`).
-3. Otherwise a row of `Asking` (`what: payment`, 15 minutes: `PAYMENT_WITHIN`, which also
+3. Otherwise a row of `Asked` (`what: payment`, 15 minutes: `PAYMENT_WITHIN`, which also
    bounds an approval nobody came back for), `host::present("request", id)`, and the failure
    `needs-user: tokens <id>: ...` (the form the broker holds the caller's request for).
    At most 8 waiting per app and user (`MAX_WAITING`): the ninth is refused in words; rows
@@ -345,7 +345,7 @@ is the views' and the hosts' affair; the plugin gives no address.
 
 ### Requests another app made that the user decides
 
-One persistent table (`Asking`, of rows `Asked`), and what a view may show of it and nothing else:
+One persistent table (`Asked`), and what a view may show of it and nothing else:
 
 | Method | Who | What |
 |---|---|---|

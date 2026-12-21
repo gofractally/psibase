@@ -215,10 +215,7 @@ pub struct Asked {
     /// returns after deciding (a payment keeps its own).
     pub back: Option<String>,
 }
-// (The table is `Asking`. Rows a device kept under the older name `Asked`
-// are of the shape a payment had before it was a list of lines: they are
-// not read, by anything. A payment request lives 15 minutes.)
-table!(Asked as "Asking", persistent, String, |row| row.id.clone());
+table!(Asked, persistent, String, |row| row.id.clone());
 
 /// An address as a row keeps it: the chain's text for each part.
 #[derive(Debug, Clone, Default, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]

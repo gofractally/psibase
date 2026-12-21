@@ -7677,8 +7677,9 @@ numbers, memos as written. A list of one line is the same request as that `reque
   `a list of payments names at most 8: this one has <n>`; `payment <k> moves the same token
   between the same two addresses as payment <j>: one line for one movement`; whatever
   `request_payment` refuses a line for, as `payment <k>: <its words>` (lines counted from 1); a
-  memo over 80 bytes or an amount over 40 where the arguments are read (`request_payments: bad
-  arguments: ...`); `back` and the eight waiting requests as `request_payment`. Not yet decided:
+  memo over 80 bytes or an amount over 40 bytes at decoding, in the decoder's words and without
+  naming the line (`request_payments: bad arguments: ...`: the bounds are `Payment`'s own, and
+  the arguments are decoded before the plugin's code runs); `back` and the eight waiting requests as `request_payment`. Not yet decided:
   `needs-user: tokens <id>: Wallet needs your OK: @<sender> wants to move <amount> <token>,
   <amount> <token> and <amount> <token>.`
 - A standing permission is not asked for with a list and not given on one (`decide_standing`: `a
@@ -10862,10 +10863,9 @@ answer.
 
 Source: `packages/user/Tokens/client-plugin/src/state.rs:149`
 
-#### `table.Asking` (row `Asked`) (client plugin constants)
+#### `table.Asked` (row `Asked`) (client plugin constants)
 
-Persistent. Key: `id`. (The table's name is `Asking`: rows a device kept under the older name
-`Asked` have a payment in the shape it had before it was a list of lines, and are not read.) A request another app made that the user decides in the wallet's own
+Persistent. Key: `id`. A request another app made that the user decides in the wallet's own
 view. A view reads it as `Asking` (in a list) or `Requested` (by its id).
 
 | Member | Type | Meaning |

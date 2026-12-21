@@ -160,7 +160,7 @@ does, "That is not given here: you approve this one payment."
 - A line the user cannot cover is marked on the request (`short`), and an
   approval of such a request is refused by the plugin in words.
 - A request's record is ONE shape: `Requested.payments`, one line for
-  `request_payment`. The kept table is `Asking`.
+  `request_payment`.
 
 ### 5. What does not change
 
