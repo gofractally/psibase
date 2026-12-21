@@ -82,7 +82,7 @@ const FAULTS = [
     { name: "a height that changes while the page is held does not start the hold again (counted from the first change)", file: RULE, find: CHANGED, put: "return { ...sheet, height: tall, changedAt: sheet.changedAt !== undefined && now < sheet.changedAt + sheet.holdMs ? sheet.changedAt : now };" },
     { name: "a changed height holds the page and is not given to the sheet", file: RULE, find: CHANGED, put: "return { ...sheet, height: sheet.height ?? tall, changedAt: now };" },
     { name: "the pointer is held and the keys are let through", file: FRAME, find: `${OUT}\n        ${INERT}`, put: 'at.frame.toggleAttribute("inert", !stands.shown || !at.pressable());' },
-    { name: "the keys are left in the page as a hold begins, in a frame that is inert", file: FRAME, find: `        ${OUT}\n`, put: "", unseen: { chromium: "Chromium gives no key to the page of a frame that was made inert while it had them; the unit tests hold this fault" } },
+    { name: "the keys are left in the page as a hold begins, in a frame that is inert", file: FRAME, find: `        ${OUT}\n`, put: "", unseen: "neither Playwright's Chromium nor its WebKit gives a key to the page of a frame that was made inert while it had them (Enter and Space then arrive on the dock's own body); the unit tests hold this fault" },
     { name: "keys a held page took by itself are left in it", file: FRAME, find: MOVED, put: "if (over) return;" },
     { name: "the keys are not given to the page when a hold ends", file: FRAME, find: FREED, put: "if (freed && takes && first) {" },
     { name: "the keys are given back to the page while a later hold lasts", file: FRAME, find: FREED, put: "if ((freed && takes) || (shown && stands.held && at.pressable())) {", unseen: TAKEN_BACK },
