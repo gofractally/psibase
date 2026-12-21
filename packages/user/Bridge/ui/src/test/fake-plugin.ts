@@ -2,7 +2,7 @@
 // test puts there, answers as the plugin does, tells the page when
 // something changed, and writes down every call it was given, so that a
 // test can say what the page asked.
-import type { ClientPluginState } from "@psibase/common-lib";
+import type { ClientPluginError, ClientPluginState } from "@psibase/common-lib";
 
 import {
     type About,
@@ -201,14 +201,13 @@ export class FakePlugin implements BridgePlugin {
         this.calls.push({ method, args: args as Record<string, unknown> });
         const refusal = this.refuse[method];
         if (refusal) {
-            // ANOTHER APP NEEDS THE PERSON: as the library reports it, an error named ClientPluginError whose message
-            // begins "needs-user: " (`needsUser` reads the sentence out of it). No hop is carried. `needs` names the
-            // app only, and only for the library as it is until its `proceed` and the hop are taken out (it knows a
-            // need by that field until then); the library after that reads the name and the message alone.
-            const needs = /^needs-user: ([a-z][a-z0-9-]*) [A-Za-z0-9_-]+: /.exec(refusal);
-            const error = new Error(refusal);
-            if (needs) Object.assign(error, { name: "ClientPluginError", needs: { app: needs[1] } });
-            throw error;
+            // A REFUSED CALL, AS THE LIBRARY GIVES IT TO A PAGE: its failure (`ClientPluginError`: that name, said
+            // by the plugin, the refusal's words) and nothing beside them. Where another app needs the person the
+            // words begin "needs-user: ", and the library's `needsUser` reads the sentence out of them: no field
+            // says so. (Made by its shape, which its type holds to the library's: the class itself loads only
+            // where there is a window, and a test with none takes this file's constants.)
+            const failed: ClientPluginError = Object.assign(new Error(refusal), { name: "ClientPluginError", source: "plugin" as const });
+            throw failed;
         }
         const done = <R>(result: R) => result as Methods[K]["result"];
         const a = args as Record<string, unknown>;
