@@ -1625,8 +1625,13 @@ READS (GraphQL, as today's):
    network as the model's bits (`params::bit`: 1 margin, 2 the price
    band, 32 the exit queue). Asked with every open market; without it
    the market's read fails.
-2. `public { market(id) { surcharge { base quote } } }`: the market's
-   two surcharge pots, in atoms. Null is read as 0 and 0.
+2. `public { market(id) { surchargePot { base quote } } }`: the
+   market's two surcharge pots, in atoms, each as DECIMAL TEXT, as the
+   model's vector asks and answers them (`vector2::finals`). Null is
+   read as 0 and 0. NAME CHANGED (20 Dec): this read was asked as
+   `surcharge { base quote }` here; the vector's name rules, and the
+   old one is asked and answered nowhere. (`Quote.surcharge`, what a
+   trade pays to the pot, is another figure and keeps its name.)
 3. `market.clock { slow time variance sample sum }`: the market's clock
    row. `time` an Int: the chain's time of its last step. `slow`,
    `sample` (signed 64 bits), `variance` (unsigned 128), `sum` (signed
@@ -1756,7 +1761,9 @@ must compare at the same time, or allow that atom.
   events 8, 9, 10, 11, 16, 17 packed from the model's own (`more.events`)
   in the fixed order, event 10 to its account alone; the history lines
   as 18.4 says. It also answers `config.marginOpen` and `built`, which
-  the plugin does not ask.
+  the plugin does not ask. The surcharge pots it answers under the
+  vector's name and in the vector's form (`surchargePot`, decimal
+  text; it answered `surcharge`, numbers, before).
 - NOT REPRODUCED: events 12 and 14; part 3 (forced covers: 7, 13, 15,
   `coverLine`).
 
@@ -1825,6 +1832,16 @@ file compared back after each.
   no time; a move in said to spot; the surcharge pot read as the fee
   pot; event 17 with built for open; event 8 with the sample for the
   average; event 11 with the rate's time for the time.
+  `the_surcharge_pots_are_read_by_the_models_own_vector_query` (the
+  mock is asked the model's own vector query of the pots, word for
+  word, and answers the vector's own answer): red with the pots
+  answered under the old name, as numbers, or changed about. THE
+  PLUGIN'S READ is answered by this mock in every test of the plugin,
+  and the mock refuses a name it does not answer: with the old name
+  back in the plugin's query every test that opens a market is red
+  (`no field surcharge`), and with the answer taken from the old name
+  the pots read as none
+  (`the_picture_folded_event_by_event_is_the_picture_a_reload_reads`).
 - `client-plugin/tests/margin.rs`, each test with faults it was red
   under (a fault that breaks much is named once, where it is most at
   home):

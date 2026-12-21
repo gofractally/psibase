@@ -1442,7 +1442,7 @@ impl MockEx {
             "bestAsk": best(ASK).map(price),
             "minimumAtBid": minimum(BID),
             "minimumAtAsk": minimum(ASK),
-            "surcharge": { "base": m.sx, "quote": m.sy },
+            "surchargePot": { "base": m.sx.to_string(), "quote": m.sy.to_string() },
             "clock": clock,
             "params": params,
             "debts": debts,
