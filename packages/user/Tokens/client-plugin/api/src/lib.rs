@@ -19,6 +19,7 @@ use psibase_client_plugin::{interface, Connection, Page};
 use psio::{GraphqlObject, JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 /// What a live query selects from: the schema the plugin publishes.
+pub mod drawing;
 pub mod live_schema;
 
 /// ONE ADDRESS THE ASKING APP HOLDS FOR THE SIGNED-IN PERSON (a live
@@ -208,6 +209,9 @@ pub struct TokenInfo {
     /// `/proxy/ipfs/ipfs/<the content id's text>`; outside a page it is
     /// at `https://ipfs.<network>/ipfs/<that text>` (the text: `b`, then
     /// the bytes in base32, lower case; `psibase::package_handle_text`).
+    /// AN ICON THAT IS AN SVG DRAWING is not drawn from there (the store
+    /// says no type of a file asked for by its id): a view has it from
+    /// the live field `coins`, checked, and shows it only as an image.
     pub icon: Vec<u8>,
     /// The issuer gave up freezing addresses (it may still unfreeze).
     pub unfreezable: bool,
@@ -2503,6 +2507,60 @@ pub mod own_list {
     pub const NO_MATCH: &str = "No token of yours matches.";
 }
 
+/// A TOKEN'S COIN (gofractally/psibase#2848): what the wallet keeps of
+/// the pictures tokens' issuers registered ([`drawing`]).
+pub mod coins {
+    /// The most pictures the wallet keeps on one device, each by its
+    /// file's content id (so one that is kept is never out of date).
+    /// Past it the one kept longest is given up; it is read again when
+    /// it is next shown after the plugin starts anew.
+    pub const MOST_KEPT: usize = 200;
+}
+
+/// THE FRONT OF ONE TOKEN'S COIN AS A VIEW SHOWS IT (the live field
+/// `coins`): the picture its issuer REGISTERED for it (`setIcon`: a file
+/// of the content store, by its content id). No issuer's code is run or
+/// asked to show a token.
+///
+/// One of three:
+/// - `svg`: the file is a drawing that [`drawing::allowed`] passes. A
+///   VIEW SHOWS IT ONLY AS AN IMAGE (the `src` of an `img`, made of
+///   these bytes), never as markup of its own page, in a box whose size
+///   is the view's own;
+/// - `image`: the file is, or may be, an image of another kind (png,
+///   jpeg, webp): a view shows it as an image from the content store by
+///   the token's `icon`, and its own plain disc if that does not draw;
+/// - neither: a view draws its own plain disc. So for a token with no
+///   picture, for one the person neither accepted nor issues (nothing of
+///   such a token's picture is fetched), and for a file that begins as a
+///   drawing and is not an allowed one: said to nobody as a failure.
+///
+/// A picture is its issuer's, and may look like another token's: a view
+/// says what the token is in its own text beside it. THE BACK of a coin
+/// is the view's own lettered disc of the issuer.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct ShownCoin {
+    /// The token's number.
+    pub token: u32,
+    /// The registered picture where it is an allowed drawing: one whole
+    /// SVG document, at most 16,384 bytes; empty otherwise.
+    pub svg: String,
+    /// The registered picture may be shown as an image from the content
+    /// store, by the token's `icon`. Never with `svg`.
+    pub image: bool,
+}
+
 /// A token as the person's own list shows it ([`TokenList`]): what
 /// [`TokenFigures`] says of it, with the person's own name for it and a
 /// line only for a figure that is not zero.
@@ -3445,10 +3503,14 @@ interface! {
         fn set_history(token: u32, on: bool) -> Receipt;
         /// The token's icon: the `image`'s bytes (in JSON, hex digits; a
         /// terminal view reads a file) and its type `mime`: "image/png",
-        /// "image/jpeg" or "image/webp" (another is `An icon must be
-        /// image/png, image/jpeg or image/webp, not <mime>`). At most 32
-        /// KiB (`An icon may be at most 32 KiB`), and not empty (`The
-        /// icon is empty`). The type is THIS PLUGIN'S RULE; the size is
+        /// "image/jpeg", "image/webp" or "image/svg+xml" (another is `An
+        /// icon is a PNG, JPEG or WebP image or an SVG drawing, not
+        /// <mime>`). At most 32 KiB (`An icon may be at most 32 KiB`),
+        /// and not empty (`The icon is empty`). AN SVG DRAWING is at
+        /// most 16 KiB and is held to the allow list ([`drawing`]): one
+        /// that is not allowed is refused with the rule it breaks
+        /// (`drawing::NOT_AN_ELEMENT` and the others), and nothing is
+        /// stored. The type is THIS PLUGIN'S RULE; the size is
         /// the token service's too, which asks the content store how
         /// large the file is. REFUSED BEFORE ANYTHING IS STORED where
         /// the user is not the token's issuer (`Only a token's issuer

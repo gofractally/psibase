@@ -156,6 +156,12 @@ named! {
         inside: [token, figures],
         text: [token_name, own_name, route, to_claim, status, names],
     }
+    // (A coin: `svg` is a drawing, shown as an image and never read.)
+    ShownCoin {
+        accounts: [],
+        inside: [],
+        text: [svg],
+    }
     Figure {
         accounts: [],
         inside: [],

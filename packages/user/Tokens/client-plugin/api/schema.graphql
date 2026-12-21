@@ -208,6 +208,27 @@ type Query {
   token. It fails with `not-signed-in` if nobody is signed in.
   """
   ownNames(tokens: [Int!]!): [String!]
+  """
+  The front of the coin of each of these tokens (at most 100), in
+  the order given: the picture the token's issuer REGISTERED for it
+  (a file of the content store, by its content id: the token's
+  `icon`). Where the file is an SVG drawing that the wallet's allow
+  list passes, the drawing (`svg`); where it is or may be an image
+  of another kind, the word that a view may show it from the store
+  (`image`); else neither, and a view draws the wallet's own plain
+  disc. A VIEW SHOWS A DRAWING ONLY AS AN IMAGE (the `src` of an
+  `img`), never as markup of its own page, in a box whose size is
+  the view's own; and it says what the token is in its own text
+  beside it: a picture is its issuer's, and may look like another
+  token's. NO ISSUER'S CODE IS RUN OR ASKED. WHOSE PICTURE IS READ:
+  only that of a token the person accepted, or issues; nothing of
+  another token's picture is fetched. A picture is read once and
+  kept on this device by its content id (at most 200), so it is
+  never out of date and never asked for again. The field is
+  answered at once and again when a picture was read. It fails with
+  `not-signed-in` if nobody is signed in.
+  """
+  coins(tokens: [Int!]!): [ShownCoin!]
 }
 
 """
@@ -365,6 +386,9 @@ type TokenInfo {
   `/proxy/ipfs/ipfs/<the content id's text>`; outside a page it is
   at `https://ipfs.<network>/ipfs/<that text>` (the text: `b`, then
   the bytes in base32, lower case; `psibase::package_handle_text`).
+  AN ICON THAT IS AN SVG DRAWING is not drawn from there (the store
+  says no type of a file asked for by its id): a view has it from
+  the live field `coins`, checked, and shows it only as an image.
   """
   icon: [Int!]!
   "The issuer gave up freezing addresses (it may still unfreeze)."
@@ -1523,4 +1547,42 @@ type ListedToken {
   status: String!
   "The accounts written `@name` in `to_claim`."
   names: [String!]!
+}
+
+"""
+THE FRONT OF ONE TOKEN'S COIN AS A VIEW SHOWS IT (the live field
+`coins`): the picture its issuer REGISTERED for it (`setIcon`: a file
+of the content store, by its content id). No issuer's code is run or
+asked to show a token.
+
+One of three:
+- `svg`: the file is a drawing that [`drawing::allowed`] passes. A
+  VIEW SHOWS IT ONLY AS AN IMAGE (the `src` of an `img`, made of
+  these bytes), never as markup of its own page, in a box whose size
+  is the view's own;
+- `image`: the file is, or may be, an image of another kind (png,
+  jpeg, webp): a view shows it as an image from the content store by
+  the token's `icon`, and its own plain disc if that does not draw;
+- neither: a view draws its own plain disc. So for a token with no
+  picture, for one the person neither accepted nor issues (nothing of
+  such a token's picture is fetched), and for a file that begins as a
+  drawing and is not an allowed one: said to nobody as a failure.
+
+A picture is its issuer's, and may look like another token's: a view
+says what the token is in its own text beside it. THE BACK of a coin
+is the view's own lettered disc of the issuer.
+"""
+type ShownCoin {
+  "The token's number."
+  token: Int!
+  """
+  The registered picture where it is an allowed drawing: one whole
+  SVG document, at most 16,384 bytes; empty otherwise.
+  """
+  svg: String!
+  """
+  The registered picture may be shown as an image from the content
+  store, by the token's `icon`. Never with `svg`.
+  """
+  image: Boolean!
 }
