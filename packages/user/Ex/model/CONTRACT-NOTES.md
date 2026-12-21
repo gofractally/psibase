@@ -8536,7 +8536,7 @@ machine's absolute path comes back empty.
 
 ## 20 Dec, 18:25: (e) THE MARKET'S SHORT NAMES, BUILT in the model, exactly the declared shapes
 
-WHAT IS BUILT (the shapes of the section "20 Dec, 18:16", none changed):
+WHAT IS BUILT (the shapes of the section "20 Dec, 18:17" above, none changed):
 - `Action::CreateMarket` has `base_name` and `quote_name` as its last two fields; in a
   step's `args` the keys `baseName` and `quoteName` may be absent (the older caller) or
   `null`, both read as the empty text; `action_json` writes a key only for a name given.
