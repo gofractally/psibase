@@ -88,13 +88,13 @@ export const PersonRow = ({
 );
 
 /** THE ROW THAT OPENS THE SEARCH FOR PEOPLE: a "+" where a face would be. */
-export const AddRow = ({ open, disabled, onPress, testid }: { open: boolean; disabled?: boolean; onPress: () => void; testid: string }) => (
+export const AddRow = ({ open, disabled, onPress, testid, words = "Add people" }: { open: boolean; disabled?: boolean; onPress: () => void; testid: string; words?: string }) => (
     <li>
         <button type="button" className="person add-row" data-testid={testid} aria-expanded={open} disabled={disabled} onClick={onPress}>
             <span className="add-plus" aria-hidden>
                 <Plus />
             </span>
-            <span className="person-name">Add people</span>
+            <span className="person-name">{words}</span>
         </button>
     </li>
 );

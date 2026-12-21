@@ -20,7 +20,9 @@ import { LIST_PAGE, THREAD_MAX, THREAD_PAGE } from "@/hooks/use-chat";
 import { type Vault, vaultSeedStore } from "@/identity";
 import { ATTACHMENT_CAP } from "@/lib/attachments";
 import type { CallLine, ConvInfo, Hex } from "@/plugin";
+import { MockRooms } from "@/mock/rooms-mock";
 import type { ListName, ListPage, Live, Place, ThreadPage } from "@/reads";
+import type { Rooms } from "@/rooms";
 import type { CallMedia, Rtc } from "@/rtc/types";
 import { DAY, FakePlugin, NOON, hex16, pictureHash, worded } from "@/test/fake-plugin";
 import { unanswered } from "@/test/unanswered";
@@ -107,7 +109,7 @@ const wait = (ms: number) => act(async () => { await new Promise((done) => setTi
 
 type Shown = { vault: FakeVault; pressed: string[]; setMedia: (call: Hex, patch: Partial<CallMedia>) => void; routed: (account: string, route: "direct" | "relayed") => void};
 /** `setup: false`: the first screen of an account that has no chat key is left as it is (its one button is not pressed). */
-const show = async (plugin: FakePlugin, path = "/", more: { vault?: FakeVault; setup?: boolean } = {}): Promise<Shown> => {
+const show = async (plugin: FakePlugin, path = "/", more: { vault?: FakeVault; setup?: boolean; rooms?: Rooms } = {}): Promise<Shown> => {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -116,7 +118,7 @@ const show = async (plugin: FakePlugin, path = "/", more: { vault?: FakeVault; s
     const { rtc, pressed, set, routed } = fakeRtc(plugin);
     const stores = new Map<string, ReturnType<typeof vaultSeedStore>>();
     const seeds = (user: string) => stores.get(user) ?? stores.set(user, vaultSeedStore(plugin, vault, user)).get(user)!;
-    await act(async () => root.render(<App plugin={plugin} reads={plugin} rtc={rtc} router={router} seeds={seeds} onProceed={() => undefined} />));
+    await act(async () => root.render(<App plugin={plugin} reads={plugin} rtc={rtc} router={router} seeds={seeds} onProceed={() => undefined} rooms={more.rooms} />));
     await settle();
     if (more.setup !== false && find("gate-setup")) await press(button("Set up Chat"));
     return { vault, pressed, setMedia: set, routed };
@@ -2139,10 +2141,10 @@ describe("every field that takes text", () => {
             expect(text, file).not.toMatch(/contentEditable/);
         }
         expect(found).toEqual([]);
-        // And the shared ones themselves: three, each with what tells a manager it is nobody's sign-in.
+        // And the shared ones themselves: six (three of them a public room's: a search of a list, a handle, what a room is for), each with what tells a manager it is nobody's sign-in.
         const fields = fs.readFileSync(path.join(src, "components/fields.tsx"), "utf8");
-        expect(Array.from(fields.matchAll(/^\s*(?:return )?<(input|textarea)\b/gm), (m) => m[1])).toEqual(["input", "input", "textarea"]);
-        expect(fields.match(/\{\.\.\.QUIET\}/g)).toHaveLength(3);
+        expect(Array.from(fields.matchAll(/^\s*(?:return )?<(input|textarea)\b/gm), (m) => m[1])).toEqual(["input", "input", "input", "input", "textarea", "textarea"]);
+        expect(fields.match(/\{\.\.\.QUIET\}/g)).toHaveLength(6);
     });
 
     it("says nothing a password manager reads as a sign-in's, on every screen that has one", async () => {
@@ -2433,6 +2435,33 @@ describe("what somebody else wrote and cannot be drawn", () => {
         await show(new Odd("alice").ready());
         expect([text(find("broken")?.querySelector('[role="alert"]') ?? null), find("shell")]).toEqual(["Something went wrong.", null]);
         expect(text()).not.toContain("Unexpected Application Error");
+    });
+});
+
+describe("public rooms", () => {
+    it("are no part of a page that was given none: no way to one, no search of them, and a room's addresses are ones it does not know", async () => {
+        const plugin = talking();
+        await show(plugin);
+        // (The list is the page's own, as it was: its rows, and nothing of a room.)
+        expect(rowsOf().length).toBeGreaterThan(0);
+        expect([find("nav-rooms"), find("nav-new-room"), find("list-search")]).toEqual([null, null, null]);
+        // (And the empty pane says how messages are kept, as it did: here it is true of everything in the list.)
+        expect(text(find("nothing"))).toContain("Messages are sealed on this device to the chat keys of the people in the conversation. No node can read them.");
+        for (const address of ["/rooms", "/new-room", "/r/travel", "/r/travel/info"]) {
+            await go(address);
+            expect([address, !!find("nothing"), find("broken"), find("room"), find("room-info"), find("find-rooms"), find("new-room")]).toEqual([address, true, null, null, null, null, null]);
+        }
+        narrow = true;
+        await act(async () => root.unmount());
+        await show(talking());
+        expect([find("nav-rooms"), find("nav-new-room"), all("nav-new").length]).toEqual([null, null, 1]);
+    });
+
+    it("are not said to be sealed: where the list has public rooms, the empty pane says nothing of how messages are kept", async () => {
+        const plugin = talking();
+        await show(plugin, "/", { rooms: new MockRooms(plugin.me, NOON, false) });
+        expect(all("room-row").length).toBeGreaterThan(0);
+        expect(text(find("nothing"))).toBe("Choose a conversation, or start a new one.");
     });
 });
 

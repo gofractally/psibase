@@ -28,6 +28,9 @@ export const dayName = (ms: number, now = Date.now()): string => {
     return d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
 };
 
+/** "3 December 2026"; "": no moment. */
+export const dateName = (ms: number): string => (isMoment(ms) ? new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }) : "");
+
 /** "14:05"; "": no moment. */
 export const clock = (ms: number): string => (isMoment(ms) ? new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : "");
 

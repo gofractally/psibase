@@ -1,5 +1,5 @@
-// WHERE A GROUP'S PICTURE IS CHOSEN: the New group form and the group's
-// sheet, at the top and in the middle. The round picture is the button
+// WHERE A GROUP'S PICTURE IS CHOSEN (and a public room's: `of`): the New
+// group form and the group's sheet, at the top and in the middle. The round picture is the button
 // (and there is one in words under it); what is picked is made small on
 // this device first
 // (lib/group-picture.ts: a 128 px square, up to 8 KB), and only that
@@ -16,6 +16,8 @@ export const PictureChooser = ({
     shown,
     placeholder,
     busy = false,
+    of = "group",
+    cap = PICTURE_WORDS,
     onPick,
     onRemove,
 }: {
@@ -24,6 +26,10 @@ export const PictureChooser = ({
     /** What is drawn where there is none (the generated one, or an empty round). */
     placeholder: ReactNode;
     busy?: boolean;
+    /** Whose picture it is, as the buttons say it to a screen reader. */
+    of?: string;
+    /** What is said under the buttons of how the picture is kept ("": nothing). */
+    cap?: string;
     onPick: (picture: SmallPicture) => void | Promise<void>;
     /** null: there is nothing to remove, or it is not this person's to. */
     onRemove: (() => void) | null;
@@ -44,7 +50,7 @@ export const PictureChooser = ({
     };
     return (
         <div className="picture-chooser" data-testid="picture-chooser">
-            <button type="button" className="picture-btn" data-testid="picture-pick" aria-label={shown ? "Change the group’s picture" : "Choose a picture for the group"} disabled={off} onClick={open}>
+            <button type="button" className="picture-btn" data-testid="picture-pick" aria-label={shown ? `Change the ${of}’s picture` : `Choose a picture for the ${of}`} disabled={off} onClick={open}>
                 {shown ? <img src={shown} alt="" width={PICTURE_SHOWN} height={PICTURE_SHOWN} className="face group-face" data-testid="picture-preview" /> : placeholder}
                 <span className="picture-badge" aria-hidden>
                     <Camera />
@@ -72,9 +78,11 @@ export const PictureChooser = ({
                         </button>
                     )}
                 </span>
-                <small className="muted" data-testid="picture-cap">
-                    {PICTURE_WORDS}
-                </small>
+                {cap && (
+                    <small className="muted" data-testid="picture-cap">
+                        {cap}
+                    </small>
+                )}
                 {error && (
                     <p role="alert" className="error" data-testid="picture-error">
                         {error}

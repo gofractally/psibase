@@ -87,6 +87,30 @@ export const LineField = forwardRef<HTMLInputElement, Omit<ComponentPropsWithout
 });
 LineField.displayName = "LineField";
 
+/**
+ * A SEARCH OF WHAT A LIST HOLDS (the conversations, public rooms, a room's members): a search field and nothing
+ * more; what it finds is drawn under it as the list it is.
+ */
+export const FindField = forwardRef<HTMLInputElement, Omit<ComponentPropsWithoutRef<"input">, Own> & { words: string }>(({ words, ...rest }, ref) => {
+    said("search", words);
+    return <input {...rest} {...QUIET} ref={ref} type="search" aria-label={words} placeholder={words} autoCorrect="off" autoCapitalize="none" spellCheck={false} enterKeyHint="search" data-field="find" />;
+});
+FindField.displayName = "FindField";
+
+/** A ROOM'S HANDLE as it is typed: never corrected or capitalised by the device (the page makes it lower case itself). */
+export const HandleField = forwardRef<HTMLInputElement, Omit<ComponentPropsWithoutRef<"input">, Own> & { words: string }>(({ words, ...rest }, ref) => {
+    said("handle", words);
+    return <input {...rest} {...QUIET} ref={ref} type="text" aria-label={words} placeholder={words} autoCorrect="off" autoCapitalize="none" spellCheck={false} enterKeyHint="done" data-field="handle" />;
+});
+HandleField.displayName = "HandleField";
+
+/** A FEW LINES a person says of a thing of theirs (what a room is for). */
+export const AboutField = forwardRef<HTMLTextAreaElement, Omit<ComponentPropsWithoutRef<"textarea">, Own> & { words: string }>(({ words, ...rest }, ref) => {
+    said("text", words);
+    return <textarea {...rest} {...QUIET} ref={ref} aria-label={words} placeholder={words} data-field="about" />;
+});
+AboutField.displayName = "AboutField";
+
 /** WHAT IS WRITTEN TO SOMEBODY: a message. Spelt and corrected as the person's device does. */
 export const MessageField = forwardRef<HTMLTextAreaElement, Omit<ComponentPropsWithoutRef<"textarea">, Own> & { words: string }>(({ words, ...rest }, ref) => {
     said("message", words);

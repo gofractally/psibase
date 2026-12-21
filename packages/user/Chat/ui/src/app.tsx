@@ -16,9 +16,13 @@ import { ConversationPage, Opened } from "@/pages/conversation";
 import { Gate, Starting } from "@/pages/gate";
 import { InfoPage } from "@/pages/info";
 import { NewGroup, NewMessage } from "@/pages/new";
+import { RoomPage, RoomsOnly } from "@/pages/room";
+import { RoomInfoPage } from "@/pages/room-info";
+import { FindRooms, NewRoom } from "@/pages/rooms";
 import { Broken, Nothing, Shell } from "@/pages/shell";
 import type { ChatPlugin } from "@/plugin";
 import type { ChatReads, Live, Standing } from "@/reads";
+import type { Rooms } from "@/rooms";
 import type { Rtc } from "@/rtc/types";
 
 /** The addresses: `/` the list (and, wide, the list beside what is open), a conversation, its sheet, the two "new". */
@@ -45,6 +49,17 @@ export const routes: RouteObject[] = [
                             { path: "info", element: <InfoPage /> },
                         ],
                     },
+                    {
+                        // PUBLIC ROOMS: drawn only where the page was given rooms; to the page a node serves these
+                        // are addresses it does not know.
+                        element: <RoomsOnly />,
+                        children: [
+                            { path: "rooms", element: <FindRooms /> },
+                            { path: "new-room", element: <NewRoom /> },
+                            { path: "r/:handle", element: <RoomPage /> },
+                            { path: "r/:handle/info", element: <RoomInfoPage /> },
+                        ],
+                    },
                     { path: "*", element: <Nothing /> },
                 ],
             },
@@ -64,6 +79,8 @@ export type AppProps = {
     seeds: (account: string) => SeedStore;
     /** The person pressed the one button of a request another app must decide (common-lib `proceed`). */
     onProceed: (hop: string) => void;
+    /** Public rooms (./rooms.ts). Only the page on made-up data is given any: the page a node serves draws none. */
+    rooms?: Rooms;
 };
 
 /** Why what is shown may be behind, for the mark that says so (pages/shell.tsx); "": the plugin says it is current. */
@@ -91,7 +108,7 @@ const Knocks = ({ from }: { from: string[] }) => {
     );
 };
 
-export const App = ({ plugin, reads, rtc, router, seeds, onProceed }: AppProps) => {
+export const App = ({ plugin, reads, rtc, router, seeds, onProceed, rooms }: AppProps) => {
     const [state, setState] = useState<ClientPluginState>(() => plugin.state());
     useEffect(() => plugin.onState(setState), [plugin]);
     /** Signed in: the account; nobody: ""; not known yet: undefined. */
@@ -207,7 +224,7 @@ export const App = ({ plugin, reads, rtc, router, seeds, onProceed }: AppProps) 
         );
     return (
         // (Everything below is drawn again from nothing for another account or session: what was read is void.)
-        <ChatProvider key={`${user}.${state.session}`} plugin={plugin} reads={reads} user={user} rtc={rtc} behind={behindOf(state)} owed={stands?.pending ?? 0} proceed={onProceed}>
+        <ChatProvider key={`${user}.${state.session}`} plugin={plugin} reads={reads} user={user} rtc={rtc} behind={behindOf(state)} owed={stands?.pending ?? 0} proceed={onProceed} rooms={rooms ?? null}>
             <RouterProvider router={router} />
         </ChatProvider>
     );
