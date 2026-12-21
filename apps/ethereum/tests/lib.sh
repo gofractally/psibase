@@ -90,6 +90,16 @@ relay_update() {
         submit "$W/b-update-$1.json"
 }
 
+# THE WALLET'S ETHEREUM: the development node (offchain/devnode, A TEST
+# TOOL: an Ethereum in memory, chain 1337, never for anything of value).
+# walk.sh builds it and makes its faucet's key, a TEST key that is never
+# printed and is removed when the walk ends; browser.mjs starts the node
+# and leaves the line it said in devnode.json (its port among it); side.sh's
+# give-eth and give-coins are its faucet.
+DEVNODE=$APP_DIR/offchain/fixtures/target/release/eth-devnode
+FAUCET_KEY=$W/faucet.key
+devnode_port() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["port"])' "$W/devnode.json"; }
+
 # WHAT A CLIENT READS OF IT: the deployed query service (eth+1), asked at
 # the bridge's own host what the bridge's client plugin asks, in the
 # plugin's own words (client-plugin/src/queries.rs): what is everybody's,

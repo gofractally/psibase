@@ -17,7 +17,8 @@
 //
 //   `besideThePage`, LATE, with the app's page open in Home:
 //   2. `clpsi open eth --headless` is dumped: it says who is signed in, and what is in the vault and what is
-//      locked are the page's own figures;
+//      locked are the page's own figures; and of the account's own Ethereum wallet it says its ONE LINE, in the
+//      plugin's words: a terminal has no vault, so the addresses and coins are in the browser;
 //   3. THE TERMINAL TO THE PAGE: a withdrawal is asked for in the terminal view (3, w, the address, the amount);
 //      the open page, with nothing pressed in it and not loaded anew, shows the row and what is locked;
 //   4. THE PAGE TO THE TERMINAL: with the terminal view open on its first screen (dumped each second, NO KEY SENT
@@ -38,6 +39,8 @@ import path from "node:path";
 
 const T = 60000;
 const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
+/** The terminal view's one line of the account's own Ethereum wallet: the plugin's words for a client with no vault. */
+const NO_VAULT = "A terminal has no vault: your own Ethereum addresses and coins are in the browser.";
 const SCREEN = ["--headless", "--size", "120x34"];
 /** The screens a headless run wrote, one for each `dump`. */
 const dumps = (out) => out.split("----\n").slice(0, -1);
@@ -154,13 +157,17 @@ export const signedIn = async (w) => {
 export const besideThePage = async (t, w) => {
     const { a, step, check, name } = w;
     let lockedBefore;
-    await step(a, `clpsi open eth draws what the page shows: signed in as ${name}, and what is in the vault and what is locked are the page's own figures`, async () => {
+    await step(a, `clpsi open eth draws what the page shows: signed in as ${name}, and what is in the vault and what is locked are the page's own figures; of her own Ethereum wallet it says one line, in the plugin's words: "${NO_VAULT}"`, async () => {
         // (Its vault is unlocked as at the start, whatever time has passed.)
         await t.run(["vault", "unlock", "--password-stdin"], t.password + "\n");
-        const shown = await t.view("until:Signed_in_as until:In_the_vault dump");
+        const shown = await t.view("until:Signed_in_as until:In_the_vault until:A_terminal_has_no_vault dump");
         const screen = dumps(shown.out)[0];
         check(shown.code === 0 && screen, `clpsi open eth ended with ${shown.code}: ${words(shown.out + shown.err).slice(-500)}`);
         check(words(screen).includes(`Signed in as ${name}`), `the terminal's screen: ${words(screen).slice(0, 400)}`);
+        // FAULT CAUGHT: the terminal view saying nothing of the wallet (a person would look for their coins there),
+        // or the plugin taking a client that has no vault call for a vault that is locked or could not be asked.
+        const line = screen.split("\n").filter((row) => row.includes("A terminal has no vault"));
+        check(line.length === 1 && words(line[0]).includes(NO_VAULT), `of the wallet the terminal's screen says: ${JSON.stringify(line.map(words))}`);
         const page = { reserve: Number(await w.said("reserve")), locked: Number(await w.said("locked")) };
         const term = { reserve: figure(screen, "In the vault"), locked: figure(screen, "Locked") };
         check(term.reserve === page.reserve && term.locked === page.locked, `the terminal says ${JSON.stringify(term)}; the page says ${JSON.stringify(page)}`);

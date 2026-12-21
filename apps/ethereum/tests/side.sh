@@ -24,6 +24,8 @@
 #   side.sh complete            the publisher proves the vault's BatchExecuted event
 #   side.sh settled             CHECK: 200000 units in the vault and issued, nothing locked
 #   side.sh complete-again      CHECK: the same execution proven again is refused
+#   side.sh give-eth ADDRESS WEI            the development Ethereum node's faucet sends ADDRESS that many wei
+#   side.sh give-coins COIN ADDRESS UNITS   and that many of the smallest units of the test coin at COIN
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 exec 2>> "$LOGS/walk-steps.log"
@@ -148,6 +150,13 @@ settled)
 complete-again)
     { ! submit "$W/b-complete.json" >&2 && grep -q "ETH batch already completed" "$LOGS/walk-steps.log"; } || exit 1
     ok
+    ;;
+give-eth)
+    # (The development node's own line: the block it put the transfer in, and its hash.)
+    "$DEVNODE" give-eth --port "$(devnode_port)" --key-file "$FAUCET_KEY" "${2:?}" "${3:?}" || exit 1
+    ;;
+give-coins)
+    "$DEVNODE" give-coins --port "$(devnode_port)" --key-file "$FAUCET_KEY" "${2:?}" "${3:?}" "${4:?}" || exit 1
     ;;
 *) echo "side.sh: unknown step '${1:-}'" >&2; exit 2 ;;
 esac

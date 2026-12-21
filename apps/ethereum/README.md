@@ -48,9 +48,11 @@ apps/ethereum/
   tools/              page-queries.mjs (prepares the page's queries), app-folder.mjs (lays out ethereum.app/)
   tests/              the first-time walk on a real chain (the fourth of tools/check-app's checks)
     walk.sh             the set-up, from the command line; then the two below
-    browser.mjs         a person in a browser: the page in Home's frame, the money flow watched on it
+    browser.mjs         a person in a browser: the page in Home's frame, the money flow watched on it;
+                        then her own Ethereum wallet, against the development node behind an https front
     terminal.mjs        `clpsi open eth` beside the open page, as the same account
-    side.sh, lib.sh     everybody else, one step at a time, and the command line's own checks
+    side.sh, lib.sh     everybody else, one step at a time, and the command line's own checks;
+                        the development node's faucet
   build.sh            ./build.sh makes ethereum.app/; ./build.sh test
 ```
 
@@ -64,7 +66,7 @@ the tool that prepares its queries).
 
 ```sh
 ./build.sh                        # everything, then ethereum.app/
-./build.sh test                   # the rules (2), the test evidence (16), the plugin (24), the page (56), the terminal view (7), 5 tests on a simulated chain
+./build.sh test                   # the rules (2), the test evidence (19), the development node (14), the plugin (55), the page (92), the terminal view (8), 5 tests on a simulated chain
 ./build.sh fixtures               # writes the Ethereum test evidence again (see below)
 ./build.sh devnode                # builds the development Ethereum node, a TEST TOOL (see below)
 ../../tools/check-app ethereum    # the four checks; deploys signing and eth-relay first
@@ -683,7 +685,43 @@ which starts and stops its own node on a free port.
   move out asked in the terminal shows on the page, its Cancel pressed
   on the page shows in the terminal); and the app's own address typed
   as a tab, which ends in Home. The walk's headers say what is held at
-  each step. NOT RUN: Safari, or any WebKit (in Playwright's WebKit the
+  each step.
+  **Her own Ethereum wallet is walked in the same page**, after the
+  bridge's flow: the app opens on the Wallet with her address from her
+  vault and no passkey prompt; Settings names no built-in node for chain
+  1337, refuses plain http in the plugin's words, and takes her own; the
+  Wallet reads it when she opens the screen; the faucet gives her 2 ETH
+  and both test coins, and for 72 seconds with the page open and nothing
+  pressed the node's front sees no request and the page does not change;
+  Read again shows the ETH; each coin is added by its contract, with what
+  the contract says of itself in quotes before it is added; ETH and each
+  coin are sent with the quote first, each row "sent" at once and "in
+  block N" after a read; the node itself, asked directly, holds what the
+  page says to the last wei; the Wallet, Receive, Send, Add a token and
+  Settings at 390 wide and dark; a host she never allowed is said to be
+  not allowed (and the front sees no request for it), a node that
+  stopped is said to be not answering, and neither loses what was read;
+  "Show the recovery phrase" opens a tab of its own at the vault's page
+  (the walk stops that tab's request: no phrase is shown or read); the
+  terminal view says its one line of the wallet; and at the end her
+  address is the one the walk makes, by its own Keccak-256, of her
+  vault's public key at m/44'/60'/0'/0/0.
+  WHAT PLAYS ETHEREUM THERE: the development node (below), behind an
+  https front the walk starts, with a certificate of the developer CA,
+  at `outside.<the network's name>:<a free port>`. NOT
+  `outside.localhost`: the walk's browser (Home's e2e `lib.mjs`) looks up
+  no name outside the network's. The host is put on her list of outside
+  hosts from the client's own frame, since this tree's page library has
+  no question for Home to ask (the page says "This network cannot ask
+  yet." and the walk holds that). The browser accepts the front's
+  certificate only where the machine trusts the developer CA.
+  NOT RUN of the wallet: Home's question about a host; a locked vault,
+  or none on the device (the link to the client's sign-in page); the
+  vault's own page past the tab opened for it, and bringing a phrase in;
+  a second address; a node built in for a network (Ethereum's own and
+  Sepolia's servers were never asked, by a test or by the walk); a send
+  that fails in its block.
+  NOT RUN: Safari, or any WebKit (in Playwright's WebKit the
   network's own sign-up with a secret key did not end in Home on the
   walk's chain, so the walk stops at its first step there); the wallet's
   question when a withdrawal asks for more than the bridge holds for the
@@ -694,8 +732,10 @@ which starts and stops its own node on a free port.
   the page's and the terminal view's own tests stay behind a played host
   (the node, the wallet's and the relay's plugins are the tests'; for
   the page, the plugin's answers are its own bytes, played).
-- **The vault and an Ethereum node are outside programs.** The walk has no
-  Ethereum node: it uses the test chain's blocks and proofs (above) and a
-  TEST beacon chain.
+- **The vault and an Ethereum node are outside programs.** For the bridge
+  the walk has no Ethereum node: it uses the test chain's blocks and
+  proofs (above) and a TEST beacon chain. For the wallet its Ethereum is
+  the development node, which knows nothing of the bridge's vault: the
+  two share the chain id (1337) and nothing else.
 - **Not launch-ready**: no live vault, no independent providers, no keeper;
   a mainnet launch needs an audit of the vault and of the proof binding.
