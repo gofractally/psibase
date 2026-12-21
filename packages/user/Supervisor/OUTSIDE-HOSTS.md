@@ -224,6 +224,26 @@ of files the dock still writes no port: that is the rule of Home's question abou
 such a host, not of this list.) No exception for development: no `http` host, no map
 of ports. (Safari, where the list is per top-level site: not looked at for this.)
 
+**Several hosts, asked once.** An app that needs several servers at once asks the
+dock for them together (`dock.hosts.allowList`, one to eight hosts), and the dock
+puts ONE question: a sheet with a row and a tick for each host it may ask about
+(Home `ui/src/hosts-list-core.ts`). Nothing of that is new here. On "Allow" the dock
+sends one `outside-add` for each ticked host, one after the other, each in the form
+above with how long the sheet was up; each is checked by itself, and each line is
+kept, listed and removed by itself. The 16 hosts of an (app, via) are counted at each
+add: a host whose add is refused is answered no to the app, and the others stand. A
+host that was not ticked is kept as "Don't allow" in the dock's own settings, as for
+the question about one host, and sends nothing; a sheet that is closed sends nothing
+and keeps nothing.
+
+**After an answer the dock asks nothing for a moment.** A browser goes on counting a
+press as the person's for about five seconds, and the press the dock reads is its own
+page's: the press on its own "Allow", "Don't allow" or close would count for the
+next question. So for 5.5 s after any answer (`ANSWER_HOLD_MS`, Home
+`ui/src/hosts-core.ts`, read by the question about one host and about a list alike)
+an ask from any app is answered as one made with no press is: no question, and yes
+only for a host that has its line already.
+
 Tests: `ui/src/host/outside-dock.test.ts` (the checks, on the store's in-memory form,
 and that `outsideIfAllowed` goes by a line so added). NOT tested: the wiring in
 `host/frame.ts` and `host-entry.ts` in a browser (real windows, IndexedDB, the dock's
