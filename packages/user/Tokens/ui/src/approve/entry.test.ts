@@ -1,14 +1,15 @@
-// THE WALLET'S QUESTION SHEET IS USED IN HOME, NEVER AT ITS OWN ADDRESS (gofractally/psibase#2892): what the sheet's
-// entry DOES, played.
+// THE WALLET'S QUESTION SHEET IS SHOWN BY HOME, AND IS NOT A PLACE IN THE WALLET (gofractally/psibase#2892): what the
+// sheet's entry DOES, played.
 //
 // approve/main.ts is loaded here as a browser loads it, with everything it imports, into a window that is played: as
 // the top of a tab at the Wallet's own address, and in a frame of Home's page. The played window keeps every call
 // made on it, on its document, on its history and on its place, in order, so "nothing" below means nothing: the list
-// is whole. At its own address the sheet sends the tab to Home at the same place and that is all it does; in Home's
-// frame it starts.
+// is whole. At the top of a tab the sheet starts nothing and sends the tab to the Wallet's FRONT PAGE in Home, with
+// nothing of the request in the address, and that is all it does; in a frame it starts. (Every app's sheet ends this
+// one way: its own address handed on, Home would open it in the app's own frame for a request nobody is asking.)
 //
 // `@psibase/common-lib` is NOT played: it is the library's own source, loaded afresh into each window, so the
-// `onlyInHome` that decides here is the one in the build. The ways a page asks anything of anyone (`fetch`, a socket,
+// address the tab is sent to is the one the build makes. The ways a page asks anything of anyone (`fetch`, a socket,
 // a worker, a channel) are each kept, and none answers. What the sheet does once it has started (what it asks of the
 // plugin and draws of an answer) is main.test.ts's to hold.
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -123,9 +124,9 @@ const LOAD_MS = 60_000;
 const THE_LOOK = "document.documentElement";
 
 describe("the Wallet's question sheet (approve.html), opened", { timeout: LOAD_MS }, () => {
-    it("at its own address, as the top of a tab: hands the tab to Home at the same place, and does nothing more", async () => {
+    it("at the top of a tab: the tab goes to the Wallet's front page in Home, with nothing of the request, and nothing more is done", async () => {
         const played = play("https://tokens.psibase.example:8080/approve.html?request=7&user=alice#asked");
-        expect(await load(played)).toEqual([THE_LOOK, "location.replace(https://home.psibase.example:8080/@tokens/approve.html?request=7&user=alice#asked)"]);
+        expect(await load(played)).toEqual([THE_LOOK, "location.replace(https://home.psibase.example:8080/@tokens/)"]);
         // (Said again by kind, for whoever reads a failure: no element of the sheet looked up, nothing listened for,
         // no plugin made, the tab's history not written, nobody asked.)
         expect(played.did.filter((what) => /getElementById|addEventListener|history\.|postMessage|fetch|Socket|Worker|Channel|XMLHttp|EventSource|open\(/.test(what))).toEqual([]);
@@ -145,10 +146,8 @@ describe("the Wallet's question sheet (approve.html), opened", { timeout: LOAD_M
         expect(did).toContain("window.addEventListener(pageshow, function)");
     });
 
-    it("on a host with no network above it (a developer's own server): there is no Home for it, and it starts", async () => {
+    it("at the top of a tab on a host with no network above it (a developer's own server): there is no Home to go to, and it starts nothing", async () => {
         const played = play("http://localhost:5173/approve.html?request=7&user=alice");
-        const did = await load(played);
-        expect(did.filter((what) => what.startsWith("location."))).toEqual([]);
-        expect(did).toContain("window.addEventListener(pageshow, function)");
+        expect(await load(played)).toEqual([THE_LOOK]);
     });
 });

@@ -21,8 +21,9 @@ const lib = vi.hoisted(() => ({
     asked: [] as string[],
 }));
 
-// (The page is played as a frame of Home's, where it stays: `onlyInHome` answers false. That it hands the tab to Home
-// at the top of a tab, and starts nothing there, is entry.test.ts, with the library's own `onlyInHome`.)
+// (The sheet starts only in a frame, and is played as one here: see `window` below. What it does at the top of a tab,
+// which is to start nothing and send the tab to the Wallet's front page in Home, is entry.test.ts, with the library's
+// own source.)
 vi.mock("@psibase/common-lib", () => {
     const state = { status: "ready", user: "alice" };
     const call = (method: string) => {
@@ -30,7 +31,8 @@ vi.mock("@psibase/common-lib", () => {
         return Promise.reject(new Error("no call is expected"));
     };
     return {
-        onlyInHome: () => false,
+        dockOrigin: () => "https://home.psibase.example",
+        appAddressInDock: () => "https://home.psibase.example/@tokens/",
         clientPlugin: () => ({
             state: () => state,
             onState: (handler: (s: typeof state) => void) => (handler(state), () => {}),
@@ -171,6 +173,8 @@ beforeEach(() => {
         addEventListener: () => {},
     });
     vi.stubGlobal("window", {
+        // (A frame: its top is another window. The sheet starts nowhere else.)
+        top: {},
         location: { search: `?request=${ID}&user=alice`, host: "tokens.psibase.test", hostname: "tokens.psibase.test" },
         addEventListener: () => {},
         setTimeout: (work: () => void, ms: number) => setTimeout(work, ms),

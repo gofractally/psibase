@@ -17,9 +17,10 @@
 import {
     type ClientPluginState,
     account,
+    appAddressInDock,
     clientPlugin,
     dock,
-    onlyInHome,
+    dockOrigin,
 } from "@psibase/common-lib";
 
 import { type ApproveRequestData, approveRequestQuery } from "../generated/approveRequest.pql";
@@ -60,14 +61,15 @@ import {
     switchFirst,
 } from "./ask";
 
-// THE SHEET IS USED IN HOME, NEVER AT ITS OWN ADDRESS (common-lib's `onlyInHome`;
-// gofractally/psibase#2892). Home shows it in a frame of its own page, over the
-// app that asked, and nothing sends a tab to it any more. Opened as the top of
-// a tab on a network it is a page at its own address like any other: the tab
-// is handed to Home at the same place and nothing below runs (no plugin is
-// made, nothing of a request is read, nothing is drawn). Everything the sheet
-// does is in `start`; on a host with no network above it (a developer's own
-// server) there is no Home for it, and it starts.
+// THE SHEET IS SHOWN BY HOME, in a frame of its own page over the app that
+// asked, and nothing sends a tab to it any more (gofractally/psibase#2892). IT
+// IS NOT A PLACE IN THE WALLET: opened at the top of a tab it starts nothing
+// (no plugin is made, nothing of a request is read, nothing is drawn), and
+// the tab goes to Home with the Wallet's FRONT PAGE (the last lines of this
+// file). The sheet's own address is not handed on: Home would open it in the
+// Wallet's own frame, for a request nobody is asking, and keep it as the
+// Wallet's last place. Every app's sheet ends this one way. Everything the
+// sheet does is in `start`.
 const start = () => {
     // (In a frame this page is a question's sheet: approve.html ends it shortly after its last line.)
     if (framed()) document.documentElement.dataset.framed = "";
@@ -749,4 +751,6 @@ const start = () => {
     if (!id) draw({ kind: "unknown" });
 };
 
-if (!onlyInHome()) start();
+if (window.top !== window) start();
+else if (dockOrigin(window.location))
+    window.location.replace(appAddressInDock("/", "", window.location));
