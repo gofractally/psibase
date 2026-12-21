@@ -313,7 +313,16 @@ block and the transaction go to `transact.<name>`, a schema is read at
 `packages.<name>`.) A network with a
 certificate authority of its own (a development chain) is named as for the
 `psibase` command: `PSIBASE_CA=<the directory that holds ca.pem, or a PEM
-file>`, trusted beside the machine's own authorities.
+file>`, trusted beside the machine's own authorities. On Linux the
+machine's own authorities are read by way of `SSL_CERT_FILE` as well, so an
+authority named there alone is trusted too (seen on a Linux run; on macOS
+the keychain is what is asked).
+
+**Before a by-hand `cargo` run of the relayer**, run `node
+tools/configure.mjs` (or `./build.sh` once) at the commit being built. It
+writes `.cargo/config.toml`, which says where the psibase crates are for
+everything under this directory; with one written at another commit, or
+none, cargo rewrites `offchain/relayer/Cargo.lock`.
 
 A bundle is `{"actions": [...], "witnesses": [...]}`. Each witness is
 checked on this computer first, then sent as the proof of a claim naming
