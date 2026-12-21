@@ -9270,3 +9270,114 @@ kept product; `stopped` 1; the plant's 0; the whole take at 32 levels).
 THE JUDGE'S COUNTS after the two streams: twelve further streams, none differs at any step;
 the bands and the limit are each compared against the tested model's own at 41 steps (33
 before), the deviation at 13 of its clock steps (12).
+
+## 21 Dec, 02:23: THREE FROM THE SERVICE'S BUILDER (its margin part 2 played all eight margin files through the chain service): an order's kind as placed and its `mode`; one writing of each rule a service calls; a file that holds the pool before the trade
+
+No trading rule changed and no figure of any step moved: what moved in the files is said
+at the end, leaf by leaf.
+
+**1. THE FINAL ANSWER NAMED A MARGIN ORDER'S KIND WRONGLY.** `vector::finals` wrote
+`kind` as `STANDARD` for the row's number 0 and `POST_ONLY` for anything else; a margin
+order's row keeps the kind as placed plus 2 (`margin::KIND_MARGIN`), so `margin-order`'s
+final said POST_ONLY for order 3, a margin bid placed STANDARD. The rule stands as the
+plugin's notes have it (their 18.4, read 7): `kind` is the kind AS PLACED, the mode is said
+apart.
+- `margin::placed_kind(row: u8) -> (u8, bool)`: the row's number read back, the kind as
+  placed (0, 1) and whether the order was placed from margin. The writer names the order by
+  it.
+- IN A STAGE 2 FILE the query asks `mode` right after `kind`, as the plugin's read does:
+  `me(user: "..") { orders { edges { node { id market side kind mode price { m x }
+  generation shares acc0 remaining claimable open } } } }`, and each order answers `mode`
+  `SPOT` or `MARGIN`. A stage 1 file keeps its query (no `mode`): `vector::finals(m,
+  stage2)` takes which it is.
+- `margin-order` has one step more, its last: bob's margin bid for 1,000,000 base at 97
+  (776 / 8), placed POST_ONLY. It rests (97,000,000 quote out of his margin row; row and
+  event 4 say kind 3) and is open at the end beside order 3 (at 97.5, placed STANDARD, kind
+  2): the final says order 3 STANDARD and order 4 POST_ONLY, both MARGIN. (A price of
+  97.375, 779 / 8, is refused there `not on the grid at this distance from the average`;
+  97 is on it.)
+- PLANTED, in the writer, family `margin` (each fails `margin-order` and no other file):
+  `MgFinalKindOfRow` (the fault that was there: the row's own number), `MgFinalKindStandard`
+  (every margin order STANDARD: caught by order 4 alone), `MgFinalModeSpot`. Test
+  `the_final_answer_says_the_kind_as_placed_and_the_mode_apart` (tests/margin.rs): four bids
+  of one person, from spot and from margin, each STANDARD and POST_ONLY; a check red for each
+  of the three.
+
+**2. ONE WRITING OF EACH RULE.** The service had written again, a line each, arithmetic
+this model kept inside `Run`. Each is now a function of `src/margin.rs` beside the ones the
+service already calls; `Run` calls it and has no other copy.
+
+| the rule | the function | `Run` calls it in |
+|---|---|---|
+| a loan's units: the first loan's `b * UNIT`, a later one's `ceil(b * 2^32 * shares / sd)` | `loan_units(b: u64, sd: u128, shares: u128, f: Faults) -> Option<u128>` (None: past 128 bits, the refusal `overflow`) | `margin_lend` |
+| the part of `principal` and of `cost` a payment of `n` of a position's `units` takes: `floor(v * n / units)` | `paid_part(v: u64, n: u128, units: u128, f: Faults) -> u64` | `margin_end` |
+| what a loan fetched of the `got` received for the `need` handed over: `floor(got * b / need)`, 0 where nothing was handed over | `fetched(got: u64, b: u64, need: u128, f: Faults) -> u64` | `margin_traded`, `margin_rest` (the part that trades) |
+| what a loan that rests will fetch at the order's price, rounded down: a bid's (`side` 0) `floor(b / price)` base, an ask's `floor(b * price)` quote | `fetched_at(b: u64, side: u8, at: math::Price, f: Faults) -> Option<u64>` (None: past 64 bits, `overflow`) | `margin_rest` (the part that rests) |
+| the rate's whole periods since `rate_time`, and the time they are then counted to (`rate_time` and those periods on, NOT now) | `rate_periods(now: u32, rate_time: u32, period: u32, f: Faults) -> (u64, u32)` | `margin_clock` |
+| what the pool has lent of a token, whole atoms: `(sd - earned - residual) >> 32` | `lent(sd: u128, earned: u128, residual: u128, f: Faults) -> i128` | `Book::lent` (read clean: the check I1', `pool is lent out`) |
+
+A caller that plants nothing passes `Faults::NONE`. `Book::lent(market, token)` keeps its
+form (the plugin's preview reads it).
+
+PLANTED, each in its function, and the tests (tests/margin.rs,
+`each_rule_a_service_calls_is_written_once`): BY HAND, each figure through the function
+itself; then IN A RUN, which makes the same figure by the same function.
+
+| planted | by hand | in a run |
+|---|---|---|
+| `MgFirstUnitsPlain` (one unit an atom) | 20,448,696 atoms are 1,340,125,741,056 units | a first margin sale: the units are the loan times 2^16, and the token's units the same |
+| `MgUnitsRoundDown` (there before, now in the function) | the debt at 3 atoms and 2^-32 in 196,608 units: one atom more is 65,536 units, not 65,535 | `a_later_loan_is_rounded_against_the_borrower`, as before |
+| `MgPartRoundsUp` | 1 unit of 3 takes 333 of 1,000 | `the_opposite_trade_pays_the_loan_back`: what it cost falls with the units |
+| `MgFetchedRoundsUp` | of 100 received for 3 handed over, 1 borrowed atom fetched 33 | `a_margin_sell_borrows_what_its_row_lacks`: the cost |
+| `MgRestAskFetchedUp` | 5,000,001 base at 100.125: 500,625,100 (of 500,625,100.125) | a resting margin ask of 5,000,001 at 150.25: cost 751,250,150 |
+| `MgRestBidFetchedUp` | 1,000 quote at 100.125: 9 base | a resting margin bid for 1,000,001 at 149.75: 149,750,150 quote lent, cost 1,000,001 base |
+| `MgRatePeriodBegun` (a period begun counts whole) | 7,199 seconds are 1 period of an hour | 3,599 seconds after the rows were made the rate has not stepped |
+| `MgRateTimeToNow` (counted to now) | from 1,100, at 8,299: one period, counted to 4,700 | pokes at 8,999 and at 10,800 seconds: three steps, counted to 10,801 |
+| `MgLentWithInterest` | 12 atoms owed, 3 of them (less 5 / 2^32) interest and 5 / 2^32 rounding: 9 lent; nothing owed and 2 atoms of interest paid in: 2 MORE in the row | none: no run reads it with a fault planted (`Book::lent` reads clean) |
+
+NOT MADE A FUNCTION, and still written by the service beside the model: how a margin
+order's loan is split between its part that trades and its part that rests (the margin
+row's own funds go to the trade first: `b_take = min(b, take - held)`, `b_rest = b -
+b_take`, in `Run::margin_rest`). It was not among the five; said here so that it is not
+forgotten.
+
+**3. A FAULT WITH NO FILE: `MgPoolAfterTrade`.** The tests of a loan read the pool as the
+action found it, before the action's own trade. A margin sale adds base to the pool and a
+margin purchase adds quote: read AFTER the trade, the reserve of the token borrowed is the
+larger and the same loan passes with less behind it (never the other way: the reading after
+the trade is the laxer one for every test of a loan, so one way is all a file can show). No
+file held it, and the same fault planted in the service passed every file.
+- NEW FILE `stage2/margin-pool-before-trade` (rule MG5; the usual market, 1,000,000,000
+  base and 100,000,000,000 quote, fee 1,000 ppm). Bob puts 884,115,748 quote in his margin
+  row and sells 20,000,000 base from margin: `under the opening margin`. He puts ONE ATOM
+  more and the same sale is taken (20,448,696 base lent, 1,960,784,313 quote received; filed
+  at step 496). Read after the sale, the pool would have let him pass with 773,108,729, which
+  is 111,007,020 less (step 492). Then carol, the other reserve: 8,311,253 base in her
+  margin row and a margin purchase of 20,000,000 base is refused; with one atom more it is
+  taken (1,962,747,061 quote lent; step -426). Read after her purchase the pool would have
+  let her pass with 7,206,559 base, 1,104,695 less (step -430).
+- THE SCRIPT FINDS each least amount by the model (as `margin-loan-refusals` finds its
+  collateral) and holds, when the file is written, that the refused take would be taken with
+  the pool read after the trade: the file cannot lose its point unseen.
+- `MgPoolAfterTrade` is of the family `margin` now. `ex-vec faults`: caught, by this file
+  alone. Test `a_file_holds_the_pool_before_the_trade` (tests/margin.rs): the file played
+  clean up to bob's refused sale, then to carol's refused purchase; each of the two steps
+  taken with the fault planted is accepted, so each of the two checks is red by itself.
+  (`a_loan_is_held_to_the_tested_tests` holds the same by a play, as before.)
+
+**WHAT MOVED IN THE FILES** (each file as it was at bb36bf0734 against the new one, leaf by
+leaf, all 172; and one new file):
+- 161 files the same, among them every stage 1 file.
+- 10 stage 2 files with orders open at the end moved in their `me.orders` queries alone:
+  the query's text (13 queries) and `mode` in each order (16 orders, all `SPOT`):
+  `band-level-beyond`, `band-level-past-stop`, `grid-closed`, `grid-far`,
+  `stopped-level-limit`, `stopped-level-limit-enough`, `surcharge-cap`,
+  `surcharge-enter-hand-over`, `surcharge-hand-over`, `surcharge-hand-over-bid`.
+- `margin-order`: the query's text; order 3's `kind` POST_ONLY to STANDARD and its `mode`
+  MARGIN; and what the new step brings: the note; a tenth step, one second after the
+  ninth (so the clock's answer moved in its five figures that follow the time); bob's
+  margin row less the 97,000,000 quote that rest, and the level's row holding them, a
+  sixteenth; a second bid in the book's answer; a second order (4: POST_ONLY, MARGIN).
+- Nothing else. Counted again from the new files alone: each of the 192 orders in a final
+  answer says the kind and (in a stage 2 file) the mode of the `placeLimit` step that made
+  it, and the number its event 4 carries is that kind plus 2 for margin.

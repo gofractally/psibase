@@ -152,7 +152,7 @@ faults! {
     MgCostNotKept = "", "what the position cost is not written";
     MgResidualDropped = "", "the rounding of a payment booked nowhere";
     MgStepsMaxOff = "", "more occupied steps than the cap";
-    MgPoolAfterTrade = "", "the opening test reads the pool after the action's own trade";
+    MgPoolAfterTrade = "margin", "the opening test reads the pool after the action's own trade";
     MgStepCapOff = "", "a step holds any debt";
     MgDebtLimitOff = "", "a loan past the debt limit";
     MgOutUntested = "", "collateral leaves the margin row whatever it backs";
@@ -171,6 +171,20 @@ faults! {
     MgCostStaysAtPayment = "", "a payment leaves what the position cost as it was";
     MgDebtEventLate = "", "event 11 is not sent for a clock step's interest";
     MgPositionEventSkipsMoves = "", "event 10 is not sent when only the margin rows changed";
+    // 21 Dec: the arithmetic a service calls, each one writing (src/margin.rs). Held by
+    // tests/margin.rs.
+    MgFirstUnitsPlain = "", "the first loan of a token gets one unit an atom, not 2^16";
+    MgPartRoundsUp = "", "the part of a position's principal and cost that a payment takes is rounded up";
+    MgFetchedRoundsUp = "", "what a loan fetched of the action's receipt is rounded up";
+    MgRestBidFetchedUp = "", "what a loan resting in a bid will fetch at the order's price is rounded up";
+    MgRestAskFetchedUp = "", "what a loan resting in an ask will fetch at the order's price is rounded up";
+    MgRatePeriodBegun = "", "a rate period that has begun counts as a whole one";
+    MgRateTimeToNow = "", "the rate's periods are counted up to now: the part of a period that has passed is lost";
+    MgLentWithInterest = "", "what the pool has lent counts the interest charged so far";
+    // 21 Dec: the final `me.orders` answer (src/vector.rs): the kind as placed, the mode apart.
+    MgFinalKindOfRow = "margin", "the final answer names an order's kind from the number its row keeps: a margin order placed STANDARD is said POST_ONLY";
+    MgFinalKindStandard = "margin", "the final answer names every margin order STANDARD";
+    MgFinalModeSpot = "margin", "the final answer says SPOT for a margin order";
     // Stage 2 (vectors-2.md): the fault each family names, for the sub-stages built (2b, 2f).
     AverageAfterTrade = "clock", "the average fed the price AFTER the block's first trade";
     BandOnLevelLegs = "band", "the band applied to level legs";

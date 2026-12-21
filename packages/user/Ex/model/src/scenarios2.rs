@@ -237,7 +237,7 @@ fn margins() -> Vec<(String, Value)> {
             .done(),
     );
     out.push(
-        s2("margin-order", &["MG6", "MG1"], "A margin order borrows WHEN IT IS POSTED: bob's ask of 5,000,000 base he does not hold takes the loan from the pool's row at once (answer `borrowed`, kind 2 in the order's row and event 4), backed by his margin row alone at 1.25, and interest runs from that second. Cancelled in the same block, what rested returns to the margin row and pays the loan back whole. Posted again, ten minutes later carol buys through it; his claim lands in his MARGIN row, and he owes the base as before. Counted collateral never rests: a resting bid that would take most of his quote out of the row is `collateral in use`; one funded by the free part rests.", M)
+        s2("margin-order", &["MG6", "MG1"], "A margin order borrows WHEN IT IS POSTED: bob's ask of 5,000,000 base he does not hold takes the loan from the pool's row at once (answer `borrowed`, kind 2 in the order's row and event 4), backed by his margin row alone at 1.25, and interest runs from that second. Cancelled in the same block, what rested returns to the margin row and pays the loan back whole. Posted again, ten minutes later carol buys through it; his claim lands in his MARGIN row, and he owes the base as before. Counted collateral never rests: a resting bid that would take most of his quote out of the row is `collateral in use`; one funded by the free part rests. A margin order placed POST_ONLY rests beside it, and both are open at the end: the final answer says each order's `kind` AS IT WAS PLACED (order 3 STANDARD, order 4 POST_ONLY) and its `mode` MARGIN apart, whatever number the rows and event 4 keep for a margin order (2 and 3).", M)
             .usual()
             .step("bob", mv("toMargin", 2, 1_000_000_000))
             .step("bob", order(1, 1, SELL, 5_000_000, p(801), 0))
@@ -249,6 +249,7 @@ fn margins() -> Vec<(String, Value)> {
             .step("bob", claim(2))
             .step("bob", order(1, 1, BUY, 14_000_000, p(780), 0))
             .step("bob", order(1, 1, BUY, 1_000_000, p(780), 0))
+            .step("bob", order(1, 1, BUY, 1_000_000, p(776), 1))
             .done(),
     );
     out.push(
@@ -281,9 +282,60 @@ fn margins() -> Vec<(String, Value)> {
             .step("dave", enter_in(1, 1, 100_000_000, u64::MAX))
             .done(),
     );
+    out.push(
+        s2("margin-pool-before-trade", &["MG5"], "THE TESTS OF A LOAN READ THE POOL AS THE ACTION FOUND IT, before the action's own trade. A margin sale adds base to the pool and a margin purchase adds quote: read after the trade, the reserve of the token borrowed is the larger and the same loan passes with less behind it. Bob puts in ONE ATOM less quote than the least with which his margin sale of 20,000,000 base passes the opening test against the pool before the sale: `under the opening margin` (against the pool after the sale it would pass); with the atom it is taken. Then carol, with base, for a margin purchase of 20,000,000 base, which borrows quote: the same, on the other reserve. The script finds each least amount by the model and holds that the reading after the trade would have passed the refused one.", M)
+            .usual()
+            .then(|v| pool_before(v, "bob", 2, sell_m(20_000_000)))
+            .then(|v| pool_before(v, "carol", 1, buy_m(20_000_000)))
+            .done(),
+    );
     out.push(far("margin-far-near-one", 1, "THE LADDER BEYOND THE TESTED ONE (the coordinator's decision of 20 Dec). A whole-unit token against one of 8 decimals at a price near 1: an atom of the one is 100,000,000 atoms of the other, outside the tested ladder's factor of 1,059. Bob owes base (step 1,888), carol owes quote (step -1,818): each is filed at the step at or under their collateral, by the tested recurrence carried on."));
     out.push(far("margin-far-atom-ratio", 33_333, "THE LADDER BEYOND THE TESTED ONE, far out: 3.3e12 atoms of the one token for an atom of the other, the atom ratio of tokens of 18 and 2 decimals at a price of 3,000 (Tokens allows at most 8 decimals, so the pair here is 0 and 8 decimals at 33,333). Bob owes base (step 2,936), carol owes quote (step -2,864)."));
     out
+}
+
+/// For `margin-pool-before-trade`: `who` puts in the margin row ONE ATOM less of
+/// `token` than the least with which the margin take `trade` passes the tests of a
+/// loan, and is refused; puts the atom in, and is taken. The least amount is found by
+/// the model; the script holds too that the refused take WOULD pass with the pool
+/// read after its own trade, so the file cannot lose its point unseen.
+fn pool_before(v: &V, who: &'static str, token: u32, trade: Step) -> Vec<(&'static str, Step)> {
+    use crate::fault::{Fault, Faults};
+    let (m, now) = (v.model(), v.clock);
+    let act = |s: &Step| crate::vector::action(s.0, &s.1).expect("an action");
+    let with = |c: u64| {
+        m.step(now, who, &act(&mv("toMargin", token, c)))
+            .expect("the move")
+            .0
+    };
+    let passes = |c: u64| with(c).step(now, who, &act(&trade)).is_ok();
+    let (mut short, mut enough) = (1u64, 1u64 << 43);
+    assert!(!passes(short) && passes(enough), "no least amount");
+    while enough - short > 1 {
+        let mid = short + (enough - short) / 2;
+        if passes(mid) {
+            enough = mid;
+        } else {
+            short = mid;
+        }
+    }
+    let before = with(short);
+    assert_eq!(
+        before.step(now, who, &act(&trade)).err().as_deref(),
+        Some(crate::margin::text::UNDER_OPENING)
+    );
+    let mut after = before.clone();
+    after.faults = Faults::one(Fault::MgPoolAfterTrade);
+    assert!(
+        after.step(now, who, &act(&trade)).is_ok(),
+        "read after the trade, the pool refuses the same take: the two readings do not differ here"
+    );
+    vec![
+        (who, mv("toMargin", token, short)),
+        (who, trade.clone()),
+        (who, mv("toMargin", token, 1)),
+        (who, trade),
+    ]
 }
 
 // ----- rules 20 and 21 ----------------------------------------------------------

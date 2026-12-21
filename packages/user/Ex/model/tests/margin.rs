@@ -332,6 +332,7 @@ fn a_margin_sell_borrows_what_its_row_lacks() {
             (Fault::MgCollateralPooled, "custody"),
             (Fault::MgFiledAbove, "filed at or under"),
             (Fault::MgCostNotKept, "cost"),
+            (Fault::MgFetchedRoundsUp, "cost"),
         ],
     );
 }
@@ -625,6 +626,7 @@ fn the_opposite_trade_pays_the_loan_back() {
                 Fault::MgCostStaysAtPayment,
                 "what it cost falls with the units",
             ),
+            (Fault::MgPartRoundsUp, "what it cost falls with the units"),
             (Fault::MgResidualDropped, "invariants"),
         ],
     );
@@ -831,6 +833,350 @@ fn a_margin_order_borrows_when_it_is_posted() {
             (Fault::MgOutUntested, "counted collateral never rests"),
             (Fault::MgRestCounted, "invariants"),
         ],
+    );
+}
+
+// ----- one writing of each rule (21 Dec) -------------------------------------------------
+//
+// The arithmetic a service calls beside the tests of a loan: a loan's units, the part
+// a payment takes, what a loan fetched, the rate's whole periods, what the pool has
+// lent. Each figure by hand through the model's own function; then in a run, which
+// makes it by the same function.
+
+mod common;
+
+/// 100.125 quote atoms a base atom (801 / 8).
+const AT: ex_model::math::Price = ex_model::math::Price { m: 801, x: -3 };
+
+fn the_arithmetic_by_hand(f: Faults) -> Play {
+    // The first loan of a token: 2^16 units an atom.
+    let first = margin::loan_units(20_448_696, 0, 0, f);
+    check(
+        "the first loan's units",
+        first == Some(1_340_125_741_056),
+        || format!("20,448,696 atoms got {first:?} units"),
+    )?;
+    // A later one. The debt stands at 3 atoms and 2^-32 of one in 196,608 units: one
+    // atom's part is 65,535.99999 units, rounded up against the borrower.
+    let later = margin::loan_units(1, (3 << 32) + 1, 196_608, f);
+    check("a later loan's units", later == Some(65_536), || {
+        format!("one atom got {later:?} units")
+    })?;
+    // A payment of 1 unit of 3 takes a third of 1,000, rounded down.
+    let part = margin::paid_part(1_000, 1, 3, f);
+    check("the part a payment takes", part == 333, || {
+        format!("a third of 1,000 is {part}")
+    })?;
+    // Of 100 atoms received for 3 handed over, the one borrowed atom fetched 33.
+    let got = margin::fetched(100, 1, 3, f);
+    check("what a loan fetched", got == 33, || {
+        format!("a third of 100 is {got}")
+    })?;
+    // At 100.125: 5,000,001 base lent to an ask sell for 500,625,100.125 quote, and
+    // 1,000 quote lent to a bid buy 9.98 base.
+    let ask = margin::fetched_at(5_000_001, SELL, AT, f);
+    check("a loan resting in an ask", ask == Some(500_625_100), || {
+        format!("5,000,001 base at 100.125 fetch {ask:?}")
+    })?;
+    let bid = margin::fetched_at(1_000, BUY, AT, f);
+    check("a loan resting in a bid", bid == Some(9), || {
+        format!("1,000 quote at 100.125 fetch {bid:?}")
+    })?;
+    // One second short of two hours: one period is whole.
+    let (periods, _) = margin::rate_periods(7_199, 0, 3_600, f);
+    check("the rate's whole periods", periods == 1, || {
+        format!("7,199 seconds are {periods} periods of an hour")
+    })?;
+    // Counted from 1,100: at 8,299 one period is whole and the count stands at 4,700,
+    // the 3,599 seconds of the next one still to come.
+    let (_, to) = margin::rate_periods(8_299, 1_100, 3_600, f);
+    check("the time the periods are counted to", to == 4_700, || {
+        format!("from 1,100 the count stands at {to}")
+    })?;
+    // 12 atoms owed, of them 3 atoms less 5 / 2^32 interest charged and 5 / 2^32 the
+    // rounding of a payment: 9 atoms are out of the pool's row. Nothing owed and 2
+    // atoms of interest paid in, the rounding with them: the row holds 2 MORE.
+    let lent = (
+        margin::lent(12 << 32, (3 << 32) - 5, 5, f),
+        margin::lent(0, (2 << 32) - 7, 7, f),
+    );
+    check("what the pool has lent", lent == (9, -2), || {
+        format!("the two rows say {lent:?}")
+    })
+}
+
+/// A margin order of `amount` base at `quarters / 4`, placed `kind` from `mode`.
+fn order_as(mode: u8, kind: u8, side: u8, amount: u64, quarters: u64) -> Action {
+    Action::PlaceLimit(OrderInput {
+        market: MK,
+        mode,
+        side,
+        amount,
+        limit: Ratio {
+            quote: quarters,
+            base: 4,
+        },
+        kind,
+    })
+}
+
+fn a_run_makes_the_same(f: Faults) -> Play {
+    // The first loan's units.
+    let mut w = World::new(f);
+    w.act("ann", to_margin(QUOTE, 1_000_000_000))?;
+    let out = w.ok(
+        "the first loan's units, in a run",
+        "ann",
+        take(1, SELL, 10_000_000),
+    )?;
+    let b = out.more.lent.expect("a margin take").borrowed;
+    let units = w.position("ann").expect("a position").units;
+    check(
+        "the first loan's units, in a run",
+        units == (b as u128) << 16 && w.debt(BASE).shares == units,
+        || format!("{b} atoms lent are {units} units"),
+    )?;
+    // A loan that rests in an ask: 5,000,001 base at 150.25 will fetch 751,250,150.25.
+    let mut w = World::new(f);
+    w.act("ann", to_margin(QUOTE, 2_000_000_000))?;
+    w.ok(
+        "a resting ask's loan, in a run",
+        "ann",
+        order(SELL, 5_000_001, 601),
+    )?;
+    let p = w.position("ann").expect("a position").clone();
+    check(
+        "a resting ask's loan, in a run",
+        (p.principal, p.cost) == (5_000_001, 751_250_150),
+        || format!("principal {} cost {}", p.principal, p.cost),
+    )?;
+    // And in a bid: 1,000,001 base at 149.75 offer 149,750,149.75 quote, rounded up
+    // and all of it lent; 149,750,150 quote buy 1,000,001.002 base at that price.
+    w.act("bea", to_margin(BASE, 20_000_000))?;
+    w.ok(
+        "a resting bid's loan, in a run",
+        "bea",
+        order(BUY, 1_000_001, 599),
+    )?;
+    let p = w.position("bea").expect("a position").clone();
+    check(
+        "a resting bid's loan, in a run",
+        (p.token, p.principal, p.cost) == (QUOTE, 149_750_150, 1_000_001),
+        || format!("principal {} cost {}", p.principal, p.cost),
+    )?;
+    // The rate's periods, nothing lent: 5% down a whole period. The rows were made
+    // at second 1.
+    let mut w = World::new(f);
+    let start = w.debt(BASE).rate;
+    let down = |r: u128| r - r * 50_000 / PPM;
+    w.now += 3_599;
+    w.poke("no step before a period is whole")?;
+    check(
+        "no step before a period is whole",
+        w.debt(BASE).rate == start,
+        || {
+            format!(
+                "after 3,599 s the rate went from {start} to {}",
+                w.debt(BASE).rate
+            )
+        },
+    )?;
+    // 8,999 s on: two periods, and 1,799 s of the third; 1,801 s later it is whole.
+    w.now += 5_400;
+    w.poke("a period begun is counted on")?;
+    w.now += 1_801;
+    w.poke("a period begun is counted on")?;
+    let d = w.debt(BASE);
+    check(
+        "a period begun is counted on",
+        d.rate == down(down(down(start))) && d.rate_time == 10_801,
+        || {
+            format!(
+                "after 10,800 s the rate went from {start} to {}, counted to {}",
+                d.rate, d.rate_time
+            )
+        },
+    )
+}
+
+#[test]
+fn each_rule_a_service_calls_is_written_once() {
+    red(
+        "the arithmetic by hand",
+        the_arithmetic_by_hand,
+        &[
+            (Fault::MgFirstUnitsPlain, "the first loan's units"),
+            (Fault::MgUnitsRoundDown, "a later loan's units"),
+            (Fault::MgPartRoundsUp, "the part a payment takes"),
+            (Fault::MgFetchedRoundsUp, "what a loan fetched"),
+            (Fault::MgRestAskFetchedUp, "a loan resting in an ask"),
+            (Fault::MgRestBidFetchedUp, "a loan resting in a bid"),
+            (Fault::MgRatePeriodBegun, "the rate's whole periods"),
+            (
+                Fault::MgRateTimeToNow,
+                "the time the periods are counted to",
+            ),
+            (Fault::MgLentWithInterest, "what the pool has lent"),
+        ],
+    );
+    red(
+        "the same in a run",
+        a_run_makes_the_same,
+        &[
+            (Fault::MgFirstUnitsPlain, "the first loan's units, in a run"),
+            (Fault::MgRestAskFetchedUp, "a resting ask's loan, in a run"),
+            (Fault::MgRestBidFetchedUp, "a resting bid's loan, in a run"),
+            (Fault::MgRatePeriodBegun, "no step before a period is whole"),
+            (Fault::MgRateTimeToNow, "a period begun is counted on"),
+        ],
+    );
+}
+
+// ----- the final answer names an order's kind as placed, the mode apart (21 Dec) ---------
+
+/// Four bids of ann's under the pool's 150, from spot and from margin, each STANDARD
+/// and POST_ONLY: what the final `me.orders` answer of a stage 2 file says of each.
+fn the_final_answer_names_orders(f: Faults) -> Play {
+    let mut w = World::new(f);
+    w.act("ann", to_margin(QUOTE, 2_000_000_000))?;
+    let mut ids = vec![];
+    for (mode, kind, quarters) in [(0u8, 0u8, 576u64), (0, 1, 560), (1, 0, 544), (1, 1, 512)] {
+        let out = w.ok(
+            "four orders rest",
+            "ann",
+            order_as(mode, kind, BUY, 1_000_000, quarters),
+        )?;
+        ids.push(placed(&out).to_string());
+    }
+    let fin = ex_model::vector::finals(&w.m, true);
+    let said = |i: usize, field: &str| -> String {
+        fin["queries"]
+            .as_array()
+            .expect("queries")
+            .iter()
+            .filter(|q| {
+                let asked = q["query"].as_str().expect("a query");
+                asked.starts_with("me(user: \"ann\") { orders ")
+            })
+            .flat_map(|q| {
+                q["answer"]["me"]["orders"]["edges"]
+                    .as_array()
+                    .expect("edges")
+            })
+            .find(|e| e["node"]["id"] == ids[i].as_str())
+            .unwrap_or_else(|| panic!("order {} is not in the answer", ids[i]))["node"][field]
+            .as_str()
+            .unwrap_or("nothing")
+            .to_string()
+    };
+    check(
+        "a margin order placed STANDARD is said STANDARD",
+        said(2, "kind") == "STANDARD",
+        || format!("its kind is said {}", said(2, "kind")),
+    )?;
+    check(
+        "a margin order placed POST_ONLY is said POST_ONLY",
+        said(3, "kind") == "POST_ONLY",
+        || format!("its kind is said {}", said(3, "kind")),
+    )?;
+    let modes = [0, 1, 2, 3].map(|i| said(i, "mode"));
+    check(
+        "the mode is said apart",
+        modes == ["SPOT", "SPOT", "MARGIN", "MARGIN"],
+        || format!("the four modes are said {modes:?}"),
+    )
+}
+
+#[test]
+fn the_final_answer_says_the_kind_as_placed_and_the_mode_apart() {
+    red(
+        "the final answer",
+        the_final_answer_names_orders,
+        &[
+            (
+                Fault::MgFinalKindOfRow,
+                "a margin order placed STANDARD is said STANDARD",
+            ),
+            (
+                Fault::MgFinalKindStandard,
+                "a margin order placed POST_ONLY is said POST_ONLY",
+            ),
+            (Fault::MgFinalModeSpot, "the mode is said apart"),
+        ],
+    );
+}
+
+// ----- the file that holds the pool BEFORE the trade (21 Dec) ----------------------------
+
+/// The file `margin-pool-before-trade` played clean up to its step `at`, a margin
+/// take the file says is `under the opening margin` (one atom more behind it and the
+/// file's next take passes); that step is then taken with `f` planted.
+fn the_file_refuses(f: Faults, at: usize, who: &str, side: u8, label: &str) -> Play {
+    let name = "margin-pool-before-trade";
+    let v = common::file(name);
+    let step = &v["steps"][at];
+    assert_eq!(
+        (
+            step["sender"].as_str(),
+            step["action"].as_str(),
+            step["args"]["side"].as_u64(),
+            step["expect"]["refused"].as_str()
+        ),
+        (
+            Some(who),
+            Some("take"),
+            Some(side as u64),
+            Some(text::UNDER_OPENING)
+        ),
+        "{name}: step {at} is not the take looked for"
+    );
+    let mut m = common::state(name, at);
+    m.faults = f;
+    let act = ex_model::vector::action("take", &step["args"]).expect("the take");
+    let time = step["time"].as_u64().expect("a time") as u32;
+    let got = m.step(time, who, &act).map(|_| "taken");
+    check(label, got == Err(text::UNDER_OPENING.to_string()), || {
+        format!("{who}'s take of step {at} is {got:?}")
+    })
+}
+
+fn the_file_s_sale(f: Faults) -> Play {
+    the_file_refuses(
+        f,
+        2,
+        "bob",
+        SELL,
+        "a margin sale is tested against the pool before it",
+    )
+}
+
+fn the_file_s_purchase(f: Faults) -> Play {
+    the_file_refuses(
+        f,
+        6,
+        "carol",
+        BUY,
+        "a margin purchase is tested against the pool before it",
+    )
+}
+
+#[test]
+fn a_file_holds_the_pool_before_the_trade() {
+    red(
+        "the file's sale",
+        the_file_s_sale,
+        &[(
+            Fault::MgPoolAfterTrade,
+            "a margin sale is tested against the pool before it",
+        )],
+    );
+    red(
+        "the file's purchase",
+        the_file_s_purchase,
+        &[(
+            Fault::MgPoolAfterTrade,
+            "a margin purchase is tested against the pool before it",
+        )],
     );
 }
 
