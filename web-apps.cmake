@@ -34,6 +34,7 @@ ExternalProject_Add(CommonApiCommonLib_js
 # Define all UI projects
 set(UI_PROJECTS
     user/Host/LoginPrompt/ui:HostLoginPrompt_js
+    user/Tally/ui:Tally_js
     user/Evaluations/ui:Evaluations_js
     user/Fractals/ui:Fractals_js
     user/FractalCore/ui:FractalCore_js

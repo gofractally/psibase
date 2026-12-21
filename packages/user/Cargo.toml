@@ -72,6 +72,10 @@ members = [
     "NameMarket/service",
     "NameMarket/query-service",
     "NameMarket/plugin",
+    "Tally",
+    "Tally/service",
+    "Tally/query-service",
+    "Tally/plugin",
 ]
 
 exclude = [
