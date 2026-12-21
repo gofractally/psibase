@@ -71,9 +71,11 @@ pub struct Core {
     pub user: String,
     pub me: Account,
     pub identity: Option<Rc<Identity>>,
-    /// The account whose seed is open here (`unlock`): what is held is
-    /// that account's, whoever is signed in.
-    pub owner: String,
+    /// The account whose seed was opened here last (`unlock`), by its
+    /// number. It stays when the seed is dropped because another account
+    /// signed in ([`drop_anothers`]): that account is refused until it
+    /// opens its own ([`mine`]). None: no seed was opened yet.
+    pub owned: Option<Account>,
     /// Raised at every `unlock`: a task of an earlier one stops.
     pub epoch: u64,
     /// The chain's key row for the user: version, enc, sign.
@@ -118,9 +120,11 @@ pub struct Core {
     /// Transactions this instance made that were applied.
     pub transactions: u32,
     /// The accounts that knocked since this plugin started ("X wants to
-    /// write to you"): kept in memory only, so that an account with no
-    /// chat key, which has no store here yet, is told too.
-    pub knocks: BTreeSet<Account>,
+    /// write to you"), each with the account it knocked AT (that one
+    /// first): kept in memory only, so that an account with no chat key,
+    /// which has no store here yet, is told too. An account is told its
+    /// own ([`knocks_of_me`]).
+    pub knocks: BTreeSet<(Account, Account)>,
     /// The knocks made and not yet said to be sent: what each signed.
     knocking: BTreeMap<Account, wire::KnockSigned>,
     /// THE CHAIN-SIGNAL FALLBACK of the introducer: introductions that
@@ -258,6 +262,70 @@ pub fn account(name: &str) -> Result<Account> {
 pub fn identity() -> Result<Rc<Identity>> {
     with(|core| core.identity.clone())
         .ok_or_else(|| Error::new("locked: the chat seed has not been opened on this device yet"))
+}
+
+impl Core {
+    /// The seed that was opened here last is ANOTHER account's than the
+    /// one signed in (the two by their numbers).
+    pub fn anothers(&self) -> bool {
+        self.owned.is_some_and(|owner| owner != self.me)
+    }
+}
+
+/// THE CHECK OF EVERY METHOD THAT ANSWERS OR CHANGES AN ACCOUNT'S CHAT DATA:
+/// what this plugin holds, or held last, is the signed-in account's to ask
+/// for. Where the seed that was opened here last is another account's
+/// ([`Core::anothers`]) it fails with `locked`: that account is told
+/// nothing and changes nothing, until it opens its own seed. Where no seed
+/// was opened, or the account's own was, it passes, and the method says
+/// what it always said.
+pub fn mine() -> Result<()> {
+    if with(|core| core.anothers()) {
+        return Err(Error::new(api::LOCKED));
+    }
+    Ok(())
+}
+
+/// AN ACCOUNT WAS SIGNED IN (`login`; the plugin's memory says who).
+/// THE PLUGIN'S OWN GUARD: no host signs a second account into a live
+/// instance today (one user per instance), and nothing here leans on that.
+/// Where the seed that is open is ANOTHER account's, IT IS DROPPED, at
+/// this first moment the plugin knows of it: the identity and everything
+/// that was opened under it leave memory, so that what runs with no
+/// method called (an event's mail, the held mails, the catch-up, the
+/// flush) finds no seed, and nothing is sent or taken in that account's
+/// name while another is signed in. What the device keeps stays, sealed:
+/// the account opens its seed again as at a first use. Whose seed it was
+/// stays too ([`Core::owned`]), and so do the knocks, which are no
+/// seed's. Nothing is said.
+pub fn drop_anothers() {
+    if !with(|core| core.anothers()) {
+        return;
+    }
+    direct::forget();
+    with(|core| {
+        *core = Core {
+            user: std::mem::take(&mut core.user),
+            me: core.me,
+            owned: core.owned,
+            epoch: core.epoch,
+            started: core.started,
+            knocks: std::mem::take(&mut core.knocks),
+            ..Core::default()
+        };
+    });
+}
+
+/// The accounts that knocked at the signed-in account since this plugin
+/// started.
+pub fn knocks_of_me() -> Vec<String> {
+    with(|core| {
+        core.knocks
+            .iter()
+            .filter(|(at, _)| *at == core.me)
+            .map(|(_, from)| name(*from))
+            .collect()
+    })
 }
 
 pub(crate) fn emit() -> events::api::Proxy<Notify> {
@@ -2586,7 +2654,7 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
                 ));
                 return Ok(());
             }
-            if with(|core| core.knocks.insert(from)) {
+            if with(|core| core.knocks.insert((me, from))) {
                 emit().knock(name(from));
             }
             // An account that has a key says so, to the one instance that asked.
@@ -3567,11 +3635,16 @@ pub async fn unlock(seed: [u8; 32]) -> Result<()> {
         None => Vec::new(),
     };
 
+    // THE ACCOUNT THAT ASKED IS NO LONGER THE ONE SIGNED IN (another signed in while the store was
+    // read): nothing is opened. The seed is not that account's.
+    if with(|core| core.me != me) {
+        return Err(Error::new(api::LOCKED));
+    }
     direct::forget();
     with(|core| {
         let (epoch, started) = (core.epoch + 1, core.started);
         *core = Core {
-            owner: user.clone(),
+            owned: Some(me),
             user,
             me,
             identity: Some(identity.clone()),
