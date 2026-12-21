@@ -106,7 +106,9 @@ const watch = (d) => {
                     seenSheets.add(url);
                     // (The window's title bar, the dock's own words: "@<asking app> … wants to act through @<owning app> …".)
                     const dock = flat(await d.page.locator("#ask-app").innerText({ timeout: 1000 }).catch(() => ""));
-                    d.asked.push({ app, where: "a sheet the dock shows over Chat", id: url, dock, text, buttons, deadEnd: buttons.length === 0, during: d.doing ?? "" });
+                    // (Over which app: the one in front, as the tab's own address says it, "/@<app>/...".)
+                    const front = new URL(d.page.url()).pathname.match(/^\/@([a-z0-9-]+)/)?.[1] ?? "";
+                    d.asked.push({ app, where: `a sheet the dock shows over ${front ? `${front[0].toUpperCase()}${front.slice(1)}` : "Home's own screen"}`, id: url, dock, text, buttons, deadEnd: buttons.length === 0, during: d.doing ?? "" });
                     await shot(d, `asked-${d.label}-${d.asked.length}-${app}`);
                 }
                 if (!buttons.length) {
