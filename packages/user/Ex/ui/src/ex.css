@@ -371,6 +371,17 @@ td.wrap{white-space:normal}
 .tok .nm{min-width:0;max-width:var(--tokw,14ch);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* an amount and the token it is of, in a line of more than one: never on two lines */
 .of{white-space:nowrap}
+/* HISTORY: A FIGURE AND ITS TOKEN ARE ONE LINE, in every column (`Of`); a line of two such (what a pool took or gave)
+   breaks between the two and nowhere else. IN ITS LINES, where the table is short of room, the day goes over the time
+   of day, and then it is the NAMES that give way, in every column alike (cut with "…"; the whole of a name shows at a
+   press or under the pointer): the table is never wider than its pane, and no figure is cut. A SHORT name (token.tsx
+   `short`) is never cut: "B…" says nothing. (A name that may be cut to any length is a name that may break anywhere,
+   of which one line is shown.) In the orders that rest above the lines it is the market's column that gives way. */
+#hlines td .of{display:inline-flex;align-items:center;gap:.3em;min-width:0;max-width:100%;vertical-align:middle}
+#hlines td .tok .nm:not(.short){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;white-space:normal;word-break:break-all}
+#hlines td :is(.tok:has(>.nm.short),.nm.short){flex:none}
+#acct #hlines td.tk{max-width:none;width:auto;white-space:nowrap}
+@media (min-width:1101px) and (max-width:1499px){ #hlines td[data-time]{width:1%} }
 .tok.full{gap:.5em;white-space:normal}
 .tok.full .nh{display:flex;flex-direction:column;min-width:0;line-height:1.2}
 .tok.full .nm{max-width:100%;font-weight:600}

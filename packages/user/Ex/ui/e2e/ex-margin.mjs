@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=total (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=total,history (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -19,6 +19,9 @@
 //   - "total": A MARKET ORDER'S TOTAL IS THE TRADE'S OWN FIGURE, in both forms: with the amount typed, the Total, the
 //     fee and "You pay" / "You get" agree, and the total is not the amount at the best offer's price; with the total
 //     typed, the amount is what trades for it;
+//   - "history": IN HISTORY A FIGURE AND ITS TOKEN ARE ONE LINE (the lines and the orders that rest above them), a
+//     pool's two amounts break only between the two, a short name is never cut, a name that is cut says the whole of
+//     itself to the pointer, the time of day is never broken, and no table is wider than its pane;
 //   - the strip is the same one row in Margin as in Spot;
 //   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
 //     is open, each form leads to the other, and a market whose margin is not open offers no switch;
@@ -181,6 +184,86 @@ for (const engine of ENGINES) {
             }
         }
 
+        // ---- "history": IN HISTORY A FIGURE AND ITS TOKEN ARE ONE LINE, in the lines and in the orders that rest above
+        // them: the figure whole, its token right after it on the same line, both within their cell and the pane. What a
+        // pool took or gave is two such, on one line or two, never more. A SHORT NAME IS NEVER CUT, and is whole within
+        // its cell; a name that is cut says the whole of itself to the pointer. The time of day is never broken. No
+        // table is wider than the pane, which does not scroll sideways. Where names are cut (three columns), neither the
+        // time's column nor the market's has room to spare. (The premises: the short-names state has a pool's line, an
+        // order that rests and a name of more than five letters; with long names a name is cut.)
+        if (part("history") && !keptOnly) {
+            for (const [state, query, long] of [["short names", "atab=history", false], ["a position", "margin=long&atab=history", false], ["long names", "tokens=long&atab=history", true], ["long names, a cover", "margin=covered&tokens=long&atab=history", true]]) {
+                const page = await fresh(query, { tab: "account" });
+                await page.waitForSelector("#hlines tbody tr");
+                await page.evaluate(() => document.fonts.ready.then(() => true));
+                const read = await page.evaluate(() => {
+                    const pane = document.querySelector("#acct"), edge = pane.getBoundingClientRect();
+                    const boxes = (node) => { const r = document.createRange(); r.selectNodeContents(node); return [...r.getClientRects()].filter((b) => b.width > 0); }; // prettier-ignore
+                    const mid = (b) => (b.top + b.bottom) / 2;
+                    const split = [], out = [], shortCut = [], untold = [], broken = [], pool = [];
+                    let amounts = 0, cut = 0, longNames = 0;
+                    for (const tok of pane.querySelectorAll("#hlines td .tok, #hresting td .tok")) {
+                        const t = tok.getBoundingClientRect(), cell = tok.closest("td").getBoundingClientRect(), name = tok.querySelector(".nm"), text = name?.textContent ?? ""; // prettier-ignore
+                        if (!t.width || !name) continue;
+                        // (the name: cut or whole)
+                        const n = name.getBoundingClientRect(), isCut = name.scrollWidth > name.clientWidth + 1 || name.scrollHeight > name.clientHeight + 1; // prettier-ignore
+                        if (text.length > 5) longNames++;
+                        if (isCut) cut++;
+                        if (text.length <= 5 && (isCut || n.left < cell.left - 0.5 || n.right > cell.right + 0.5)) shortCut.push(tok.closest("td").textContent);
+                        if (isCut && !tok.title.includes(text)) untold.push(`${text}: ${tok.title}`);
+                        // (the figure the token is of: the text right before it; the two tokens of a market's name have none)
+                        let before = tok.previousSibling;
+                        while (before && !(before.nodeType === 3 && /\d/.test(before.textContent))) before = before.nodeType === 3 ? before.previousSibling : null;
+                        if (!before) continue;
+                        amounts++;
+                        const f = boxes(before), says = before.textContent + " " + text;
+                        if (f.length !== 1 || Math.abs(mid(f[0]) - mid(t)) > 6 || f[0].right > t.left + 1) split.push(says);
+                        else if (f[0].left < cell.left - 0.5 || t.right > cell.right + 0.5 || t.right > edge.right + 0.5 || f[0].left < edge.left - 0.5) out.push(says);
+                    }
+                    // (the time of day: one piece)
+                    for (const cell of pane.querySelectorAll("#hlines tbody td:first-child")) {
+                        const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+                        for (let node = walk.nextNode(); node; node = walk.nextNode()) if (/\d:\d\d/.test(node.textContent) && boxes(node).length !== 1) broken.push(node.textContent);
+                    }
+                    // (the room a column has over what stands in it: the time's, over the wider of its two pieces; the
+                    // market's, over the widest of its names as they are drawn)
+                    const inner = (cell) => { const c = getComputedStyle(cell); return cell.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight); }; // prettier-ignore
+                    let timeSpare = null, marketSpare = null, twoLines = false;
+                    for (const cell of pane.querySelectorAll("#hlines tbody td:first-child")) {
+                        const pieces = [...cell.children].map((e) => e.getBoundingClientRect());
+                        if (pieces.length !== 2) continue;
+                        twoLines ||= pieces[1].top > pieces[0].top + 6;
+                        timeSpare = Math.min(timeSpare ?? Infinity, Math.round(inner(cell) - Math.max(pieces[0].width, pieces[1].width)));
+                    }
+                    for (const cell of pane.querySelectorAll("#hlines tbody td:nth-child(3)")) {
+                        const names = cell.querySelector(".pair")?.getBoundingClientRect();
+                        if (names?.width) marketSpare = Math.min(marketSpare ?? Infinity, Math.round(inner(cell) - names.width));
+                    }
+                    // (a pool's line: the lines its two amounts stand on)
+                    for (const row of pane.querySelectorAll('#hlines tr[data-what="ENTER"], #hlines tr[data-what="EXIT"]')) {
+                        // (the lines of the cell: the middles of its pieces, each amount with its token and the sign between
+                        // them; a new line where one is 10 px lower)
+                        const mids = [...row.children[3].childNodes].flatMap((piece) => (piece.nodeType === 3 ? boxes(piece) : [piece.getBoundingClientRect()])).filter((b) => b.width > 0).map(mid).sort((a, b) => a - b); // prettier-ignore
+                        pool.push({ tokens: row.children[3].querySelectorAll(".tok").length, lines: mids.filter((m, i) => i === 0 || m - mids[i - 1] > 10).length, high: Math.round(row.getBoundingClientRect().height) });
+                    }
+                    const tables = [...pane.querySelectorAll("table")].map((t) => Math.ceil(t.getBoundingClientRect().width));
+                    return { split, out, shortCut, untold, broken: [...new Set(broken)], pool, amounts, cut, longNames, timeSpare, marketSpare, twoLines, resting: pane.querySelectorAll("#hresting tbody tr").length, tables, pane: pane.clientWidth, scrolls: pane.scrollWidth - pane.clientWidth };
+                });
+                ok(read.amounts > 5 && read.split.length === 0, `History, ${state}: a figure and its token are not on one line`, read.split.slice(0, 4));
+                ok(read.out.length === 0, `History, ${state}: a figure or its token is outside its cell or the pane`, read.out.slice(0, 4));
+                ok(read.shortCut.length === 0, `History, ${state}: a short name is cut`, read.shortCut.slice(0, 4));
+                ok(read.untold.length === 0, `History, ${state}: a name that is cut does not say the whole of itself to the pointer`, read.untold.slice(0, 4));
+                ok(read.broken.length === 0, `History, ${state}: the time of day is broken over two lines`, read.broken.slice(0, 4));
+                ok(read.pool.every((l) => l.tokens === 2 && l.lines <= 2), `History, ${state}: a pool's line is not its two amounts on one line or two`, read.pool);
+                ok(read.tables.every((t) => t <= read.pane) && read.scrolls <= 0, `History, ${state}: a table is wider than the pane`, { tables: read.tables, pane: read.pane, scrolls: read.scrolls });
+                // (three columns, where the table is short of room: the time stands on two lines in a column of no more
+                // than they need, and the market's column has no more than its names need: the room goes to the names)
+                if (width > 1100 && width < 1500 && read.cut > 0) ok(read.twoLines && read.timeSpare !== null && read.timeSpare <= 2 && read.marketSpare !== null && read.marketSpare <= 2, `History, ${state}: names are cut while the time's or the market's column has room to spare`, { time: read.timeSpare, market: read.marketSpare, twoLines: read.twoLines });
+                if (long) ok(read.cut > 0, `History, ${state}: the walk's premise, a long name is cut`, read);
+                else if (state === "short names") ok(read.pool.length > 0 && read.resting > 0 && read.longNames > 0, `History, ${state}: the walk's premise, a pool's line, an order that rests and a name of more than five letters`, read);
+                await page.close();
+            }
+        }
         if (ONLY) {
             results.push(`done  ${where}: ${checks} checks`);
             await context.close();
