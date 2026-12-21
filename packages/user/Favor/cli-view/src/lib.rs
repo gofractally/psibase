@@ -120,7 +120,8 @@ impl Form {
 enum Confirm {
     /// Ending the good will extended to a person in a unit.
     End(String, u16),
-    Revoke(String),
+    /// The request of this name.
+    Revoke([u8; 32]),
 }
 
 #[derive(Default)]
@@ -150,7 +151,7 @@ struct Ui {
     requests_known: bool,
     chosen_request: usize,
     /// The request to point at once the answer has it: the one just made.
-    choose: Option<String>,
+    choose: Option<[u8; 32]>,
     settings: Option<Settings>,
     /// The plugin's answers do not follow the chain by themselves now.
     not_followed: bool,
@@ -160,6 +161,10 @@ struct Ui {
     quote: Option<(api::Quote, String)>,
     /// The request this screen just made: its secret is shown from here.
     made: Option<api::Made>,
+    /// The reference the plugin gave for the return that the open form
+    /// is about: asked for once, and handed back with every try of it,
+    /// so that trying again records once. A view makes none itself.
+    reference: Option<[u8; 16]>,
     confirm: Option<Confirm>,
     busy: bool,
     hint: &'static str,
@@ -275,6 +280,27 @@ impl Units {
     }
 }
 
+/// Bytes as a person reads them: hex digits. Only a view writes them so.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What a person typed or pasted as a request's secret: 64 hex digits are
+/// its 32 bytes. Here, and nowhere else, a secret is read from text.
+pub fn secret_of(typed: &str) -> Option<[u8; 32]> {
+    let digits = typed.as_bytes();
+    if digits.len() != 64 {
+        return None;
+    }
+    let mut secret = [0u8; 32];
+    for (byte, pair) in secret.iter_mut().zip(digits.chunks_exact(2)) {
+        let high = (pair[0] as char).to_digit(16)?;
+        let low = (pair[1] as char).to_digit(16)?;
+        *byte = (high * 16 + low) as u8;
+    }
+    Some(secret)
+}
+
 /// The amount typed in a form, of the unit typed there: the number the
 /// plugin takes, or the sentence that says what an amount of it is.
 fn amount_of(text: &str, unit: &api::Unit) -> std::result::Result<u64, String> {
@@ -333,11 +359,7 @@ fn now() -> u32 {
     u32::try_from(pcp::now_ms() / 1000).unwrap_or(u32::MAX)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// The first letters of a request's name, as a list shows it.
+/// The first of a request's name, to tell requests apart on a line.
 fn short(name: &[u8]) -> String {
     hex(&name[..name.len().min(6)])
 }
@@ -477,7 +499,7 @@ fn redraw() {
                     lines.push(Line::from(""));
                     lines.push(Line::styled(format!("  {:<6} {:<21} {}", "No.", "When", "What"), dim));
                     for entry in ui.entries.iter().skip(ui.scroll.min(ui.entries.len().saturating_sub(1))).take(room) {
-                        let note = if entry.memo.is_empty() || matches!(entry.kind, kind::INVITE_SHOWN_TO_YOU | kind::INVITE_SHOWN_BY_YOU) { String::new() } else { format!("  “{}”", entry.memo) };
+                        let note = if entry.memo.is_empty() { String::new() } else { format!("  “{}”", entry.memo) };
                         // What the chain has not yet said has no number and no time.
                         let (number, time) = if entry.pending { ("…".to_string(), PENDING.to_string()) } else { (entry.id.to_string(), when(entry.time)) };
                         lines.push(Line::from(format!("  {number:<6} {time:<21} {}{note}", told(entry, &ui.units))));
@@ -518,15 +540,15 @@ fn redraw() {
                         lines.push(Line::styled("  You made more requests than are shown here.", dim));
                     }
                     let secret = match (&ui.made, ui.requests.get(ui.chosen_request)) {
-                        (Some(made), Some(request)) if made.hash == hex(&request.name) => made.secret.clone(),
-                        (Some(made), None) => made.secret.clone(),
+                        (Some(made), Some(request)) if made.hash[..] == request.name[..] => made.secret.to_vec(),
+                        (Some(made), None) => made.secret.to_vec(),
                         (_, Some(request)) => request.secret.clone(),
-                        _ => String::new(),
+                        _ => Vec::new(),
                     };
                     if !secret.is_empty() {
                         lines.push(Line::from(""));
                         lines.push(Line::styled("  Its secret, for the person it is for:", dim));
-                        lines.push(Line::styled(format!("  {secret}"), bold));
+                        lines.push(Line::styled(format!("  {}", hex(&secret)), bold));
                     }
                 }
                 Mode::Settings => {
@@ -771,7 +793,7 @@ fn choose(ui: &mut Ui) {
     let found = ui.choose.as_ref().and_then(|hash| {
         ui.requests
             .iter()
-            .position(|request| hex(&request.name) == *hash)
+            .position(|request| request.name[..] == hash[..])
     });
     if let Some(row) = found {
         (ui.chosen_request, ui.choose) = (row, None);
@@ -908,6 +930,8 @@ fn to(mode: Mode) {
 /// Opens a form, with what is known of the person it is about.
 fn open(form: Form, back: Mode) {
     with(|ui| {
+        // A form newly opened is a new thing to record.
+        ui.reference = None;
         let tie = match back {
             Mode::One(row) => ui.ties.get(row).cloned(),
             _ => None,
@@ -1003,12 +1027,18 @@ async fn submit(form: Form) {
             .await;
         }
         Form::Favor => {
+            // A request's secret is typed or pasted as hex digits; the
+            // plugin is given its bytes.
+            let secret = match field(4).as_str() {
+                "" => None,
+                typed => match secret_of(typed) {
+                    Some(secret) => Some(secret),
+                    None => return refuse("That is not a request's secret (64 hex digits)."),
+                },
+            };
             say(Ok("Looking for a way…".to_string()));
-            // No reference: the plugin makes one, and the quote carries it.
-            match plugin()
-                .quote(field(0), unit, amount, String::new(), field(4))
-                .await
-            {
+            // The plugin makes the reference, and the quote carries it.
+            match plugin().quote(field(0), unit, amount, secret).await {
                 Ok(quote) => {
                     with(|ui| ui.quote = Some((quote, field(3))));
                     to(Mode::Quoted);
@@ -1017,14 +1047,26 @@ async fn submit(form: Form) {
             }
         }
         Form::Return => {
+            // One reference for this return, the plugin's: asked for
+            // once, and handed back if the person tries again.
+            let reference = match with(|ui| ui.reference) {
+                Some(reference) => reference,
+                None => match plugin().reference().await {
+                    Ok(reference) => {
+                        with(|ui| ui.reference = Some(reference));
+                        reference
+                    }
+                    Err(error) => return say(Err(error)),
+                },
+            };
             say(Ok("Waiting for your approval…".to_string()));
-            after(
-                command()
-                    .record_return(field(0), unit, amount, String::new())
-                    .await,
-                Mode::People,
-            )
-            .await;
+            let done = command()
+                .record_return(field(0), unit, amount, reference)
+                .await;
+            if done.is_ok() {
+                with(|ui| ui.reference = None);
+            }
+            after(done, Mode::People).await;
         }
         Form::Request => {
             let Some(seconds) = field(2)
@@ -1044,7 +1086,7 @@ async fn submit(form: Form) {
                     let text = made.done.text.clone();
                     // It is pointed at once the answer has it (it may have it already).
                     with(|ui| {
-                        ui.choose = Some(made.hash.clone());
+                        ui.choose = Some(made.hash);
                         ui.made = Some(made);
                         choose(ui);
                     });
@@ -1218,11 +1260,16 @@ impl ViewHandler for View {
                 "r" => reopen(),
                 "v" => match with(|ui| ui.requests.get(ui.chosen_request).cloned()) {
                     Some(request) if !request.used && !request.revoked => {
-                        with(|ui| ui.confirm = Some(Confirm::Revoke(hex(&request.name))));
-                        say(Ok(format!(
-                            "Revoke request {}? It cannot be used any more. y: yes",
-                            short(&request.name)
-                        )));
+                        match <[u8; 32]>::try_from(&request.name[..]) {
+                            Ok(name) => {
+                                with(|ui| ui.confirm = Some(Confirm::Revoke(name)));
+                                say(Ok(format!(
+                                    "Revoke request {}? It cannot be used any more. y: yes",
+                                    short(&request.name)
+                                )));
+                            }
+                            Err(_) => refuse("That is not a request's name."),
+                        }
                     }
                     Some(_) => refuse("Only a request that can still be used is revoked."),
                     None => {}
@@ -1308,6 +1355,28 @@ psibase_client_plugin::export! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bytes_are_hex_digits_for_a_person_and_a_pasted_secret_is_its_bytes() {
+        let mut name = [0u8; 32];
+        (name[0], name[5], name[6]) = (0xc0, 0x0f, 0xff);
+        assert_eq!(hex(&name[..7]), "c0000000000fff");
+        assert_eq!(short(&name), "c0000000000f");
+        assert_eq!(secret_of(&hex(&name)), Some(name));
+        assert_eq!(secret_of(&"5E".repeat(32)), Some([0x5e; 32]));
+        for typed in [
+            "",
+            "5e5e",
+            &"5e".repeat(31),
+            &"5e".repeat(33),
+            &"5g".repeat(32),
+        ] {
+            assert_eq!(secret_of(typed), None, "{typed}");
+        }
+        // 64 bytes that are not 64 digits (a sign, a letter of two bytes).
+        assert_eq!(secret_of(&format!("+{}", "5".repeat(63))), None);
+        assert_eq!(secret_of(&"é".repeat(32)), None);
+    }
 
     #[test]
     fn a_time_is_said_as_a_day_in_utc() {

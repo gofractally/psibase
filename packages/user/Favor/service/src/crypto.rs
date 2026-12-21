@@ -5,18 +5,17 @@
 //! seals: its public part (the [`Context`], at fixed places), a nonce,
 //! seven sealed layers (the hops of the way, then padding nobody can tell
 //! from a hop) and a tag over all of it. The unit is its code and every
-//! amount a whole number: nothing in it is text but the reference, which
-//! is the payer's own word.
+//! amount a whole number, the request's name is its 32 bytes and the
+//! reference its 16: nothing in it is text.
 //!
 //! ```text
-//!   0  epoch (8)            51  the request's hash (32; zeros with none)
-//!   8  payer (8)            83  the reference's length (1: 8 to 64)
-//!  16  payee (8)            84  the reference (64, zeros after it)
-//!  24  unit (2)            148  nonce (24)
-//!  26  amount (8)          172  seven layers (48 each)
-//!  34  total (8)           508  tag (32)
-//!  42  expires at (8)      540  the end
-//!  50  has a request (1: 0 or 1)
+//!   0  epoch (8)            50  has a request (1: 0 or 1)
+//!   8  payer (8)            51  the request's name (32; zeros with none)
+//!  16  payee (8)            83  the reference (16)
+//!  24  unit (2)             99  nonce (24)
+//!  26  amount (8)          123  seven layers (48 each)
+//!  34  total (8)           459  tag (32)
+//!  42  expires at (8)      491  the end
 //! ```
 //!
 //! Numbers are little-endian. This is the one layout there is: nothing in
@@ -32,9 +31,8 @@ use sha2::{Digest, Sha256};
 
 pub const INVALID: &str = "Payment unavailable; request a fresh preview";
 pub const SLOTS: usize = 7;
-/// The bounds of a reference, in bytes.
-pub const MIN_REFERENCE: usize = 8;
-pub const MAX_REFERENCE: usize = 64;
+/// A reference: 16 bytes, whatever they are.
+pub const REFERENCE: usize = 16;
 /// A request's name: the SHA-256 of its secret.
 pub const HASH: usize = 32;
 pub const NONCE: usize = 24;
@@ -42,7 +40,7 @@ pub const NONCE: usize = 24;
 pub const LAYER: usize = 48;
 pub const TAG: usize = 32;
 /// The public part, in bytes.
-pub const CONTEXT: usize = 84 + MAX_REFERENCE;
+pub const CONTEXT: usize = 83 + REFERENCE;
 /// An envelope, in bytes: every one has exactly this many.
 pub const ENVELOPE: usize = CONTEXT + NONCE + SLOTS * LAYER + TAG;
 /// The randomness one envelope is sealed with: its nonce, and a layer's
@@ -62,18 +60,14 @@ pub struct Context {
     pub amount: u64,
     pub total: u64,
     pub expires_at: i64,
-    /// 8 to 64 bytes.
-    pub reference: String,
+    /// What makes this record one record: 16 bytes.
+    pub reference: [u8; REFERENCE],
     /// The hash of the secret of the request it is recorded against.
     pub request: Option<[u8; HASH]>,
 }
 impl Context {
-    /// The public part as its bytes; none where it has no such form.
-    pub fn bytes(&self) -> Result<[u8; CONTEXT], &'static str> {
-        let reference = self.reference.as_bytes();
-        if !(MIN_REFERENCE..=MAX_REFERENCE).contains(&reference.len()) || reference.contains(&0) {
-            return Err(INVALID);
-        }
+    /// The public part as its bytes: every context has this one form.
+    pub fn bytes(&self) -> [u8; CONTEXT] {
         let mut out = [0_u8; CONTEXT];
         out[0..8].copy_from_slice(&self.epoch.to_le_bytes());
         out[8..16].copy_from_slice(&self.payer.to_le_bytes());
@@ -86,9 +80,8 @@ impl Context {
             out[50] = 1;
             out[51..83].copy_from_slice(hash);
         }
-        out[83] = reference.len() as u8;
-        out[84..84 + reference.len()].copy_from_slice(reference);
-        Ok(out)
+        out[83..CONTEXT].copy_from_slice(&self.reference);
+        out
     }
     /// Reads exactly what [`Context::bytes`] writes, and nothing else.
     pub fn read(bytes: &[u8]) -> Result<Self, &'static str> {
@@ -103,13 +96,6 @@ impl Context {
         } else {
             None
         };
-        let length = bytes[83] as usize;
-        if !(MIN_REFERENCE..=MAX_REFERENCE).contains(&length)
-            || bytes[84..84 + length].contains(&0)
-            || bytes[84 + length..].iter().any(|&b| b != 0)
-        {
-            return Err(INVALID);
-        }
         Ok(Self {
             epoch: number(0),
             payer: number(8),
@@ -118,9 +104,7 @@ impl Context {
             amount: number(26),
             total: number(34),
             expires_at: number(42) as i64,
-            reference: std::str::from_utf8(&bytes[84..84 + length])
-                .map_err(|_| INVALID)?
-                .to_string(),
+            reference: bytes[83..CONTEXT].try_into().unwrap(),
             request,
         })
     }
@@ -140,44 +124,11 @@ pub struct Hop {
     pub end: bool,
 }
 
-pub fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        out.push(DIGITS[(byte >> 4) as usize] as char);
-        out.push(DIGITS[(byte & 15) as usize] as char);
-    }
-    out
-}
-/// The bytes of at most 64 hex digits: a request's hash or its secret.
-pub fn unhex(value: &str) -> Result<Vec<u8>, &'static str> {
-    if value.len() % 2 != 0 || value.len() > 2 * HASH {
-        return Err(INVALID);
-    }
-    fn digit(b: u8) -> Result<u8, &'static str> {
-        match b {
-            b'0'..=b'9' => Ok(b - b'0'),
-            b'a'..=b'f' => Ok(b - b'a' + 10),
-            _ => Err(INVALID),
-        }
-    }
-    value
-        .as_bytes()
-        .chunks_exact(2)
-        .map(|c| Ok(digit(c[0])? * 16 + digit(c[1])?))
-        .collect()
-}
-/// The hash a request is named by, of its secret (64 hex digits).
-pub fn secret_hash(secret: &str) -> Result<[u8; HASH], &'static str> {
-    let bytes = unhex(secret)?;
-    if bytes.len() != HASH {
-        return Err(INVALID);
-    }
-    Ok(Sha256::digest(&bytes).into())
-}
-/// [`secret_hash`] as the 64 hex digits a request's row is kept under.
-pub fn hash_secret(secret: &str) -> Result<String, &'static str> {
-    Ok(hex(&secret_hash(secret)?))
+/// The name of a request, from its secret: the SHA-256 of the secret's
+/// 32 bytes. Both are bytes wherever this service has them: it reads
+/// neither from text.
+pub fn secret_hash(secret: &[u8; HASH]) -> [u8; HASH] {
+    Sha256::digest(secret).into()
 }
 fn key(
     secret: &[u8],
@@ -190,7 +141,7 @@ fn key(
     }
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret).map_err(|_| INVALID)?;
     mac.update(b"psibase:favor:route\0");
-    mac.update(&context.bytes()?);
+    mac.update(&context.bytes());
     mac.update(&current.to_le_bytes());
     mac.update(&[index as u8]);
     Ok(mac.finalize().into_bytes().into())
@@ -246,18 +197,18 @@ impl Envelope {
             }
         }
         envelope.tag = envelope.mac(secret)?.finalize().into_bytes().into();
-        envelope.bytes()
+        Ok(envelope.bytes())
     }
     /// The envelope as its [`ENVELOPE`] bytes.
-    pub fn bytes(&self) -> Result<Vec<u8>, &'static str> {
+    pub fn bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(ENVELOPE);
-        out.extend_from_slice(&self.context.bytes()?);
+        out.extend_from_slice(&self.context.bytes());
         out.extend_from_slice(&self.nonce);
         for layer in &self.layers {
             out.extend_from_slice(layer);
         }
         out.extend_from_slice(&self.tag);
-        Ok(out)
+        out
     }
     pub fn parse(encoded: &[u8]) -> Result<Self, &'static str> {
         if encoded.len() != ENVELOPE {
@@ -283,7 +234,7 @@ impl Envelope {
         }
         let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret).map_err(|_| INVALID)?;
         mac.update(b"psibase:favor:envelope\0");
-        mac.update(&self.context.bytes()?);
+        mac.update(&self.context.bytes());
         mac.update(&self.nonce);
         for layer in &self.layers {
             mac.update(layer);
@@ -335,7 +286,7 @@ mod tests {
             amount: 100,
             total: 101,
             expires_at: 123,
-            reference: "unique-reference".into(),
+            reference: *b"unique-reference",
             request: None,
         }
     }
@@ -372,14 +323,17 @@ mod tests {
         let route = Envelope::parse(&sample()).unwrap();
         route.authenticate(&[42; 32]).unwrap();
         assert_eq!(route.context, context());
-        assert_eq!(route.bytes().unwrap(), sample());
+        assert_eq!(route.bytes(), sample());
         assert_eq!(route.open(&[42; 32], BOB, 1).unwrap().line, 21);
         assert!(route.open(&[42; 32], ALICE, 1).is_err());
         assert!(route.open(&[43; 32], BOB, 1).is_err());
     }
     #[test]
     fn an_envelope_is_bytes_of_one_length_with_the_unit_and_whole_numbers() {
-        assert_eq!((CONTEXT, ENVELOPE, RANDOM), (148, 540, 360));
+        // 83 bytes of what it says of the favor and 16 of reference; then
+        // the nonce (24), seven layers (48 each) and the tag (32).
+        assert_eq!((CONTEXT, ENVELOPE, RANDOM), (99, 491, 360));
+        assert_eq!(ENVELOPE, 83 + 16 + 24 + 7 * 48 + 32);
         let bytes = sample();
         assert_eq!(bytes.len(), ENVELOPE);
         // It begins with what it says of the favor: no byte before that
@@ -388,8 +342,12 @@ mod tests {
         assert_eq!(bytes[24..26], 840u16.to_le_bytes());
         assert_eq!(bytes[26..34], 100u64.to_le_bytes());
         assert_eq!(bytes[34..42], 101u64.to_le_bytes());
-        // With a request, and with the longest reference and the largest
-        // numbers: the same length, and read back as written.
+        // The reference is its 16 bytes, where the public part ends; the
+        // nonce follows at once.
+        assert_eq!(bytes[83..99], *b"unique-reference");
+        assert_eq!(bytes[99..123], [17; NONCE]);
+        // With a request, and with every byte of the reference and the
+        // largest numbers: the same length, and read back as written.
         let full = Context {
             epoch: u64::MAX,
             payer: u64::MAX,
@@ -398,12 +356,12 @@ mod tests {
             amount: u64::MAX,
             total: u64::MAX,
             expires_at: i64::MIN,
-            reference: "r".repeat(MAX_REFERENCE),
+            reference: [0xff; REFERENCE],
             request: Some([0xab; HASH]),
             ..context()
         };
         assert_eq!(
-            Context::read(&full.bytes().unwrap()).unwrap(),
+            Context::read(&full.bytes()).unwrap(),
             full,
             "every field at its largest"
         );
@@ -431,7 +389,16 @@ mod tests {
             request: Some([0; HASH]),
             ..context()
         };
-        assert_eq!(Context::read(&zeros.bytes().unwrap()).unwrap(), zeros);
+        assert_eq!(Context::read(&zeros.bytes()).unwrap(), zeros);
+        // Any 16 bytes are a reference: all zeros too, and bytes that are
+        // no text.
+        for reference in [[0; REFERENCE], [0x80; REFERENCE]] {
+            let any = Context {
+                reference,
+                ..context()
+            };
+            assert_eq!(Context::read(&any.bytes()).unwrap(), any);
+        }
     }
     #[test]
     fn all_public_fields_authenticated() {
@@ -450,7 +417,7 @@ mod tests {
         change!(amount, 99);
         change!(total, 99);
         change!(expires_at, 124);
-        change!(reference, "reused-ref".into());
+        change!(reference, *b"reused-reference");
         change!(epoch, 2);
         change!(request, Some([7; HASH]));
         for m in variants {
@@ -513,41 +480,35 @@ mod tests {
         let mut long = good.clone();
         long.push(0);
         assert!(Envelope::parse(&long).is_err());
-        assert!(Envelope::parse(&vec![0; ENVELOPE]).is_err());
-        // A flag that is neither 0 nor 1; a hash with no request; a
-        // reference too short, too long, with a zero in it, or with
-        // something after it.
-        for (at, value) in [
-            (50, 2),
-            (51, 1),
-            (83, 7),
-            (83, 65),
-            (84, 0),
-            (84 + 16, 1),
-            (CONTEXT - 1, 1),
-        ] {
+        // Zeros of the one length are read (every field has a zero), and
+        // are sealed by nobody.
+        assert!(Envelope::parse(&vec![0; ENVELOPE])
+            .is_ok_and(|zeros| zeros.authenticate(&[42; 32]).is_err()));
+        // A flag that is neither 0 nor 1; a name with no request. (A
+        // reference has no form to be out of: a changed byte of it is
+        // another reference, which the tag does not fit.)
+        for (at, value) in [(50, 2), (51, 1), (82, 1)] {
             let mut bad = good.clone();
             bad[at] = value;
             assert!(Envelope::parse(&bad).is_err(), "byte {at} = {value}");
         }
-        for reference in ["short", &"r".repeat(MAX_REFERENCE + 1), "has\0a-zero"] {
-            let bad = Context {
-                reference: reference.into(),
-                ..context()
-            };
-            assert!(bad.bytes().is_err());
-            let hop = Hop {
-                line: 1,
-                amount: 1,
-                revision: 1,
-                end: true,
-            };
-            assert!(Envelope::seal(&[42; 32], bad, &[(ALICE, hop)], &[1; RANDOM]).is_err());
+        for at in [83, 98] {
+            let mut other = good.clone();
+            other[at] ^= 0xff;
+            let read = Envelope::parse(&other).unwrap();
+            assert_ne!(read.context.reference, context().reference);
+            assert!(read.authenticate(&[42; 32]).is_err(), "byte {at}");
         }
-        assert!(unhex("0g").is_err());
-        assert!(unhex("a").is_err());
-        assert!(unhex(&"00".repeat(HASH + 1)).is_err());
-        assert_eq!(hash_secret(&"07".repeat(HASH)).unwrap().len(), 2 * HASH);
-        assert!(hash_secret("abc").is_err() && secret_hash(&"07".repeat(31)).is_err());
+        // The length an envelope had while its reference was text is none.
+        assert!(Envelope::parse(&[0; 540]).is_err());
+    }
+    #[test]
+    fn a_request_is_named_by_the_sha256_of_its_secrets_bytes() {
+        // SHA-256 of thirty-two bytes of 7: the bytes themselves are
+        // hashed, not any text of them.
+        let name = secret_hash(&[7; HASH]);
+        assert_eq!(name[..4], [0x4b, 0xb0, 0x6f, 0x8e]);
+        assert_ne!(name, secret_hash(&[8; HASH]));
+        assert_ne!(name, [7; HASH]);
     }
 }

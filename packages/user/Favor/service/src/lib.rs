@@ -2,6 +2,7 @@ pub mod crypto;
 pub mod routing;
 pub mod tables;
 use crypto::{Context, Envelope, Hop, INVALID};
+use favor_core::entry::Kind;
 use favor_core::ui::FavorUi;
 pub use favor_core::Unit;
 use psibase::{AccountNumber, ServiceWrapper, Table};
@@ -20,11 +21,6 @@ pub const INVITE_SERVICE: AccountNumber = psibase::account!("invite");
 /// an invite's favor is recorded 10,000 times too large. That is the
 /// invite service's to change, and nothing here makes up for it.)
 pub const INVITE_UNIT: Unit = favor_core::PSI;
-/// The note on the two receipts of an invite's favor. RESERVED: `pay`
-/// refuses it, so a receipt that carries it (kind "sent" for the newcomer,
-/// "received" for the inviter) is an invite's and nothing else's. That is
-/// how a reader tells an invite's favor apart, with no state of its own.
-pub const INVITE_MEMO: &str = "Invite: fuel and welcome gift";
 
 pub fn pair_key(
     unit: Unit,
@@ -68,11 +64,6 @@ pub fn extended(line: &Line, by: AccountNumber) -> FavorUi {
             line.balance.checked_neg().expect("Balance overflow")
         },
     }
-}
-/// A request's name as an event carries it: the 32 bytes its 64 hex
-/// digits spell.
-pub fn request_name(hash: &str) -> Option<[u8; crypto::HASH]> {
-    crypto::unhex(hash).ok()?.try_into().ok()
 }
 pub fn capacity(line: &Line, from: AccountNumber) -> u64 {
     let value = if from == line.low {
@@ -119,7 +110,7 @@ pub fn check_request(
     };
     let r = Requests::with_service(Wrapper::SERVICE)
         .get_index_pk()
-        .get(&crypto::hex(hash))
+        .get(hash)
         .ok_or(INVALID)?;
     if r.owner != payee
         || r.unit != unit
@@ -143,18 +134,15 @@ pub fn quote(
     payee: AccountNumber,
     unit: Unit,
     amount: u64,
-    reference: &str,
-    request_secret: Option<&str>,
+    reference: &Reference,
+    request_secret: Option<&[u8; crypto::HASH]>,
     random: &[u8; crypto::RANDOM],
 ) -> Result<(Context, Vec<u8>), &'static str> {
     if !favor_core::known(unit) {
         return Err(favor_core::UNKNOWN);
     }
-    if !valid_reference(reference) {
-        return Err(INVALID);
-    }
     let time = now();
-    let request = request_secret.map(crypto::secret_hash).transpose()?;
+    let request = request_secret.map(crypto::secret_hash);
     let invoice = check_request(request.as_ref(), payee, payer, unit, amount, time)?;
     let key = route_key()?;
     let mut lines = Vec::<Line>::new();
@@ -220,7 +208,7 @@ pub fn quote(
         expires_at: invoice
             .as_ref()
             .map_or(time + 60, |r| r.expires_at.min(time + 60)),
-        reference: reference.into(),
+        reference: *reference,
         request,
     };
     let hops: Vec<_> = route
@@ -242,12 +230,6 @@ pub fn quote(
         .collect();
     let encoded = Envelope::seal(&key.secret, context.clone(), &hops, random)?;
     Ok((context, encoded))
-}
-pub fn valid_reference(reference: &str) -> bool {
-    (crypto::MIN_REFERENCE..=crypto::MAX_REFERENCE).contains(&reference.len())
-        && reference
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
 }
 #[derive(Debug)]
 pub struct Transfer {
@@ -335,12 +317,17 @@ pub fn validate_route(
 /// longer string or list is refused where the arguments are read, before
 /// the action runs.
 pub const MAX_MEMO: usize = 256;
-/// A reference: 8 to 64 letters, digits and hyphens ([`valid_reference`]).
-pub type Reference = psio::pssz::BoundedString<{ crypto::MAX_REFERENCE }>;
+/// A reference: 16 bytes, which the sender's client plugin makes from its
+/// host's randomness. It is what makes a record ONE record: `pay` and
+/// `settle` keep each one a sender has used (`Payments`), and a second use
+/// by the same sender is refused, so nothing is recorded twice. Any 16
+/// bytes are a reference; nothing reads one from text.
+pub type Reference = [u8; crypto::REFERENCE];
 /// A note for the two a favor is between.
 pub type Note = psio::pssz::BoundedString<MAX_MEMO>;
-/// A request's name: the SHA-256 of its secret, as 64 hex digits.
-pub type RequestName = psio::pssz::BoundedString<{ 2 * crypto::HASH }>;
+/// A request's name: the SHA-256 of its secret, as its 32 bytes. Any 32
+/// bytes are a name; nothing reads one from text.
+pub type RequestName = [u8; crypto::HASH];
 /// A sealed way: an envelope's bytes ([`crypto::ENVELOPE`] of them).
 pub type Sealed = psio::pssz::BoundedBytes<{ crypto::ENVELOPE }>;
 /// The key quotes are sealed with: 32 bytes.
@@ -382,12 +369,13 @@ pub mod service {
             .unwrap();
         id
     }
-    fn check_nonce(nonce: &str) {
-        assert!(valid_reference(nonce), "Invalid payment reference");
+    /// A reference is used once by a sender: `pay` and `settle` share
+    /// the sender's references, and the second use of one is refused.
+    fn check_nonce(nonce: &Reference) {
         assert!(
             Payments::read()
                 .get_index_pk()
-                .get(&(get_sender(), nonce.into()))
+                .get(&(get_sender(), *nonce))
                 .is_none(),
             "This payment reference has already been used"
         );
@@ -481,7 +469,8 @@ pub mod service {
         }
         .emit(&[account]);
     }
-    /// `amount` in the unit's smallest steps; 0: any amount.
+    /// `hash`: the request's name, the SHA-256 of a secret its maker
+    /// keeps (32 bytes). `amount` in the unit's smallest steps; 0: any amount.
     #[action]
     fn create_request(
         hash: RequestName,
@@ -492,8 +481,6 @@ pub mod service {
     ) {
         check_unit(unit);
         let amount = quantity(amount);
-        let hash = hash.into_inner();
-        let name = request_name(&hash).unwrap_or_else(|| abort_message("Invalid payment request"));
         assert!(
             expires_at > now() && expires_at <= now() + 30 * 86400,
             "Choose an expiry within 30 days"
@@ -523,7 +510,7 @@ pub mod service {
         // one who made it, outside this service.)
         FavorUi::Asked {
             account,
-            request: name,
+            request: hash,
             unit,
             amount,
             expires_at,
@@ -536,7 +523,7 @@ pub mod service {
         let table = Requests::read_write();
         let mut r = table
             .get_index_pk()
-            .get(&hash.into_inner())
+            .get(&hash)
             .expect("Payment request not found");
         assert_eq!(
             r.owner,
@@ -545,11 +532,10 @@ pub mod service {
         );
         r.revoked = true;
         table.put(&r).unwrap();
-        // TOLD: the sender alone. (A stored request's name is 64 hex
-        // digits: `create_request` stores no other.)
+        // TOLD: the sender alone, by the request's name as it is stored.
         FavorUi::Withdrawn {
             account: r.owner,
-            request: request_name(&r.hash).expect("A stored request's name is 64 hex digits"),
+            request: r.hash,
         }
         .emit(&[r.owner]);
     }
@@ -557,7 +543,11 @@ pub mod service {
     /// authenticates and checks only its rows; search is subjective query work.
     ///
     /// `amount` and `max_total` are in the unit's smallest steps;
-    /// `encoded_route` is the envelope a quote gave, as its bytes.
+    /// `encoded_route` is the envelope a quote gave, as its bytes;
+    /// `reference` is the 16 bytes the quote was asked for under. A
+    /// reference the sender has used before, in `pay` or in `settle`, is
+    /// refused ("This payment reference has already been used"): the
+    /// same record is not made twice.
     #[action]
     fn pay(
         payee: AccountNumber,
@@ -568,11 +558,7 @@ pub mod service {
         reference: Reference,
         memo: Note,
     ) -> u64 {
-        let (reference, memo) = (reference.into_inner(), memo.into_inner());
-        assert!(
-            memo != INVITE_MEMO,
-            "This note is reserved for an invite's favor: choose another"
-        );
+        let memo = memo.into_inner();
         check_unit(unit);
         check_nonce(&reference);
         let e = Envelope::parse(encoded_route.inner()).unwrap_or_else(|e| abort_message(e));
@@ -618,13 +604,13 @@ pub mod service {
                     owner,
                     id,
                     kind: if owner == sender {
-                        "sent"
+                        Kind::ShownToYou
                     } else if owner == payee {
-                        "received"
+                        Kind::ShownByYou
                     } else {
-                        "routed"
+                        Kind::PassedOn
                     }
-                    .into(),
+                    .number(),
                     unit,
                     incoming: if owner == payee {
                         Some(sender)
@@ -698,7 +684,11 @@ pub mod service {
     /// amount, 0, true)` followed by `newcomer` drawing all of it (paying
     /// `inviter` `amount`) would store: an ordinary line in `PSI` with
     /// `inviter`'s limit `amount` and the balance `amount` in `inviter`'s
-    /// favor, and the two receipts of a payment. Nothing else: `newcomer`'s
+    /// favor, and the two receipts of a payment, which are of kinds of their
+    /// own ([`Kind::InviteShownToYou`] for `newcomer`,
+    /// [`Kind::InviteShownByYou`] for `inviter`) and carry no note: an
+    /// invite's favor is told by its kind and by nothing else. Nothing
+    /// more: `newcomer`'s
     /// own limit stays 0 (what good will it extends `inviter` in return is
     /// its own `set_line`, when it chooses), and no route, quote or
     /// signature of `newcomer` is involved.
@@ -787,18 +777,21 @@ pub mod service {
             amount,
         }
         .emit(&[inviter, newcomer]);
-        for (owner, kind) in [(newcomer, "sent"), (inviter, "received")] {
+        for (owner, kind) in [
+            (newcomer, Kind::InviteShownToYou),
+            (inviter, Kind::InviteShownByYou),
+        ] {
             Receipts::read_write()
                 .put(&Receipt {
                     owner,
                     id,
-                    kind: kind.into(),
+                    kind: kind.number(),
                     unit,
                     incoming: (owner == inviter).then_some(newcomer),
                     outgoing: (owner == newcomer).then_some(inviter),
                     received: if owner == inviter { amount } else { 0 },
                     sent: if owner == newcomer { amount } else { 0 },
-                    memo: INVITE_MEMO.into(),
+                    memo: String::new(),
                     time,
                 })
                 .unwrap();
@@ -808,10 +801,11 @@ pub mod service {
     /// says that `peer` returned `amount` of the favors the sender has shown
     /// it (outside this app: a meal, a ride, a hand). The balance in the
     /// sender's favor goes down by `amount` (in the unit's smallest steps);
-    /// it cannot go below zero. No route and no fee.
+    /// it cannot go below zero. No route and no fee. `nonce`: the reference
+    /// (16 bytes) it is recorded under; one the sender has used before, in
+    /// `pay` or here, is refused, as in `pay`.
     #[action]
     fn settle(peer: AccountNumber, unit: Unit, amount: u64, nonce: Reference) -> u64 {
-        let nonce = nonce.into_inner();
         self::peer(peer);
         check_unit(unit);
         check_nonce(&nonce);
@@ -839,14 +833,14 @@ pub mod service {
         let id = next_id(0);
         let time = now();
         for (owner, other, kind) in [
-            (sender, peer, "repayment-recorded"),
-            (peer, sender, "repaid"),
+            (sender, peer, Kind::ReturnRecorded),
+            (peer, sender, Kind::Returned),
         ] {
             Receipts::read_write()
                 .put(&Receipt {
                     owner,
                     id,
-                    kind: kind.into(),
+                    kind: kind.number(),
                     unit,
                     incoming: Some(other),
                     outgoing: None,

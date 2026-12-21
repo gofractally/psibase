@@ -67,8 +67,9 @@ pub mod tables {
     pub struct Receipt {
         pub owner: AccountNumber,
         pub id: u64,
-        #[psio(max = 32)]
-        pub kind: String,
+        /// What the record is to `owner`: the number of a
+        /// `favor_core::entry::Kind`.
+        pub kind: u8,
         pub unit: Unit,
         pub incoming: Option<AccountNumber>,
         pub outgoing: Option<AccountNumber>,
@@ -110,14 +111,15 @@ pub mod tables {
     )]
     pub struct Payment {
         pub payer: AccountNumber,
-        #[psio(max = 64)]
-        pub nonce: String,
+        /// The reference the record was made under: 16 bytes. One row
+        /// for each a sender has used; a second use is refused.
+        pub nonce: [u8; 16],
         pub id: u64,
     }
     impl Payment {
         #[primary_key]
-        fn pk(&self) -> (AccountNumber, String) {
-            (self.payer, self.nonce.clone())
+        fn pk(&self) -> (AccountNumber, [u8; 16]) {
+            (self.payer, self.nonce)
         }
     }
     #[table(name = "RouteKeys", index = 4)]
@@ -161,9 +163,9 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct Request {
+        /// Its name: the SHA-256 of its secret, as its 32 bytes.
         #[primary_key]
-        #[psio(max = 64)]
-        pub hash: String,
+        pub hash: [u8; 32],
         pub owner: AccountNumber,
         pub unit: Unit,
         /// Zero permits any positive amount; otherwise payment must match exactly.
@@ -175,8 +177,8 @@ pub mod tables {
     }
     impl Request {
         #[secondary_key(1)]
-        fn by_owner(&self) -> (AccountNumber, String) {
-            (self.owner, self.hash.clone())
+        fn by_owner(&self) -> (AccountNumber, [u8; 32]) {
+            (self.owner, self.hash)
         }
     }
 }

@@ -221,17 +221,16 @@ pub fn id_key(cursor: &str) -> Option<u64> {
     ))
 }
 
-/// A request's place: its hash, which is hex already.
-pub fn hash_cursor(hash: &String) -> String {
-    hash.clone()
+/// A request's place: its name (32 bytes).
+pub fn hash_cursor(hash: &[u8; 32]) -> String {
+    hex(hash)
 }
 
-pub fn hash_key(cursor: &str) -> Option<String> {
-    (cursor.len() == 64
-        && cursor
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
-    .then(|| cursor.to_string())
+pub fn hash_key(cursor: &str) -> Option<[u8; 32]> {
+    if cursor.len() != 64 {
+        return None;
+    }
+    psio::hex::from_hex(cursor).ok()?.try_into().ok()
 }
 
 #[cfg(test)]
@@ -549,9 +548,16 @@ mod tests {
         ] {
             assert_eq!(id_key(bad), None, "{bad}");
         }
-        let hash = "ab".repeat(32);
-        assert_eq!(hash_key(&hash), Some(hash.clone()));
-        for bad in ["", "ab", &"AB".repeat(32), &"ab".repeat(33)] {
+        let hash = [0xab; 32];
+        assert_eq!(hash_cursor(&hash), "ab".repeat(32));
+        assert_eq!(hash_key(&hash_cursor(&hash)), Some(hash));
+        for bad in [
+            "",
+            "ab",
+            &"ab".repeat(31),
+            &"ab".repeat(33),
+            &"zz".repeat(32),
+        ] {
             assert_eq!(hash_key(bad), None, "{bad}");
         }
     }

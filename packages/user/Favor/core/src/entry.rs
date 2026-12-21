@@ -1,6 +1,11 @@
-//! What a history entry says to the one whose history it is: its kind,
-//! the one other person it is about, the favor's size and what was kept,
-//! in ONE place.
+//! The kinds of a history entry, and what an entry says to the one whose
+//! history it is: its kind, the one other person it is about, the favor's
+//! size and what was kept, in ONE place.
+//!
+//! A KIND IS A NUMBER wherever it is stored or given: the service writes
+//! it into each receipt and into each event, the query service and the
+//! client plugin give it as it is, and a view says its words. Nothing
+//! tells a kind from text, and nothing tells one from a note.
 //!
 //! The query service tells an entry from the stored receipt and the
 //! client plugin tells the same entry from the event it was sent; both
@@ -9,9 +14,8 @@
 #[cfg(feature = "chain")]
 use psibase::AccountNumber;
 
-/// The kinds of a history entry. A kind's number ([`Kind::number`]) is
-/// what the client plugin's schema gives; its name ([`Kind::name`]) is
-/// what the query service gives.
+/// The kinds of a history entry, each with its number ([`Kind::number`]).
+/// A number is never given to another kind and never changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     /// A row of a kind this code does not know (written by a later service).
@@ -49,48 +53,12 @@ impl Kind {
         self as u8
     }
 
+    /// The kind of this number; [`Kind::Other`] for a number no kind has.
     pub fn of_number(number: u8) -> Kind {
         KINDS
             .get(usize::from(number))
             .copied()
             .unwrap_or(Kind::Other)
-    }
-
-    pub const fn name(self) -> &'static str {
-        match self {
-            Kind::Other => "OTHER",
-            Kind::ShownToYou => "SHOWN_TO_YOU",
-            Kind::ShownByYou => "SHOWN_BY_YOU",
-            Kind::PassedOn => "PASSED_ON",
-            Kind::ReturnRecorded => "RETURN_RECORDED",
-            Kind::Returned => "RETURNED",
-            Kind::InviteShownToYou => "INVITE_SHOWN_TO_YOU",
-            Kind::InviteShownByYou => "INVITE_SHOWN_BY_YOU",
-        }
-    }
-
-    pub fn of_name(name: &str) -> Kind {
-        KINDS
-            .into_iter()
-            .find(|kind| kind.name() == name)
-            .unwrap_or(Kind::Other)
-    }
-
-    /// The kind of an entry, from the kind its receipt is stored under
-    /// and whether its note is the one an invite's favor carries (which
-    /// `pay` refuses: no other receipt of the kinds "sent" and "received"
-    /// can carry it).
-    pub fn of_stored(stored: &str, invites_note: bool) -> Kind {
-        match (stored, invites_note) {
-            ("sent", true) => Kind::InviteShownToYou,
-            ("received", true) => Kind::InviteShownByYou,
-            ("sent", false) => Kind::ShownToYou,
-            ("received", false) => Kind::ShownByYou,
-            ("routed", _) => Kind::PassedOn,
-            ("repayment-recorded", _) => Kind::ReturnRecorded,
-            ("repaid", _) => Kind::Returned,
-            _ => Kind::Other,
-        }
     }
 }
 
@@ -142,19 +110,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_kind_is_one_number_and_one_name() {
+    fn a_kind_is_one_number() {
         for (at, kind) in KINDS.into_iter().enumerate() {
             assert_eq!(usize::from(kind.number()), at);
             assert_eq!(Kind::of_number(kind.number()), kind);
-            assert_eq!(Kind::of_name(kind.name()), kind);
         }
+        // The numbers are what is stored: they are these, and stay these.
+        assert_eq!(
+            [
+                Kind::Other.number(),
+                Kind::ShownToYou.number(),
+                Kind::ShownByYou.number(),
+                Kind::PassedOn.number(),
+                Kind::ReturnRecorded.number(),
+                Kind::Returned.number(),
+                Kind::InviteShownToYou.number(),
+                Kind::InviteShownByYou.number()
+            ],
+            [0, 1, 2, 3, 4, 5, 6, 7]
+        );
+        assert_eq!(Kind::of_number(8), Kind::Other);
         assert_eq!(Kind::of_number(200), Kind::Other);
-        assert_eq!(Kind::of_name("LATER"), Kind::Other);
-        assert_eq!(Kind::of_stored("sent", false), Kind::ShownToYou);
-        assert_eq!(Kind::of_stored("sent", true), Kind::InviteShownToYou);
-        assert_eq!(Kind::of_stored("received", true), Kind::InviteShownByYou);
-        assert_eq!(Kind::of_stored("routed", true), Kind::PassedOn);
-        assert_eq!(Kind::of_stored("later", false), Kind::Other);
     }
 
     #[test]

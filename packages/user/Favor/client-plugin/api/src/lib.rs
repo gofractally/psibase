@@ -16,6 +16,14 @@
 //! person types is turned into a unit and an amount by the view they type
 //! it in, before any call.
 //!
+//! WHAT IS BYTES IS BYTES, and a kind is a number: a request's name and its
+//! secret are 32 bytes ([`Request::hash`], [`Made::secret`]), a reference
+//! 16 bytes that the plugin makes from its host's randomness
+//! ([`Quote::reference`], [`Api::reference`]), and an entry's kind one of
+//! eight numbers ([`kind`]). None is text in any record or call; a view
+//! writes bytes as hex digits where a person reads them, and reads a secret
+//! a person pastes into its bytes before it calls.
+//!
 //! An amount that is given or recorded is at most [`MAX_AMOUNT`], which a
 //! page's number holds exactly. Only what CAN FLOW across a tie both of
 //! whose sides extend very much can be more (at most twice that): psio
@@ -104,24 +112,26 @@ pub struct Tie {
     pub their_forwarding: bool,
 }
 
-/// The kinds of a history entry (`Entry::kind`).
+/// The kinds of a history entry (`Entry::kind`): the numbers of
+/// `favor_core::entry::Kind`, which the service stores.
 pub mod kind {
-    /// You recorded a favor `peer` showed you.
-    pub const SHOWN_TO_YOU: &str = "SHOWN_TO_YOU";
-    /// `peer` recorded a favor you showed them.
-    pub const SHOWN_BY_YOU: &str = "SHOWN_BY_YOU";
-    /// A favor between two others went by way of you (`from`, `to`).
-    pub const PASSED_ON: &str = "PASSED_ON";
-    /// You recorded that `peer` returned a favor.
-    pub const RETURN_RECORDED: &str = "RETURN_RECORDED";
-    /// `peer` recorded that you returned a favor.
-    pub const RETURNED: &str = "RETURNED";
-    /// Your inviter's favor: the fuel and the welcome gift your account began with.
-    pub const INVITE_SHOWN_TO_YOU: &str = "INVITE_SHOWN_TO_YOU";
-    /// The favor you showed an account you invited.
-    pub const INVITE_SHOWN_BY_YOU: &str = "INVITE_SHOWN_BY_YOU";
+    use favor_core::entry::Kind;
     /// A kind this plugin's service does not name.
-    pub const OTHER: &str = "OTHER";
+    pub const OTHER: u8 = Kind::Other.number();
+    /// You recorded a favor `peer` showed you.
+    pub const SHOWN_TO_YOU: u8 = Kind::ShownToYou.number();
+    /// `peer` recorded a favor you showed them.
+    pub const SHOWN_BY_YOU: u8 = Kind::ShownByYou.number();
+    /// A favor between two others went by way of you (`from`, `to`).
+    pub const PASSED_ON: u8 = Kind::PassedOn.number();
+    /// You recorded that `peer` returned a favor.
+    pub const RETURN_RECORDED: u8 = Kind::ReturnRecorded.number();
+    /// `peer` recorded that you returned a favor.
+    pub const RETURNED: u8 = Kind::Returned.number();
+    /// Your inviter's favor: the fuel and the welcome gift your account began with.
+    pub const INVITE_SHOWN_TO_YOU: u8 = Kind::InviteShownToYou.number();
+    /// The favor you showed an account you invited.
+    pub const INVITE_SHOWN_BY_YOU: u8 = Kind::InviteShownByYou.number();
 }
 
 /// Something that was recorded for you.
@@ -129,17 +139,22 @@ pub mod kind {
 pub struct Entry {
     /// Its number, as digits: the same for everybody one record is about.
     pub id: String,
-    /// One of [`kind`].
-    pub kind: String,
+    /// One of [`kind`], a number: 1 you recorded a favor `peer` showed
+    /// you, 2 `peer` recorded a favor you showed them, 3 a favor between
+    /// two others went by way of you, 4 you recorded that `peer` returned
+    /// a favor, 5 `peer` recorded that you returned one, 6 your inviter's
+    /// favor, 7 the favor you showed an account you invited, 0 a kind
+    /// this plugin's service does not name.
+    pub kind: u8,
     /// The unit's code.
     pub unit: u16,
-    /// The one other person it is about; empty for `PASSED_ON`.
+    /// The one other person it is about; empty for a favor passed on.
     pub peer: String,
     /// The favor's size: what was shown, passed on or returned. In the
     /// unit's smallest steps, as every amount of the record is.
     pub amount: u64,
     /// Who it reached you from, and who it went on to from you; empty
-    /// where there is none. Both are set for `PASSED_ON`.
+    /// where there is none. Both are set for a favor passed on.
     pub from: String,
     pub to: String,
     /// What reached you, and what went on from you.
@@ -147,7 +162,7 @@ pub struct Entry {
     pub sent: u64,
     /// What you kept of a favor you passed on; 0 otherwise.
     pub earned: u64,
-    /// The note; a favor passed on has none.
+    /// The note; a favor passed on has none, and neither has an invite's.
     pub memo: String,
     /// When: seconds since 1970.
     pub time: u32,
@@ -157,8 +172,10 @@ pub struct Entry {
 /// showed them against it, once, until it runs out.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Request {
-    /// Its name: the SHA-256 of its secret, 64 hex digits.
-    pub hash: String,
+    /// Its name: the SHA-256 of its secret, as its 32 bytes. (A view
+    /// that shows one to a person writes it as hex digits; no call takes
+    /// or gives it as text.)
+    pub hash: [u8; 32],
     /// The unit's code.
     pub unit: u16,
     /// In the unit's smallest steps; 0: any amount.
@@ -169,9 +186,10 @@ pub struct Request {
     pub from: String,
     pub used: bool,
     pub revoked: bool,
-    /// Its secret, if THIS DEVICE made it and it can still be used; empty
-    /// otherwise. What the other person is given (`quote`'s `request_secret`).
-    pub secret: String,
+    /// Its secret (32 bytes), if THIS DEVICE made it and it can still be
+    /// used; none otherwise. What the other person is given (`quote`'s
+    /// `request_secret`).
+    pub secret: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -204,11 +222,13 @@ pub struct Quote {
     pub total: u64,
     /// Until when it can be used: seconds since 1970.
     pub expires_at: u32,
-    /// What makes this record one record: sending it twice records once.
-    pub reference: String,
-    /// Opaque: the sealed way, as its bytes (540 of them). A view only
+    /// What makes this record one record: 16 bytes the plugin made from
+    /// its host's randomness when the quote was asked for. Sending the
+    /// quote twice records once.
+    pub reference: [u8; 16],
+    /// Opaque: the sealed way, as its bytes (491 of them). A view only
     /// hands it back.
-    #[psio(max = 540)]
+    #[psio(max = 491)]
     pub encoded_route: Vec<u8>,
 }
 
@@ -222,18 +242,20 @@ pub struct Done {
     /// The transaction's id.
     pub transaction: String,
     /// The reference it was recorded under (`record_favor`,
-    /// `record_return`); empty for the others.
-    pub reference: String,
+    /// `record_return`); none for the others.
+    pub reference: Option<[u8; 16]>,
 }
 
 /// A request that was just made.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Made {
     pub done: Done,
-    pub hash: String,
-    /// What to give the other person. This device keeps it while the
-    /// request can be used (`Request::secret`); the chain never has it.
-    pub secret: String,
+    /// The request's name: the SHA-256 of `secret`.
+    pub hash: [u8; 32],
+    /// What to give the other person: 32 bytes of the host's randomness.
+    /// This device keeps it while the request can be used
+    /// (`Request::secret`); the chain never has it.
+    pub secret: [u8; 32],
     pub expires_at: u32,
 }
 
@@ -311,10 +333,11 @@ interface! {
         /// `amount` (more than 0, in the smallest steps of `unit`):
         /// directly where your tie has room, otherwise by way of
         /// people who pass favors on (who may keep a part: `fee`).
-        /// `reference`: 8 to 64 letters, digits and `-`, or empty for the
-        /// plugin to make one. `request_secret`: the secret of a request
-        /// of the payee's, or empty.
-        fn quote(payee: String, unit: u16, amount: u64, reference: String, request_secret: String) -> Quote;
+        /// `request_secret`: the secret (32 bytes) of a request of the
+        /// payee's, or none. The quote's reference is the plugin's: 16
+        /// bytes of the host's randomness, made here and given with the
+        /// quote. A view gives none and makes none.
+        fn quote(payee: String, unit: u16, amount: u64, request_secret: Option<[u8; 32]>) -> Quote;
         /// Records the favor of a quote, as quoted: one transaction.
         /// `memo`: a note for the two of you, at most 256 bytes.
         fn record_favor(quote: Quote, memo: String) -> Done;
@@ -326,16 +349,25 @@ interface! {
         /// millionths, at most 1000000) and whether favors between others
         /// may go by way of you toward them.
         fn extend(peer: String, unit: u16, amount: u64, fee_ppm: u32, forwarding: bool) -> Done;
+        /// A reference for ONE thing a person means to record: 16 bytes of
+        /// the host's randomness (never a counter, never the clock). A
+        /// view asks for one when the person begins, and hands it back
+        /// with every try of that one thing (`record_return`), so that
+        /// trying again records once.
+        fn reference() -> [u8; 16];
         /// Records that `peer` returned `amount` of the favors you have
-        /// shown them (at most `Tie::shown_by_you`). `reference`: as for
-        /// `quote`; the same reference records once.
-        fn record_return(peer: String, unit: u16, amount: u64, reference: String) -> Done;
+        /// shown them (at most `Tie::shown_by_you`). `reference`: one this
+        /// plugin gave (`reference`). A second record under the same
+        /// reference is refused by the service ("This was recorded
+        /// already"): nothing is recorded twice.
+        fn record_return(peer: String, unit: u16, amount: u64, reference: [u8; 16]) -> Done;
         fn set_receiving(request_only: bool) -> Done;
         /// Makes a request for `amount` of `unit` (0: any amount),
         /// good for `valid_seconds` (at most 30 days), for the account
         /// `from` or, where that is empty, for whoever holds the secret.
         fn create_request(unit: u16, amount: u64, valid_seconds: u32, from: String) -> Made;
-        fn revoke_request(hash: String) -> Done;
+        /// Revokes the request of this name (`Request::hash`).
+        fn revoke_request(hash: [u8; 32]) -> Done;
     }
 }
 
@@ -409,11 +441,14 @@ mod tests {
         assert_eq!(psio::from_ijson::<Tie>(&text).unwrap(), wide);
         // A sealed way is bytes on the wire, never text.
         let quote = Quote {
-            encoded_route: vec![7; 540],
+            reference: [9; 16],
+            encoded_route: vec![7; 491],
             ..Default::default()
         };
         let packed = psio::to_pssz(&quote);
         assert_eq!(psio::from_pssz::<Quote>(&packed).unwrap(), quote);
-        assert!(packed.windows(540).any(|bytes| bytes == [7; 540]));
+        assert!(packed.windows(491).any(|bytes| bytes == [7; 491]));
+        // And so is its reference: 16 bytes, as they are.
+        assert!(packed.windows(16).any(|bytes| bytes == [9; 16]));
     }
 }

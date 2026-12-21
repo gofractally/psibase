@@ -30,7 +30,7 @@ fn sample() -> (Envelope, Vec<Line>) {
         amount: 100,
         total: 101,
         expires_at: 123,
-        reference: "sample-reference".into(),
+        reference: *b"sample-reference",
         request: None,
     };
     let encoded = Envelope::seal(

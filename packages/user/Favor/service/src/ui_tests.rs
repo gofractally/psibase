@@ -117,17 +117,17 @@ impl Fixture {
         // to one in between: so does the event, with the neighbour an
         // end's own tie moved with beside it.
         if *account == payer {
-            assert_eq!(receipt.kind, "sent");
+            assert_eq!(receipt.kind, Kind::ShownToYou.number());
             assert_eq!((receipt.incoming, receipt.outgoing), (None, Some(payee)));
             assert_eq!((*from, *said_payer, *said_payee), (None, None, Some(payee)));
             assert!(to.is_some());
         } else if *account == payee {
-            assert_eq!(receipt.kind, "received");
+            assert_eq!(receipt.kind, Kind::ShownByYou.number());
             assert_eq!((receipt.incoming, receipt.outgoing), (Some(payer), None));
             assert_eq!((*to, *said_payer, *said_payee), (None, Some(payer), None));
             assert!(from.is_some());
         } else {
-            assert_eq!(receipt.kind, "routed");
+            assert_eq!(receipt.kind, Kind::PassedOn.number());
             assert_eq!((receipt.incoming, receipt.outgoing), (*from, *to));
             assert_eq!((*said_payer, *said_payee), (None, None));
             assert!(from.is_some() && to.is_some());
@@ -452,12 +452,11 @@ fn a_request_and_the_receiving_setting_are_told_to_their_owner_alone() {
     );
 
     let expires = f.time() + 600;
-    let secret = crypto::hex(&[9; 32]);
-    let hash = crypto::hash_secret(&secret).unwrap();
-    let name: [u8; 32] = crypto::unhex(&hash).unwrap().try_into().unwrap();
+    let secret = [9u8; 32];
+    let name = crypto::secret_hash(&secret);
     f.said();
     f.ok(vec![Wrapper::pack_from(B).create_request(
-        text(&hash),
+        name,
         USD,
         2 * S,
         expires,
@@ -498,18 +497,16 @@ fn a_request_and_the_receiving_setting_are_told_to_their_owner_alone() {
     assert_eq!(said[1].0, readers(&[B]));
 
     // Another, withdrawn.
-    let secret = crypto::hex(&[10; 32]);
-    let hash = crypto::hash_secret(&secret).unwrap();
-    let name: [u8; 32] = crypto::unhex(&hash).unwrap().try_into().unwrap();
+    let name = crypto::secret_hash(&[10u8; 32]);
     f.ok(vec![Wrapper::pack_from(B).create_request(
-        text(&hash),
+        name,
         USD,
         0,
         f.time() + 600,
         None,
     )]);
     f.said();
-    f.ok(vec![Wrapper::pack_from(B).revoke_request(text(&hash))]);
+    f.ok(vec![Wrapper::pack_from(B).revoke_request(name)]);
     assert_eq!(
         f.said(),
         [(
@@ -536,7 +533,7 @@ fn a_favor_returned_tells_the_two_of_the_tie() {
         A,
         USD,
         S,
-        text("returned-001"),
+        refer("returned-001"),
     )]);
     trace.ok().unwrap();
     let said = f.said();
@@ -560,8 +557,8 @@ fn a_favor_returned_tells_the_two_of_the_tie() {
         )]
     );
     // The entry of each of the two histories is under that number.
-    assert_eq!(f.receipt(B, id).kind, "repayment-recorded");
-    assert_eq!(f.receipt(A, id).kind, "repaid");
+    assert_eq!(f.receipt(B, id).kind, Kind::ReturnRecorded.number());
+    assert_eq!(f.receipt(A, id).kind, Kind::Returned.number());
     assert_eq!(f.receipt(A, id).time, time);
     assert_eq!(f.in_favor(B, A), 2 * S as i64);
 }
@@ -617,7 +614,9 @@ fn an_invites_favor_tells_the_two_the_tie_and_then_the_entry() {
         assert_eq!(f.limit_psi(inviter, newcomer), INVITED);
         assert_eq!(f.limit_psi(newcomer, inviter), 0);
         assert_eq!(f.receipt(newcomer, id).time, time);
-        assert_eq!(f.receipt(inviter, id).memo, INVITE_MEMO);
+        // An invite's favor is told by its kind: it carries no note.
+        assert_eq!(f.receipt(inviter, id).kind, Kind::InviteShownByYou.number());
+        assert_eq!(f.receipt(inviter, id).memo, "");
     }
 }
 
@@ -647,7 +646,7 @@ fn ready_is_told_to_everybody_by_the_first_key_and_never_again() {
         B,
         USD,
         S,
-        text("not-public-02"),
+        refer("not-public-02"),
     )]);
     f.ok(vec![Wrapper::pack_from(A).set_receiving(true)]);
     let said = f.said();
@@ -678,23 +677,16 @@ fn an_action_emits_its_one_event_and_a_refused_one_none() {
         1
     );
     assert_eq!(count(vec![Wrapper::pack_from(A).set_receiving(false)]), 1);
-    let hash = crypto::hash_secret(&crypto::hex(&[3; 32])).unwrap();
+    let hash = crypto::secret_hash(&[3u8; 32]);
     let expires = f.time() + 600;
     f.said();
     assert_eq!(
-        count(vec![Wrapper::pack_from(A).create_request(
-            text(&hash),
-            USD,
-            0,
-            expires,
-            None
-        )]),
+        count(vec![
+            Wrapper::pack_from(A).create_request(hash, USD, 0, expires, None)
+        ]),
         1
     );
-    assert_eq!(
-        count(vec![Wrapper::pack_from(A).revoke_request(text(&hash))]),
-        1
-    );
+    assert_eq!(count(vec![Wrapper::pack_from(A).revoke_request(hash)]), 1);
     let q = f.preview(A, B, 2 * S, "one-event-01", None);
     f.said();
     assert_eq!(count(vec![q.action(A)]), 2);
@@ -703,7 +695,7 @@ fn an_action_emits_its_one_event_and_a_refused_one_none() {
             A,
             USD,
             S,
-            text("one-event-02")
+            refer("one-event-02")
         )]),
         1
     );
@@ -717,7 +709,7 @@ fn an_action_emits_its_one_event_and_a_refused_one_none() {
         "This payment reference has already been used",
     );
     f.reject(
-        vec![Wrapper::pack_from(B).settle(A, USD, 50 * S, text("one-event-03"))],
+        vec![Wrapper::pack_from(B).settle(A, USD, 50 * S, refer("one-event-03"))],
         RETURN_TOO_MUCH,
     );
     f.reject(
@@ -893,16 +885,16 @@ mod replay {
         step("a favor recorded against a request", &mut held);
         let secret = f.request(C, 8, S, None, 3600);
         step("another request made", &mut held);
-        f.ok(vec![Wrapper::pack_from(C).revoke_request(text(
-            &crypto::hash_secret(&secret).unwrap(),
-        ))]);
+        f.ok(vec![
+            Wrapper::pack_from(C).revoke_request(crypto::secret_hash(&secret))
+        ]);
         step("a request withdrawn", &mut held);
         // A favor returned.
         f.ok(vec![Wrapper::pack_from(B).settle(
             A,
             USD,
             S / 2,
-            text("replay-return-1"),
+            refer("replay-return-1"),
         )]);
         step("a favor returned", &mut held);
         assert_eq!(steps, 15);
@@ -920,7 +912,7 @@ mod replay {
             A,
             USD,
             S / 4,
-            text("replay-return-2"),
+            refer("replay-return-2"),
         )]);
         f.raw();
         assert_ne!(shown(&lame), shown(&read(&f, B, block + 1)));

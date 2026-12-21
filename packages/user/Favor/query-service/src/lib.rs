@@ -121,22 +121,21 @@ mod service {
         }
     }
 
-    /// Something that was recorded for you. `kind`: `SHOWN_TO_YOU` (you
-    /// recorded a favor somebody showed you), `SHOWN_BY_YOU` (somebody
-    /// recorded a favor you showed them), `PASSED_ON` (a favor between two
-    /// others went by way of you), `RETURN_RECORDED` (you recorded that
-    /// `peer` returned a favor), `RETURNED` (`peer` recorded that you
-    /// returned one), `INVITE_SHOWN_TO_YOU` (your inviter's favor: what
-    /// your account began with), `INVITE_SHOWN_BY_YOU` (the favor you
-    /// showed an account you invited), `OTHER`.
+    /// Something that was recorded for you. `kind` is a number
+    /// (`favor_core::entry::Kind`): 1 you recorded a favor somebody showed
+    /// you, 2 somebody recorded a favor you showed them, 3 a favor between
+    /// two others went by way of you, 4 you recorded that `peer` returned
+    /// a favor, 5 `peer` recorded that you returned one, 6 your inviter's
+    /// favor (what your account began with), 7 the favor you showed an
+    /// account you invited, 0 a kind this service does not name.
     #[derive(psio::GraphqlObject)]
     pub struct Entry {
         /// Its number: the same for everybody one record is about.
         pub id: String,
-        pub kind: String,
+        pub kind: u8,
         /// The unit's code.
         pub unit: u16,
-        /// The one other person it is about; none for `PASSED_ON`.
+        /// The one other person it is about; none for a favor passed on.
         pub peer: Option<String>,
         /// The favor's size: what was shown, passed on or returned. In
         /// the unit's smallest steps, as every amount here is.
@@ -164,7 +163,7 @@ mod service {
         let said = told(&receipt);
         Entry {
             id: receipt.id.to_string(),
-            kind: said.kind.to_string(),
+            kind: said.kind.number(),
             unit: receipt.unit.0,
             peer: said.peer.map(account_name),
             amount: said.amount,
@@ -182,8 +181,8 @@ mod service {
     /// favor you showed them, once, until it runs out.
     #[derive(psio::GraphqlObject)]
     pub struct Request {
-        /// The SHA-256 of its secret, as 64 hex digits: its name.
-        pub hash: String,
+        /// Its name: the SHA-256 of its secret, as its 32 bytes.
+        pub hash: Vec<u8>,
         /// The unit's code.
         pub unit: u16,
         /// In the unit's smallest steps; 0: any amount.
@@ -220,7 +219,8 @@ mod service {
         pub payee: String,
         /// Until when it can be used: seconds since 1970.
         pub expires_at: u32,
-        pub reference: String,
+        /// The reference it was asked for under: 16 bytes.
+        pub reference: Vec<u8>,
         /// The sealed way: bytes (`favor::crypto::ENVELOPE` of them),
         /// handed to `pay` as they are.
         pub encoded_route: Vec<u8>,
@@ -372,14 +372,13 @@ mod service {
         ) -> Page<Request> {
             let you = self.user()?;
             let asked = slice(first, last, &before, &after, pages::hash_key)?;
-            // (A hash is 64 hex digits: "g" is past them all.)
-            let Some(range) = asked.bounds((you, String::new()), (you, "g".to_string()), |hash| {
-                (you, hash.clone())
-            }) else {
+            // (A name is 32 bytes: from all zeros to all ones.)
+            let Some(range) = asked.bounds((you, [0; 32]), (you, [0xff; 32]), |hash| (you, *hash))
+            else {
                 return Ok(nothing(&asked));
             };
             let index = Requests::with_service(favor::SERVICE).get_index_by_owner();
-            let keyed = |request: favor::Request| (request.hash.clone(), request);
+            let keyed = |request: favor::Request| (request.hash, request);
             let rows = if asked.from_end {
                 taken(index.range(range).rev().map(keyed), asked.limit, true)
             } else {
@@ -387,7 +386,7 @@ mod service {
             };
             Ok(connection(rows, &asked, pages::hash_cursor, |request| {
                 Request {
-                    hash: request.hash,
+                    hash: request.hash.to_vec(),
                     unit: request.unit.0,
                     amount: request.amount,
                     expires_at: seconds(request.expires_at),
@@ -403,16 +402,28 @@ mod service {
         /// where your tie has room, otherwise by way of people who pass
         /// favors on. The search is made here and now; what it found is
         /// sealed into `encodedRoute`, which you sign into `pay` and which
-        /// is checked again when it is applied.
+        /// is checked again when it is applied. `requestSecret`: the 32
+        /// bytes of the secret of a request of `payee`'s, to record it
+        /// against that request. `reference`: the 16 bytes the record will
+        /// be made under, which the asker's client plugin makes from its
+        /// host's randomness; `pay` takes the same ones.
         fn quote(
             &self,
             payee: AccountNumber,
             unit: u16,
             amount: u64,
-            reference: String,
-            requestSecret: Option<String>,
+            reference: Vec<u8>,
+            requestSecret: Option<Vec<u8>>,
         ) -> Answer<Quote> {
             let you = self.user()?;
+            // A reference is 16 bytes; anything else is none.
+            let reference = <[u8; favor::crypto::REFERENCE]>::try_from(reference)
+                .map_err(|_| favor::crypto::INVALID.to_string())?;
+            // A request's secret is its 32 bytes; anything else opens nothing.
+            let secret = requestSecret
+                .map(<[u8; favor::crypto::HASH]>::try_from)
+                .transpose()
+                .map_err(|_| favor::crypto::INVALID.to_string())?;
             let mut random = [0_u8; favor::crypto::RANDOM];
             unsafe {
                 psibase::native_raw::getRandom(random.as_mut_ptr(), random.len());
@@ -423,7 +434,7 @@ mod service {
                 Unit(unit),
                 amount,
                 &reference,
-                requestSecret.as_deref(),
+                secret.as_ref(),
                 &random,
             )?;
             Ok(Quote {
@@ -433,7 +444,7 @@ mod service {
                 unit,
                 payee: account_name(payee),
                 expires_at: seconds(context.expires_at),
-                reference,
+                reference: reference.to_vec(),
                 encoded_route,
             })
         }

@@ -47,7 +47,7 @@ pub fn tie_row(peer: &str, unit: u16, standing: i64, you_extend: u64, they_exten
 /// the account.
 pub fn entry_row(id: u64, peer: &str, amount: u64) -> Value {
     json!({
-        "id": id.to_string(), "kind": "SHOWN_TO_YOU", "unit": 840, "peer": peer, "amount": amount,
+        "id": id.to_string(), "kind": 1, "unit": 840, "peer": peer, "amount": amount,
         "from": null, "to": peer, "received": 0, "sent": amount, "earned": 0, "memo": "lunch",
         "time": 1_800_000_000u32,
     })

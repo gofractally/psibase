@@ -67,10 +67,12 @@ struct Plugin;
 /// has only its hash.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Kept {
-    pub hash: String,
-    pub secret: String,
+    /// The request's name (the SHA-256 of `secret`) and its secret: 32
+    /// bytes each.
+    pub hash: [u8; 32],
+    pub secret: [u8; 32],
 }
-table!(Kept, persistent, String, |row| row.hash.clone());
+table!(Kept, persistent, [u8; 32], |row| row.hash);
 
 /// The words every view shows: worked out here, once.
 pub mod words {
@@ -79,8 +81,6 @@ pub mod words {
     pub const SIGN_IN: &str = "Sign in to see the favors you have given and been shown.";
     pub const OWN_VIEW: &str = "this is for the Favor app's own view";
     pub const NOT_READY: &str = "This network has not set Favor up for recording favors yet. Ties, favors returned and requests work.";
-    pub const RESERVED_NOTE: &str =
-        "That note is the one an invite's favor carries. Choose another.";
     pub const LONG_NOTE: &str = "A note is at most 256 bytes.";
     pub const REQUEST_ONLY_ON: &str =
         "From now on a favor you showed somebody is recorded only against a request of yours.";
@@ -209,14 +209,6 @@ fn positive(steps: u64) -> Result<u64> {
     amount(steps)
 }
 
-/// A request's name, as the view gave it: 64 hex digits.
-fn request_name(hash: &str) -> Result<favor::RequestName> {
-    if !favor::crypto::unhex(hash).is_ok_and(|bytes| bytes.len() == favor::crypto::HASH) {
-        return Err(Error::new(words::NO_SUCH_REQUEST));
-    }
-    Ok(BoundedString(hash.to_string()))
-}
-
 /// `n` bytes of the host's randomness (WASI `random_get`, which every
 /// host of client plugins gives).
 #[cfg(target_arch = "wasm32")]
@@ -242,22 +234,11 @@ fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     Ok(bytes)
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The reference a record is made under: the caller's, or a new one (128
-/// random bits as 32 hex digits).
-fn reference_of(given: &str) -> Result<String> {
-    if given.is_empty() {
-        return Ok(hex(&random_bytes::<16>()?));
-    }
-    if !favor::valid_reference(given) {
-        return Err(Error::new(
-            "A reference is 8 to 64 letters, digits and hyphens.",
-        ));
-    }
-    Ok(given.to_string())
+/// A reference: what makes one record one record. 16 bytes of the host's
+/// randomness ([`random_bytes`]), made here and nowhere else: never a
+/// counter, never the clock, and never a view's own.
+fn new_reference() -> Result<favor::Reference> {
+    random_bytes::<{ favor::crypto::REFERENCE }>()
 }
 
 /// A query of the favor service: the data, and the block it was read at.
@@ -294,8 +275,8 @@ async fn push_showing(action: psibase::Action, change: Change) -> Result<host::A
     }
 }
 
-/// The secrets this device keeps, by the request's name in hex.
-async fn kept() -> Result<BTreeMap<String, String>> {
+/// The secrets this device keeps, by the request's name.
+async fn kept() -> Result<BTreeMap<held::Name, [u8; 32]>> {
     let table = Table::<Kept>::new();
     let mut all = BTreeMap::new();
     let mut page = Page::first(100);
@@ -381,12 +362,16 @@ async fn evaluate(query: &[u8], reader: &picture::Reader) -> Result<Live> {
     Err(Error::new("what the query selects could not be read"))
 }
 
-fn done(text: impl Into<String>, applied: host::Applied, reference: &str) -> Done {
+fn done(
+    text: impl Into<String>,
+    applied: host::Applied,
+    reference: Option<favor::Reference>,
+) -> Done {
     Done {
         text: text.into(),
         block: applied.block.as_ref().map_or(0, |block| block.number),
         transaction: applied.id,
-        reference: reference.to_string(),
+        reference,
     }
 }
 
@@ -512,7 +497,7 @@ impl ApiHandler for Plugin {
                 // A secret that opens nothing any more is not kept.
                 kept.erase(&request.hash).await?;
             } else {
-                request.secret = row.secret;
+                request.secret = Some(row.secret);
             }
         }
         Ok(page)
@@ -523,34 +508,37 @@ impl ApiHandler for Plugin {
         payee: String,
         unit: u16,
         amount: u64,
-        reference: String,
-        request_secret: String,
+        request_secret: Option<[u8; 32]>,
     ) -> Result<Quote> {
         let user = mine()?;
         let payee = spelling(&payee);
         if account(payee)? == account(&user)? {
             return Err(Error::new("Choose somebody other than yourself."));
         }
+        // The reference is made here, from the host's randomness, and
+        // the quote carries it: `record_favor` signs it as it is.
         let (unit, amount, reference) = (
             self::unit(unit)?.unit.0,
             positive(amount)?,
-            reference_of(&reference)?,
+            new_reference()?,
         );
-        if !request_secret.is_empty() && favor::crypto::hash_secret(&request_secret).is_err() {
-            return Err(Error::new(
-                "That is not a request's secret (64 hex digits).",
-            ));
-        }
         match ask(answers::quote(
             payee,
             unit,
             amount,
             &reference,
-            &request_secret,
+            request_secret.as_ref(),
         ))
         .await
         {
-            Ok((data, _)) => answers::the_quote(&data),
+            // The service answers under the reference it was asked for.
+            Ok((data, _)) => answers::the_quote(&data).and_then(|quote| {
+                if quote.reference == reference {
+                    Ok(quote)
+                } else {
+                    Err(Error::new(words::NOT_A_QUOTE))
+                }
+            }),
             Err(refused) if refused.text().contains("request a fresh preview") => {
                 // The service says no more than "not now" (what stands
                 // between other people is theirs). Whether the network is
@@ -572,16 +560,11 @@ impl ApiHandler for Plugin {
         if memo.len() > 256 {
             return Err(Error::new(words::LONG_NOTE));
         }
-        if memo == favor::INVITE_MEMO {
-            return Err(Error::new(words::RESERVED_NOTE));
-        }
         let payee = account(&quote.payee)?;
         let unit = self::unit(quote.unit)?;
         // A quote is what the service gave, handed back as it was: bytes
-        // of one length, under a reference of the service's form.
-        if quote.encoded_route.len() != favor::crypto::ENVELOPE
-            || !favor::valid_reference(&quote.reference)
-        {
+        // of one length, under the reference this plugin made for it.
+        if quote.encoded_route.len() != favor::crypto::ENVELOPE {
             return Err(Error::new(words::NOT_A_QUOTE));
         }
         // What is signed is what was quoted: the total is the most that is put on record.
@@ -591,14 +574,14 @@ impl ApiHandler for Plugin {
             quote.amount,
             quote.total,
             BoundedList(quote.encoded_route.clone()),
-            BoundedString(quote.reference.clone()),
+            quote.reference,
             BoundedString(memo),
         );
         let applied = push(action).await?;
         Ok(done(
             words::recorded(&quote.payee, quote.amount, unit),
             applied,
-            &quote.reference,
+            Some(quote.reference),
         ))
     }
 
@@ -633,7 +616,16 @@ impl ApiHandler for Plugin {
             },
         )
         .await?;
-        Ok(done(words::extended(peer_name, amount, unit), applied, ""))
+        Ok(done(
+            words::extended(peer_name, amount, unit),
+            applied,
+            None,
+        ))
+    }
+
+    async fn reference(&self) -> Result<[u8; 16]> {
+        mine()?;
+        new_reference()
     }
 
     async fn record_return(
@@ -641,18 +633,16 @@ impl ApiHandler for Plugin {
         peer: String,
         unit: u16,
         amount: u64,
-        reference: String,
+        reference: [u8; 16],
     ) -> Result<Done> {
         mine()?;
         let peer_name = spelling(&peer);
         let peer = account(peer_name)?;
-        let (unit, amount, reference) = (
-            self::unit(unit)?,
-            positive(amount)?,
-            reference_of(&reference)?,
-        );
+        let (unit, amount) = (self::unit(unit)?, positive(amount)?);
+        // Under the reference the view was given for this one return: a
+        // second try of it is refused by the service, and records nothing.
         let applied = push_showing(
-            Service::pack().settle(peer, unit.unit, amount, BoundedString(reference.clone())),
+            Service::pack().settle(peer, unit.unit, amount, reference),
             Change::Return {
                 peer,
                 unit: unit.unit.0,
@@ -663,7 +653,7 @@ impl ApiHandler for Plugin {
         Ok(done(
             words::returned(peer_name, amount, unit),
             applied,
-            &reference,
+            Some(reference),
         ))
     }
 
@@ -681,7 +671,7 @@ impl ApiHandler for Plugin {
                 words::REQUEST_ONLY_OFF
             },
             applied,
-            "",
+            None,
         ))
     }
 
@@ -705,24 +695,15 @@ impl ApiHandler for Plugin {
         // The chain's own time: a device's clock may be off.
         let now = answers::the_settings(&ask(answers::settings()).await?.0)?.server_time;
         let expires_at = now.saturating_add(valid_seconds);
-        let secret = hex(&random_bytes::<32>()?);
-        let hash = favor::crypto::hash_secret(&secret).map_err(Error::new)?;
+        // The secret: 32 bytes of the host's randomness. Its name is what the chain is given.
+        let secret = random_bytes::<32>()?;
+        let hash = favor::crypto::secret_hash(&secret);
         // Kept BEFORE the transaction: a request whose secret was lost could not be used by anybody.
-        Table::<Kept>::new()
-            .put(&Kept {
-                hash: hash.clone(),
-                secret: secret.clone(),
-            })
-            .await?;
-        let action = Service::pack().create_request(
-            BoundedString(hash.clone()),
-            unit,
-            amount,
-            i64::from(expires_at),
-            from,
-        );
+        Table::<Kept>::new().put(&Kept { hash, secret }).await?;
+        let action =
+            Service::pack().create_request(hash, unit, amount, i64::from(expires_at), from);
         let asked = Change::Ask {
-            name: favor::request_name(&hash).ok_or_else(|| Error::new(words::NO_SUCH_REQUEST))?,
+            name: hash,
             unit: unit.0,
             amount,
             expires_at,
@@ -730,7 +711,7 @@ impl ApiHandler for Plugin {
         };
         match push_showing(action, asked).await {
             Ok(applied) => Ok(Made {
-                done: done(words::REQUEST_MADE, applied, ""),
+                done: done(words::REQUEST_MADE, applied, None),
                 hash,
                 secret,
                 expires_at,
@@ -742,16 +723,15 @@ impl ApiHandler for Plugin {
         }
     }
 
-    async fn revoke_request(&self, hash: String) -> Result<Done> {
+    async fn revoke_request(&self, hash: [u8; 32]) -> Result<Done> {
         mine()?;
-        let name = favor::request_name(&hash).ok_or_else(|| Error::new(words::NO_SUCH_REQUEST))?;
         let applied = push_showing(
-            Service::pack().revoke_request(request_name(&hash)?),
-            Change::Withdraw { name },
+            Service::pack().revoke_request(hash),
+            Change::Withdraw { name: hash },
         )
         .await?;
         Table::<Kept>::new().erase(&hash).await?;
-        Ok(done(words::REQUEST_REVOKED, applied, ""))
+        Ok(done(words::REQUEST_REVOKED, applied, None))
     }
 }
 
@@ -785,22 +765,34 @@ mod tests {
         assert!(amount(api::MAX_AMOUNT + 1).is_err() && amount(u64::MAX).is_err());
         assert!(positive(0).is_err() && positive(api::MAX_AMOUNT + 1).is_err());
         assert_eq!(positive(200).unwrap(), 200);
-        assert!(request_name(&"ab".repeat(32)).is_ok());
-        assert!(request_name("ab").is_err() && request_name(&"ab".repeat(33)).is_err());
-        assert!(request_name(&"AB".repeat(32)).is_err());
-        assert_eq!(reference_of("lunch-2026-12").unwrap(), "lunch-2026-12");
-        assert!(reference_of("short").is_err() && reference_of("has space 1").is_err());
-        let made = reference_of("").unwrap();
-        assert!(made.len() == 32 && favor::valid_reference(&made));
-        assert_ne!(made, reference_of("").unwrap());
     }
 
     #[test]
-    fn a_requests_secret_is_what_the_service_hashes() {
-        let secret = hex(&[7u8; 32]);
-        let hash = favor::crypto::hash_secret(&secret).unwrap();
-        assert_eq!(hash.len(), 64);
-        assert!(favor::crypto::hash_secret("abc").is_err());
+    fn a_reference_is_sixteen_bytes_of_the_hosts_randomness() {
+        // Made new each time: never the same twice, and never a count.
+        let made: Vec<favor::Reference> = (0..64).map(|_| new_reference().unwrap()).collect();
+        for (at, one) in made.iter().enumerate() {
+            assert_eq!(one.len(), 16);
+            assert!(made[at + 1..].iter().all(|other| other != one));
+        }
+        assert!(made.iter().any(|one| one != &[0; 16]));
+    }
+
+    #[test]
+    fn a_requests_secret_is_host_randomness_and_its_name_the_services_hash() {
+        // 32 bytes of the host's randomness: two are never the same.
+        let (secret, other) = (random_bytes::<32>().unwrap(), random_bytes::<32>().unwrap());
+        assert_ne!(secret, other);
+        // What is kept for a request is the pair the service would name it by.
+        let kept = Kept {
+            hash: favor::crypto::secret_hash(&secret),
+            secret,
+        };
+        assert_ne!(kept.hash, kept.secret);
+        assert_eq!(
+            psio::from_pssz::<Kept>(&psio::to_pssz(&kept)).unwrap(),
+            kept
+        );
     }
 
     /// The interface's own figures are the service's, and the units a
@@ -810,7 +802,7 @@ mod tests {
         assert_eq!(api::INVITE_UNIT, favor::INVITE_UNIT.0);
         assert_eq!(api::MAX_AMOUNT, favor::routing::MAX_AMOUNT);
         assert_eq!(api::MAX_PLACES, units::MAX_PLACES);
-        assert_eq!(favor::crypto::ENVELOPE, 540);
+        assert_eq!(favor::crypto::ENVELOPE, 491);
         for row in units::UNITS {
             assert_eq!(unit(row.unit.0).unwrap(), row);
             // The largest amount of every unit is shown without loss:

@@ -125,8 +125,10 @@ When somebody accepts an invite, the invite service records a favor between
 the newcomer and the inviter in `PSI` (`invite_favor`): the fuel and the
 welcome gift the new account began with. The newcomer's history tells it as
 "Favor @inviter showed you", the inviter's as a favor they showed the
-newcomer, and the tie has room for the newcomer to return the favor. The note
-such a record carries is reserved: `pay` refuses it.
+newcomer, and the tie has room for the newcomer to return the favor. Its two
+receipts are of kinds of their own (6 for the newcomer, 7 for the inviter:
+see "A receipt's kind") and carry no note. No note is reserved: an invite's
+favor is told by its kind, and by nothing a person could write.
 
 THE INVITE SERVICE DOES NOT PASS PSI'S OWN PLACES YET. `invite_favor` records
 the number it is given, in `PSI`'s smallest steps, which are the token's
@@ -156,13 +158,59 @@ is not one of Favor's built-in units", and an amount above
 `routing::MAX_AMOUNT` with "Amount too large".
 
 Every string and list an action takes has a bound in its type, and a longer
-one is refused where the arguments are read, before the action runs: a
-reference (`reference`, `nonce`) 64 bytes, a note (`memo`) 256, a request's
-name (`hash`) 64, a sealed way (`encoded_route`) 540, the key 32. What the
-service's own tables hold is trusted as it stands.
+one is refused where the arguments are read, before the action runs: a note
+(`memo`) 256 bytes, a sealed way (`encoded_route`) 491, the key 32. A
+request's name and a reference are not strings at all: each is its bytes, of
+one length by its type. What the service's own tables hold is trusted as it
+stands.
 
-`encoded_route` is BYTES: the envelope a quote gave, 540 of them whatever the
+`encoded_route` is BYTES: the envelope a quote gave, 491 of them whatever the
 way is (see "Finding a way").
+
+#### A request's name
+
+A request is named by the SHA-256 of its secret: `hash`, 32 BYTES, in
+`create_request` and `revoke_request`, as the key of the `Requests` table and
+of its by-owner index, and in the sealed envelope. Its secret is 32 bytes of
+the host's randomness, which the maker's client plugin makes and keeps on the
+device; the chain never has it. Neither is text anywhere: the service reads
+no hex, and only a view writes a name or a secret as hex digits, for a person
+to read or to hand to somebody.
+
+#### A receipt's kind
+
+`Receipts.kind` is a NUMBER: what the record is to the receipt's owner. One
+enum, `favor_core::entry::Kind`; the same number is what the query service
+and the client plugin give as an entry's `kind`.
+
+| `kind` | Meaning | Written by |
+| --- | --- | --- |
+| 1 | You recorded a favor somebody showed you. | `pay`, for the sender |
+| 2 | Somebody recorded a favor you showed them. | `pay`, for the payee |
+| 3 | A favor between two others went by way of you. | `pay`, for each in between |
+| 4 | You recorded that somebody returned a favor. | `settle`, for the sender |
+| 5 | Somebody recorded that you returned a favor. | `settle`, for the peer |
+| 6 | Your inviter's favor: what your account began with. | `invite_favor`, for the newcomer |
+| 7 | The favor you showed an account you invited. | `invite_favor`, for the inviter |
+| 0 | A kind the reader does not name (a later service's). | nothing here |
+
+A number is never given to another kind and never changed.
+
+#### The reference, and what a repeated one does
+
+`pay`'s `reference` and `settle`'s `nonce` are 16 BYTES: what makes a record
+one record. The sender's client plugin makes them from its host's randomness
+(never a counter, never the clock); a view makes none. The service keeps each
+one a sender has used (`Payments`, keyed by the sender and the 16 bytes), and
+`pay` and `settle` share them.
+
+A REPEATED REFERENCE IS REFUSED: a second `pay` or `settle` by the same
+sender under a reference it has used fails with "This payment reference has
+already been used", and nothing is recorded twice (no tie moves, no receipt
+is written). So a client that does not know whether its transaction went
+through sends the same record again under the same reference: it is recorded
+once. A reference is its sender's own: another sender's use of the same bytes
+is that sender's first.
 
 The tables are keyed by the unit (`Line`: by unit and the two accounts, and
 by each account and unit). A chain that has the earlier Favor takes this one
@@ -227,8 +275,8 @@ another service's proxy is answered as nobody.
 | `tie(peer, unit)` | One tie, or null. |
 | `settings` | `requestOnly`, `routingReady`, `serverTime`. |
 | `history(first, last, before, after)` | What was recorded for you, oldest first. |
-| `requests(first, last, before, after)` | The requests you made, by hash. |
-| `quote(payee, unit, amount, reference, requestSecret)` | A sealed way to record a favor. |
+| `requests(first, last, before, after)` | The requests you made, by name (`hash`, 32 bytes). |
+| `quote(payee, unit, amount, reference, requestSecret)` | A sealed way to record a favor. `reference` is 16 bytes and `requestSecret` 32: bytes, as an entry's `kind` is a number. |
 
 A `unit` is its code and an amount a whole number in every argument and
 every answer (`tie(peer: "bob", unit: 840)`,
@@ -334,7 +382,7 @@ draws its people first and never waits for this call.
 
 ```json
 {
-  "id": "42", "kind": "SHOWN_TO_YOU", "unit": 840,
+  "id": "42", "kind": 1, "unit": 840,
   "peer": "carol", "amount": 2020,
   "from": "", "to": "bob",
   "received": 0, "sent": 2020, "earned": 0,
@@ -344,81 +392,96 @@ draws its people first and never waits for this call.
 
 | `kind` | Meaning | `peer` |
 | --- | --- | --- |
-| `SHOWN_TO_YOU` | You recorded a favor `peer` showed you. | who showed it |
-| `SHOWN_BY_YOU` | `peer` recorded a favor you showed them. | who recorded it |
-| `PASSED_ON` | A favor between two others went by way of you (`from`, `to`; `earned` is what you kept). | empty |
-| `RETURN_RECORDED` | You recorded that `peer` returned a favor. | who returned it |
-| `RETURNED` | `peer` recorded that you returned a favor. | who recorded it |
-| `INVITE_SHOWN_TO_YOU` | Your inviter's favor. | your inviter |
-| `INVITE_SHOWN_BY_YOU` | The favor you showed an account you invited. | the newcomer |
-| `OTHER` | A kind this plugin does not name. | as recorded |
+| 1 | You recorded a favor `peer` showed you. | who showed it |
+| 2 | `peer` recorded a favor you showed them. | who recorded it |
+| 3 | A favor between two others went by way of you (`from`, `to`; `earned` is what you kept). | empty |
+| 4 | You recorded that `peer` returned a favor. | who returned it |
+| 5 | `peer` recorded that you returned a favor. | who recorded it |
+| 6 | Your inviter's favor. | your inviter |
+| 7 | The favor you showed an account you invited. | the newcomer |
+| 0 | A kind this plugin does not name. | as recorded |
 
-`from` and `to` are empty where there is none. For `SHOWN_TO_YOU`, `amount`
-is what was put on your side, including what those who passed it on kept.
+`kind` is a number (the interface names them: `kind::SHOWN_TO_YOU` is 1); it
+is the one the service stored. `from` and `to` are empty where there is
+none. For kind 1, `amount` is what was put on your side, including what
+those who passed it on kept. An invite's entry (6, 7) has no note.
 
 `requests({"page": Page})` → a connection of `Request`:
 
 ```json
 {
-  "hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "hash": <32 bytes>,
   "unit": 840, "amount": 500, "expires_at": 1796864400,
   "from": "", "used": false, "revoked": false,
-  "secret": "5b1f...64 hex digits"
+  "secret": <32 bytes, or null>
 }
 ```
 
-`amount` `0` is any amount; `from` empty is whoever holds the secret.
-`secret` is set only where this device made the request and it can still be
-used; the chain never has it.
+`hash` is the request's name and `secret` its secret: 32 bytes each, in the
+form the host gives a page bytes, never text of the plugin's making. A view
+that shows one to a person writes it as hex digits, and reads a secret a
+person pastes into its bytes before it calls. `amount` `0` is any amount;
+`from` empty is whoever holds the secret. `secret` is set only where this
+device made the request and it can still be used; the chain never has it.
 
 ### Recording a favor somebody showed you
 
-`quote({"payee": "carol", "unit": 840, "amount": 2000, "reference": "", "request_secret": ""})` →
+`quote({"payee": "carol", "unit": 840, "amount": 2000, "request_secret": null})` →
 
 ```json
 {
   "payee": "carol", "unit": 840, "amount": 2000, "fee": 20, "total": 2020,
-  "expires_at": 1796860860, "reference": "7c1e...", "encoded_route": <bytes>
+  "expires_at": 1796860860, "reference": <16 bytes>, "encoded_route": <bytes>
 }
 ```
 
-`encoded_route` is the sealed way: 540 bytes, in the form the host gives a
+`encoded_route` is the sealed way: 491 bytes, in the form the host gives a
 page bytes. It is opaque to a view.
 
-`reference` is 8 to 64 letters, digits and `-`, or empty for the plugin to
-make one. `request_secret` is the secret of a request of the payee's, or
-empty. Show `amount`, `fee` and `total`, then hand the quote back as it was
+`reference` is the plugin's: 16 bytes of its host's randomness, made when the
+quote is asked for and given with it. A view gives none and makes none.
+`request_secret` is the secret (32 bytes) of a request of the payee's, or
+null. Show `amount`, `fee` and `total`, then hand the quote back as it was
 given:
 
 `record_favor({"quote": Quote, "memo": "Helped me move"})` → `Done`:
 
 ```json
-{"text": "Recorded: a favor of 20 USD that @carol showed you.", "block": 0, "transaction": "a3f1...", "reference": "7c1e..."}
+{"text": "Recorded: a favor of 20 USD that @carol showed you.", "block": 0, "transaction": "a3f1...", "reference": <16 bytes>}
 ```
 
-A quote is good for about a minute. `memo` is at most 256 bytes.
+A quote is good for about a minute. `memo` is at most 256 bytes; no note is
+reserved. Handing the same quote back a second time records nothing more: the
+service refuses a reference its sender has used, and the plugin says "This
+was recorded already: the same record is not made twice."
 
 ### The other commands
 
-Each is one transaction and answers `Done` (as above; `reference` is empty
+Each is one transaction and answers `Done` (as above; `reference` is null
 except for `record_return`).
 
 - `extend({"peer": "bob", "unit": 840, "amount": 10000, "fee_ppm": 0, "forwarding": true})`:
   sets the good will you extend `bob`. `0` ends it; what stands on record
   stays. `fee_ppm` is at most 1000000.
-- `record_return({"peer": "bob", "unit": 840, "amount": 500, "reference": ""})`:
+- `reference()` → 16 bytes of the host's randomness: a reference for ONE
+  thing a person means to record. A view asks for one when the person
+  begins a return, and hands it back with every try of that return.
+- `record_return({"peer": "bob", "unit": 840, "amount": 500, "reference": <16 bytes>})`:
   records that `bob` returned `amount` of the favors you have shown them (at
-  most the tie's `shown_by_you`). The same reference records once.
+  most the tie's `shown_by_you`), under a reference the plugin gave
+  (`reference()`). The same reference records once: a second try is
+  refused, and nothing is recorded twice.
 - `set_receiving({"request_only": true})`.
-- `revoke_request({"hash": "9f86..."})`.
+- `revoke_request({"hash": <32 bytes>})`: the request of this name.
 - `create_request({"unit": 840, "amount": 500, "valid_seconds": 3600, "from": ""})`
-  → `Made`. `valid_seconds` is at most 30 days. The plugin makes the secret,
-  keeps it on this device and puts only its hash on chain:
+  → `Made`. `valid_seconds` is at most 30 days. The plugin makes the secret
+  (32 bytes of the host's randomness), keeps it on this device and puts only
+  its hash, the request's name, on chain:
 
 ```json
 {
-  "done": {"text": "Request made.", "block": 0, "transaction": "a3f1...", "reference": ""},
-  "hash": "9f86...", "secret": "5b1f...", "expires_at": 1796864400
+  "done": {"text": "Request made.", "block": 0, "transaction": "a3f1...", "reference": null},
+  "hash": <32 bytes>, "secret": <32 bytes>, "expires_at": 1796864400
 }
 ```
 
@@ -595,11 +658,12 @@ Neighbours are read lazily from the account-and-unit indexes; a search
 looks at no more than 20,000 directed ties and 50,000 work labels and
 otherwise answers that no way was found.
 
-A quote holds the whole way in a sealed envelope: 540 bytes of one fixed
+A quote holds the whole way in a sealed envelope: 491 bytes of one fixed
 layout (`service/src/crypto.rs`), whatever the way is. First what it says of
-the favor, as numbers (the two accounts, the unit's code, the amount and the
-total in the unit's steps, when it runs out, the reference, a request's
-hash); then a fresh 192-bit nonce, seven fixed-size encrypted slots (unused
+the favor, 99 bytes of numbers and bytes at fixed places (the two accounts,
+the unit's code, the amount and the total in the unit's steps, when it runs
+out, a request's name, the 16 bytes of the reference); then a fresh 192-bit
+nonce, seven fixed-size encrypted slots (unused
 ones are random padding) and an outer HMAC over all of it. Each used slot
 names a tie, an amount and the tie's revision, under XChaCha20-Poly1305 with
 a key derived from the service's secret, the record's context, the account
@@ -609,7 +673,8 @@ and the position. Bytes that are not exactly such an envelope are refused.
 authenticates the envelope, walks at most seven rows, checks room, parts
 kept, revisions, the receiving setting and the request, and changes every tie
 in one transaction. It never searches. A used `(payer, reference)` records
-once. Changing a tie's settings ends the quotes that used it.
+once: the second is refused (see "The reference, and what a repeated one
+does"). Changing a tie's settings ends the quotes that used it.
 
 The key is 32 random bytes in the service's protected state, provisioned by
 the account `favor`; it is in no wasm, page, query answer or log. Rotating it
@@ -724,8 +789,11 @@ request-only receiving, sealed quotes.
   chains); it is one client plugin on the current model, and both old ones
   are gone.
 - New: a terminal view.
-- New: an invite's favor is told to both people in favor words, and its note
-  is reserved.
+- New: an invite's favor is told to both people in favor words, by kinds of
+  its own.
+- Nothing that is bytes or a number is text any more: a request's name and
+  its secret are 32 bytes, a reference is 16 bytes of the host's randomness,
+  a receipt's kind is a number. No note is reserved.
 - New: lists page both ways with cursors, each page reading only its rows.
 - Units are built in and typed: a tie was in a SYMBOL the two made up (2 to
   12 letters) and an amount was decimal text with eight places; a unit is now

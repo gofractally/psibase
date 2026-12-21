@@ -26,6 +26,16 @@ use favor_core::{BTC, HOUR, PSI, USD};
 const S: u64 = 100_000_000;
 /// A code that is no unit's.
 const NO_UNIT: Unit = Unit(999);
+/// The kinds of a history entry, BY NUMBER: what a receipt stores and what
+/// every answer gives. (The numbers themselves, so that a test here fails
+/// if one ever changes.)
+const SHOWN_TO_YOU: u8 = 1;
+const SHOWN_BY_YOU: u8 = 2;
+const PASSED_ON: u8 = 3;
+const RETURN_RECORDED: u8 = 4;
+const RETURNED: u8 = 5;
+const INVITE_SHOWN_TO_YOU: u8 = 6;
+const INVITE_SHOWN_BY_YOU: u8 = 7;
 /// What an action is refused with when a string (`BoundedString`) or a
 /// list (`BoundedList`) of its arguments is longer than its bound: it is
 /// refused where the arguments are read, before the action runs.
@@ -33,7 +43,18 @@ fn too_long(action: &str, kind: &str) -> String {
     format!("invalid argument encoding for {action}: pssz: {kind} overflow")
 }
 
-/// A string argument of an action (a reference, a note, a request's name).
+/// A reference for a test, from a word: 16 bytes that only that word
+/// gives (the first 16 of its SHA-256). A client plugin makes a reference
+/// from its host's randomness; a test names its own so that it can use
+/// one twice.
+pub(crate) fn refer(word: &str) -> Reference {
+    use sha2::Digest;
+    sha2::Sha256::digest(word.as_bytes())[..16]
+        .try_into()
+        .unwrap()
+}
+
+/// A string argument of an action (a note).
 fn text<const N: usize>(text: &str) -> psio::pssz::BoundedString<N> {
     psio::pssz::BoundedString(text.to_string())
 }
@@ -171,7 +192,8 @@ struct Preview {
     amount: u64,
     total: u64,
     fee: u64,
-    reference: String,
+    /// The reference: 16 bytes.
+    reference: Reference,
     /// The sealed way: an envelope's bytes.
     encoded_route: Vec<u8>,
 }
@@ -186,7 +208,7 @@ impl Preview {
             self.amount,
             self.total,
             bytes(&self.encoded_route),
-            text(&self.reference),
+            self.reference,
             text(memo),
         )
     }
@@ -261,13 +283,25 @@ impl Fixture {
         unit: Unit,
         amount: u64,
         reference: &str,
-        secret: Option<&str>,
+        secret: Option<&[u8; 32]>,
+    ) -> Value {
+        self.quote_under(payer, payee, unit, amount, &refer(reference), secret)
+    }
+    /// A quote asked for under these bytes as its reference.
+    fn quote_under(
+        &self,
+        payer: AccountNumber,
+        payee: AccountNumber,
+        unit: Unit,
+        amount: u64,
+        reference: &[u8],
+        secret: Option<&[u8; 32]>,
     ) -> Value {
         let secret = secret
-            .map(|s| format!(",requestSecret:{}", json!(s)))
+            .map(|s| format!(",requestSecret:{}", answers::bytes(s)))
             .unwrap_or_default();
         // The unit and the amount are numbers in the query's text, as in its answer.
-        self.query(Some(payer), &format!("{{quote(payee:{},unit:{},amount:{},reference:{}{}){{payee unit amount total fee reference encodedRoute}}}}", json!(payee), unit.0, amount, json!(reference), secret))
+        self.query(Some(payer), &format!("{{quote(payee:{},unit:{},amount:{},reference:{}{}){{payee unit amount total fee reference encodedRoute}}}}", json!(payee), unit.0, amount, answers::bytes(reference), secret))
     }
     fn preview(
         &self,
@@ -275,7 +309,7 @@ impl Fixture {
         payee: AccountNumber,
         amount: u64,
         reference: &str,
-        secret: Option<&str>,
+        secret: Option<&[u8; 32]>,
     ) -> Preview {
         let result = self.preview_result(payer, payee, USD, amount, reference, secret);
         assert!(result.get("errors").is_none(), "{result}");
@@ -394,10 +428,11 @@ impl Fixture {
         amount: u64,
         payer: Option<AccountNumber>,
         duration: i64,
-    ) -> String {
-        let secret = crypto::hex(&[n; 32]);
+    ) -> [u8; 32] {
+        // A request's secret is 32 bytes and its name the SHA-256 of them.
+        let secret = [n; 32];
         self.ok(vec![Wrapper::pack_from(owner).create_request(
-            text(&crypto::hash_secret(&secret).unwrap()),
+            crypto::secret_hash(&secret),
             USD,
             amount,
             self.time() + duration,
@@ -418,7 +453,7 @@ impl Fixture {
         unit: Unit,
         amount: u64,
         reference: &str,
-        secret: Option<&str>,
+        secret: Option<&[u8; 32]>,
     ) {
         let before = self.snapshot();
         let result = self.preview_result(payer, payee, unit, amount, reference, secret);
@@ -645,13 +680,13 @@ fn multihop_fees_receipts_and_shared_reference_replay_checks() {
     let r = rows.iter().find(|r| r.owner == B).unwrap();
     assert_eq!(
         (
-            r.kind.as_str(),
+            r.kind,
             r.incoming,
             r.outgoing,
             r.received - r.sent,
             r.memo.as_str()
         ),
-        ("routed", Some(A), Some(C), 20_000_000, "")
+        (PASSED_ON, Some(A), Some(C), 20_000_000, "")
     );
     for user in [A, C] {
         assert_eq!(
@@ -665,15 +700,10 @@ fn multihop_fees_receipts_and_shared_reference_replay_checks() {
     );
     // settle and pay share the sender's nonce namespace.
     f.reject(
-        vec![Wrapper::pack_from(A).settle(B, USD, S, text(&q.reference))],
+        vec![Wrapper::pack_from(A).settle(B, USD, S, q.reference)],
         "This payment reference has already been used",
     );
-    f.ok(vec![Wrapper::pack_from(C).settle(
-        B,
-        USD,
-        S,
-        text(&q.reference),
-    )]);
+    f.ok(vec![Wrapper::pack_from(C).settle(B, USD, S, q.reference)]);
 }
 
 #[test]
@@ -708,9 +738,9 @@ fn tampered_context_ciphertext_and_action_substitutions_are_atomic() {
         at(34, &S.to_le_bytes()),
     ];
     // One bit of each field of the context (epoch, payer, payee, unit,
-    // amount, total, expiry, whether there is a request, its hash, the
-    // reference's length, the reference), of the nonce and of the tag.
-    for offset in [0, 8, 16, 24, 26, 34, 42, 50, 51, 83, 84, nonce, tag] {
+    // amount, total, expiry, whether there is a request, its name, the
+    // reference's first byte and its last), of the nonce and of the tag.
+    for offset in [0, 8, 16, 24, 26, 34, 42, 50, 51, 83, 98, nonce, tag] {
         variants.push(flipped(offset));
     }
     for slot in 0..crypto::SLOTS {
@@ -746,18 +776,13 @@ fn tampered_context_ciphertext_and_action_substitutions_are_atomic() {
             ..q.clone()
         },
         Preview {
-            reference: "changed-ref".into(),
+            reference: refer("changed-ref"),
             ..q.clone()
         },
     ] {
         f.reject(vec![bad.action(A)], INVALID);
     }
     f.reject(vec![q.action(D)], INVALID);
-    let bad = Preview {
-        reference: "bad!".into(),
-        ..q.clone()
-    };
-    f.reject(vec![bad.with_note(A, "")], "Invalid payment reference");
     f.ok(vec![q.action(A)]);
 }
 
@@ -845,28 +870,28 @@ fn request_validation_owner_authorization_and_receiving_settings() {
     let f = Fixture::new();
     f.network();
     let expiry = f.time() + 3600;
-    let create = |h: &str, unit: Unit, amount: u64, time, payer| {
-        Wrapper::pack_from(C).create_request(text(h), unit, amount, time, payer)
+    let create = |h: [u8; 32], unit: Unit, amount: u64, time, payer| {
+        Wrapper::pack_from(C).create_request(h, unit, amount, time, payer)
     };
-    for hash in ["", "xyz", &"ab".repeat(31), &"AB".repeat(32)] {
-        f.reject(
-            vec![create(hash, USD, S, expiry, None)],
-            "Invalid payment request",
-        );
-    }
+    // A name is 32 bytes by its type: arguments that hold fewer are
+    // refused where they are read, before the action runs. (No text is a
+    // name any more, so no text is checked for being one.)
+    let mut short = create([0xab; 32], USD, S, expiry, None);
+    short.rawData = short.rawData[..short.rawData.len() - 1].to_vec().into();
+    f.reject(vec![short], "invalid argument encoding for create_request");
     for time in [0, f.time(), f.time() + 30 * 86400 + 10] {
         f.reject(
-            vec![create(&"ab".repeat(32), USD, S, time, None)],
+            vec![create([0xab; 32], USD, S, time, None)],
             "Choose an expiry within 30 days",
         );
     }
     f.reject(
-        vec![create(&"ab".repeat(32), NO_UNIT, S, expiry, None)],
+        vec![create([0xab; 32], NO_UNIT, S, expiry, None)],
         favor_core::UNKNOWN,
     );
     f.reject(
         vec![create(
-            &"ab".repeat(32),
+            [0xab; 32],
             USD,
             routing::MAX_AMOUNT + 1,
             expiry,
@@ -875,31 +900,25 @@ fn request_validation_owner_authorization_and_receiving_settings() {
         "Amount too large",
     );
     f.reject(
-        vec![create(&"ab".repeat(32), USD, S, expiry, Some(C))],
+        vec![create([0xab; 32], USD, S, expiry, Some(C))],
         "Choose someone other than yourself",
     );
     f.reject(
-        vec![create(
-            &"ab".repeat(32),
-            USD,
-            S,
-            expiry,
-            Some(account!("nobody")),
-        )],
+        vec![create([0xab; 32], USD, S, expiry, Some(account!("nobody")))],
         "Account does not exist",
     );
     let secret = f.request(C, 1, S, Some(A), 3600);
-    let hash = crypto::hash_secret(&secret).unwrap();
+    let hash = crypto::secret_hash(&secret);
     f.reject(
-        vec![create(&hash, USD, S, expiry, None)],
+        vec![create(hash, USD, S, expiry, None)],
         "Payment request already exists",
     );
     f.reject(
-        vec![Wrapper::pack_from(A).revoke_request(text(&hash))],
+        vec![Wrapper::pack_from(A).revoke_request(hash)],
         "This payment request belongs to someone else",
     );
     f.reject(
-        vec![Wrapper::pack_from(C).revoke_request(text(&"00".repeat(32)))],
+        vec![Wrapper::pack_from(C).revoke_request([0; 32])],
         "Payment request not found",
     );
     f.ok(vec![Wrapper::pack_from(C).set_receiving(true)]);
@@ -915,8 +934,8 @@ fn request_validation_owner_authorization_and_receiving_settings() {
     f.ok(vec![Wrapper::pack_from(C).set_receiving(false)]);
     f.preview(A, C, S, "open-receive", None);
     // Revocation is idempotent, owned by C, and does not erase the request.
-    f.ok(vec![Wrapper::pack_from(C).revoke_request(text(&hash))]);
-    f.ok(vec![Wrapper::pack_from(C).revoke_request(text(&hash))]);
+    f.ok(vec![Wrapper::pack_from(C).revoke_request(hash)]);
+    f.ok(vec![Wrapper::pack_from(C).revoke_request(hash)]);
     assert!(
         f.chain
             .open::<Request, Requests>()
@@ -951,15 +970,23 @@ fn fixed_flexible_and_restricted_requests_are_checked_in_query_and_payment() {
         true,
     )]);
     f.unavailable(A, C, BTC, 2 * S, "wrong-unit-1", Some(&secret));
-    for secret in ["bad", &"00".repeat(32)] {
-        f.unavailable(A, C, USD, 2 * S, "wrong-secret", Some(secret));
+    f.unavailable(A, C, USD, 2 * S, "wrong-secret", Some(&[0; 32]));
+    // A secret is 32 bytes: bytes of another length open nothing.
+    for bytes in [&[][..], &[2; 3], &[2; 31], &[2; 33]] {
+        let asked = f.query(
+            Some(A),
+            &format!(
+                "{{quote(payee:\"carol\",unit:840,amount:{},reference:{},requestSecret:{}){{total}}}}",
+                2 * S,
+                answers::bytes(&refer("wrong-secret")),
+                answers::bytes(bytes)
+            ),
+        );
+        assert_eq!(asked["errors"][0]["message"], INVALID, "{asked}");
     }
     let q = f.preview(A, C, 2 * S, "invoice-pay1", Some(&secret));
     // The sealed way names the request by its hash, never by its secret.
-    let (secret_bytes, hash_bytes) = (
-        crypto::unhex(&secret).unwrap(),
-        crypto::secret_hash(&secret).unwrap(),
-    );
+    let (secret_bytes, hash_bytes) = (secret, crypto::secret_hash(&secret));
     let holds = |what: &[u8]| {
         q.encoded_route
             .windows(what.len())
@@ -969,12 +996,12 @@ fn fixed_flexible_and_restricted_requests_are_checked_in_query_and_payment() {
     f.ok(vec![q.action(A)]);
     f.unavailable(A, C, USD, 2 * S, "used-invoice", Some(&secret));
     let mut replay = q.clone();
-    replay.reference = "invoice-pay2".into();
+    replay.reference = refer("invoice-pay2");
     // Re-sealing with the test-only master key reaches the consumed-request check,
     // rather than failing on the original reference or envelope authentication.
     let e = Envelope::parse(&q.encoded_route).unwrap();
     let mut c = e.context.clone();
-    c.reference = replay.reference.clone();
+    c.reference = replay.reference;
     let first = e.open(&[42; 32], A.value, 0).unwrap();
     let second = e.open(&[42; 32], B.value, 1).unwrap();
     replay.encoded_route = Envelope::seal(
@@ -992,7 +1019,7 @@ fn fixed_flexible_and_restricted_requests_are_checked_in_query_and_payment() {
         f.chain
             .open::<Request, Requests>()
             .get_index_pk()
-            .get(&crypto::hash_secret(&flexible).unwrap())
+            .get(&crypto::secret_hash(&flexible))
             .unwrap()
             .consumed
     );
@@ -1007,9 +1034,9 @@ fn policy_changes_revocation_and_request_expiry_invalidate_issued_routes() {
     f.reject(vec![q.action(A)], INVALID);
     let secret = f.request(C, 4, S, None, 3600);
     let q = f.preview(A, C, S, "revoke-old-1", Some(&secret));
-    f.ok(vec![Wrapper::pack_from(C).revoke_request(text(
-        &crypto::hash_secret(&secret).unwrap(),
-    ))]);
+    f.ok(vec![
+        Wrapper::pack_from(C).revoke_request(crypto::secret_hash(&secret))
+    ]);
     f.reject(vec![q.action(A)], INVALID);
     f.unavailable(A, C, USD, S, "revoked-query", Some(&secret));
     let secret = f.request(C, 5, S, None, 10);
@@ -1019,7 +1046,7 @@ fn policy_changes_revocation_and_request_expiry_invalidate_issued_routes() {
         .chain
         .open::<Request, Requests>()
         .get_index_pk()
-        .get(&crypto::hash_secret(&secret).unwrap())
+        .get(&crypto::secret_hash(&secret))
         .unwrap();
     assert_eq!(env.context.expires_at, request.expires_at);
     f.chain.start_block_after(Seconds::from_ticks(11).into());
@@ -1057,23 +1084,23 @@ fn whole_transaction_rollback_restores_every_table_and_allows_retry() {
         f.chain
             .open::<Payment, Payments>()
             .get_index_pk()
-            .get(&(A, q.reference.clone()))
+            .get(&(A, q.reference))
             .unwrap()
             .id,
         1
     );
-    let settlement = Wrapper::pack_from(C).settle(B, USD, S, text("atomic-settle"));
+    let settlement = Wrapper::pack_from(C).settle(B, USD, S, refer("atomic-settle"));
     f.reject(
         vec![settlement.clone(), fail.clone()],
         "Choose someone other than yourself",
     );
     f.ok(vec![settlement]);
     assert_eq!(f.in_favor(C, B), 0);
-    let hash = "cc".repeat(32);
+    let hash = [0xcc; 32];
     f.reject(
         vec![
-            Wrapper::pack_from(C).create_request(text(&hash), USD, 0, f.time() + 3600, None),
-            Wrapper::pack_from(C).revoke_request(text(&hash)),
+            Wrapper::pack_from(C).create_request(hash, USD, 0, f.time() + 3600, None),
+            Wrapper::pack_from(C).revoke_request(hash),
             fail,
         ],
         "Choose someone other than yourself",
@@ -1085,7 +1112,7 @@ fn a_favor_returned_is_recorded_only_by_the_one_it_was_returned_to() {
     let f = Fixture::new();
     f.line(B, A, 10 * S, 0, true);
     let settle = |who, peer, unit: Unit, amount: u64, nonce: &str| {
-        Wrapper::pack_from(who).settle(peer, unit, amount, text(nonce))
+        Wrapper::pack_from(who).settle(peer, unit, amount, refer(nonce))
     };
     f.reject(vec![settle(B, A, USD, S, "none-yet-001")], RETURN_TOO_MUCH);
     f.reject(
@@ -1117,10 +1144,6 @@ fn a_favor_returned_is_recorded_only_by_the_one_it_was_returned_to() {
         "Amount too large",
     );
     f.reject(vec![settle(A, B, USD, S, "wrong-side-1")], RETURN_TOO_MUCH);
-    f.reject(
-        vec![settle(B, A, USD, S, "bad!")],
-        "Invalid payment reference",
-    );
     f.ok(vec![settle(B, A, USD, 2 * S, "return-part-1")]);
     assert_eq!(f.in_favor(B, A), 3 * S as i64);
     f.reject(
@@ -1139,11 +1162,11 @@ fn a_favor_returned_is_recorded_only_by_the_one_it_was_returned_to() {
     assert_eq!(receipts.len(), 2);
     assert_eq!(
         receipts.iter().find(|r| r.owner == B).unwrap().kind,
-        "repayment-recorded"
+        RETURN_RECORDED
     );
     assert_eq!(
         receipts.iter().find(|r| r.owner == A).unwrap().kind,
-        "repaid"
+        RETURNED
     );
     assert!(receipts
         .iter()
@@ -1354,25 +1377,27 @@ fn signed_transactions_require_the_senders_key_and_valid_signature() {
 }
 
 #[test]
-fn memo_and_reference_boundaries_and_sender_nonce_scope() {
+fn a_note_at_its_bound_and_any_16_bytes_as_each_senders_own_reference() {
     let f = Fixture::new();
     f.line(B, A, 100 * S, 0, true);
     f.line(A, B, 100 * S, 0, true);
-    // (A reference longer than 64 is refused where the arguments are read:
-    // `what_is_longer_than_its_bound_is_refused_where_the_arguments_are_read`.)
-    f.unavailable(A, B, USD, S, &"a".repeat(65), None);
-    for reference in ["short", "invalid_ref", "unicode-é"] {
-        f.unavailable(A, B, USD, S, reference, None);
-        let q = f.preview(A, B, S, "valid-ref-01", None);
-        let mut bad = q.clone();
-        bad.reference = reference.into();
-        f.reject(vec![bad.action(A)], "Invalid payment reference");
+    // A reference is 16 bytes: bytes of any other length are none, in
+    // the query as in the envelope.
+    for bytes in [&[][..], &[7; 8], &[7; 15], &[7; 17], &[7; 64]] {
+        let asked = f.quote_under(A, B, USD, S, bytes, None);
+        assert_eq!(asked["errors"][0]["message"], INVALID, "{asked}");
     }
-    for (i, reference) in ["12345678".to_string(), "a".repeat(64)]
-        .into_iter()
-        .enumerate()
-    {
-        let q = f.preview(A, B, S, &reference, None);
+    // Any 16 bytes are one: all zeros, all ones, bytes that are no text.
+    // And a reference is its SENDER's: A and B each use the same one,
+    // once.
+    for (i, reference) in [[0; 16], [0xff; 16], [0x80; 16]].into_iter().enumerate() {
+        let quote = |payer, payee| -> Preview {
+            let asked = f.quote_under(payer, payee, USD, S, &reference, None);
+            assert!(asked.get("errors").is_none(), "{asked}");
+            serde_json::from_value(asked["data"]["quote"].clone()).unwrap()
+        };
+        let q = quote(A, B);
+        assert_eq!(q.reference, reference);
         // A note of 256 bytes is the longest there is.
         f.ok(vec![q.with_note(
             A,
@@ -1382,10 +1407,71 @@ fn memo_and_reference_boundaries_and_sender_nonce_scope() {
                 String::new()
             },
         )]);
-        let reverse = f.preview(B, A, S, &reference, None);
+        let reverse = quote(B, A);
         f.ok(vec![reverse.action(B)]);
+        // Each has used it now: the second use is refused, for both.
+        for (payer, payee) in [(A, B), (B, A)] {
+            f.reject(
+                vec![quote(payer, payee).action(payer)],
+                "This payment reference has already been used",
+            );
+        }
     }
     assert_eq!(f.in_favor(A, B), 0);
+}
+
+/// WHAT A REPEATED REFERENCE DOES: it is refused, by `pay` and by
+/// `settle`, and nothing is recorded twice.
+#[test]
+fn a_reference_used_once_is_refused_the_second_time_by_pay_and_by_settle() {
+    const USED: &str = "This payment reference has already been used";
+    let f = Fixture::new();
+    f.network();
+    let records = || {
+        (
+            f.chain
+                .open::<Receipt, Receipts>()
+                .get_index_pk()
+                .iter()
+                .count(),
+            f.chain
+                .open::<Payment, Payments>()
+                .get_index_pk()
+                .iter()
+                .count(),
+        )
+    };
+    // `pay`, twice under one reference: recorded once.
+    let q = f.preview(A, B, 2 * S, "one-record-01", None);
+    f.ok(vec![q.action(A)]);
+    assert_eq!((records(), f.in_favor(B, A)), ((2, 1), 2 * S as i64));
+    f.reject(vec![q.action(A)], USED);
+    // It is the reference that is used, not the envelope: a fresh quote
+    // under the same one, for another amount, is refused as well.
+    let again = f.preview(A, B, S, "one-record-01", None);
+    assert_ne!(again.encoded_route, q.encoded_route);
+    f.reject(vec![again.action(A)], USED);
+    assert_eq!((records(), f.in_favor(B, A)), ((2, 1), 2 * S as i64));
+    // What is kept of a used reference is its 16 bytes, under its sender.
+    assert_eq!(
+        f.chain
+            .open::<Payment, Payments>()
+            .get_index_pk()
+            .get(&(A, refer("one-record-01")))
+            .map(|row| (row.payer, row.nonce, row.id)),
+        Some((A, refer("one-record-01"), 1))
+    );
+
+    // `settle`, twice under one reference: recorded once.
+    let back = |amount: u64, word: &str| Wrapper::pack_from(B).settle(A, USD, amount, refer(word));
+    f.ok(vec![back(S, "one-return-01")]);
+    assert_eq!((records(), f.in_favor(B, A)), ((4, 2), S as i64));
+    f.reject(vec![back(S, "one-return-01")], USED);
+    f.reject(vec![back(1, "one-return-01")], USED);
+    assert_eq!((records(), f.in_favor(B, A)), ((4, 2), S as i64));
+    // A reference is its sender's own: the one A used is B's first use.
+    f.ok(vec![back(S, "one-record-01")]);
+    assert_eq!((records(), f.in_favor(B, A)), ((6, 3), 0));
 }
 
 /// Independent small-graph oracle: enumerate every simple path and price it
@@ -1502,7 +1588,7 @@ fn randomized_transactions_match_independent_ledger_and_exhaustive_price_oracle(
                 users[b],
                 USD,
                 amount,
-                text(&reference),
+                refer(&reference),
             )]);
             shown[a][b] -= amount as i64;
             shown[b][a] += amount as i64;
@@ -1677,16 +1763,11 @@ fn an_invites_favor_is_an_ordinary_line_drawn_in_full() {
     assert_eq!(lines.len(), 1);
     assert_eq!((lines[0].unit, INVITE_UNIT), (Unit(1002), PSI));
 
-    // Each of the two has the receipt of a payment of 200 from D to A.
+    // Each of the two has the receipt of a payment of 200 from D to A,
+    // but for its kind: an invite's two receipts are of kinds of their own.
     let receipts = |x: &Fixture,
                     owner: AccountNumber|
-     -> Vec<(
-        String,
-        Option<AccountNumber>,
-        Option<AccountNumber>,
-        u64,
-        u64,
-    )> {
+     -> Vec<(u8, Option<AccountNumber>, Option<AccountNumber>, u64, u64)> {
         x.chain
             .open::<Receipt, Receipts>()
             .get_index_pk()
@@ -1695,9 +1776,22 @@ fn an_invites_favor_is_an_ordinary_line_drawn_in_full() {
             .map(|r| (r.kind, r.incoming, r.outgoing, r.received, r.sent))
             .collect()
     };
-    for owner in [A, D] {
-        assert_eq!(receipts(&f, owner), receipts(&g, owner), "{owner}");
-        assert_eq!(receipts(&f, owner).len(), 1);
+    for (owner, invites, payments) in [
+        (D, INVITE_SHOWN_TO_YOU, SHOWN_TO_YOU),
+        (A, INVITE_SHOWN_BY_YOU, SHOWN_BY_YOU),
+    ] {
+        let (invited, ordinary) = (receipts(&f, owner), receipts(&g, owner));
+        assert_eq!((invited.len(), ordinary.len()), (1, 1), "{owner}");
+        assert_eq!(
+            (invited[0].0, ordinary[0].0),
+            (invites, payments),
+            "{owner}"
+        );
+        assert_eq!(
+            (invited[0].1, invited[0].2, invited[0].3, invited[0].4),
+            (ordinary[0].1, ordinary[0].2, ordinary[0].3, ordinary[0].4),
+            "{owner}"
+        );
     }
 
     // The line is drawn in full: nothing more can be paid from the newcomer to the inviter.
@@ -1848,7 +1942,7 @@ impl Fixture {
         )
     }
     /// What `user`'s history says, oldest first: (kind, peer, amount).
-    fn told(&self, user: AccountNumber) -> Vec<(String, String, u64)> {
+    fn told(&self, user: AccountNumber) -> Vec<(u8, String, u64)> {
         let nodes = self.field(
             user,
             "{ history(first: 50) { nodes { kind peer amount } } }",
@@ -1862,7 +1956,7 @@ impl Fixture {
             .iter()
             .map(|node| {
                 (
-                    text(&node["kind"]),
+                    u8::try_from(node["kind"].as_u64().expect("a kind is a number")).unwrap(),
                     text(&node["peer"]),
                     node["amount"].as_u64().expect("an amount is a number"),
                 )
@@ -1905,7 +1999,7 @@ fn only_the_signed_in_account_is_answered_and_only_about_itself() {
         ("settings", "settings{requestOnly}"),
         (
             "quote",
-            "quote(payee:\"carol\",unit:840,amount:100000000,reference:\"anonymous-01\"){total}",
+            "quote(payee:\"carol\",unit:840,amount:100000000,reference:\"000102030405060708090a0b0c0d0e0f\"){total}",
         ),
     ];
     // Signed out.
@@ -1993,11 +2087,11 @@ fn only_the_signed_in_account_is_answered_and_only_about_itself() {
     assert_eq!(peers, ["bob", "dan"]);
     assert_eq!(
         mine["data"]["history"]["nodes"],
-        json!([{"id": "1", "kind": "SHOWN_TO_YOU", "peer": "bob"}])
+        json!([{"id": "1", "kind": SHOWN_TO_YOU, "peer": "bob"}])
     );
     assert_eq!(
         mine["data"]["requests"]["nodes"],
-        json!([{"hash": crypto::hash_secret(&secret).unwrap(), "from": null, "used": false, "revoked": false}])
+        json!([{"hash": crypto::secret_hash(&secret), "from": null, "used": false, "revoked": false}])
     );
 
     // No field takes an account to answer about: the schema has no such argument.
@@ -2291,21 +2385,21 @@ fn history_and_requests_are_paged_both_ways_across_page_boundaries() {
     // What an entry says, for each of the two.
     assert_eq!(
         f.field(A, "{ history(last: 1) { nodes { id kind unit peer amount from to received sent earned memo } } }", "history")["nodes"],
-        json!([{"id": "57", "kind": "SHOWN_TO_YOU", "unit": 840, "peer": "bob", "amount": S, "from": null, "to": "bob", "received": 0, "sent": S, "earned": 0, "memo": "private coffee note"}])
+        json!([{"id": "57", "kind": SHOWN_TO_YOU, "unit": 840, "peer": "bob", "amount": S, "from": null, "to": "bob", "received": 0, "sent": S, "earned": 0, "memo": "private coffee note"}])
     );
     assert_eq!(
         f.field(B, "{ history(last: 1) { nodes { id kind unit peer amount from to received sent earned memo } } }", "history")["nodes"],
-        json!([{"id": "57", "kind": "SHOWN_BY_YOU", "unit": 840, "peer": "alice", "amount": S, "from": "alice", "to": null, "received": S, "sent": 0, "earned": 0, "memo": "private coffee note"}])
+        json!([{"id": "57", "kind": SHOWN_BY_YOU, "unit": 840, "peer": "alice", "amount": S, "from": "alice", "to": null, "received": S, "sent": 0, "earned": 0, "memo": "private coffee note"}])
     );
 
     // Requests, by hash.
     let mut hashes = Vec::new();
     for n in 20..25 {
-        hashes.push(json!(
-            crypto::hash_secret(&f.request(C, n, 0, None, 3600)).unwrap()
-        ));
+        hashes.push(crypto::secret_hash(&f.request(C, n, 0, None, 3600)));
     }
-    hashes.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    // By name: the order of its bytes.
+    hashes.sort();
+    let hashes: Vec<Value> = hashes.iter().map(|hash| json!(hash)).collect();
     let login = f.login(C);
     let page = |args: &str| page_of(&f.chain, &login, "requests", args, "hash");
     let (first, info) = page("first: 2");
@@ -2357,30 +2451,27 @@ fn every_kind_of_entry_is_told_in_favor_words() {
         B,
         USD,
         5 * S,
-        text("return-five-1"),
+        refer("return-five-1"),
     )]);
 
-    assert_eq!(
-        f.told(A),
-        [("SHOWN_TO_YOU".into(), "carol".into(), 202 * S / 10)]
-    );
+    assert_eq!(f.told(A), [(SHOWN_TO_YOU, "carol".into(), 202 * S / 10)]);
     assert_eq!(
         f.told(C),
         [
-            ("SHOWN_BY_YOU".into(), "alice".into(), 20 * S),
-            ("RETURN_RECORDED".into(), "bob".into(), 5 * S)
+            (SHOWN_BY_YOU, "alice".into(), 20 * S),
+            (RETURN_RECORDED, "bob".into(), 5 * S)
         ]
     );
     assert_eq!(
         f.told(B),
         [
-            ("PASSED_ON".into(), "".into(), 20 * S),
-            ("RETURNED".into(), "carol".into(), 5 * S)
+            (PASSED_ON, "".into(), 20 * S),
+            (RETURNED, "carol".into(), 5 * S)
         ]
     );
     assert_eq!(
         f.field(B, "{ history(first: 1) { nodes { kind peer from to received sent earned amount memo } } }", "history")["nodes"],
-        json!([{"kind": "PASSED_ON", "peer": null, "from": "alice", "to": "carol", "received": 202 * S / 10, "sent": 20 * S, "earned": 2 * S / 10, "amount": 20 * S, "memo": ""}])
+        json!([{"kind": PASSED_ON, "peer": null, "from": "alice", "to": "carol", "received": 202 * S / 10, "sent": 20 * S, "earned": 2 * S / 10, "amount": 20 * S, "memo": ""}])
     );
 
     // The ties, as each sees them. B extends A 100 and C extends B 100.
@@ -2432,7 +2523,7 @@ fn every_kind_of_entry_is_told_in_favor_words() {
 /// (a)(b)(c)(d) with an account that sends what the invite service sends
 /// (the whole flow with the real invite service is in `invite_tests.rs`).
 #[test]
-fn an_invites_favor_is_told_to_both_and_its_note_is_reserved() {
+fn an_invites_favor_is_told_to_both_by_its_kind_and_no_note_is_reserved() {
     let f = Fixture::with_invite();
     f.ok(vec![f.invite_favor(D, A, INVITED)]);
 
@@ -2465,18 +2556,24 @@ fn an_invites_favor_is_told_to_both_and_its_note_is_reserved() {
             [true, true]
         )])
     );
-    assert_eq!(
-        f.told(D),
-        [("INVITE_SHOWN_TO_YOU".into(), "alice".into(), 200 * S)]
-    );
-    assert_eq!(
-        f.told(A),
-        [("INVITE_SHOWN_BY_YOU".into(), "dan".into(), 200 * S)]
-    );
+    assert_eq!(f.told(D), [(INVITE_SHOWN_TO_YOU, "alice".into(), 200 * S)]);
+    assert_eq!(f.told(A), [(INVITE_SHOWN_BY_YOU, "dan".into(), 200 * S)]);
     assert_eq!(
         f.field(D, "{ history { nodes { memo unit } } }", "history")["nodes"],
-        json!([{"memo": INVITE_MEMO, "unit": 1002}])
+        json!([{"memo": "", "unit": 1002}]),
+        "an invite's favor is told by its kind: it carries no note"
     );
+    // The two receipts, as they are stored: kinds of their own, no note.
+    let stored: Vec<(AccountNumber, u8, String)> = f
+        .chain
+        .open::<Receipt, Receipts>()
+        .get_index_pk()
+        .iter()
+        .map(|r| (r.owner, r.kind, r.memo))
+        .collect();
+    assert_eq!(stored.len(), 2);
+    assert!(stored.contains(&(D, INVITE_SHOWN_TO_YOU, String::new())));
+    assert!(stored.contains(&(A, INVITE_SHOWN_BY_YOU, String::new())));
 
     // (b) The newcomer extends the same good will back: both see it at once.
     f.ok(vec![Wrapper::pack_from(D).set_line(
@@ -2507,27 +2604,32 @@ fn an_invites_favor_is_told_to_both_and_its_note_is_reserved() {
         )
     );
 
-    // (d) The invite's note is reserved: `pay` refuses it, whoever sends it.
+    // (d) No note is reserved. The words an invite's favor once carried
+    // as its note are an ordinary note now: `pay` takes them, from
+    // whoever sends them, and what is recorded is an ordinary entry.
+    let words = "Invite: fuel and welcome gift";
     let q = f.preview_psi(A, D, S, "reserved-note-1");
-    let with_note = |q: &Preview, memo: &str| q.with_note(A, memo);
-    f.reject(
-        vec![with_note(&q, INVITE_MEMO)],
-        "This note is reserved for an invite's favor",
+    f.ok(vec![q.with_note(A, words)]);
+    assert_eq!(
+        f.field(A, "{ history(last: 1) { nodes { kind memo } } }", "history")["nodes"],
+        json!([{"kind": SHOWN_TO_YOU, "memo": words}])
     );
-    // The same quote with any other note is good, a letter apart or longer.
-    f.ok(vec![with_note(&q, &format!("{INVITE_MEMO}."))]);
+    assert_eq!(
+        f.field(D, "{ history(last: 1) { nodes { kind memo } } }", "history")["nodes"],
+        json!([{"kind": SHOWN_BY_YOU, "memo": words}])
+    );
     assert_eq!(
         f.told(A),
         [
-            ("INVITE_SHOWN_BY_YOU".into(), "dan".into(), 200 * S),
-            ("SHOWN_TO_YOU".into(), "dan".into(), S)
+            (INVITE_SHOWN_BY_YOU, "dan".into(), 200 * S),
+            (SHOWN_TO_YOU, "dan".into(), S)
         ]
     );
     assert_eq!(
         f.told(D),
         [
-            ("INVITE_SHOWN_TO_YOU".into(), "alice".into(), 200 * S),
-            ("SHOWN_BY_YOU".into(), "alice".into(), S)
+            (INVITE_SHOWN_TO_YOU, "alice".into(), 200 * S),
+            (SHOWN_BY_YOU, "alice".into(), S)
         ]
     );
 
@@ -2646,7 +2748,7 @@ fn the_client_plugins_queries_are_answered_and_read() {
     assert_eq!(
         (
             entry.id.as_str(),
-            entry.kind.as_str(),
+            entry.kind,
             entry.peer.as_str(),
             (entry.unit, entry.amount),
             entry.to.as_str(),
@@ -2680,7 +2782,7 @@ fn the_client_plugins_queries_are_answered_and_read() {
             .iter()
             .map(|edge| (
                 edge.node.id.as_str(),
-                edge.node.kind.as_str(),
+                edge.node.kind,
                 edge.node.peer.as_str()
             ))
             .collect::<Vec<_>>(),
@@ -2697,22 +2799,22 @@ fn the_client_plugins_queries_are_answered_and_read() {
     let request = &requests.edges[0].node;
     assert_eq!(
         (
-            request.hash.clone(),
+            request.hash,
             request.unit,
             request.amount,
             request.from.as_str(),
             request.used,
             request.revoked,
-            request.secret.as_str()
+            request.secret
         ),
         (
-            crypto::hash_secret(&secret).unwrap(),
+            crypto::secret_hash(&secret),
             USD.0,
             25 * S / 10,
             "bob",
             false,
             false,
-            ""
+            None
         )
     );
     assert!(
@@ -2730,7 +2832,13 @@ fn the_client_plugins_queries_are_answered_and_read() {
     let quote = answers::the_quote(
         &as_the_plugin(
             Some(B),
-            answers::quote("alice", USD.0, 25 * S / 10, "plugin-quote-01", &secret),
+            answers::quote(
+                "alice",
+                USD.0,
+                25 * S / 10,
+                &refer("plugin-quote-01"),
+                Some(&secret),
+            ),
         )
         .unwrap(),
     )
@@ -2742,7 +2850,7 @@ fn the_client_plugins_queries_are_answered_and_read() {
             quote.amount,
             quote.fee,
             quote.total,
-            quote.reference.as_str()
+            quote.reference
         ),
         (
             "alice",
@@ -2750,7 +2858,7 @@ fn the_client_plugins_queries_are_answered_and_read() {
             25 * S / 10,
             0,
             25 * S / 10,
-            "plugin-quote-01"
+            refer("plugin-quote-01")
         )
     );
     assert_eq!(quote.encoded_route.len(), crypto::ENVELOPE);
@@ -2761,7 +2869,7 @@ fn the_client_plugins_queries_are_answered_and_read() {
         quote.amount,
         quote.total,
         bytes(&quote.encoded_route),
-        text(&quote.reference),
+        quote.reference,
         text("thanks"),
     )]);
 
@@ -2775,7 +2883,7 @@ fn the_client_plugins_queries_are_answered_and_read() {
     assert_eq!(
         as_the_plugin(
             Some(B),
-            answers::quote("alice", USD.0, 25 * S / 10, "plugin-quote-02", "")
+            answers::quote("alice", USD.0, 25 * S / 10, &refer("plugin-quote-02"), None,)
         )
         .unwrap_err()
         .text(),
@@ -2838,17 +2946,17 @@ fn a_unit_that_is_not_built_in_is_refused_by_every_action_and_by_a_quote() {
     for unit in [Unit(0), Unit(841), NO_UNIT, Unit(1004), Unit(u16::MAX)] {
         for action in [
             Wrapper::pack_from(A).set_line(B, unit, S, 0, true),
-            Wrapper::pack_from(A).create_request(text(&"ab".repeat(32)), unit, S, expiry, None),
+            Wrapper::pack_from(A).create_request([0xab; 32], unit, S, expiry, None),
             Wrapper::pack_from(A).pay(
                 B,
                 unit,
                 q.amount,
                 q.total,
                 bytes(&q.encoded_route),
-                text(&q.reference),
+                q.reference,
                 text(""),
             ),
-            Wrapper::pack_from(B).settle(A, unit, S, text("no-such-unit-1")),
+            Wrapper::pack_from(B).settle(A, unit, S, refer("no-such-unit-1")),
         ] {
             f.reject(vec![action], favor_core::UNKNOWN);
         }
@@ -2917,7 +3025,7 @@ fn the_smallest_step_of_a_unit_goes_in_and_comes_out_as_it_is() {
             A,
             unit,
             1,
-            text(&format!("one-step-back-{code}")),
+            refer(&format!("one-step-back-{code}")),
         )]);
         assert_eq!(
             f.tie(A, B, unit),
@@ -2944,9 +3052,9 @@ fn the_smallest_step_of_a_unit_goes_in_and_comes_out_as_it_is() {
         assert_eq!(
             told[told.len() - 3..],
             [
-                ("SHOWN_TO_YOU".to_string(), "bob".to_string(), 1),
-                ("SHOWN_TO_YOU".to_string(), "bob".to_string(), rest),
-                ("RETURNED".to_string(), "bob".to_string(), 1)
+                (SHOWN_TO_YOU, "bob".to_string(), 1),
+                (SHOWN_TO_YOU, "bob".to_string(), rest),
+                (RETURNED, "bob".to_string(), 1)
             ]
         );
         // And the client plugin's reading of the same answer is the same number.
@@ -3081,7 +3189,7 @@ fn a_favor_in_hours_is_recorded_and_returned_like_any_other() {
     );
     // B records that A returned half an hour; no more than was shown can be.
     let returned = |amount: u64, reference: &str| {
-        Wrapper::pack_from(B).settle(A, HOUR, amount, text(reference))
+        Wrapper::pack_from(B).settle(A, HOUR, amount, refer(reference))
     };
     f.reject(vec![returned(151, "too-many-hours")], RETURN_TOO_MUCH);
     f.ok(vec![returned(50, "half-an-hour-back")]);
@@ -3102,14 +3210,14 @@ fn a_favor_in_hours_is_recorded_and_returned_like_any_other() {
             "history"
         )["nodes"],
         json!([
-            {"kind": "SHOWN_TO_YOU", "unit": 1003, "peer": "bob", "amount": 150},
-            {"kind": "RETURNED", "unit": 1003, "peer": "bob", "amount": 50}
+            {"kind": SHOWN_TO_YOU, "unit": 1003, "peer": "bob", "amount": 150},
+            {"kind": RETURNED, "unit": 1003, "peer": "bob", "amount": 50}
         ])
     );
     // A request in hours, used by the one it is for.
-    let secret = crypto::hex(&[77; 32]);
+    let secret = [77; 32];
     f.ok(vec![Wrapper::pack_from(B).create_request(
-        text(&crypto::hash_secret(&secret).unwrap()),
+        crypto::secret_hash(&secret),
         HOUR,
         25,
         f.time() + 3600,
@@ -3120,6 +3228,7 @@ fn a_favor_in_hours_is_recorded_and_returned_like_any_other() {
         json!([{"unit": 1003, "amount": 25, "from": "alice"}])
     );
     let result = f.preview_result(A, B, HOUR, 25, "a-quarter-hour-1", Some(&secret));
+    assert!(result.get("errors").is_none(), "{result}");
     let q: Preview = serde_json::from_value(result["data"]["quote"].clone()).unwrap();
     f.ok(vec![q.action(A)]);
     assert_eq!(f.row(A, B, HOUR).balance.unsigned_abs(), 125);
@@ -3135,21 +3244,10 @@ fn what_is_longer_than_its_bound_is_refused_where_the_arguments_are_read() {
     let f = Fixture::new();
     f.network();
     let q = f.preview(A, C, S, "bounded-args-1", None);
-    let expiry = f.time() + 3600;
     for (action, name, kind) in [
         // A note of 257 bytes.
         (
             q.with_note(A, &"x".repeat(MAX_MEMO + 1)),
-            "pay",
-            "BoundedString",
-        ),
-        // A reference of 65.
-        (
-            Preview {
-                reference: "a".repeat(crypto::MAX_REFERENCE + 1),
-                ..q.clone()
-            }
-            .action(A),
             "pay",
             "BoundedString",
         ),
@@ -3163,22 +3261,6 @@ fn what_is_longer_than_its_bound_is_refused_where_the_arguments_are_read() {
             "pay",
             "BoundedList",
         ),
-        (
-            Wrapper::pack_from(C).settle(B, USD, S, text(&"a".repeat(crypto::MAX_REFERENCE + 1))),
-            "settle",
-            "BoundedString",
-        ),
-        // A request's name of 66 hex digits.
-        (
-            Wrapper::pack_from(C).create_request(text(&"ab".repeat(33)), USD, S, expiry, None),
-            "create_request",
-            "BoundedString",
-        ),
-        (
-            Wrapper::pack_from(C).revoke_request(text(&"ab".repeat(33))),
-            "revoke_request",
-            "BoundedString",
-        ),
         // A key of 33 bytes.
         (
             Wrapper::pack().rotate_key(bytes(&[1; 33])),
@@ -3188,8 +3270,10 @@ fn what_is_longer_than_its_bound_is_refused_where_the_arguments_are_read() {
     ] {
         f.reject(vec![action], &too_long(name, kind));
     }
-    // Each at its bound is read: the note and the reference of the most there is.
-    let q = f.preview(A, C, S, &"a".repeat(crypto::MAX_REFERENCE), None);
+    // (A reference and a request's name have no bound to be over: each
+    // is its bytes, 16 and 32, by its type.)
+    // At its bound a note is read: 256 bytes.
+    let q = f.preview(A, C, S, "note-at-bound-1", None);
     f.ok(vec![q.with_note(A, &"x".repeat(MAX_MEMO))]);
 }
 

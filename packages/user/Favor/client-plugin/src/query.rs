@@ -21,9 +21,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Root {
     /// The signed-in account's name; empty: nobody.
     pub user: String,
-    /// The secrets this device keeps, by the request's name in hex. None:
+    /// The secrets this device keeps, by the request's name. None:
     /// not read yet (a resolver that needs them says so).
-    pub secrets: Option<BTreeMap<String, String>>,
+    pub secrets: Option<BTreeMap<picture::Name, [u8; 32]>>,
     /// What this run selected of the picture.
     pub reads: RefCell<Reads>,
     /// Whether this run needed the secrets.
@@ -35,7 +35,7 @@ pub struct Root {
 }
 
 impl Root {
-    pub fn new(user: String, secrets: Option<BTreeMap<String, String>>) -> Root {
+    pub fn new(user: String, secrets: Option<BTreeMap<picture::Name, [u8; 32]>>) -> Root {
         Root {
             user,
             secrets,
@@ -165,13 +165,16 @@ impl Root {
     }
 
     /// The secret this device keeps of the request `name`, if any.
-    fn secret(&self, name: &picture::Name) -> String {
+    fn secret(&self, name: &picture::Name) -> Vec<u8> {
         match &self.secrets {
             None => {
                 self.needs_secrets.set(true);
-                String::new()
+                Vec::new()
             }
-            Some(kept) => kept.get(&crate::hex(name)).cloned().unwrap_or_default(),
+            Some(kept) => kept
+                .get(name)
+                .map(|secret| secret.to_vec())
+                .unwrap_or_default(),
         }
     }
 }
@@ -324,7 +327,7 @@ impl Root {
                     used: request.used,
                     revoked: request.revoked,
                     secret: if request.used || request.revoked {
-                        String::new()
+                        Vec::new()
                     } else {
                         self.secret(&name)
                     },

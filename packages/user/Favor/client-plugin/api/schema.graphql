@@ -168,11 +168,11 @@ type Request {
   "You withdrew it."
   revoked: Boolean!
   """
-  Its secret (64 hex digits), if this device made the request and it
-  is neither used nor withdrawn; empty otherwise. What the other
-  person is given.
+  Its secret (32 bytes), if this device made the request and it is
+  neither used nor withdrawn; empty otherwise. What the other person
+  is given.
   """
-  secret: String!
+  secret: [Int!]!
   "You made or withdrew it here and the chain has not yet said so."
   pending: Boolean!
 }

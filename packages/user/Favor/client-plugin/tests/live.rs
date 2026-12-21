@@ -198,7 +198,7 @@ fn what_the_person_does_shows_at_once_and_is_replaced_by_the_chains_word() {
     host.item(entries);
     host.view(
         "record_return",
-        psio::to_pssz(&("bob".to_string(), USD, 10u64, String::new())),
+        psio::to_pssz(&("bob".to_string(), USD, 10u64, [7u8; 16])),
     );
     let row = &rows(&ties, &host.item(page).answer, "ties")[0];
     assert_eq!(
@@ -297,15 +297,19 @@ fn a_request_made_here_shows_with_its_secret_and_follows_the_chain() {
         (whole(&row["amount"]), row["from"].as_str()),
         (150, Some("bob"))
     );
-    let secret = row["secret"].as_str().unwrap().to_string();
-    assert_eq!(secret.len(), 64);
-    let name: Vec<u8> = row["name"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|byte| byte.as_u64().unwrap() as u8)
-        .collect();
-    let name: [u8; 32] = name.try_into().unwrap();
+    // Bytes are bytes in an answer: a list of numbers, never hex digits.
+    let bytes = |value: &Value| -> Vec<u8> {
+        value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|byte| byte.as_u64().unwrap() as u8)
+            .collect()
+    };
+    let secret: [u8; 32] = bytes(&row["secret"]).try_into().unwrap();
+    let name: [u8; 32] = bytes(&row["name"]).try_into().unwrap();
+    // Its name is the service's: the SHA-256 of the secret's 32 bytes.
+    assert_eq!(name, favor::crypto::secret_hash(&secret));
     host.applied();
     assert!(host.reply(call).unwrap().is_ok());
     host.block(
@@ -322,13 +326,13 @@ fn a_request_made_here_shows_with_its_secret_and_follows_the_chain() {
     let item = host.item(page);
     let row = rows(&requests, &item.answer, "requests").remove(0);
     assert!(!item.pending && row["pending"] == json!(false));
-    assert_eq!(row["secret"].as_str(), Some(secret.as_str()));
+    assert_eq!(bytes(&row["secret"]), secret);
     // A favor recorded against it uses it up: its secret opens nothing.
     host.block(43, vec![said(recorded(7, "bob", 150, Some(name)))]);
     let row = rows(&requests, &host.item(page).answer, "requests").remove(0);
     assert_eq!(
-        (&row["used"], row["secret"].as_str()),
-        (&json!(true), Some(""))
+        (&row["used"], bytes(&row["secret"])),
+        (&json!(true), Vec::new())
     );
     // Read once for the requests, and once for the chain's time when the
     // request was made.

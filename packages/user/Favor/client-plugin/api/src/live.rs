@@ -205,10 +205,11 @@ pub struct Request {
     pub used: bool,
     /// You withdrew it.
     pub revoked: bool,
-    /// Its secret (64 hex digits), if this device made the request and it
-    /// is neither used nor withdrawn; empty otherwise. What the other
-    /// person is given.
-    pub secret: String,
+    /// Its secret (32 bytes), if this device made the request and it is
+    /// neither used nor withdrawn; empty otherwise. What the other person
+    /// is given.
+    #[psio(max = 32)]
+    pub secret: Vec<u8>,
     /// You made or withdrew it here and the chain has not yet said so.
     pub pending: bool,
 }

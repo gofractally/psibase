@@ -155,6 +155,9 @@ struct World {
     /// What those who pass a favor on keep, in the next quote.
     fee: u64,
     refuse: Option<(&'static str, &'static str)>,
+    /// How many references the plugin has given (`reference`): each is
+    /// 16 bytes of that count here, so that a test can tell them apart.
+    given: u8,
     asked: Vec<Envelope>,
     /// The view's open live queries: the request, its query, the item sent last.
     open: Vec<(u64, Vec<u8>, Vec<u8>)>,
@@ -180,7 +183,7 @@ fn done(text: impl Into<String>) -> api::Done {
         text: text.into(),
         block: 8,
         transaction: "ab".repeat(32),
-        reference: String::new(),
+        reference: None,
     }
 }
 
@@ -229,11 +232,16 @@ impl World {
     /// What the plugin answers a prepared query with, now: its own schema
     /// over its own picture.
     fn live(&self, query: &[u8]) -> Vec<u8> {
-        let secrets: BTreeMap<String, String> = self
+        let secrets: BTreeMap<[u8; 32], [u8; 32]> = self
             .requests
             .iter()
             .filter(|request| !request.secret.is_empty())
-            .map(|request| (hex(&request.name), request.secret.clone()))
+            .map(|request| {
+                (
+                    request.name[..].try_into().expect("a name is 32 bytes"),
+                    request.secret[..].try_into().expect("a secret is 32 bytes"),
+                )
+            })
             .collect();
         let root = Root::new(self.user().to_string(), Some(secrets));
         let answer =
@@ -288,7 +296,7 @@ impl World {
                     fee: self.fee,
                     total: a.amount + self.fee,
                     expires_at: NOW,
-                    reference: "0123456789abcdef0123456789abcdef".into(),
+                    reference: [0x5a; 16],
                     encoded_route: b"sealed".to_vec(),
                 })
             }
@@ -336,6 +344,10 @@ impl World {
                     )
                 }))
             }
+            "reference" => {
+                self.given += 1;
+                ok(&[self.given; 16])
+            }
             "record_return" => {
                 let a = psio::from_pssz::<args::record_return>(b).unwrap();
                 // As the service: what you have shown them is that much less.
@@ -360,23 +372,23 @@ impl World {
             }
             "create_request" => {
                 let a = psio::from_pssz::<args::create_request>(b).unwrap();
-                let (name, secret) = (vec![0xc0; 32], "5e".repeat(32));
+                let (name, secret) = ([0xc0; 32], [0x5e; 32]);
                 let expires_at = NOW + a.valid_seconds;
                 self.requests.insert(
                     0,
                     live::Request {
-                        name: name.clone(),
+                        name: name.to_vec(),
                         unit: a.unit,
                         amount: a.amount,
                         expires_at,
                         from: a.from,
-                        secret: secret.clone(),
+                        secret: secret.to_vec(),
                         ..Default::default()
                     },
                 );
                 ok(&api::Made {
                     done: done("Request made. Give its secret to the person it is for."),
-                    hash: hex(&name),
+                    hash: name,
                     secret,
                     expires_at,
                 })
@@ -386,9 +398,9 @@ impl World {
                 let request = self
                     .requests
                     .iter_mut()
-                    .find(|request| hex(&request.name) == hash)
+                    .find(|request| request.name[..] == hash[..])
                     .expect("a request");
-                (request.revoked, request.secret) = (true, String::new());
+                (request.revoked, request.secret) = (true, Vec::new());
                 ok(&done("Request revoked: it cannot be used any more."))
             }
             other => panic!("the view asked its plugin for {other}"),
@@ -653,13 +665,7 @@ fn world() -> World {
                 earned: P / 4,
                 ..entry(5, kind::PASSED_ON, "", 10 * P, "")
             },
-            entry(
-                1,
-                kind::INVITE_SHOWN_TO_YOU,
-                "dan",
-                200 * P,
-                "Invite: fuel and welcome gift",
-            ),
+            entry(1, kind::INVITE_SHOWN_TO_YOU, "dan", 200 * P, ""),
         ],
         settings: live::Settings {
             request_only: false,
@@ -979,14 +985,8 @@ fn a_favor_is_quoted_first_and_recorded_on_a_yes() {
     );
     let q = psio::from_pssz::<args::quote>(&w.last("quote").body).unwrap();
     assert_eq!(
-        (
-            q.payee.as_str(),
-            q.unit,
-            q.amount,
-            q.reference.as_str(),
-            q.request_secret.as_str()
-        ),
-        ("dan", PSI, 12 * P, "", "")
+        (q.payee.as_str(), q.unit, q.amount, q.request_secret),
+        ("dan", PSI, 12 * P, None)
     );
     let screen = w.flat();
     assert!(screen.contains("Record this favor? @dan showed you a favor of 12 PSI. Nothing of it is kept on its way. Note: “lunch”"), "{screen}");
@@ -1015,8 +1015,8 @@ fn a_favor_is_quoted_first_and_recorded_on_a_yes() {
         ("dan", PSI, 12 * P, 12 * P, &b"sealed"[..], "lunch")
     );
     assert_eq!(
-        a.quote.reference, "0123456789abcdef0123456789abcdef",
-        "the quote's own reference"
+        a.quote.reference, [0x5a; 16],
+        "the quote's own reference, as the plugin gave it"
     );
     assert!(w
         .screen()
@@ -1042,7 +1042,8 @@ fn a_favor_that_goes_by_way_of_others_says_what_they_keep() {
     let q = psio::from_pssz::<args::quote>(&w.last("quote").body).unwrap();
     assert_eq!(
         (q.payee.as_str(), q.request_secret),
-        ("erin", "5e".repeat(32))
+        ("erin", Some([0x5e; 32])),
+        "the secret a person pasted as hex digits is handed on as its 32 bytes"
     );
     assert!(
         w.flat().contains(
@@ -1051,6 +1052,28 @@ fn a_favor_that_goes_by_way_of_others_says_what_they_keep() {
         "{}",
         w.screen()
     );
+}
+
+#[test]
+fn a_secret_that_is_not_64_hex_digits_is_refused_before_anything_is_asked() {
+    let mut w = world().open();
+    w.key("f");
+    w.type_in("erin");
+    w.key("Tab");
+    w.key("Tab");
+    w.type_in("4");
+    w.key("Tab");
+    w.key("Tab");
+    // 62 digits and two letters that are no hex digits.
+    w.type_in(&format!("{}zz", "5e".repeat(31)));
+    w.key("Enter");
+    assert!(
+        w.flat()
+            .contains("That is not a request's secret (64 hex digits)."),
+        "{}",
+        w.screen()
+    );
+    assert!(w.commands().iter().all(|command| *command != "quote"));
 }
 
 #[test]
@@ -1066,13 +1089,78 @@ fn a_favor_returned_is_recorded() {
     w.type_in("1.5");
     w.key("Enter");
     let a = psio::from_pssz::<args::record_return>(&w.last("record_return").body).unwrap();
+    // The view made no reference: it asked the plugin for one, and
+    // handed that one back.
     assert_eq!(
-        (a.peer.as_str(), a.unit, a.amount, a.reference.as_str()),
-        ("bob", HOUR, 150, "")
+        (a.peer.as_str(), a.unit, a.amount, a.reference),
+        ("bob", HOUR, 150, [1; 16])
     );
+    let asked = w.commands();
+    let at = |method: &str| asked.iter().position(|command| *command == method);
+    assert!(at("reference") < at("record_return") && at("reference").is_some());
     assert!(w
         .screen()
         .contains("Recorded: @bob returned a favor of 1.50 HOUR."));
+}
+
+/// One return is one reference: a try that failed is tried again under
+/// the SAME one (so that the service records it once), and the next
+/// return is given another.
+#[test]
+fn a_return_tried_again_is_sent_under_the_same_reference() {
+    let mut w = World {
+        refuse: Some(("record_return", "the node could not be reached")),
+        ..world()
+    }
+    .open();
+    w.key("Down");
+    w.key("Enter");
+    w.key("t");
+    w.type_in("1.5");
+    w.key("Enter");
+    assert!(w.flat().contains("the node could not be reached"));
+    assert!(
+        w.screen().contains("Record a favor returned"),
+        "the form is still there"
+    );
+    w.refuse = None;
+    w.key("Enter");
+    assert!(
+        w.screen()
+            .contains("Recorded: @bob returned a favor of 1.50 HOUR."),
+        "{}",
+        w.screen()
+    );
+    let references = |w: &World| -> Vec<[u8; 16]> {
+        w.asked
+            .iter()
+            .filter(|e| e.to == PLUGIN && e.method == "record_return")
+            .map(|e| {
+                psio::from_pssz::<args::record_return>(&e.body)
+                    .unwrap()
+                    .reference
+            })
+            .collect()
+    };
+    assert_eq!(
+        references(&w),
+        [[1; 16], [1; 16]],
+        "both tries under one reference"
+    );
+    assert_eq!(
+        w.commands()
+            .iter()
+            .filter(|command| **command == "reference")
+            .count(),
+        1,
+        "asked of the plugin once"
+    );
+    // Another return is another thing to record: another reference.
+    w.key("Enter");
+    w.key("t");
+    w.type_in("0.5");
+    w.key("Enter");
+    assert_eq!(references(&w)[2], [2; 16]);
 }
 
 #[test]
@@ -1114,7 +1202,8 @@ fn a_request_is_made_shown_with_its_secret_and_revoked() {
         psio::from_pssz::<args::revoke_request>(&w.last("revoke_request").body)
             .unwrap()
             .hash,
-        "c0".repeat(32)
+        [0xc0; 32],
+        "the request's name, as its bytes"
     );
     assert!(w.line("c0c0c0c0c0c0").contains("revoked"));
     assert!(w

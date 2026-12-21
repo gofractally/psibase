@@ -339,7 +339,7 @@ pub(crate) fn request_held(
     names: &mut Vec<(u64, String)>,
 ) -> Option<(Name, Request)> {
     Some((
-        favor::request_name(&row.hash)?,
+        row.hash,
         Request {
             unit: row.unit,
             amount: row.amount,
@@ -354,7 +354,7 @@ pub(crate) fn request_held(
 pub(crate) fn entry_held(row: &api::Entry, names: &mut Vec<(u64, String)>) -> Option<Entry> {
     Some(Entry {
         id: row.id.parse().ok()?,
-        kind: Kind::of_name(&row.kind),
+        kind: Kind::of_number(row.kind),
         unit: row.unit,
         incoming: named(names, &row.from),
         outgoing: named(names, &row.to),
@@ -758,7 +758,7 @@ impl State {
                     outgoing: came.then_some(*inviter),
                     received: if came { 0 } else { *shown },
                     sent: if came { *shown } else { 0 },
-                    memo: favor::INVITE_MEMO.to_string(),
+                    memo: String::new(),
                     time: seconds(*time),
                 })
             }
