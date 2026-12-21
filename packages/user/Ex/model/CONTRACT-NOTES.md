@@ -2792,7 +2792,7 @@ penalty and the fee, not the walk.
 whose parameters keep the tie). `ex-vec coverage`: 0 not covered (rule 17 and 2g not looked
 for). `ex-vec faults`: 172 caught, 0 still passing, 15 with no family (held by the crate's
 tests; the five added here among them), 1 waits (`LossFromOwed`, needs a loss while lenders
-are owed interest). Suite, logged: `ex model stage2 on jubilee: 228.9 s, pass, 118 tests`
+are owed interest). Suite, logged: `ex model stage2: 228.9 s, pass, 118 tests`
 (the two stream runs under (D) and the walks add about 70 s: the model bisects the cover on a
 copy of the state).
 
@@ -3420,7 +3420,7 @@ every stream); the worlds of tests/adv.rs and tests/k2.rs plant them off there.
 
 ### 19 Dec: a cover made ahead pays the pool (K1b, the 00:10 decision (b)); C4b's rounding (the 01:20 decision, shape (a)); two checker gaps
 
-(A2c, run 5. This piece was cut short by the coordinator after abraham's long run at
+(A2c, run 5. This piece was cut short by the coordinator after another machine's long run at
 ba0d0c697b booked a loss: D to H of the 22:30 line, the clock covering the sender's own and
 the leaver's wait are NOT in it.)
 
@@ -3610,7 +3610,7 @@ the test at the pool as it stands.
 
 **Checks on this commit**:
 - Suite through the logger, every test binary run (`--no-fail-fast`), note "run 5: seed 155 (red on
-  purpose by seed_155_books_nothing)": `ex model stage2 on jubilee: 387.7 s, fail, 135 tests`:
+  purpose by seed_155_books_nothing)": `ex model stage2: 387.7 s, fail, 135 tests`:
   134 pass, 1 fails on purpose (`seed_155_books_nothing`), 2 ignored (the two long runs). It is
   also the first whole logged run since a42575367b: every other binary is green.
 - `ex-vec check`: 191 vectors, 0 failed.
@@ -3685,7 +3685,7 @@ rows read, and K1's covers still not foreseen); (c) `enterPool` takes one amount
 - `ex-vec faults`: 203 caught, 0 still passing, 15 held by the crate's tests, 1 waits
   (`LossFromOwed`).
 - Suite through the logger, every binary, note "run 5: merge of claude/exchange c8cd292167":
-  `ex model stage2 on jubilee: 384.8 s, fail, 140 tests`: 139 pass, 2 ignored, and the one red is
+  `ex model stage2: 384.8 s, fail, 140 tests`: 139 pass, 2 ignored, and the one red is
   `seed_155_books_nothing` in `tests/fuzz2.rs`, red on purpose (a finding that waits), untouched.
   Every other binary green: adv 21, adversarial 9, clock 3, fuzz 3, fuzz2 6 of 7, hand 18,
   hand2 40, k2 10, lend 2, live 7, live2 3, math 10, proportion 2, vectors 5.
@@ -3865,7 +3865,7 @@ checkout (not run here):
 - `ex-vec faults` (once): 207 caught, 0 still passing, 15 held by the crate's tests, 1 waits
   (`LossFromOwed`).
 - Suite through the logger, every binary, note "run 5: rule 15, a repayment never weakens":
-  `ex model stage2 on jubilee: 431.2 s, pass, 145 tests`: ALL GREEN, 2 ignored (the two long
+  `ex model stage2: 431.2 s, pass, 145 tests`: ALL GREEN, 2 ignored (the two long
   runs): adv 21, adversarial 9, clock 3, fuzz 3, fuzz2 8, hand 18, hand2 44, k2 10, lend 2,
   live 7, live2 3, math 10, proportion 2, vectors 5.
 
@@ -4096,7 +4096,7 @@ are over generation numbers, level keys and order ids.
 - Seeds 0 to 300 of the borrowing stream (301 streams of 1,500 steps, `EX_ALL=1`): PASSED. Its line:
   "RULE 15, seeds 0..301: failing seeds []; in the seeds that passed: payBacks that repaid 2499; of them the break-even bound cut short 0; payBacks it left with nothing sold (accepted, nothing sold: the readings at rule 15, 19 Dec) 16; left their sender weaker 0; weaker by the raw figures (the debt before the action began) 932, of which by the interest of the action's own clock step only 905, with his own position covered in the same action 0, and by what the action did before its sale began (a found deposit repaid, somebody else covered: an atom of rounding), not by the sale 27; borrows 9713; cover steps 5806; K6 losses 0; steps short 0 and of dust 0 (I16 at the average AND at the pool as it stands, asserted after every step: a step short is a failing seed)"
 - Suite through the logger, every binary, note "run 5: decided small things R1": 
-  `testlog: ex model stage2 on jubilee: 421.2 s, pass, 152 tests`: ALL GREEN, 152 tests, 4 ignored (the long runs and the two searches): adv 23, adversarial 9, clock 3, fuzz 3, fuzz2 9, hand 18, hand2 48, k2 10, lend 2, live 7, live2 3, math 10, proportion 2, vectors 5.
+  `testlog: ex model stage2: 421.2 s, pass, 152 tests`: ALL GREEN, 152 tests, 4 ignored (the long runs and the two searches): adv 23, adversarial 9, clock 3, fuzz 3, fuzz2 9, hand 18, hand2 48, k2 10, lend 2, live 7, live2 3, math 10, proportion 2, vectors 5.
 
 ### 19 Dec: the coordinator's 22:30 decisions D to H, and two leftovers (the fork after R1)
 
