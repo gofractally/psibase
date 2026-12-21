@@ -90,6 +90,21 @@ fn main() {
         tested(&names("../vectors/tested", ".tvec.json")),
     )
     .unwrap();
+    // The page's query files, by name, for the join (`tests/src/join/fold.rs`).
+    let files: Vec<String> = names("../ui/src/queries", ".graphql")
+        .split(',')
+        .filter(|n| !n.is_empty())
+        .map(|n| format!("{:?}", n.trim_end_matches(".graphql")))
+        .collect();
+    std::fs::write(
+        dir.join("page_queries.rs"),
+        format!(
+            "const PAGE_QUERY_FILES: [&str; {}] = [{}];\n",
+            files.len(),
+            files.join(", ")
+        ),
+    )
+    .unwrap();
     std::fs::write(
         dir.join("stage2_tests.rs"),
         stage2(&names("../vectors/stage2", ".vec.json")),
