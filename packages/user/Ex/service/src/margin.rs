@@ -51,6 +51,12 @@ pub const TERMS_MARGIN: u8 = 0x25;
 /// The books do not add up: the action fails by this name; nothing is repaired.
 pub const BOOKS: &str = "fault: margin books";
 
+/// A cover is due, and this service makes none (margin part 3 is not
+/// built here): the action is refused by this name. The word is the
+/// service's own: the model that makes covers has dropped it from its
+/// `text`, and this tree holds that model.
+pub const COVER_DUE: &str = "a cover is due and part 3 is not built";
+
 /// A person's margin row of a market (one a token of the pair).
 pub fn margin_row(ex: AccountNumber, a: AccountNumber, market: u32) -> Address {
     Address {
@@ -242,7 +248,7 @@ pub fn cover_check<W: World>(w: &mut W, market: u32) -> R<()> {
         let ref_d = model::ref_reserve(p.k, slow, quote);
         let ratio = ratio_at(Some(&lowest), step_of(&lowest));
         if !model::line_ok(d.shares, d.sd, ratio, ref_d, p.k, m.fee_ppm, &pp) {
-            return Err(text::COVER_DUE);
+            return Err(COVER_DUE);
         }
     }
     Ok(())
@@ -555,7 +561,7 @@ impl<'a, W: World> Act<'a, W> {
             } else if took_out {
                 text::IN_USE
             } else {
-                text::COVER_DUE
+                COVER_DUE
             });
         };
         let stored = self.w.step(id, d, step);
