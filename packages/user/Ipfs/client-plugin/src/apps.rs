@@ -16,7 +16,8 @@
 //! host is asked to show the page, and the caller is told `needs-user`.
 
 use crate::api::apps::{
-    events, tier, ApiHandler, AppEntry, AppFolder, GrantRequest, Place, Usage, MAX_FILE, MAX_PLACES,
+    events, tier, ApiHandler, AppEntry, AppFolder, Folder, GrantRequest, Place, Usage, MAX_FILE,
+    MAX_PLACES,
 };
 use crate::node;
 use ipfs_core::{self as core, Cid};
@@ -204,17 +205,7 @@ async fn list_at(account: &str, at: &str) -> Result<Option<Vec<AppEntry>>> {
             return Ok(None);
         };
         for entry in page.entries {
-            let Some(cid) = Cid::parse(&entry.handle) else {
-                return Err(Error::new(
-                    "the file store named a file by something that is not a content id",
-                ));
-            };
-            entries.push(AppEntry {
-                name: entry.name,
-                kind: entry.kind,
-                size: entry.size,
-                id: cid.to_bytes(),
-            });
+            entries.push(entry_of(entry)?);
         }
         if !page.more {
             break;
@@ -222,6 +213,64 @@ async fn list_at(account: &str, at: &str) -> Result<Option<Vec<AppEntry>>> {
         after = page.end;
     }
     Ok(Some(entries))
+}
+
+/// The folder at the full path `at` of an account's files: ITS id and
+/// its entries, both from the node's one read of the folder (the folder
+/// query answers the id of the folder it lists). A folder of more than a
+/// page is read in pages, and every page says the folder's id: a page of
+/// another id is a page of another folder (something was stored there
+/// meanwhile), and the call is refused, never answered with the entries
+/// of one folder under the id of another. None: no folder is there.
+async fn folder_at(account: &str, at: &str) -> Result<Option<Folder>> {
+    let mut entries = Vec::new();
+    let mut after = String::new();
+    let mut id: Option<Cid> = None;
+    for _ in 0..core::MAX_ENTRIES.div_ceil(200) {
+        let Some(page) = node::folder(account, at, &after, None).await? else {
+            if id.is_some() {
+                return Err(Error::new(CHANGED));
+            }
+            return Ok(None);
+        };
+        let Some(of) = Cid::parse(&page.id).filter(|of| !of.is_raw()) else {
+            return Err(Error::new(
+                "the file store named a folder by something that is not a folder's content id",
+            ));
+        };
+        if *id.get_or_insert(of) != of {
+            return Err(Error::new(CHANGED));
+        }
+        for entry in page.entries {
+            entries.push(entry_of(entry)?);
+        }
+        if !page.more {
+            break;
+        }
+        after = page.end;
+    }
+    Ok(id.map(|id| Folder {
+        id: id.to_bytes(),
+        entries,
+    }))
+}
+
+/// A folder read in pages had another id at a later page.
+const CHANGED: &str = "that folder changed while it was read: ask again";
+
+/// An entry as the node lists it, with its content id in binary.
+fn entry_of(entry: crate::api::Entry) -> Result<AppEntry> {
+    let Some(cid) = Cid::parse(&entry.handle) else {
+        return Err(Error::new(
+            "the file store named a file by something that is not a content id",
+        ));
+    };
+    Ok(AppEntry {
+        name: entry.name,
+        kind: entry.kind,
+        size: entry.size,
+        id: cid.to_bytes(),
+    })
 }
 
 /// A place of `app`'s folder in an account's files, as the node is asked
@@ -448,10 +497,16 @@ impl ApiHandler for Apps {
         read_at(&account, &at).await
     }
 
-    async fn app_list_of(&self, account: String, path: String) -> Result<Option<Vec<AppEntry>>> {
+    async fn app_folder(&self, path: String) -> Result<Option<Folder>> {
+        let app = calling_app()?;
+        let at = full(&app, &inside(&path)?);
+        folder_at(&user()?, &at).await
+    }
+
+    async fn app_folder_of(&self, account: String, path: String) -> Result<Option<Folder>> {
         let app = calling_app()?;
         let (account, at) = place_of(&app, &account, &path)?;
-        list_at(&account, &at).await
+        folder_at(&account, &at).await
     }
 
     async fn app_ids_of(&self, places: Vec<Place>) -> Result<Vec<Option<[u8; 36]>>> {

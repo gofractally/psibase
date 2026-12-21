@@ -1,7 +1,7 @@
 //! AN APP'S FOLDER IN A USER'S FILES (the design book's Files page,
 //! IP-R15 to IP-R19): `files.<network>/@<user>/apps/<app>/…`.
 //!
-//! FOR ANOTHER APP'S PLUGIN (`app_request` to `app_id_of`). The host
+//! FOR ANOTHER APP'S PLUGIN (`app_request` to `app_folder_of`). The host
 //! says which app is calling (the broker's stamp on the request; nothing
 //! in a call names an app), and the plugin works only inside
 //! `apps/<that app>/` of the signed-in user's files: paths are relative
@@ -23,7 +23,8 @@
 //!
 //! WHETHER A KEPT COPY IS STILL WHAT IS STORED is answered without
 //! reading the file (gofractally/psibase#2914): every entry of a list
-//! carries its CONTENT ID, and `app_ids_of` answers the ids of up to
+//! carries its CONTENT ID, `app_folder` answers a folder's own id with
+//! its entries from one read, and `app_ids_of` answers the ids of up to
 //! [`MAX_PLACES`] files or folders, in the user's files or other
 //! accounts', in one request to the node. A file's id holds the SHA-256
 //! of its bytes (the last 32 of the 36), so a caller compares that with
@@ -99,6 +100,18 @@ pub struct AppEntry {
     /// bytes. A folder's: the id of the folder as stored, which is
     /// another id whenever anything under it changed.
     pub id: [u8; 36],
+}
+
+/// A folder inside an app's folder, as it is stored: its content id and
+/// its entries, FROM ONE READ of the folder. The entries are those of
+/// exactly the folder that has this id: a caller that keeps them under
+/// the id holds what the id names, whatever is stored there afterwards.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Folder {
+    /// The folder's content id in binary (`ID_BYTES`): another id
+    /// whenever anything under it changed.
+    pub id: [u8; 36],
+    pub entries: Vec<AppEntry>,
 }
 
 /// A file or folder of the calling app's folder in an account's files.
@@ -182,10 +195,22 @@ interface! {
         fn app_remove_from(tx: u64, path: String);
         /// A file of the SAME app's folder in another account's files.
         fn app_read_of(account: String, path: String) -> Option<Vec<u8>>;
-        /// As `app_list`, of the SAME app's folder in another account's
-        /// files (`""`: its top). None: there is no such folder (a path
-        /// that names a file is none too).
-        fn app_list_of(account: String, path: String) -> Option<Vec<AppEntry>>;
+        /// A folder of the app's folder (`""`: its top) in the signed-in
+        /// user's files: its content id WITH its entries, from one read
+        /// of the folder at the node (one request for a folder of up to
+        /// 200 entries). The entries are those of exactly the folder
+        /// whose id is answered: never an id of one moment and a listing
+        /// of another. A larger folder is read in pages, each of which
+        /// says the folder's id; if what is stored at the path changes
+        /// between two of them the call is REFUSED (ask again), and
+        /// nothing mixed is answered. None: there is no such folder (a
+        /// path that names a file is none too).
+        fn app_folder(path: String) -> Option<Folder>;
+        /// As `app_folder`, of the SAME app's folder in another account's
+        /// files. Refused, with nothing asked of the node: an account
+        /// that cannot be one (the empty one included), a path that
+        /// cannot be a path inside the app's folder.
+        fn app_folder_of(account: String, path: String) -> Option<Folder>;
         /// The content ids of the files or folders at `places`, in ONE
         /// request to the node and without reading any of them. Answered
         /// in the order asked, one answer for each place (a place asked

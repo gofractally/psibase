@@ -106,7 +106,11 @@ and `..` are refused). CONTENT IDS, so that an app knows whether what it kept of
 still what is stored without reading it again: every entry of `app_list` carries its `id`
 (36 bytes; a file's ends in the SHA-256 of its bytes; a FOLDER's is the hash of its entries,
 so it is another id whenever anything under it changed and the same while nothing did);
-`app_list_of(account, path)` lists the same app's folder in another account's files;
+`app_folder(path)` and `app_folder_of(account, path)` answer a folder's OWN id with its
+entries from one read of the folder (`Folder { id, entries }`; the folder query says the id
+of the folder it lists), so what is kept under an id is what the id names; a folder of more
+than 200 entries is read in pages that each say the id, and is refused if it changed between
+two of them;
 `app_ids_of(places)` answers the ids of up to 64 places `{account, path}` in ONE query
 (`ids`), in the order asked, none where nothing is, and is refused whole where a place
 cannot be one; `app_id_of(account, path)` is the same for one place. With no grant, `app_request` and `app_write` put ONE question to the
