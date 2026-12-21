@@ -24,9 +24,9 @@ describe("a row of the list", () => {
         expect([row.contact, row.labels, row.link, row.cancel, row.takeBack]).toEqual(["", "Edit label", true, true, false]);
     });
     it("an accepted invite with a label says who they are now, and offers Add to contacts", () => {
-        const row = rowOf(invite({ whom: "Mom", state: "used", account: "newaccount", favor: "200", favor_symbol: "PSI", secret: "" }), day);
+        const row = rowOf(invite({ whom: "Mom", state: "used", account: "newaccount", favor: "200.00", favor_symbol: "PSI", secret: "" }), day);
         expect(row.title).toBe("Mom is @newaccount");
-        expect(row.about).toBe("100 psi fuel · 100 psi gift. A favor of 200 PSI is on record.");
+        expect(row.about).toBe("100 psi fuel · 100 psi gift. A favor of 200.00 PSI is on record.");
         expect([row.contact, row.labels, row.link, row.cancel, row.takeBack]).toEqual(["add", "Edit label", false, false, false]);
     });
     it("once Contacts said they are a contact, the row says In contacts instead", () => {
@@ -38,9 +38,9 @@ describe("a row of the list", () => {
         expect(open.title).toBe("100 psi fuel · 100 psi gift");
         expect(open.about).toBe("Good until 17 December. Its link was made on another device.");
         expect([open.labels, open.link, open.cancel]).toEqual(["Add a label", false, true]);
-        const used = rowOf(invite({ state: "used", account: "newaccount", favor: "200", favor_symbol: "PSI" }), day);
+        const used = rowOf(invite({ state: "used", account: "newaccount", favor: "200.00", favor_symbol: "PSI" }), day);
         expect(used.title).toBe("100 psi fuel · 100 psi gift");
-        expect(used.about).toBe("Made @newaccount. A favor of 200 PSI is on record.");
+        expect(used.about).toBe("Made @newaccount. A favor of 200.00 PSI is on record.");
         expect(used.contact).toBe("add");
     });
     it("an invite that ran out keeps its label and has nobody to add, taken back or not", () => {
@@ -126,13 +126,15 @@ describe("the acceptance page of a PERSON's invite", () => {
 
 describe("the list of one's own invites", () => {
     it("says a favor is on record only where one is: a host's invite records none", () => {
-        expect(hasFavor("200")).toBe(true);
+        // The favor as the plugin writes it, by Favor's rule: "200.00" of PSI, and nothing of it "0.00" ("0" of a unit of no places).
+        expect(hasFavor("200.00")).toBe(true);
+        expect(hasFavor("0.00")).toBe(false);
         expect(hasFavor("0")).toBe(false);
-        expect(hasFavor("0.0000")).toBe(false);
-        const used = rowOf(invite({ state: "used", account: "newaccount", favor: "0.0000", favor_symbol: "PSI", secret: "" }), day);
+        const used = rowOf(invite({ state: "used", account: "newaccount", favor: "0.00", favor_symbol: "PSI", secret: "" }), day);
         expect(used.about).toBe("Made @newaccount.");
         expect(used.about).not.toMatch(/favor/i);
-        expect(rowOf(invite({ state: "used", account: "newaccount", favor: "200", favor_symbol: "PSI", secret: "" }), day).about).toBe("Made @newaccount. A favor of 200 PSI is on record.");
+        // Shown as it was written: its two places are not cut here.
+        expect(rowOf(invite({ state: "used", account: "newaccount", favor: "200.00", favor_symbol: "PSI", secret: "" }), day).about).toBe("Made @newaccount. A favor of 200.00 PSI is on record.");
     });
 });
 

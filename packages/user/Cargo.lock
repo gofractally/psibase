@@ -2783,6 +2783,7 @@ dependencies = [
 name = "invite-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "favor-core",
  "invite-client-api",
  "psibase",
  "psibase_client_plugin",

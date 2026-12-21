@@ -45,8 +45,10 @@ pub const FAVOR_UNIT: favor_core::Unit = favor_core::PSI;
 /// An amount of one of Favor's units, as an invite's row says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FavorSaid {
-    /// A decimal with ALL the unit's places (`200.0000` for 200 `PSI`);
-    /// whoever shows it makes it plain ([`plain`], the client plugin).
+    /// A decimal with ALL the unit's places (`200.0000` for 200 `PSI`).
+    /// It is not what a person reads: that is written from `units` by
+    /// Favor's one rule, `favor_core::written` (`200.00`), as the client
+    /// plugin does, and by no rule of this app's own.
     pub decimal: String,
     /// The whole number of the unit's smallest steps, as digits.
     pub units: String,

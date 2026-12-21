@@ -206,8 +206,10 @@ fn gives_of(fuel: &str, gift: &str, label: &str) -> String {
 fn about(invite: &api::Invite) -> String {
     match invite.state.as_str() {
         // (A favor is said only where one came of the invite: a host's
-        // sign-up records none: "0", or "0.0000" as the invite service's
-        // query writes it, with every place of the favor's unit.)
+        // sign-up records none, and the plugin writes nothing of the
+        // favor's unit, by Favor's rule: "0.00" of `PSI`, "0" of a unit of
+        // no places. The favor is shown AS THE PLUGIN WROTE IT, "200.00":
+        // no rule of this view's own is put to it.)
         "used"
             if invite
                 .favor
@@ -801,13 +803,16 @@ mod tests {
             favor_symbol: "PSI".into(),
             ..api::Invite::default()
         };
-        // A person's invite: the favor on record.
+        // A person's invite: the favor on record, as the plugin wrote it
+        // by Favor's rule (two places; its zeros are not cut here).
         assert_eq!(
-            about(&used("200")),
-            "Made @bob. A favor of 200 PSI is on record."
+            about(&used("200.00")),
+            "Made @bob. A favor of 200.00 PSI is on record."
         );
         // A host's sign-up: no favor came of it, and none is spoken of.
-        for none in ["0", "0.0000", ""] {
+        // ("0.00": nothing of `PSI` as the rule writes it; "0": of a unit
+        // of no places.)
+        for none in ["0.00", "0", ""] {
             let said = about(&used(none));
             assert_eq!(said, "Made @bob.", "{none:?}");
             assert!(!said.to_lowercase().contains("favor"));
