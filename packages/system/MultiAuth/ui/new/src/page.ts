@@ -52,9 +52,20 @@
 // ONE PRESS, ONE TRANSACTION: `create` and an answer to an invitation are
 // each asked once per press, and not again while one is on its way.
 //
+// THE TWO FIELDS ARE NOBODY'S SIGN-IN (quiet.ts): the account's name is of
+// no account yet, and a person added is somebody else. They say nothing a
+// password manager takes for a sign-in's, and the one the person is in is
+// left as the view changes: at a press that sends or opens something, and
+// as another screen is drawn.
+//
 // Words: a person reads "shared account", "people", "approvals needed".
 // What a thing is made of is said only inside Details.
 import { type Draft, type Group, type NameRule, type Invite, type Session, type SharedHooks, type Waiting, why } from "./hooks";
+import { CALLED_WORDS, NEEDS_ID, PERSON_WORDS, leaveField, quietField } from "./quiet";
+
+/** The list of what a name still needs, and the field somebody is added in. */
+const NEEDS = `#${NEEDS_ID}`;
+const ADDING = `#${PERSON_WORDS.id}`;
 
 /** What is typed, as a name the rule allows so far. Typing can only add to the end: nothing here asks for more. */
 export const cleanName = (rule: NameRule, typed: string): string => {
@@ -182,6 +193,8 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
         const form = screen;
         const draft = draftOf(form);
         screen = { ...form, busy: true, problem: "" };
+        // (The person goes on to what the press opened: the field they were in is left.)
+        leaveField();
         draw();
         hooks.making.create(draft).then(
             () => {
@@ -198,7 +211,7 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     const setPeople = (form: Form, people: string[]) => {
         screen = { ...form, people, adding: "", problem: "", needed: form.chosen ? clampNeeded(form.needed, people.length) : majority(people.length) };
         draw();
-        card.querySelector<HTMLInputElement>("#add-person")?.focus();
+        card.querySelector<HTMLInputElement>(ADDING)?.focus();
     };
     const addPerson = () => {
         if (screen.at !== "form" || screen.busy || !rule) return;
@@ -214,6 +227,8 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     const mayAskSwitch = (account: string) => !!hooks.switchTo && (hooks.switchable?.(account) ?? true);
     const switchTo = (account: string) => {
         if (!hooks.switchTo) return;
+        // (The dock goes on as another account: the field the person was in is left.)
+        leaveField();
         const before = screen;
         if (before.at === "done") {
             screen = { ...before, busy: true, problem: "" };
@@ -237,6 +252,8 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     /** [Review]: the proposal's own page is asked for. Opened, this page is gone; not opened, the notice says why. */
     const review = (account: string, id: number) => {
         if (!hooks.review) return;
+        // (Another page is opened in place of this one: the field the person was in is left.)
+        leaveField();
         if (reviewProblem.delete(id)) drawShared();
         hooks.review(account, id).catch((e) => {
             reviewProblem.set(id, why(e));
@@ -246,6 +263,8 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
 
     const answer = (account: string, accept: boolean) => {
         if (!hooks.invites || answering.has(account)) return;
+        // (The person goes on to what the press opened: the field they were in is left.)
+        leaveField();
         answering.add(account);
         answerProblem.delete(account);
         drawInvites();
@@ -265,37 +284,16 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     const marks = (now: NameRule, name: string) =>
         el(
             "ul",
-            { class: "marks", id: "name-marks" },
+            { class: "marks", id: NEEDS_ID },
             ...marksOf(now, name).map((mark) => el("li", { class: mark.met ? "met" : "", "data-mark": mark.id, "data-met": String(mark.met) }, icon(CHECK, "tick"), mark.label)),
         );
 
     const form = (now: NameRule, at: Form) => {
-        const input = el("input", {
-            id: "name",
-            type: "text",
-            name: "account-name",
-            autocomplete: "off",
-            autocapitalize: "none",
-            spellcheck: "false",
-            enterkeyhint: "next",
-            placeholder: "name",
-            "aria-label": "Shared account name",
-            "aria-describedby": "name-marks",
-            disabled: at.busy,
-        });
+        // (Nobody's sign-in, either of them: an example for a placeholder, no `name`, and what else the library has
+        // such a field say.)
+        const input = quietField(el("input", { enterkeyhint: "next", "aria-describedby": NEEDS_ID, disabled: at.busy }), CALLED_WORDS);
         input.value = at.name;
-        const adding = el("input", {
-            id: "add-person",
-            type: "text",
-            name: "person",
-            autocomplete: "off",
-            autocapitalize: "none",
-            spellcheck: "false",
-            enterkeyhint: "done",
-            placeholder: "add a person",
-            "aria-label": "Add a person",
-            disabled: at.busy,
-        });
+        const adding = quietField(el("input", { enterkeyhint: "done", disabled: at.busy }), PERSON_WORDS);
         adding.value = at.adding;
         const add = button("Add", "add", addPerson, "", at.busy || !at.adding);
         const send = el("button", { class: "primary wide", id: "create", type: "submit", disabled: at.busy || !sendable(now, draftOf(at)) }, at.busy ? "Creating…" : "Create shared account");
@@ -304,7 +302,7 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
             { class: "card", id: "new-shared", novalidate: true },
             el("div", { class: "hero" }, icon(PEOPLE, "big")),
             el("h1", {}, "New shared account"),
-            el("label", { class: "name-field", for: "name" }, el("span", { class: "at", "aria-hidden": "true" }, "@"), input),
+            el("label", { class: "name-field", for: CALLED_WORDS.id }, el("span", { class: "at", "aria-hidden": "true" }, "@"), input),
             marks(now, at.name),
             el(
                 "div",
@@ -320,7 +318,7 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
                         person === session.user ? null : button(icon(CROSS, "cross"), "", () => screen.at === "form" && !screen.busy && setPeople(screen, screen.people.filter((one) => one !== person)), "icon-only", at.busy, `Remove @${person}`),
                     ),
                 ),
-                el("div", { class: "add" }, el("label", { class: "name-field", for: "add-person" }, el("span", { class: "at", "aria-hidden": "true" }, "@"), adding), add),
+                el("div", { class: "add" }, el("label", { class: "name-field", for: PERSON_WORDS.id }, el("span", { class: "at", "aria-hidden": "true" }, "@"), adding), add),
             ),
             el(
                 "div",
@@ -361,7 +359,7 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
             const name = cleanName(now, input.value);
             if (input.value !== name) input.value = name;
             screen = { ...screen, name, problem: "" };
-            made.querySelector("#name-marks")?.replaceWith(marks(now, name));
+            made.querySelector(NEEDS)?.replaceWith(marks(now, name));
             made.querySelector("#problem")?.remove();
             send.disabled = !sendable(now, draftOf(screen));
         });
@@ -432,6 +430,8 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
 
     const title = (id: string, ...more: Child[]) => el("section", { class: "card", id }, el("div", { class: "hero" }, icon(PEOPLE, "big")), el("h1", {}, hooks.making ? "New shared account" : "Shared accounts"), ...more);
 
+    /** Which screen is up, by the id of what was drawn. */
+    let viewed = "";
     const draw = () => {
         let shown: HTMLElement;
         if (!session.ready) shown = el("section", { class: "card waiting", id: "waiting", "aria-busy": "true" }, el("div", { class: "hero" }, icon(PEOPLE, "big")));
@@ -441,7 +441,12 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
         else if (ruleProblem && !rule) shown = title("unread", el("p", { class: "bad", role: "alert" }, ruleProblem));
         else if (!rule) shown = el("section", { class: "card waiting", id: "waiting", "aria-busy": "true" }, el("div", { class: "hero" }, icon(PEOPLE, "big")));
         else shown = form(rule, screen);
-        const focused = card.contains(document.activeElement) ? (document.activeElement as HTMLElement).id : "";
+        // THE SAME SCREEN, DRAWN AGAIN (an answer arrived, somebody was added): the person stays where they are.
+        // ANOTHER SCREEN: the field they were in is left before it goes (a list a browser drew over it goes with the focus).
+        const same = shown.id === viewed;
+        viewed = shown.id;
+        const focused = same && card.contains(document.activeElement) ? (document.activeElement as HTMLElement).id : "";
+        if (!same) leaveField();
         card.replaceChildren(shown);
         if (focused) card.querySelector<HTMLElement>(`#${focused}`)?.focus();
     };

@@ -48,6 +48,9 @@ p { margin: 0; }
 .name-field.invalid { border-color: var(--bad); }
 .name-field .at { color: var(--muted); font-size: 1.15rem; margin-right: 0.15rem; }
 .name-field input { flex: 1; min-width: 0; min-height: 50px; border: 0; outline: 0; background: none; color: var(--ink); font: inherit; font-size: 1.15rem; }
+/* (A field that takes an account's name is nobody's sign-in: the two buttons Safari draws inside a field it takes for a sign-in's or a contact's are not drawn. The library's own rule, common-lib `QUIET_FIELD_CSS`.) */
+input[data-form-type="other"]::-webkit-credentials-auto-fill-button,
+input[data-form-type="other"]::-webkit-contacts-auto-fill-button { visibility: hidden; display: none !important; pointer-events: none; position: absolute; right: 0; }
 .marks { list-style: none; margin: -0.3rem 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; color: var(--muted); font-size: 0.9rem; }
 .marks li { display: flex; align-items: center; gap: 0.3rem; }
 .marks .tick { opacity: 0.35; }

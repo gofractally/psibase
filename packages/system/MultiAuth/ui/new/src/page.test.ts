@@ -58,8 +58,8 @@ describe("what is typed", () => {
         expect(cleanName(SAMPLE_RULE, "Ourteam of the year 2026 and on")).toBe("ourteam-of-the-year-2026");
         expect(cleanPerson(SAMPLE_RULE, "@Bob Smith!")).toBe("bob-smith");
         const page = await open();
-        page.type("#name", "Our Team!");
-        expect(page.q<HTMLInputElement>("#name")!.value).toBe("our-team");
+        page.type("#handle", "Our Team!");
+        expect(page.q<HTMLInputElement>("#handle")!.value).toBe("our-team");
         page.type("#add-person", "@BOB");
         expect(page.q<HTMLInputElement>("#add-person")!.value).toBe("bob");
     });
@@ -86,7 +86,7 @@ describe("the people", () => {
     });
     it("adds on Enter in its own field, and that is not the form's press", async () => {
         const page = await open();
-        page.type("#name", "ourteam12");
+        page.type("#handle", "ourteam12");
         page.type("#add-person", "bob");
         page.q("#add-person")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
         await settle();
@@ -130,11 +130,11 @@ describe("creating", () => {
         expect(sendable(SAMPLE_RULE, { name: "team", people: ["alice"], needed: 1 })).toBe(false);
         const page = await open();
         expect(page.q<HTMLButtonElement>("#create")!.disabled).toBe(true);
-        page.type("#name", "ourteam12");
+        page.type("#handle", "ourteam12");
         expect(page.q<HTMLButtonElement>("#create")!.disabled).toBe(false);
         // Whoever makes it is in it: their row has no remove.
         expect(page.q('[data-person="alice"] button')).toBeNull();
-        page.type("#name", "team");
+        page.type("#handle", "team");
         expect(page.q<HTMLButtonElement>("#create")!.disabled).toBe(true);
     });
     // "Why can't it be 1 of 1?" It can: the maker alone at 1 of 1 is what the page opens with, and with a name that
@@ -143,7 +143,7 @@ describe("creating", () => {
         const page = await open();
         expect(page.people()).toEqual(["alice"]);
         expect(page.needed()).toBe("1 of 1");
-        page.type("#name", "ourteam12");
+        page.type("#handle", "ourteam12");
         expect(page.q<HTMLButtonElement>("#create")!.disabled).toBe(false);
         await page.press("#create");
         expect(page.hooks.calls).toEqual(["create ourteam12 [alice] 1"]);
@@ -159,12 +159,12 @@ describe("creating", () => {
         const page = await open();
         const create = () => page.q<HTMLButtonElement>("#create")!;
         const missing = () => [...page.root.querySelectorAll<HTMLElement>("#new-shared [data-met='false']")].map((mark) => mark.textContent);
-        page.type("#name", "danllc");
+        page.type("#handle", "danllc");
         expect(page.needed()).toBe("1 of 1");
         expect(create().disabled).toBe(true);
         expect(missing()).toEqual(["8–24 characters"]);
         // Two more characters, and nothing else changed: it can be sent, at 1 of 1.
-        page.type("#name", "danllc12");
+        page.type("#handle", "danllc12");
         expect(missing()).toEqual([]);
         expect(page.needed()).toBe("1 of 1");
         expect(create().disabled).toBe(false);
@@ -173,14 +173,14 @@ describe("creating", () => {
     });
     it("asks the hooks once for one press, with the name, the people and the number as they stand", async () => {
         const page = await open();
-        page.type("#name", "Our Team 12");
+        page.type("#handle", "Our Team 12");
         await page.add("bob");
         await page.add("carol");
         await page.press("#create");
         expect(page.hooks.calls).toEqual(["create our-team-12 [alice bob carol] 2"]);
         const row = page.q("#created-row")!;
         expect(row.dataset.account).toBe("our-team-12");
-        expect(page.q("#name")).toBeNull();
+        expect(page.q("#handle")).toBeNull();
         // THE MAKER IS IN IT ALONE; the others are invited, each with the chip, and count for nothing yet.
         expect(row.textContent).toContain("1 of 1");
         expect([...row.querySelectorAll<HTMLElement>("[data-face]")].map((face) => face.dataset.face)).toEqual(["alice"]);
@@ -202,7 +202,7 @@ describe("creating", () => {
     });
     it("shows the maker alone and the others invited where nothing is watched: what holds, not what was asked", async () => {
         const page = await open({ listsShared: false });
-        page.type("#name", "ourteam12");
+        page.type("#handle", "ourteam12");
         await page.add("bob");
         await page.press("#create");
         const row = page.q("#created-row")!;
@@ -212,7 +212,7 @@ describe("creating", () => {
     });
     it("is not asked again while one is on its way, and shows it among the person's as being made until the network has it", async () => {
         const page = await open({ hold: true });
-        page.type("#name", "ourteam12");
+        page.type("#handle", "ourteam12");
         const submit = () => page.q<HTMLFormElement>("#new-shared")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
         submit();
         await settle();
@@ -235,15 +235,15 @@ describe("creating", () => {
     });
     it("says a refusal on the form and keeps everything as it was: a taken name, somebody who is no account", async () => {
         const page = await open({ accounts: ["alice", "bob", "teamspace"] });
-        page.type("#name", "teamspace");
+        page.type("#handle", "teamspace");
         await page.add("bob");
         await page.add("zed");
         await page.press("#create");
         expect(page.q("#problem")!.textContent).toBe("The name teamspace is already taken. Choose another.");
-        expect(page.q<HTMLInputElement>("#name")!.value).toBe("teamspace");
+        expect(page.q<HTMLInputElement>("#handle")!.value).toBe("teamspace");
         expect(page.people()).toEqual(["alice", "bob", "zed"]);
         expect(page.q('[data-group="teamspace"]')).toBeNull();
-        page.type("#name", "teamspace2");
+        page.type("#handle", "teamspace2");
         expect(page.q("#problem")).toBeNull();
         await page.press("#create");
         expect(page.q("#problem")!.textContent).toBe("There is no account zed.");
@@ -256,7 +256,7 @@ describe("creating", () => {
 describe("after it is made", () => {
     it("one button asks the dock to go on as the account, once", async () => {
         const page = await open();
-        page.type("#name", "ourteam12");
+        page.type("#handle", "ourteam12");
         await page.press("#create");
         expect(page.q("#switch")!.textContent).toBe("Switch to it");
         await page.press("#switch");
@@ -264,7 +264,7 @@ describe("after it is made", () => {
     });
     it("shows the account and no such button where the hooks cannot ask the dock", async () => {
         const page = await open({ canSwitch: false, groups: [TREASURY] });
-        page.type("#name", "ourteam12");
+        page.type("#handle", "ourteam12");
         await page.press("#create");
         expect(page.q("#created-row")!.dataset.account).toBe("ourteam12");
         expect(page.q("#switch")).toBeNull();
@@ -444,12 +444,12 @@ describe("the person's shared accounts", () => {
     });
     it("follow a change made elsewhere without touching what is being typed", async () => {
         const page = await open({ groups: [TREASURY] });
-        page.type("#name", "ourteam");
-        const field = page.q("#name");
+        page.type("#handle", "ourteam");
+        const field = page.q("#handle");
         page.hooks.elsewhere((groups) => groups[0].people.push("dave"));
         expect(page.q('[data-group="treasury"]')!.textContent).toContain("@dave");
-        expect(page.q("#name")).toBe(field);
-        expect(page.q<HTMLInputElement>("#name")!.value).toBe("ourteam");
+        expect(page.q("#handle")).toBe(field);
+        expect(page.q<HTMLInputElement>("#handle")!.value).toBe("ourteam");
     });
 });
 
@@ -471,7 +471,7 @@ describe("an invitation", () => {
         const page = await open({ groups: [BOOKCLUB] });
         expect([...page.root.children].map((part) => part.id)).toEqual(["invites", "card", "shared"]);
         const accept = [...page.root.querySelectorAll<HTMLElement>("[data-invite] button")].find((b) => b.textContent === "Accept")!;
-        expect(accept.compareDocumentPosition(page.q("#name")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(accept.compareDocumentPosition(page.q("#handle")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
     it("Accept asks once, shows it on its way, and then the account is the person's", async () => {
         const page = await open({ groups: [BOOKCLUB], hold: true });
@@ -526,7 +526,7 @@ describe("when changes no longer arrive by themselves", () => {
 describe("where the hooks can say less", () => {
     it("lists the person's shared accounts and invites Review where none can be made", async () => {
         const page = await open({ canMake: false, canSwitch: false, groups: [TREASURY] });
-        expect(page.q("#name")).toBeNull();
+        expect(page.q("#handle")).toBeNull();
         expect(page.q("#create")).toBeNull();
         expect(page.q('[data-group="treasury"]')).not.toBeNull();
         expect(texts(page.root)).toEqual(["Review"]);
@@ -539,7 +539,7 @@ describe("where the hooks can say less", () => {
     });
     it("has no form where none can be made, and lists none where none is watched", async () => {
         const page = await open({ canMake: false, listsShared: false, listsInvites: false, groups: [TREASURY] });
-        expect(page.q("#name")).toBeNull();
+        expect(page.q("#handle")).toBeNull();
         expect(page.q("#create")).toBeNull();
         expect(page.q("[data-group]")).toBeNull();
         expect(page.root.querySelectorAll("button").length).toBe(0);
@@ -547,7 +547,7 @@ describe("where the hooks can say less", () => {
     });
     it("has the sign-in press and nothing else where nobody is signed in", async () => {
         const page = await open({ user: "", groups: [TREASURY] });
-        expect(page.q("#name")).toBeNull();
+        expect(page.q("#handle")).toBeNull();
         expect(page.q("[data-group]")).toBeNull();
         await page.press("#sign-in");
         expect(page.hooks.calls).toEqual(["sign-in"]);
@@ -574,11 +574,11 @@ describe("every screen", () => {
         const page = await open({ groups: [TREASURY], accounts: ["alice", "bob", "teamspace"] });
         check(page.root, "empty");
         expect(page.root.querySelectorAll("button.primary").length).toBe(1);
-        page.type("#name", "teamspace");
+        page.type("#handle", "teamspace");
         await page.add("bob");
         await page.press("#create");
         check(page.root, "name taken");
-        page.type("#name", "ourteam12");
+        page.type("#handle", "ourteam12");
         await page.press("#create");
         check(page.root, "made");
         expect(page.root.querySelectorAll("button.primary").length).toBe(1);
