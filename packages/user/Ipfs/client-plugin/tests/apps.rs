@@ -8,7 +8,7 @@
 //! app's own view lists, grants and ends.
 
 use ipfs_client_plugin::__dispatcher as plugin;
-use ipfs_client_plugin::api::apps::{AppEntry, AppFolder, GrantRequest, Place, Usage};
+use ipfs_client_plugin::api::apps::{AppEntry, AppFolder, Folder, GrantRequest, Place, Usage};
 use ipfs_core::{self as core, Cid, Digest};
 use psibase::AccountNumber;
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
@@ -46,6 +46,9 @@ struct Host {
     asked: Vec<String>,
     /// Where set: what the node answers (`data`) to the next query that has the first text in it.
     forced: Option<(String, String)>,
+    /// What others store BETWEEN two requests: after the next query is
+    /// answered, each (account, full path, bytes) is put in that account's files.
+    between: Vec<(String, String, Vec<u8>)>,
 }
 
 fn arg(query: &str, name: &str) -> String {
@@ -150,14 +153,18 @@ impl Host {
         })
     }
 
-    /// A file in ANOTHER account's files (no transaction of alice's puts it there).
+    /// A file put in an account's files by no transaction of the plugin's
+    /// (another account's own storing, or alice's from another device).
     fn put_of(&mut self, account: &str, path: &str, bytes: &[u8]) {
         let cid = Cid::of_chunk(bytes);
         self.chunks.insert(cid.digest, bytes.to_vec());
-        self.others
-            .entry(AccountNumber::from_exact(account).unwrap().value)
-            .or_default()
-            .insert(path.to_string(), cid.to_string());
+        let number = AccountNumber::from_exact(account).unwrap();
+        let files = if number == AccountNumber::from_exact("alice").unwrap() {
+            &mut self.files
+        } else {
+            self.others.entry(number.value).or_default()
+        };
+        files.insert(path.to_string(), cid.to_string());
     }
 
     fn query(&self, query: &str) -> String {
@@ -235,8 +242,20 @@ impl Host {
             {
                 None => r#"{"folder":null}"#.to_string(),
                 Some(folder) => {
-                    let entries: Vec<String> = self
-                        .children(files.unwrap(), &path)
+                    // A page: the 200 entries after the name `after`, as the query service gives them.
+                    assert!(query.contains("first: 200"), "{query}");
+                    let after = arg(query, "after");
+                    let all = self.children(files.unwrap(), &path);
+                    let rest: Vec<&core::Entry> = all
+                        .iter()
+                        .filter(|entry| {
+                            after.is_empty() || entry.name.as_bytes() > after.as_bytes()
+                        })
+                        .collect();
+                    let more = rest.len() > 200;
+                    let page = &rest[..rest.len().min(200)];
+                    let end = page.last().map_or("", |entry| entry.name.as_str());
+                    let entries: Vec<String> = page
                         .iter()
                         .map(|entry| {
                             format!(
@@ -249,7 +268,7 @@ impl Host {
                         })
                         .collect();
                     format!(
-                        r#"{{"folder":{{"id":"{}","hasNextPage":false,"endCursor":"","entries":[{}]}}}}"#,
+                        r#"{{"folder":{{"id":"{}","hasNextPage":{more},"endCursor":"{end}","entries":[{}]}}}}"#,
                         folder.cid,
                         entries.join(",")
                     )
@@ -373,6 +392,10 @@ impl Host {
                         let text = String::from_utf8(request.body).unwrap();
                         let answer = self.query(&text);
                         self.asked.push(text);
+                        // What is stored between this request and the next.
+                        for (account, path, bytes) in std::mem::take(&mut self.between) {
+                            self.put_of(&account, &path, &bytes);
+                        }
                         psio::to_pssz(&Stamped {
                             body: answer.into_bytes(),
                             block: Some(Stamp {
@@ -542,15 +565,19 @@ impl Host {
         )
         .unwrap()
     }
-    fn list_of(
+    fn own_folder(&mut self, app: &str, path: &str) -> Result<Option<Folder>, String> {
+        self.app(app, "app_folder", psio::to_pssz(&(path.to_string(),)))
+            .map(|answer| psio::from_pssz(&answer).unwrap())
+    }
+    fn folder_of(
         &mut self,
         app: &str,
         account: &str,
         path: &str,
-    ) -> Result<Option<Vec<AppEntry>>, String> {
+    ) -> Result<Option<Folder>, String> {
         self.app(
             app,
-            "app_list_of",
+            "app_folder_of",
             psio::to_pssz(&(account.to_string(), path.to_string())),
         )
         .map(|answer| psio::from_pssz(&answer).unwrap())
@@ -1335,7 +1362,7 @@ fn a_place_that_cannot_be_one_refuses_the_whole_call_and_nothing_is_asked_or_ans
             "{bad:?}"
         );
         assert!(
-            host.list_of("mail", bad.0, bad.1)
+            host.folder_of("mail", bad.0, bad.1)
                 .unwrap_err()
                 .contains(why),
             "{bad:?}"
@@ -1419,7 +1446,13 @@ fn an_account_whose_name_is_hashed_is_the_account_of_a_place_and_of_a_list() {
         host.id_of("mail", HASHED, "out/a").unwrap(),
         Some(id_of_bytes(b"from the hashed"))
     );
-    let listed = host.list_of("mail", HASHED, "out").unwrap().unwrap();
+    let folder = host.folder_of("mail", HASHED, "out").unwrap().unwrap();
+    let files = host.others[&hashed.value].clone();
+    assert_eq!(
+        folder.id,
+        host.entry(&files, "/apps/mail/out").unwrap().cid.to_bytes()
+    );
+    let listed = folder.entries;
     assert_eq!(
         listed
             .iter()
@@ -1438,13 +1471,21 @@ fn an_account_whose_name_is_hashed_is_the_account_of_a_place_and_of_a_list() {
 }
 
 #[test]
-fn another_accounts_folder_of_the_same_app_is_listed_with_ids_and_a_file_or_nothing_is_none() {
+fn another_accounts_folder_of_the_same_app_is_answered_with_its_id_and_a_file_or_nothing_is_none() {
     let mut host = Host::start();
     host.put_of("bob", "/apps/mail/out/a", b"bob's a");
     host.put_of("bob", "/apps/mail/out/deep/b", b"bob's b");
     host.put_of("bob", "/apps/shop/secret", b"shop's");
-    let top = host.list_of("mail", "bob", "").unwrap().unwrap();
     let files = host.others[&AccountNumber::from_exact("bob").unwrap().value].clone();
+    let from = host.asked.len();
+    let top = host.folder_of("mail", "bob", "").unwrap().unwrap();
+    // ONE request answered the folder's id and its entries.
+    assert_eq!(host.asked.len(), from + 1, "{:?}", &host.asked[from..]);
+    assert_eq!(
+        top.id,
+        host.entry(&files, "/apps/mail").unwrap().cid.to_bytes()
+    );
+    let top = top.entries;
     assert_eq!(
         top.iter()
             .map(|e| (e.name.as_str(), e.kind.as_str(), e.id))
@@ -1455,7 +1496,12 @@ fn another_accounts_folder_of_the_same_app_is_listed_with_ids_and_a_file_or_noth
             host.entry(&files, "/apps/mail/out").unwrap().cid.to_bytes()
         )]
     );
-    let out = host.list_of("mail", "bob", "out").unwrap().unwrap();
+    let out = host.folder_of("mail", "bob", "out").unwrap().unwrap();
+    assert_eq!(
+        out.id,
+        host.entry(&files, "/apps/mail/out").unwrap().cid.to_bytes()
+    );
+    let out = out.entries;
     assert_eq!(
         out.iter()
             .map(|e| (e.name.as_str(), e.kind.as_str(), e.size, e.id))
@@ -1474,9 +1520,9 @@ fn another_accounts_folder_of_the_same_app_is_listed_with_ids_and_a_file_or_noth
         ]
     );
     // No such folder; a path that names a file; an account with no files: none.
-    assert_eq!(host.list_of("mail", "bob", "nothing").unwrap(), None);
-    assert_eq!(host.list_of("mail", "bob", "out/a").unwrap(), None);
-    assert_eq!(host.list_of("mail", "carol", "").unwrap(), None);
+    assert_eq!(host.folder_of("mail", "bob", "nothing").unwrap(), None);
+    assert_eq!(host.folder_of("mail", "bob", "out/a").unwrap(), None);
+    assert_eq!(host.folder_of("mail", "carol", "").unwrap(), None);
 }
 
 #[test]
@@ -1513,11 +1559,13 @@ fn the_folder_is_the_calling_apps_by_the_hosts_word_whatever_place_is_named() {
         vec![None, Some(id_of_bytes(b"bob's thief")), None]
     );
     assert_eq!(host.id_of("thief", "alice", "settings.dat").unwrap(), None);
-    assert_eq!(host.list_of("thief", "alice", "").unwrap(), None);
+    assert_eq!(host.folder_of("thief", "alice", "").unwrap(), None);
+    assert_eq!(host.own_folder("thief", "").unwrap(), None);
     assert_eq!(
-        host.list_of("thief", "bob", "")
+        host.folder_of("thief", "bob", "")
             .unwrap()
             .unwrap()
+            .entries
             .iter()
             .map(|e| e.id)
             .collect::<Vec<_>>(),
@@ -1543,7 +1591,7 @@ fn the_folder_is_the_calling_apps_by_the_hosts_word_whatever_place_is_named() {
         .unwrap_err()
         .contains(". or .."));
     assert!(host
-        .list_of("thief", "alice", "../shop")
+        .folder_of("thief", "alice", "../shop")
         .unwrap_err()
         .contains(". or .."));
     // A view is not an app: the Files page itself has no app's folder to ask about.
@@ -1558,9 +1606,10 @@ fn the_folder_is_the_calling_apps_by_the_hosts_word_whatever_place_is_named() {
             psio::to_pssz(&("alice".to_string(), "settings.dat".to_string())),
         ),
         (
-            "app_list_of",
+            "app_folder_of",
             psio::to_pssz(&("alice".to_string(), String::new())),
         ),
+        ("app_folder", psio::to_pssz(&(String::new(),))),
     ] {
         assert!(
             host.view(method, body)
@@ -1702,4 +1751,204 @@ fn the_interfaces_id_of_some_bytes_is_the_id_the_store_gives_the_file_written_fr
     let now = host.ids_of("mail", &[("alice", "out/a")]).unwrap()[0].unwrap();
     assert_ne!(now, id_of(b"letter a"));
     assert_eq!(now, id_of(b"letter a, again"));
+}
+
+// ---- a folder's id WITH its entries (gofractally/psibase#2914, the follow-up) ----
+
+/// What a folder holds, as (name, id), from the store itself.
+fn stored(host: &Host, files: &BTreeMap<String, String>, path: &str) -> Vec<(String, [u8; 36])> {
+    host.children(files, path)
+        .into_iter()
+        .map(|entry| (entry.name, entry.cid.to_bytes()))
+        .collect()
+}
+
+fn answered(folder: &Folder) -> Vec<(String, [u8; 36])> {
+    folder
+        .entries
+        .iter()
+        .map(|entry| (entry.name.clone(), entry.id))
+        .collect()
+}
+
+/// THE RULE: the entries answered are those of exactly the folder whose
+/// id is answered. Somebody stores in the folder right after the node
+/// answered the plugin's first request: a caller that got the id from
+/// one request and the listing from another would hold the entries of
+/// AFTER under the id of BEFORE. There is one request, so it cannot.
+#[test]
+fn a_folder_is_answered_with_its_own_id_from_one_request_whatever_is_stored_right_after() {
+    for account in ["alice", "bob", HASHED] {
+        let mut host = Host::start();
+        host.put_of(account, "/apps/mail/out/a", b"letter a");
+        host.put_of(account, "/apps/mail/out/b", b"letter b");
+        let files = host.files_of(account).unwrap().clone();
+        let before = host.entry(&files, "/apps/mail/out").unwrap().cid.to_bytes();
+        let entries_before = stored(&host, &files, "/apps/mail/out");
+        // Stored between the plugin's first request and any other it might make.
+        host.between = vec![(
+            account.to_string(),
+            "/apps/mail/out/c".to_string(),
+            b"letter c".to_vec(),
+        )];
+        let from = host.asked.len();
+        let folder = if account == "alice" {
+            host.own_folder("mail", "out")
+        } else {
+            host.folder_of("mail", account, "out")
+        }
+        .unwrap()
+        .unwrap();
+        // The store did change.
+        assert!(host.between.is_empty());
+        let files = host.files_of(account).unwrap().clone();
+        let after = host.entry(&files, "/apps/mail/out").unwrap().cid.to_bytes();
+        assert_ne!(after, before, "{account}");
+        // ONE request, and what it answered is one folder: the one of before, whole.
+        assert_eq!(
+            host.asked.len(),
+            from + 1,
+            "{account}: {:?}",
+            &host.asked[from..]
+        );
+        assert_eq!(folder.id, before, "{account}");
+        assert_eq!(answered(&folder), entries_before, "{account}");
+        assert_eq!(folder.id[..4], [1, 0x70, 0x12, 0x20]);
+        // Asked again: the folder of after, whole.
+        let folder = host.folder_of("mail", account, "out").unwrap().unwrap();
+        assert_eq!(folder.id, after, "{account}");
+        assert_eq!(
+            answered(&folder),
+            stored(&host, &files, "/apps/mail/out"),
+            "{account}"
+        );
+        assert_eq!(folder.entries.len(), 3);
+        assert_eq!(
+            folder.entries[2],
+            AppEntry {
+                name: "c".into(),
+                kind: "file".into(),
+                size: 8,
+                id: id_of_bytes(b"letter c"),
+            }
+        );
+    }
+}
+
+/// A folder of more entries than one page (200) is read in pages, each
+/// of which says the folder's id. Unchanged between them: the whole
+/// folder under its id. Changed between two of them: REFUSED, and never
+/// the entries of two folders under the id of one.
+#[test]
+fn a_folder_of_more_than_a_page_is_whole_under_its_id_or_refused_if_it_changed_between_pages() {
+    let mut host = Host::start();
+    for i in 0..250 {
+        host.put_of(
+            "bob",
+            &format!("/apps/mail/out/{i:03}"),
+            format!("letter {i}").as_bytes(),
+        );
+    }
+    let files = host.files_of("bob").unwrap().clone();
+    let from = host.asked.len();
+    let folder = host.folder_of("mail", "bob", "out").unwrap().unwrap();
+    assert_eq!(host.asked.len(), from + 2, "two pages");
+    assert_eq!(
+        folder.id,
+        host.entry(&files, "/apps/mail/out").unwrap().cid.to_bytes()
+    );
+    assert_eq!(folder.entries.len(), 250);
+    assert_eq!(answered(&folder), stored(&host, &files, "/apps/mail/out"));
+
+    // Stored after the first page was answered: at the END of the folder
+    // (the second page would hold it) and, another time, at its beginning.
+    for name in ["zzz", "000-first"] {
+        host.between = vec![(
+            "bob".to_string(),
+            format!("/apps/mail/out/{name}"),
+            b"new".to_vec(),
+        )];
+        let refusal = host.folder_of("mail", "bob", "out").unwrap_err();
+        assert!(
+            refusal.contains("changed while it was read"),
+            "{name}: {refusal}"
+        );
+        // Asked again, with nothing stored meanwhile: the folder as it is now, whole.
+        let files = host.files_of("bob").unwrap().clone();
+        let folder = host.folder_of("mail", "bob", "out").unwrap().unwrap();
+        assert_eq!(
+            folder.id,
+            host.entry(&files, "/apps/mail/out").unwrap().cid.to_bytes()
+        );
+        assert_eq!(answered(&folder), stored(&host, &files, "/apps/mail/out"));
+    }
+    // The plain listing (`app_list`) is as it was: it answers no folder id and is not refused.
+    host.put_of("alice", "/apps/mail/a", b"x");
+    assert_eq!(host.list("mail", "").unwrap().len(), 1);
+}
+
+#[test]
+fn a_folder_of_the_users_own_files_a_file_or_nothing_and_what_the_node_says_is_checked() {
+    let mut host = Host::start();
+    host.grants.insert("mail".into(), 10_000);
+    host.write("mail", "out/a", b"letter a").unwrap();
+    host.write("mail", "out/deep/b", b"letter b").unwrap();
+    // The app's folder itself, and a folder in it: each with its own id (what `app_ids_of` says of the place).
+    for path in ["", "out", "out/deep"] {
+        let folder = host.own_folder("mail", path).unwrap().unwrap();
+        assert_eq!(
+            Some(folder.id),
+            host.ids_of("mail", &[("alice", path)]).unwrap()[0],
+            "{path:?}"
+        );
+        let full = format!("/apps/mail/{path}");
+        assert_eq!(
+            answered(&folder),
+            stored(&host, &host.files, full.trim_end_matches('/')),
+            "{path:?}"
+        );
+        // The same folder by the account it is in.
+        assert_eq!(host.folder_of("mail", "alice", path).unwrap(), Some(folder));
+    }
+    // A path that names a file, and one that names nothing: none.
+    assert_eq!(host.own_folder("mail", "out/a").unwrap(), None);
+    assert_eq!(host.own_folder("mail", "nothing").unwrap(), None);
+    // No way out of the app's folder; nobody is nobody's account.
+    let from = host.asked.len();
+    assert!(host
+        .own_folder("mail", "../shop")
+        .unwrap_err()
+        .contains(". or .."));
+    assert!(host
+        .folder_of("mail", "", "out")
+        .unwrap_err()
+        .contains(r#""" is not an account"#));
+    assert_eq!(host.asked.len(), from, "nothing was asked of the node");
+    // A folder the node names by something that is not a folder's id is a fault, not a folder.
+    let raw = Cid::of_chunk(b"letter a");
+    for id in ["x".to_string(), String::new(), raw.to_string()] {
+        host.forced = Some((
+            "folder(".into(),
+            format!(
+                r#"{{"folder":{{"id":"{id}","hasNextPage":false,"endCursor":"","entries":[]}}}}"#
+            ),
+        ));
+        let refusal = host.own_folder("mail", "out").unwrap_err();
+        assert!(
+            refusal.contains("not a folder's content id"),
+            "{id}: {refusal}"
+        );
+    }
+    // And an entry named by something that is not a content id.
+    host.forced = Some((
+        "folder(".into(),
+        format!(
+            r#"{{"folder":{{"id":"{}","hasNextPage":false,"endCursor":"","entries":[{{"name":"a","kind":"file","size":8,"contentType":"","handle":"not-an-id","encoding":""}}]}}}}"#,
+            host.entry(&host.files, "/apps/mail/out").unwrap().cid
+        ),
+    ));
+    assert!(host
+        .own_folder("mail", "out")
+        .unwrap_err()
+        .contains("not a content id"));
 }
