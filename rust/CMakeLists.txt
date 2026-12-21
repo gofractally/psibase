@@ -886,7 +886,8 @@ set_tests_properties(rust-node-psizam-no-dependencies PROPERTIES
 # long run, fuzz_many_seeds, is ignored and is not run here). Part of
 # rust-node-crates too; an entry of its own so that it has a name. Its
 # chains boot with the MockTransact.wasm stored beside the tests (built
-# from the Rust source there).
+# from the Rust source there), or with MockTransactMarked.wasm, the same
+# with a marked UI event in every block (gofractally/psibase#2856).
 add_test(
     NAME rust-node-consensus-sim
     COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env}
