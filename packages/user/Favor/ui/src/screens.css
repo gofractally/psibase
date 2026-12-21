@@ -69,3 +69,13 @@
 /* The row the arrows are on, while the keyboard is in the field. */
 .fs-units:focus-within .fs-unit-row.fs-at { outline: 2px solid var(--accent); outline-offset: 1px; }
 .fs-units .quiet { margin: 6px 0 0; }
+
+/* ---- the requests (requests.tsx) ---- */
+.fs-requests { display: grid; gap: 14px; }
+.entry > .fs-confirm { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 10px 12px; border-radius: 10px; background: var(--soft); }
+.entry > .fs-secret { flex-basis: 100%; }
+.fs-secret { display: grid; gap: 8px; min-width: 0; }
+.sheet .fs-secret { margin: 0 0 14px; }
+.fs-secret-line { display: flex; align-items: flex-start; gap: 8px; }
+/* All 64 digits, wrapped and never cut; a press selects them all. */
+.fs-secret-text { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); font: 0.85em/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; word-break: break-all; -webkit-user-select: all; user-select: all; }
