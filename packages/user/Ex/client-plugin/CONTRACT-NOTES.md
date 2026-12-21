@@ -1567,7 +1567,8 @@ now and the forced-cover price. How the service files a loan is in
 
 ### 18.3 How it is kept live
 
-- FOLDED (`wire::event`, `picture`): events 8 (the clock), 9 (the
+- FOLDED (`wire::event`, `picture`): events 7 (a no-chase row, part 3:
+  section 22), 8 (the clock), 9 (the
   surcharge pots), 10 (the person's position: only where the account is
   the person signed in), 11 (a token's debt row), 16 (a market's
   parameters), 17 (the parts that are open). The picture folded event
@@ -1661,6 +1662,13 @@ READS (GraphQL, as today's):
 7. An order's `mode` (`me { orders { ... node { mode } } }`): SPOT or
    MARGIN; any other word fails the read. Its `kind` stays the kind as
    placed, whatever number the row keeps for a margin order.
+7a. `market.chase { token top low since }` (part 3, as the model
+   declares it): the market's no-chase rows, none, one or two, the
+   base token's first. `top`, `low` (signed 64 bits, the clock's logs)
+   as DECIMAL TEXT; `token`, `since` Ints. A ROW WHOSE WINDOW HAS ENDED
+   IS ANSWERED TOO (the model's `cover::chase_rows`): event 7 tells
+   only writes, so a read that left ended rows out would differ from
+   the picture kept by events. Null or absent: no row.
 
 EVENTS (pssz, by number; in the fixed order of one action, part 3's:
 0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 3, 15, 10, 14, 5, 6, 17). Each
@@ -1669,6 +1677,8 @@ and is sent in the block of EVERY change to that row, a change made by
 the clock's step (interest charged) too: the plugin never re-reads to
 catch up, so a row changed without its event is shown stale.
 
+7. `{ market: u32, token: u32, top: i64, low: i64, since: u32 }`: a
+   no-chase row, whole, whenever a forced cover wrote it. To everybody.
 8. `{ market: u32, slow: i64, time: u32, variance: u128, sample: i64,
    sum: i128 }`: the clock after its step. To everybody. Its `time` is
    the time every figure of the market is said "as of".
@@ -2348,8 +2358,9 @@ The merge met no conflict. To build and pass on the model of part 3:
   cause: u8, time, bought, sold, fee, charge, from_pool, crossed,
   part_ppm: u32, accounts: u32 }`, to everybody) and 15 (`{ account,
   market, token, sold, repaid, charge }`, to its account alone); and
-  answers `market.chase` from the model's `cover::chase_rows`. THE
-  PLUGIN DOES NOT READ 7, 13 OR 15 at this point (22.4).
+  answers `market.chase` from the model's `cover::chase_rows`. The
+  plugin reads 7 (22.4); 13 it does not read (it names no account,
+  and the tape is not drawn from it here).
 
 ### 22.2 The forced-cover price: what it is, in a trader's words
 
@@ -2417,15 +2428,25 @@ reads; no event is folded that was not.
   person's action reaches the picture by event 10 sent to the covered
   account (tested on the mock, 22.5).
 
-### 22.4 The forced cover itself: what the picture has of it now
+### 22.4 The forced cover itself in the picture
 
-After a forced cover the picture says what the person owes and holds
-as the chain has them, and the price anew (event 10 with its `ratio`,
-event 11, the wallet's balances): tested. NOT YET: the history's line
-of the cover (event 15: what was sold, what was paid back, the charge)
-and the no-chase row (event 7, `market.chase`) in a quote of a trade
-back. Until then a quote made inside the no-chase window of a cover
-is as the dry run has it without that row.
+- WHAT THE PERSON OWES AND HOLDS after a forced cover is as the chain
+  has it, and the price anew (event 10 with its `ratio`, event 11, the
+  wallet's balances): tested.
+- A TRADE BACK AFTER A COVER PAYS MORE THAN THE FEE, AND A QUOTE SAYS
+  SO. In a trader's words: when the exchange has sold collateral into
+  the pool, whoever trades the other way in the next ten minutes
+  (`chaseWindow`) does not get the price the forced sale left; he is
+  held to the price before it, on a line that falls to the pool's own
+  price over the window, and the pool keeps the difference. The
+  picture keeps the market's no-chase rows by token (`Two.chases`:
+  read 7a at the load, event 7 after; a row is written over and never
+  removed) and gives them to the dry run, where the model's own take
+  charges what the service charges. What is paid over the fee is in
+  the quote's `surcharge`, as the price surcharge is; no new field.
+  COST: a row a token (two a market at the most) kept by key; nothing
+  read again, nothing scanned. The line is read at `asOf`: in a silent
+  market the quote stands still, as every figure does.
 
 ### 22.5 Tests
 
@@ -2451,6 +2472,21 @@ is as the dry run has it without that row.
   in part: the fold is the reload's; a figure is written on her group;
   what she owes and holds are the chain's; the price is the function
   on the chain's rows.
+- `a_trade_back_after_a_forced_cover_is_quoted_as_the_chain_charges_it`:
+  play (a) to her first cover; the picture kept by events is the
+  picture a reload reads (the no-chase row among it); a purchase right
+  after is quoted, to the atom, as the chain would charge it at the
+  picture's time (amount, cost, fee, and what is paid over the fee,
+  which is not nothing); then, once the covers have ended and ten
+  minutes more have passed, the row still stands in the picture and
+  on a reload, and the same purchase pays the fee alone, in the quote
+  as on the chain. Red under each of 14 faults: the rows not given to
+  the dry run, given under the other token, or given as written at
+  the picture's time; event 7 not folded, folded for another market,
+  taken for another number, its two prices swapped, its time not
+  read; the load reading no row, swapping the prices, or not asking;
+  the mock sending no event 7, swapping its prices, or leaving out a
+  row whose window has ended.
 - Two older assertions now hold the figures instead of their being
   null (`what_is_owed_has_the_interest_in_it_as_of_the_chains_time`,
   `a_margin_order_borrows_at_its_posting…`).

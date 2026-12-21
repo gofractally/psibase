@@ -2128,6 +2128,26 @@ fn the_forced_cover_price_moves_when_another_borrows_the_same_token() {
     assert_eq!(said_line(&owes), chains_line(&host, "alice"), "{owes}");
 }
 
+/// Play (a), long, goes on as the model has it (another sells 5 BTC an
+/// hour) until a first part of alice's BTC is sold for her loan. Answers
+/// the units she owed before it.
+fn to_her_first_cover(host: &mut Host) -> u128 {
+    let opened = position(host, "alice").expect("she owes").units;
+    for step in &play("long")[2..] {
+        match *step {
+            StreamOp::Wait(seconds) => host.block_after(seconds),
+            StreamOp::Take(_, false, base) => {
+                host.act("carol", take(1, SELL, base, 1, 1_000)).unwrap();
+            }
+            other => panic!("the play goes on with hourly sales: {other:?}"),
+        }
+        if position(host, "alice").is_none_or(|p| p.units < opened) {
+            return opened;
+        }
+    }
+    panic!("the play covers her");
+}
+
 /// A FORCED COVER IN PART OF HER GROUP WRITES THE PRICE ANEW. Play (a),
 /// long, goes on as the model has it (another sells 5 BTC an hour) until
 /// a first part of her BTC is sold. What she owes and holds is then what
@@ -2139,19 +2159,7 @@ fn a_forced_cover_in_part_changes_what_is_owed_and_writes_the_price_anew() {
     let mut host = play_world();
     let view = host.open(POSITION);
     opens(&mut host, "long");
-    let opened = position(&host, "alice").expect("she owes").units;
-    for step in &play("long")[2..] {
-        match *step {
-            StreamOp::Wait(seconds) => host.block_after(seconds),
-            StreamOp::Take(_, false, base) => {
-                host.act("carol", take(1, SELL, base, 1, 1_000)).unwrap();
-            }
-            other => panic!("the play goes on with hourly sales: {other:?}"),
-        }
-        if position(&host, "alice").is_none_or(|p| p.units < opened) {
-            break;
-        }
-    }
+    let opened = to_her_first_cover(&mut host);
     block_and_compare(&mut host, 1, "after the first forced cover");
     let said = host.latest(&view)["positions"][0].clone();
     let p = position(&host, "alice").expect("a part was covered, not all");
@@ -2170,4 +2178,84 @@ fn a_forced_cover_in_part_changes_what_is_owed_and_writes_the_price_anew() {
         chains_line(&host, "alice"),
         "{said}"
     );
+}
+
+/// What a spot purchase of `amount` BTC is quoted, and what the chain would
+/// charge for it at the picture's own time: each as (base, quote, fee,
+/// what is paid over the fee).
+fn purchase(host: &mut Host, amount: u64) -> ([u64; 4], [u64; 4]) {
+    let q = quote(host, "SPOT", "BUY", amount, (1_000, 1), Some(0));
+    assert!(q["refused"].is_null(), "{q}");
+    let out = chain_would(host, "bob", &take(1, BUY, amount, 1_000, 1)).unwrap();
+    let ex_model::Answer::Take(t) = &out.result else {
+        panic!("a take's answer")
+    };
+    (
+        [
+            n(&q["base"]),
+            n(&q["quote"]),
+            n(&q["fee"]),
+            n(&q["surcharge"]),
+        ],
+        [
+            t.base,
+            t.quote,
+            t.fee,
+            out.more.take.as_ref().map_or(0, |t| t.surcharge),
+        ],
+    )
+}
+
+/// AFTER A FORCED COVER A TRADE BACK PAYS MORE THAN THE FEE, AND THE QUOTE
+/// SAYS WHAT THE CHAIN CHARGES. Her cover sold BTC to the pool for USD, so
+/// the market keeps a no-chase row of USD: for the ten minutes after it a
+/// purchase (which hands the pool USD) is held to the price before the
+/// cover, on a line that falls to the pool's own. The picture has the row
+/// by its event as a reload reads it, the quote of a purchase is the
+/// chain's to the atom, and what it pays over the fee falls as the line
+/// falls.
+#[test]
+fn a_trade_back_after_a_forced_cover_is_quoted_as_the_chain_charges_it() {
+    let mut host = play_world();
+    let _view = host.open(POSITION);
+    opens(&mut host, "long");
+    to_her_first_cover(&mut host);
+    block_and_compare(&mut host, 1, "after the first forced cover");
+    let rows = ex_model::cover::chase_rows(&host.chain.model, 1);
+    assert_eq!(
+        rows.iter().map(|r| r.0).collect::<Vec<_>>(),
+        [QUOTE],
+        "her cover bought USD from the pool"
+    );
+    let amount = BTC / 10;
+    let (said, charged) = purchase(&mut host, amount);
+    assert!(charged[3] > 0, "this play's trade back pays over the fee");
+    assert_eq!(said, charged);
+
+    // THE WINDOW ENDS. The average follows the price down for some minutes yet, and each action that
+    // steps the clock may sell a little more of her BTC and write the row anew; once an action covers
+    // nobody, ten minutes on the row still stands (a reload reads it too) and says nothing: a purchase
+    // pays the fee alone, in the quote as on the chain.
+    let poke = Action::Two(Action2::Poke { market: 1 });
+    let mut quiet = 0;
+    for _ in 0..24 {
+        host.block_after(600);
+        let out = host.act("carol", poke.clone()).unwrap();
+        // (Each purchase a cover makes from the pool is a leg of its action.)
+        quiet = if out.more.cover_legs.is_empty() {
+            quiet + 1
+        } else {
+            0
+        };
+        if quiet == 2 {
+            break;
+        }
+    }
+    assert_eq!(quiet, 2, "the covers end");
+    block_and_compare(&mut host, 1, "after the no-chase window");
+    let rows = ex_model::cover::chase_rows(&host.chain.model, 1);
+    assert_eq!(rows.len(), 1, "the row stands after its window");
+    let (later, charged_later) = purchase(&mut host, amount);
+    assert_eq!(later, charged_later);
+    assert_eq!(later[3], 0, "{later:?} after {said:?}");
 }

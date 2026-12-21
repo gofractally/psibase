@@ -16,6 +16,7 @@
 //! without the one before it, leaves the fields it names right. The one
 //! append, `traded`, is keyed by `seq`.
 
+use ex_model::cover::Chase;
 use ex_model::margin::{Debt, Position, KIND_MARGIN};
 use ex_model::math::{ASK, BID};
 use ex_model::params::MarginParams;
@@ -108,6 +109,13 @@ pub enum Ev {
         /// the loan stands in; zero: none, the group's own figure stands.
         ratio: W,
     },
+    /// 7: a market's no-chase row of a token, whole: written by a forced
+    /// cover that bought that token from the pool.
+    ChaseChanged {
+        market: u32,
+        token: u32,
+        chase: Chase,
+    },
     /// 11: a token's debt in a market, the row whole.
     DebtChanged { market: u32, token: u32, debt: Debt },
     /// 16: a market's parameters, whole.
@@ -140,6 +148,12 @@ pub struct Two {
     pub pot: [u64; 2],
     /// By token: the token's debt in this market.
     pub debts: BTreeMap<u32, Debt>,
+    /// By token: the market's no-chase row of it (margin part 3). The token
+    /// is the one a forced cover bought from the pool; a trade that hands
+    /// the pool that token inside the market's `chaseWindow` pays more than
+    /// the fee. A row is written over and never removed: one whose window
+    /// has ended stands and says nothing.
+    pub chases: BTreeMap<u32, Chase>,
 }
 
 pub const DAY: u32 = 86_400;
@@ -720,6 +734,13 @@ impl Open {
                 debt,
             } if *market == self.market.id => {
                 self.two.debts.insert(*token, debt.clone());
+            }
+            Ev::ChaseChanged {
+                market,
+                token,
+                chase,
+            } if *market == self.market.id => {
+                self.two.chases.insert(*token, *chase);
             }
             Ev::ParamsChanged { market, params } if *market == self.market.id => {
                 self.two.params = Some(*params);

@@ -85,6 +85,10 @@ pub fn model(open: &Open, me: &Me) -> Model {
         for (token, debt) in &two.debts {
             book.debts.insert((m.id, *token), debt.clone());
         }
+        // The no-chase rows: a trade back after a forced cover pays what the service charges.
+        for (token, chase) in &two.chases {
+            book.chases.insert((m.id, *token), *chase);
+        }
         // What the person owes, on a step of its own: who else is filed on it is not pictured.
         if let Some(p) = me
             .owes
