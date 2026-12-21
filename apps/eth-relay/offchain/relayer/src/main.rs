@@ -14,9 +14,10 @@ use std::path::Path;
 const USAGE: &str = "Usage: eth-relayer inspect witness.json
      | bootstrap NETWORK.json BEACON EXECUTION BLOCK_ROOT
      | update NETWORK.json BEACON EXECUTION EARLIER.json [PERIOD]
-     | submit NODE_URL bundle.json AUTH_KEY.pem [AUTH_KEY.pem ...]
+     | submit https://NODE bundle.json AUTH_KEY.pem [AUTH_KEY.pem ...]
 BEACON and EXECUTION: the address (http:// or https://) of an Ethereum beacon node and of an
-execution node, or a file holding what one answered.";
+execution node, or a file holding what one answered.
+NODE: the psibase node, https only; PSIBASE_CA names a network's own certificate authority.";
 
 /// The most bytes of one answer of an Ethereum node that are read. (A
 /// light-client update is about 60,000; a block with its transactions'
@@ -223,6 +224,41 @@ struct Bundle {
     actions: Vec<PrettyAction>,
     witnesses: Vec<ethrelay_core::Witness>,
 }
+/// The node's address as it was given: `https://` and nothing else. A node
+/// serves nothing over plain HTTP (such a port only answers a redirect), and
+/// a signed transaction is not sent in clear to be told so.
+fn node_address(text: &str) -> anyhow::Result<url::Url> {
+    let base: url::Url = text
+        .parse()
+        .map_err(|e| anyhow::anyhow!("The node's address is not a URL ({text}): {e}"))?;
+    anyhow::ensure!(
+        base.scheme() == "https",
+        "The node's address must be https:// (this one is {}://): nothing is sent over plain HTTP",
+        base.scheme()
+    );
+    Ok(base)
+}
+
+/// The client every request of a run goes through. It speaks https only and
+/// follows no redirect: a node that answers one is not the node that was
+/// named. `ca`: the network's own certificate authority, as `PSIBASE_CA`
+/// names it to every command-line tool here (the directory that holds its
+/// `ca.pem`, or a PEM file); it is trusted beside the machine's own.
+fn node_client(ca: Option<&Path>) -> anyhow::Result<reqwest::Client> {
+    let builder = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(150))
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            attempt.error("the node answered a redirect: none is followed")
+        }));
+    let builder = match ca {
+        Some(ca) => builder.tls_certs_merge(authority_certificates(ca)?),
+        None => builder,
+    };
+    Ok(builder.build()?)
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args().collect();
@@ -247,7 +283,8 @@ async fn main() -> anyhow::Result<()> {
     }
     anyhow::ensure!(args.len() >= 5, "{USAGE}");
     anyhow::ensure!(args[1] == "submit", "Unknown command\n{USAGE}");
-    let base: url::Url = args[2].parse()?;
+    // (Before the bundle or a key is read: nothing of them is for a port in clear.)
+    let base = node_address(&args[2])?;
     let data = std::fs::read(&args[3])?;
     anyhow::ensure!(data.len() <= 2_000_000, "Bundle size limit");
     let bundle: Bundle = serde_json::from_slice(&data)?;
@@ -255,10 +292,8 @@ async fn main() -> anyhow::Result<()> {
         !bundle.actions.is_empty() && bundle.actions.len() <= 8 && bundle.witnesses.len() <= 8,
         "Bundle count limit"
     );
-    let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(150))
-        .build()?;
+    let ca = std::env::var_os("PSIBASE_CA").filter(|ca| !ca.is_empty());
+    let client = node_client(ca.as_deref().map(Path::new))?;
     let mut schemas = SchemaMap::new();
     for action in &bundle.actions {
         let service: AccountNumber = action.service.into();
@@ -330,8 +365,12 @@ async fn main() -> anyhow::Result<()> {
     // signs and sends at once. The transaction expires eight seconds after
     // the HEAD BLOCK'S time, read with the reference block in one answer of
     // the node; this computer's clock is not read.
+    // Both requests below are asked of the transaction service's own host.
+    // The network's bare name answers a read with a redirect to its front
+    // page, and no redirect is followed.
+    let transact = services::transact::SERVICE.url(&base)?;
     let trx = Transaction {
-        tapos: get_tapos_for_head(&base, client.clone())
+        tapos: get_tapos_for_head(&transact, client.clone())
             .await?
             .hash_tapos(),
         actions,
@@ -357,11 +396,9 @@ async fn main() -> anyhow::Result<()> {
     let (status, body, reply) = loop {
         let response = client
             .post(
-                services::transact::SERVICE
-                    .url(&base)?
-                    // `wait_for=block`: answered when the transaction is in a
-                    // block, or at once with why it cannot be (gofractally/psibase#2419).
-                    .join("/push_transaction?wait_for=block")?,
+                // `wait_for=block`: answered when the transaction is in a
+                // block, or at once with why it cannot be (gofractally/psibase#2419).
+                transact.join("/push_transaction?wait_for=block")?,
             )
             .header("Content-Type", "application/octet-stream")
             .header("Accept", "application/json")

@@ -23,7 +23,7 @@
 #
 # Every step prints "ok" or "FAIL"; the first failure ends the run.
 set -uo pipefail
-: "${BUILD:?}" "${CHAIN:?}" "${PSIBASE_HOST:?}" "${HTTP_PORT:?}" "${APP_DIR:?}" "${LOGS:?}" "${REPO:?}"
+: "${BUILD:?}" "${CHAIN:?}" "${PSIBASE_HOST:?}" "${PORT:?}" "${PSIBASE_CA:?}" "${APP_DIR:?}" "${LOGS:?}" "${REPO:?}"
 PSIBASE=$BUILD/rust/release/psibase
 P() { "$PSIBASE" "$@" -a "http://$PSIBASE_HOST/" --proxy "unix:$CHAIN/socket"; }
 W=$(dirname "$LOGS")/walk-eth-relay
@@ -72,7 +72,10 @@ step "the relayer and the test beacon build" build_tools
 RELAYER=$APP_DIR/offchain/relayer/target/release/eth-relayer
 BEACON=$APP_DIR/target/release/examples/dev_beacon
 export ETH_RELAYER_SCHEMAS="ethrelay=$APP_DIR/eth-relay.app/server/service.schema.json"
-NODE_URL="http://$PSIBASE_HOST:$HTTP_PORT/"
+# The relayer speaks https to the node and to nothing else, and trusts the
+# certificate authority PSIBASE_CA names (this run's own), not what a
+# machine's store happens to hold.
+NODE_URL="https://$PSIBASE_HOST:$PORT/"
 
 register_schema() {
     python3 -c 'import json,sys; print(json.dumps([{"sender":"ethrelay","service":"packages","method":"setSchema","data":{"schema":json.load(open(sys.argv[1]))}}]))' \
@@ -157,7 +160,23 @@ submit() { "$RELAYER" submit "$NODE_URL" "$1" "${@:2}"; }
 make_bootstrap() { beacon config true "$W/bootstrap.json" && bundle "$W/bootstrap.json" ethrelay init false "$W/init-bare.json" && bundle "$W/bootstrap.json" ethrelay init true "$W/init.json"; }
 step "the test beacon chain proves a checkpoint (SSZ branches from the block to the committee)" make_bootstrap
 step "the checkpoint is of a slot BEFORE the test chain's Gloas fork: its execution proof is the payload header" form "$W/bootstrap.json" before
-bare_refused() { ! submit "$W/init-bare.json" "$W/relayer1.pem" && [ "$(state 2>/dev/null)" = "" ]; }
+# NOTHING OVER PLAIN HTTP: given an http address the relayer says so and
+# stops (its own tests hold that it does so before a connection is made).
+plain_refused() {
+    "$RELAYER" submit "http://$PSIBASE_HOST/" "$W/init.json" "$W/relayer1.pem" 2> "$W/plain.err"
+    local status=$?
+    cat "$W/plain.err" >&2
+    [ $status -ne 0 ] && grep -q "nothing is sent over plain HTTP" "$W/plain.err" && [ "$(state 2>/dev/null)" = "" ]
+}
+step "given a plain http address, the relayer refuses in words and the relay holds nothing" plain_refused
+# (Refused BY THE CHAIN, in its words: a relayer that could not reach the
+# node fails too, and that is not this step.)
+bare_refused() {
+    submit "$W/init-bare.json" "$W/relayer1.pem" 2> "$W/bare.err"
+    local status=$?
+    cat "$W/bare.err" >&2
+    [ $status -ne 0 ] && grep -q "Missing verified Ethereum evidence claim" "$W/bare.err" && [ "$(state 2>/dev/null)" = "" ]
+}
 step "stated WITHOUT its proof, the checkpoint is refused and the relay holds nothing" bare_refused
 step "stated WITH its proof, the checkpoint is checked by the deployed validator and the relay starts" submit "$W/init.json" "$W/relayer1.pem"
 started() {

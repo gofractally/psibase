@@ -272,7 +272,7 @@ beside an Ethereum beacon node or API and, from Gloas, an execution node.
 offchain/relayer/target/release/eth-relayer bootstrap NETWORK.json BEACON EXECUTION BLOCK_ROOT
 offchain/relayer/target/release/eth-relayer update NETWORK.json BEACON EXECUTION EARLIER.json [PERIOD]
 offchain/relayer/target/release/eth-relayer inspect witness.json
-offchain/relayer/target/release/eth-relayer submit NODE_URL bundle.json account-key.pem
+offchain/relayer/target/release/eth-relayer submit https://NODE bundle.json account-key.pem
 ```
 
 `bootstrap` and `update` print `{"witness", "fact", "claim"}`: the
@@ -302,6 +302,18 @@ witness of a checkpoint (the beacon block `BLOCK_ROOT`), or of finality
   without the payload header the relay takes for a block before the fork.
   Such updates exist for about two epochs after the fork; the first whose
   finalized block is after the fork can be made.
+
+**For `submit`, the node's address is `https://` and nothing else.** A node serves
+nothing over plain HTTP (such a port only answers a redirect), so given an
+`http://` address the relayer says so and stops, before it reads the bundle
+or a key and before it connects to anything. It follows no redirect: a node
+that answers one is not the node that was named. (So it asks nothing of the
+network's bare name, which answers a redirect to the front page: the head
+block and the transaction go to `transact.<name>`, a schema is read at
+`packages.<name>`.) A network with a
+certificate authority of its own (a development chain) is named as for the
+`psibase` command: `PSIBASE_CA=<the directory that holds ca.pem, or a PEM
+file>`, trusted beside the machine's own authorities.
 
 A bundle is `{"actions": [...], "witnesses": [...]}`. Each witness is
 checked on this computer first, then sent as the proof of a claim naming
