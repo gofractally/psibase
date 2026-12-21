@@ -289,6 +289,29 @@ fn margins() -> Vec<(String, Value)> {
             .then(|v| pool_before(v, "carol", 1, buy_m(20_000_000)))
             .done(),
     );
+    out.push(
+        s2("margin-order-fetches", &["MG6"], "WHAT A LOAN THAT RESTS WILL FETCH, AND A LOAN SPLIT BETWEEN WHAT TRADES AND WHAT RESTS (`margin::fetched_at`, `margin::loan_split`). Three margin orders at prices where the arithmetic does not come out even. (1) Bob's ask of 5,000,001 base at 100.875 rests on a loan of all of it: at that price it will sell for 504,375,100.875 quote, and what his position cost says 504,375,100, rounded DOWN (event 10). (2) Carol's bid for 1,000,001 base at 99.125 offers 99,125,099.125 quote, rounded up to 99,125,100, all of it lent: at that price they buy 1,000,001.0088 base, and her cost says 1,000,001, rounded DOWN. (3) Dave holds 100,000,000 quote in his margin row and bids for 6,000,001 base at 100.5, placed STANDARD: 2,490,663 are bought from the pool at once for 250,009,230 quote, fee inside, and 3,509,338 rest, offering 352,688,469. He lacks 502,697,699 and borrows them. HIS OWN 100,000,000 TRADE FIRST: of the loan 150,009,230 trade and 352,688,469 rest. The part that traded fetched floor(2,490,663 x 150,009,230 / 250,009,230) = 1,494,434 base and the part that rests will fetch 3,509,338: his cost says 5,003,772. (Planted, each seen in this file: a resting ask's loan rounded up, bob's cost 504,375,101; a resting bid's rounded up, carol's 1,000,002; the loan trading before the row's own funds, dave's 5,004,976; the whole loan counted to the part that rests, dave's 5,001,967.)", M)
+            .usual()
+            .step("bob", mv("toMargin", 2, 1_000_000_000))
+            .step("bob", order(1, 1, SELL, 5_000_001, p(807), 1))
+            .step("carol", mv("toMargin", 1, 20_000_000))
+            .step("carol", order(1, 1, BUY, 1_000_001, p(793), 1))
+            .step("dave", mv("toMargin", 1, 20_000_000))
+            .step("dave", mv("toMargin", 2, 100_000_000))
+            .step("dave", order(1, 1, BUY, 6_000_001, p(804), 0))
+            .done(),
+    );
+    out.push(
+        s2("margin-lent-out", &["MG1", "MG3"], "THE POOL'S ROW CANNOT PAY WHAT IT HAS LENT (`pool is lent out`). A group's capacity is set off (`stepCapPpm` 0), so that one loan can be half the pool. Bob's ask of 500,000,000 base rests on a loan of all of it, backed by 300,000,000,000 quote: the base leaves the pool's row for his order's level, and the row holds 500,000,000 where the pool's books say 1,000,000,000. Carol asks for a loan of 500,000,001, one atom more than the row holds: `pool is lent out`, before any test of her loan. For 500,000,000, which the row holds, the transfer could be made, and her loan is refused by its own test: `under the opening margin` (with the whole reserve lent nothing is left to buy the debt back from). (Planted: the row is not held to what it has; the ledger's own `insufficient funds` is met instead.)", M)
+            .defaults(&[("stepCapPpm", 0)])
+            .usual()
+            .step("bob", mv("toMargin", 2, 300_000_000_000))
+            .step("bob", order(1, 1, SELL, 500_000_000, p(801), 1))
+            .step("carol", mv("toMargin", 2, 300_000_000_000))
+            .step("carol", order(1, 1, SELL, 500_000_001, p(802), 1))
+            .step("carol", order(1, 1, SELL, 500_000_000, p(802), 1))
+            .done(),
+    );
     out.push(far("margin-far-near-one", 1, "THE LADDER BEYOND THE TESTED ONE (the coordinator's decision of 20 Dec). A whole-unit token against one of 8 decimals at a price near 1: an atom of the one is 100,000,000 atoms of the other, outside the tested ladder's factor of 1,059. Bob owes base (step 1,888), carol owes quote (step -1,818): each is filed at the step at or under their collateral, by the tested recurrence carried on."));
     out.push(far("margin-far-atom-ratio", 33_333, "THE LADDER BEYOND THE TESTED ONE, far out: 3.3e12 atoms of the one token for an atom of the other, the atom ratio of tokens of 18 and 2 decimals at a price of 3,000 (Tokens allows at most 8 decimals, so the pair here is 0 and 8 decimals at 33,333). Bob owes base (step 2,936), carol owes quote (step -2,864)."));
     out

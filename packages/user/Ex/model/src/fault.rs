@@ -176,11 +176,16 @@ faults! {
     MgFirstUnitsPlain = "", "the first loan of a token gets one unit an atom, not 2^16";
     MgPartRoundsUp = "", "the part of a position's principal and cost that a payment takes is rounded up";
     MgFetchedRoundsUp = "", "what a loan fetched of the action's receipt is rounded up";
-    MgRestBidFetchedUp = "", "what a loan resting in a bid will fetch at the order's price is rounded up";
-    MgRestAskFetchedUp = "", "what a loan resting in an ask will fetch at the order's price is rounded up";
+    MgRestBidFetchedUp = "margin", "what a loan resting in a bid will fetch at the order's price is rounded up";
+    MgRestAskFetchedUp = "margin", "what a loan resting in an ask will fetch at the order's price is rounded up";
     MgRatePeriodBegun = "", "a rate period that has begun counts as a whole one";
     MgRateTimeToNow = "", "the rate's periods are counted up to now: the part of a period that has passed is lost";
     MgLentWithInterest = "", "what the pool has lent counts the interest charged so far";
+    // 21 Dec: a margin order's loan between its two parts (`margin::loan_split`), and the
+    // refusal of a pool's row asked for what it has lent.
+    MgSplitLoanFirst = "margin", "of a margin order that trades and rests, the loan trades first and the row's own funds rest";
+    MgSplitAllRests = "margin", "the whole loan of a margin order is counted to the part that rests";
+    MgLentOutUnsaid = "margin", "a pool's row asked for more than it holds while it has lent is not refused as lent out: the transfer is tried";
     // 21 Dec: the final `me.orders` answer (src/vector.rs): the kind as placed, the mode apart.
     MgFinalKindOfRow = "margin", "the final answer names an order's kind from the number its row keeps: a margin order placed STANDARD is said POST_ONLY";
     MgFinalKindStandard = "margin", "the final answer names every margin order STANDARD";

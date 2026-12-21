@@ -9381,3 +9381,98 @@ leaf, all 172; and one new file):
 - Nothing else. Counted again from the new files alone: each of the 192 orders in a final
   answer says the kind and (in a stage 2 file) the mode of the `placeLimit` step that made
   it, and the number its event 4 carries is that kind plus 2 for margin.
+
+## 21 Dec, 04:02: THE HELD FOLLOW-UP: a margin order's loan split as one function; files for what a resting loan will fetch, for the split, and for the pool lent out
+
+Asked by the coordinator after the last step's report named them (a rule still written twice,
+and three rules no file held).
+
+**1. THE SPLIT OF A MARGIN ORDER'S LOAN, one writing** (`src/margin.rs`, beside
+`fetched_at`; `Run::margin_rest` calls it and keeps no line of its own):
+
+`pub fn loan_split(b: u64, take: u128, held: u128, f: Faults) -> (u64, u64)`
+
+- `b`: the whole loan of the order. `take`: what the order hands over AT ONCE (for a bid
+  the quote paid with the fee, for an ask the base sold with the fee). `held`: what the
+  margin row held of that token BEFORE the loan came in.
+- The row's own funds trade first. Answer: (the loan that trades, the loan that rests) =
+  (`min(b, take - held)`, nothing where the row held all of `take`; `b` less that).
+- What the loan cost is then `fetched(got, trades, take)` plus `fetched_at(rests, side,
+  the order's price)`, as before.
+- Planted: `MgSplitLoanFirst` (the loan trades first and the row's own funds rest),
+  `MgSplitAllRests` (the whole loan is counted to the part that rests). No figure of any
+  file moved from the function.
+
+**2. NEW FILE `stage2/margin-order-fetches`** (rule MG6; the usual market, 1,000,000,000
+base to 100,000,000,000 quote at 0.1%). Three margin orders at prices where the
+arithmetic does not come out even; each figure is the position's `cost` in its event 10.
+- Step 2, bob's ask of 5,000,001 base at 100.875, placed POST_ONLY, all of it lent: it
+  will sell for 504,375,100.875 quote; cost 504,375,100, ROUNDED DOWN.
+- Step 4, carol's bid for 1,000,001 base at 99.125, placed POST_ONLY: it offers
+  99,125,099.125 quote, rounded up to 99,125,100, all lent; they buy 1,000,001.0088
+  base; cost 1,000,001, ROUNDED DOWN.
+- Step 7, dave's bid for 6,000,001 base at 100.5, placed STANDARD, with 100,000,000 quote
+  of his own in the margin row: 2,490,663 base bought from the pool at once for
+  250,009,230 quote (fee 321,040 inside), 3,509,338 rest offering 352,688,469. Lent:
+  502,697,699. His own 100,000,000 trade first, so 150,009,230 of the loan trade and
+  352,688,469 rest. Cost: floor(2,490,663 x 150,009,230 / 250,009,230) = 1,494,434, and
+  3,509,338 for the part that rests: 5,003,772.
+- With the faults planted the same steps say: bob 504,375,101 (`MgRestAskFetchedUp`);
+  carol 1,000,002 (`MgRestBidFetchedUp`); dave 5,004,976 (`MgSplitLoanFirst`) and
+  5,001,967 (`MgSplitAllRests`).
+- The first line `ex-vec check` turns red at, in the same order:
+  `.steps[2].expect.events[4].fields[7]`, `.steps[4].expect.events[5].fields[7]`, and
+  `.steps[7].expect.events[8].fields[7]` for both of dave's.
+
+**3. NEW FILE `stage2/margin-lent-out`** (rules MG1, MG3). The refusal `pool is lent out`
+is met by a loan the pool's row cannot pay.
+- `stepCapPpm` is 0 in this file (a group's capacity is off), so that one loan can be half
+  the pool. Step 2: bob's ask of 500,000,000 base, placed POST_ONLY, all lent, backed by
+  300,000,000,000 quote: the base leaves the pool's row for his order's level. The pool's
+  books still say 1,000,000,000 base; its row holds 500,000,000.
+- Step 4: carol asks for a loan of 500,000,001: `pool is lent out`. The transfer guard
+  speaks before any test of her loan.
+- Step 5: for 500,000,000, which the row holds, the transfer could be made, and her loan
+  is refused by its own test, `under the opening margin` (all of the reserve lent leaves
+  nothing to buy the debt back from). So the line between the two texts is the row's own
+  balance, to the atom.
+- Planted: `MgLentOutUnsaid` (the guard is passed over): the ledger's own `insufficient
+  funds` is met at step 4 instead (red at `.steps[4].expect.refused`).
+- This takes back the sentence of 20 Dec "No vector and no test holds it" for a LOAN. What
+  an exit does while the pool is lent stays part 5's.
+
+**WHAT NO FILE CAN HOLD: the arithmetic of `lent` beyond its sign.** No action reads more
+of `lent` than whether it is above nothing, and only when the pool's row is short. A row
+is short only by what was really lent, and there every wrong writing that still counts
+the loans is above nothing too. So `MgLentWithInterest` (the interest charged counted as
+lent) cannot turn any step of any file: it changes no answer of the model. It stays
+with the crate's direct test (`what the pool has lent`, by hand: 9 atoms out and 2 atoms
+more than the books). `Book::lent` keeps its signature and reads clean.
+
+**THE FAULTS**, family `margin` now, each caught by a file: `MgRestAskFetchedUp`,
+`MgRestBidFetchedUp`, `MgSplitLoanFirst`, `MgSplitAllRests` (all four by
+`margin-order-fetches`), `MgLentOutUnsaid` (by `margin-lent-out`).
+
+**THE TESTS** (`tests/margin.rs`):
+- `each_rule_a_service_calls_is_written_once`: by hand, `the loan of the part that trades`
+  (10 lent, 4 handed over at once, none held: 4 and 6) and `the row's own funds trade
+  first` (10 lent, 8 handed over, 3 held: 5 and 5); in a run, `an order that trades and
+  rests, in a run` (a bid above the pool with 100,000,000 quote in the row: the cost is
+  worked out in the test from the order's answer, without the function).
+- `files_hold_a_resting_loan_its_split_and_the_pool_lent_out`: each file is played clean
+  up to the step looked for and that step is taken with the fault planted; the check that
+  names the file's own figure (read from the file's event 10, or its refusal) is the one
+  red. For `margin-lent-out` the test holds too that the order asks one atom more than
+  the pool's row holds.
+
+**WHAT MOVED IN THE FILES**: two new files; no other file moved (the generator wrote the
+other 172 as they were).
+
+**FOUND ON THE WAY, NOT MENDED (told to the coordinator):** with the band open, an order
+placed STANDARD that SELLS into the pool down to its limit does not rest what is left; it
+is returned. A buy rests. Seen on the usual market: a sale of 6,000,001 base at 99.5
+sells 2,509,414 and returns 3,490,587 (the same at 99.875: 625,586 and 5,374,415); a
+purchase of 6,000,001 at 100.5 buys 2,490,663 and rests 3,509,338. After the sale the
+pool stands a hair ABOVE the limit (99.50000005), where one more atom could still be sold
+to it, so the rest "would cross"; after the purchase it stands a hair below (100.4999998).
+That is why this file's third order is a bid.
