@@ -214,6 +214,39 @@ let
   yarn = import ./yarn-cache.nix { inherit pkgs src yarnBerry nodejs24; };
   yarnCache = yarn.cache;
 
+  # Build the vault-capable node without the SDK, web apps or test-only crash points.
+  rustNode = stdenv.mkDerivation {
+    pname = "psinode-rs";
+    inherit version src;
+    nativeBuildInputs = [ rustToolchain pkgs.pkg-config pkgs.cmake pkgs.python3 pkgs.perl ];
+    buildInputs = [ pkgs.openssl pkgs.zlib llvmPackages.libclang ];
+    LIBCLANG_PATH = "${llvmPackages.libclang.lib}/lib";
+    dontUseCmakeConfigure = true;
+    postPatch = ''
+      ln -sfn ${psio} external/psio
+      ln -sfn ${psitri} external/psitri
+      ln -sfn ${ucc} external/ucc
+      ln -sfn ${psizam} external/psizam
+    '';
+    buildPhase = ''
+      runHook preBuild
+      export CARGO_HOME=$TMPDIR/cargo-home
+      mkdir -p "$CARGO_HOME"
+      cp ${cargoConfig} "$CARGO_HOME/config.toml"
+      export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=${stdenv.cc}/bin/gcc
+      export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=${stdenv.cc}/bin/gcc
+      cargo build --frozen --release --manifest-path rust/node/Cargo.toml \
+        --target-dir "$TMPDIR/target" -j "$NIX_BUILD_CORES" -p psinode --bin psinode-rs
+      runHook postBuild
+    '';
+    installPhase = ''
+      runHook preInstall
+      install -Dm755 "$TMPDIR/target/release/psinode-rs" "$out/bin/psinode-rs"
+      runHook postInstall
+    '';
+    meta.mainProgram = "psinode-rs";
+  };
+
   psibase = stdenv.mkDerivation {
     pname = "psibase";
     inherit version src;
@@ -365,6 +398,7 @@ in
   packages = {
     default = psibase;
     psibase = psibase;
+    psinode-rs = rustNode;
     wasm-deps = wasmDeps;
     cargo-vendor = cargoVendor;
     yarn-cache = yarnCache;

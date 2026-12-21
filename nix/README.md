@@ -119,6 +119,15 @@ nix build .#psibase
 
 This runs the normal CMake build (`cmake --build` then `cmake --install`) in the Nix sandbox, so the result has the same layout as a `make install`: `bin/psinode`, `bin/psibase`, `share/psibase/packages/*.psi` and `index.json`, and the SDK. The SDK includes the WASI SDK's compiler and sysroot, as a regular release does, so `result/bin/psidk-cmake-args` works outside `nix develop`.
 
+To build only the Rust node with passkey vault support, without rebuilding the SDK or applications:
+
+```bash
+nix build --max-jobs 1 --cores 4 --out-link result-node .#psinode-rs
+test -x result-node/bin/psinode-rs
+```
+
+This output contains only the executable. Set `PSINODE_RS_PREFIX` to the absolute path of a matching Psibase installation (the directory containing `share/psibase`). The Rust node sets `PSIBASE_DATADIR` from that prefix. In normal mode, plan for an admin passkey sign-in to unlock the vault before the node serves applications or produces blocks. See [the vault documentation](../rust/node/psinode/VAULT.md).
+
 The main build uses `$NIX_BUILD_CORES` jobs, and `--cores N` lowers that. It does not cap everything: Botan and BearSSL run `make -j` with the host's CPU count, and concurrent Cargo targets each use up to `$NIX_BUILD_CORES` jobs.
 
 The sandbox has no network, so Nix supplies what CMake would download, through the hooks CMake already has:
