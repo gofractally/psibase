@@ -11356,7 +11356,7 @@ pub(crate) mod tests {
 
     /// Hands the driver what its requests for the apps' files came to
     /// (they are made on threads of their own), until none is open.
-    pub(crate) fn answered(driver: &mut Driver) {
+    pub(crate) fn files_answered(driver: &mut Driver) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !driver.asking.is_empty() {
             match driver.rx.try_recv() {
@@ -11374,7 +11374,7 @@ pub(crate) mod tests {
     /// the order of the apps' names.
     fn entering(driver: &mut Driver, sites: &Sites, app: &str) -> Vec<Ask> {
         driver.entered(app);
-        answered(driver);
+        files_answered(driver);
         let mut asked = sites.asked();
         asked.sort();
         asked
@@ -11425,7 +11425,7 @@ pub(crate) mod tests {
         // Entered, and entered again before the node answered.
         driver.entered("shop");
         driver.entered("shop");
-        answered(&mut driver);
+        files_answered(&mut driver);
         // (A second request would have been made by now.)
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(sites.asked(), [plugin_asked("shop", Some("v1"), 57)]);
@@ -11625,7 +11625,7 @@ pub(crate) mod tests {
                 from: Some(50),
             });
         }
-        answered(&mut driver);
+        files_answered(&mut driver);
         assert_eq!(sites.asked(), v1(57));
         assert_eq!(entering(&mut driver, &sites, "shop"), v1(50));
         assert_eq!(entering(&mut driver, &sites, "shop"), []);
