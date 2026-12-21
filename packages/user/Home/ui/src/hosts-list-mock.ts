@@ -8,8 +8,8 @@
 // THE STATES (a fragment of the address; each also with `-390`: the same state in a frame 390 wide, as on a phone):
 //   #host-list         five servers nobody here registered: a wallet's first use
 //   #host-list-mix     one registered by others, one with a port, one with a name of 60 characters, a port of the
-//                      registered name; and one that has its line already and one kept as "Don't allow" before, which
-//                      are no rows: four rows
+//                      registered name; and one that has its line already, one kept as "Don't allow" before and
+//                      a numbered host (nobody is asked about one), which are no rows: four rows of seven hosts
 //   #host-list-one     one server
 //   #host-list-inside  a list that mixes a host of the network's own with servers outside it, one of them the
 //                      person's own registered host
@@ -40,7 +40,7 @@ const LONG = "mainnet.a-long-name-of-a-server.of-sixty-letters.example.org";
 type Sample = { hosts: string[]; registry: Record<string, string[]>; mine: string[]; lines: string[]; refused: string[] };
 const SAMPLES: Record<string, Sample> = {
     "": { hosts: FIVE, registry: {}, mine: [], lines: [], refused: [] },
-    "-mix": { hosts: ["rpc.hosting-co.example", "node.example.org:8545", LONG, "eth.already.example", "stats.refused-before.example", "rpc.hosting-co.example:8443"], registry: { "rpc.hosting-co.example": ["hosting-co1"] }, mine: ["my-own-host7"], lines: ["eth.already.example"], refused: ["stats.refused-before.example"] },
+    "-mix": { hosts: ["rpc.hosting-co.example", "node.example.org:8545", LONG, "eth.already.example", "stats.refused-before.example", "10.0.0.7:8545", "rpc.hosting-co.example:8443"], registry: { "rpc.hosting-co.example": ["hosting-co1"] }, mine: ["my-own-host7"], lines: ["eth.already.example"], refused: ["stats.refused-before.example"] },
     "-one": { hosts: ["node.example.org:8545"], registry: {}, mine: [], lines: [], refused: [] },
     "-inside": { hosts: ["rpc.psibase.example", "files.example.org", "eth.drpc.org", "1rpc.io"], registry: { "rpc.psibase.example": ["hosting-co1"], "files.example.org": ["my-own-host7"] }, mine: ["my-own-host7"], lines: [], refused: [] },
     "-again": { hosts: FIVE, registry: {}, mine: [], lines: [], refused: [] },
