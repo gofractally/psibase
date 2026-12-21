@@ -3175,9 +3175,10 @@ Ordered by the coordinator, on issue 3015 (22.10, (ii), then run).
   `historyState` (the exchange's lines), `hasPermission` and a
   balance's `wallet` (the wallet's other query, of what is in the
   wallet). The public fields ask nothing of the person.
-- NOT A QUERY, NOT CHANGED: `create_market` takes an exchange balance
-  the wallet cannot say as nothing and pays the whole first liquidity
-  from the wallet (its own comment says so). Said to the coordinator.
+- NOT A QUERY: `create_market` took an exchange balance the wallet
+  cannot say as nothing and paid the whole first liquidity from the
+  wallet (its own comment said so). Said to the coordinator; mended
+  since: 22.14.
 - ONCE THE WALLET SAYS THE ROWS (its own next answer of the query that
   stands; or, where the query ended, the next navigation, Refresh or
   action of the person's own, which ask again) the same open query
@@ -3204,3 +3205,29 @@ Ordered by the coordinator, on issue 3015 (22.10, (ii), then run).
   `balances` hand on an empty list, `marginMove` and `walletTokens`
   null, and `poolEntry` NOTHING AT ALL, so a press of "Enter" that
   waits for its first answer would wait without end in this state.
+
+### 22.14 A market is not made on a balance the wallet could not say (21 Dec)
+
+Ordered by the coordinator, on issue 3015 (22.13's "not a query").
+
+- BEFORE (run): `create_market` took an exchange balance the wallet
+  could not say as nothing, asked the WHOLE first liquidity of the
+  wallet, and the market was made.
+- NOW: the press is refused IN THE WORDS OF WHAT FAILED THE READ,
+  before a transaction is opened and before the wallet is asked how a
+  token writes an amount, or for a payment. All the wallet was asked
+  is the rows (its live query). A balance that was READ and is nought
+  is nought, as before: the whole amount is paid in from the wallet.
+- WHAT THE NEW MARKET SHEET RECEIVES: the intent's receipt, not a
+  failed call: `state` REFUSED, `refused` the text as the wallet gave
+  it, `kind` none (the text is none of the service's refusals), no
+  `id`, no `block`. The page words a receipt's `refused` as it does
+  any (`ui/src/view.ts`): a text that begins with none of the
+  library's kinds is written as it came, capital first.
+- THE NEXT PRESS, once the wallet has said the rows (its own next
+  answer; nothing asks on a clock), makes the market, paying in only
+  what the exchange balance lacks.
+- TESTS (`client-plugin/tests/intents.rs`, the two
+  `a_market_is_not_made_on_a_balance_the_wallet_could_not_say_...`,
+  a name the coding holds and one it does not; the played host now
+  counts every transaction opened, `transactions_opened`).

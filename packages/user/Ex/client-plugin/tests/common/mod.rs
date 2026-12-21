@@ -1927,6 +1927,11 @@ impl Host {
     pub fn open_transactions(&self) -> usize {
         self.txs.len()
     }
+
+    /// Every transaction the plugin ever opened with the host: sent, dropped, or still open.
+    pub fn transactions_opened(&self) -> u64 {
+        self.next_tx - 1
+    }
 }
 
 /// The model's action for one of the service's, by its method and packed arguments.
