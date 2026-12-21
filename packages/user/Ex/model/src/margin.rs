@@ -734,6 +734,125 @@ pub fn payment(
     Some((n, removed, ceil_atoms(removed)))
 }
 
+/// THE UNITS OF A LOAN (T `do_borrow`): what `b` atoms lent add to a token's
+/// debt that stands at `sd` (atoms times 2^32) in `shares` units. The first
+/// loan's are `b * UNIT`; a later one's `ceil(b * 2^32 * shares / sd)`,
+/// rounded against the borrower. None: past 128 bits.
+pub fn loan_units(b: u64, sd: u128, shares: u128, f: Faults) -> Option<u128> {
+    if shares == 0 {
+        // PLANTED (MgFirstUnitsPlain): one unit an atom.
+        if f.has(Fault::MgFirstUnitsPlain) {
+            return Some(b as u128);
+        }
+        return Some(b as u128 * UNIT);
+    }
+    let n = w(fp(b)).mul(w(shares));
+    // PLANTED (MgUnitsRoundDown): the loan's units rounded down.
+    if f.has(Fault::MgUnitsRoundDown) {
+        n.div_floor(w(sd))
+    } else {
+        n.div_ceil(w(sd))
+    }
+    .to_u128()
+}
+
+/// THE PART A PAYMENT TAKES of a position's `principal` or of its `cost`
+/// (`v`): a payment of `n` of the position's `units` takes
+/// `floor(v * n / units)`; a payment of all of them takes all.
+pub fn paid_part(v: u64, n: u128, units: u128, f: Faults) -> u64 {
+    if n >= units {
+        return v;
+    }
+    let part = w(v).mul(w(n));
+    // PLANTED (MgPartRoundsUp): the part rounded up.
+    if f.has(Fault::MgPartRoundsUp) {
+        part.div_ceil(w(units))
+    } else {
+        part.div_floor(w(units))
+    }
+    .to_u64()
+    .unwrap_or(v)
+}
+
+/// WHAT A LOAN FETCHED: of the `got` atoms an action received for the `need`
+/// it handed over, the part its `b` borrowed atoms brought:
+/// `floor(got * b / need)`. Nothing handed over: 0.
+pub fn fetched(got: u64, b: u64, need: u128, f: Faults) -> u64 {
+    if need == 0 {
+        return 0;
+    }
+    let part = got as u128 * b as u128;
+    // PLANTED (MgFetchedRoundsUp): the part rounded up.
+    if f.has(Fault::MgFetchedRoundsUp) {
+        return part.div_ceil(need) as u64;
+    }
+    (part / need) as u64
+}
+
+/// WHAT A LOAN THAT RESTS WILL FETCH at its order's price `at`, rounded
+/// down: the `b` quote atoms lent to a bid (`side` 0) buy
+/// `floor(b / price)` base (`math::max_base`); the `b` base atoms lent to an
+/// ask sell for `floor(b * price)` quote (`math::quote_floor`). None: past
+/// 64 bits.
+pub fn fetched_at(b: u64, side: u8, at: crate::math::Price, f: Faults) -> Option<u64> {
+    use crate::math::{all_base, max_base, quote_ceil, quote_floor, BUY};
+    if side == BUY {
+        // PLANTED (MgRestBidFetchedUp): rounded up.
+        if f.has(Fault::MgRestBidFetchedUp) {
+            return all_base(b, at);
+        }
+        Some(max_base(b, at))
+    } else {
+        // PLANTED (MgRestAskFetchedUp): rounded up.
+        if f.has(Fault::MgRestAskFetchedUp) {
+            return quote_ceil(b, at);
+        }
+        quote_floor(b, at)
+    }
+}
+
+/// THE RATE'S WHOLE PERIODS: how many periods of `period` seconds have
+/// passed whole since `rate_time`, and the time up to which they are then
+/// counted (`rate_time` and those periods on). (`period` is never 0, rule
+/// 21's `bad params`; it is read as 1 here so that nothing divides by 0.)
+pub fn rate_periods(now: u32, rate_time: u32, period: u32, f: Faults) -> (u64, u32) {
+    let since = now.saturating_sub(rate_time);
+    // PLANTED (MgRatePeriodBegun): a period that has begun counts as a whole one.
+    let periods = if f.has(Fault::MgRatePeriodBegun) {
+        since.div_ceil(period.max(1))
+    } else {
+        since / period.max(1)
+    };
+    // PLANTED (MgRateTimeToNow): counted up to now: the part of a period that has passed is lost.
+    if f.has(Fault::MgRateTimeToNow) && periods > 0 {
+        return (periods as u64, now);
+    }
+    (periods as u64, rate_time + periods * period)
+}
+
+/// WHAT THE POOL HAS LENT of a token, whole atoms: what its row holds LESS
+/// than `X + FX` (more, when negative). `(sd - earned - residual) / 2^32`,
+/// of a `Debt` row's three figures: a whole number while the books hold.
+pub fn lent(sd: u128, earned: u128, residual: u128, f: Faults) -> i128 {
+    // PLANTED (MgLentWithInterest): the interest charged so far is counted as lent.
+    let earned = if f.has(Fault::MgLentWithInterest) {
+        0
+    } else {
+        earned
+    };
+    (sd as i128 - earned as i128 - residual as i128) >> FP
+}
+
+/// WHAT AN ORDER'S ROW SAYS IN `kind`, read back: the kind as it was placed
+/// (0 STANDARD, 1 POST_ONLY) and whether it was placed from margin.
+pub fn placed_kind(row: u8) -> (u8, bool) {
+    if row >= KIND_MARGIN {
+        (row - KIND_MARGIN, true)
+    } else {
+        (row, false)
+    }
+}
+
 // ===== the state ===============================================================
 
 /// Everything this part keeps (in `stage2::State`).
@@ -751,12 +870,12 @@ pub struct Book {
 
 impl Book {
     /// What the pool's row of `token` holds LESS than `X + FX` (more, when
-    /// negative): `(sd - earned - residual) / 2^32`, a whole number.
+    /// negative): `lent` of the token's row, read clean. No row: 0.
     pub fn lent(&self, market: u32, token: u32) -> i128 {
         let Some(d) = self.debts.get(&(market, token)) else {
             return 0;
         };
-        (d.sd as i128 - d.earned as i128 - d.residual as i128) >> FP
+        lent(d.sd, d.earned, d.residual, Faults::NONE)
     }
 
     /// The interest booked to the pool, whole atoms (counted in a share's worth).
@@ -883,12 +1002,12 @@ impl Run {
         let (x, y) = (self.m.markets[&mk].x, self.m.markets[&mk].y);
         for (token, xd) in [(base, x), (quote, y)] {
             let d = self.m.s2.margin.debts.get_mut(&(mk, token)).expect("row");
-            let periods = ((now - d.rate_time) / pp.rate_period.max(1)) as u64;
+            let (periods, counted_to) = rate_periods(now, d.rate_time, pp.rate_period, f);
             if periods > 0 {
                 let limit = debt_limit(xd, pp.debt_limit_ppm);
                 let at_limit = d.shares > 0 && limit.is_some_and(|l| ceil_atoms(d.sd) >= l);
                 d.rate = catch_up(d.rate, utilisation(d.sd, xd), periods, at_limit, &pp, f);
-                d.rate_time += periods as u32 * pp.rate_period;
+                d.rate_time = counted_to;
             }
         }
         Ok(())
@@ -984,19 +1103,7 @@ impl Run {
         }
         let (f, now) = (self.f(), self.time);
         let d = self.m.s2.margin.debts.get_mut(&(mk, token)).expect("row");
-        let n = if d.shares == 0 {
-            b as u128 * UNIT
-        } else {
-            let n = w(fp(b)).mul(w(d.shares));
-            // PLANTED (MgUnitsRoundDown): the loan's units rounded down.
-            if f.has(Fault::MgUnitsRoundDown) {
-                n.div_floor(w(d.sd))
-            } else {
-                n.div_ceil(w(d.sd))
-            }
-            .to_u128()
-            .ok_or("overflow")?
-        };
+        let n = loan_units(b, d.sd, d.shares, f).ok_or("overflow")?;
         if d.sd == 0 {
             d.time = now;
         }
@@ -1056,12 +1163,10 @@ impl Run {
             if !f.has(Fault::MgResidualDropped) {
                 debt.residual += fp(pay) - removed;
             }
-            let units = p.units;
-            let part = |v: u64| w(v).mul(w(n)).div_floor(w(units)).to_u64().unwrap_or(v);
             // PLANTED (MgCostStaysAtPayment): what it cost stays as it was.
             if !f.has(Fault::MgCostStaysAtPayment) {
-                p.principal -= part(p.principal);
-                p.cost -= part(p.cost);
+                p.principal -= paid_part(p.principal, n, p.units, f);
+                p.cost -= paid_part(p.cost, n, p.units, f);
             }
             p.units -= n;
             self.x2.mg.lent.repaid += pay;
@@ -1229,12 +1334,8 @@ impl Run {
         need: u128,
         got: u64,
     ) -> R<()> {
-        let fetched = if need == 0 {
-            0
-        } else {
-            (got as u128 * b as u128 / need) as u64
-        };
-        self.margin_lend(mk, token, b, fetched)?;
+        let brought = fetched(got, b, need, self.f());
+        self.margin_lend(mk, token, b, brought)?;
         self.margin_end(mk)
     }
 
@@ -1264,23 +1365,16 @@ impl Run {
         let b = self.margin_fund(mk, token, take.0 + rests)?;
         let b_take = take.0.saturating_sub(held).min(b as u128) as u64;
         let b_rest = b - b_take;
-        let mut fetched = if take.0 == 0 {
-            0
-        } else {
-            (take.1 as u128 * b_take as u128 / take.0) as u64
-        };
-        // What the loan that rests fetches at the order's price, rounded down.
-        fetched += if o.side == crate::math::BUY {
-            crate::math::max_base(b_rest, at)
-        } else {
-            crate::math::quote_floor(b_rest, at).ok_or("overflow")?
-        };
+        // What the loan that trades fetched, and what the loan that rests will
+        // fetch at the order's price.
+        let brought = fetched(take.1, b_take, take.0, f)
+            + fetched_at(b_rest, o.side, at, f).ok_or("overflow")?;
         // The margin row's own funds that rest are out of it.
         if offered > b_rest {
             self.x2.mg.took_out = true;
             self.x2.mg.rested = Some((token, offered - b_rest));
         }
-        Ok((b, fetched))
+        Ok((b, brought))
     }
 
     /// After a margin order's transfers: the loan's books, the filing, the tests.

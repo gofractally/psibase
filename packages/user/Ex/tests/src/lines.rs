@@ -817,3 +817,45 @@ fn a_page_reads_the_slots_of_its_lines_and_no_other() {
         }
     }
 }
+
+/// THE MARGIN PART OF A LINE IS THAT LINE'S ALONE. It is a row of its own
+/// under the line's slot, and a slot is used again every `LINES` lines. A
+/// move into the margin account is bob's line 0: MOVED, to MARGIN, mode
+/// MARGIN. `LINES` spot takes later his line `LINES` lies in slot 0, and
+/// the move's row still lies under that slot (nothing removes it): the
+/// take's line says SPOT, no figure and no `to`, because the row carries
+/// another line's number.
+/// (Planted: the row of a slot is taken for whatever line lies there.)
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn a_slot_used_again_does_not_show_the_old_lines_margin_part(chain: Chain) -> Result<(), Error> {
+    const PART: &str = "n kind mode borrowed repaid interest loanToken to";
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let d = (b.now() / DAY + 2) * DAY;
+    at(&b, d);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    assert_eq!(b.set_open(EX, 3).refused, None);
+    let moved = b.ex(bob).toMargin(market, quote, 1_000_000).trace;
+    assert_eq!(moved.error_text(), None);
+    assert_eq!(
+        history_of(&b, bob, "(last: 1)", PART),
+        json!([{ "n": 0, "kind": "MOVED", "mode": "MARGIN", "borrowed": 0, "repaid": 0, "interest": 0, "loanToken": null, "to": "MARGIN" }])
+    );
+    for i in 1..=LINES as u32 {
+        at(&b, d + 100 * i);
+        let side = (i % 2) as u8;
+        let worst = if side == 0 {
+            ratio(900, 8)
+        } else {
+            ratio(700, 8)
+        };
+        assert_eq!(b.take(bob, market, 0, side, 10_000, worst, 0).refused, None);
+    }
+    assert_eq!(person::slot(LINES as u64), person::slot(0));
+    assert_eq!(
+        history_of(&b, bob, "(last: 1)", PART),
+        json!([{ "n": LINES, "kind": "TOOK", "mode": "SPOT", "borrowed": 0, "repaid": 0, "interest": 0, "loanToken": null, "to": null }])
+    );
+    Ok(())
+}

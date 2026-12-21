@@ -433,22 +433,6 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
             );
             *built = json!(two::part::BUILT);
         }
-        // A margin order's kind. The model's vector writer names every
-        // kind but 0 `POST_ONLY`, so a STANDARD margin order (its row keeps
-        // 2) is written `POST_ONLY`; the query answers the kind as placed
-        // (the plugin's list, 18.4 line 7).
-        if let Some(edges) = want
-            .pointer_mut("/me/orders/edges")
-            .and_then(|e| e.as_array_mut())
-        {
-            for edge in edges {
-                let id = num(&edge["node"]["id"]);
-                if edge["node"]["kind"] == "POST_ONLY" && run.b.order_kind(id) == Some(2) {
-                    println!("stage 2 vector: HELD TO THIS BUILD: order {id} is a STANDARD margin order (its row's kind is 2); the vector's writer names it POST_ONLY");
-                    edge["node"]["kind"] = json!("STANDARD");
-                }
-            }
-        }
         if let Some(said) = want.pointer_mut("/public/config/open") {
             if num(said) as u32 != open {
                 println!("stage 2 vector: HELD TO THIS BUILD: `config.open` is {open} here, the vector says {said}");
@@ -483,8 +467,9 @@ fn file(name: &str) -> Value {
 
 /// THE VECTORS THIS BUILD PLAYS, by name: a file that is missing fails,
 /// and a file nobody listed must be one [`not_played`] refuses.
-const PLAYED: [&str; 35] = [
+const PLAYED: [&str; 36] = [
     "margin-buy-borrows",
+    "margin-pool-before-trade",
     "margin-far-atom-ratio",
     "margin-far-near-one",
     "margin-interest-share",
