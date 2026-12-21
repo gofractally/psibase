@@ -108,6 +108,11 @@ export function Asked({ who, unit, tie, want }: { who: string; unit: UnitShown; 
 function useKnob<S>(props: TieProps, fit: (yours: bigint) => S) {
     const { tie, pending, onSet, onExact } = props;
     const [state, setState] = useState<Knob<S>>(atRest);
+    // WHAT THE LAST EVENT LEFT, drawn yet or not. Two events can reach the page with nothing drawn between them (a
+    // move and the letting go after it, two steps of a held key, on a busy device): each acts on what the one
+    // before left, never on what was last drawn. Otherwise letting go takes the amount of an earlier move, and
+    // what is asked for is not where the knob was let go.
+    const latest = useRef(state);
     const [note, setNote] = useState("");
     const from = useRef<{ x: number; y: number; dx: number; last: number } | null>(null);
     const recorded = tie.youExtend;
@@ -115,8 +120,15 @@ function useKnob<S>(props: TieProps, fit: (yours: bigint) => S) {
     const yours = drawnAt(state, recorded);
     const scale = state.held ?? fit(yours);
     const pulled = !!state.pull?.moved;
+    /** The knob, its amount and its scale as the last event left them. */
+    const now = () => {
+        const knob = latest.current;
+        const yours = drawnAt(knob, recorded);
+        return { knob, yours, scale: knob.held ?? fit(yours) };
+    };
     const tell = (e: Did<S>) => {
-        const { knob, then } = did(state, e);
+        const { knob, then } = did(latest.current, e);
+        latest.current = knob;
         setState(knob);
         if (then && "exact" in then) onExact();
         else if (then) onSet(then.set);
@@ -132,23 +144,25 @@ function useKnob<S>(props: TieProps, fit: (yours: bigint) => S) {
         waits: pulled || want !== null,
         /** Set and Cancel are offered. */
         asking: want !== null && !state.pull,
-        /** `last`: where the knob stands, for the ring (a turn). */
-        down(e: PointerEvent<Element>, last: number) {
-            if (pending || e.button > 0 || state.pull) return;
+        /** `last`: where the knob stands at that amount, for the ring (a turn). */
+        down(e: PointerEvent<Element>, last: (yours: bigint) => number) {
+            const { knob, yours, scale } = now();
+            if (pending || e.button > 0 || knob.pull) return;
             e.preventDefault();
             (e.currentTarget as HTMLElement | SVGElement).focus({ preventScroll: true });
             const box = e.currentTarget.getBoundingClientRect();
             // `dx`: how far from the knob's middle it was taken hold of.
-            from.current = { x: e.clientX, y: e.clientY, dx: e.clientX - (box.left + box.width / 2), last };
+            from.current = { x: e.clientX, y: e.clientY, dx: e.clientX - (box.left + box.width / 2), last: last(yours) };
             e.currentTarget.setPointerCapture?.(e.pointerId);
             tell({ on: "down", yours, scale });
         },
-        /** `at`: what the pointer's place means, given where the pull began and the held scale. */
-        move(e: PointerEvent<Element>, at: (start: { dx: number; last: number }, scale: S) => { value: bigint; last?: number }) {
+        /** `at`: what the pointer's place means, given where the pull began, the held scale and the amount the knob is at. */
+        move(e: PointerEvent<Element>, at: (start: { dx: number; last: number }, scale: S, yours: bigint) => { value: bigint; last?: number }) {
             const start = from.current;
-            if (!state.pull || !start) return;
-            if (!state.pull.moved && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4) return; // a press, so far
-            const to = at(start, scale);
+            const { knob, yours, scale } = now();
+            if (!knob.pull || !start) return;
+            if (!knob.pull.moved && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4) return; // a press, so far
+            const to = at(start, scale, yours);
             if (to.last !== undefined) start.last = to.last;
             setNote("");
             tell({ on: "moved", value: to.value });
@@ -164,6 +178,7 @@ function useKnob<S>(props: TieProps, fit: (yours: bigint) => S) {
                 e.preventDefault();
                 return onExact();
             }
+            const { yours, scale } = now();
             const to = keyed(e.key, yours, step);
             if (to === null) return;
             e.preventDefault();
@@ -254,7 +269,7 @@ export function TieBar(props: TieProps & { face?: ReactNode; me?: ReactNode; oth
                         aria-valuetext={amount(knob.yours, unit)}
                         aria-disabled={pending || undefined}
                         style={{ left: pct(b.knob) }}
-                        onPointerDown={(e) => knob.down(e, 0)}
+                        onPointerDown={(e) => knob.down(e, () => 0)}
                         onPointerMove={(e) =>
                             knob.move(e, (start, held) => {
                                 const box = lane.current!.getBoundingClientRect();
@@ -379,12 +394,12 @@ export function TieRing(props: TieProps & { half: bigint; letter?: string }) {
                     aria-valuenow={roughly(knob.yours, unit)}
                     aria-valuetext={amount(knob.yours, unit)}
                     aria-disabled={pending || undefined}
-                    onPointerDown={(e) => knob.down(e, turn(knob.yours, half))}
+                    onPointerDown={(e) => knob.down(e, (yours) => turn(yours, half))}
                     onPointerMove={(e) =>
-                        knob.move(e, (start, held) => {
+                        knob.move(e, (start, held, yours) => {
                             const box = svg.current!.getBoundingClientRect();
                             const deg = turnOf(e.clientX - (box.left + box.width / 2), e.clientY - (box.top + box.height / 2));
-                            const to = pulledRound(deg, start.last, ring(tie, held, knob.yours).farthest, held, stepOf(held));
+                            const to = pulledRound(deg, start.last, ring(tie, held, yours).farthest, held, stepOf(held));
                             return { value: to.value, last: to.turn };
                         })
                     }
