@@ -334,8 +334,25 @@ pub mod service {
             .unwrap();
         id
     }
+    /// The number of `owner`'s next receipt: 1, 2, 3 in the order its
+    /// receipts are written, with no gap. It is kept in a row of the
+    /// owner's own (`Sequences`) and is NOT worked out from `Receipts`: no
+    /// action reads that table.
+    fn next_entry(owner: AccountNumber) -> u64 {
+        let table = Sequences::read_write();
+        let id = table.get_index_pk().get(&owner).map_or(1, |row| row.next);
+        table
+            .put(&Sequence {
+                owner,
+                next: id.checked_add(1).expect("IDs exhausted"),
+            })
+            .unwrap();
+        id
+    }
     /// A reference is used once by a sender: `pay` and `settle` share
     /// the sender's references, and the second use of one is refused.
+    /// This is the one read of `Payments`: the sender's row for this
+    /// reference, on every `pay` and `settle`.
     fn check_nonce(nonce: &Reference) {
         assert!(
             Payments::read()
@@ -492,6 +509,9 @@ pub mod service {
     /// reference the sender has used before, in `pay` or in `settle`, is
     /// refused ("This payment reference has already been used"): the
     /// same record is not made twice.
+    ///
+    /// Everybody on the way gets a receipt, each numbered as its owner's
+    /// own next. What comes back is the number of the SENDER's.
     #[action]
     fn pay(
         payee: AccountNumber,
@@ -528,7 +548,6 @@ pub mod service {
         let mut transfers =
             validate_route(&e, &key.secret, |id| Lines::read().get_index_pk().get(&id))
                 .unwrap_or_else(|e| abort_message(e));
-        let id = next_id(0);
         for t in &mut transfers {
             let delta = t.amount as i64;
             t.line.balance = if t.from == t.line.low {
@@ -539,10 +558,16 @@ pub mod service {
             .expect("Balance overflow");
             Lines::read_write().put(&t.line).unwrap();
         }
+        // The sender's own receipt's number: what the action gives back.
+        let mut mine = 0;
         for pos in 0..=transfers.len() {
             let incoming = pos.checked_sub(1).map(|i| &transfers[i]);
             let outgoing = transfers.get(pos);
             let owner = outgoing.map_or_else(|| incoming.unwrap().to, |t| t.from);
+            let id = next_entry(owner);
+            if owner == sender {
+                mine = id;
+            }
             Receipts::read_write()
                 .put(&Receipt {
                     owner,
@@ -597,10 +622,9 @@ pub mod service {
             .put(&Payment {
                 payer: sender,
                 nonce: reference,
-                id,
             })
             .unwrap();
-        id
+        mine
     }
     /// AN INVITE'S FAVOR. Only the invite service sends this, from the action
     /// in which it has just created `newcomer` for an invite that `inviter`
@@ -696,7 +720,6 @@ pub mod service {
                 revision: 1,
             })
             .unwrap();
-        let id = next_id(0);
         let time = now();
         for (owner, kind) in [
             (newcomer, Kind::InviteShownToYou),
@@ -705,7 +728,7 @@ pub mod service {
             Receipts::read_write()
                 .put(&Receipt {
                     owner,
-                    id,
+                    id: next_entry(owner),
                     kind: kind.number(),
                     unit,
                     incoming: (owner == inviter).then_some(newcomer),
@@ -728,7 +751,8 @@ pub mod service {
     /// sender's favor goes down by `amount` (in the unit's smallest steps);
     /// it cannot go below zero. No route and no fee. `nonce`: the reference
     /// (16 bytes) it is recorded under; one the sender has used before, in
-    /// `pay` or here, is refused, as in `pay`.
+    /// `pay` or here, is refused, as in `pay`. What comes back is the
+    /// number of the sender's own receipt of it.
     #[action]
     fn settle(peer: AccountNumber, unit: Unit, amount: u64, nonce: Reference) -> u64 {
         self::peer(peer);
@@ -755,12 +779,16 @@ pub mod service {
             line.balance += amount as i64;
         }
         Lines::read_write().put(&line).unwrap();
-        let id = next_id(0);
         let time = now();
+        let mut mine = 0;
         for (owner, other, kind) in [
             (sender, peer, Kind::ReturnRecorded),
             (peer, sender, Kind::Returned),
         ] {
+            let id = next_entry(owner);
+            if owner == sender {
+                mine = id;
+            }
             Receipts::read_write()
                 .put(&Receipt {
                     owner,
@@ -780,10 +808,9 @@ pub mod service {
             .put(&Payment {
                 payer: sender,
                 nonce,
-                id,
             })
             .unwrap();
-        id
+        mine
     }
 }
 #[cfg(test)]

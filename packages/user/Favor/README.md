@@ -248,6 +248,30 @@ through sends the same record again under the same reference: it is recorded
 once. A reference is its sender's own: another sender's use of the same bytes
 is that sender's first.
 
+A row of `Payments` is the sender and the 16 bytes, and nothing else: that
+the reference was used. It is read again by `check_nonce`, on EVERY `pay`
+and `settle` of that sender (one lookup, the sender's row for the reference
+it is given). IT IS NEVER DELETED: a forgotten reference could be used a
+second time. The table therefore grows by one row for every favor recorded
+and every return, for as long as the chain lives. That is a known cost,
+kept as it is here; bounding it (references that run out, as quotes do)
+would be a change to what a reference promises.
+
+#### A receipt's number, and what reads `Receipts`
+
+A receipt (`Receipts`, an entry of its owner's history) is numbered among
+its OWNER's own: 1, 2, 3 in the order they were recorded for that account,
+with no gap, whatever was recorded for others in between. The number comes
+from a row of the account's own (`Sequences`: the account and its next
+number), which the action that writes the receipt reads and writes. The
+receipts of one favor (the two it is between, and whoever passed it on) have
+each its owner's number: nothing pairs them by a number, and nothing needs
+to. `pay` and `settle` give back the number of the sender's own.
+
+NO ACTION READS `Receipts`: an action only ever writes a new row of it. Its
+one reader is the query service (`history`). That is what lets the table
+move to an indexer later with no action changing.
+
 The tables are keyed by the unit (`Line`: by unit and the two accounts, and
 by each account and unit). A chain that has the earlier Favor takes this one
 by a FRESH BOOT only: the tables changed in place and nothing is migrated.
@@ -272,7 +296,7 @@ another service's proxy is answered as nobody.
 | `people(first, last, before, after)` | Your ties, by the unit's code and then account. |
 | `tie(peer, unit)` | One tie, or null. |
 | `settings` | `requestOnly`, `routingReady`, `serverTime`. |
-| `history(first, last, before, after)` | What was recorded for you, oldest first. |
+| `history(first, last, before, after)` | What was recorded for you, oldest first. An entry's `id` is its number among your own (1, 2, 3, no gap): a number, as every 64-bit number here. |
 | `requests(first, last, before, after)` | Your requests that are still there (usable, or run out and not withdrawn), by name (`hash`, 32 bytes): `hash`, `unit`, `amount`, `expiresAt`, `from`. |
 | `quote(payee, unit, amount, reference, requestSecret)` | A sealed way to record a favor. `reference` is 16 bytes and `requestSecret` 32: bytes, as an entry's `kind` is a number. |
 
@@ -387,7 +411,7 @@ draws its people first and never waits for this call.
 
 ```json
 {
-  "id": "42", "kind": 1, "unit": 840,
+  "id": 42, "kind": 1, "unit": 840,
   "peer": "carol", "amount": 2000,
   "from": "", "to": "bob",
   "received": 2000, "sent": 2020, "earned": 0,
@@ -405,6 +429,9 @@ draws its people first and never waits for this call.
 | 6 | Your inviter's favor. | your inviter |
 | 7 | The favor you showed an account you invited. | the newcomer |
 
+`id` is the entry's number among YOUR OWN entries (1, 2, 3 in the order they
+were recorded for you, with no gap), a JSON number; the other person's entry
+of the same favor has their own number.
 `kind` is a number (the interface names them: `kind::SHOWN_TO_YOU` is 1); it
 is the one the service stored. `from` and `to` are empty where there is
 none. `amount` is THE FAVOR'S SIZE, the same for both whom a favor is

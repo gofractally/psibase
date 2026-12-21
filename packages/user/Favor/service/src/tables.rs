@@ -67,8 +67,16 @@ pub mod tables {
         psio::JsonText,
         psio::Serde,
     )]
+    /// What was recorded for one account: an entry of its history. NO
+    /// ACTION READS THIS TABLE: an action only writes a new row. (An
+    /// entry's number comes from `Sequences`, not from the rows here.)
+    /// That is what lets the table move to an indexer later without any
+    /// action changing.
     pub struct Receipt {
         pub owner: AccountNumber,
+        /// Its number among `owner`'s own: 1, 2, 3 in the order they were
+        /// recorded for `owner`, with no gap. Another account's row of
+        /// the same favor has that account's own number.
         pub id: u64,
         /// What the record is to `owner`: the number of a
         /// `favor_core::entry::Kind`.
@@ -104,6 +112,8 @@ pub mod tables {
         psio::JsonText,
         psio::Serde,
     )]
+    /// The next id of a kind of row: key 1, a tie's (`Line::id`). (A
+    /// receipt is numbered per owner: `Sequences`.)
     pub struct Counter {
         #[primary_key]
         pub key: u8,
@@ -118,12 +128,16 @@ pub mod tables {
         psio::JsonText,
         psio::Serde,
     )]
+    /// A reference a sender has used: the row is that it was used, and
+    /// says nothing more. `pay` and `settle` read the sender's row for
+    /// the reference they are given (one read each) and refuse where
+    /// there is one. A row is never deleted: forgetting one would let its
+    /// record be made a second time.
     pub struct Payment {
         pub payer: AccountNumber,
         /// The reference the record was made under: 16 bytes. One row
         /// for each a sender has used; a second use is refused.
         pub nonce: [u8; 16],
-        pub id: u64,
     }
     impl Payment {
         #[primary_key]
@@ -192,5 +206,24 @@ pub mod tables {
         fn pk(&self) -> (AccountNumber, [u8; 32]) {
             (self.owner, self.hash)
         }
+    }
+    #[table(name = "Sequences", index = 7)]
+    #[derive(
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    /// The number an account's next receipt gets: one row an account,
+    /// made with its first receipt. It is read and written by the action
+    /// that writes the receipt, so that numbering an entry reads no
+    /// receipt.
+    pub struct Sequence {
+        #[primary_key]
+        pub owner: AccountNumber,
+        /// One more than the number of `owner`'s last receipt.
+        pub next: u64,
     }
 }

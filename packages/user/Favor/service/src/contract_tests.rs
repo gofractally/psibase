@@ -363,6 +363,7 @@ impl Fixture {
             rows!(RouteKey, RouteKeys),
             rows!(Preference, Preferences),
             rows!(Request, Requests),
+            rows!(Sequence, Sequences),
         ]
     }
     #[track_caller]
@@ -1333,15 +1334,25 @@ fn whole_transaction_rollback_restores_every_table_and_allows_retry() {
     // The same route/reference/request still succeeds: no counters, replay
     // markers, receipts, balances, keys, or invoice consumption leaked.
     f.ok(vec![q.action(A)]);
+    // (The reference is kept as used: the one row of it.)
     assert_eq!(
         f.chain
             .open::<Payment, Payments>()
             .get_index_pk()
-            .get(&(A, q.reference))
-            .unwrap()
-            .id,
-        1
+            .iter()
+            .map(|row| (row.payer, row.nonce))
+            .collect::<Vec<_>>(),
+        [(A, q.reference)]
     );
+    // And each of the three on the way has its first entry, numbered 1:
+    // the refused transaction used up no number.
+    for who in [A, B, C] {
+        assert_eq!(
+            f.field(who, "{history(first:5){nodes{id}}}", "history")["nodes"],
+            json!([{ "id": 1 }]),
+            "{who}"
+        );
+    }
     let settlement = Wrapper::pack_from(C).settle(B, USD, S, refer("atomic-settle"));
     f.reject(
         vec![settlement.clone(), fail.clone()],
@@ -1357,6 +1368,98 @@ fn whole_transaction_rollback_restores_every_table_and_allows_retry() {
             fail,
         ],
         "Choose someone other than yourself",
+    );
+}
+
+/// A receipt's number is its OWNER's own: each account's entries are
+/// numbered 1, 2, 3 in the order they were recorded for it, with no gap,
+/// whatever was recorded for others in between. (The number comes from a
+/// row of the account's own, `Sequences`: no action reads `Receipts`.)
+/// The two entries of one favor have each its owner's number, which need
+/// not be the same.
+#[test]
+fn each_accounts_entries_are_numbered_one_two_three_whatever_is_recorded_for_others() {
+    let f = Fixture::new();
+    f.network();
+    f.line(D, C, 100 * S, 0, true);
+    let numbers = |who: AccountNumber| -> Vec<u64> {
+        f.chain
+            .open::<Receipt, Receipts>()
+            .get_index_pk()
+            .iter()
+            .filter(|row| row.owner == who)
+            .map(|row| row.id)
+            .collect()
+    };
+    // 1. A records a favor B showed A: A's first, B's first.
+    let q = f.preview(A, B, S, "numbered-0001", None);
+    f.ok(vec![q.action(A)]);
+    // 2. C records a favor D showed C: C's first, D's first.
+    let q = f.preview(C, D, S, "numbered-0002", None);
+    f.ok(vec![q.action(C)]);
+    // 3. A records a favor C showed A, by way of B: the second of each of the three.
+    let q = f.preview(A, C, S, "numbered-0003", None);
+    f.ok(vec![q.action(A)]);
+    // 4. D records that C returned a favor: D's second, C's third. The
+    // action gives back the number of the SENDER's own entry.
+    assert_eq!(
+        Wrapper::push_from(&f.chain, D)
+            .settle(C, USD, S, refer("numbered-0004"))
+            .get()
+            .unwrap(),
+        2
+    );
+    f.chain.start_block();
+    // 5. A records another favor B showed A: the third of each; `pay`
+    // gives back the sender's too.
+    let q = f.preview(A, B, S, "numbered-0005", None);
+    assert_eq!(
+        Wrapper::push_from(&f.chain, A)
+            .pay(
+                q.payee,
+                Unit(q.unit),
+                q.amount,
+                q.total,
+                bytes(&q.encoded_route),
+                q.reference,
+                text(""),
+            )
+            .get()
+            .unwrap(),
+        3
+    );
+    f.chain.start_block();
+    assert_eq!(numbers(A), [1, 2, 3]);
+    assert_eq!(numbers(B), [1, 2, 3]);
+    assert_eq!(numbers(C), [1, 2, 3]);
+    assert_eq!(numbers(D), [1, 2]);
+    // The query answers the same numbers, AS NUMBERS, oldest first, with
+    // what each is.
+    let told = |who: AccountNumber| {
+        f.field(who, "{history(first:10){nodes{id kind}}}", "history")["nodes"].clone()
+    };
+    assert_eq!(
+        told(C),
+        json!([
+            { "id": 1, "kind": SHOWN_TO_YOU },
+            { "id": 2, "kind": SHOWN_BY_YOU },
+            { "id": 3, "kind": RETURNED },
+        ])
+    );
+    assert_eq!(
+        told(D),
+        json!([
+            { "id": 1, "kind": SHOWN_BY_YOU },
+            { "id": 2, "kind": RETURN_RECORDED },
+        ])
+    );
+    assert_eq!(
+        told(B),
+        json!([
+            { "id": 1, "kind": SHOWN_BY_YOU },
+            { "id": 2, "kind": PASSED_ON },
+            { "id": 3, "kind": SHOWN_BY_YOU },
+        ])
     );
 }
 
@@ -1405,25 +1508,25 @@ fn a_favor_returned_is_recorded_only_by_the_one_it_was_returned_to() {
     );
     f.ok(vec![settle(B, A, USD, 3 * S, "return-full-1")]);
     assert_eq!(f.in_favor(B, A), 0);
-    let receipts: Vec<_> = f
-        .chain
-        .open::<Receipt, Receipts>()
-        .get_index_pk()
-        .iter()
-        .filter(|r| r.id == 3)
-        .collect();
-    assert_eq!(receipts.len(), 2);
+    // The last return's two receipts: each one's own newest. (Nothing
+    // pairs them by a number: each is numbered among its owner's own.)
+    let newest = |who: AccountNumber| {
+        f.chain
+            .open::<Receipt, Receipts>()
+            .get_index_pk()
+            .range((who, 0)..=(who, u64::MAX))
+            .last()
+            .unwrap()
+    };
+    let (recorded, returned) = (newest(B), newest(A));
     assert_eq!(
-        receipts.iter().find(|r| r.owner == B).unwrap().kind,
-        RETURN_RECORDED
+        (recorded.kind, recorded.incoming),
+        (RETURN_RECORDED, Some(A))
     );
-    assert_eq!(
-        receipts.iter().find(|r| r.owner == A).unwrap().kind,
-        RETURNED
-    );
-    assert!(receipts
-        .iter()
-        .all(|r| r.memo.is_empty() && r.received == 3 * S));
+    assert_eq!((returned.kind, returned.incoming), (RETURNED, Some(B)));
+    for receipt in [&recorded, &returned] {
+        assert!(receipt.memo.is_empty() && receipt.received == 3 * S);
+    }
 }
 
 #[test]
@@ -1717,8 +1820,8 @@ fn a_reference_used_once_is_refused_the_second_time_by_pay_and_by_settle() {
             .open::<Payment, Payments>()
             .get_index_pk()
             .get(&(A, refer("one-record-01")))
-            .map(|row| (row.payer, row.nonce, row.id)),
-        Some((A, refer("one-record-01"), 1))
+            .map(|row| (row.payer, row.nonce)),
+        Some((A, refer("one-record-01")))
     );
 
     // `settle`, twice under one reference: recorded once.
@@ -2349,7 +2452,7 @@ fn only_the_signed_in_account_is_answered_and_only_about_itself() {
     assert_eq!(peers, ["bob", "dan"]);
     assert_eq!(
         mine["data"]["history"]["nodes"],
-        json!([{"id": "1", "kind": SHOWN_TO_YOU, "peer": "bob"}])
+        json!([{"id": 1, "kind": SHOWN_TO_YOU, "peer": "bob"}])
     );
     assert_eq!(
         mine["data"]["requests"]["nodes"],
@@ -2588,7 +2691,8 @@ fn history_and_requests_are_paged_both_ways_across_page_boundaries() {
         let q = f.preview(A, B, S, &format!("history-{n:04}"), None);
         f.ok(vec![q.action(A)]);
     }
-    let all: Vec<Value> = (1..=ENTRIES).map(|id| json!(id.to_string())).collect();
+    // Each of the two has its own entries, numbered 1 to 57: numbers.
+    let all: Vec<Value> = (1..=ENTRIES).map(|id| json!(id)).collect();
     for (user, login) in [(A, f.login(A)), (B, f.login(B))] {
         let page = |args: &str| page_of(&f.chain, &login, "history", args, "id");
         let cursor = |info: &Value, end: &str| json!(info[end].as_str().unwrap());
@@ -2647,11 +2751,11 @@ fn history_and_requests_are_paged_both_ways_across_page_boundaries() {
     // What an entry says, for each of the two.
     assert_eq!(
         f.field(A, "{ history(last: 1) { nodes { id kind unit peer amount from to received sent earned memo } } }", "history")["nodes"],
-        json!([{"id": "57", "kind": SHOWN_TO_YOU, "unit": 840, "peer": "bob", "amount": S, "from": null, "to": "bob", "received": S, "sent": S, "earned": 0, "memo": "private coffee note"}])
+        json!([{"id": 57, "kind": SHOWN_TO_YOU, "unit": 840, "peer": "bob", "amount": S, "from": null, "to": "bob", "received": S, "sent": S, "earned": 0, "memo": "private coffee note"}])
     );
     assert_eq!(
         f.field(B, "{ history(last: 1) { nodes { id kind unit peer amount from to received sent earned memo } } }", "history")["nodes"],
-        json!([{"id": "57", "kind": SHOWN_BY_YOU, "unit": 840, "peer": "alice", "amount": S, "from": "alice", "to": null, "received": S, "sent": 0, "earned": 0, "memo": "private coffee note"}])
+        json!([{"id": 57, "kind": SHOWN_BY_YOU, "unit": 840, "peer": "alice", "amount": S, "from": "alice", "to": null, "received": S, "sent": 0, "earned": 0, "memo": "private coffee note"}])
     );
 
     // Requests, by hash.
@@ -3020,7 +3124,7 @@ fn the_client_plugins_queries_are_answered_and_read() {
     let entry = &newest.edges[0].node;
     assert_eq!(
         (
-            entry.id.as_str(),
+            entry.id,
             entry.kind,
             entry.peer.as_str(),
             (entry.unit, entry.amount),
@@ -3029,7 +3133,7 @@ fn the_client_plugins_queries_are_answered_and_read() {
             entry.memo.as_str()
         ),
         (
-            "2",
+            2,
             crate::api::kind::SHOWN_TO_YOU,
             "bob",
             (USD.0, 3 * S),
@@ -3053,13 +3157,9 @@ fn the_client_plugins_queries_are_answered_and_read() {
         older
             .edges
             .iter()
-            .map(|edge| (
-                edge.node.id.as_str(),
-                edge.node.kind,
-                edge.node.peer.as_str()
-            ))
+            .map(|edge| (edge.node.id, edge.node.kind, edge.node.peer.as_str()))
             .collect::<Vec<_>>(),
-        [("1", crate::api::kind::INVITE_SHOWN_BY_YOU, "dan")]
+        [(1, crate::api::kind::INVITE_SHOWN_BY_YOU, "dan")]
     );
     assert!(!older.page_info.has_next_page && older.page_info.has_previous_page);
 

@@ -131,8 +131,10 @@ mod service {
     /// number fails the field, in words.
     #[derive(psio::GraphqlObject)]
     pub struct Entry {
-        /// Its number: the same for everybody one record is about.
-        pub id: String,
+        /// Its number among your own entries: 1, 2, 3 in the order they
+        /// were recorded for you, with no gap. A JSON number. (The other
+        /// person's entry of the same favor has their own number.)
+        pub id: u64,
         pub kind: u8,
         /// The unit's code.
         pub unit: u16,
@@ -168,7 +170,7 @@ mod service {
     fn entry_of(receipt: Receipt) -> Answer<Entry> {
         let said = told(&receipt)?;
         Ok(Entry {
-            id: receipt.id.to_string(),
+            id: receipt.id,
             kind: said.kind.number(),
             unit: receipt.unit.0,
             peer: said.peer.map(account_name).transpose()?,

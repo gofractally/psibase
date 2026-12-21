@@ -296,7 +296,7 @@ fn a_kind<'de, D: serde::Deserializer<'de>>(value: D) -> std::result::Result<u8,
 
 #[derive(Deserialize)]
 pub struct EntryRow {
-    id: String,
+    id: u64,
     /// The kind's number.
     #[serde(deserialize_with = "a_kind")]
     kind: u8,
@@ -467,7 +467,7 @@ mod tests {
 
         let entry = |id: u32| {
             format!(
-                r#"{{"cursor":"c{id}","node":{{"id":"{id}","kind":1,"unit":1002,"peer":"bob","amount":100000000,"from":null,"to":"bob","received":100000000,"sent":100000000,"earned":0,"memo":"","time":7}}}}"#
+                r#"{{"cursor":"c{id}","node":{{"id":{id},"kind":1,"unit":1002,"peer":"bob","amount":100000000,"from":null,"to":"bob","received":100000000,"sent":100000000,"earned":0,"memo":"","time":7}}}}"#
             )
         };
         let answer = format!(
@@ -479,9 +479,9 @@ mod tests {
         assert_eq!(
             page.edges
                 .iter()
-                .map(|edge| edge.node.id.as_str())
+                .map(|edge| edge.node.id)
                 .collect::<Vec<_>>(),
-            ["5", "4"]
+            [5, 4]
         );
         assert_eq!(page.edges[0].node.kind, api::kind::SHOWN_TO_YOU);
         assert_eq!(page.edges[0].node.from, "");
@@ -509,7 +509,7 @@ mod tests {
     fn an_entry_of_no_kind_is_refused() {
         let history = |kind: u32| {
             format!(
-                r#"{{"data":{{"history":{{"edges":[{{"cursor":"c1","node":{{"id":"1","kind":{kind},"unit":840,"peer":"bob","amount":5,"from":"bob","to":null,"received":5,"sent":0,"earned":0,"memo":"","time":7}}}}],"pageInfo":{{"hasNextPage":false,"hasPreviousPage":false,"startCursor":"c1","endCursor":"c1"}}}}}}}}"#
+                r#"{{"data":{{"history":{{"edges":[{{"cursor":"c1","node":{{"id":1,"kind":{kind},"unit":840,"peer":"bob","amount":5,"from":"bob","to":null,"received":5,"sent":0,"earned":0,"memo":"","time":7}}}}],"pageInfo":{{"hasNextPage":false,"hasPreviousPage":false,"startCursor":"c1","endCursor":"c1"}}}}}}}}"#
             )
         };
         for kind in 1..=7 {
@@ -521,6 +521,26 @@ mod tests {
                 history_of(&data(history(kind).as_bytes()).unwrap(), 0).is_err(),
                 "{kind}"
             );
+        }
+    }
+
+    /// An entry's number is a number, as every 64-bit number of an
+    /// answer is: its digits in a string are refused.
+    #[test]
+    fn an_entrys_number_is_a_number_and_its_digits_are_refused() {
+        let history = |id: &str| {
+            format!(
+                r#"{{"data":{{"history":{{"edges":[{{"cursor":"c1","node":{{"id":{id},"kind":1,"unit":840,"peer":"bob","amount":5,"from":null,"to":"bob","received":5,"sent":5,"earned":0,"memo":"","time":7}}}}],"pageInfo":{{"hasNextPage":false,"hasPreviousPage":false,"startCursor":"c1","endCursor":"c1"}}}}}}}}"#
+            )
+        };
+        let read = |id: &str| history_of(&data(history(id).as_bytes()).unwrap(), 0);
+        assert_eq!(read("7").unwrap().edges[0].node.id, 7);
+        assert_eq!(
+            read("18446744073709551615").unwrap().edges[0].node.id,
+            u64::MAX
+        );
+        for bad in ["\"7\"", "7.0", "-7", "null", "\"\""] {
+            assert!(read(bad).is_err(), "{bad}");
         }
     }
 

@@ -137,8 +137,10 @@ pub mod kind {
 /// Something that was recorded for you.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Entry {
-    /// Its number, as digits: the same for everybody one record is about.
-    pub id: String,
+    /// Its number among your own entries: 1, 2, 3 in the order they
+    /// were recorded for you, with no gap. (The other person's entry of
+    /// the same favor has their own number, which need not be this one.)
+    pub id: u64,
     /// One of [`kind`], a number: 1 you recorded a favor `peer` showed
     /// you, 2 `peer` recorded a favor you showed them, 3 a favor between
     /// two others went by way of you, 4 you recorded that `peer` returned

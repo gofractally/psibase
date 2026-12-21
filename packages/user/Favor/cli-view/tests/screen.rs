@@ -411,7 +411,7 @@ fn tie(peer: &str, unit: u16, shown_to_you: u64, shown_by_you: u64) -> api::Tie 
 
 fn entry(id: u32, kind: u8, peer: &str, amount: u64, memo: &str) -> api::Entry {
     api::Entry {
-        id: id.to_string(),
+        id: u64::from(id),
         kind,
         unit: PSI,
         peer: peer.into(),
