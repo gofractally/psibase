@@ -945,3 +945,225 @@ mod mainnet_tests {
         assert_eq!(b.execution, u.execution);
     }
 }
+/// SEPOLIA, ON BOTH SIDES OF ITS GLOAS FORK (epoch 353,024, slot
+/// 11,296,768, the first slot of sync-committee period 1379), as its
+/// public nodes answered on 2026-12-21 and as the relayer made witnesses
+/// of the answers (`eth-relayer bootstrap`, `update`):
+///
+/// - `sepolia-before.json`: the update of period 1378, the last before
+///   the fork. Fulu's form, and Fulu's version in the domain.
+/// - `sepolia-after.json`: the update of period 1379, the first after
+///   it. Gloas's form, and Gloas's version in the domain. It is signed by
+///   the committee the one before names as next.
+/// - `sepolia-bootstrap.json`: the checkpoint of slot 11,843,168.
+///
+/// The signatures are those of Sepolia's sync committees and are checked.
+#[cfg(all(test, feature = "bls"))]
+mod sepolia_tests {
+    use super::*;
+    fn update(saved: &str) -> Update {
+        let Witness::Update(u) = serde_json::from_str(saved).unwrap() else {
+            panic!()
+        };
+        u
+    }
+    fn before() -> Update {
+        update(include_str!("../fixtures/sepolia-before.json"))
+    }
+    fn after() -> Update {
+        update(include_str!("../fixtures/sepolia-after.json"))
+    }
+    fn bootstrap() -> Bootstrap {
+        let saved = include_str!("../fixtures/sepolia-bootstrap.json");
+        let Witness::Bootstrap(b) = serde_json::from_str(saved).unwrap() else {
+            panic!()
+        };
+        b
+    }
+    const FORK: u64 = 353_024 * 32;
+
+    /// ONE SCHEDULE READS BOTH SIDES OF THE FORK, each in its own form and
+    /// with its own version in the signature's domain, and the committee
+    /// that signs after the fork is the one named before it.
+    ///
+    /// The faults this catches: Gloas's places in the beacon state and the
+    /// block body (735, 2946, 2856) being any others; the header built on
+    /// not being read where a header of 23 members has its facts; the
+    /// domain taking the version of the wrong side of the fork.
+    #[test]
+    fn saved_sepolia_updates_before_and_after_the_gloas_fork() {
+        let (before, after) = (before(), after());
+        assert_eq!(before.network, after.network);
+        assert_eq!(
+            before
+                .network
+                .forks
+                .iter()
+                .map(|f| (f.version.as_str(), f.layout))
+                .collect::<Vec<_>>(),
+            [
+                ("90000073", Layout::Deneb),
+                ("90000074", Layout::Electra),
+                ("90000075", Layout::Electra),
+                ("90000076", Layout::Gloas),
+            ]
+        );
+        assert_eq!(before.network.forks[3].epoch * 32, FORK);
+        assert!(before.signature_slot < FORK && FORK < after.finalized.slot);
+        assert_eq!(FORK / PERIOD, after.signature_slot / PERIOD);
+        assert!(matches!(before.execution, ExecutionProof::Payload(_)));
+        assert!(matches!(after.execution, ExecutionProof::BuiltOn(_)));
+        assert_eq!(
+            (before.finality_branch.len(), before.next_branch.len()),
+            (7, 6)
+        );
+        assert_eq!(
+            (after.finality_branch.len(), after.next_branch.len()),
+            (9, 11)
+        );
+        for witness in [&before, &after] {
+            let size = serde_json::to_vec(&Witness::Update(witness.clone()))
+                .unwrap()
+                .len();
+            assert!(size <= MAX_WITNESS, "{size}");
+        }
+        let b = before.check().unwrap();
+        let a = after.check().unwrap();
+        assert_eq!(a.network, b.network);
+        assert_eq!(Some(&a.committee), b.next_committee.as_ref());
+        assert!(a.next_committee.is_some() && a.next_committee != b.next_committee);
+        assert_eq!(
+            (b.finalized_slot, a.finalized_slot),
+            (11_290_112, 11_297_184)
+        );
+        // The execution blocks: the finalized block's own payload before
+        // the fork; after it, the block the finalized block builds on,
+        // read from its header of 23 members.
+        assert_eq!(b.execution.block_number, 11_849_735);
+        assert_eq!(a.execution.block_number, 11_856_686);
+        assert_eq!(
+            a.execution.block_hash,
+            "9a8acc058dffdb10c5a143b937608aff8eb8d61ae94771a95b319529dbe7543d"
+        );
+        let ExecutionProof::BuiltOn(built_on) = &after.execution else {
+            panic!()
+        };
+        assert_eq!(execution_header(&built_on.header).unwrap(), a.execution);
+    }
+    /// THE CHECKPOINT AFTER THE FORK: the committee is under the state at
+    /// Gloas's place (2945), and the block is the one the checkpoint's
+    /// beacon block builds on.
+    #[test]
+    fn saved_sepolia_gloas_checkpoint() {
+        let b = bootstrap();
+        assert!(b.header.slot > FORK);
+        assert_eq!(b.committee_branch.len(), 11);
+        let fact = b.check().unwrap();
+        assert_eq!(fact.slot, 11_843_168);
+        assert_eq!(fact.network, after().check().unwrap().network);
+        assert_eq!(fact.execution.block_number, 12_382_586);
+        assert_eq!(
+            fact.execution.block_hash,
+            "f0ec65113bd755dd9b78d37406a78ab7cf0af0b4db26045e6a62d1046e1eb012"
+        );
+    }
+    fn refused<T: std::fmt::Debug>(checked: Result<T>, why: &str) {
+        assert_eq!(checked.unwrap_err(), why);
+    }
+    /// GLOAS'S PROOFS ARE NOT READ AT THE OLD PLACES, NOR THE OLD ONES AT
+    /// GLOAS'S: with a schedule that gives a slot the layout of the other
+    /// side of the fork, every real proof is refused, and for its length
+    /// (no branch of one layout is as long as the other's).
+    #[test]
+    fn a_proof_is_not_read_at_the_places_of_another_fork() {
+        // Sepolia's schedule with its Gloas fork read as one more fork of
+        // Electra's layout: the same versions, so the signature is right.
+        let mut u = after();
+        u.network.forks[3].layout = Layout::Electra;
+        refused(u.check(), "Merkle branch length");
+        let mut b = bootstrap();
+        b.network.forks[3].layout = Layout::Electra;
+        refused(b.check(), "Merkle branch length");
+        // And the reverse: Fulu's fork read as Gloas's.
+        let mut u = before();
+        u.network.forks[2].layout = Layout::Gloas;
+        refused(u.check(), "Merkle branch length");
+    }
+    /// THE DOMAIN HAS THE VERSION OF THE SIGNATURE'S SIDE OF THE FORK, and
+    /// of no other fork of the schedule.
+    #[test]
+    fn the_signature_is_under_the_version_of_its_side_of_the_fork() {
+        // The version of the wrong side, on each side.
+        let mut u = after();
+        u.network.forks[3].version = "90000075".into();
+        refused(u.check(), "Invalid Ethereum BLS signature");
+        let mut u = before();
+        u.network.forks[2].version = "90000076".into();
+        refused(u.check(), "Invalid Ethereum BLS signature");
+        // The versions of the forks a signature is NOT of are not read.
+        let mut u = after();
+        for fork in &mut u.network.forks[..3] {
+            fork.version = "00000000".into();
+        }
+        u.check().unwrap();
+        let mut u = before();
+        u.network.forks[3].version = "00000000".into();
+        u.check().unwrap();
+    }
+    /// THE FACTS ARE THOSE OF THE HEADER THAT HASHES TO THE PROVEN HASH,
+    /// and of no other: another block's header (here the checkpoint's, a
+    /// real header of the same form) under this update's branch, or this
+    /// header with one byte of its state root changed, is refused.
+    #[test]
+    fn a_header_that_does_not_hash_to_the_proven_hash_is_refused() {
+        let other = bootstrap();
+        let ExecutionProof::BuiltOn(other) = other.execution else {
+            panic!()
+        };
+        let mut u = after();
+        let ExecutionProof::BuiltOn(proof) = &mut u.execution else {
+            panic!()
+        };
+        let own = std::mem::replace(&mut proof.header, other.header.clone());
+        execution_header(&other.header).unwrap();
+        refused(u.check(), "Merkle branch mismatch");
+
+        let ExecutionProof::BuiltOn(proof) = &mut u.execution else {
+            panic!()
+        };
+        let state_root = execution_header(&own).unwrap().state_root;
+        let mut changed = state_root.clone().into_bytes();
+        changed[0] = if changed[0] == b'0' { b'1' } else { b'0' };
+        proof.header = own.replace(&state_root, std::str::from_utf8(&changed).unwrap());
+        assert_ne!(proof.header, own);
+        assert_ne!(
+            execution_header(&proof.header).unwrap().state_root,
+            state_root
+        );
+        refused(u.check(), "Merkle branch mismatch");
+
+        // (Put back, it is taken.)
+        let ExecutionProof::BuiltOn(proof) = &mut u.execution else {
+            panic!()
+        };
+        proof.header = own;
+        u.check().unwrap();
+    }
+    /// EACH FORM ONLY ON ITS SIDE OF THE FORK, with real proofs: a real
+    /// header built on, given for a slot before the fork, and a real
+    /// payload header given for a slot after it, are refused for their
+    /// form, before any branch is looked at.
+    #[test]
+    fn the_form_of_the_other_side_of_the_fork_is_refused() {
+        let (mut b, mut a) = (before(), after());
+        std::mem::swap(&mut b.execution, &mut a.execution);
+        refused(
+            b.check(),
+            "Before Gloas the execution proof is the payload header",
+        );
+        refused(
+            a.check(),
+            "A Gloas slot has no execution payload header: prove the header it builds on",
+        );
+    }
+}
