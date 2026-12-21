@@ -1235,12 +1235,13 @@ const madeFor = (name: string): Uint8Array | undefined => {
  * come back; what was typed on the first screen is in it, and the sign-in
  * carries on from where the passkey was asked for.
  */
-const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
+const signIn = async (back?: Returned & { resume: { kind: "signin" } }, method: "login" | "import" = "login") => {
     setNotice();
     let unlocked: Unlocked | undefined;
     try {
         const start = back ? { name: back.resume.name } : await readStart();
         if (!start) return;
+        if (method === "import") return takeOverWith(start.name, "import");
         if (back) $<HTMLInputElement>("start-name").value = start.name;
         wanted = start;
         const name = start.name;
@@ -1876,11 +1877,14 @@ const start = async () => {
         chooseOtherWay(false);
         void signIn();
     });
-    // "Other options": the same log-in, for the same name, with the account's secret key in place of its passkey.
-    // The key is asked for on the vault's page (passkey.ts `chooseOtherWay`); nothing of it is typed here.
+    // Only the vault asks for a secret key. Signing keys use the separate account import flow.
     $("start-other").addEventListener("click", () => {
         chooseOtherWay();
         void signIn();
+    });
+    $("start-import").addEventListener("click", () => {
+        chooseOtherWay(false);
+        void signIn(undefined, "import");
     });
 
     // Find where the app is served today before doing anything for it. A
