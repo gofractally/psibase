@@ -14,7 +14,34 @@
 import { type KeyboardEvent, type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
 
 import { type Did, type Knob, atRest, did, drawnAt, wanted } from "./knob";
-import { type Drawn, type Frame, type Reach, RADIUS, arc, bar, beyond, frameOf, halfOf, keyed, point, pulledAlong, pulledRound, reach, ring, room, sideOf, stepOf, turn, turnOf, written } from "./draw";
+import {
+    type Drawn,
+    type Frame,
+    type Reach,
+    type Span,
+    HEAD,
+    RADIUS,
+    arc,
+    bar,
+    beyond,
+    frameOf,
+    halfOf,
+    keyed,
+    moveOf,
+    moved,
+    point,
+    pulledAlong,
+    pulledRound,
+    reach,
+    ring,
+    room,
+    sideOf,
+    standsAt,
+    stepOf,
+    turn,
+    turnOf,
+    written,
+} from "./draw";
 
 /** A unit as it is written after an amount (`USD`, `XAU`, `HOUR`), and how many decimal places its smallest step is. */
 export type UnitShown = { letters: string; places: number };
@@ -30,6 +57,11 @@ export type TieProps = {
     onSet: (amount: bigint) => void;
     /** The knob was pressed, not pulled: ask for the exact amount. */
     onExact: () => void;
+    /**
+     * Say it in a few words (a square among many, under a heading that names the unit): what stands, and no more.
+     * The person's own screen says the rest.
+     */
+    brief?: boolean;
 };
 
 const pct = (share: number) => `${(share * 100).toFixed(3)}%`;
@@ -96,6 +128,37 @@ export function Asked({ who, unit, tie, want }: { who: string; unit: UnitShown; 
                     · <b>{written(out, unit.places)}</b> would stand beyond it; no room for more until it comes back
                 </>
             )}
+        </>
+    );
+}
+
+/** How things stand, in a few words: the amount alone, under a heading that names its unit. */
+export function StandsBrief({ unit, tie }: { unit: UnitShown; tie: Drawn }) {
+    const out = beyond(tie);
+    if (tie.shownToYou > 0n)
+        return (
+            <>
+                shown you <b>{written(tie.shownToYou, unit.places)}</b>
+                {out.theirs > 0n && <> · no room for more</>}
+            </>
+        );
+    if (tie.shownByYou > 0n)
+        return (
+            <>
+                you showed <b>{written(tie.shownByYou, unit.places)}</b>
+                {out.yours > 0n && <> · no room for more</>}
+            </>
+        );
+    return <>even</>;
+}
+
+/** The same while a change waits for Set. */
+export function AskedBrief({ unit, want }: { unit: UnitShown; want: bigint }) {
+    return want === 0n ? (
+        <>end your good will?</>
+    ) : (
+        <>
+            extend <b>{written(want, unit.places)}</b>?
         </>
     );
 }
@@ -201,7 +264,17 @@ function Under({ props, knob }: { props: TieProps; knob: KnobOf }) {
     return (
         <>
             <div className="fd-words" data-testid="tie-words">
-                {knob.waits ? <Asked who={props.who} unit={props.unit} tie={props.tie} want={knob.yours} /> : <Stands who={props.who} unit={props.unit} tie={props.tie} />}
+                {props.brief ? (
+                    knob.waits ? (
+                        <AskedBrief unit={props.unit} want={knob.yours} />
+                    ) : (
+                        <StandsBrief unit={props.unit} tie={props.tie} />
+                    )
+                ) : knob.waits ? (
+                    <Asked who={props.who} unit={props.unit} tie={props.tie} want={knob.yours} />
+                ) : (
+                    <Stands who={props.who} unit={props.unit} tie={props.tie} />
+                )}
                 {props.pending && <span className="fd-pending"> · waiting for the chain</span>}
             </div>
             {knob.asking && (
@@ -247,6 +320,7 @@ export function TieBar(props: TieProps & { face?: ReactNode; me?: ReactNode; oth
             data-testid="tie-bar"
             data-side={b.side}
             data-yours={knob.yours.toString()}
+            data-span={f.span.toString()}
             data-wait={knob.want === null ? "0" : "1"}
         >
             <div className="fd-barline">
@@ -298,8 +372,9 @@ export function TieBar(props: TieProps & { face?: ReactNode; me?: ReactNode; oth
  * The ring: a square a person. `half`: what half the ring stands for, the largest side among your ties of this
  * unit (draw.ts `halfOf`), so that how far round a side goes says how much good will it is beside the others,
  * and how much of it is filled says how much is used. `letter`: what stands in the middle (their face's letter).
+ * `onOpen`: the name under the ring is then the way to the person's own screen.
  */
-export function TieRing(props: TieProps & { half: bigint; letter?: string }) {
+export function TieRing(props: TieProps & { half: bigint; letter?: string; onOpen?: () => void }) {
     const { who, unit, tie, pending } = props;
     const svg = useRef<SVGSVGElement>(null);
     const grab = useRef<SVGGElement>(null);
@@ -414,10 +489,74 @@ export function TieRing(props: TieProps & { half: bigint; letter?: string }) {
                 </g>
             </svg>
             <div className="fd-name">
-                <b>{who}</b>
-                <span className="fd-unit">{unit.letters}</span>
+                {props.onOpen ? (
+                    <button type="button" className="fd-open" data-testid="tie-open" onClick={props.onOpen}>
+                        <b>{who}</b>
+                        <span aria-hidden> ›</span>
+                    </button>
+                ) : (
+                    <b>{who}</b>
+                )}
+                {!props.brief && <span className="fd-unit">{unit.letters}</span>}
             </div>
             <Under props={props} knob={knob} />
+        </div>
+    );
+}
+
+/**
+ * WHAT A FAVOR WOULD DO TO A TIE, drawn before it is recorded: the same lane, with what stands as it would be.
+ * `by`: how far what stands would move (below zero: toward their side). What stays is filled; what would be added
+ * is filled and set apart by a gap; what would be taken away is left hollow. The amount rides over the part that
+ * moves, and the words under it say how things would stand. No knob: nothing is set or recorded from here.
+ */
+export function TieMove({ who, unit, tie, by, face, me }: { who: string; unit: UnitShown; tie: Drawn; by: bigint; face?: ReactNode; me?: ReactNode }) {
+    const then = moved(tie, by);
+    // One lane for before and after: it reaches as far as either does.
+    const before = reach(tie);
+    const after = reach(then);
+    const left = before.theirs > after.theirs ? before.theirs : after.theirs;
+    const right = before.yours > after.yours ? before.yours : after.yours;
+    const f = frameOf([{ theirs: left, yours: right }], hundred(unit));
+    const whole = Number(left + right);
+    /** A place on the lane as a share of the track (0: the end of their side). */
+    const at = (x: bigint) => (whole === 0 ? 0 : Number(x + left) / whole);
+    const m = moveOf(standsAt(tie), standsAt(then));
+    // A part is held at its end nearer even: one too thin to see is drawn at a least width (tie-drawn.css), and grows away from even.
+    const part = (s: Span | null, kind: "stays" | "goes" | "comes") =>
+        s && (
+            <div
+                className={`fd-seg fd-${kind} fd-${s.to > 0n ? "you" : "them"}`}
+                data-testid={`move-${kind}`}
+                style={s.to > 0n ? { left: pct(at(s.from)), width: pct(at(s.to) - at(s.from)) } : { right: pct(1 - at(s.to)), width: pct(at(s.to) - at(s.from)) }}
+            />
+        );
+    const from = standsAt(tie) < standsAt(then) ? standsAt(tie) : standsAt(then);
+    const to = standsAt(tie) < standsAt(then) ? standsAt(then) : standsAt(tie);
+    const track = { left: 0, width: (whole === 0 ? 0 : whole / Number(f.span)) * (1 - HEAD) };
+    return (
+        <div className="fd-tie fd-move" data-testid="tie-move" data-now={standsAt(tie).toString()} data-then={standsAt(then).toString()}>
+            <div className="fd-barline">
+                {face}
+                <div className="fd-lane">
+                    <div className="fd-track" style={{ left: pct(track.left), width: pct(track.width) }}>
+                        {part(m.stays, "stays")}
+                        {part(m.goes, "goes")}
+                        {part(m.comes, "comes")}
+                    </div>
+                    <div className="fd-zero" style={{ left: pct(at(0n) * track.width) }} />
+                    {by !== 0n && (
+                        <output className="fd-tip fd-moves" style={{ left: pct(((at(from) + at(to)) / 2) * track.width) }}>
+                            {amount(by < 0n ? -by : by, unit)}
+                        </output>
+                    )}
+                </div>
+                {me}
+            </div>
+            <div className="fd-words" data-testid="tie-words">
+                {by === 0n ? "as it stands: " : "after it: "}
+                <Stands who={who} unit={unit} tie={then} />
+            </div>
         </div>
     );
 }
