@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-landing.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>
-//   EX_ONLY=root,early,fits,name,card,docs,chart,parts,scheme,nobody,review   (only these parts, by name)
+//   EX_ONLY=root,early,fits,day,name,card,docs,chart,parts,scheme,nobody,review   (only these parts, by name)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -21,6 +21,13 @@
 //     every page of the docs: the page does not scroll sideways, no panel, table or drawing reaches past the window,
 //     and nothing of the landing page or the docs is cut off at the edge of the box it is in;
 //     and A DRAWING IS LEGIBLE: its words are drawn at 10 px or more and none of them is outside its canvas;
+//     (the landing page and the list of all markets twice: as the mock opens, and as a network draws them today)
+//   - "day": WHERE NOTHING ANSWERS A MARKET'S 24 HOURS OR KEEPS A STAR (a network today: the mock's ?flags=network)
+//     a card says its day's change beside the price, clear of it, in the colour of its way, and its day's volume
+//     whole, with no line, no star and no room kept for one; the list has the day's two columns (on a narrow window
+//     the change under the price, once), every row inside the window, no Favourites, and the new markets' tile alone;
+//     a tile above the list is named where it is seen, and in its rows nothing lies on anything else, there and as
+//     the mock opens;
 //   - "name": ONE PRESS on the exchange's name leads to the landing page from a market, from the list of all markets,
 //     from the docs' contents and from a page of the docs; the browser's Back returns and Forward leads there again;
 //   - "card": a card of the top markets opens its market, and Back returns to the landing page;
@@ -179,7 +186,8 @@ async function walk(engine, [width, height], device) {
             check("the landing page is there, whole", LANDING.test(await placeOf(page)) && (await page.evaluate((ids) => ids.every((id) => document.getElementById(id)?.getClientRects().length), SECTIONS)), await placeOf(page));
             const s = await page.evaluate(() => {
                 const box = document.querySelector("#landing #markets #groups"), r = box?.getBoundingClientRect(), way = document.querySelector("#trade"); // prettier-ignore
-                const seen = (e) => { const b = e.getBoundingClientRect(); return b.width > 20 && b.left < r.right && b.top < r.bottom && b.bottom > r.top; }; // prettier-ignore
+                // (an outline that is SEEN as one: as wide and as high as a card may be, inside the box)
+                const seen = (e) => { const b = e.getBoundingClientRect(); return b.width > 200 && b.height > 150 && b.left < r.right && b.top < r.bottom && b.bottom > r.top; }; // prettier-ignore
                 return {
                     busy: box?.getAttribute("aria-busy") ?? null, high: r ? Math.round(r.height) : 0, outlines: box ? [...box.children].filter(seen).length : 0,
                     cards: document.querySelectorAll("#landing .card").length, said: /no markets/i.test(document.body.innerText),
@@ -197,10 +205,12 @@ async function walk(engine, [width, height], device) {
         }
 
         if (part("fits")) {
-            const places = [["the landing page", ""], ["the list of all markets", "#markets"], ["the markets as a list", "#markets&list"], ["the docs' contents", "#docs"], ...docs.map((d) => [`"${d.title}"`, "#doc=" + d.name])]; // prettier-ignore
-            for (const [name, place] of places) {
+            // (the three places of the markets twice: as the mock opens, and as a network draws them today, `flags=network`)
+            const DAY = "flags=network";
+            const places = [["the landing page", ""], ["the list of all markets", "#markets"], ["the markets as a list", "#markets&list"], ["the landing page, the markets by their day", "", DAY], ["the list of all markets by their day", "#markets", DAY], ["the markets as a list by their day", "#markets&list", DAY], ["the docs' contents", "#docs"], ...docs.map((d) => [`"${d.title}"`, "#doc=" + d.name])]; // prettier-ignore
+            for (const [name, place, query = ""] of places) {
                 at("fits: " + name);
-                await open(page, "", place);
+                await open(page, query, place);
                 // (every answer of the page's questions that folds is opened, and every table of a chart)
                 await page.evaluate(() => document.querySelectorAll("#app details").forEach((d) => (d.open = true)));
                 const m = await measure(page);
@@ -209,6 +219,86 @@ async function walk(engine, [width, height], device) {
                 check("no word of a drawing is outside its canvas", m.out.length === 0, m.out.slice(0, 4).join("; "));
                 if (place.startsWith("#doc=")) check("it has a drawing", m.drawings > 0);
             }
+        }
+
+        if (part("day")) {
+            // WHERE NOTHING ANSWERS A MARKET'S 24 HOURS OR KEEPS A STAR (a network today: the mock's flags=network)
+            at("day: the cards");
+            await open(page, "flags=network");
+            await page.waitForSelector("#landing #markets .card", { timeout: 5000 }).catch(() => {});
+            const cards = await page.evaluate(() =>
+                // (the cards that are SEEN: a narrow window has the first shelves of them)
+                [...document.querySelectorAll("#landing #markets .card")].filter((c) => c.getClientRects().length).map((c) => {
+                    const box = c.getBoundingClientRect(), r = (s) => c.querySelector(s)?.getBoundingClientRect(), price = r(".px > b"), unit = r(".px > em"), day = r(".day"), vol = c.querySelector(".stat[data-day=volume] b"), acts = r(".acts"), stats = r(".stats"); // prettier-ignore
+                    return {
+                        id: c.getAttribute("data-mk"), word: c.querySelector(".day small")?.textContent, figure: c.querySelector(".day b")?.textContent ?? "",
+                        // (the day's change beside the price, clear of it and inside the card; the volume whole)
+                        clear: !!price && !!unit && !!day && day.width > 0 && unit.right <= day.left + 0.5 && day.right <= box.right + 0.5 && Math.abs(day.bottom - price.bottom) < 12,
+                        whole: !!vol && vol.scrollWidth <= vol.clientWidth + 1, volume: vol?.textContent ?? "",
+                        // (no room is kept for a line: the figures stand right under the price)
+                        gap: price && stats ? Math.round(stats.top - price.bottom) : -1, under: !!acts && !!stats && acts.top >= stats.bottom - 0.5,
+                        none: c.querySelectorAll(".sparkbox, .spark, .star, .chg").length, colour: getComputedStyle(c.querySelector(".day b") ?? c).color, ink: getComputedStyle(c.querySelector(".px > b") ?? c).color,
+                    };
+                }),
+            );
+            check("the cards are there", cards.length >= 4, String(cards.length));
+            // (up and down are said by the arrow and the sign, and by a colour as well: one for each way, neither the price's)
+            const ups = new Set(cards.filter((c) => c.figure.startsWith("▲")).map((c) => c.colour)), downs = new Set(cards.filter((c) => c.figure.startsWith("▼")).map((c) => c.colour)); // prettier-ignore
+            check("a change up is of one colour and a change down of another, neither the colour of the price", ups.size === 1 && downs.size === 1 && [...ups][0] !== [...downs][0] && cards.every((c) => c.colour !== c.ink), JSON.stringify([[...ups], [...downs], cards[0]?.ink]));
+            for (const c of cards) {
+                where = `${tag} [day: the card of market ${c.id}]`;
+                check("it says its day's change, an arrow and a sign with it", c.word === "Today" && /^(▲ \+|▼ -)\d+\.\d\d%$/.test(c.figure), JSON.stringify([c.word, c.figure]));
+                check("the change stands beside the price, clear of it and inside the card", c.clear, JSON.stringify(c));
+                check("the day's volume is written whole, short as the pool beside it", c.whole && /^[\d.,]+[KMB]? \S/.test(c.volume), c.volume);
+                check("no line, no star and no place kept for one", c.none === 0 && c.gap >= 0 && c.gap < 30 && c.under, JSON.stringify([c.none, c.gap, c.under]));
+            }
+            // THE TILES above the list of all markets, as the mock opens and by the day: a tile is named, and in a row
+            // the name, the figure and the change stand clear of each other inside the row
+            for (const [name, query] of [["as the mock opens", ""], ["by the day", "flags=network"]]) {
+                at("day: the tiles " + name);
+                await open(page, query, "#markets");
+                await page.waitForSelector("#tiles .trow", { timeout: 5000 }).catch(() => {});
+                const tiles = await page.evaluate(() => {
+                    const seen = (e) => !!e && e.getClientRects().length > 0, text = (e) => e?.textContent.replace(/\s+/g, " ").trim() ?? ""; // prettier-ignore
+                    return [...document.querySelectorAll("#tiles .tile")].filter(seen).map((t) => {
+                        const head = t.querySelector(".phead h2"), picked = document.querySelector("#tilepick button[aria-pressed=true]"); // prettier-ignore
+                        const rows = [...t.querySelectorAll(".trow")].map((row) => {
+                            const box = row.getBoundingClientRect(), parts = [...row.children].map((c) => c.getBoundingClientRect()); // prettier-ignore
+                            const figure = row.querySelector(".val");
+                            return { id: row.getAttribute("data-mk"), parts: parts.length, clear: parts.every((p, i) => p.width > 0 && p.left >= box.left - 0.5 && p.right <= box.right + 0.5 && (i === 0 || parts[i - 1].right <= p.left + 0.5)), whole: !!figure && figure.scrollWidth <= figure.clientWidth + 1 };
+                        });
+                        return { tile: t.getAttribute("data-tile"), named: seen(head) ? text(head) : seen(picked) ? text(picked) : "", rows };
+                    });
+                });
+                check("a tile is there", tiles.length >= 1, String(tiles.length));
+                for (const t of tiles) {
+                    check(`the tile "${t.tile}" is named where a person sees it`, t.named === { movers: "Top movers", traded: "Most traded", fresh: "New" }[t.tile], JSON.stringify(t.named));
+                    const bad = t.rows.filter((r) => r.parts !== 3 || !r.clear || !r.whole);
+                    check(`in the rows of "${t.tile}" the name, the figure and the change stand clear of each other, the figure whole`, t.rows.length > 0 && bad.length === 0, JSON.stringify(bad.slice(0, 2)));
+                }
+            }
+            at("day: the list");
+            await open(page, "flags=network", "#markets&list");
+            await page.waitForSelector("#mklist tr[data-mk]", { timeout: 5000 }).catch(() => {});
+            const list = await page.evaluate(() => {
+                const seen = (e) => e.getClientRects().length > 0, text = (e) => e.textContent.replace(/\s+/g, " ").trim(); // prettier-ignore
+                const rows = [...document.querySelectorAll("#mklist tr[data-mk]")].slice(0, 6).map((row) => {
+                    // (what of the row's day is SEEN: on a narrow window the change stands under the price)
+                    const cells = [...row.querySelectorAll("td")].filter(seen), changes = [...row.querySelectorAll("td[data-day=change] b, td.pr .show-n b")].filter(seen); // prettier-ignore
+                    return { id: row.getAttribute("data-mk"), changes: changes.map(text), inside: cells.every((c) => { const r = c.getBoundingClientRect(); return r.left >= -0.5 && r.right <= innerWidth + 0.5; }), price: (() => { const p = row.querySelector("td.pr > span"); return !!p && p.scrollWidth <= p.clientWidth + 1 && p.getBoundingClientRect().right <= innerWidth + 0.5; })() };
+                });
+                return { heads: [...document.querySelectorAll("#mklist thead th")].filter(seen).map(text).filter(Boolean), rows, none: document.querySelectorAll("#allmarkets .spark, #allmarkets .star, #allmarkets .chg").length, tabs: [...document.querySelectorAll("#hometabs button")].map(text), tiles: [...document.querySelectorAll("#tiles .tile")].filter(seen).map((t) => t.getAttribute("data-tile")) };
+            });
+            const narrow = width <= 700;
+            check("its columns are the market, the price and (on a wide window) the day's change and volume, the pool and the fee", JSON.stringify(list.heads) === JSON.stringify(narrow ? ["Market", "Price"] : ["#", "Market", "Price", "Today", "Volume", "Pool", "Fee"]), JSON.stringify(list.heads));
+            check("no line, no star, no change of 24 hours, no Favourites; the tiles are the new markets alone", list.none === 0 && !list.tabs.some((t) => /Favourites/.test(t)) && JSON.stringify(list.tiles) === '["fresh"]', JSON.stringify([list.none, list.tabs, list.tiles]));
+            check("the rows are there", list.rows.length >= 4, String(list.rows.length));
+            for (const r of list.rows) {
+                where = `${tag} [day: the row of market ${r.id}]`;
+                check("its day's change is seen once, an arrow and a sign with it", r.changes.length === 1 && /^(▲ \+|▼ -)\d+\.\d\d%$/.test(r.changes[0]), JSON.stringify(r.changes));
+                check("the row is inside the window and its price is whole", r.inside && r.price, JSON.stringify(r));
+            }
+            await open(page);
         }
 
         if (part("name")) {

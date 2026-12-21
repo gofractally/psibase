@@ -4,10 +4,10 @@
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { LendingMarket, Level, MarginMarket, Market, Order, OrderExtra, Quantity, Stamp } from "../hooks";
-import { about, clock, fixed, pct, shortStamp, trim, units } from "../lib/num";
+import { about, clock, fixed, pct, trim, units } from "../lib/num";
 import { levelBase } from "../lib/pool";
 import { useLive, useNarrow, useSize } from "../lib/use";
-import { FORCED_COVER, marketsAlike, prices, tokenLabel, usePage } from "../view";
+import { DAY, FORCED_COVER, dayChange, dayOf, daySince, dayVolume, marketsAlike, prices, tokenLabel, usePage } from "../view";
 import { Pair, Tok } from "./token";
 import { Brand } from "./top";
 import { DepthChart, PoolChart, PriceChart, ZOOMS, zoomName, zoomStep } from "./charts";
@@ -21,11 +21,8 @@ export function Strip({ market, stamp, punit }: { market: Market; stamp: Stamp |
     const [picking, setPicking] = useState(false);
     // (two markets of the menu that read alike are each written with its handles: the page's one rule, `marketsAlike`)
     const alike = marketsAlike(page.markets);
-    // since the service's day began (00:00 UTC, said in the device's time): the last price against the last one before it, and the day's candle
-    const day = market.day, was = market.prev_close ? px.ratio(market.prev_close) : 0, clockNow = page.hooks.now(); // prettier-ignore
-    const since = day?.start ?? clockNow - (clockNow % 86400);
-    const change = market.last && was ? Math.round((px.last / was - 1) * 1e6) : 0, up = change >= 0; // prettier-ignore
-    const high = day ? px.ratio(day.high) : null, low = day ? px.ratio(day.low) : null, volume = day ? units(day.base, px.bp) : 0; // prettier-ignore
+    // THE MARKET'S DAY (view.ts `dayOf`: the one source of it, which the markets' cards and list say it from as well)
+    const day = dayOf(market), up = day.up; // prettier-ignore
     const size = 2 * (punit ? units(market.pool.base, px.bp) : units(market.pool.quote, px.qp));
     // (the strip's height is told to the page's rows: ex.css `--strip`. Long names make it two lines high, and the
     // panes under it are sized so that they end at the window's edge)
@@ -50,10 +47,10 @@ export function Strip({ market, stamp, punit }: { market: Market; stamp: Stamp |
                 <span className="car" />
             </button>
             <div id="last" className={up ? "up" : "down"}>{px.shown}</div>
-            <div className="stat" id="today" title={"Since " + shortStamp(since)}><small>Today</small><b id="chg" className={up ? "up" : "down"}>{(up ? "▲ +" : "▼ ") + (change / 1e4).toFixed(2) + "%"}</b></div>
-            <div className="stat wideonly"><small>High</small><b id="hi">{high === null ? "—" : px.text(high)}</b></div>
-            <div className="stat wideonly"><small>Low</small><b id="lo">{low === null ? "—" : px.text(low)}</b></div>
-            <div className="stat wideonly"><small>Volume</small><b id="vol">{about(volume, px.bp, 2)} <Tok t={market.base} m={market} /></b></div>
+            <div className="stat" id="today" title={daySince(day, page.hooks.now())}><small>{DAY.change}</small><b id="chg" className={up ? "up" : "down"}>{dayChange(day)}</b></div>
+            <div className="stat wideonly"><small>{DAY.high}</small><b id="hi">{day.high === null ? "—" : px.text(day.high)}</b></div>
+            <div className="stat wideonly"><small>{DAY.low}</small><b id="lo">{day.low === null ? "—" : px.text(day.low)}</b></div>
+            <div className="stat wideonly"><small>{DAY.volume}</small><b id="vol">{dayVolume(day, market)} <Tok t={market.base} m={market} /></b></div>
             <div className="stat wideonly"><small>Pool</small><b id="poolstat">{about(size, punit ? px.bp : px.qp, punit ? 2 : 0)} <Tok t={punit ? market.base : market.quote} m={market} /></b></div>
             <div className="stat"><small>Fee</small><b id="feestat">{pct(market.fee_ppm)}</b></div>
             <div id="live">

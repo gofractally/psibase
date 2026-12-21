@@ -2,6 +2,11 @@
 // the top ones (`TopMarkets`), and "All markets" every one (`MarketsHome`: tiles of the movers, the most traded and
 // the new; tabs, a search, stars; the cards or one sortable list).
 //
+// WHERE NOTHING ANSWERS A MARKET'S 24 HOURS OR KEEPS A STAR (lib/markets.ts `has24h`, `home.favourites`: a network
+// today; the mock's ?flags=network) a card and a row say the market's DAY, the change and the volume, from the
+// source and in the words of the market's strip (view.ts `dayOf`, `DAY`), which the list of markets itself answers.
+// Nothing of the 24 hours, of the 7 days, of a count of trades or of a star is drawn there, and nothing in its place.
+//
 // Every figure is one the exchange has (lib/markets.ts says which, and what "top" is). Up and down are said by an
 // arrow and a sign as well as by colour. Nothing here asks again on a clock: the list and its figures are live
 // queries, answered again when a trade moves them. A token and a market are named as everywhere on the page
@@ -9,12 +14,12 @@
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import type { MarketId, Side, Stamp } from "../hooks";
-import { type Favs, type Group, type Row, type SortKey, type Trend, changeText, groups, home, inTab, matches, oneQuote, quoteTokens, rowsOf, short, sorted, tiles, top, trendOf } from "../lib/markets"; // prettier-ignore
+import { type Favs, type Group, type Row, type SortKey, type Trend, changeText, groups, has24h, home, inTab, matches, oneQuote, quoteTokens, rowsOf, short, sorted, tiles, top, trendOf } from "../lib/markets"; // prettier-ignore
 import { pct } from "../lib/num";
 import { type HomeView, readHome, writeHome } from "../lib/place";
 import { useLive, useSize } from "../lib/use";
 import "../markets.css";
-import { marketsAlike, prices, tokenLabel, usePage } from "../view";
+import { DAY, type Day, dayChange, daySince, dayVolume, marketsAlike, prices, tokenLabel, usePage } from "../view";
 import { Pair, Tok } from "./token";
 
 // ------------------------------------------------------------ small parts
@@ -73,19 +78,36 @@ export type Go = (market: MarketId, side: Side | null) => void;
 function Name({ row, alike, why }: { row: Row; alike: Set<MarketId>; why?: string }) {
     return <span className="ttl"><b><Pair m={row.market} full={alike.has(row.market.id)} /></b>{why && <small><span className="tag mine">{why}</span></small>}</span>; // prettier-ignore
 }
-/** What a card says of a market under its name: the price, the change, the line, what was traded, the pool, the fee. */
+/** The day's change, in the words and the figure of the market's strip (view.ts `dayOf`). */
+const DayChange = ({ day }: { day: Day }) => <b className={day.up ? "up" : "down"}>{dayChange(day)}</b>;
+/**
+ * The day's volume, the strip's figure (view.ts `dayOf`) WRITTEN SHORT as a card and a row write an amount (9.63M
+ * where the strip has 9,631,388.48): the strip's own writing of it is under the pointer.
+ */
+function DayVolume({ row, as: As }: { row: Row; as: "b" | "td" }) {
+    const { markets } = usePage(), m = row.market, token = tokenLabel(m.base, markets, m); // prettier-ignore
+    const said = <>{short(row.day.volume, m.base.precision)} {As === "td" ? <em>{token}</em> : token}</>; // prettier-ignore
+    return As === "td" ? <td className="hide-n" data-day="volume" title={`${dayVolume(row.day, m)} ${token}`}>{said}</td> : <b title={`${dayVolume(row.day, m)} ${token}`}>{said}</b>;
+}
+/**
+ * What a card says of a market under its name: the price, the change, the line, what was traded, the pool, the fee.
+ * WHERE NOTHING ANSWERS THE 24 HOURS (`has24h`), the change and the volume are the market's day, as its strip says
+ * it, and no line is drawn: the card has no place for one.
+ */
 function Figures({ row }: { row: Row }) {
-    const { markets } = usePage(), m = row.market, unit = tokenLabel(m.quote, markets, m), qp = m.quote.precision; // prettier-ignore
+    const { markets, hooks } = usePage(), m = row.market, unit = tokenLabel(m.quote, markets, m), qp = m.quote.precision, all = has24h(); // prettier-ignore
     return (
         <>
             <span className="px">
                 <b>{prices(m).text(row.price)}</b>
                 <em>{unit}</em>
-                <span className="day"><Chg value={row.change} /><small>24h</small></span>
+                {all ? <span className="day"><Chg value={row.change} /><small>24h</small></span>
+                    : <span className="day" title={daySince(row.day, hooks.now())}><DayChange day={row.day} /><small>{DAY.change}</small></span>}
             </span>
-            <span className="sparkbox"><Spark line={row.line} trend={row.trend} />{!row.traded && <i>No trades yet</i>}</span>
+            {all && <span className="sparkbox"><Spark line={row.line} trend={row.trend} />{!row.traded && <i>No trades yet</i>}</span>}
             <span className="stats">
-                <span className="stat"><small>Volume 24h</small><b>{row.volume === null || !row.traded ? "—" : `${short(row.volume, qp)} ${unit}`}</b></span>
+                {all ? <span className="stat"><small>Volume 24h</small><b>{row.volume === null || !row.traded ? "—" : `${short(row.volume, qp)} ${unit}`}</b></span>
+                    : <span className="stat" data-day="volume"><small>{DAY.volume}</small><DayVolume row={row} as="b" /></span>}
                 <span className="stat"><small>Pool</small><b>{short(row.pool, qp)} {unit}</b></span>
                 <span className="stat"><small>Fee</small><b>{pct(m.fee_ppm)}</b></span>
             </span>
@@ -169,10 +191,12 @@ export function TopMarkets({ favs, go, most = 8 }: { favs: Favs; go: Go; most?: 
 }
 
 // ------------------------------------------------------------------- list
-const COLS: [SortKey, string, string][] = [["name", "Market", "nm"], ["price", "Price", ""], ["change", "24h", "hide-n"], ["week", "7d", "hide-n"], ["volume", "Volume 24h", "hide-n"], ["trades", "Trades", "hide-n"], ["pool", "Pool", "hide-n"], ["fee", "Fee", "hide-n"]]; // prettier-ignore
+const COLS: [SortKey, string, string][] = [["name", "Market", "nm"], ["price", "Price", "pr"], ["change", "24h", "hide-n"], ["week", "7d", "hide-n"], ["volume", "Volume 24h", "hide-n"], ["trades", "Trades", "hide-n"], ["pool", "Pool", "hide-n"], ["fee", "Fee", "hide-n"]]; // prettier-ignore
+/** The columns where nothing answers the 24 hours: the change and the volume are the day's, in the strip's words; none of the 7 days or of the trades. */
+const DAY_COLS: [SortKey, string, string][] = COLS.filter(([key]) => key !== "week" && key !== "trades").map(([key, text, cls]) => [key, key === "change" ? DAY.change : key === "volume" ? DAY.volume : text, cls]);
 export type Sort = { key: SortKey; down: boolean };
 function List({ rows, favs, go, trade, sort, setSort }: { rows: Row[]; favs: Favs; go: Go; trade: Go; sort: Sort; setSort: (s: Sort) => void }) {
-    const { markets } = usePage(), alike = useMemo(() => marketsAlike(markets), [markets]); // prettier-ignore
+    const { markets } = usePage(), alike = useMemo(() => marketsAlike(markets), [markets]), all = has24h(); // prettier-ignore
     const press = (key: SortKey) => setSort(sort.key === key ? { key, down: !sort.down } : { key, down: key !== "name" });
     return (
         <section className="panel" id="mklist">
@@ -181,12 +205,12 @@ function List({ rows, favs, go, trade, sort, setSort }: { rows: Row[]; favs: Fav
                     <tr>
                         {home.favourites && <th className="st" />}
                         <th className="rk hide-n" aria-sort={sort.key === "top" ? "descending" : "none"}><button onClick={() => setSort({ key: "top", down: true })} aria-label="Top first">#</button></th>
-                        {COLS.map(([key, text, cls]) => (
+                        {(all ? COLS : DAY_COLS).map(([key, text, cls]) => (
                             <th key={key} className={cls} aria-sort={sort.key === key ? (sort.down ? "descending" : "ascending") : "none"}>
                                 <button data-sort={key} onClick={() => press(key)}>{text}<Arrow trend={sort.key !== key ? "none" : sort.down ? "down" : "up"} /></button>
                             </th>
                         ))}
-                        <th className="sp">Last 24h</th>
+                        {all && <th className="sp">Last 24h</th>}
                         <th className="hide-n" />
                     </tr>
                 </thead>
@@ -200,14 +224,15 @@ function List({ rows, favs, go, trade, sort, setSort }: { rows: Row[]; favs: Fav
                                 <td className="nm">
                                     <button className="mkname" onClick={(e) => { e.stopPropagation(); go(m.id, null); }}><Name row={r} alike={alike} why={why} /></button>
                                 </td>
-                                <td className="pr"><span>{prices(m).text(r.price)} <em>{unit}</em></span><span className="show-n"><Chg value={r.change} /></span></td>
-                                <td className="hide-n"><Chg value={r.change} /></td>
-                                <td className="hide-n"><Chg value={r.week} /></td>
-                                <td className="hide-n">{r.volume === null || !r.traded ? "—" : <>{short(r.volume, qp)} <em>{unit}</em></>}</td>
-                                <td className="hide-n">{r.trades === null || !r.traded ? "—" : r.trades.toLocaleString("en-US")}</td>
+                                <td className="pr"><span>{prices(m).text(r.price)} <em>{unit}</em></span><span className="show-n">{all ? <Chg value={r.change} /> : <DayChange day={r.day} />}</span></td>
+                                {all ? <td className="hide-n"><Chg value={r.change} /></td> : <td className="hide-n" data-day="change"><DayChange day={r.day} /></td>}
+                                {all && <td className="hide-n"><Chg value={r.week} /></td>}
+                                {all ? <td className="hide-n">{r.volume === null || !r.traded ? "—" : <>{short(r.volume, qp)} <em>{unit}</em></>}</td>
+                                    : <DayVolume row={r} as="td" />}
+                                {all && <td className="hide-n">{r.trades === null || !r.traded ? "—" : r.trades.toLocaleString("en-US")}</td>}
                                 <td className="hide-n">{short(r.pool, qp)} <em>{unit}</em></td>
                                 <td className="hide-n">{pct(m.fee_ppm)}</td>
-                                <td className="sp"><Spark line={r.line} trend={r.trend} /></td>
+                                {all && <td className="sp"><Spark line={r.line} trend={r.trend} /></td>}
                                 <td className="hide-n go"><button className="buy" data-buy={m.id} onClick={(e) => { e.stopPropagation(); trade(m.id, "BUY"); }}>Buy</button></td>
                             </tr>
                         );
@@ -220,9 +245,13 @@ function List({ rows, favs, go, trade, sort, setSort }: { rows: Row[]; favs: Fav
 
 // ------------------------------------------------------------------ tiles
 type TileKey = "movers" | "traded" | "fresh";
-/** The strip above the list of all markets: the largest moves of the 24 hours, the most trades in them, the markets made last. On a narrow window one of the three at a time. */
+/**
+ * The strip above the list of all markets: the largest moves of the 24 hours, the most trades in them, the markets made
+ * last. On a narrow window one of the three at a time. Where nothing answers the 24 hours there are no moves and no
+ * count of trades to rank by: the new markets alone, each with its day's change.
+ */
 function Tiles({ rows, go }: { rows: Row[]; go: Go }) {
-    const { markets } = usePage(), alike = useMemo(() => marketsAlike(markets), [markets]); // prettier-ignore
+    const { markets } = usePage(), alike = useMemo(() => marketsAlike(markets), [markets]), h24 = has24h(); // prettier-ignore
     const t = useMemo(() => tiles(rows), [rows]);
     const all = ([["movers", "Top movers", t.movers], ["traded", "Most traded", t.traded], ["fresh", "New", t.fresh]] as [TileKey, string, Row[]][]).filter(([, , list]) => list.length); // prettier-ignore
     const [picked, setPicked] = useState<TileKey>("movers");
@@ -241,8 +270,8 @@ function Tiles({ rows, go }: { rows: Row[]; go: Go }) {
                     {list.map((r) => (
                         <button className="trow" key={r.market.id} data-mk={r.market.id} onClick={() => go(r.market.id, null)}>
                             <Name row={r} alike={alike} />
-                            <span className="val">{!r.traded ? <em>No trades yet</em> : key === "traded" ? `${(r.trades ?? 0).toLocaleString("en-US")} trades` : <>{prices(r.market).text(r.price)} <em>{tokenLabel(r.market.quote, markets, r.market)}</em></>}</span>
-                            <Chg value={r.traded ? r.change : null} />
+                            <span className="val">{!r.traded && h24 ? <em>No trades yet</em> : key === "traded" ? `${(r.trades ?? 0).toLocaleString("en-US")} trades` : <>{prices(r.market).text(r.price)} <em>{tokenLabel(r.market.quote, markets, r.market)}</em></>}</span>
+                            {h24 ? <Chg value={r.traded ? r.change : null} /> : <DayChange day={r.day} />}
                         </button>
                     ))}
                 </div>
@@ -324,7 +353,7 @@ export function MarketsHome({ favs, stamp, go }: { favs: Favs; stamp: Stamp | un
                         </div>
                     </section>
                 ) : view.list ? (
-                    <List rows={sorted(found, sort.key, sort.down, byVolume)} favs={favs} go={go} trade={trade} sort={sort} setSort={setSort} />
+                    <List rows={sorted(found, sort.key, sort.down, byVolume, !has24h())} favs={favs} go={go} trade={trade} sort={sort} setSort={setSort} />
                 ) : (
                     <Shelves rows={found} byVolume={byVolume} favs={favs} go={go} trade={trade} />
                 )}

@@ -2,10 +2,10 @@
 // price and a refusal are put into a person's words.
 import { createContext, useContext } from "react";
 
-import type { AutoState, Entry, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Refusal, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
+import type { AutoState, Entry, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Refusal, Settings, Side, StopState, Time, TokenId, TokenInfo } from "./hooks";
 import { NOT_READ, type Said, failureSaid, unreadSaid } from "./lib/failure";
 import type { Place } from "./lib/place";
-import { amount, gridNumber, marketPrice, pct, priceText, ratioNumber } from "./lib/num";
+import { about, amount, gridNumber, marketPrice, pct, priceText, ratioNumber, shortStamp, units } from "./lib/num";
 
 /** A limit order sent and not yet answered: shown in Open orders as pending. */
 export type Pending = { key: number; market: MarketId; side: Side; price: Price; base: Quantity };
@@ -144,6 +144,28 @@ export function prices(m: Market) {
         quote: (q: Quantity, places = qp) => amount(q, qp, places),
     }; // prettier-ignore
 }
+
+/**
+ * A MARKET'S DAY, from what the list of markets answers of it (`prev_close`, `day`): since the service's day began
+ * (00:00 UTC) the last price against the last one before it, and the day's candle. THE ONE SOURCE of these figures
+ * and of their words: the market's strip, a card and a row of the list of all markets all say them from here, so a
+ * word or a figure changed here is changed in each.
+ * `change`: in parts of a million; nothing traded today, or never: 0. `volume`: of the token traded, in whole tokens.
+ */
+export type Day = { start: Time | null; change: number; up: boolean; high: number | null; low: number | null; volume: number };
+/** The words beside a day's figures. */
+export const DAY = { change: "Today", high: "High", low: "Low", volume: "Volume" } as const;
+export function dayOf(m: Market): Day {
+    const px = prices(m), day = m.day, was = m.prev_close ? px.ratio(m.prev_close) : 0; // prettier-ignore
+    const change = m.last && was ? Math.round((px.last / was - 1) * 1e6) : 0;
+    return { start: day?.start ?? null, change, up: change >= 0, high: day ? px.ratio(day.high) : null, low: day ? px.ratio(day.low) : null, volume: day ? units(day.base, px.bp) : 0 };
+}
+/** The day's change as it is read: an arrow, a sign, two places. */
+export const dayChange = (d: Day): string => (d.up ? "▲ +" : "▼ ") + (d.change / 1e4).toFixed(2) + "%";
+/** The day's volume, a number: the token is written beside it (the market's base token). */
+export const dayVolume = (d: Day, m: Market): string => about(d.volume, m.base.precision, 2);
+/** When the day began, in the device's time (`now`: the device's clock, where the market has no candle of the day). */
+export const daySince = (d: Day, now: Time): string => "Since " + shortStamp(d.start ?? now - (now % 86400));
 
 /** The service's words of refusal (build/actions.md), in a person's. */
 const WORDS: Record<string, string> = {

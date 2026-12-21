@@ -13,11 +13,17 @@
 import { hooks } from "#hooks";
 
 import type { Balance, ExHooks, HomeHooks, Market, MarketId, MarketStat, Order, Position, TokenInfo } from "../hooks";
-import { pairName, tokenShown } from "../view";
+import { type Day, dayOf, pairName, tokenShown } from "../view";
 import { about, ratioNumber, trim, units } from "./num";
 
-/** The hooks, with what the home asks beside them where a build answers it (hooks.ts, part 4). */
+/** The hooks, with what the home asks beside them where a build answers it (hooks.ts, part 5). */
 export const home: ExHooks & Partial<HomeHooks> = hooks;
+/**
+ * WHETHER THIS BUILD ANSWERS A MARKET'S 24 HOURS (the line, the change, the volume, the trades, the 7 days). Where it
+ * does not, a card and a row say the market's DAY, which the list of markets itself answers (view.ts `dayOf`, as the
+ * market's strip says it), and nothing of the 24 hours is drawn: no line, no column, no dash in its place.
+ */
+export const has24h = (): boolean => !!home.market_stats;
 
 // ---------------------------------------------------------------- figures
 export type Trend = "up" | "down" | "flat" | "none";
@@ -40,6 +46,8 @@ export type Row = {
     trades: number | null;
     /** The pool: twice what it holds of the quote token. */
     pool: number;
+    /** The market's day, as its strip says it. */
+    day: Day;
 };
 const hundredths = (now: number, was: number | null): number | null => (was && now ? Math.round((now / was - 1) * 1e4) : null);
 export const trendOf = (change: number | null): Trend => (change === null ? "none" : change > 0 ? "up" : change < 0 ? "down" : "flat");
@@ -54,6 +62,7 @@ export function rowsOf(markets: Market[], stats: MarketStat[] | undefined): Row[
         return {
             market: m, name: pairName(m, markets), price, traded: !!m.last, change, week: m.last && s ? hundredths(price, num(s.was_7d)) : null, trend: trendOf(change),
             line: s ? s.line.map((r) => ratioNumber(r, bp, qp)) : [], volume: s ? units(s.volume.quote, qp) : null, trades: s ? s.trades : null, pool: 2 * units(m.pool.quote, qp),
+            day: dayOf(m),
         }; // prettier-ignore
     });
 }
@@ -97,16 +106,19 @@ export type SortKey = "top" | "name" | "price" | "change" | "week" | "volume" | 
 /**
  * A list by one of its columns. A price, a volume and a pool are amounts of the market's quote token: where the rows
  * are of several, they are put together token by token (the token of the most trades first) and ordered inside each.
+ * `day`: the change and the volume are the day's (`Row.day`), and the day's volume is of the token traded.
  */
-export function sorted(rows: Row[], key: SortKey, down: boolean, byVolume: boolean): Row[] {
+export function sorted(rows: Row[], key: SortKey, down: boolean, byVolume: boolean, day = false): Row[] {
     if (key === "top") return top(rows, byVolume);
     const dir = down ? -1 : 1;
     const value = (r: Row): number | string | null =>
-        key === "name" ? r.name.toLowerCase() : key === "price" ? r.price : key === "change" ? r.change : key === "week" ? r.week : key === "volume" ? r.volume : key === "trades" ? r.trades : key === "pool" ? r.pool : r.market.fee_ppm;
+        key === "name" ? r.name.toLowerCase() : key === "price" ? r.price : key === "change" ? (day ? r.day.change : r.change) : key === "week" ? r.week
+        : key === "volume" ? (day ? r.day.volume : r.volume) : key === "trades" ? r.trades : key === "pool" ? r.pool : r.market.fee_ppm; // prettier-ignore
+    const of = (r: Row): number => (key === "volume" && day ? r.market.base.id : r.market.quote.id);
     const weight = new Map<number, number>();
-    if (key === "price" || key === "volume" || key === "pool") for (const r of rows) weight.set(r.market.quote.id, (weight.get(r.market.quote.id) ?? 0) + (r.trades ?? 0));
+    if (key === "price" || key === "volume" || key === "pool") for (const r of rows) weight.set(of(r), (weight.get(of(r)) ?? 0) + (r.trades ?? 0));
     return [...rows].sort((a, b) => {
-        const token = (weight.get(b.market.quote.id) ?? 0) - (weight.get(a.market.quote.id) ?? 0) || (weight.size ? a.market.quote.id - b.market.quote.id : 0);
+        const token = (weight.get(of(b)) ?? 0) - (weight.get(of(a)) ?? 0) || (weight.size ? of(a) - of(b) : 0);
         if (token) return token;
         const x = value(a), y = value(b); // prettier-ignore
         // (what has no figure is last, whichever way the column runs)

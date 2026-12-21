@@ -207,36 +207,142 @@ describe("the top markets", () => {
     });
 });
 
-describe("the top markets where nothing answers their 24 hours or keeps a star (a network: the mock's ?flags=network)", () => {
-    it("are drawn of the list of markets alone: the price, the pool and the fee, a dash where the change and the volume would be, a level line, no star; the first markets made, and the way into trading opens the first of them", async () => {
+describe("the markets where nothing answers their 24 hours or keeps a star (a network: the mock's ?flags=network)", () => {
+    type Listed = { id: number; last: unknown; day: unknown };
+    /** The list of markets as the hooks answer it, by number. */
+    const listed = async () => {
+        const { hooks } = (await import("#hooks")) as unknown as { hooks: { markets(first: number, after: null): (handler: (list: Listed[]) => void) => () => void } };
+        let all: Listed[] = [];
+        await act(async () => hooks.markets(100, null)((list) => void (all = [...list].sort((x, y) => x.id - y.id)))());
+        return all;
+    };
+    /** What a market's strip says of its day: the two words and the two figures. */
+    const strip = (doc: Document) => {
+        const volume = doc.querySelector("#strip #vol");
+        return { word: text(doc.querySelector("#strip #today small")), change: text(doc.querySelector("#strip #chg")), since: doc.querySelector("#strip #today")?.getAttribute("title"), volumeWord: text(volume?.parentElement?.querySelector("small")), volume: text(volume) };
+    };
+    /** A figure as a card writes it ("9.63M", "471.2K", "1,052.5") or as the strip does ("9,631,388.48"), as a number. */
+    const number = (s: string) => Number(s.replace(/,/g, "").replace(/[KMB]$/, "")) * ({ K: 1e3, M: 1e6, B: 1e9 }[s.slice(-1)] ?? 1);
+    /** An amount with its token, apart. */
+    const amount = (s: string | null | undefined) => { const [figure, ...token] = (s ?? "").split(" "); return { n: number(figure), token: token.join(" ") }; }; // prettier-ignore
+    /**
+     * A day's volume in a card or a row: THE STRIP'S FIGURE, WRITTEN SHORT. What the pointer shows (`title`) is the
+     * strip's own writing of it, and the short writing is of that same amount, to the digits a short writing keeps
+     * (one in two hundred at the most), and of the same token.
+     */
+    const volumeOf = (el: Element | null | undefined) => {
+        const whole = el?.getAttribute("title"), short = amount(text(el)), said = amount(whole); // prettier-ignore
+        expect(short.token).toBe(said.token);
+        expect(Math.abs(short.n - said.n)).toBeLessThanOrEqual(said.n * 0.0051);
+        return whole;
+    };
+    /** What a card says of its market's day. */
+    const card = (el: Element) => {
+        const volume = el.querySelector(".stat[data-day=volume]");
+        return { word: text(el.querySelector(".day small")), change: text(el.querySelector(".day b")), since: el.querySelector(".day")?.getAttribute("title"), volumeWord: text(volume?.querySelector("small")), volume: volumeOf(volume?.querySelector("b")) };
+    };
+    /** What is of the 24 hours, of the 7 days or of a kept star, anywhere in a box: there is to be none. */
+    const of24 = (el: Element) => ({ lines: el.querySelectorAll(".spark, .sparkbox, .sp").length, changes: el.querySelectorAll(".chg").length, stars: el.querySelectorAll(".star, .st").length, words: (el.textContent ?? "").match(/24h|7d|Trades|No trades yet|—/g) ?? [] });
+    const NONE = { lines: 0, changes: 0, stars: 0, words: [] };
+
+    it("a card says its market's day as the market's strip says it, the change and the volume in the strip's own words, with the price, the pool and the fee; it draws no line, no 24h, no dash and no star", async () => {
         const { doc } = await open("?tick=off&flags=network");
-        const cards = [...doc.querySelectorAll("#landing #markets .card")];
-        // (the list itself, as the hooks answer it: the eight made first are the eight lowest numbers)
-        const { hooks } = (await import("#hooks")) as unknown as { hooks: { markets(first: number, after: null): (handler: (list: { id: number }[]) => void) => () => void } };
-        let made: number[] = [];
-        await act(async () => hooks.markets(100, null)((list) => void (made = list.map((m) => m.id).sort((a, b) => a - b)))());
-        expect(made.length).toBeGreaterThan(8);
-        expect(cards.map((c) => Number(c.getAttribute("data-mk"))).sort((a, b) => a - b)).toEqual(made.slice(0, 8));
-        for (const card of cards) {
-            const stat = (name: string) => text([...card.querySelectorAll(".stat")].find((x) => x.querySelector("small")?.textContent === name)?.querySelector("b"));
-            expect(text(card.querySelector(".px b"))).toMatch(/^[\d.,]+$/);
-            expect([text(card.querySelector(".chg")), stat("Volume 24h")]).toEqual(["—", "—"]);
+        const made = (await listed()).map((m) => m.id);
+        const cards = () => [...doc.querySelectorAll("#landing #markets .card")];
+        // (the eight made first; the way into trading opens the first of them)
+        expect(cards().map((c) => Number(c.getAttribute("data-mk"))).sort((x, y) => x - y)).toEqual(made.slice(0, 8));
+        expect(doc.querySelector("#trade")?.getAttribute("href")).toBe("#market=" + made[0]);
+        expect(of24(doc.querySelector("#landing #markets")!)).toEqual(NONE);
+        const said = cards().map((c) => {
+            const stat = (name: string) => text([...c.querySelectorAll(".stat")].find((x) => x.querySelector("small")?.textContent === name)?.querySelector("b"));
+            expect(text(c.querySelector(".px > b"))).toMatch(/^[\d.,]+$/);
             expect(stat("Pool")).toMatch(/^[\d.,]+[KMB]? \S/);
             expect(stat("Fee")).toMatch(/^[\d.]+%$/);
-            expect([card.querySelectorAll(".spark.none").length, card.querySelectorAll(".spark:not(.none)").length, card.querySelectorAll(".star").length]).toEqual([1, 0, 0]);
-            expect([...card.querySelectorAll(".acts button")].map((b) => b.textContent)).toEqual(["Buy", "Sell"]);
+            expect([...c.querySelectorAll(".acts button")].map((b) => b.textContent)).toEqual(["Buy", "Sell"]);
+            return [Number(c.getAttribute("data-mk")), card(c)] as const;
+        });
+        for (const [, day] of said) {
+            expect([day.word, day.volumeWord]).toEqual(["Today", "Volume"]);
+            expect(day.change).toMatch(/^(▲ \+|▼ -)\d+\.\d\d%$/);
+            expect(day.volume).toMatch(/^[\d.,]+ \S/);
+            expect(day.since).toMatch(/^Since \D*\d/);
         }
-        expect(doc.querySelector("#trade")?.getAttribute("href")).toBe("#market=" + made[0]);
-        await press(cards[0].querySelector(".open"));
-        expect(at(doc)).toMatch(/^market: ./);
+        // EACH CARD AGAINST ITS MARKET'S OWN STRIP
+        for (const [id, day] of said) {
+            await press(doc.querySelector(`#landing #markets .card[data-mk="${id}"] .open`));
+            expect(at(doc)).toMatch(/^market: ./);
+            expect(strip(doc)).toEqual(day);
+            await press(doc.querySelector("#brand"));
+        }
+        // (they are not all one figure: the cards would say the same of every market otherwise)
+        expect(new Set(said.map(([, d]) => d.change)).size).toBeGreaterThan(2);
+        expect(new Set(said.map(([, d]) => d.volume)).size).toBeGreaterThan(2);
     });
 
-    it("the list of all markets offers no Favourites and no star, and says a dash for what is not answered", async () => {
+    it("a market with no trade today, and one never traded: its card says what its strip says then, no change and no volume, and nothing else", async () => {
+        const { doc } = await open("?tick=off&flags=network#markets");
+        const all = await listed();
+        const quiet = all.find((m) => m.last && !m.day), never = all.find((m) => !m.last); // prettier-ignore
+        expect([!!quiet, !!never]).toEqual([true, true]);
+        for (const m of [quiet!, never!]) {
+            const el = doc.querySelector(`#app[data-at=markets] .card[data-mk="${m.id}"]`)!;
+            const day = card(el);
+            expect([day.word, day.change, day.volumeWord]).toEqual(["Today", "▲ +0.00%", "Volume"]);
+            expect(day.volume).toMatch(/^0 \S/);
+            expect(of24(el)).toEqual(NONE);
+            await press(el.querySelector(".open"));
+            expect(strip(doc)).toEqual(day);
+            await browserTo("?tick=off&flags=network#markets");
+        }
+    });
+
+    it("the list of all markets has the day's two columns in the strip's words and no column of the 24 hours, the 7 days or the trades, no line, no star and no Favourites; a row says what its market's strip says; the tiles above it are the new markets alone", async () => {
         const { doc } = await open("?tick=off&flags=network#markets&list");
-        expect(doc.querySelectorAll("#app[data-at=markets] tr[data-mk]").length).toBeGreaterThan(8);
-        expect(doc.querySelectorAll("#app .star").length).toBe(0);
-        expect([...doc.querySelectorAll("#app[data-at=markets] button")].some((b) => /Favourites/.test(b.textContent ?? ""))).toBe(false);
-        expect(new Set([...doc.querySelectorAll("#app[data-at=markets] tr[data-mk] .chg")].map((c) => c.textContent))).toEqual(new Set(["—"]));
+        const here = doc.querySelector("#app[data-at=markets]")!;
+        expect([...here.querySelectorAll("#mklist thead th")].map((h) => text(h)).filter(Boolean)).toEqual(["#", "Market", "Price", "Today", "Volume", "Pool", "Fee"]);
+        expect(of24(here)).toEqual(NONE);
+        expect([...here.querySelectorAll("#hometabs button")].some((b) => /Favourites/.test(b.textContent ?? ""))).toBe(false);
+        expect([...here.querySelectorAll("#tiles .tile")].map((t) => t.getAttribute("data-tile"))).toEqual(["fresh"]);
+        const rows = [...here.querySelectorAll("#mklist tr[data-mk]")];
+        expect(rows.length).toBeGreaterThan(8);
+        const row = (r: Element) => ({ change: text(r.querySelector("td[data-day=change]")), volume: volumeOf(r.querySelector("td[data-day=volume]")) });
+        const said = rows.slice(0, 3).map((r) => [Number(r.getAttribute("data-mk")), row(r)] as const);
+        for (const [id, day] of said) {
+            await press(doc.querySelector(`#mklist tr[data-mk="${id}"] .mkname`));
+            const s = strip(doc);
+            expect(day).toEqual({ change: s.change, volume: s.volume });
+            await browserTo("?tick=off&flags=network#markets&list");
+        }
+        // THE DAY'S CHANGE ORDERS THE LIST where its column is pressed: the largest first, then the other way
+        const changes = () => [...doc.querySelectorAll("#mklist tr[data-mk] td[data-day=change]")].map((c) => Number(text(c)!.replace(/[▲▼ +%]/g, "")));
+        await press(doc.querySelector("#mklist th button[data-sort=change]"));
+        expect(changes()).toEqual([...changes()].sort((x, y) => y - x));
+        await press(doc.querySelector("#mklist th button[data-sort=change]"));
+        expect(changes()).toEqual([...changes()].sort((x, y) => x - y));
+        expect(new Set(changes()).size).toBeGreaterThan(3);
+        // THE DAY'S VOLUME is an amount of the token traded: the rows of one token stand together, the largest first
+        const volumes = () => [...doc.querySelectorAll("#mklist tr[data-mk] td[data-day=volume]")].map((c) => amount(c.getAttribute("title")));
+        await press(doc.querySelector("#mklist th button[data-sort=volume]"));
+        const down = volumes(), tokens = down.map((v) => v.token); // prettier-ignore
+        expect(tokens.filter((t, i) => t !== tokens[i - 1]).length).toBe(new Set(tokens).size);
+        expect(new Set(tokens).size).toBeGreaterThan(2);
+        const runs = (list: typeof down) => [...new Set(list.map((v) => v.token))].map((t) => list.filter((v) => v.token === t).map((v) => v.n));
+        for (const run of runs(down)) expect(run).toEqual([...run].sort((x, y) => y - x));
+        expect(runs(down).some((run) => new Set(run).size > 1)).toBe(true);
+        await press(doc.querySelector("#mklist th button[data-sort=volume]"));
+        for (const run of runs(volumes())) expect(run).toEqual([...run].sort((x, y) => x - y));
+    });
+
+    it("the mock as it opens keeps the design for when a network answers them: a card's line, its 24h and its star; the list's 24h, 7d, Volume 24h and Trades", async () => {
+        const { doc } = await open("?tick=off");
+        for (const c of doc.querySelectorAll("#landing #markets .card")) {
+            expect([c.querySelectorAll(".sparkbox .spark").length, c.querySelectorAll(".star").length, text(c.querySelector(".day small")), c.querySelectorAll(".day .chg").length]).toEqual([1, 1, "24h", 1]);
+            expect([...c.querySelectorAll(".stat small")].map((x) => x.textContent)).toEqual(["Volume 24h", "Pool", "Fee"]);
+            expect(c.querySelectorAll("[data-day]").length).toBe(0);
+        }
+        const list = (await open("?tick=off#markets&list")).doc;
+        expect([...list.querySelectorAll("#mklist thead th")].map((h) => text(h)).filter(Boolean)).toEqual(["#", "Market", "Price", "24h", "7d", "Volume 24h", "Trades", "Pool", "Fee", "Last 24h"]);
+        expect(list.querySelectorAll("#mklist [data-day]").length).toBe(0);
     });
 });
 
