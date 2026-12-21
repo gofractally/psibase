@@ -15,8 +15,11 @@
 //! WHAT IS NOW and WHAT WAS are separate fields, so that a page that shows
 //! people never reads history:
 //!
-//! - now: `people` (the asker's ties, a page at a time), `tie` (one of
-//!   them), `settings`;
+//! - now: `people` (the asker's ties, a page at a time), `offers`,
+//!   `offersFromOthers` and `putAside` (what was extended to the asker
+//!   and the asker has not set its own side of: each a list of its own,
+//!   so that no number of them is in the way of the people), `tie` (one
+//!   tie, whichever list it is in), `settings`;
 //! - history: `history` (what was recorded, by number), `requests`.
 //!
 //! A UNIT is its code (a number: `favor_core`) and an AMOUNT is a whole
@@ -38,7 +41,9 @@ pub mod words;
 mod service {
     use crate::pages::{self, connection, merged, nothing, slice, taken};
     use crate::words::{figures, spelled, told};
-    use favor::{now, Line, Lines, Preferences, Receipt, Receipts, Requests, RouteKeys, Unit};
+    use favor::{
+        class, now, Line, Lines, Preferences, Receipt, Receipts, Requests, RouteKeys, Unit,
+    };
     use psibase::services::http_server;
     use psibase::*;
     use psio::graphql::Connection;
@@ -78,7 +83,13 @@ mod service {
         pub you_extend: u64,
         /// Good will they extend you: theirs alone to set.
         pub they_extend: u64,
-        /// How much more favor they can show you now.
+        /// How much of what they extend you take: yours alone to set.
+        /// What is in effect is the smaller of the two.
+        pub you_accept: u64,
+        /// How much of what you extend they take: theirs alone to set.
+        pub they_accept: u64,
+        /// How much more favor they can show you now: what is in effect
+        /// of your good will, and what stands in their favor.
         pub can_flow_to_you: u64,
         /// How much favor can flow back to them now.
         pub can_flow_to_them: u64,
@@ -112,6 +123,8 @@ mod service {
             shown_by_you: seen.shown_by_you,
             you_extend: seen.you_extend,
             they_extend: seen.they_extend,
+            you_accept: seen.you_accept,
+            they_accept: seen.they_accept,
             can_flow_to_you: seen.can_flow_to_you,
             can_flow_to_them: seen.can_flow_to_them,
             your_fee_ppm: seen.your_fee_ppm,
@@ -236,6 +249,70 @@ mod service {
         pub encoded_route: Vec<u8>,
     }
 
+    /// One page of `you`'s ties of one class (`favor::class`), by unit
+    /// and then by account: `people` and the three lists of what was
+    /// extended to you are this one read, each of its own class. The
+    /// class is the second member of the two keys, so a page of a list
+    /// reads rows of that list only, however many the others have.
+    fn ties_of_class(
+        you: AccountNumber,
+        class: u8,
+        first: Option<i32>,
+        last: Option<i32>,
+        before: Option<String>,
+        after: Option<String>,
+    ) -> Page<Tie> {
+        let asked = slice(first, last, &before, &after, pages::person_key)?;
+        let full = |key: &(u16, u64)| (you, class, Unit(key.0), AccountNumber::new(key.1));
+        let Some(range) = asked.bounds(
+            (you, class, Unit(0), AccountNumber::new(0)),
+            (you, class, Unit(u16::MAX), AccountNumber::new(u64::MAX)),
+            full,
+        ) else {
+            return Ok(nothing(&asked));
+        };
+        // A tie is in one of two indexes: the one of the ties in which
+        // you are the lower name, or the one in which you are the
+        // higher. Both are in the list's order; one page is merged
+        // out of the two, from the cursor on.
+        let table = Lines::with_service(favor::SERVICE);
+        let (low, high) = (table.get_index_by_low(), table.get_index_by_high());
+        let keyed = |line: Line| {
+            (
+                (
+                    line.unit.0,
+                    if line.low == you {
+                        line.high.value
+                    } else {
+                        line.low.value
+                    },
+                ),
+                line,
+            )
+        };
+        let rows = if asked.from_end {
+            merged(
+                low.range(range.clone()).rev().map(keyed),
+                high.range(range).rev().map(keyed),
+                asked.limit,
+                true,
+            )
+        } else {
+            merged(
+                low.range(range.clone()).map(keyed),
+                high.range(range).map(keyed),
+                asked.limit,
+                false,
+            )
+        };
+        Ok(connection(
+            rows.each(|line| tie_of(&line, you))?,
+            &asked,
+            pages::person_cursor,
+            |tie| tie,
+        ))
+    }
+
     struct Query {
         user: Option<AccountNumber>,
     }
@@ -265,7 +342,8 @@ mod service {
                 .collect()
         }
 
-        /// The people you have a tie with, by unit and then by account.
+        /// The people you have a tie with, by unit and then by account:
+        /// the ties whose side you set yourself.
         fn people(
             &self,
             first: Option<i32>,
@@ -273,59 +351,55 @@ mod service {
             before: Option<String>,
             after: Option<String>,
         ) -> Page<Tie> {
-            let you = self.user()?;
-            let asked = slice(first, last, &before, &after, pages::person_key)?;
-            let full = |key: &(u16, u64)| (you, Unit(key.0), AccountNumber::new(key.1));
-            let Some(range) = asked.bounds(
-                (you, Unit(0), AccountNumber::new(0)),
-                (you, Unit(u16::MAX), AccountNumber::new(u64::MAX)),
-                full,
-            ) else {
-                return Ok(nothing(&asked));
-            };
-            // A tie is in one of two indexes: the one of the ties in which
-            // you are the lower name, or the one in which you are the
-            // higher. Both are in the list's order; one page is merged
-            // out of the two, from the cursor on.
-            let table = Lines::with_service(favor::SERVICE);
-            let (low, high) = (table.get_index_by_low(), table.get_index_by_high());
-            let keyed = |line: Line| {
-                (
-                    (
-                        line.unit.0,
-                        if line.low == you {
-                            line.high.value
-                        } else {
-                            line.low.value
-                        },
-                    ),
-                    line,
-                )
-            };
-            let rows = if asked.from_end {
-                merged(
-                    low.range(range.clone()).rev().map(keyed),
-                    high.range(range).rev().map(keyed),
-                    asked.limit,
-                    true,
-                )
-            } else {
-                merged(
-                    low.range(range.clone()).map(keyed),
-                    high.range(range).map(keyed),
-                    asked.limit,
-                    false,
-                )
-            };
-            Ok(connection(
-                rows.each(|line| tie_of(&line, you))?,
-                &asked,
-                pages::person_cursor,
-                |tie| tie,
-            ))
+            ties_of_class(self.user()?, class::OWN, first, last, before, after)
         }
 
-        /// Your tie with one person in one unit (its code); none if there is none.
+        /// Good will extended to you, in a unit you have not set your side
+        /// of, by somebody you have a tie of your own with (in another
+        /// unit). Nothing of it is in effect until you accept it.
+        fn offers(
+            &self,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> Page<Tie> {
+            ties_of_class(self.user()?, class::OFFERED, first, last, before, after)
+        }
+
+        /// Good will extended to you by anybody else: somebody you have
+        /// no tie of your own with. Anybody may extend it; it is listed
+        /// only here, and nothing of it is in effect until you accept it.
+        fn offersFromOthers(
+            &self,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> Page<Tie> {
+            ties_of_class(
+                self.user()?,
+                class::OFFERED_BY_OTHERS,
+                first,
+                last,
+                before,
+                after,
+            )
+        }
+
+        /// What was extended to you and you put aside.
+        fn putAside(
+            &self,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> Page<Tie> {
+            ties_of_class(self.user()?, class::ASIDE, first, last, before, after)
+        }
+
+        /// Your tie with one person in one unit (its code), whichever of
+        /// the lists it is in; none if there is none.
         fn tie(&self, peer: AccountNumber, unit: u16) -> Answer<Option<Tie>> {
             let you = self.user()?;
             let line = Lines::with_service(favor::SERVICE)

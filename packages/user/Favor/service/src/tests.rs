@@ -1,7 +1,7 @@
 use super::*;
 use psibase::account;
 fn line(id: u64, a: AccountNumber, b: AccountNumber) -> Line {
-    let (_, low, high) = pair_key(favor_core::USD, a, b);
+    let (low, high, _) = pair_key(favor_core::USD, a, b);
     Line {
         id,
         unit: favor_core::USD,
@@ -9,11 +9,17 @@ fn line(id: u64, a: AccountNumber, b: AccountNumber) -> Line {
         high,
         low_limit: 1000,
         high_limit: 1000,
+        // Each takes whatever the other extends: what is extended decides
+        // (the tests of the acceptance set these themselves).
+        low_accept: routing::MAX_AMOUNT,
+        high_accept: routing::MAX_AMOUNT,
         balance: 0,
         low_fee: 10000,
         high_fee: 10000,
         low_forward: true,
         high_forward: true,
+        low_class: class::OWN,
+        high_class: class::OWN,
         room_into_low: 0,
         room_into_high: 0,
         revision: 1,
@@ -138,6 +144,83 @@ fn one_sided_good_will_and_a_favor_returned() {
     l.low_limit = 0;
     assert_eq!(capacity(&l, l.high), 0);
     assert_eq!(capacity(&l, l.low), 5);
+}
+/// What is in effect is the smaller of what one extends and what the
+/// other accepts: an offer nobody accepted carries nothing, accepting a
+/// part makes that part the room, and what stands stays usable the other
+/// way whatever is accepted.
+#[test]
+fn what_is_in_effect_is_the_smaller_of_the_offer_and_the_acceptance() {
+    let a = account!("alice");
+    let b = account!("bob");
+    let mut l = line(1, a, b);
+    let (low, high) = (l.low, l.high);
+    // The low side extends 1000; the high side has accepted nothing.
+    l.low_limit = 1000;
+    l.high_limit = 0;
+    l.high_accept = 0;
+    assert_eq!(in_effect(&l, high), 0);
+    assert_eq!(capacity(&l, high), 0);
+    assert_eq!(capacity(&l, low), 0);
+    // It accepts 300: that much is in effect, and no more.
+    l.high_accept = 300;
+    assert_eq!(in_effect(&l, high), 300);
+    assert_eq!(capacity(&l, high), 300);
+    assert_eq!(capacity(&l, low), 0);
+    // Accepting more than is extended adds nothing.
+    l.high_accept = routing::MAX_AMOUNT;
+    assert_eq!(capacity(&l, high), 1000);
+    // With 200 standing in the low side's favor: the high side has 100
+    // left of the 300 it accepts, and the low side can be shown 200 back.
+    l.high_accept = 300;
+    l.balance = 200;
+    assert_eq!(capacity(&l, high), 100);
+    assert_eq!(capacity(&l, low), 200);
+    // Lowered below what stands: nothing more, and what stands is kept
+    // (the room is never below nothing).
+    l.high_accept = 50;
+    assert_eq!(capacity(&l, high), 0);
+    assert_eq!(capacity(&l, low), 200);
+    // The low side's acceptance is about what the HIGH side extends.
+    l.high_limit = 400;
+    l.low_accept = 10;
+    assert_eq!(in_effect(&l, low), 10);
+    assert_eq!(capacity(&l, low), 210);
+}
+/// The class of a side that has not acted follows the account's own ties
+/// with the other, in any unit; a side that acted or was put aside keeps
+/// its class.
+#[test]
+fn a_side_that_has_not_acted_is_classed_by_the_accounts_own_ties() {
+    let a = account!("alice");
+    let b = account!("bob");
+    let mut usd = line(1, a, b);
+    usd.low_class = class::OWN;
+    usd.high_class = class::OFFERED_BY_OTHERS;
+    let mut rows = vec![usd.clone()];
+    reclassed(&mut rows);
+    assert_eq!(rows[0].high_class, class::OFFERED_BY_OTHERS);
+    // The high side has a tie of its own with the low one in another
+    // unit: the offer is one of somebody it knows.
+    let mut hour = line(2, a, b);
+    hour.unit = favor_core::HOUR;
+    hour.low_class = class::OFFERED;
+    hour.high_class = class::OWN;
+    let mut rows = vec![usd.clone(), hour.clone()];
+    reclassed(&mut rows);
+    assert_eq!(rows[0].high_class, class::OFFERED);
+    assert_eq!(rows[0].low_class, class::OWN);
+    assert_eq!(rows[1].low_class, class::OFFERED);
+    assert_eq!(rows[1].high_class, class::OWN);
+    // That tie gone, it is an offer of somebody else again.
+    let mut rows = vec![rows[0].clone()];
+    reclassed(&mut rows);
+    assert_eq!(rows[0].high_class, class::OFFERED_BY_OTHERS);
+    // What was put aside stays put aside either way.
+    usd.high_class = class::ASIDE;
+    let mut rows = vec![usd, hour];
+    reclassed(&mut rows);
+    assert_eq!(rows[0].high_class, class::ASIDE);
 }
 #[test]
 fn rejects_authenticated_but_invalid_route_structure() {

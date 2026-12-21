@@ -634,7 +634,14 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
                 tokens::TransferFlags::NONE,
                 tokens::Terms::NONE,
             ),
-            Wrapper::pack_from(newcomer).set_line(INVITER, INVITE_UNIT, FAVOR_200, 0, true),
+            Wrapper::pack_from(newcomer).set_line(
+                INVITER,
+                INVITE_UNIT,
+                FAVOR_200,
+                routing::MAX_AMOUNT,
+                0,
+                true,
+            ),
         ],
         &[&active],
     );
@@ -1938,10 +1945,49 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
     );
 
     // (b) The newcomer extends the same good will back, with its own key
-    // and its own fuel: both see it at once, and twice as much can flow back.
+    // and its own fuel: both see it at once. It is an offer until the
+    // inviter accepts it: no more can flow back than before. (Before a
+    // tie's side was an offer and an acceptance, twice as much could at
+    // once: what one extended counted without the other's word.)
     let trace = w.push(
-        vec![Wrapper::pack_from(newcomer).set_line(INVITER, INVITE_UNIT, FAVOR_200, 0, true)],
+        vec![Wrapper::pack_from(newcomer).set_line(
+            INVITER,
+            INVITE_UNIT,
+            FAVOR_200,
+            routing::MAX_AMOUNT,
+            0,
+            true,
+        )],
         &[&active],
+    );
+    assert!(trace.error.is_none(), "{:?}", trace.error_text());
+    assert_eq!(
+        ask(&as_newcomer, &people)["people"]["nodes"],
+        json!([tie("dantheman", [200, 0, 200, 200, 0, 200])])
+    );
+    assert_eq!(
+        ask(&as_inviter, &people)["people"]["nodes"],
+        json!([tie("newcomer", [0, 200, 200, 200, 200, 0])])
+    );
+    assert_eq!(
+        ask(
+            &as_inviter,
+            "{ tie(peer: \"newcomer\", unit: 1002) { theyExtend youAccept theyAccept } }"
+        )["tie"],
+        json!({"theyExtend": FAVOR_200, "youAccept": 0, "theyAccept": routing::MAX_AMOUNT})
+    );
+    // The inviter accepts it (its own side as it was, with whatever the
+    // newcomer extends accepted): twice as much can flow back.
+    let trace = w.push(
+        vec![Wrapper::pack_from(INVITER).set_line(
+            newcomer,
+            INVITE_UNIT,
+            FAVOR_200,
+            routing::MAX_AMOUNT,
+            0,
+            true,
+        )],
+        &[],
     );
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
     assert_eq!(

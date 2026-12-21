@@ -26,6 +26,9 @@ use favor_core::{BTC, HOUR, PSI, USD};
 const S: u64 = 100_000_000;
 /// A code that is no unit's.
 const NO_UNIT: Unit = Unit(999);
+/// What a side accepts that takes whatever the other extends it, now and
+/// later: the most an amount may be.
+const ALL: u64 = routing::MAX_AMOUNT;
 /// The kinds of a history entry, BY NUMBER: what a receipt stores and what
 /// every answer gives. (The numbers themselves, so that a test here fails
 /// if one ever changes.)
@@ -52,6 +55,23 @@ pub(crate) fn refer(word: &str) -> Reference {
     sha2::Sha256::digest(word.as_bytes())[..16]
         .try_into()
         .unwrap()
+}
+
+/// Where `line` is listed for `who`, one of its two accounts (`class`).
+fn class_of(line: &Line, who: AccountNumber) -> u8 {
+    if who == line.low {
+        line.low_class
+    } else {
+        line.high_class
+    }
+}
+/// What `who` accepts on `line` of what the other extends it.
+fn accept_of(line: &Line, who: AccountNumber) -> u64 {
+    if who == line.low {
+        line.low_accept
+    } else {
+        line.high_accept
+    }
 }
 
 /// A string argument of an action (a note).
@@ -257,6 +277,14 @@ impl Fixture {
         }
         Self { chain }
     }
+    /// A TIE IN EFFECT, in USD: `who` sets its whole side of its tie with
+    /// `peer` (it extends `amount` and takes whatever `peer` extends), and
+    /// where `peer` has not set its own side yet, `peer` takes what it is
+    /// extended and says nothing else ([`Fixture::accept`]). Each
+    /// direction of a tie is an offer and an acceptance, and it takes both
+    /// for anything to move: a network of these tests is made of ties both
+    /// have acted on. A test that is about a side that has NOT acted sends
+    /// `set_line` itself.
     fn line(
         &self,
         who: AccountNumber,
@@ -265,10 +293,42 @@ impl Fixture {
         fee: u32,
         forwarding: bool,
     ) {
+        self.line_in(who, peer, USD, amount, fee, forwarding);
+    }
+    /// [`Fixture::line`] in any unit.
+    fn line_in(
+        &self,
+        who: AccountNumber,
+        peer: AccountNumber,
+        unit: Unit,
+        amount: u64,
+        fee: u32,
+        forwarding: bool,
+    ) {
         Wrapper::push_from(&self.chain, who)
-            .set_line(peer, USD, amount, fee, forwarding)
+            .set_line(peer, unit, amount, ALL, fee, forwarding)
             .get()
             .unwrap();
+        self.accept(peer, who, unit);
+    }
+    /// `who` takes whatever `peer` extends it in `unit`, where it has not
+    /// set its own side of that tie: it extends nothing, keeps nothing and
+    /// passes nothing on (what a side that was never set is, but for the
+    /// acceptance). Where it has set its side, nothing is sent: what it
+    /// set stands.
+    fn accept(&self, who: AccountNumber, peer: AccountNumber, unit: Unit) {
+        let acted = self
+            .chain
+            .open::<Line, Lines>()
+            .get_index_by_pair()
+            .get(&pair_key(unit, who, peer))
+            .is_some_and(|line| class_of(&line, who) == class::OWN);
+        if !acted {
+            Wrapper::push_from(&self.chain, who)
+                .set_line(peer, unit, 0, ALL, 0, false)
+                .get()
+                .unwrap();
+        }
     }
     fn query(&self, user: Option<AccountNumber>, query: &str) -> Value {
         let token = user
@@ -559,7 +619,8 @@ fn authenticated_invalid_routes_cannot_bypass_objective_validation() {
 #[test]
 fn line_settings_are_bilateral_isolated_and_validate_inputs() {
     let f = Fixture::new();
-    let set = |p, unit: Unit, a: u64, fee| Wrapper::pack_from(A).set_line(p, unit, a, fee, true);
+    let set =
+        |p, unit: Unit, a: u64, fee| Wrapper::pack_from(A).set_line(p, unit, a, ALL, fee, true);
     f.reject(
         vec![set(A, USD, S, 0)],
         "Choose someone other than yourself",
@@ -582,10 +643,36 @@ fn line_settings_are_bilateral_isolated_and_validate_inputs() {
         vec![set(B, USD, S, 1_000_001)],
         "Routing fee cannot exceed 100%",
     );
-    f.line(A, B, 10 * S, 12_345, false);
-    f.line(B, A, 20 * S, 54_321, true);
+    // What is accepted is an amount as well, and is refused as one.
+    for a in [routing::MAX_AMOUNT + 1, 1 << 53, u64::MAX] {
+        f.reject(
+            vec![Wrapper::pack_from(A).set_line(B, USD, S, a, 0, true)],
+            "Amount too large",
+        );
+    }
+    // Each of the two sets its own side with its own `set_line` (not the
+    // fixture's `line`, which has the other accept as well: this test
+    // counts what each call wrote).
+    f.ok(vec![Wrapper::pack_from(A).set_line(
+        B,
+        USD,
+        10 * S,
+        3 * S,
+        12_345,
+        false,
+    )]);
+    f.ok(vec![Wrapper::pack_from(B).set_line(
+        A,
+        USD,
+        20 * S,
+        ALL,
+        54_321,
+        true,
+    )]);
     let l = f.row(A, B, USD);
     assert_eq!(l.revision, 2);
+    assert_eq!((accept_of(&l, A), accept_of(&l, B)), (3 * S, ALL));
+    assert_eq!((class_of(&l, A), class_of(&l, B)), (class::OWN, class::OWN));
     let (a_limit, b_limit, a_fee, b_fee, a_forward) = if l.low == A {
         (
             l.low_limit,
@@ -852,7 +939,15 @@ fn forwarding_pause_and_lowest_total_fee_with_alternative_paths() {
 #[test]
 fn nobody_passes_a_favor_on_over_a_tie_they_have_not_set_their_own_side_of() {
     let f = Fixture::new();
-    f.line(D, B, 1000 * S, 0, true);
+    // (D's own `set_line` and no more: B does not answer it.)
+    f.ok(vec![Wrapper::pack_from(D).set_line(
+        B,
+        USD,
+        1000 * S,
+        ALL,
+        0,
+        true,
+    )]);
     f.line(B, A, 100 * S, 0, true);
     // B's side of its tie with D, as D's `set_line` left it: not set.
     let side_of_b = |f: &Fixture| {
@@ -895,13 +990,27 @@ fn nobody_passes_a_favor_on_over_a_tie_they_have_not_set_their_own_side_of() {
     };
     f.reject(vec![by_way_of_b(&f, context.clone()).action(A)], INVALID);
 
-    // B's own act over the tie it has not set: B records a favor D showed
-    // it, directly. That is no passing on, and nothing of B's side changed.
+    // B's own act over the tie it has not set. (Before a tie's side was
+    // an offer and an acceptance, B could record a favor D showed it at
+    // once: what D extended counted without B's word. Now what D extends
+    // is an offer, and an offer nobody accepted carries nothing, B's own
+    // favor included.)
+    f.unavailable(B, D, USD, 2 * S, "own-act-0000", None);
+    // B accepts it and says nothing else: it extends nothing, keeps
+    // nothing and passes nothing on. Now B records a favor D showed it,
+    // directly. That is no passing on.
+    f.ok(vec![
+        Wrapper::pack_from(B).set_line(D, USD, 0, ALL, 0, false)
+    ]);
     let q = f.preview(B, D, 2 * S, "own-act-0001", None);
     f.ok(vec![q.action(B)]);
     assert_eq!(f.in_favor(D, B), 2 * S as i64);
     assert_eq!(side_of_b(&f), (0, 0, false));
+    // And nothing between others goes by way of B over it, though there
+    // is room on it now: B does not pass on. Not by a quote, and not by
+    // the way sealed by hand, which fails on that alone here.
     f.unavailable(A, D, USD, S, "unset-side-03", None);
+    f.reject(vec![by_way_of_b(&f, context.clone()).action(A)], INVALID);
 
     // B sets its own side toward D: it extends nothing and keeps nothing,
     // and passes favors on.
@@ -950,12 +1059,37 @@ fn an_invites_newcomer_passes_nothing_on_until_it_sets_its_own_side() {
             (line.high_forward, line.low_forward)
         }
     };
-    // A extends D more good will, so that the tie has room toward A; and
-    // D extends C good will, so that C has a way as far as D.
-    f.ok(vec![
-        Wrapper::pack_from(A).set_line(D, PSI, 2 * INVITED, 0, true),
-        Wrapper::pack_from(D).set_line(C, PSI, 100 * S, 0, true),
-    ]);
+    // A extends D more good will. (Before the acceptance there was, this
+    // made room toward A at once. Now it is an offer: D accepted the
+    // invite's 200 by taking it and has accepted no more, so no more is in
+    // effect, and D's side is as the invite left it.)
+    f.ok(vec![Wrapper::pack_from(A).set_line(
+        D,
+        PSI,
+        2 * INVITED,
+        ALL,
+        0,
+        true,
+    )]);
+    f.unavailable(D, A, PSI, 1, "newcomer-more-1", None);
+    // So that the tie has room toward A without D saying anything: A
+    // records two of the invite's favor returned. And D extends C good
+    // will, which C accepts, so that C has a way as far as D.
+    f.ok(vec![Wrapper::pack_from(A).settle(
+        D,
+        PSI,
+        2 * S,
+        refer("newcomer-room-1"),
+    )]);
+    f.ok(vec![Wrapper::pack_from(D).set_line(
+        C,
+        PSI,
+        100 * S,
+        ALL,
+        0,
+        true,
+    )]);
+    f.accept(C, D, PSI);
     // C to A by way of the newcomer D: over D's side of the invite's tie.
     f.unavailable(C, A, PSI, S, "newcomer-way-1", None);
     assert_eq!(
@@ -966,13 +1100,20 @@ fn an_invites_newcomer_passes_nothing_on_until_it_sets_its_own_side() {
     // D's own act over that tie is D's to make.
     let q = f.preview_psi(D, A, S, "newcomer-own-1");
     f.ok(vec![q.action(D)]);
-    // The newcomer sets its own side: now it passes favors on.
-    f.ok(vec![Wrapper::pack_from(D).set_line(A, PSI, 0, 0, true)]);
+    // The newcomer sets its own side (accepting what it accepted): now it
+    // passes favors on.
+    f.ok(vec![
+        Wrapper::pack_from(D).set_line(A, PSI, 0, INVITED, 0, true)
+    ]);
     assert_eq!(sides(&f), (true, true));
     let q = f.preview_psi(C, A, S, "newcomer-way-2");
     f.ok(vec![q.action(C)]);
     assert_eq!(f.in_favor_of(D, C), S as i64);
-    assert_eq!(f.in_favor_of(A, D), (INVITED + 2 * S) as i64);
+    // (The invite's 200, less the two returned, with D's own favor and the
+    // one passed on: 200 again, all that D accepts. It was 202 when A's
+    // further good will counted without D's word.)
+    assert_eq!(f.in_favor_of(A, D), INVITED as i64);
+    f.unavailable(C, A, PSI, 1, "newcomer-way-3", None);
 }
 
 #[test]
@@ -1093,6 +1234,7 @@ fn fixed_flexible_and_restricted_requests_are_checked_in_query_and_payment() {
         B,
         BTC,
         100 * S,
+        ALL,
         0,
         true,
     )]);
@@ -1100,13 +1242,15 @@ fn fixed_flexible_and_restricted_requests_are_checked_in_query_and_payment() {
         A,
         BTC,
         100 * S,
+        ALL,
         0,
         true,
     )]);
+    f.accept(A, B, BTC);
     // B passes favors on toward C in BTC too (its own side, its own
-    // `set_line`): there is a way in BTC, so that it is the request's unit
-    // that refuses, not the lack of a way.
-    f.ok(vec![Wrapper::pack_from(B).set_line(C, BTC, 0, 0, true)]);
+    // `set_line`, which takes what C extends it): there is a way in BTC,
+    // so that it is the request's unit that refuses, not the lack of a way.
+    f.ok(vec![Wrapper::pack_from(B).set_line(C, BTC, 0, ALL, 0, true)]);
     let open = f.preview_result(A, C, BTC, 2 * S, "btc-way-0001", None);
     assert!(open.get("errors").is_none(), "{open}");
     f.unavailable(A, C, BTC, 2 * S, "wrong-unit-1", Some(&secret));
@@ -1314,11 +1458,11 @@ fn whole_transaction_rollback_restores_every_table_and_allows_retry() {
     f.network();
     let secret = f.request(C, 6, S, Some(A), 3600);
     let q = f.preview(A, C, S, "atomic-pay-1", Some(&secret));
-    let fail = Wrapper::pack_from(A).set_line(A, USD, S, 0, true);
+    let fail = Wrapper::pack_from(A).set_line(A, USD, S, ALL, 0, true);
     f.reject(
         vec![
             q.action(A),
-            Wrapper::pack_from(D).set_line(A, BTC, S, 0, true),
+            Wrapper::pack_from(D).set_line(A, BTC, S, ALL, 0, true),
             Wrapper::pack_from(D).set_receiving(true),
             Wrapper::pack().rotate_key(bytes(&[99; 32])),
             fail.clone(),
@@ -1599,7 +1743,15 @@ fn seven_hops_succeed_eight_hops_fail_and_route_replays_on_fresh_chain() {
     assert!(f.snapshot() == g.snapshot());
     // Units partition the ledger, including when the same people are linked
     // in both networks. A BTC payment cannot consume their USD capacity.
-    f.ok(vec![Wrapper::pack_from(B).set_line(A, BTC, 2 * S, 0, true)]);
+    f.ok(vec![Wrapper::pack_from(B).set_line(
+        A,
+        BTC,
+        2 * S,
+        ALL,
+        0,
+        true,
+    )]);
+    f.accept(A, B, BTC);
     let result = f.preview_result(A, B, BTC, S, "bitcoin-0001", None);
     let bitcoin: Preview = serde_json::from_value(result["data"]["quote"].clone()).unwrap();
     f.ok(vec![bitcoin.action(A)]);
@@ -1700,7 +1852,7 @@ fn signed_transactions_require_the_senders_key_and_valid_signature() {
     assert_eq!(f.in_favor(C, B), 100_000_000);
     f.chain
         .push(&sign(
-            vec![Wrapper::pack_from(B).set_line(A, USD, 99 * S, 0, true)],
+            vec![Wrapper::pack_from(B).set_line(A, USD, 99 * S, ALL, 0, true)],
             &bob,
             &bob,
         ))
@@ -2097,19 +2249,36 @@ fn an_invites_favor_is_an_ordinary_line_drawn_in_full() {
     f.ok(vec![f.invite_favor(D, A, INVITED)]);
 
     // The same by ordinary means, on a chain of its own: A extends D 200
-    // PSI and D pays A all of it.
+    // PSI (and accepts nothing, there being nothing extended to it), D
+    // accepts the 200 and says nothing else, and D pays A all of it.
     let g = Fixture::new();
     g.ok(vec![Wrapper::pack_from(A).set_line(
         D,
         PSI,
         200 * S,
         0,
+        0,
         true,
+    )]);
+    g.ok(vec![Wrapper::pack_from(D).set_line(
+        A,
+        PSI,
+        0,
+        200 * S,
+        0,
+        false,
     )]);
     let q = g.preview_psi(D, A, 200 * S, "draw-it-all-1");
     g.ok(vec![q.action(D)]);
 
     let (invited, ordinary) = (f.row(A, D, PSI), g.row(A, D, PSI));
+    // (By ordinary means the row was set twice, once by each: an invite is
+    // the offer and its acceptance in one act. Row for row but for that.)
+    assert_eq!((invited.revision, ordinary.revision), (1, 2));
+    let ordinary = Line {
+        revision: invited.revision,
+        ..ordinary
+    };
     assert_eq!(
         psio::to_pssz(&invited),
         psio::to_pssz(&ordinary),
@@ -2232,9 +2401,16 @@ fn after_the_newcomers_good_will_400_crosses_the_pair_and_no_more() {
             A,
             PSI,
             200 * S,
+            ALL,
             0,
             true,
         )]);
+        // What the newcomer extends is an offer until the inviter accepts
+        // it: still the 200 that return the favor, and no more.
+        f.unavailable(A, D, PSI, 200 * S + 1, "too-early-002", None);
+        f.ok(vec![
+            Wrapper::pack_from(A).set_line(D, PSI, INVITED, ALL, 0, true)
+        ]);
         assert_eq!((f.limit_psi(A, D), f.limit_psi(D, A)), (INVITED, INVITED));
         assert_eq!(
             f.in_favor_of(A, D),
@@ -2264,9 +2440,11 @@ fn after_the_newcomers_good_will_400_crosses_the_pair_and_no_more() {
         C,
         PSI,
         1000 * S,
+        ALL,
         0,
         true,
     )]);
+    f.accept(C, A, PSI);
     f.unavailable(C, D, PSI, 401 * S, "routed-401-1", None);
     let q = f.preview_psi(C, D, 400 * S, "routed-400-1");
     f.ok(vec![q.action(C)]);
@@ -2357,6 +2535,9 @@ fn only_the_signed_in_account_is_answered_and_only_about_itself() {
 
     let every_field = [
         ("people", "people{nodes{peer}}"),
+        ("offers", "offers{nodes{peer}}"),
+        ("offersFromOthers", "offersFromOthers{nodes{peer}}"),
+        ("putAside", "putAside{nodes{peer}}"),
         ("tie", "tie(peer:\"bob\",unit:840){peer}"),
         ("history", "history{nodes{id}}"),
         ("requests", "requests{nodes{hash}}"),
@@ -2519,16 +2700,12 @@ fn people_are_paged_both_ways_across_page_boundaries() {
         f.chain.new_account(peer).unwrap();
         // Who opens the tie does not decide which index it is in: the two names do.
         let (from, to) = if n % 2 == 0 { (me, peer) } else { (peer, me) };
-        Wrapper::push_from(&f.chain, from)
-            .set_line(to, USD, 5 * S, 0, true)
-            .get()
-            .unwrap();
+        // (And both act on it, so that it is among `me`'s people: what
+        // somebody extended and `me` did not answer is in another list.)
+        f.line_in(from, to, USD, 5 * S, 0, true);
         expected.push((USD.0, peer.value, name.clone()));
         if n % 12 == 0 {
-            Wrapper::push_from(&f.chain, from)
-                .set_line(to, HOUR, S, 0, true)
-                .get()
-                .unwrap();
+            f.line_in(from, to, HOUR, S, 0, true);
             expected.push((HOUR.0, peer.value, name));
         }
     }
@@ -2953,11 +3130,46 @@ fn an_invites_favor_is_told_to_both_by_its_kind_and_no_note_is_reserved() {
     assert!(stored.contains(&(D, INVITE_SHOWN_TO_YOU, String::new())));
     assert!(stored.contains(&(A, INVITE_SHOWN_BY_YOU, String::new())));
 
-    // (b) The newcomer extends the same good will back: both see it at once.
+    // (b) The newcomer extends the same good will back: both see it at
+    // once. It is an offer until the inviter accepts it, and no more can
+    // flow back than before. (Before a tie's side was an offer and an
+    // acceptance this read 400 at once: what one extended counted
+    // without the other's word.)
     f.ok(vec![Wrapper::pack_from(D).set_line(
         A,
         PSI,
         200 * S,
+        ALL,
+        0,
+        true,
+    )]);
+    assert_eq!(
+        f.tie(D, A, PSI),
+        tie_json(
+            "alice",
+            PSI,
+            [200 * S, 0, 200 * S, 200 * S, 0, 200 * S],
+            [0, 0],
+            [true, true]
+        )
+    );
+    assert_eq!(
+        f.tie(A, D, PSI),
+        tie_json(
+            "dan",
+            PSI,
+            [0, 200 * S, 200 * S, 200 * S, 200 * S, 0],
+            [0, 0],
+            [true, true]
+        )
+    );
+    // The inviter accepts it (its side as it was, and whatever the
+    // newcomer extends accepted): twice as much can flow back.
+    f.ok(vec![Wrapper::pack_from(A).set_line(
+        D,
+        PSI,
+        200 * S,
+        ALL,
         0,
         true,
     )]);
@@ -3323,7 +3535,7 @@ fn a_unit_that_is_not_built_in_is_refused_by_every_action_and_by_a_quote() {
     let expiry = f.time() + 3600;
     for unit in [Unit(0), Unit(841), NO_UNIT, Unit(1004), Unit(u16::MAX)] {
         for action in [
-            Wrapper::pack_from(A).set_line(B, unit, S, 0, true),
+            Wrapper::pack_from(A).set_line(B, unit, S, ALL, 0, true),
             Wrapper::pack_from(A).create_request([0xab; 32], unit, S, expiry, None),
             Wrapper::pack_from(A).pay(
                 B,
@@ -3373,8 +3585,8 @@ fn the_smallest_step_of_a_unit_goes_in_and_comes_out_as_it_is() {
         // B extends A the most there is less one step; A extends B one step.
         let most = routing::MAX_AMOUNT - 1;
         f.ok(vec![
-            Wrapper::pack_from(B).set_line(A, unit, most, 0, true),
-            Wrapper::pack_from(A).set_line(B, unit, 1, 0, true),
+            Wrapper::pack_from(B).set_line(A, unit, most, ALL, 0, true),
+            Wrapper::pack_from(A).set_line(B, unit, 1, ALL, 0, true),
         ]);
         // One step of a favor.
         let q = quoted(unit, 1, &format!("one-step-{code}"));
@@ -3577,10 +3789,13 @@ fn a_favor_by_way_of_somebody_in_one_unit_touches_no_tie_in_another() {
     let others = [favor_core::EUR, BTC, favor_core::XAU];
     for unit in others {
         f.ok(vec![
-            Wrapper::pack_from(B).set_line(A, unit, 100 * S, 0, true),
-            Wrapper::pack_from(C).set_line(B, unit, 100 * S, 0, true),
-            Wrapper::pack_from(B).set_line(C, unit, 0, 10_000, true),
-            Wrapper::pack_from(C).set_line(A, unit, 100 * S, 0, true),
+            Wrapper::pack_from(B).set_line(A, unit, 100 * S, ALL, 0, true),
+            Wrapper::pack_from(C).set_line(B, unit, 100 * S, ALL, 0, true),
+            Wrapper::pack_from(B).set_line(C, unit, 0, ALL, 10_000, true),
+            Wrapper::pack_from(C).set_line(A, unit, 100 * S, ALL, 0, true),
+            // (A takes what the two extend it, and says nothing else.)
+            Wrapper::pack_from(A).set_line(B, unit, 0, ALL, 0, false),
+            Wrapper::pack_from(A).set_line(C, unit, 0, ALL, 0, false),
         ]);
     }
     let ties = |f: &Fixture, usd: bool| -> Vec<Vec<u8>> {
@@ -3651,7 +3866,10 @@ fn a_favor_in_hours_is_recorded_and_returned_like_any_other() {
         (Unit(1003), "HOUR", "hour", 2)
     );
     // B extends A good will of ten hours.
-    f.ok(vec![Wrapper::pack_from(B).set_line(A, HOUR, 1000, 0, true)]);
+    f.ok(vec![
+        Wrapper::pack_from(B).set_line(A, HOUR, 1000, ALL, 0, true)
+    ]);
+    f.accept(A, B, HOUR);
     // A records a favor of an hour and a half that B showed it.
     let result = f.preview_result(A, B, HOUR, 150, "an-hour-and-a-half", None);
     assert!(result.get("errors").is_none(), "{result}");
@@ -3793,23 +4011,39 @@ impl Fixture {
         let mut out_of = BTreeMap::<(u64, u16), Vec<(u64, u64)>>::new();
         for row in &rows {
             let mut reader = Reader::new(self.chain.open::<Line, Lines>(), row.unit);
-            for (from, to, room, passes, keeps) in [
+            // A row with nothing on it is not kept.
+            assert!(
+                row.low_limit > 0 || row.high_limit > 0 || row.balance != 0,
+                "a row with nothing on it: {row:?}"
+            );
+            // The room for a favor from one of the two: what the OTHER
+            // extends, as far as this one accepts it (the smaller of the
+            // two), with what stands in this one's favor.
+            for (from, to, room, passes, keeps, class) in [
                 (
                     row.low,
                     row.high,
-                    row.high_limit as i128 + row.balance as i128,
+                    std::cmp::min(row.high_limit, row.low_accept) as i128 + row.balance as i128,
                     row.low_forward,
                     row.low_fee,
+                    row.low_class,
                 ),
                 (
                     row.high,
                     row.low,
-                    row.low_limit as i128 - row.balance as i128,
+                    std::cmp::min(row.low_limit, row.high_accept) as i128 - row.balance as i128,
                     row.high_forward,
                     row.high_fee,
+                    row.high_class,
                 ),
             ] {
                 let room = room.max(0) as u64;
+                // There is room for a favor from an account only on a tie
+                // whose side it set.
+                assert!(class <= super::class::ASIDE, "a class there is none of");
+                if class != super::class::OWN {
+                    assert_eq!(room, 0, "room from {from}, who did not set its side");
+                }
                 // What the row keeps for the index: the room where `from`
                 // passes on, and nothing where it does not.
                 assert_eq!(
@@ -3825,10 +4059,13 @@ impl Fixture {
                 if passes && room > 0 {
                     list.push((room, from.value, keeps));
                 }
-                out_of
-                    .entry((from.value, row.unit.0))
-                    .or_default()
-                    .push((to.value, room));
+                // (An account's neighbours are read of its own ties.)
+                if class == super::class::OWN {
+                    out_of
+                        .entry((from.value, row.unit.0))
+                        .or_default()
+                        .push((to.value, room));
+                }
                 let (number, edge) = reader.between(from.value, to.value).unwrap().unwrap();
                 // (The room of the tie itself, passed on or not.)
                 assert_eq!(
@@ -3940,8 +4177,16 @@ fn the_ties_into_an_account_are_read_the_roomiest_first_and_none_below_the_amoun
     f.line(A, D, 0, 1_000, true);
     f.line(D, B, 50 * S, 0, true);
     f.line(B, D, 0, 2_000, true);
-    // C has said nothing toward D: its side passes nothing on.
-    f.line(D, C, 40 * S, 0, true);
+    // C has said nothing toward D (D's own `set_line` and no more): its
+    // side passes nothing on, and accepts nothing.
+    f.ok(vec![Wrapper::pack_from(D).set_line(
+        C,
+        USD,
+        40 * S,
+        ALL,
+        0,
+        true,
+    )]);
     f.rooms_agree();
     assert_eq!(f.ties_into(D, 1, 10), [(B, 50 * S), (A, 30 * S)]);
     assert_eq!(f.ties_into(D, 30 * S, 10), [(B, 50 * S), (A, 30 * S)]);
@@ -4008,8 +4253,8 @@ fn the_ties_into_an_account_are_read_the_roomiest_first_and_none_below_the_amoun
 
     // A tie of the same two in hours is in the hours' list only.
     f.ok(vec![
-        Wrapper::pack_from(D).set_line(B, HOUR, 7 * S, 0, true),
-        Wrapper::pack_from(B).set_line(D, HOUR, 0, 0, true),
+        Wrapper::pack_from(D).set_line(B, HOUR, 7 * S, ALL, 0, true),
+        Wrapper::pack_from(B).set_line(D, HOUR, 0, ALL, 0, true),
     ]);
     f.rooms_agree();
     assert_eq!(f.ties_into(D, 1, 10), [(A, 40 * S)]);
@@ -4067,8 +4312,8 @@ fn a_quote_to_an_account_with_more_ties_than_are_listed_is_found() {
             .flat_map(|peer| {
                 let room = if *peer == last { 5 * S } else { 10 * S };
                 [
-                    Wrapper::pack_from(hub).set_line(*peer, USD, room, 0, true),
-                    Wrapper::pack_from(*peer).set_line(hub, USD, 0, 10_000, true),
+                    Wrapper::pack_from(hub).set_line(*peer, USD, room, ALL, 0, true),
+                    Wrapper::pack_from(*peer).set_line(hub, USD, 0, ALL, 10_000, true),
                 ]
             })
             .collect());
@@ -4111,4 +4356,853 @@ fn a_quote_to_an_account_with_more_ties_than_are_listed_is_found() {
     // list is full whenever this tie could matter.)
     f.unavailable(B, hub, USD, S, "hub-quote-03", None);
     f.rooms_agree();
+}
+
+// ---- A tie's side is an offer and an acceptance ---------------------------
+//
+// What one of two extends the other is an OFFER; what the other takes of it
+// is the ACCEPTANCE; the smaller of the two is in effect. Anybody may
+// extend anybody any amount: it moves nothing and is in nobody's way until
+// it is answered. These are of that rule on a chain: what carries and what
+// does not, which list a tie is in for each of its two accounts, what
+// putting an offer aside says to whom, and that a tie nothing is on is not
+// kept.
+
+/// The four lists of an account's ties: a tie is in exactly one of them
+/// for each of its two accounts.
+const TIE_LISTS: [&str; 4] = ["people", "offers", "offersFromOthers", "putAside"];
+
+impl Fixture {
+    /// The tie's row, where there is one.
+    fn row_if(&self, a: AccountNumber, b: AccountNumber, unit: Unit) -> Option<Line> {
+        self.chain
+            .open::<Line, Lines>()
+            .get_index_by_pair()
+            .get(&pair_key(unit, a, b))
+    }
+    /// How many ties there are, of anybody's.
+    fn ties(&self) -> usize {
+        self.chain
+            .open::<Line, Lines>()
+            .get_index_pk()
+            .iter()
+            .count()
+    }
+    /// One of `user`'s lists of ties (`TIE_LISTS`): the peer and the
+    /// unit's code of each row, in the list's order.
+    fn listed(&self, user: AccountNumber, list: &str) -> Vec<(String, u16)> {
+        let nodes = self.field(
+            user,
+            &format!("{{ {list} {{ nodes {{ peer unit }} }} }}"),
+            list,
+        )["nodes"]
+            .clone();
+        nodes
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| {
+                (
+                    node["peer"].as_str().unwrap().to_string(),
+                    u16::try_from(node["unit"].as_u64().unwrap()).unwrap(),
+                )
+            })
+            .collect()
+    }
+    /// The lists of `user` that have its tie with `peer` in `unit`.
+    fn lists_with(&self, user: AccountNumber, peer: &str, unit: Unit) -> Vec<&'static str> {
+        TIE_LISTS
+            .into_iter()
+            .filter(|list| {
+                self.listed(user, list)
+                    .contains(&(peer.to_string(), unit.0))
+            })
+            .collect()
+    }
+    /// As `tie` answers `user`: what `user` accepts of what `peer`
+    /// extends it, and what `peer` accepts of what `user` extends.
+    fn accepts(&self, user: AccountNumber, peer: AccountNumber, unit: Unit) -> (u64, u64) {
+        let tie = self.field(
+            user,
+            &format!(
+                "{{ tie(peer: {}, unit: {}) {{ youAccept theyAccept }} }}",
+                json!(peer),
+                unit.0
+            ),
+            "tie",
+        );
+        (
+            tie["youAccept"].as_u64().expect("a number"),
+            tie["theyAccept"].as_u64().expect("a number"),
+        )
+    }
+    /// As `tie` answers `user`: how much more favor `peer` can show
+    /// `user` now, and how much can flow back to `peer`.
+    fn can_flow(&self, user: AccountNumber, peer: AccountNumber, unit: Unit) -> (u64, u64) {
+        let tie = self.tie(user, peer, unit);
+        (
+            tie["canFlowToYou"].as_u64().expect("a number"),
+            tie["canFlowToThem"].as_u64().expect("a number"),
+        )
+    }
+    /// EVERYTHING `user` CAN ASK, as one value: each of its four lists
+    /// with every figure of a tie, its tie with `peer` in `unit`, its
+    /// history, its requests, its settings (but for the chain's time), and
+    /// what it is told when it asks for a quote to `peer`.
+    fn all_it_can_ask(&self, user: AccountNumber, peer: AccountNumber, unit: Unit) -> Value {
+        let row = format!("{TIE} youAccept theyAccept");
+        let said = self.query(
+            Some(user),
+            &format!(
+                "{{ people {{ nodes {{ {row} }} }} offers {{ nodes {{ {row} }} }} \
+                 offersFromOthers {{ nodes {{ {row} }} }} putAside {{ nodes {{ {row} }} }} \
+                 tie(peer: {}, unit: {}) {{ {row} }} history {{ nodes {{ {} }} }} \
+                 requests {{ nodes {{ hash }} }} settings {{ requestOnly routingReady }} }}",
+                json!(peer),
+                unit.0,
+                crate::answers::ENTRY,
+            ),
+        );
+        assert!(said.get("errors").is_none(), "{said}");
+        // (A quote that is given is sealed anew each time; one that is
+        // refused says the same words each time.)
+        let quote = self.preview_result(user, peer, unit, 1, "all-it-can-ask", None);
+        json!([said, quote["errors"], quote["data"]["quote"].is_null()])
+    }
+}
+
+fn dan(unit: Unit) -> (String, u16) {
+    ("dan".to_string(), unit.0)
+}
+
+/// AN OFFER NOBODY ACCEPTED CARRIES NOTHING, EITHER WAY. D extends B a
+/// large limit and B does not answer. No quote finds a way over it, for
+/// B's own favor or for anything the other way; a way over it sealed with
+/// the service's own key is refused where it is applied; and nothing
+/// changed. Once B accepts, the same way (at the tie's new revision) is
+/// good: the acceptance was what was missing.
+#[test]
+fn an_offer_nobody_accepted_carries_nothing_either_way() {
+    let f = Fixture::new();
+    // A tie in effect, which B has a quote over (to seal another way from).
+    f.line(A, B, 100 * S, 0, true);
+    f.ok(vec![Wrapper::pack_from(D).set_line(
+        B,
+        USD,
+        1000 * S,
+        ALL,
+        0,
+        true,
+    )]);
+    f.rooms_agree();
+    let row = f.row(B, D, USD);
+    assert_eq!((accept_of(&row, B), accept_of(&row, D)), (0, ALL));
+    assert_eq!(f.accepts(B, D, USD), (0, ALL));
+    assert_eq!(f.accepts(D, B, USD), (ALL, 0));
+    assert_eq!(f.tie(B, D, USD)["theyExtend"], 1000 * S);
+    assert_eq!(f.can_flow(B, D, USD), (0, 0));
+    assert_eq!(f.can_flow(D, B, USD), (0, 0));
+    // No quote: not for the least there is, not for all of it, and not
+    // the other way.
+    for amount in [1, S, 1000 * S] {
+        f.unavailable(B, D, USD, amount, "no-accept-0001", None);
+    }
+    f.unavailable(D, B, USD, 1, "no-accept-0002", None);
+    // The way sealed by hand, with the service's own key: B to D over
+    // the tie. `pay` reads the room for itself, and refuses.
+    let direct = f.preview(B, A, S, "no-accept-0003", None);
+    let mut context = Envelope::parse(&direct.encoded_route).unwrap().context;
+    context.payee = D.value;
+    let sealed = |f: &Fixture| {
+        let line = f.row(B, D, USD);
+        Preview {
+            payee: D,
+            encoded_route: Envelope::seal(
+                &[42; 32],
+                context.clone(),
+                &[(
+                    B.value,
+                    Hop {
+                        line: line.id,
+                        amount: S,
+                        revision: line.revision,
+                        end: true,
+                    },
+                )],
+                &[31; crypto::RANDOM],
+            )
+            .unwrap(),
+            ..direct.clone()
+        }
+    };
+    f.reject(vec![sealed(&f).action(B)], INVALID);
+    assert_eq!(f.row(B, D, USD).balance, 0);
+    // B accepts it, and the same way is good.
+    f.ok(vec![
+        Wrapper::pack_from(B).set_line(D, USD, 0, ALL, 0, false)
+    ]);
+    f.ok(vec![sealed(&f).action(B)]);
+    assert_eq!(f.in_favor(D, B), S as i64);
+    f.rooms_agree();
+}
+
+/// ACCEPTING A PART OF AN OFFER MAKES EXACTLY THAT PART THE ROOM, in each
+/// direction by itself, with nothing standing and with something. D
+/// extends B 100 and B accepts 30 of it: 30 can be shown to B and no more,
+/// and nothing the other way. With 20 standing, 10 more and the 20 back.
+/// The other direction is an offer and an acceptance of its own (B extends
+/// D 40, D accepts 15). What the row keeps of its room for the search
+/// follows (`rooms_agree`, and the ties into each as the search reads
+/// them). Accepting more than is extended adds nothing.
+#[test]
+fn accepting_a_part_of_an_offer_makes_exactly_that_part_the_room() {
+    let f = Fixture::new();
+    // (Both pass on, so that the tie is among the ties into each by its room.)
+    f.ok(vec![Wrapper::pack_from(D).set_line(
+        B,
+        USD,
+        100 * S,
+        ALL,
+        0,
+        true,
+    )]);
+    f.ok(vec![Wrapper::pack_from(B).set_line(
+        D,
+        USD,
+        0,
+        30 * S,
+        0,
+        true,
+    )]);
+    f.rooms_agree();
+    assert_eq!(f.accepts(B, D, USD), (30 * S, ALL));
+    assert_eq!(f.accepts(D, B, USD), (ALL, 30 * S));
+    assert_eq!(f.can_flow(B, D, USD), (30 * S, 0));
+    assert_eq!(f.can_flow(D, B, USD), (0, 30 * S));
+    assert_eq!(f.ties_into(D, 1, 10), [(B, 30 * S)]);
+    assert!(f.ties_into(B, 1, 10).is_empty());
+    f.unavailable(B, D, USD, 30 * S + 1, "part-0001", None);
+    f.unavailable(D, B, USD, 1, "part-0002", None);
+
+    // With 20 standing in D's favor: 10 more, and the 20 back.
+    let q = f.preview(B, D, 20 * S, "part-0003", None);
+    f.ok(vec![q.action(B)]);
+    f.rooms_agree();
+    assert_eq!(f.can_flow(B, D, USD), (10 * S, 20 * S));
+    assert_eq!(f.can_flow(D, B, USD), (20 * S, 10 * S));
+    assert_eq!(f.ties_into(D, 1, 10), [(B, 10 * S)]);
+    assert_eq!(f.ties_into(B, 1, 10), [(D, 20 * S)]);
+    f.unavailable(B, D, USD, 10 * S + 1, "part-0004", None);
+    f.unavailable(D, B, USD, 20 * S + 1, "part-0005", None);
+    f.preview(B, D, 10 * S, "part-0006", None);
+
+    // The other direction: B extends D 40. D has taken whatever B extends,
+    // so all of it is in effect, with the 20 that stand.
+    f.ok(vec![Wrapper::pack_from(B).set_line(
+        D,
+        USD,
+        40 * S,
+        30 * S,
+        0,
+        true,
+    )]);
+    assert_eq!(f.can_flow(D, B, USD), (60 * S, 10 * S));
+    // D accepts 15 of it: 15 and the 20 that stand.
+    f.ok(vec![Wrapper::pack_from(D).set_line(
+        B,
+        USD,
+        100 * S,
+        15 * S,
+        0,
+        true,
+    )]);
+    f.rooms_agree();
+    assert_eq!(f.accepts(D, B, USD), (15 * S, 30 * S));
+    assert_eq!(f.can_flow(D, B, USD), (35 * S, 10 * S));
+    assert_eq!(f.can_flow(B, D, USD), (10 * S, 35 * S));
+    assert_eq!(f.ties_into(B, 1, 10), [(D, 35 * S)]);
+    f.unavailable(D, B, USD, 35 * S + 1, "part-0007", None);
+    let q = f.preview(D, B, 35 * S, "part-0008", None);
+    f.ok(vec![q.action(D)]);
+    assert_eq!(f.in_favor(B, D), 15 * S as i64);
+    f.rooms_agree();
+    f.unavailable(D, B, USD, 1, "part-0009", None);
+
+    // Accepting more than is extended adds nothing: what is extended decides.
+    f.ok(vec![Wrapper::pack_from(B).set_line(
+        D,
+        USD,
+        40 * S,
+        ALL,
+        0,
+        true,
+    )]);
+    assert_eq!(f.can_flow(B, D, USD), (115 * S, 0));
+    f.unavailable(B, D, USD, 115 * S + 1, "part-0010", None);
+    f.rooms_agree();
+}
+
+/// LOWERING WHAT IS ACCEPTED BELOW WHAT STANDS STOPS MORE AND KEEPS WHAT
+/// STANDS. 20 stand in D's favor when B lowers what it accepts of D's
+/// good will to 5. Nothing more can be shown to B; the 20 stay, and can
+/// be returned by a favor the other way or recorded as returned. Once
+/// less than 5 stand, the difference can be shown again and no more. The
+/// same where the one who extends lowers its offer.
+#[test]
+fn lowering_an_acceptance_below_what_stands_stops_more_and_keeps_what_stands() {
+    let f = Fixture::new();
+    f.line(D, B, 100 * S, 0, true);
+    let q = f.preview(B, D, 20 * S, "lower-0001", None);
+    f.ok(vec![q.action(B)]);
+    f.ok(vec![Wrapper::pack_from(B).set_line(
+        D,
+        USD,
+        0,
+        5 * S,
+        0,
+        false,
+    )]);
+    f.rooms_agree();
+    assert_eq!(f.in_favor(D, B), 20 * S as i64);
+    assert_eq!(f.can_flow(B, D, USD), (0, 20 * S));
+    f.unavailable(B, D, USD, 1, "lower-0002", None);
+    // Six of it return by a favor the other way: 14 stand, still above 5.
+    let q = f.preview(D, B, 6 * S, "lower-0003", None);
+    f.ok(vec![q.action(D)]);
+    assert_eq!(f.in_favor(D, B), 14 * S as i64);
+    f.unavailable(B, D, USD, 1, "lower-0004", None);
+    // D records ten more returned: 4 stand, and 1 is under the 5 again.
+    f.ok(vec![Wrapper::pack_from(D).settle(
+        B,
+        USD,
+        10 * S,
+        refer("lower-0005"),
+    )]);
+    f.rooms_agree();
+    assert_eq!(f.in_favor(D, B), 4 * S as i64);
+    assert_eq!(f.can_flow(B, D, USD), (S, 4 * S));
+    f.unavailable(B, D, USD, S + 1, "lower-0006", None);
+    let q = f.preview(B, D, S, "lower-0007", None);
+    f.ok(vec![q.action(B)]);
+    f.rooms_agree();
+    // The one who extends lowers its offer under what stands: the same.
+    f.ok(vec![Wrapper::pack_from(D).set_line(
+        B,
+        USD,
+        2 * S,
+        ALL,
+        0,
+        true,
+    )]);
+    f.rooms_agree();
+    assert_eq!(f.in_favor(D, B), 5 * S as i64);
+    assert_eq!(f.can_flow(B, D, USD), (0, 5 * S));
+    f.unavailable(B, D, USD, 1, "lower-0008", None);
+}
+
+/// A QUOTE MADE BEFORE WHAT IS ACCEPTED CHANGED IS REFUSED: it is of the
+/// tie as it was. Where there is room for the favor still, and where
+/// there is not.
+#[test]
+fn a_quote_made_before_an_acceptance_was_lowered_is_refused() {
+    let f = Fixture::new();
+    f.ok(vec![Wrapper::pack_from(D).set_line(
+        B,
+        USD,
+        100 * S,
+        ALL,
+        0,
+        true,
+    )]);
+    let accepts = |amount: u64| Wrapper::pack_from(B).set_line(D, USD, 0, amount, 0, false);
+    f.ok(vec![accepts(50 * S)]);
+    // Lowered to 40: there is room for the 5 still, and the quote is of
+    // the tie before.
+    let q = f.preview(B, D, 5 * S, "lowered-0001", None);
+    f.ok(vec![accepts(40 * S)]);
+    f.reject(vec![q.action(B)], INVALID);
+    // Lowered under the favor's size.
+    let q = f.preview(B, D, 30 * S, "lowered-0002", None);
+    f.ok(vec![accepts(10 * S)]);
+    f.reject(vec![q.action(B)], INVALID);
+    f.unavailable(B, D, USD, 30 * S, "lowered-0003", None);
+    // A quote of the tie as it is now is good.
+    let q = f.preview(B, D, 10 * S, "lowered-0004", None);
+    f.ok(vec![q.action(B)]);
+    assert_eq!(f.in_favor(D, B), 10 * S as i64);
+}
+
+/// AN OFFER IS AMONG THE OFFERER'S PEOPLE, AND IN EXACTLY ONE LIST OF THE
+/// OTHER'S, which is not its people. D, whom B has no tie with, extends B
+/// good will: the tie is D's own, and for B it is among what anybody else
+/// extended. B's people are who they were. `tie` answers each of the two
+/// whatever the list. Once B accepts, it is among B's people and in no
+/// other list.
+#[test]
+fn an_offer_is_among_the_offerers_people_and_in_exactly_one_list_of_the_others() {
+    let f = Fixture::new();
+    f.network();
+    let people = |f: &Fixture, user: AccountNumber| {
+        let mut people = f.listed(user, "people");
+        people.sort();
+        people
+    };
+    let before = people(&f, B);
+    assert_eq!(
+        before,
+        [("alice".to_string(), USD.0), ("carol".to_string(), USD.0)]
+    );
+    f.ok(vec![Wrapper::pack_from(D).set_line(
+        B,
+        USD,
+        50 * S,
+        ALL,
+        0,
+        true,
+    )]);
+    f.rooms_agree();
+    let row = f.row(B, D, USD);
+    assert_eq!(
+        (class_of(&row, D), class_of(&row, B)),
+        (class::OWN, class::OFFERED_BY_OTHERS)
+    );
+    assert_eq!(f.lists_with(D, "bob", USD), ["people"]);
+    assert_eq!(f.lists_with(B, "dan", USD), ["offersFromOthers"]);
+    assert_eq!(people(&f, B), before);
+    assert_eq!(f.listed(B, "offersFromOthers"), [dan(USD)]);
+    assert!(f.listed(B, "offers").is_empty() && f.listed(B, "putAside").is_empty());
+    // `tie` answers whatever the list.
+    let tie = f.tie(B, D, USD);
+    assert_eq!(
+        (&tie["peer"], &tie["theyExtend"], &tie["youExtend"]),
+        (&json!("dan"), &json!(50 * S), &json!(0))
+    );
+    assert_eq!(f.accepts(B, D, USD), (0, ALL));
+    assert_eq!(f.can_flow(B, D, USD), (0, 0));
+    // B accepts 20 of it: its own tie now, and in no other list.
+    f.ok(vec![Wrapper::pack_from(B).set_line(
+        D,
+        USD,
+        0,
+        20 * S,
+        0,
+        false,
+    )]);
+    f.rooms_agree();
+    assert_eq!(f.lists_with(B, "dan", USD), ["people"]);
+    assert_eq!(f.lists_with(D, "bob", USD), ["people"]);
+    assert_eq!(f.can_flow(B, D, USD), (20 * S, 0));
+}
+
+/// WHAT SOMEBODY THE ACCOUNT HAS A TIE OF ITS OWN WITH EXTENDS IS AMONG ITS
+/// OFFERS; WHAT ANYBODY ELSE EXTENDS IS LISTED APART. D extends B good
+/// will in three units, and B has no tie with D: all three are among what
+/// anybody else extended. B makes a tie of its own with D in a fourth
+/// unit: all three are B's offers, in every unit. That tie gone, they are
+/// anybody's again. Accepting one of them makes it B's own and the others
+/// its offers; and what is put aside is no tie of B's own.
+#[test]
+fn an_offer_is_listed_by_whether_the_account_has_a_tie_of_its_own_with_the_offerer() {
+    let f = Fixture::new();
+    let eur = favor_core::EUR;
+    for unit in [HOUR, USD, BTC] {
+        f.ok(vec![Wrapper::pack_from(D).set_line(
+            B,
+            unit,
+            50 * S,
+            ALL,
+            0,
+            true,
+        )]);
+    }
+    // (The lists are in the order of the unit's code.)
+    let all = [dan(USD), dan(BTC), dan(HOUR)];
+    let nothing_in = |f: &Fixture, lists: &[&str]| {
+        for list in lists {
+            assert!(f.listed(B, list).is_empty(), "{list}");
+        }
+    };
+    assert_eq!(f.listed(B, "offersFromOthers"), all);
+    nothing_in(&f, &["people", "offers", "putAside"]);
+
+    // B extends D one step of EUR: a tie of B's own with D.
+    f.ok(vec![Wrapper::pack_from(B).set_line(D, eur, 1, 0, 0, false)]);
+    f.rooms_agree();
+    assert_eq!(f.listed(B, "people"), [dan(eur)]);
+    assert_eq!(f.listed(B, "offers"), all);
+    nothing_in(&f, &["offersFromOthers", "putAside"]);
+    // (And to D, who has ties of its own with B, B's is the offer of
+    // somebody it has a tie with at once.)
+    assert_eq!(f.lists_with(D, "bob", eur), ["offers"]);
+
+    // B extends nothing on it any more: nothing is on it, the row is
+    // deleted, and B has no tie of its own with D.
+    f.ok(vec![Wrapper::pack_from(B).set_line(D, eur, 0, 0, 0, false)]);
+    f.rooms_agree();
+    assert!(f.row_if(B, D, eur).is_none());
+    assert_eq!(f.listed(B, "offersFromOthers"), all);
+    nothing_in(&f, &["people", "offers", "putAside"]);
+
+    // B accepts the one in USD: its own, and the other two its offers.
+    f.ok(vec![Wrapper::pack_from(B).set_line(
+        D,
+        USD,
+        0,
+        10 * S,
+        0,
+        false,
+    )]);
+    f.rooms_agree();
+    assert_eq!(f.listed(B, "people"), [dan(USD)]);
+    assert_eq!(f.listed(B, "offers"), [dan(BTC), dan(HOUR)]);
+    nothing_in(&f, &["offersFromOthers", "putAside"]);
+
+    // B puts it aside: what is put aside is no tie of B's own.
+    f.ok(vec![Wrapper::pack_from(B).set_aside(D, USD)]);
+    f.rooms_agree();
+    assert_eq!(f.listed(B, "putAside"), [dan(USD)]);
+    assert_eq!(f.listed(B, "offersFromOthers"), [dan(BTC), dan(HOUR)]);
+    nothing_in(&f, &["people", "offers"]);
+    // D's people are the three, all along.
+    assert_eq!(
+        f.listed(D, "people"),
+        [
+            ("bob".to_string(), USD.0),
+            ("bob".to_string(), BTC.0),
+            ("bob".to_string(), HOUR.0)
+        ]
+    );
+}
+
+/// PUTTING AN OFFER ASIDE TELLS THE OFFERER NOTHING, AND OUTLASTS A RAISED
+/// OFFER. D extends B good will and B puts it aside: everything D can ask
+/// (its four lists with every figure, the tie, its history, its requests,
+/// its settings, a quote) answers what it answered before. For B the tie
+/// is in the list of what it put aside and in no other; nothing moves
+/// over it. D raises its offer: it stays aside, and B reads the new
+/// figure there. B takes it up again with `set_line`. A tie is put aside
+/// only where the one who does extends nothing on it and nothing stands.
+#[test]
+fn putting_an_offer_aside_tells_the_offerer_nothing_and_outlasts_a_raised_offer() {
+    let f = Fixture::new();
+    f.network();
+    // (So that D has a tie of its own and a history.)
+    f.line(D, A, 100 * S, 0, true);
+    let q = f.preview(A, D, S, "aside-0001", None);
+    f.ok(vec![q.action(A)]);
+    f.ok(vec![Wrapper::pack_from(D).set_line(
+        B,
+        USD,
+        50 * S,
+        ALL,
+        0,
+        true,
+    )]);
+    assert_eq!(f.lists_with(B, "dan", USD), ["offersFromOthers"]);
+
+    // What cannot be put aside: no tie; one the sender extends good will
+    // on; one something stands on; one with oneself; in no unit.
+    f.reject(vec![Wrapper::pack_from(B).set_aside(D, HOUR)], NO_TIE);
+    f.reject(vec![Wrapper::pack_from(D).set_aside(B, USD)], NOT_ASIDE);
+    f.reject(vec![Wrapper::pack_from(A).set_aside(D, USD)], NOT_ASIDE);
+    f.reject(
+        vec![Wrapper::pack_from(B).set_aside(B, USD)],
+        "Choose someone other than yourself",
+    );
+    f.reject(
+        vec![Wrapper::pack_from(B).set_aside(D, NO_UNIT)],
+        favor_core::UNKNOWN,
+    );
+
+    let before = f.all_it_can_ask(D, B, USD);
+    let revision = f.row(B, D, USD).revision;
+    f.ok(vec![Wrapper::pack_from(B).set_aside(D, USD)]);
+    f.rooms_agree();
+    let after = f.all_it_can_ask(D, B, USD);
+    assert!(
+        before == after,
+        "the offerer is told something by it:\n{before}\n{after}"
+    );
+    let row = f.row(B, D, USD);
+    assert_eq!(
+        (class_of(&row, B), class_of(&row, D), accept_of(&row, B)),
+        (class::ASIDE, class::OWN, 0)
+    );
+    // (It ends the quotes that used the tie, as every change of a side does.)
+    assert_eq!(row.revision, revision + 1);
+    assert_eq!(f.lists_with(B, "dan", USD), ["putAside"]);
+    assert_eq!(f.lists_with(D, "bob", USD), ["people"]);
+    f.unavailable(B, D, USD, 1, "aside-0002", None);
+
+    // D raises its offer: aside still, with the new figure.
+    f.ok(vec![Wrapper::pack_from(D).set_line(
+        B,
+        USD,
+        80 * S,
+        ALL,
+        0,
+        true,
+    )]);
+    f.rooms_agree();
+    assert_eq!(f.lists_with(B, "dan", USD), ["putAside"]);
+    assert_eq!(f.tie(B, D, USD)["theyExtend"], 80 * S);
+    f.unavailable(B, D, USD, 1, "aside-0003", None);
+    // (Putting aside is of one tie: what D extends in another unit is a
+    // new offer.)
+    f.ok(vec![Wrapper::pack_from(D).set_line(
+        B,
+        HOUR,
+        3 * S,
+        ALL,
+        0,
+        true,
+    )]);
+    assert_eq!(f.lists_with(B, "dan", HOUR), ["offersFromOthers"]);
+
+    // B takes it up again, with its own `set_line`.
+    f.ok(vec![Wrapper::pack_from(B).set_line(
+        D,
+        USD,
+        0,
+        10 * S,
+        0,
+        false,
+    )]);
+    f.rooms_agree();
+    assert_eq!(f.lists_with(B, "dan", USD), ["people"]);
+    assert_eq!(f.lists_with(B, "dan", HOUR), ["offers"]);
+    assert_eq!(f.can_flow(B, D, USD), (10 * S, 0));
+    // A tie B set its side of is put aside the same way: D reads that
+    // nothing of what it extends is accepted, as of any offer.
+    f.ok(vec![Wrapper::pack_from(B).set_aside(D, USD)]);
+    f.rooms_agree();
+    assert_eq!(f.accepts(D, B, USD), (ALL, 0));
+    assert_eq!(f.lists_with(B, "dan", USD), ["putAside"]);
+    assert_eq!(f.can_flow(B, D, USD), (0, 0));
+}
+
+/// A TIE NOTHING IS ON IS NOT KEPT, whatever either side accepted, kept,
+/// passed on or put aside. Neither extends anything and nothing stands:
+/// the row is deleted, or not made. After `set_line` (an acceptance with
+/// no offer; an offer withdrawn, answered or not), after `set_aside` (what
+/// was put aside goes with the offer, and the same offer made again is a
+/// new one), after `settle` and after `pay` (the last of what stood is
+/// returned on a tie nobody extends anything on any more). And where the
+/// row that goes was an account's own tie with the other, what the other
+/// extends it elsewhere is listed as anybody's again.
+#[test]
+fn a_tie_nothing_is_on_is_deleted_whatever_was_set_on_it() {
+    let f = Fixture::new();
+    let offers = |amount: u64| Wrapper::pack_from(D).set_line(B, USD, amount, ALL, 0, true);
+    let takes = || Wrapper::pack_from(B).set_line(D, USD, 0, ALL, 5_000, true);
+    // An acceptance with no offer is not kept: no row is made.
+    f.ok(vec![takes()]);
+    assert_eq!(f.ties(), 0);
+    assert!(f.tie(B, D, USD).is_null());
+    // `set_line`: an offer withdrawn, not answered and answered.
+    f.ok(vec![offers(50 * S)]);
+    assert_eq!(f.ties(), 1);
+    f.ok(vec![offers(0)]);
+    assert_eq!(f.ties(), 0);
+    f.ok(vec![offers(50 * S)]);
+    f.ok(vec![takes()]);
+    assert_eq!(f.lists_with(B, "dan", USD), ["people"]);
+    f.ok(vec![offers(0)]);
+    assert_eq!(f.ties(), 0);
+    assert!(f.listed(B, "people").is_empty() && f.listed(D, "people").is_empty());
+
+    // `set_aside`: the row is kept while the offer stands, and goes with
+    // it. Offered again, it is a new offer: putting aside is not kept
+    // against what somebody may extend later.
+    f.ok(vec![offers(50 * S)]);
+    f.ok(vec![Wrapper::pack_from(B).set_aside(D, USD)]);
+    assert_eq!(f.ties(), 1);
+    f.rooms_agree();
+    f.ok(vec![offers(0)]);
+    assert_eq!(f.ties(), 0);
+    f.reject(vec![Wrapper::pack_from(B).set_aside(D, USD)], NO_TIE);
+    f.ok(vec![offers(50 * S)]);
+    assert_eq!(f.lists_with(B, "dan", USD), ["offersFromOthers"]);
+
+    // `settle`: 10 stand in D's favor on a tie D then extends nothing on.
+    // The row is kept for what stands, and deleted when the last of it is
+    // recorded as returned.
+    f.ok(vec![takes()]);
+    // (An offer of D's in hours, which B does not answer: B's offer while
+    // B has its own tie with D.)
+    f.ok(vec![Wrapper::pack_from(D).set_line(
+        B,
+        HOUR,
+        3 * S,
+        ALL,
+        0,
+        true,
+    )]);
+    assert_eq!(f.lists_with(B, "dan", HOUR), ["offers"]);
+    let q = f.preview(B, D, 10 * S, "empty-0001", None);
+    f.ok(vec![q.action(B)]);
+    f.ok(vec![offers(0)]);
+    assert_eq!(f.ties(), 2, "what stands is kept, whatever is extended");
+    f.ok(vec![Wrapper::pack_from(D).settle(
+        B,
+        USD,
+        4 * S,
+        refer("empty-0002"),
+    )]);
+    assert_eq!(f.ties(), 2);
+    f.rooms_agree();
+    f.ok(vec![Wrapper::pack_from(D).settle(
+        B,
+        USD,
+        6 * S,
+        refer("empty-0003"),
+    )]);
+    assert!(f.row_if(B, D, USD).is_none());
+    assert_eq!(f.ties(), 1);
+    assert_eq!(f.lists_with(B, "dan", HOUR), ["offersFromOthers"]);
+    f.rooms_agree();
+
+    // `pay`: the same, where the last of it returns by a favor the other way.
+    f.ok(vec![offers(50 * S)]);
+    f.ok(vec![takes()]);
+    let q = f.preview(B, D, 10 * S, "empty-0004", None);
+    f.ok(vec![q.action(B)]);
+    f.ok(vec![offers(0)]);
+    assert_eq!(f.lists_with(B, "dan", HOUR), ["offers"]);
+    let q = f.preview(D, B, 10 * S, "empty-0005", None);
+    f.ok(vec![q.action(D)]);
+    assert!(f.row_if(B, D, USD).is_none());
+    assert_eq!(f.ties(), 1);
+    assert_eq!(f.lists_with(B, "dan", HOUR), ["offersFromOthers"]);
+    f.rooms_agree();
+    // What was recorded stays recorded: the favors, the returns.
+    assert_eq!(
+        f.told(B),
+        [
+            (SHOWN_TO_YOU, "dan".to_string(), 10 * S),
+            (RETURNED, "dan".to_string(), 4 * S),
+            (RETURNED, "dan".to_string(), 6 * S),
+            (SHOWN_TO_YOU, "dan".to_string(), 10 * S),
+            (SHOWN_BY_YOU, "dan".to_string(), 10 * S),
+        ]
+    );
+}
+
+/// AN INVITE'S TIE IS ACCEPTED BY TAKING THE INVITE. The newcomer accepts
+/// what the inviter extends it, all of it, and the tie is the own tie of
+/// both: among the people of each, in no list of offers. As the favor is
+/// returned, as much can be shown again with no word of the newcomer's;
+/// what the inviter extends beyond the invite is an offer like any other.
+#[test]
+fn an_invites_tie_is_accepted_by_taking_the_invite() {
+    let f = Fixture::with_invite();
+    f.ok(vec![f.invite_favor(D, A, INVITED)]);
+    f.rooms_agree();
+    let row = f.row(A, D, PSI);
+    assert_eq!((accept_of(&row, D), accept_of(&row, A)), (INVITED, 0));
+    assert_eq!(
+        (class_of(&row, D), class_of(&row, A)),
+        (class::OWN, class::OWN)
+    );
+    assert_eq!(f.accepts(D, A, PSI), (INVITED, 0));
+    assert_eq!(f.accepts(A, D, PSI), (0, INVITED));
+    assert_eq!(f.lists_with(D, "alice", PSI), ["people"]);
+    assert_eq!(f.lists_with(A, "dan", PSI), ["people"]);
+    // All of it is drawn. A records 50 of it returned: 50 can be shown
+    // again, with no word of D's, and no more.
+    f.unavailable(D, A, PSI, 1, "taken-0001", None);
+    f.ok(vec![Wrapper::pack_from(A).settle(
+        D,
+        PSI,
+        50 * S,
+        refer("taken-0002"),
+    )]);
+    f.unavailable(D, A, PSI, 50 * S + 1, "taken-0003", None);
+    let q = f.preview_psi(D, A, 50 * S, "taken-0004");
+    f.ok(vec![q.action(D)]);
+    assert_eq!(f.in_favor_of(A, D), INVITED as i64);
+    // What the inviter extends beyond the invite is an offer.
+    f.ok(vec![Wrapper::pack_from(A).set_line(
+        D,
+        PSI,
+        3 * INVITED,
+        ALL,
+        0,
+        true,
+    )]);
+    f.unavailable(D, A, PSI, 1, "taken-0005", None);
+    assert_eq!(f.accepts(D, A, PSI), (INVITED, ALL));
+    assert_eq!(f.tie(D, A, PSI)["theyExtend"], 3 * INVITED);
+    f.rooms_agree();
+}
+
+/// THE LISTS OF WHAT WAS EXTENDED TO AN ACCOUNT ANSWER THAT ACCOUNT ONLY.
+/// A has an offer of somebody it has a tie with, two of somebody else and
+/// one it put aside. Each list answers A, a page at a time; nobody signed
+/// in is refused; no argument names an account; and each of the others
+/// reads its own lists, with nothing of A's in them.
+#[test]
+fn the_lists_of_what_was_extended_answer_the_signed_in_account_only() {
+    let f = Fixture::new();
+    f.network();
+    f.ok(vec![
+        Wrapper::pack_from(B).set_line(A, HOUR, 5 * S, ALL, 0, true),
+        Wrapper::pack_from(D).set_line(A, USD, 7 * S, ALL, 0, true),
+        Wrapper::pack_from(D).set_line(A, BTC, 8 * S, ALL, 0, true),
+        Wrapper::pack_from(C).set_line(A, USD, 9 * S, ALL, 0, true),
+        Wrapper::pack_from(A).set_aside(C, USD),
+    ]);
+    f.rooms_agree();
+    let lists = ["offers", "offersFromOthers", "putAside"];
+    assert_eq!(f.listed(A, "offers"), [("bob".to_string(), HOUR.0)]);
+    assert_eq!(f.listed(A, "offersFromOthers"), [dan(USD), dan(BTC)]);
+    assert_eq!(f.listed(A, "putAside"), [("carol".to_string(), USD.0)]);
+    assert_eq!(f.listed(A, "people"), [("bob".to_string(), USD.0)]);
+    // A page at a time, as the people are.
+    let page = f.field(
+        A,
+        "{ offersFromOthers(first: 1) { nodes { peer unit } pageInfo { hasNextPage endCursor } } }",
+        "offersFromOthers",
+    );
+    assert_eq!(page["nodes"], json!([{"peer": "dan", "unit": USD.0}]));
+    assert_eq!(page["pageInfo"]["hasNextPage"], true);
+    let rest = f.field(
+        A,
+        &format!(
+            "{{ offersFromOthers(first: 5, after: {}) {{ nodes {{ peer unit }} pageInfo {{ hasNextPage }} }} }}",
+            page["pageInfo"]["endCursor"]
+        ),
+        "offersFromOthers",
+    );
+    assert_eq!(rest["nodes"], json!([{"peer": "dan", "unit": BTC.0}]));
+    assert_eq!(rest["pageInfo"]["hasNextPage"], false);
+    let last = f.field(
+        A,
+        "{ offersFromOthers(last: 1) { nodes { peer unit } pageInfo { hasPreviousPage } } }",
+        "offersFromOthers",
+    );
+    assert_eq!(last["nodes"], json!([{"peer": "dan", "unit": BTC.0}]));
+    assert_eq!(last["pageInfo"]["hasPreviousPage"], true);
+
+    for list in lists {
+        // Nobody signed in.
+        let r = f.query(None, &format!("{{ {list} {{ nodes {{ peer }} }} }}"));
+        assert_eq!(r["errors"][0]["message"], SIGN_IN, "{r}");
+        assert!(r["data"][list].is_null(), "{r}");
+        // No argument names an account to answer about.
+        let r = f.query(
+            Some(D),
+            &format!("{{ {list}(user: \"alice\") {{ nodes {{ peer }} }} }}"),
+        );
+        assert!(r.get("errors").is_some() && r.get("data").is_none(), "{r}");
+        // Each of the others: what it extended A is among its own
+        // people, and nothing of A's is in its lists.
+        for other in [B, C, D] {
+            assert!(f.listed(other, list).is_empty(), "{other} {list}");
+        }
+    }
+    assert_eq!(
+        f.listed(D, "people"),
+        [("alice".to_string(), USD.0), ("alice".to_string(), BTC.0)]
+    );
 }

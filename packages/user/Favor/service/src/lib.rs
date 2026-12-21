@@ -21,26 +21,94 @@ pub const INVITE_SERVICE: AccountNumber = psibase::account!("invite");
 /// in a token of more.)
 pub const INVITE_UNIT: Unit = favor_core::PSI;
 
+/// The key of the tie of `a` and `b` in `unit` (`Lines`' `by_pair`): the
+/// lower account, the higher, the unit.
 pub fn pair_key(
     unit: Unit,
     a: AccountNumber,
     b: AccountNumber,
-) -> (Unit, AccountNumber, AccountNumber) {
+) -> (AccountNumber, AccountNumber, Unit) {
     if a.value < b.value {
-        (unit, a, b)
+        (a, b, unit)
     } else {
-        (unit, b, a)
+        (b, a, unit)
+    }
+}
+/// Where a tie is listed for one of its two accounts (`Line::low_class`,
+/// `Line::high_class`).
+pub mod class {
+    /// The account's own: it set its side of the tie at least once, or
+    /// took the invite that made it. Its people.
+    pub const OWN: u8 = 0;
+    /// Offered by somebody the account has a tie of its own with (in
+    /// another unit), and not answered. Its offers.
+    pub const OFFERED: u8 = 1;
+    /// Offered by anybody else, and not answered. Listed only when the
+    /// account asks for those.
+    pub const OFFERED_BY_OTHERS: u8 = 2;
+    /// Put aside by the account (`set_aside`). Listed only when the
+    /// account asks for those.
+    pub const ASIDE: u8 = 3;
+}
+/// What `set_aside` says where the tie cannot be put aside.
+pub const NOT_ASIDE: &str =
+    "A tie is put aside only where you extend nothing on it and nothing stands on it";
+/// What `settle` and `set_aside` say where the two have no tie in the unit.
+pub const NO_TIE: &str = "No relationship with this person";
+/// WHAT IS IN EFFECT of the good will the other extends `from` on
+/// `line`: the smaller of what the other extends and what `from` accepts
+/// of it. Both acted, or it is nothing.
+pub fn in_effect(line: &Line, from: AccountNumber) -> u64 {
+    if from == line.low {
+        line.high_limit.min(line.low_accept)
+    } else {
+        line.low_limit.min(line.high_accept)
     }
 }
 /// The room on `line` for a favor from `from` to the other of the two:
-/// what the other extends `from`, with what stands in `from`'s favor.
+/// what is in effect of the good will the other extends `from`
+/// ([`in_effect`]), with what stands in `from`'s favor. Never below
+/// nothing: where more stands than is in effect now (a limit or an
+/// acceptance was lowered), what stands stays and nothing is added to it.
 pub fn capacity(line: &Line, from: AccountNumber) -> u64 {
-    let value = if from == line.low {
-        line.high_limit as i128 + line.balance as i128
+    let in_favor = if from == line.low {
+        line.balance as i128
     } else {
-        line.low_limit as i128 - line.balance as i128
+        -(line.balance as i128)
     };
-    value.max(0) as u64
+    (in_effect(line, from) as i128 + in_favor).max(0) as u64
+}
+/// Whether nothing is on `line`: neither side extends anything and
+/// nothing stands. Such a row is not kept (what a side accepts, keeps or
+/// passes on is of an offer, and goes with it).
+pub fn nothing_on(line: &Line) -> bool {
+    line.low_limit == 0 && line.high_limit == 0 && line.balance == 0
+}
+/// THE CLASSES 1 AND 2 AS THEY FOLLOW FROM THE ROWS of two accounts (all
+/// their ties, in every unit): what one of them was offered and has not
+/// answered is "offered by somebody it has a tie with" exactly where it
+/// has a tie of its own with the other among these rows, and "offered by
+/// anybody else" where it has none. Its own ties and what it put aside
+/// are not touched.
+pub fn reclassed(rows: &mut [Line]) {
+    for low in [true, false] {
+        let of = |row: &Line| if low { row.low_class } else { row.high_class };
+        let own = rows.iter().any(|row| of(row) == class::OWN);
+        let offered = if own {
+            class::OFFERED
+        } else {
+            class::OFFERED_BY_OTHERS
+        };
+        for row in rows.iter_mut() {
+            if of(row) == class::OFFERED || of(row) == class::OFFERED_BY_OTHERS {
+                if low {
+                    row.low_class = offered;
+                } else {
+                    row.high_class = offered;
+                }
+            }
+        }
+    }
 }
 /// Whether `from` passes favors between others on over `line`.
 pub fn passes_on(line: &Line, from: AccountNumber) -> bool {
@@ -191,8 +259,11 @@ impl routing::Ties for Reader {
     }
     fn out_of(&mut self, node: u64, least: u64, most: usize) -> Result<Vec<u64>, &'static str> {
         let account = AccountNumber::new(node);
-        let from = (account, self.unit, AccountNumber::MIN);
-        let to = (account, self.unit, AccountNumber::MAX);
+        // Its OWN ties: there is room for a favor from an account only on
+        // a tie whose side it set (what it accepts, or what stands in its
+        // favor, and nothing comes to stand on a tie it did not set).
+        let from = (account, class::OWN, self.unit, AccountNumber::MIN);
+        let to = (account, class::OWN, self.unit, AccountNumber::MAX);
         // (The account's ties with lower accounts, then with higher: the
         // order of their numbers.)
         let high = self.table.get_index_by_high();
@@ -474,6 +545,64 @@ pub mod service {
             .unwrap();
         id
     }
+    /// The ties of two accounts, in every unit: all the rows there are of
+    /// the two (one short range of `by_pair`; at most one for each unit).
+    fn ties_of(a: AccountNumber, b: AccountNumber) -> Vec<Line> {
+        let (low, high, _) = pair_key(Unit(0), a, b);
+        Lines::read()
+            .get_index_by_pair()
+            .range((low, high, Unit(0))..=(low, high, Unit(u16::MAX)))
+            .collect()
+    }
+    /// WRITES THE TIES OF TWO ACCOUNTS as they are to be from now on:
+    /// `before` is what `Lines` holds of the two ([`ties_of`]), `after`
+    /// the same rows with what the action changed, and a new row with
+    /// the id 0. The one place a tie is written:
+    ///
+    /// - a row with nothing on it is not kept ([`nothing_on`]): it is
+    ///   deleted, or not made;
+    /// - what one of the two was offered and has not answered is listed
+    ///   as "by somebody it has a tie with" or "by anybody else" as the
+    ///   rows that are kept say ([`reclassed`]);
+    /// - the room each row is indexed by is set from its other members
+    ///   ([`with_rooms`]);
+    /// - a new row gets its id, and only a row that changed is written.
+    fn store(before: &[Line], mut after: Vec<Line>) {
+        after.retain(|row| !nothing_on(row));
+        reclassed(&mut after);
+        let table = Lines::read_write();
+        for old in before {
+            if !after.iter().any(|row| row.id == old.id) {
+                table.remove(old);
+            }
+        }
+        for row in after {
+            let mut row = with_rooms(row);
+            if row.id == 0 {
+                row.id = next_id(1);
+            } else if before.iter().any(|old| *old == row) {
+                continue;
+            }
+            table.put(&row).unwrap();
+        }
+    }
+    /// Writes one row whose balance an action changed: where something
+    /// is still on it, the row alone; where nothing is any more (the last
+    /// of what stood was returned on a tie nobody extends anything on),
+    /// the ties of the two as [`store`] leaves them, without it.
+    fn moved(line: &Line) {
+        if nothing_on(line) {
+            let before = ties_of(line.low, line.high);
+            let after = before
+                .iter()
+                .filter(|row| row.id != line.id)
+                .cloned()
+                .collect();
+            store(&before, after);
+        } else {
+            Lines::read_write().put(&with_rooms(line.clone())).unwrap();
+        }
+    }
     /// A reference is used once by a sender: `pay` and `settle` share
     /// the sender's references, and the second use of one is refused.
     /// This is the one read of `Payments`: the sender's row for this
@@ -510,37 +639,70 @@ pub mod service {
             })
             .unwrap();
     }
-    /// The sender's side of its tie with `peer` in `unit`: the good will it
-    /// extends (`limit`, in the unit's smallest steps), what it keeps of a
-    /// favor it passes on, and whether it passes favors on.
+    /// The sender's WHOLE SIDE of its tie with `peer` in `unit`: the good
+    /// will it extends `peer` (`limit`), what it accepts of the good will
+    /// `peer` extends it (`accept`), both in the unit's smallest steps;
+    /// what it keeps of a favor it passes on; and whether it passes
+    /// favors on.
     ///
-    /// The first `set_line` between two accounts makes their tie, and sets
-    /// the sender's side of it ONLY. The other side starts as nothing:
-    /// it extends nothing, keeps nothing and PASSES NOTHING ON, until
-    /// `peer` sets it with a `set_line` of its own. So nobody passes a
-    /// favor on over a tie they have not set their own side of: extending
-    /// somebody a large limit does not make them a way for others.
+    /// EACH DIRECTION OF A TIE IS AN OFFER AND AN ACCEPTANCE, AND THE
+    /// SMALLER IS IN EFFECT ([`in_effect`]). What `peer` can come to
+    /// stand at with the sender is the smaller of this `limit` and what
+    /// `peer` accepts; what the sender can come to stand at with `peer`
+    /// is the smaller of what `peer` extends and this `accept`. To accept
+    /// whatever `peer` extends, now and later, `accept` is
+    /// `routing::MAX_AMOUNT`. There is no acceptance for an account as a
+    /// whole: each is of one person, in one unit.
+    ///
+    /// The first `set_line` between two accounts in a unit makes their
+    /// tie and sets the SENDER'S side only. The other side is nothing
+    /// until `peer` sets it with a `set_line` of its own: it extends
+    /// nothing, ACCEPTS NOTHING, keeps nothing and passes nothing on. So
+    /// extending somebody good will, however much, moves nothing and
+    /// makes nobody a way for others: it is an offer, listed among
+    /// `peer`'s offers and not among its people ([`class`]).
+    ///
+    /// The tie becomes the sender's own (its class is [`class::OWN`]),
+    /// whatever it was for the sender before. Lowering a limit or an
+    /// acceptance leaves what stands: nothing is added to it until it is
+    /// under the smaller number again. Every call ends the quotes that
+    /// used the tie (`revision`).
+    ///
+    /// A tie nothing is on is not kept: where, after this, neither side
+    /// extends anything and nothing stands, the row is deleted (or not
+    /// made), and with it what either side accepted, kept and passed on.
+    /// An acceptance is of an offer; it does not wait for one.
     #[action]
-    fn set_line(peer: AccountNumber, unit: Unit, limit: u64, fee_ppm: u32, forwarding: bool) {
+    fn set_line(
+        peer: AccountNumber,
+        unit: Unit,
+        limit: u64,
+        accept: u64,
+        fee_ppm: u32,
+        forwarding: bool,
+    ) {
         self::peer(peer);
         check_unit(unit);
         assert!(
             fee_ppm <= routing::PPM as u32,
             "Routing fee cannot exceed 100%"
         );
-        let limit = quantity(limit);
+        let (limit, accept) = (quantity(limit), quantity(accept));
         let sender = get_sender();
-        let key = pair_key(unit, sender, peer);
-        let mut line = Lines::read()
-            .get_index_by_pair()
-            .get(&key)
-            .unwrap_or_else(|| Line {
-                id: next_id(1),
+        let before = ties_of(sender, peer);
+        let mut after = before.clone();
+        if !after.iter().any(|row| row.unit == unit) {
+            let key = pair_key(unit, sender, peer);
+            after.push(Line {
+                // (Its id is given where it is written, if it is kept.)
+                id: 0,
                 unit,
-                low: key.1,
-                high: key.2,
+                low: key.0,
+                high: key.1,
                 low_limit: 0,
                 high_limit: 0,
+                low_accept: 0,
+                high_accept: 0,
                 balance: 0,
                 low_fee: 0,
                 high_fee: 0,
@@ -548,21 +710,72 @@ pub mod service {
                 // set below, the other's is not set by this.
                 low_forward: false,
                 high_forward: false,
+                // (The other's: an offer, by whom `store` says.)
+                low_class: class::OFFERED_BY_OTHERS,
+                high_class: class::OFFERED_BY_OTHERS,
                 room_into_low: 0,
                 room_into_high: 0,
                 revision: 0,
             });
+        }
+        let line = after.iter_mut().find(|row| row.unit == unit).unwrap();
         if sender == line.low {
             line.low_limit = limit;
+            line.low_accept = accept;
             line.low_fee = fee_ppm;
             line.low_forward = forwarding;
+            line.low_class = class::OWN;
         } else {
             line.high_limit = limit;
+            line.high_accept = accept;
             line.high_fee = fee_ppm;
             line.high_forward = forwarding;
+            line.high_class = class::OWN;
         }
         line.revision = line.revision.checked_add(1).expect("Revisions exhausted");
-        Lines::read_write().put(&with_rooms(line)).unwrap();
+        store(&before, after);
+    }
+    /// THE SENDER PUTS ITS TIE WITH `peer` IN `unit` ASIDE: off its
+    /// people and off its offers, into a list it sees only when it asks
+    /// for what it put aside ([`class::ASIDE`]). Allowed where the sender
+    /// extends nothing on the tie and nothing stands on it
+    /// ([`NOT_ASIDE`]); what the sender accepts becomes nothing.
+    ///
+    /// NOTHING ELSE CHANGES, AND `peer` IS TOLD NOTHING BY IT. What
+    /// `peer` extends stays as it is, and `peer` reads of the tie what it
+    /// read of an offer nobody had answered: that nothing of it is
+    /// accepted. Whether the sender never looked, looked and left it, or
+    /// put it aside is not `peer`'s to know. (Where `peer` extends
+    /// nothing either, nothing is on the tie and the row is deleted, as
+    /// it is after any other action.)
+    ///
+    /// The sender takes it up again with `set_line`.
+    #[action]
+    fn set_aside(peer: AccountNumber, unit: Unit) {
+        self::peer(peer);
+        check_unit(unit);
+        let sender = get_sender();
+        let before = ties_of(sender, peer);
+        let mut after = before.clone();
+        let line = after
+            .iter_mut()
+            .find(|row| row.unit == unit)
+            .unwrap_or_else(|| abort_message(NO_TIE));
+        let extends = if sender == line.low {
+            line.low_limit
+        } else {
+            line.high_limit
+        };
+        assert!(extends == 0 && line.balance == 0, "{}", NOT_ASIDE);
+        if sender == line.low {
+            line.low_accept = 0;
+            line.low_class = class::ASIDE;
+        } else {
+            line.high_accept = 0;
+            line.high_class = class::ASIDE;
+        }
+        line.revision = line.revision.checked_add(1).expect("Revisions exhausted");
+        store(&before, after);
     }
     #[action]
     fn set_receiving(request_only: bool) {
@@ -683,8 +896,7 @@ pub mod service {
                 t.line.balance.checked_add(delta)
             }
             .expect("Balance overflow");
-            t.line = with_rooms(t.line.clone());
-            Lines::read_write().put(&t.line).unwrap();
+            moved(&t.line);
         }
         // The sender's own receipt's number: what the action gives back.
         let mut mine = 0;
@@ -809,9 +1021,10 @@ pub mod service {
         );
         let table = Lines::read();
         let none = |index: bool| {
-            // Every unit there could be: from the lowest code to the highest.
-            let min = (newcomer, Unit(0), AccountNumber::MIN);
-            let max = (newcomer, Unit(u16::MAX), AccountNumber::MAX);
+            // Every row there could be that names it: its own ties and
+            // what it was offered, of every class, in every unit.
+            let min = (newcomer, 0u8, Unit(0), AccountNumber::MIN);
+            let max = (newcomer, u8::MAX, Unit(u16::MAX), AccountNumber::MAX);
             if index {
                 table.get_index_by_low().range(min..=max).next().is_none()
             } else {
@@ -824,15 +1037,20 @@ pub mod service {
         );
         let unit = INVITE_UNIT;
         let key = pair_key(unit, inviter, newcomer);
-        let inviter_is_low = inviter == key.1;
+        let inviter_is_low = inviter == key.0;
         Lines::read_write()
             .put(&with_rooms(Line {
                 id: next_id(1),
                 unit,
-                low: key.1,
-                high: key.2,
+                low: key.0,
+                high: key.1,
                 low_limit: if inviter_is_low { amount } else { 0 },
                 high_limit: if inviter_is_low { 0 } else { amount },
+                // TAKING THE INVITE IS THE ACCEPTANCE: the newcomer
+                // accepts what the inviter extends it, all of it. (The
+                // inviter is extended nothing, and accepts nothing.)
+                low_accept: if inviter_is_low { 0 } else { amount },
+                high_accept: if inviter_is_low { amount } else { 0 },
                 // (The sign of `Line::balance`: positive is in low's favor.)
                 balance: if inviter_is_low {
                     amount as i64
@@ -845,6 +1063,10 @@ pub mod service {
                 // which the newcomer has not set, does not.
                 low_forward: inviter_is_low,
                 high_forward: !inviter_is_low,
+                // The tie is the own tie of both: the inviter made the
+                // invite, the newcomer took it.
+                low_class: class::OWN,
+                high_class: class::OWN,
                 room_into_low: 0,
                 room_into_high: 0,
                 revision: 1,
@@ -892,7 +1114,7 @@ pub mod service {
         let mut line = Lines::read()
             .get_index_by_pair()
             .get(&pair_key(unit, sender, peer))
-            .expect("No relationship with this person");
+            .unwrap_or_else(|| abort_message(NO_TIE));
         let amount = quantity(amount);
         let shown = if sender == line.low {
             line.balance as i128
@@ -908,7 +1130,7 @@ pub mod service {
         } else {
             line.balance += amount as i64;
         }
-        Lines::read_write().put(&with_rooms(line)).unwrap();
+        moved(&line);
         let time = now();
         let mut mine = 0;
         for (owner, other, kind) in [

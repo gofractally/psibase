@@ -7,6 +7,8 @@ pub mod tables {
     #[derive(
         Clone,
         Debug,
+        PartialEq,
+        Eq,
         psio::PsszPack,
         psio::PsszUnpack,
         psio::PsszView,
@@ -22,11 +24,20 @@ pub mod tables {
         pub unit: Unit,
         pub low: AccountNumber,
         pub high: AccountNumber,
+        /// What each side EXTENDS the other: its offer of good will.
         pub low_limit: u64,
         pub high_limit: u64,
+        /// What each side ACCEPTS of what the other extends it. THE
+        /// SMALLER OF AN OFFER AND ITS ACCEPTANCE IS WHAT IS IN EFFECT
+        /// ([`crate::in_effect`]): `low` can come to stand at
+        /// `min(high_limit, low_accept)` with `high`, and `high` at
+        /// `min(low_limit, high_accept)` with `low`. A side its own
+        /// account has not set accepts nothing, so an offer nobody
+        /// answered is no way for anybody, whatever its size.
+        pub low_accept: u64,
+        pub high_accept: u64,
         /// Positive: in `low`'s favor (`low` has shown `high` that much);
-        /// negative: in `high`'s. Each side says for itself how much good
-        /// will it extends the other (`low_limit`, `high_limit`).
+        /// negative: in `high`'s.
         pub balance: i64,
         pub low_fee: u32,
         pub high_fee: u32,
@@ -35,6 +46,14 @@ pub mod tables {
         /// limit and a fee of 0): whoever made the tie set only its own.
         pub low_forward: bool,
         pub high_forward: bool,
+        /// WHERE THE TIE IS LISTED for each of its two accounts: one of
+        /// [`crate::class`]'s numbers. An account's own ties are its
+        /// people. What another account offered it, and it has not
+        /// answered, is among its offers and nowhere else; what it put
+        /// aside is in a list of its own. Neither account is told the
+        /// other's.
+        pub low_class: u8,
+        pub high_class: u8,
         /// THE ROOM FOR A FAVOR PASSED ON INTO EACH OF THE TWO, kept in the
         /// row because a key is made of a row's members: `room_into_low`
         /// is the room for a favor from `high` into `low`
@@ -45,42 +64,47 @@ pub mod tables {
         /// reads them but the two indexes below.
         pub room_into_low: u64,
         pub room_into_high: u64,
-        /// Changes to limits, fees or forwarding invalidate outstanding quotes.
+        /// Changes to a limit, an acceptance, a fee or forwarding
+        /// invalidate outstanding quotes.
         pub revision: u64,
     }
     impl Line {
+        /// The ties of two accounts, in every unit: one short range.
         #[secondary_key(1)]
-        fn by_pair(&self) -> (Unit, AccountNumber, AccountNumber) {
-            (self.unit, self.low, self.high)
+        fn by_pair(&self) -> (AccountNumber, AccountNumber, Unit) {
+            (self.low, self.high, self.unit)
         }
+        /// `low`'s ties of each class, in the order of the unit's code
+        /// and then of the other account's number: every list an account
+        /// is shown (its people, its offers, what it put aside) is one
+        /// range, and none is made by leaving rows out of another.
         #[secondary_key(2)]
-        fn by_low(&self) -> (AccountNumber, Unit, AccountNumber) {
-            (self.low, self.unit, self.high)
+        fn by_low(&self) -> (AccountNumber, u8, Unit, AccountNumber) {
+            (self.low, self.low_class, self.unit, self.high)
         }
+        /// The same for `high`.
         #[secondary_key(3)]
-        fn by_high(&self) -> (AccountNumber, Unit, AccountNumber) {
-            (self.high, self.unit, self.low)
-        }
-        #[secondary_key(4)]
-        fn by_unit(&self) -> (Unit, u64) {
-            (self.unit, self.id)
+        fn by_high(&self) -> (AccountNumber, u8, Unit, AccountNumber) {
+            (self.high, self.high_class, self.unit, self.low)
         }
         /// THE TIES INTO `low` BY THEIR ROOM: what the search for a way
         /// reads, and all it reads of an account's ties. The third member
         /// is the room for a favor passed on from `high` into `low`
-        /// (`room_into_low`: 0 where `high` passes nothing on). So the
+        /// (`room_into_low`: 0 where `high` passes nothing on, and 0 for
+        /// an offer `high` has not accepted: the room is of what is IN
+        /// EFFECT, and the search never reads an offer). So the
         /// ties with room for at least an amount are one range, read from
         /// its far end the roomiest first, and a tie below the amount is
         /// not in it.
         ///
         /// `put` writes an entry again only when its key changed: when a
         /// favor moved over the tie, or a side of it was set.
-        #[secondary_key(5)]
+        #[secondary_key(4)]
         fn into_low(&self) -> (AccountNumber, Unit, u64, AccountNumber) {
             (self.low, self.unit, self.room_into_low, self.high)
         }
         /// The same for the ties into `high`: passed on from `low`.
-        #[secondary_key(6)]
+        #[secondary_key(5)]
         fn into_high(&self) -> (AccountNumber, Unit, u64, AccountNumber) {
             (self.high, self.unit, self.room_into_high, self.low)
         }
