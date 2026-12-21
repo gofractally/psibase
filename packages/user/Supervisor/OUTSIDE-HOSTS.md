@@ -69,7 +69,7 @@ pub struct OutsideResponse {
    screen are one piece of shared UI, not built.
 4. No plugin and no page of an app can write the list: there is no host call for it,
    and the one message that reaches it is taken from the dock's top page only (below,
-   "The dock's three actions").
+   "The dock's four actions").
 
 ## Where the policy is, and why the request has a page of its own
 
@@ -149,8 +149,25 @@ navigation.
   `psibase-client-host-outside`, key `[chain id, user, app, via, host]`, value
   `{ at }` (`host/outside-store.ts`). No credential. Removed by `clearHostState` with
   everything else the host keeps (one app's rows where one app is cleared).
-- **clpsi:** `<home>/<chain id>/<user>/outside.json` (0600), the same rows
-  (`rust/clpsi/src/outside.rs`).
+- **Browser, what the person REFUSED:** the same database and the same object store.
+  A line is ALLOWED or REFUSED and never both. An allowance is the row above; a
+  refusal (the dock's "Don't allow") is the row with the same five members and a
+  sixth, the word `refused`: `[chain id, user, app, via, host, "refused"]`, value
+  `{ at }`. The network and the account are in a refusal's key where they are in an
+  allowance's, and so are the app and the plugin's app: one person's refusal is not
+  another's in the same browser, and one app's is no other app's. Writing a line
+  either way takes the row of the other kind away in the same transaction; taking a
+  line away takes both. **A refusal allows nothing and the host decides nothing by
+  it:** a request is let through by a read of the five-member key exactly (`has`),
+  which cannot find a six-member row, so a refused host is answered `not-allowed` in
+  the words of a host with no line. It is kept for the dock, which reads it and does
+  not put its question again. Like an allowance it is this device's and this
+  browser's: it does not travel with the account, and writing it or taking it back
+  is no transaction. NOTHING of the list, allowed or refused, is in the account's
+  settings.
+- **clpsi:** `<home>/<chain id>/<user>/outside.json` (0600), the allowed rows
+  (`rust/clpsi/src/outside.rs`). It keeps no refusal: "Not now" is remembered
+  nowhere (rule 3).
 - **Safari:** storage of the framed supervisor is per top-level site (`storage-keys.ts`,
   #2376). A row is read under the page of the app it is for, which is where it is
   used; a screen on another site does not see it. Not found is never allowed. One
@@ -160,9 +177,11 @@ navigation.
 
 ```ts
 // packages/user/Supervisor/ui/src/host/outside-store.ts
-type Allowed = { app: string; via: string; host: string; at: number };   // via === app: the app's own plugin
-list(chain, user): Promise<Allowed[]>                                    // by app, then via, then host
-set(chain, user, app, via, host, allowed: boolean): Promise<void>        // add or remove one; refuses what is not an app or a host
+type Line = { app: string; via: string; host: string; at: number; refused?: true };   // via === app: the app's own plugin
+has(chain, user, app, via, host): Promise<boolean>                       // there AND allowed: what a request is let through by
+list(chain, user): Promise<Line[]>                                       // allowed and refused, by app, then via, then host
+set(chain, user, app, via, host, allowed: boolean): Promise<void>        // write one allowed, or take one away (allowed or refused); refuses what is not an app or a host
+refuse(chain, user, app, via, host): Promise<void>                       // write one refused (an allowance of it goes)
 ```
 
 The screen shows `allowanceText(app, via, host)`: "bridge may contact H" /
@@ -172,16 +191,17 @@ network you came from (the Origin header)."
 
 The list has two writers in a browser, and one in a terminal:
 
-- **Browser, the dock:** the three actions below, from the dock's top page.
-- **Browser, a developer or a test:** `outsideHosts.list(user)` and
-  `outsideHosts.set(user, app, via, host, allowed)` in the `/host.html` frame (the
+- **Browser, the dock:** the four actions below, from the dock's top page.
+- **Browser, a developer or a test:** `outsideHosts.list(user)`,
+  `outsideHosts.set(user, app, via, host, allowed)` and
+  `outsideHosts.refuse(user, app, via, host)` in the `/host.html` frame (the
   console with that frame chosen; a test's script evaluated in it). A page of an app is
   another origin and cannot reach the object; a plugin is a wasm module with no
   objects; no host call leads to it.
 - **clpsi:** `clpsi outside` (the list), `clpsi outside allow <app> <host> [--via
   <app>]`, `clpsi outside remove …`.
 
-## The dock's three actions
+## The dock's four actions
 
 `ui/src/host/outside-dock.ts`, answered by the `/host.html` frame the dock holds
 (`host/frame.ts`). The dock's top page (`home.<network>`) reads and changes the list
@@ -190,9 +210,10 @@ dock's `call`.
 
 | action | the dock sends (beside `type: "CLIENT_PLUGIN_REQUEST"`, `channel`, `action`) | answered |
 |---|---|---|
-| `outside-list` | `{ id }` | `{ id, ok: true, lines: [{ app, via, host, at }] }`: the channel's app's lines of who is signed in, by via, then host; `at` in ms |
-| `outside-add` | `{ id, app, via, host, asked: { app, via, host, shown_ms } }` | `{ id, ok: true }`; said again for a line that is there: the same, nothing changes (`at` stays) |
-| `outside-remove` | `{ id, app, via, host }` | `{ id, ok: true }`; for a line that is not there: the same |
+| `outside-list` | `{ id }` | `{ id, ok: true, lines: [{ app, via, host, at, refused? }] }`: the channel's app's lines of who is signed in, allowed and refused, by via, then host; `at` in ms; `refused: true` on a line the person refused, and no such member on one that is allowed |
+| `outside-add` | `{ id, app, via, host, asked: { app, via, host, shown_ms } }` | `{ id, ok: true }`: the line is written ALLOWED (a refusal of it goes); said again for a line that is there: the same, nothing changes (`at` stays) |
+| `outside-refuse` | `{ id, app, via, host, asked: { app, via, host, shown_ms } }` | `{ id, ok: true }`: the line is written REFUSED (an allowance of it goes); said again: the same, nothing changes |
+| `outside-remove` | `{ id, app, via, host }` | `{ id, ok: true }`: the line is taken away, allowed or refused; for a line that is not there: the same |
 
 `id` is a number. The answer is `{ type: "CLIENT_PLUGIN_MESSAGE", channel, payload:
 { kind: "reply", id, ok, … } }`, and the same members are also beside `payload`, with
@@ -208,15 +229,16 @@ dock's origin under another page.
 |---|---|
 | `not-the-dock` | `event.origin` is `home.<network>` in this frame's own scheme and port, AND `event.source` is this frame's parent, AND that parent is the top window; and the channel is named `dock/<app>`. An app's page has another origin whatever it names its channel; an app's page in the dock talks to its own frame, whose parent is not the top; the same actions on any other channel are refused |
 | `not-signed-in` | who the dock is entered as, read by the frame from its own records at each message (the message does not say). Nobody: refused |
-| `not-this-app` | the line's `app` is not the channel's app; or, for an ADD, the dock carries no page of that app to this frame (no open channel that is the view of that app other than `dock/<app>` itself). The dock's own app needs none: its page is the top page. A list and a remove need no page: settings read and shrink the list of an app that is not open, and neither allows anything |
-| `not-a-line` | `app` or `via` is not an account name as the store takes one; `host` is not a domain name of two labels or more in lower case, alone or with a port after it (no scheme, no path, no number; a port is 1 to 65535, written plainly); in an add, `asked` is not the same triple with a number `shown_ms` |
-| `too-soon` | `shown_ms` under 1200 |
-| `full` | the (app, via) has 16 hosts and this would be another |
+| `not-this-app` | the line's `app` is not the channel's app; or, for an ADD or a REFUSAL (the two answers to one question), the dock carries no page of that app to this frame (no open channel that is the view of that app other than `dock/<app>` itself). The dock's own app needs none: its page is the top page. A list and a remove need no page: settings read and shrink the list of an app that is not open, and neither allows anything |
+| `not-a-line` | `app` or `via` is not an account name as the store takes one; `host` is not a domain name of two labels or more in lower case, alone or with a port after it (no scheme, no path, no number; a port is 1 to 65535, written plainly); in an add or a refusal, `asked` is not the same triple with a number `shown_ms` |
+| `too-soon` | in an add or a refusal, `shown_ms` under 1200 |
+| `full` | the (app, via) has 16 ALLOWED hosts and this would be another. A refused host is not one of the 16. (Refusals are bounded by themselves and never answered `full`: of refused hosts an (app, via) keeps the 16 last written, and a seventeenth takes the oldest away, so that host is asked about again) |
 | `unavailable` | (not one of the dock's six) the browser refused the storage the list is in |
 
 **What it takes on the dock's word: the press.** A line is added because the person
 pressed "Allow" on a question the dock drew in its own page (`asked` is that question
-and how long it was up). The supervisor cannot see the press: a browser gives a press
+and how long it was up), and written refused because they pressed "Don't allow" on
+it. The supervisor cannot see the press: a browser gives a press
 to the page it was made in, to the pages above it and to same-origin frames below,
 not down to a frame of another origin, which is what the supervisor's frame is under
 the dock's page. Also the dock's word: that the channel it carries for an app is a
@@ -246,10 +268,23 @@ puts ONE question: a sheet with a row and a tick for each host it may ask about
 sends one `outside-add` for each ticked host, one after the other, each in the form
 above with how long the sheet was up; each is checked by itself, and each line is
 kept, listed and removed by itself. The 16 hosts of an (app, via) are counted at each
-add: a host whose add is refused is answered no to the app, and the others stand. A
-host that was not ticked is kept as "Don't allow" in the dock's own settings, as for
-the question about one host, and sends nothing; a sheet that is closed sends nothing
-and keeps nothing.
+add: a host whose add is refused is answered no to the app, and the others stand.
+For each host that was NOT ticked the dock sends one `outside-refuse`, as for "Don't
+allow" on the question about one host (the refusals first, then the adds); a sheet
+that is closed sends nothing and keeps nothing.
+
+**"Don't allow" is kept in the same list, and what the dock does by it.** (Home
+`ui/src/hosts-core.ts`, `ui/src/hosts-lines.ts`.) Before it puts a question the dock
+reads the app's lines (`outside-list`): a host whose line is allowed is answered yes
+with nobody asked; a host whose line is REFUSED is answered no with nobody asked,
+until the person takes the line back. Where the list cannot be read nobody is asked
+(it is not known what was refused) and the app hears that it failed. The dock's
+Settings draws both kinds from this one list, "May contact these hosts" and "Asked
+and not allowed", each row with its "Remove", which is `outside-remove` for either.
+The dock writes nothing about hosts to the account's settings: no answer to its
+question, and no taking back, is a transaction. A refusal the supervisor could not
+write (`unavailable`, or one of the checks above) is not kept anywhere: the app is
+answered no all the same, and the person is asked again at its next ask on a press.
 
 **After an answer the dock asks nothing for a moment.** A browser goes on counting a
 press as the person's for about five seconds, and the press the dock reads is its own
@@ -260,15 +295,19 @@ an ask from any app is answered as one made with no press is: no question, and y
 only for a host that has its line already.
 
 Tests: `ui/src/host/outside-dock.test.ts` (the checks, on the store's in-memory form,
-and that `outsideIfAllowed` goes by a line so added). NOT tested: the wiring in
-`host/frame.ts` and `host-entry.ts` in a browser (real windows, IndexedDB, the dock's
-side).
+that `outsideIfAllowed` goes by a line so added, and that it does not go by a refused
+one) and `ui/src/host/outside-store.test.ts` (the store itself, in memory and in
+IndexedDB on a fake of it: the rows, allowed or refused and never both, one account's
+not another's). In a browser on a node, with real windows and the browser's own
+IndexedDB, the dock's side of the four actions is walked by Home
+`ui/e2e/outside-hosts-node.mjs`, which also reads the list in the `/host.html` frame.
 
 ## Open
 
 - An allowance per exact host (built) or per domain with its subdomains.
 - Whether an allowance can be limited to GET.
-- The list across several devices, and on Safari across sites (`hostdb`).
+- The list across several devices (what was refused as much as what was allowed),
+  and on Safari across sites (`hostdb`).
 - Per app only (the owner's words) or the triple (built): dropping the middle member
   means any plugin a page reaches spends that page's allowance.
 - The browser's question where there is no dock (a page at its own address): still
