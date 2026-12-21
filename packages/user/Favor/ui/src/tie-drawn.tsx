@@ -11,7 +11,7 @@
 //
 // Nothing here asks anything of the plugin: what is drawn is what it is handed, and what a person asks for
 // leaves through `onSet` and `onExact`. The sheet (the exact amount, forwarding, what you keep) is the page's.
-import { type KeyboardEvent, type PointerEvent, type ReactNode, useRef, useState } from "react";
+import { type KeyboardEvent, type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
 
 import { type Did, type Knob, atRest, did, drawnAt, wanted } from "./knob";
 import { type Drawn, type Frame, type Reach, RADIUS, arc, bar, beyond, frameOf, halfOf, keyed, point, pulledAlong, pulledRound, reach, ring, room, sideOf, stepOf, turn, turnOf, written } from "./draw";
@@ -287,6 +287,19 @@ export function TieBar(props: TieProps & { face?: ReactNode; me?: ReactNode; oth
 export function TieRing(props: TieProps & { half: bigint; letter?: string }) {
     const { who, unit, tie, pending } = props;
     const svg = useRef<SVGSVGElement>(null);
+    const grab = useRef<SVGGElement>(null);
+    // A FINGER ON THE RING'S KNOB IS A PULL, NOT A SCROLL. `touch-action: none` says so for the bar's knob (an HTML
+    // element), but browsers do not take it from a part of an SVG: without this the browser pans the page after
+    // the first few pixels and takes the pointer away (`pointercancel`). So the touch's default is refused, on the
+    // knob alone (the rest of the ring scrolls the page as anything does). React's own touch handlers are
+    // passive and cannot refuse it: hence a listener of the element's own.
+    useEffect(() => {
+        const knobOf = grab.current;
+        if (!knobOf) return;
+        const mine = (event: TouchEvent) => event.preventDefault();
+        knobOf.addEventListener("touchstart", mine, { passive: false });
+        return () => knobOf.removeEventListener("touchstart", mine);
+    }, []);
     // A side pulled past what was the largest makes the ring's scale its own.
     const knob = useKnob<bigint>(props, (yours) => {
         const own = halfOf([reach(tie, yours)], props.half);
@@ -355,6 +368,7 @@ export function TieRing(props: TieProps & { half: bigint; letter?: string }) {
                     }}
                 />
                 <g
+                    ref={grab}
                     className="fd-rgrab"
                     data-testid="knob"
                     transform={`translate(${kx} ${ky})`}

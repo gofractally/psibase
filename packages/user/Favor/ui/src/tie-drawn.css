@@ -80,8 +80,9 @@
 .fd-rv2 { font-size: 8.5px; }
 .fd-ring.fd-live .fd-rv { display: inline; }
 .fd-ring.fd-live .fd-rl { display: none; }
-.fd-rgrab { cursor: grab; touch-action: none; outline: none; }
-.fd-rgrab circle { touch-action: none; }
+/* (A finger on it is a pull, not a scroll: tie-drawn.tsx refuses the touch's default there, since browsers do not
+   take `touch-action` from a part of an SVG.) */
+.fd-rgrab { cursor: grab; outline: none; }
 .fd-knob { fill: var(--text); stroke: var(--bg); stroke-width: 2; }
 .fd-halo { fill: none; stroke: var(--fd-you); stroke-width: 1.8; stroke-dasharray: 2.6 2.2; display: none; }
 .fd-ring.fd-past .fd-halo { display: inline; }
