@@ -54,6 +54,7 @@ const KEPT = [
 const K_MOVED = "if (!line[0]) return;\n            hold();\n            drawn();";
 const K_SAYS = "moved: () => questions.moved(),";
 const K_KEYS = "    }, [which, refused]);";
+const K_UP = "        under.current(true);\n";
 /** What the dock does when it hears that a page took the keys hides this from a walk: the unit tests hold it (src/ask-hold.faults.mjs). */
 const TAKEN_BACK = "keys given to a page that is first held are taken back as the dock hears that they left its document, before the walk looks; the unit tests hold this fault";
 const MEANS = 'el("small", { id: "host-means" }, `${ALLOWING_MEANS} ${HOST_WORDS.kept}`),';
@@ -202,6 +203,8 @@ const FAULTS = [
         { name: `${sheet.what}: its title bar takes the keys again each time the hold starts anew`, file: sheet.page, find: K_KEYS, put: "    }, [which, refused, moment]);" },
         { name: `${sheet.what}: closing it with nothing decided is held as an answer is`, file: sheet.core, find: sheet.closed, put: sheet.late },
         { name: `${sheet.what}: its answers are drawn whole before they take a press`, file: sheet.css, find: sheet.drawn, put: sheet.early },
+        // (The page of these two is not the one whose pictures the last fault of this list breaks: each has its own.)
+        { name: `${sheet.what}: an error is thrown when it comes up, after it is drawn`, file: sheet.page, find: K_UP, put: `${K_UP}        queueMicrotask(() => {\n            throw new Error("planted");\n        });\n` },
     ]),
     { name: "a sheet that keeps its own hold is told that its answers moved at every look, moved or not", file: ANSWER, find: "const looks = () => watch.look();", put: "const looks = () => (watch.look(), at.moved());" },
     // ---- the dummy-hooks page's own ----
