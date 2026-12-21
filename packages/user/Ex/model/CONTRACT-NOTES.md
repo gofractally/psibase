@@ -9717,3 +9717,48 @@ comparisons seen red, with a fault planted in the model the file drives: the ste
 (`CvChargeNotBooked`, rising), the clock and parameters (`CvAverageStays`, interest), the
 margin book (`CvRatioNoHair`, rising), a margin row (`CvCollateralStays`, falling), a spot
 row (`CvAtPoolPrice`, rising).
+
+## 20 Dec, 20:11: MARGIN PART 3: THREE MORE COMPARISONS WITH T (a whole cover shared; a whole cover through an order; quote owed bought from a bid)
+
+Three more streams in `scenarios2::cover_streams()`, each run through both models by the
+judge and written as `stage2/cover-stream-<name>` (the tie test holds the files to the
+judge's runs like the seven). One more `StreamOp`: a resting bid. ALL THREE EQUAL TO T TO
+THE ATOM, after every step: the covers made, the debt, the exact collateral a unit, the
+pool, the pots, the rounding, each person's holdings.
+
+- groups: A WHOLE COVER OF TWO GROUPS, ONE OF TWO MEMBERS (one token). Three owe base: two
+  on one step with the same units (500,506 base each), one on another (300,303). The least
+  cover is above all they owe; the maintenance margin is raised to 10%. ONE purchase:
+  1,301,315 base from the pool for 195,139,025 quote, the fee 194,945 in it; the charge
+  195,141. HOW IT IS SHARED: each group pays its part of what was sold by what it owed;
+  each member his units' part of his group's. The two of one group pay the same,
+  75,128,560 with a charge of 75,054 in it; the third 45,077,047 with 45,033. What is left
+  stays in each one's own row: 5,759,071 and 5,833,958 for the two (their rows held that
+  much apart before: they had sold at different prices), 4,119,633 for the third.
+  Planted, each red in the judge and in the file: `CvCostEvenly` (equal shares a group:
+  the smaller group cannot pay, the alarm `fault: cover short`), `CvSurplusToFirst` (what a
+  group has left goes to its first member: the other's holdings).
+- whole-ask: A WHOLE COVER THAT AN ORDER AND THE POOL SUPPLY TOGETHER. Base owed; an ask of
+  1,200,000 base rests at 152; the price rises to it (takes buy 899,268 of it); the
+  maintenance margin is raised while the pool stands at the ask's price. The cover of
+  500,518 base buys the ask's last 300,732 and 199,786 from the pool beyond it: 76,160,930
+  quote with the fee 76,085, charge 76,161; the maker claims what the cover paid him.
+  (The tested model's least cover is its least order too, so the ask is placed before the
+  least cover is raised.) Planted, red: `CvFillsUnpaid` (the maker's quote).
+- bid: QUOTE OWED, BOUGHT FROM A RESTING BID. A bid for 8,000,000 base rests at 148; the
+  price falls to it; the maintenance margin is raised. The cover is in part (38.66% of the
+  position): 29,036,693 quote, all from the bid, for 196,391 base of collateral with the
+  fee 197 in it, charge 197; the bid's maker claims the base. Planted, red:
+  `CvFillsUnpaid` (the maker's base).
+
+WHY THE MARGIN IS RAISED IN THE LAST TWO: while an order stands the pool stays at its price
+and the average stops there, so a group whose line lies beyond the order does not fall due
+by the price until the order is used up; the raised margin makes it due while the order
+stands. (The `orders` stream is the natural road: a cover in part that falls due again
+once the pool has come to the ask.)
+
+FOUND BY THE NEW FILES: with `CvRatioNoHair` planted the bid stream's cover in part counted
+its member for more than was left, and the model stopped on a subtraction (the fault tool
+and the suite's fault test with it) where it must answer. The subtraction is checked now:
+with the fault the cover in part fails and the file turns red; without it nothing changes
+(the hair is what keeps every member's rounding inside what is left).

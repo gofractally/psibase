@@ -192,6 +192,8 @@ pub enum StreamOp {
     Take(usize, bool, u64),
     /// A resting ask of no margin: who, the price's `m` (quote a base times 4), base atoms.
     Ask(usize, u64, u64),
+    /// A resting bid of no margin: who, the price's `m`, base atoms.
+    Bid(usize, u64, u64),
     /// The least cover, atoms (`coverMin`; the tested model's `min_order`).
     LeastCover(u32),
     /// The maintenance margin, parts per million, by `setParams`, which covers first what
@@ -256,6 +258,33 @@ pub fn cover_streams() -> Vec<(&'static str, &'static str, Vec<StreamOp>)> {
     let mut quiet = short.to_vec();
     quiet.extend(long);
     quiet.extend([Wait(2 * 365 * 86_400), Poke(OTHER)]);
+    let groups = vec![
+        short[0],
+        LeastCover(4_000_000_000),
+        short[1],
+        Put(LENDER, 1, 6_000_000),
+        Sell(LENDER, 500_000),
+        Wait(3_000),
+        Poke(MAKER),
+        Put(OTHER, 1, 4_300_000),
+        Sell(OTHER, 300_000),
+        Wait(3_000),
+        Poke(MAKER),
+        Line(100_000),
+    ];
+    // (The tested model's least cover is its least order too: the ask is placed first.)
+    let mut whole_ask = vec![
+        Put(TAKER, 1, 7_000_000),
+        Ask(LENDER, 608, 1_200_000),
+        LeastCover(4_000_000_000),
+        short[1],
+    ];
+    drift(&mut whole_ask, true, 8);
+    whole_ask.push(Line(100_000));
+    let mut bid = vec![Put(TAKER, 0, 47_000), Buy(TAKER, 500_000)];
+    bid.push(Bid(LENDER, 592, 8_000_000));
+    drift(&mut bid, false, 8);
+    bid.push(Line(100_000));
     vec![
         ("rising", "Base is owed and the price rises a fifth of a percent a block. The one group comes to its line by the average's move and is covered IN PART, block after block, each cover made inside the gap at its first second, for the least that brings the group back; the last ones are raised to the least cover (10,000 atoms and the rounding).", rising),
         ("falling", "Quote is owed and the price falls a fifth of a percent a block: the same of the other token.", falling),
@@ -263,6 +292,9 @@ pub fn cover_streams() -> Vec<(&'static str, &'static str, Vec<StreamOp>)> {
         ("loan", "A cover in the same action as a plain take (no poke before it), and a cover made BEFORE another person's loan that would have brought the group, left at its line, past it (cause 2; her answer says `covers`).", loan),
         ("crossing", "WHOLE COVERS OF BOTH TOKENS IN ONE ACTION, WITH THE CROSSING. The least cover is set above both debts, so neither can be covered in part (at the default only groups owing 10,000 atoms or less are covered whole). One owes base, one owes quote. The maintenance margin is raised: both are past their lines at once and are covered first, whole: the quote owed is paid by the other's collateral at the pool's price before them and bought from nobody, with no fee; the rest of the base owed is bought from the pool; each row keeps what its cover and charge left.", crossing),
         ("orders", "A COVER THAT BUYS FROM A RESTING ORDER. Base is owed and the price rises into an ask at 152: the take that reaches it leaves the pool at the ask's price, and the cover that falls due next buys from the ask and nothing from the pool (`fromPool` 0). The maker claims after every action and is paid what the cover bought from him.", orders),
+        ("groups", "A WHOLE COVER OF SEVERAL GROUPS AND SEVERAL MEMBERS OF ONE TOKEN. Three owe base: two on one step, one on another. The least cover is set above all they owe, and the maintenance margin is raised: both groups are covered whole, first, by ONE purchase from the pool. Each group pays its share of what was sold by what it owed, each member what his units are of his group, and each row keeps its share of what its group has left.", groups),
+        ("whole-ask", "A WHOLE COVER THAT BUYS FROM A RESTING ORDER. As `orders`, with the least cover above the debt: the cover that falls due is of the whole position, and buys from the ask.", whole_ask),
+        ("bid", "A COVER OF QUOTE OWED THAT BUYS FROM A RESTING BID. Quote is owed and the price falls into a bid at 148: the cover sells the group's base to the bid, and the bid's maker claims the base.", bid),
         ("quiet", "A QUIET MARKET. One owes base, one owes quote, and for two years nobody trades or pokes. The first action after it makes every cover of the gap: each group at the second interest brought it to its line (three events 13 with cause 0 and their own `time`), each for the least that holds to the gap's end, with interest running at the rate that stood when the gap began.", quiet),
     ]
 }
@@ -272,7 +304,7 @@ pub fn cover_streams() -> Vec<(&'static str, &'static str, Vec<StreamOp>)> {
 /// margin at the line's own figure (so that a position can stand near its line), all at
 /// second 1. Steps with no wait between them are one block.
 fn stream_vector(name: &str, note: &str, stream: &[StreamOp]) -> (String, Value) {
-    let rules: &[&str] = if name == "crossing" {
+    let rules: &[&str] = if ["crossing", "groups", "whole-ask"].contains(&name) {
         &["CV1", "CV2", "CV3", "CV4"]
     } else {
         &["CV1", "CV2", "CV3"]
@@ -317,6 +349,10 @@ fn stream_vector(name: &str, note: &str, stream: &[StreamOp]) -> (String, Value)
             StreamOp::Ask(who, m, base) => {
                 orders.push((who, orders.len() as u64 + 1));
                 (STREAM_PEOPLE[who], order(1, 0, SELL, base, (m, 4), 1))
+            }
+            StreamOp::Bid(who, m, base) => {
+                orders.push((who, orders.len() as u64 + 1));
+                (STREAM_PEOPLE[who], order(1, 0, BUY, base, (m, 4), 1))
             }
             StreamOp::LeastCover(atoms) => {
                 fields.push(("coverMin", atoms as u64));

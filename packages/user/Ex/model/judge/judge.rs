@@ -1270,6 +1270,7 @@ fn judge_margin(stream: &[MOp], faults: Faults) -> Result<(), String> {
             MOp::Sell(who, base) => b.margin_take(who, false, base),
             MOp::Take(who, buy, base) => b.take(who, buy, base),
             MOp::Ask(who, m, base) => b.place(who, m, base, SELL),
+            MOp::Bid(who, m, base) => b.place(who, m, base, BUY),
             MOp::LeastCover(atoms) => b.least_cover(atoms),
             MOp::Line(ppm) => b.line(ppm),
         };
@@ -1449,6 +1450,7 @@ fn run_covers(stream: &[MOp], faults: Faults) -> Result<(Vec<(usize, Made)>, Bot
             MOp::Sell(who, base) => b.margin_take(who, false, base),
             MOp::Take(who, buy, base) => b.take(who, buy, base),
             MOp::Ask(who, m, base) => b.place(who, m, base, SELL),
+            MOp::Bid(who, m, base) => b.place(who, m, base, BUY),
             MOp::LeastCover(atoms) => b.least_cover(atoms),
             MOp::Line(ppm) => b.line(ppm),
         };
@@ -1511,6 +1513,27 @@ fn cover_streams_agree_with_the_tested_model() {
             "orders" => made
                 .iter()
                 .any(|(_, m)| m.from_pool < m.bought && m.crossed == 0),
+            // One whole cover of three people's base, in two groups (one of two members).
+            "groups" => {
+                let (_, before) = run_covers(&stream[..stream.len() - 1], Faults::NONE)
+                    .unwrap_or_else(|e| panic!("{name}: the two differ at {e}"));
+                let book = &before.ours.s2.margin;
+                let steps: std::collections::BTreeSet<i32> =
+                    book.positions.values().map(|p| p.step).collect();
+                book.positions.len() == 3
+                    && steps.len() == 2
+                    && made.len() == 1
+                    && made[0].1.part_ppm == 0
+                    && made[0].1.accounts == 3
+            }
+            // A whole cover that an order and the pool supplied together.
+            "whole-ask" => made.iter().any(|(_, m)| {
+                m.part_ppm == 0 && m.crossed == 0 && m.from_pool > 0 && m.from_pool < m.bought
+            }),
+            // A cover of quote owed that the pool did not supply alone.
+            "bid" => made
+                .iter()
+                .any(|(_, m)| m.token == 1 && m.from_pool < m.bought && m.crossed == 0),
             // Covers of both tokens inside the one gap, at different seconds.
             _ => {
                 let at = |token: usize| {
@@ -1562,6 +1585,15 @@ fn cover_faults_are_seen() {
             "rounding of payments and covers",
         ),
         ("orders", Fault::CvFillsUnpaid, "lender's quote"),
+        // (The smaller group cannot pay an equal share: the alarm.)
+        (
+            "groups",
+            Fault::CvCostEvenly,
+            "we refuse the parameters: fault: cover short",
+        ),
+        ("groups", Fault::CvSurplusToFirst, "taker's quote"),
+        ("whole-ask", Fault::CvFillsUnpaid, "lender's quote"),
+        ("bid", Fault::CvFillsUnpaid, "lender's base"),
         // (Interest for two years charged at once leaves the group short: the alarm.)
         (
             "quiet",

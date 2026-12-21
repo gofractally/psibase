@@ -741,7 +741,9 @@ impl Run {
                 let share = mul_div(pen as u128, u0 - u1, cut) as u64;
                 touched.push((who.clone(), paid, *u0, *u1, share));
             }
-            dust += rest - st.locked;
+            // (Only with a fault planted do the members count more than is left: the hair
+            // above is what keeps every rounding inside it.)
+            dust += rest.checked_sub(st.locked).ok_or("overflow")?;
             charged += pen;
             collected = collected.checked_add(cost).ok_or("overflow")?;
             self.m.s2.margin.steps.insert((mk, td, p.step), st);
@@ -956,7 +958,12 @@ impl Run {
             };
             let (mut collected, mut charged, mut dust, mut accounts) = (0u64, 0u64, 0u64, 0u32);
             for lv in &sides[d] {
-                let cost = self.cost(lv.debt, sold[d], want[d], price);
+                // PLANTED (CvCostEvenly): equal shares, whatever each group owed.
+                let cost = if f.has(Fault::CvCostEvenly) {
+                    sold[d].div_ceil(sides[d].len() as u64)
+                } else {
+                    self.cost(lv.debt, sold[d], want[d], price)
+                };
                 let pay = cost.min(lv.locked);
                 let pen = self.charge(cost, pen_ppm).min(lv.locked - pay);
                 if cost > pay {
@@ -966,8 +973,11 @@ impl Run {
                 let mut given = 0u64;
                 for (who, u) in &lv.members {
                     // PLANTED (CvSurplusTaken): nothing is left to the member.
+                    // PLANTED (CvSurplusToFirst): all of it to the group's first member.
                     let part = if f.has(Fault::CvSurplusTaken) {
                         0
+                    } else if f.has(Fault::CvSurplusToFirst) {
+                        surplus - given
                     } else {
                         mul_div(surplus as u128, *u, lv.units) as u64
                     };

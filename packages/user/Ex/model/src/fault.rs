@@ -176,6 +176,8 @@ faults! {
     CvFillsUnpaid = "cover-stream", "the orders a cover bought from are not paid: the pool's row keeps it";
     CvChargeNotBooked = "cover-stream", "a cover's charge is taken from the covered and counted in no pot";
     CvDustNotBooked = "cover-stream", "what a cover's rounding leaves is taken and booked nowhere";
+    CvCostEvenly = "cover-stream", "the groups of a whole cover pay equal shares of what was sold, not by what each owed";
+    CvSurplusToFirst = "cover-stream", "what a whole cover leaves of a group goes to its first member, not to each by his units";
     MgCollateralPooled = "", "a loan's collateral is moved to the pool's row";
     MgLineAtSpot = "", "the line reads the pool as it stands, not the slow average";
     MgLadderEndsAtT = "", "the ladder ends at the tested model's 700 steps";
