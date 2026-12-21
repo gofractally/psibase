@@ -1480,6 +1480,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "device-store"
+version = "0.29.0"
+dependencies = [
+ "aes-gcm",
+ "hkdf",
+ "psibase_client_plugin",
+ "psio",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
 name = "dialoguer"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2820,6 +2832,7 @@ name = "ipfs-cli-view"
 version = "0.29.0"
 dependencies = [
  "ipfs-client-api",
+ "ipfs-core",
  "psibase_client_plugin",
  "psio",
  "ratatui",
@@ -2831,6 +2844,7 @@ version = "0.29.0"
 dependencies = [
  "psibase_client_plugin",
  "psio",
+ "sha2",
  "xfiles-client-api",
 ]
 
@@ -6076,6 +6090,7 @@ dependencies = [
 name = "teams-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "device-store",
  "ipfs-client-api",
  "key-roots-client-api",
  "profiles-client-api",

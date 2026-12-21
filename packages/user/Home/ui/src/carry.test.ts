@@ -655,3 +655,42 @@ describe("the supervisor says the account's keys were not published: the dock is
         expect(unpublished).toEqual([]);
     });
 });
+
+describe("A PRESS OF THE PERSON IN THE DOCK'S OWN UI IS SAID TO THE SUPERVISOR (`intent`), AND A QUESTION SAYS NOTHING (Supervisor DOCK-APPS.md, section 14)", () => {
+    it("a question (`ask`) and a live query (`live`) are posted with no word of a press: on the dock's channel to an app's plugin they only read", () => {
+        const { carry, posted } = made();
+        void carry.ask("shop", "badge").catch(() => undefined);
+        const query = new Uint8Array([1, 2]);
+        carry.live("shop", query, () => undefined, () => undefined);
+        const [call, live] = [posted.find((m) => m.action === "call")!, posted.find((m) => m.action === "live")!];
+        // (The whole message: nothing beside these.)
+        expect(call).toEqual({ type: REQUEST, channel: "dock/shop", action: "call", id: call.id, method: "badge", args: "{}" });
+        expect(live).toEqual({ type: REQUEST, channel: "dock/shop", action: "live", id: live.id, query });
+        carry.forgetOwn();
+    });
+    it("`intent` posts the same call WITH the word (`intent: true`), on the same channel, opened once as that app's view; it is answered and refused as a question is", async () => {
+        const { carry, posted } = made();
+        const added = carry.intent("appstore", "add", { account: "chat" });
+        const removed = carry.intent("appstore", "remove", { account: "chat" });
+        void carry.ask("appstore", "badge").catch(() => undefined);
+        expect(posted.filter((m) => m.action === "open")).toEqual([{ type: REQUEST, channel: "dock/appstore", action: "open", view: "appstore" }]);
+        const calls = posted.filter((m) => m.action === "call");
+        expect(calls[0]).toEqual({ type: REQUEST, channel: "dock/appstore", action: "call", id: calls[0].id, method: "add", args: '{"account":"chat"}', intent: true });
+        expect(calls.map((m) => [m.method, m.intent])).toEqual([["add", true], ["remove", true], ["badge", undefined]]);
+        expect(new Set(calls.map((m) => m.id)).size).toBe(3);
+        carry.back(back("dock/appstore", { kind: "reply", id: calls[0].id, ok: true, json: "true" }));
+        carry.back(back("dock/appstore", { kind: "reply", id: calls[1].id, ok: false, source: "plugin", message: "not enough fuel" }));
+        await expect(added).resolves.toBe(true);
+        await expect(removed).rejects.toThrow("not enough fuel");
+        carry.forgetOwn();
+    });
+    it("`intent` sends nothing for nobody, or of an app the dock does not speak for", async () => {
+        const nobody = made(null);
+        await expect(nobody.carry.intent("appstore", "add", { account: "chat" })).rejects.toThrow("not asked");
+        const { carry, posted, unasked } = made();
+        unasked.add("appstore");
+        await expect(carry.intent("appstore", "add", { account: "chat" })).rejects.toThrow("not asked");
+        await expect(carry.intent("NOT AN APP", "add", {})).rejects.toThrow("not asked");
+        expect([...posted, ...nobody.posted]).toEqual([]);
+    });
+});

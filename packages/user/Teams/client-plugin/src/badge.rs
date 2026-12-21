@@ -20,7 +20,7 @@
 //!   (`fold::is_message`). An answer that is only in its thread is not
 //!   counted, whoever it mentions: no view marks a thread as viewed yet.
 //! - WHEN IT IS VIEWED: a view says so (`mark_read`). How far each
-//!   conversation was read is kept on this device (`Read`), so on a device
+//!   conversation was read is kept on this device (`kept::Marks`), so on a device
 //!   where Teams was never opened everything written to the person waits.
 //!
 //! WHAT THE PLUGIN KNOWS IS WHAT IT LAST READ. Teams has no service:

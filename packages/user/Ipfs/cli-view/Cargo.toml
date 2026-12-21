@@ -14,4 +14,6 @@ doctest = false
 psio.workspace = true
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin", features = ["view"] }
 ipfs-client-api = { path = "../client-plugin/api", version = "0.29.0" }
+# The one rule for a name written into an address (`in_address`): the link by name.
+ipfs-core = { path = "../core", version = "0.29.0" }
 ratatui = { version = "0.29", default-features = false }

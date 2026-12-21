@@ -1,0 +1,244 @@
+scalar UInt64
+
+type Query {
+  """
+  Who is signed in, with the name that is held of them (Profiles is
+  not asked). null: nobody is. Every other field fails with
+  `not-signed-in` then.
+  """
+  session: Session
+  """
+  The teams the person is in, from their own record, in the order
+  they joined them. It fails with `vault-locked` where the vault
+  cannot open the record now, else with why it could not be read.
+  """
+  teams: [TeamRef!]
+  """
+  One team (`team`: its id) as its members' files say it. null: the
+  person is not in it. It fails as `teams` does.
+  """
+  team(team: String!): Team
+  """
+  The newest lines a conversation itself shows, the oldest first:
+  every message that is no answer in a thread, the answers also sent
+  to the conversation, and the changes of how long it keeps its
+  messages. `conversation`: a channel's id, or `@account` for the
+  one with a teammate. `last`: how many, 1 to 500; not given: 500. A
+  value outside that fails the field: nothing is cut down silently.
+  It fails with "you are not in that team", with "that is not a
+  teammate", and as `teams` does.
+  """
+  lines(team: String!, conversation: String!, last: Int): [Line!]
+  """
+  One thread of a conversation: the line `root` (its id) and every
+  answer to it, the oldest first. null: no such line is there. It
+  fails as `lines` does.
+  """
+  thread(team: String!, conversation: String!, root: String!): Thread
+  """
+  The threads of the team's channels that the person wrote in or is
+  mentioned in: each with its first line, and its last answer. It
+  fails with "you are not in that team", and as `teams` does.
+  """
+  threads(team: String!): [Found!]
+  """
+  The lines of the team's channels that the person saved. It fails
+  as `threads` does.
+  """
+  saved(team: String!): [Found!]
+  """
+  The conversations of the team that hold messages the person has
+  not viewed on this device, each with how many: its channels, and
+  the one with each teammate. What a teammate wrote to the person
+  alone and could not be read is not counted: nothing is known of
+  it. It fails as `threads` does.
+  """
+  unread(team: String!): [Unread!]
+  """
+  How long a conversation keeps its messages, who may change that,
+  and how much of what the person wrote there is past it.
+  `conversation` as in `lines`. It fails as `lines` does.
+  """
+  history(team: String!, conversation: String!): History
+}
+
+"Who is signed in."
+type Session {
+  "The account that is signed in."
+  account: String!
+  """
+  The person's name in Profiles; their account where they gave none
+  or it was not read yet (`names`).
+  """
+  name: String!
+}
+
+"A team, as the list of the person's teams names it."
+type TeamRef {
+  "The team's id: 32 hex digits."
+  id: String!
+  "The name its maker gave it."
+  name: String!
+}
+
+"A team as its lists are drawn."
+type Team {
+  "The team's id: 32 hex digits."
+  id: String!
+  "The name its maker gave it."
+  name: String!
+  "Its members, each once."
+  people: [Person!]!
+  "Its channels, the one made first before the others."
+  channels: [Channel!]!
+  """
+  Every other member: whoever the person has, or could have, a
+  conversation with alone.
+  """
+  direct: [String!]!
+  """
+  Members whose files could not be read just now: what is shown may
+  lack what they wrote.
+  """
+  unreadFrom: [String!]!
+}
+
+"A member of a team."
+type Person {
+  "The member's account, by the name their files are kept under."
+  account: String!
+  """
+  Their name in Profiles; their account where they gave none or it
+  was not read yet (`names`).
+  """
+  name: String!
+}
+
+"A channel of a team."
+type Channel {
+  "The channel's id: what a conversation in it is asked by."
+  id: String!
+  "Its name, as its maker typed it."
+  name: String!
+  "What it is for, in its maker's words; empty: nothing was said."
+  about: String!
+}
+
+"A message as it is drawn."
+type Line {
+  "The message's id: 32 hex digits where its author's app made it."
+  id: String!
+  "The account whose file it is in: whoever wrote it."
+  author: String!
+  "When it was written, by its author's clock: milliseconds since 1970."
+  atMs: UInt64!
+  "Its words, as they stand now (after its author's last edit)."
+  text: String!
+  "Its author changed its words after writing it."
+  edited: Boolean!
+  "The accounts it mentions, as its author's app wrote them."
+  mentions: [String!]!
+  "The pictures that came with it."
+  pictures: [Picture!]!
+  "The emoji put on it, each with the accounts that did."
+  reactions: [Reaction!]!
+  "The message this one answers, in its thread; empty: none."
+  parent: String!
+  "An answer that was also sent to the conversation itself."
+  also: Boolean!
+  "The person saved it."
+  saved: Boolean!
+  "How many answers its thread has; 0: none."
+  threadCount: Int!
+  "When the newest answer in its thread was written (milliseconds since 1970); 0: it has none."
+  threadLastMs: UInt64!
+  "The accounts that answered in its thread."
+  threadPeople: [String!]!
+  """
+  Some: this line is no message: `author` set how long the
+  conversation keeps its messages, to this many days (0: forever).
+  """
+  historyDays: Int
+}
+
+"""
+A picture that came with a message. Its bytes are asked for by the
+call `picture`.
+"""
+type Picture {
+  "The file's name, as its sender's view gave it."
+  name: String!
+  "What kind of picture it is, as its sender's view said."
+  mime: String!
+  """
+  Whose files it is in: the author's account. With `file`, what the
+  call `picture` is asked by.
+  """
+  author: String!
+  "Its name in its author's files of this team: 32 hex digits."
+  file: String!
+  "How wide it is, in pixels, as its sender's view said."
+  width: Int!
+  "How high it is, in pixels, as its sender's view said."
+  height: Int!
+}
+
+"One emoji on a message, and who put it there."
+type Reaction {
+  "The emoji."
+  emoji: String!
+  "The accounts that put it on the message."
+  by: [String!]!
+}
+
+"A message and the answers in its thread."
+type Thread {
+  "The message the thread began with."
+  root: Line!
+  "Its answers, the oldest first."
+  replies: [Line!]!
+}
+
+"A line of the Threads and Saved lists."
+type Found {
+  "The conversation it is in: a channel's id."
+  conversation: String!
+  "The message: a thread's first, or the one that was saved."
+  line: Line!
+  "For a thread: its newest answer."
+  last: Line
+}
+
+"How many messages of a conversation the person has not viewed."
+type Unread {
+  "A channel's id, or `@account`."
+  conversation: String!
+  "How many: at least one."
+  count: Int!
+}
+
+"""
+How long a conversation keeps its messages, and what that means for
+the person's own storage.
+"""
+type History {
+  "0: forever."
+  days: Int!
+  """
+  Who may change it: a channel's maker and the team's; in a direct
+  conversation, the two.
+  """
+  managers: [String!]!
+  "The person is one of those who may change it."
+  mayChange: Boolean!
+  """
+  Bytes of the person's own files that hold what they said here
+  (pictures not counted).
+  """
+  usedBytes: UInt64!
+  """
+  How many things the person said here are past the limit and still
+  in their files.
+  """
+  pastLimit: Int!
+}

@@ -169,6 +169,32 @@ add_test(
 )
 set_tests_properties(t-page-queries-example-test rs-test-page-queries-example PROPERTIES TIMEOUT 600)
 
+# The build step that prepares the queries of a page of plain JavaScript files
+# (web-apps.cmake, psibase_plain_page_queries), on its own query
+# (tools/plain-page-queries-selftest). It needs the build (the targets
+# PlainPageQueriesSelftest and PlainPageQueriesSelftestDist: one writes
+# into the build directory, the other into a git-ignored dist directory of
+# the source tree). The test imports queries.js and pql-runtime.js from each
+# output directory as a page does, and is red when an export or a file is
+# missing, or when one of the three files names a module other than by a
+# relative path. plain-page-queries-out-rule: where the step may write, on
+# paths of this tree; no build is needed.
+if(ENTER_PAGE_TEST_NODE)
+    add_test(
+        NAME plain-page-queries-selftest
+        COMMAND ${ENTER_PAGE_TEST_NODE} ${CMAKE_SOURCE_DIR}/tools/plain-page-queries-selftest/selftest.mjs
+            ${CMAKE_BINARY_DIR}/plain-page-queries-selftest
+            ${CMAKE_SOURCE_DIR}/tools/plain-page-queries-selftest/dist
+    )
+    set_tests_properties(plain-page-queries-selftest PROPERTIES TIMEOUT 300)
+endif()
+add_test(
+    NAME plain-page-queries-out-rule
+    COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_SOURCE_DIR} -DBUILD_DIR=${CMAKE_BINARY_DIR}
+        -P ${CMAKE_SOURCE_DIR}/tools/plain-page-queries-selftest/out-rule.cmake
+)
+set_tests_properties(plain-page-queries-out-rule PROPERTIES TIMEOUT 300)
+
 # A package's bytes must not depend on when it was packed: a package is named
 # by the IPFS handle of its file, and the index states it
 # (gofractally/psibase#2563). The packer of the packages CMake makes
@@ -583,7 +609,8 @@ add_user_workspace_tests(TerminalViews-tests
     key-notes-cli-view mail-cli-view mailbox-cli-view teams-cli-view union-vote-cli-view www-cli-view)
 # The crates that hold an app's rules apart from its service and its plugin, and the wire formats.
 add_user_workspace_tests(UserCores-tests
-    bridge-core chat-core chat-wire cli-host escrow-core event-wire forum-core merkle-core mining-core
+    bridge-core chat-core chat-wire cli-host device-store escrow-core event-wire forum-core merkle-core
+    mining-core
     relay-core tokens-core tokens-terms xfiles-client xfiles-wire)
 # The query services' tests that need no chain (their chain tests are the service's rs-test-<Package>).
 add_user_workspace_tests(QueryServices-host-tests r-appstore r-escrow r-favor r-forum r-invite-pql r-nft r-tokens)
@@ -859,7 +886,8 @@ set_tests_properties(rust-node-psizam-no-dependencies PROPERTIES
 # long run, fuzz_many_seeds, is ignored and is not run here). Part of
 # rust-node-crates too; an entry of its own so that it has a name. Its
 # chains boot with the MockTransact.wasm stored beside the tests (built
-# from the Rust source there).
+# from the Rust source there), or with MockTransactMarked.wasm, the same
+# with a marked UI event in every block (gofractally/psibase#2856).
 add_test(
     NAME rust-node-consensus-sim
     COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env}

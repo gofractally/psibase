@@ -101,12 +101,27 @@ pub struct StoredDirect {
 pub type Files<'a> = [(&'a str, &'a [Entry])];
 
 /// The members of a team: its files' owners' invitations, from `known` on.
+///
+/// A MEMBER IS AN ACCOUNT, and an account is its NUMBER
+/// (gofractally/psibase#2718): named by two texts (its name, and the text
+/// of its number where the name is hashed) it is ONE member, and the
+/// members are in the order of their numbers. It is shown by its name
+/// where anything names it so (a member's files are kept under the name),
+/// else by the text it was named by. A text that names no account is no
+/// member.
 pub fn members(known: &[String], files: &[(&str, &Stored)]) -> Vec<String> {
-    let mut all: BTreeSet<String> = known.iter().cloned().collect();
-    for (_, file) in files {
-        all.extend(file.members.iter().cloned());
+    let mut all: BTreeMap<u64, &String> = BTreeMap::new();
+    let named = files.iter().flat_map(|(_, file)| &file.members);
+    for text in known.iter().chain(named) {
+        let Some(account) = number(text) else {
+            continue;
+        };
+        let shown = all.entry(account).or_insert(text);
+        if shown.starts_with('#') && !text.starts_with('#') {
+            *shown = text;
+        }
     }
-    all.into_iter().take(MAX_MEMBERS).collect()
+    all.into_values().take(MAX_MEMBERS).cloned().collect()
 }
 
 /// A team's channels: every channel any member made, the earliest of one id.
@@ -467,15 +482,18 @@ pub fn both(a: &Marks, b: &Marks) -> Marks {
     all
 }
 
-/// The threads of a conversation that `me` wrote in or is mentioned in.
-pub fn threads_of(conversation: &str, all: &[Line], me: &str) -> Vec<Found> {
+/// The threads of a conversation that the account `me` (its NUMBER) wrote
+/// in or is mentioned in. Whose a line is, and whom it mentions, is
+/// compared by the account's number and never by text: a mention is its
+/// writer's word, and an account whose name is a hashed one has two texts
+/// (its name, and that of its number alone).
+pub fn threads_of(conversation: &str, all: &[Line], me: u64) -> Vec<Found> {
+    let by_me = |line: &Line| number(&line.author) == Some(me);
     all.iter()
         .filter(|l| l.thread_count > 0)
         .filter_map(|root| {
             let replies: Vec<&Line> = all.iter().filter(|l| l.parent == root.id).collect();
-            let mine = root.author == me
-                || root.mentions.iter().any(|m| m == me)
-                || replies.iter().any(|r| r.author == me);
+            let mine = by_me(root) || mentions(root, me) || replies.iter().any(|r| by_me(r));
             mine.then(|| Found {
                 conversation: conversation.to_string(),
                 line: root.clone(),
@@ -602,8 +620,9 @@ mod tests {
             (t.root.thread_count, t.root.thread_last_ms, t.replies.len()),
             (2, 30, 2)
         );
-        assert_eq!(threads_of("dev", &all, "bob").len(), 1);
-        assert_eq!(threads_of("dev", &all, "carol").len(), 0);
+        let of = |name: &str| number(name).unwrap();
+        assert_eq!(threads_of("dev", &all, of("bob")).len(), 1);
+        assert_eq!(threads_of("dev", &all, of("carol")).len(), 0);
     }
 
     #[test]

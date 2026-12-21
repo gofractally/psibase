@@ -1,0 +1,18 @@
+[package]
+name = "device-store"
+description = "A plugin's sealed store on the device: a store secret the user's vault seals for the app, rows sealed under it in the host's persistent tables, and a growing file kept as parts"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../rust/psibase_client_plugin" }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+hkdf = "0.12"
+sha2 = { version = "0.10", default-features = false }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }

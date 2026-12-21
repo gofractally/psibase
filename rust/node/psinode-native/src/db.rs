@@ -566,6 +566,10 @@ pub struct DatabaseCallbacks {
     pub validate_host_config: Option<ValidateHostConfig>,
     pub host_config: Option<Box<dyn Fn()>>,
     pub shutdown: Option<Box<dyn Fn()>>,
+    /// Rust only (the C++ node has no outlet): the `MarkedOutletRow` was
+    /// written or removed, the row that turns the hand-off of marked UI
+    /// events to x-notify on and off (`ui_events.rs`, "The outbox").
+    pub marked_outlet: Option<Box<dyn Fn()>>,
     /// C++ `socketOpen`: opens an outgoing connection for the packed
     /// arguments of the native function (`HttpRequest`, `Option<TLSInfo>`,
     /// `Option<SocketEndpoint>`) and gives its socket to `add`, once,
@@ -593,6 +597,7 @@ impl DatabaseCallbacks {
     pub const RUN_QUEUE_FLAG: CallbackFlags = 2;
     pub const HOST_CONFIG_FLAG: CallbackFlags = 4;
     pub const SHUTDOWN_FLAG: CallbackFlags = 8;
+    pub const MARKED_OUTLET_FLAG: CallbackFlags = 16;
 
     pub fn run(&self, flags: &mut CallbackFlags) {
         for (flag, callback) in [
@@ -600,6 +605,7 @@ impl DatabaseCallbacks {
             (Self::RUN_QUEUE_FLAG, &self.run_queue),
             (Self::HOST_CONFIG_FLAG, &self.host_config),
             (Self::SHUTDOWN_FLAG, &self.shutdown),
+            (Self::MARKED_OUTLET_FLAG, &self.marked_outlet),
         ] {
             if *flags & flag != 0 {
                 if let Some(callback) = callback {

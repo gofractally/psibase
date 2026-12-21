@@ -283,6 +283,20 @@ events `chat.events`). Only the app's own view is answered (but `card`, for the 
 a message's `id`, `device`) is 16 bytes as 32 lowercase hex digits. Before `unlock` every method but `status`,
 `make_seed_needed`, `unlock`, `settings_read` and `settings_write` fails with "locked: ...".
 
+A SECOND SIGN-IN TO A LIVE INSTANCE (issue 2828): the plugin's own guard. NO HOST DOES THIS TODAY: an instance has
+one user for its whole life (one user per broker and per browser host; `login` is an instance's first message and
+is sent once), so another account on the device has another instance, whose memory is empty. The plugin does not
+lean on that. A seed is the account's that opened it. Should a host sign ANOTHER account into a live instance (the
+two told apart by their numbers, never by their texts), the plugin drops the seed there and then, in `login`: the
+keys and all that was opened under them leave its memory, and nothing is sent or taken in under them. Without the
+guard every call would answer and act with the open seed whoever was signed in.
+Until that account opens a seed of its own, every method that answers or changes an account's chat data
+fails it with exactly "locked"; `status` and `card` are those of a device whose seed is not open; `knocks` are
+the knocks at the account signed in (a knock is kept with the account it came for, also through the drop);
+`peer_in` notes a knock and takes nothing else. The first account, signed in again, opens its seed as at a first
+use. An `unlock` that another account's sign-in overtook (it signed in while the store was read) opens nothing
+and fails with "locked".
+
 Identity
 - `status() -> { user, unlocked, published, mismatch, key_version, device, introducer: "provider"|"chain"|"none", pending }`.
   `published`: the chain's key row holds exactly this seed's keys. `mismatch`: the chain has a row with OTHER keys
