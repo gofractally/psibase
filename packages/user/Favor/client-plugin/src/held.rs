@@ -9,7 +9,7 @@
 //! whole number, a request by its 32 bytes.
 
 use crate::api;
-use favor_core::entry::Kind;
+use favor_core::entry::{Kind, NO_SUCH_KIND};
 use favor_core::ui::FavorUi;
 use psibase::AccountNumber;
 use std::collections::{BTreeMap, BTreeSet};
@@ -356,10 +356,17 @@ pub(crate) fn request_held(
     ))
 }
 
-pub(crate) fn entry_held(row: &api::Entry, names: &mut Vec<(u64, String)>) -> Option<Entry> {
-    Some(Entry {
+/// An entry of an answer, as it is held. One whose kind is none of the
+/// seven is no entry of Favor's: it is not held as some other kind, and
+/// it is not left out of the list it came in. It is the failure
+/// ([`NO_SUCH_KIND`]) of the read that brought it.
+pub(crate) fn entry_held(
+    row: &api::Entry,
+    names: &mut Vec<(u64, String)>,
+) -> Result<Entry, &'static str> {
+    Ok(Entry {
         id: row.id,
-        kind: Kind::of_number(row.kind)?,
+        kind: Kind::of_number(row.kind).ok_or(NO_SUCH_KIND)?,
         unit: row.unit,
         incoming: named(names, &row.from),
         outgoing: named(names, &row.to),
@@ -1005,6 +1012,34 @@ mod tests {
             assert!(!s.hears(&invited(BOB, newcomer, inviter), 11));
             assert!(s.history.is_empty());
         }
+    }
+
+    /// Fault caught: an entry whose kind is none of the seven is held as
+    /// some other kind, or is left out of the history without a word.
+    #[test]
+    fn an_entry_of_no_kind_is_the_reads_failure_and_is_not_held() {
+        let row = |kind: u8| api::Entry {
+            id: 3,
+            kind,
+            unit: USD,
+            from: "bob".into(),
+            received: 5,
+            ..Default::default()
+        };
+        let mut names = Vec::new();
+        for kind in favor_core::entry::KINDS {
+            let held = entry_held(&row(kind.number()), &mut names).expect("one of the seven");
+            assert_eq!((held.id, held.kind, held.incoming), (3, kind, Some(BOB)));
+        }
+        for number in [0, 8, 200] {
+            assert_eq!(entry_held(&row(number), &mut names), Err(NO_SUCH_KIND));
+        }
+        // A page with one such entry is no page: the others are not held
+        // without it.
+        let page = [row(1), row(0), row(2)];
+        let held: Result<Vec<Entry>, &str> =
+            page.iter().map(|row| entry_held(row, &mut names)).collect();
+        assert_eq!(held, Err(NO_SUCH_KIND));
     }
 
     #[test]

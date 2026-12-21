@@ -326,6 +326,20 @@ async fn ask(fields: String) -> Result<(serde_json::Value, Option<u32>)> {
     Ok((answers::data(&read.body)?, block))
 }
 
+/// The entries of a page of the history, as they are held: all of them.
+/// An entry that is none of Favor's is the read's failure, never left out
+/// of the page.
+fn entries(
+    read: &pcp::Connection<api::Entry>,
+    names: &mut Vec<(u64, String)>,
+) -> Result<Vec<Entry>> {
+    read.edges
+        .iter()
+        .map(|edge| entry_held(&edge.node, names))
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|why| Error::new(format!("the favor service's answer, history: {why}")))
+}
+
 /// Reads `parts` whole from the node, and the history as deep as `depth`
 /// where only that is wanted (`deeper`). Whether anything held changed.
 async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result<bool> {
@@ -425,11 +439,7 @@ async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result
                 Part::History => {
                     let read = answers::history_of(&data, 0)?;
                     brought.push(Brought::History {
-                        rows: read
-                            .edges
-                            .iter()
-                            .filter_map(|edge| entry_held(&edge.node, &mut names))
-                            .collect(),
+                        rows: entries(&read, &mut names)?,
                         more: read.page_info.has_next_page,
                         before: read.page_info.end_cursor,
                     });
@@ -461,11 +471,7 @@ async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result
             let (data, _) = ask(answers::history(&older)).await?;
             let read = answers::history_of(&data, 0)?;
             let mut names = Vec::new();
-            let rows: Vec<Entry> = read
-                .edges
-                .iter()
-                .filter_map(|edge| entry_held(&edge.node, &mut names))
-                .collect();
+            let rows = entries(&read, &mut names)?;
             changed |= with(|s| {
                 // (Asked for before what is held was replaced: not its.)
                 if s.epoch != epoch || s.history_before != before {

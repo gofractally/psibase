@@ -806,8 +806,9 @@ mod replay {
                     rows: history
                         .edges
                         .iter()
-                        .filter_map(|edge| held::entry_held(&edge.node, &mut names))
-                        .collect(),
+                        .map(|edge| held::entry_held(&edge.node, &mut names))
+                        .collect::<Result<_, _>>()
+                        .expect("entries of Favor's kinds"),
                     more: history.page_info.has_next_page,
                     before: history.page_info.end_cursor.clone(),
                 },
