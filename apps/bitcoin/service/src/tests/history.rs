@@ -282,6 +282,22 @@ fn indexes_agree(chain: &Chain) {
     assert_eq!(table.get_index_by_status().iter().count(), rows);
     assert_eq!(table.get_index_by_owner().iter().count(), rows);
     assert_eq!(table.get_index_by_finished().iter().count(), rows);
+    assert_eq!(table.get_index_by_owner_open().iter().count(), rows);
+    // A REQUEST IS OPEN EXACTLY WHILE IT HAS NO TIME IT FINISHED: paid and
+    // cancelled are finished, every other status is open. (The clean-up goes
+    // by that time, and so does the index an account's open requests are
+    // read by: a status written without it leaves the entry where it was.)
+    for r in table.get_index_pk().iter() {
+        let finished = matches!(r.status, status::PAID | status::CANCELLED);
+        assert_eq!(
+            finished,
+            r.finished != 0,
+            "request {}: status {}, finished at {}",
+            r.id,
+            r.status,
+            r.finished
+        );
+    }
     let table = chain.open::<_, BatchTable>();
     let rows = table.get_index_pk().iter().count();
     assert_eq!(table.get_index_by_status().iter().count(), rows);
@@ -1455,5 +1471,258 @@ fn an_owners_retired_page_looks_at_100_of_its_requests_and_says_where_to_go_on(
         page(&chain, "/explorer/retired"),
         (vec![row(second), row(first)], None)
     );
+    Ok(())
+}
+
+// ---- `mine`: an account's open requests, however many it finished -----------
+
+/// What `mine` answers `who` of its withdrawals, asked and read as the
+/// client plugin asks and reads it: each one's number and status, in the
+/// order answered.
+fn mine_withdrawals(chain: &Chain, who: AccountNumber) -> Vec<(u64, u8)> {
+    let read = ask(
+        chain,
+        Some(who),
+        &format!(
+            r#"query {{ mine(owner: "{}") {} }}"#,
+            who,
+            plugin::MINE_FIELDS
+        ),
+    );
+    read_as_the_plugin(&read)
+        .mine
+        .unwrap_or_else(|| panic!("{read}"))
+        .withdrawals
+        .iter()
+        .map(|w| (w.id, w.status))
+        .collect()
+}
+
+/// The faults this catches: `mine` looking at a number of the account's
+/// newest requests and leaving the finished ones out of those (an account
+/// that asked for a withdrawal, and then asked and took back many more, is
+/// not shown the one the bridge still owes it: its page has nothing "in
+/// progress", and no Cancel for it).
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn mine_lists_an_open_request_with_more_than_200_finished_ones_after_it(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    set_up(&chain, &world)?;
+    let alice = world.alice;
+    let coin = paid(&chain, &mut world, alice, &[1_000_000])?;
+    coin.deposit(&chain, &world, 0)?;
+    // One request that stays open, and then 201 asked and taken back: each
+    // is finished, and each is a row.
+    let open = withdraw(&chain, &world, alice, 30_000)?;
+    for n in 0..201 {
+        cancelled(&chain, &world, alice, 20_000 + n)?;
+    }
+    assert_eq!(requests(&chain).len(), 202);
+    assert_eq!(request(&chain, open).unwrap().status, status::QUEUED);
+    assert_eq!(
+        mine_withdrawals(&chain, alice),
+        [(open, status::QUEUED)],
+        "the open request, older than 201 finished ones, is the account's one withdrawal in progress"
+    );
+    Ok(())
+}
+
+/// An account's requests as the index by owner and open state has them:
+/// its open ones, and then its finished ones, each group read from its end
+/// (the newest open request first; the one that finished last first). Each
+/// one's number and status.
+fn by_owner_open(chain: &Chain, who: AccountNumber) -> (Vec<(u64, u8)>, Vec<(u64, u8)>) {
+    let table = chain.open::<_, RequestTable>();
+    let index = table.get_index_by_owner_open();
+    (
+        index
+            .range((who, 0, 0)..(who, 1, 0))
+            .rev()
+            .map(|r| (r.id, r.status))
+            .collect(),
+        index
+            .range((who, 1, 0)..=(who, u64::MAX, u64::MAX))
+            .rev()
+            .map(|r| (r.id, r.status))
+            .collect(),
+    )
+}
+
+/// The faults this catches: a request in one of the open states (queued, in
+/// a batch, set aside for its fee allowance, waiting for the reserve) taken
+/// for finished, and so not shown to its owner; a finished one (paid,
+/// cancelled) shown as in progress; an action that changes a request's
+/// status leaving its entry where it was; the index in another order than
+/// open first, each group newest first; another account's request among an
+/// account's.
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn mine_lists_a_request_in_every_open_state_newest_first_and_none_that_is_finished(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    set_up(&chain, &world)?;
+    let (alice, bob) = (world.alice, account!("bob"));
+    chain.new_account(bob)?;
+    // One large output and five small ones, in that order: the large one
+    // alone pays any of the requests below, the small ones together 150,000.
+    let coin = paid(
+        &chain,
+        &mut world,
+        alice,
+        &[2_000_000, 30_000, 30_000, 30_000, 30_000, 30_000],
+    )?;
+    for vout in 0..6 {
+        coin.deposit(&chain, &world, vout)?;
+    }
+
+    let taken_back = cancelled(&chain, &world, alice, 20_000)?;
+    let in_batch = withdraw(&chain, &world, alice, 900_000)?;
+    // (A fee allowance that one input's transaction is within, and four
+    // inputs' is not.)
+    let fee_too_low = Wrapper::push_from(&chain, alice)
+        .withdraw(outside(&world), 100_000, 700)
+        .get()?;
+    let waiting = withdraw(&chain, &world, alice, 200_000)?;
+    // The oldest is put into a batch, which takes the large output;
+    let made = batch(&chain, &world)?;
+    // the next can be paid by four of the small outputs, for more than its
+    // fee allowance: set aside; the third cannot be paid by what is left.
+    for _ in 0..2 {
+        assert_eq!(
+            Wrapper::push_from(&chain, world.publisher)
+                .makeBatch()
+                .get()?,
+            0
+        );
+    }
+    let queued = withdraw(&chain, &world, alice, 20_000)?;
+    // (Another account, with a request of its own.)
+    let bobs = paid(&chain, &mut world, bob, &[1_000_000])?;
+    bobs.deposit(&chain, &world, 0)?;
+    let of_bob = withdraw(&chain, &world, bob, 15_000)?;
+    assert_eq!(
+        [in_batch, fee_too_low, waiting, queued, taken_back]
+            .map(|id| request(&chain, id).unwrap().status),
+        [
+            status::IN_BATCH,
+            status::FEE_TOO_LOW,
+            status::WAITING_FOR_RESERVE,
+            status::QUEUED,
+            status::CANCELLED
+        ]
+    );
+
+    // EVERY OPEN STATE IS LISTED, the newest request first, and the
+    // cancelled one is not.
+    assert_eq!(
+        mine_withdrawals(&chain, alice),
+        [
+            (queued, status::QUEUED),
+            (waiting, status::WAITING_FOR_RESERVE),
+            (fee_too_low, status::FEE_TOO_LOW),
+            (in_batch, status::IN_BATCH)
+        ]
+    );
+    // THE INDEX: an account's open requests, newest first, and apart from
+    // them its finished ones; nobody else's.
+    assert_eq!(
+        by_owner_open(&chain, alice),
+        (
+            vec![
+                (queued, status::QUEUED),
+                (waiting, status::WAITING_FOR_RESERVE),
+                (fee_too_low, status::FEE_TOO_LOW),
+                (in_batch, status::IN_BATCH)
+            ],
+            vec![(taken_back, status::CANCELLED)]
+        )
+    );
+    assert_eq!(
+        mine_withdrawals(&chain, bob),
+        [(of_bob, status::QUEUED)],
+        "another account's requests are not among one's own"
+    );
+    // (With a request in every status but paid: each open one has no time
+    // it finished, and the cancelled one has.)
+    audit_holds(&chain);
+
+    // PAID: the request leaves what is in progress.
+    let payment = signed(&chain, &world, made, &[0, 1])?;
+    let proof = confirmed(&chain, &mut world, &payment)?;
+    proof.complete(&chain, &world)?;
+    assert_eq!(
+        mine_withdrawals(&chain, alice),
+        [
+            (queued, status::QUEUED),
+            (waiting, status::WAITING_FOR_RESERVE),
+            (fee_too_low, status::FEE_TOO_LOW)
+        ]
+    );
+    // CANCELLED from "queued", and then from "fee allowance too low": each
+    // leaves.
+    Wrapper::push_from(&chain, alice).cancel(queued).get()?;
+    Wrapper::push_from(&chain, alice)
+        .cancel(fee_too_low)
+        .get()?;
+    assert_eq!(
+        mine_withdrawals(&chain, alice),
+        [(waiting, status::WAITING_FOR_RESERVE)]
+    );
+    // (The finished ones, apart from the open one: the one that finished
+    // last first, which is not the order of their numbers.)
+    assert_eq!(
+        by_owner_open(&chain, alice),
+        (
+            vec![(waiting, status::WAITING_FOR_RESERVE)],
+            vec![
+                (fee_too_low, status::CANCELLED),
+                (queued, status::CANCELLED),
+                (in_batch, status::PAID),
+                (taken_back, status::CANCELLED)
+            ]
+        )
+    );
+    // The one that waited is offered again once the bridge can pay it (the
+    // batch's change is there now): it rejoins the queue and, the oldest
+    // there, is put into the next batch. Open all along, and listed.
+    batch(&chain, &world)?;
+    assert_eq!(
+        mine_withdrawals(&chain, alice),
+        [(waiting, status::IN_BATCH)]
+    );
+    assert_eq!(
+        by_owner_open(&chain, alice).0,
+        [(waiting, status::IN_BATCH)]
+    );
+    assert_eq!(mine_withdrawals(&chain, bob), [(of_bob, status::QUEUED)]);
+    audit_holds(&chain);
+    Ok(())
+}
+
+/// The faults this catches: `mine` answering every open request of an
+/// account that has any number of them (its read has no bound); the oldest
+/// ones where the bound cuts, and not the newest; another order than newest
+/// first.
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn mine_answers_the_50_newest_open_requests_newest_first(chain: Chain) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    set_up(&chain, &world)?;
+    let alice = world.alice;
+    let coin = paid(&chain, &mut world, alice, &[2_000_000])?;
+    coin.deposit(&chain, &world, 0)?;
+    // 52 open requests, with a finished one between every two.
+    let mut open = vec![];
+    for n in 0..52 {
+        open.push(withdraw(&chain, &world, alice, 10_000 + n)?);
+        cancelled(&chain, &world, alice, 20_000 + n)?;
+    }
+    let newest: Vec<(u64, u8)> = open
+        .iter()
+        .rev()
+        .take(50)
+        .map(|id| (*id, status::QUEUED))
+        .collect();
+    assert_eq!(mine_withdrawals(&chain, alice), newest);
     Ok(())
 }
