@@ -193,6 +193,7 @@ pub const CALLERS: &[(&str, Caller)] = &[
     ("request_permission", OtherApp),
     // An action of the wallet's in the asking app's transaction.
     ("request_payment", OtherApp),
+    ("request_payments", OtherApp),
     ("to_units", Anyone),
     ("to_decimal", Anyone),
     ("accept_into", OtherApp),

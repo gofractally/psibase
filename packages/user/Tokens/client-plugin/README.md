@@ -186,7 +186,7 @@ failure `not-the-caller`, and nothing is read, written or asked.
 | class | the stamps | methods |
 |---|---|---|
 | `OwnView` | sender `tokens/view` AND origin `tokens` | every command, every setting, every read of what the account holds, did or decided; what the person makes of their own list (`name_token`, `move_token`, `move_issuer`, `group_by_issuer`, `fold_issuer`) |
-| `OtherApp` | sender another app's plugin AND origin that same app | the read grant and its reads, `pay`, `my_permission`, `give_up`, `request_permission`, `request_payment`, `accept_into`, `cancel_request`; `card` (the landing page); `refuel` (the resource app). Each then goes by its own rule: the grant, a question to the person, the named app |
+| `OtherApp` | sender another app's plugin AND origin that same app | the read grant and its reads, `pay`, `my_permission`, `give_up`, `request_permission`, `request_payment`, `request_payments`, `accept_into`, `cancel_request`; `card` (the landing page); `refuel` (the resource app). Each then goes by its own rule: the grant, a question to the person, the named app |
 | `OwnData` | sender another app's plugin; the origin is not asked | `held_by_app` (what the asking app holds for the signed-in account in a token), `first_fuel` (the resource app: the first movement into the fuel it holds). Only addresses the SENDER's own account is a party of, read with the sender as the key; no grant, no question |
 | `Anyone` | any | `token`, `token_stats`, `find_token`, `to_units`, `to_decimal` |
 | `Host` | sender `host` | `login` |
@@ -304,15 +304,33 @@ so it cannot name another origin whatever the network's domain is. In this order
    user's balance, within the limits): counted as `pay` counts, the action added, `true`.
    `to` = the app's own balance is today's permission (`Standing`, shared with `pay`); any
    other destination has its own row (`StandingTo`).
-3. Otherwise a row of `Asked` (`what: payment`, 15 minutes: `PAYMENT_WITHIN`, which also
+3. Otherwise a row of `Asking` (`what: payment`, 15 minutes: `PAYMENT_WITHIN`, which also
    bounds an approval nobody came back for), `host::present("request", id)`, and the failure
    `needs-user: tokens <id>: ...` (the form the broker holds the caller's request for).
    At most 8 waiting per app and user (`MAX_WAITING`): the ninth is refused in words; rows
    that ran out leave when the app next asks. The same request asked again is the same row.
 
-`request(id)` → `Requested { id, asker, sender, user, what, token, amount, units (digits in a
-string), from, to (each {trustee, beneficiary, kind, tag, name}), memo, standing, made,
-expires, state (pending | approved | declined), first_time, first_approved, back }`. `back`
+SEVERAL PAYMENTS, ONE QUESTION: `request_payments(tx, payments, back) -> bool`
+(gofractally/psibase#2744). 1 to 8 (`MAX_PAYMENTS`) lines `{token, amount, from, to, memo}`,
+each held to every rule above (no `standing`); the three steps are the same and are for the
+WHOLE list: an approval of exactly this list (equal lines in equal order) adds every line's
+`transfer` in the order given, in one call to the host; standing permissions answer only if
+they cover EVERY line (all counted in one conditional write); otherwise ONE row, one id, one
+of the 8 waiting. Refused whole in words: no line, more than 8, the same (token, from, to)
+twice, any line `request_payment` refuses (`payment <k>: ...`). `request_payment` is a list
+of one line: both end in `payments_asked`.
+
+ACCEPTED IN THE SAME YES: a line into the user's own balance of a token they have not
+accepted (read from the wallet's tables, else the user's own row at the node) is recorded
+with `accepts`; the approval adds `accept(token)` before that token's first transfer, once.
+Never under a standing permission. WHAT THE USER CANNOT COVER: `short` on the line, reckoned
+line after line when the request is read; `decide(id, true)` refuses such a request in words.
+
+`request(id)` → `Requested { id, asker, sender, user, what, token (0 for a payment),
+payments [{ token, amount, units (digits in a string), from, to (each {trustee, beneficiary,
+kind, tag, name}), memo, accepts, short }], standing, made, expires, state (pending |
+approved | declined), first_time, first_approved, back }`: a payment's record is its lines,
+one for `request_payment`. `back`
 is given only once decided. `standing` is what the asker PROPOSED while the request is
 pending and what the USER GAVE once it is decided (the user's own limits, as the Permissions
 list shows them; nothing if one payment was approved or the request declined: the row keeps
@@ -327,7 +345,7 @@ is the views' and the hosts' affair; the plugin gives no address.
 
 ### Requests another app made that the user decides
 
-One persistent table (`Asked`), and what a view may show of it and nothing else:
+One persistent table (`Asking`, of rows `Asked`), and what a view may show of it and nothing else:
 
 | Method | Who | What |
 |---|---|---|

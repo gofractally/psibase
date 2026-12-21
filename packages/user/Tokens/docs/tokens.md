@@ -5206,6 +5206,7 @@ wallet's own page. Another app asks through the methods meant for it, and the pe
 | `give_up` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:179` |
 | `request_permission` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:180` |
 | `request_payment` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:182` |
+| `request_payments` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs` |
 | `to_units` | `Anyone` | anyone |  | `callers.rs:183` |
 | `to_decimal` | `Anyone` | anyone |  | `callers.rs:184` |
 | `accept_into` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:185` |
@@ -7635,11 +7636,58 @@ the caller submits its transaction.
   `<sender> has 8 requests waiting for <user> in the wallet already: no more are taken until those
   are decided or run out`; not yet decided: `needs-user: tokens <id>: Wallet needs your OK:
   @<sender> wants to move <amount> <token>.`
-- See also: `request`, `decide`, `decide_standing`, `sources_of_user`, `cancel_request`.
+- Accepted in the same yes: where `to` is the user's own balance of a token the user has not
+  accepted (out of what the app holds for them), the request says so (`RequestedPayment.accepts`)
+  and the approval adds the user's `accept(token)` to `tx` before the transfer, in the same call
+  to the host. A request that needs an acceptance is never answered by a standing permission.
+- What the user cannot cover is said on the request (`RequestedPayment.short`) and an approval
+  of it is refused by `decide` in words; it can be declined.
+- See also: `request_payments`, `request`, `decide`, `decide_standing`, `sources_of_user`,
+  `cancel_request`.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2940`;
-`packages/user/Tokens/client-plugin/src/plugin.rs:4987`; tests
-`packages/user/Tokens/client-plugin/tests/payment.rs:362`
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs` (`request_payment`);
+`packages/user/Tokens/client-plugin/src/plugin.rs` (`request_payment`, `line_asked`,
+`payments_asked`); tests `packages/user/Tokens/client-plugin/tests/payment.rs`
+
+##### `request_payments` (plugin method)
+
+`request_payments(tx: u64, payments: Vec<Payment>, back: String) -> bool`
+
+An app asks the wallet for several payments with ONE question (gofractally/psibase#2744): making
+a market pays in two tokens, and two requests within seconds had Home offer to block the app.
+
+Each line is a `request_payment` without `standing` and is held to every rule of it. The decision
+is for the whole list, never for some lines. True: standing permissions cover every line (each
+counted against its own permission as a single request would be, all in one write or none), or
+the user approved exactly this list; the wallet then added its `transfer` for every line to `tx`
+in the order given, in one call to the host. False: the user declined the list. Otherwise the
+list is recorded as one request (one id, one of the app's 8 waiting, 900 seconds) and the call
+fails with `needs-user` and that id. A permission that covers only some lines, or whose limit one
+line would pass, answers for none: the whole list is asked about, nothing is added or counted.
+"The same list", asked again, is equal lines in equal order: amounts as units, accounts as
+numbers, memos as written. A list of one line is the same request as that `request_payment`.
+
+- Arguments: `tx` and `back` as `request_payment`; `payments`: 1 to 8 (`MAX_PAYMENTS`) lines
+  (`Payment`).
+- Caller: another app's plugin, signed in. Class `OtherApp`.
+- On chain: for each line `transfer(token, from, to, amount, memo, data empty, 0, 0)`; before the
+  first transfer of a token into the user's own balance that the user has not accepted,
+  `accept(token)`, once for a token, and only on an approval of a request that said so.
+- Refused whole, before anything is recorded or asked: `a list of payments names at least one`;
+  `a list of payments names at most 8: this one has <n>`; `payment <k> moves the same token
+  between the same two addresses as payment <j>: one line for one movement`; whatever
+  `request_payment` refuses a line for, as `payment <k>: <its words>` (lines counted from 1); a
+  memo over 80 bytes or an amount over 40 where the arguments are read (`request_payments: bad
+  arguments: ...`); `back` and the eight waiting requests as `request_payment`. Not yet decided:
+  `needs-user: tokens <id>: Wallet needs your OK: @<sender> wants to move <amount> <token>,
+  <amount> <token> and <amount> <token>.`
+- A standing permission is not asked for with a list and not given on one (`decide_standing`: `a
+  standing permission is given on one payment: a list of payments is approved once or declined`).
+- See also: `request_payment`, `request`, `decide`.
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs` (`request_payments`);
+`packages/user/Tokens/client-plugin/src/plugin.rs` (`request_payments`, `payments_asked`);
+tests `packages/user/Tokens/client-plugin/tests/payment.rs` (from `a_list_is_one_request...`)
 
 ##### `accept_into` (plugin method)
 
@@ -10255,8 +10303,11 @@ Used by: `decisions(page)` lists it. For the wallet's own view.
 | `asked_at` | u64 | When it was asked: seconds since 1970 |
 | `asked_of` | optional text | The account the request was asked of |
 | `decide_by` | optional u64 | Until when it can be decided: seconds since 1970 |
-| `amount` | optional decimal text | For a `payment`: the amount. Absent otherwise |
+| `amount` | optional decimal text | For a `payment`: the amount (of its first line). Absent otherwise |
+| `more` | optional u32 | For a `payment`: how many lines it has beyond the first (0 for `request_payment`). Absent otherwise |
 
+- A `payment` of several lines (`request_payments`) is ONE row: `token_id`, `token` and `amount`
+  are its first line's, and `more` says how many follow.
 - `each`, `total`, `days`: for a `permission` request they are what the app asked for while
   it waits, and what the user set once it is allowed. For the other kinds they are empty
   and 0.
@@ -10279,7 +10330,7 @@ The kinds of request another app makes. The values of `Asking.what` and `Request
 | `PERMISSION` | `"permission"` | A standing permission to take payments | `request_permission` |
 | `BALANCES` | `"balances"` | The read grant (see `read`) | `request_read` |
 | `DEPOSIT` | `"deposit"` | A reserved name. No request is recorded under it | nothing |
-| `PAYMENT` | `"payment"` | One movement of the user's tokens to an address | `request_payment` |
+| `PAYMENT` | `"payment"` | One movement of the user's tokens to an address, or a list of them decided as one | `request_payment`, `request_payments` |
 | `ACCEPT` | `"accept"` | The user's acceptance of a token they do not hold yet | `accept_into` |
 
 A view shows the kinds it knows and treats any other as a request it cannot show, never as
@@ -10322,6 +10373,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:959`
 | `PAYMENT_WITHIN` | `900` (u64) | Seconds a `payment` or `accept` request waits (see below) |
 | `MAX_WAITING` | `8` (usize) | The most requests of one app that wait for one user at a time |
 | `MAX_BACK` | `512` (usize) | The longest return path a request records, in bytes |
+| `MAX_PAYMENTS` | `8` (usize) | The most payments one `request_payments` names |
 
 `PAYMENT_WITHIN` is also how long an approval waits for the app that asked to use it.
 
@@ -10341,12 +10393,8 @@ Used by: `request(id)` returns it. For the wallet's own view only.
 | `sender` | text | The app whose plugin sent it |
 | `user` | text | The account it was made as |
 | `what` | text | A `what` value |
-| `token` | u32 | The token. 0 for a request that names none |
-| `amount` | decimal text | `payment`: the amount, exactly as the action will carry it |
-| `units` | text, digits | `payment`: the same in the smallest unit. Empty otherwise |
-| `from` | `Address` | `payment`: where from. An address whose beneficiary is the user |
-| `to` | `Address` | `payment`: where to |
-| `memo` | text | `payment`: the memo |
+| `token` | u32 | The token, for a `permission` or an `accept`. 0 for `balances` and for a `payment` (its lines name their tokens) |
+| `payments` | list of `RequestedPayment` | `payment`: every line the one decision is about, in the order of the wallet's actions. One line for `request_payment`. Empty otherwise |
 | `standing` | optional `Limits` | A standing permission: asked for, or given (below) |
 | `made` | u64 | When it was asked: seconds since 1970 |
 | `expires` | u64 | Until when it stands: seconds since 1970. 0: no time was recorded |
@@ -10366,11 +10414,56 @@ Used by: `request(id)` returns it. For the wallet's own view only.
 - `back` is a path on the asker's own site (it begins with `/`), or empty where the host
   returns by itself. It is absent while `state` is `pending`.
 - A decided request still answers until it expires or its asker has used it.
-- For a request that is no payment, `amount` and `memo` are empty and `from` and `to` have
-  all members empty.
+- For a request that is no payment, `payments` is empty.
+- For a list, `first_time` is true while ANY of its destinations has no note in `Approved`, and
+  `first_approved` is the latest of its destinations' first approvals.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:526`; filled at
-`packages/user/Tokens/client-plugin/src/plugin.rs:946`
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs` (`Requested`); filled at
+`packages/user/Tokens/client-plugin/src/plugin.rs` (`requested`)
+
+#### `RequestedPayment` (client plugin type)
+
+One payment of a request, as the wallet's own view is given it: a line of `Requested.payments`.
+
+| Member | Type | Meaning |
+|---|---|---|
+| `token` | u32 | The token |
+| `amount` | decimal text | The amount, exactly as the action will carry it |
+| `units` | text, digits | The same in the smallest unit |
+| `from` | `Address` | Where from. An address whose beneficiary is the user |
+| `to` | `Address` | Where to |
+| `memo` | text | The memo |
+| `accepts` | bool | Approving also accepts this token: the line pays into the user's own balance of a token they had not accepted when it was asked |
+| `short` | bool | The user cannot cover this line as things stand at this read |
+
+- `accepts`: the approval adds the user's `accept(token)` before the line's transfer (once for a
+  token). A view says so on the line or does not offer Approve: accepting is agreeing to the
+  issuer's terms.
+- `short` is reckoned line after line, as the transaction will run: what is at `from` now, less
+  what the lines before take from there, plus what they bring there. It is said only while the
+  request is `pending`. `decide(id, true)` and `decide_standing` refuse a request with a short
+  line: `You do not have <amount> <token> there: this cannot be approved. You can decline it.`
+  (one line), `You do not have enough for payment <k> of <n> (<amount> <token>): this cannot be
+  approved. You can decline it.` (a list).
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs` (`RequestedPayment`);
+`packages/user/Tokens/client-plugin/src/plugin.rs` (`with_acceptances`, `short_lines`,
+`coverable`)
+
+#### `Payment` (client plugin type)
+
+One line of the list an app gives `request_payments`: `request_payment`'s arguments of the same
+names.
+
+| Member | Type | Meaning |
+|---|---|---|
+| `token` | u32 | The token |
+| `amount` | decimal text, at most 40 bytes | How much |
+| `from` | `Address` | The source: an address whose beneficiary is the user; all empty: the user's own balance |
+| `to` | `Address` | The destination |
+| `memo` | text, at most 80 bytes | The memo of the transfer |
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs` (`Payment`)
 
 #### `request_state` (client plugin constants)
 
@@ -10769,9 +10862,10 @@ answer.
 
 Source: `packages/user/Tokens/client-plugin/src/state.rs:149`
 
-#### `table.Asked` (row `Asked`) (client plugin constants)
+#### `table.Asking` (row `Asked`) (client plugin constants)
 
-Persistent. Key: `id`. A request another app made that the user decides in the wallet's own
+Persistent. Key: `id`. (The table's name is `Asking`: rows a device kept under the older name
+`Asked` have a payment in the shape it had before it was a list of lines, and are not read.) A request another app made that the user decides in the wallet's own
 view. A view reads it as `Asking` (in a list) or `Requested` (by its id).
 
 | Member | Type | Meaning |
@@ -10781,7 +10875,7 @@ view. A view reads it as `Asking` (in a list) or `Requested` (by its id).
 | `origin` | text | The app whose view started it (`Requested.asker`) |
 | `what` | text | A `what` value |
 | `status` | text | A `decision` value |
-| `token_id` | u32 | The token. 0 where the request names none |
+| `token_id` | u32 | The token; for a `payment`, its first line's. 0 where the request names none |
 | `each` | text | `permission`: the most per payment, as asked |
 | `total` | text | `permission`: the most in any `days` days, as asked |
 | `days` | u32 | `permission`: the number of days, as asked |
@@ -10799,20 +10893,35 @@ Source: `packages/user/Tokens/client-plugin/src/state.rs:177`
 
 #### `PaymentAsked` (client plugin type)
 
-A payment another app asked for: what the user is shown, what an approval covers, and what
-the wallet's action will carry. Not a table: the member `payment` of an `Asked` row.
+The payments another app asked for under one request: what the user is shown, what an approval
+covers, and what the wallet's actions will carry. Not a table: the member `payment` of an `Asked`
+row. A request made with `request_payment` has one line; a list has its lines in their order.
 
 | Member | Type | Meaning |
 |---|---|---|
-| `amount` | decimal text | How much the app asks the user to pay, with the token's decimal places |
+| `lines` | list of `LineAsked` | The payments, in the order asked |
+| `standing` | optional `Limits` | The standing permission asked for with it (one line only) |
+| `back` | text | Where the user returns: a path on the asker's site, or empty |
+
+Source: `packages/user/Tokens/client-plugin/src/state.rs` (`PaymentAsked`)
+
+#### `LineAsked` (client plugin type)
+
+One payment of a request. Two lines are the same line by `token_id`, `units`, the two places (by
+the numbers of their accounts) and `memo`; `accepts` is the wallet's finding and no part of what
+was asked.
+
+| Member | Type | Meaning |
+|---|---|---|
+| `token_id` | u32 | The token |
+| `amount` | decimal text | How much, with the token's decimal places |
 | `units` | u64 | The same in the smallest unit |
 | `from` | `Place` | Where from |
 | `to` | `Place` | Where to |
 | `memo` | text | The app's text for the payment, shown to the user and sent with the transfer; may be empty |
-| `standing` | optional `Limits` | The standing permission asked for with it |
-| `back` | text | Where the user returns: a path on the asker's site, or empty |
+| `accepts` | bool | The user had not accepted the token when this was asked and the line pays into their own balance: an approval adds their `accept` |
 
-Source: `packages/user/Tokens/client-plugin/src/state.rs:230`
+Source: `packages/user/Tokens/client-plugin/src/state.rs` (`LineAsked`)
 
 #### `Place` (client plugin type)
 

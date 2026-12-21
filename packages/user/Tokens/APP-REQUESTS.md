@@ -19,6 +19,7 @@ The asking app is `A` (the bridge, an exchange).
 | A payment from the user's balance to any address, in the app's transaction | `request_payment(tx, token, amount, from, to, memo, standing, back)` | Yes: a one-time approval of exactly that request, or a standing permission for (app, token, destination); else a record and `needs-user` |
 | A payment to the app's own balance under a standing permission | `request_permission`, `pay` | Yes |
 | A deposit into what the app holds for the user, or a withdrawal out of it | `request_payment` with that holding as `to` or as `from` | Yes: the same request, record and approval as any payment |
+| Several payments at once (making a market pays in two tokens) | `request_payments(tx, payments, back)`: 1 to 8 lines, each a `request_payment` without `standing` | Yes, ONCE for the whole list: one record, one id, one approval that adds every line's transfer in the order given, or one decline. Standing permissions answer only if they cover every line. Never a part of a list |
 | Accepting a token | `accept_into(tx, token, back)` | Yes: a request of kind `accept`, decided once on the wallet's page |
 
 (Until 9 December 2026 two more calls added a deposit and a withdrawal to
@@ -134,6 +135,32 @@ for, and can be seen and taken back in O's settings"):
 
 Until every row is built the switch stays off and the page says, as it
 does, "That is not given here: you approve this one payment."
+
+### 4a. One question for several payments, and the acceptance in the same yes (built, gofractally/psibase#2744 section 4.2)
+
+- `request_payments(tx, payments, back)`: a list of at most 8 payments is
+  ONE request. Each line obeys every rule of `request_payment` (section 2
+  included: out of what an app holds for the user only that app asks, and
+  only into the user's own balance). Refused whole before anything is
+  recorded: no line, more than 8, the same token, source and destination
+  twice, any line `request_payment` would refuse (`payment <k>: ...`).
+- All or nothing. An approval is of exactly the list (equal lines in
+  equal order) and adds every transfer in one call to the host; standing
+  permissions answer for the list only if they cover every line, and are
+  then each counted as a single request would count; otherwise the whole
+  list is asked about. A list asks for no standing permission and none is
+  given on one.
+- A line (of a list, or the one line of `request_payment`) into the user's
+  own balance of a token the user has NOT accepted says so on the request
+  (`accepts`), and the one approval adds the user's `accept` before that
+  token's first transfer. Section 3's rule holds: nothing is accepted that
+  the user was not shown, and never under a standing permission. This is
+  what "Withdraw a pool share never accepted, Approve, the account has not
+  accepted this token" needed.
+- A line the user cannot cover is marked on the request (`short`), and an
+  approval of such a request is refused by the plugin in words.
+- A request's record is ONE shape: `Requested.payments`, one line for
+  `request_payment`. The kept table is `Asking`.
 
 ### 5. What does not change
 

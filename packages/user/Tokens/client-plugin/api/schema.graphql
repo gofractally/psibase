@@ -1278,37 +1278,23 @@ type Requested {
   """
   what: String!
   """
-  The token's number (0 for a request about no token: the read
-  grant).
+  The token's number, for a request about ONE token and no payment
+  (a standing permission, an acceptance). 0 for the read grant, and
+  for a payment: each of its lines names its own token.
   """
   token: Int!
   """
-  For a payment: the amount with the token's places, exactly as the
-  action will carry it. Empty for another kind.
+  For a payment: EVERY payment the one decision is about, in the
+  order the wallet's actions will have; one line for a request made
+  with `request_payment`, at most [`MAX_PAYMENTS`] for a list. The
+  decision is for all of them or none. Empty for another kind.
   """
-  amount: String!
-  """
-  For a payment: the same amount in the token's smallest unit, as
-  digits. Empty for another kind.
-  """
-  units: String!
-  """
-  For a payment: where the funds are taken from (an address whose
-  beneficiary is the user). All empty for another kind.
-  """
-  from: Address!
-  "For a payment: where the funds go. All empty for another kind."
-  to: Address!
-  """
-  For a payment: the memo the action will carry, as the asker gave
-  it.
-  """
-  memo: String!
+  payments: [RequestedPayment!]!
   """
   While `pending`: the standing permission the asker asked for, if it
-  asked for one. Once decided: the one the USER gave with the
-  decision, with the user's own limits whatever was asked; nothing
-  if none was given (one payment approved, or declined).
+  asked for one (never with a list). Once decided: the one the USER
+  gave with the decision, with the user's own limits whatever was
+  asked; nothing if none was given (approved once, or declined).
   """
   standing: Limits
   "When it was asked: seconds since 1970."
@@ -1327,12 +1313,14 @@ type Requested {
   """
   This user has never approved anything on this device for this
   (asker, sender, destination). Read from a note that is written
-  only by an approval in the wallet's own view.
+  only by an approval in the wallet's own view. For a list: true
+  while ANY of its destinations has no such note.
   """
   firstTime: Boolean!
   """
   When they first did, seconds since 1970; nothing while
-  `first_time`.
+  `first_time`. For a list: the latest of its destinations' (from
+  when on every one of them had been approved once).
   """
   firstApproved: UInt64
   """
@@ -1341,6 +1329,50 @@ type Requested {
   returns by itself.
   """
   back: String
+}
+
+"""
+One payment of a request, as the wallet's OWN view is given it: a line
+of [`Requested::payments`]. A request made with `request_payment` has
+one; a list (`request_payments`) has one for each of its payments, in
+the order the wallet's actions will have.
+"""
+type RequestedPayment {
+  "The token's number."
+  token: Int!
+  """
+  The amount with the token's places, exactly as the action will
+  carry it.
+  """
+  amount: String!
+  "The same amount in the token's smallest unit, as digits."
+  units: String!
+  """
+  Where the funds are taken from (an address whose beneficiary is the
+  user).
+  """
+  from: Address!
+  "Where the funds go."
+  to: Address!
+  "The memo the action will carry, as the asker gave it."
+  memo: String!
+  """
+  APPROVING ALSO ACCEPTS THIS TOKEN: the line pays into the user's
+  own balance of a token the user had not accepted when it was
+  asked, and an approval adds the user's `accept` of that token to
+  the same transaction, before the line's transfer. Accepting a token
+  is agreeing to its issuer's terms: a view says so on this line, in
+  its own words, or does not offer Approve.
+  """
+  accepts: Boolean!
+  """
+  THE USER CANNOT COVER THIS LINE as things stand now (when this was
+  read): what is at `from`, less what the lines before it take from
+  there and plus what they bring there, is less than the amount. A
+  request with such a line cannot be approved (`decide` refuses it in
+  words); it can be declined.
+  """
+  short: Boolean!
 }
 
 "The limits of a standing permission, as asked for or as given."
