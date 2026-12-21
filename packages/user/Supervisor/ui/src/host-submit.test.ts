@@ -5,6 +5,7 @@ import { Supervisor } from "@/supervisor";
 import { TestPlugin } from "@/test/test-plugin";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import { idbBackground } from "./host/background-store";
 import type { Evidence } from "./host/consent";
 import { fakeIndexedDb } from "./host/idb-fake";
@@ -171,7 +172,8 @@ const supervisorWith = (
         plugin("transact", "plugin", (method, params) => {
             if (method === "add-evidence") {
                 const [claim, proof] = params as [{ verifyService: string; rawData: Uint8Array }, Uint8Array];
-                carried.push({ claim: { service: accountNumber(claim.verifyService)!, data: claim.rawData }, proof });
+                // (As the real plugin reads the name: any text of an account, a sub-account's too.)
+                carried.push({ claim: { service: accountNumberFromString(claim.verifyService), data: claim.rawData }, proof });
                 return null;
             }
             if (adds++ === failAt) throw new Error("the action could not be added");
@@ -671,26 +673,30 @@ describe("Supervisor.hostSubmit", () => {
          * The chain, as the list's requests see it (host/verifiers.ts): `own` owns the app
          * `bridge` and installed a package that lists it with `bridgev`, which `own` still owns
          * (both under auth-delg). `reachable` false: the node answers nothing. `during`: called
-         * with each of the list's requests while the check waits for it.
+         * with each of the list's requests while the check waits for it. `validators`: the
+         * SUB-ACCOUNTS that are accounts (no other is), each with its code row at `setcode`.
          */
-        const chain = (reachable = true, during?: (query: string) => void) => {
+        const chain = (reachable = true, during?: (query: string) => void, validators: Record<string, { codeHash: string; flags: string[] }> = {}) => {
             const asked: string[] = [];
             vi.stubGlobal(
                 "fetch",
                 vi.fn(async (_url: string, init?: { body?: unknown }) => {
                     const body = typeof init?.body === "string" ? init.body : "";
                     // (The supervisor asks other things of the node too: only these are the list's.)
-                    const ofTheList = body.includes("installed(") || body.includes("owner(account:") || body.includes("getAccount(");
+                    const ofTheList = body.includes("installed(") || body.includes("owner(account:") || body.includes("getAccount(") || body.includes("code(account:");
                     if (!ofTheList) return { ok: true, json: async () => ({ data: { depsFor: null } }), text: async () => "{}" };
                     asked.push(body);
                     during?.(body);
                     const one = body.includes("getAccount(") ? { authService: "auth-delg" } : { owner: "own" };
-                    const data = body.includes("installed(")
+                    const named = /\((?:accountName|account): "([^"]+)"\)/.exec(body)?.[1] ?? "";
+                    const data = body.includes("code(account:")
+                        ? { code: validators[named] ?? null }
+                        : body.includes("installed(")
                         ? { installed: { edges: [{ node: { owner: "own", accounts: ["bridge", "bridgev"], services: ["bridge", "bridgev"] } }, { node: { owner: "mallory", accounts: ["bridge", "evilv"], services: ["bridge", "evilv"] } }], pageInfo: { hasNextPage: false, endCursor: "" } } }
                         : body.includes("a0:")
                           ? { a0: one }
                           : body.includes("getAccount(")
-                            ? { getAccount: one }
+                            ? { getAccount: named.includes("+") && !(named in validators) ? null : one }
                             : { owner: one };
                     return { ok: reachable, json: async () => ({ data: { depsFor: null } }), text: async () => JSON.stringify({ data }) };
                 }),
@@ -718,6 +724,38 @@ describe("Supervisor.hostSubmit", () => {
             // The list was the chain's word, read where the key is: the app's auth service and owner, the installed packages, the auth services and owners now.
             for (const part of ['getAccount(accountName: "bridge")', 'owner(account: "bridge")', "installed(", 'a0: getAccount(accountName: "bridgev")', 'a0: owner(account: "bridgev")'])
                 expect(asked.some((q) => q.includes(part)), part).toBe(true);
+        });
+
+        it("THE APP'S OWN VALIDATOR (`bridge+255`, an account whose code the chain flags as a verify service; gofractally/psibase#2954) is added under that name and leaves as the claim the check numbered, for a person signed in by a readable and by a hashed name", async () => {
+            const flagged = { codeHash: "8F434346648F6B96DF89DDA901C5176B10A6D83961DD3C1AC88B59B2DC327AA4", flags: ["isVerify"] };
+            const users = ["alice", "carol-whose-name-is-long"];
+            // (Both people compared together: a fault shows each it turns.)
+            const got: unknown[] = [];
+            for (const user of users) {
+                chain(true, undefined, { "bridge+255": flagged });
+                const { supervisor, calls } = supervisorWith(user);
+                const outcome = await supervisor.hostSubmit(BRIDGE, user, tx(deposit, { evidence: [piece("bridge+255", Uint8Array.of(1), Uint8Array.of(2, 3))] })).then(
+                    () => "sent",
+                    (e) => String(e),
+                );
+                // (Sent: the door compared the claim of the validator's number, as the key store packed it from that name, with what was checked.)
+                const adds = calls.filter((c) => c.method === "add-evidence").map((c) => [c.caller, c.params]);
+                // The same piece where the chain does not flag the validator's code: refused before anything is started.
+                chain(true, undefined, { "bridge+255": { ...flagged, flags: [] } });
+                const not = supervisorWith(user);
+                const refused = await not.supervisor.hostSubmit(BRIDGE, user, tx(deposit, { evidence: [piece("bridge+255")] })).then(
+                    () => "sent",
+                    (e) => String(e),
+                );
+                got.push({ user, flagged: [outcome, adds], notFlagged: [refused, txCalls(not.calls), not.pushed] });
+            }
+            expect(got).toEqual(
+                users.map((user) => ({
+                    user,
+                    flagged: ["sent", [["bridge", [{ verifyService: "bridge+255", rawData: Uint8Array.of(1) }, Uint8Array.of(2, 3)]]]],
+                    notFlagged: [expect.stringMatching(/bridge\+255 is not a verify service of bridge's/), [], []],
+                })),
+            );
         });
 
         it("what leaves is compared with what was checked, claim for claim and proof for proof: anything else is not sent", async () => {
