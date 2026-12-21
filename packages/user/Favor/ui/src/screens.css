@@ -41,3 +41,12 @@
 .sheet .fd-move { margin: 0 0 14px; }
 .fs-way { margin: 0 0 14px; color: var(--dim); font-size: 0.9em; }
 .sheet .rows + .quiet { margin: -6px 0 14px; }
+
+/* ---- what a screen says besides its rows (states.tsx): not updating by itself, not known yet, nothing there, failed ---- */
+.fs-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 8px 8px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); }
+.fs-notice-words { font-weight: 600; }
+.fs-notice .btn { margin-left: auto; }
+/* The reason stands under the line, whatever is beside the "i". */
+.fs-notice .fs-i-text { order: 1; }
+.fs-failed { display: grid; gap: 10px; justify-items: start; }
+.fs-failed .problem { justify-self: stretch; margin: 0; }
