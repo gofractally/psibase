@@ -891,7 +891,8 @@ async function stage2(context, narrow, tag) {
     await w.press(".types button:nth-child(1)");
     await w.press("#modes button:nth-child(2)");
     await w.until("the margin figures", async () => (await w.count("#r-borrow")) === 1 && (await w.count("#r-ratio")) === 1 && (await w.count("#r-line")) === 1);
-    ok((await w.count("#marginbox")) === 1 && (await w.count("#ratebox")) === 1, "the strip does not show the margin and the borrow rate");
+    // (the strip is the same one row in Margin as in Spot: the rate is said where it is paid, and among the Pool tab's figures)
+    ok((await w.count("#marginbox")) === 0 && (await w.count("#ratebox")) === 0, "the strip shows a margin figure or a borrow rate in Margin");
     await w.atab("positions");
     ok((await w.text("#acct")).includes("Borrowed") && (await w.count("#closepos")) === 1, "the position is not shown");
     await w.targets("positions");
