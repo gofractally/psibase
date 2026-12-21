@@ -146,9 +146,12 @@ pub fn bytes_of(hex: &str) -> Option<Vec<u8>> {
 
 // ---------------------------------------------------------------- proofs
 
-/// The chain's verify service that checks Ethereum evidence: an account
-/// of the bridge's own package (a host lets a plugin name no other).
-pub const VERIFY_SERVICE: &str = "ethrelay+255";
+/// The chain's verify service that checks Ethereum evidence: the relay's
+/// validator. It is the RELAY's, so this plugin never names it in
+/// evidence itself (a host takes it only from the relay's own plugin):
+/// the relay's plugin attaches a step's proof to the transaction this
+/// plugin opens (`ethrelay_client_api`'s `attach`, gofractally/psibase#2954).
+pub const VERIFY_SERVICE: &str = ethrelay_client_api::VALIDATOR;
 /// The most bytes of a step's text (a witness, a fact and what names them).
 pub const MAX_STEP: usize = 262_144;
 /// The most bytes of what `prove` is handed (what a terminal's client
@@ -169,6 +172,9 @@ pub struct Proof {
     pub method: &'static str,
     /// Its arguments, packed as the service takes them.
     pub args: Vec<u8>,
+    /// The fact, as the relay's JSON: what the action carries, and what
+    /// the relay's plugin is handed with the proof.
+    pub fact: String,
     /// The claim the relay's validator (`ethrelay+255`) checks: the fact's commitment, 32 bytes.
     pub claim: Vec<u8>,
     /// The proof for it: the witness, as JSON.
@@ -302,6 +308,8 @@ fn proof(step: serde_json::Value) -> Result<Proof> {
         )));
     }
     let claim = step.fact.commitment().to_vec();
+    // (The action's arguments take the text; the relay's plugin is handed the same.)
+    let fact = fact_json.clone();
     let hash = |text: &str, what: &str| -> Result<String> {
         let hex = text.strip_prefix("0x").unwrap_or(text);
         if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -379,6 +387,7 @@ fn proof(step: serde_json::Value) -> Result<Proof> {
     Ok(Proof {
         method,
         args,
+        fact,
         claim,
         proof,
         text,

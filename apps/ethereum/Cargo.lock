@@ -1103,6 +1103,7 @@ dependencies = [
  "bip32",
  "ethbridge",
  "ethereum-client-api",
+ "ethrelay-client-api",
  "ethrelay-core",
  "hex",
  "hmac",
@@ -1129,6 +1130,14 @@ dependencies = [
  "psio",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ethrelay-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
 ]
 
 [[package]]

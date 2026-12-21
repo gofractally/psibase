@@ -30,7 +30,7 @@ apps/eth-relay/
 
 ```sh
 ./build.sh                       # the relay, its query service, its validator and its plugin, then eth-relay.app/
-./build.sh test                  # core's proofs natively (5), the plugin's (11), and 5 tests on a simulated chain
+./build.sh test                  # core's proofs natively (5), the plugin's (15), and 5 tests on a simulated chain
 ./build.sh fixture               # writes core/fixtures/relay-fixture.json again (see below)
 ../../tools/check-app eth-relay  # the four checks, on a fresh chain
 ```
@@ -164,6 +164,41 @@ and only `setcode` itself (the network's authority) can set it. Deploying
 the folder sets the validator's code on `ethrelay+255` and nothing more.
 `tests/walk.sh` sets the flag as the test chain's own authority, in a step
 marked **what a real network's producers must do**.
+
+## Evidence in another app's transaction: `attach`
+
+An app whose action needs an Ethereum fact (the Ethereum bridge's
+`deposit`, `complete`, `relay`) does not name the validator itself. A
+client's host takes evidence for `ethrelay+255` from the relay's own
+plugin and from no other (gofractally/psibase#2954), so the other app's
+plugin opens its transaction, adds its own action, and hands the
+transaction to this plugin:
+
+```
+attach(tx, fact, witness) -> claim
+```
+
+- `tx` is the open transaction's handle. `fact` is the fact as JSON text,
+  at most 32,768 bytes; `witness` is the witness as JSON bytes, at most
+  196,608 (`ethrelay_core::MAX_WITNESS`).
+- The plugin reads both with the validator's own types
+  (`ethrelay-core`, no unknown member, the witness of the fact's kind)
+  and refuses what does not read, before its host is asked anything.
+- It attaches ONE piece of evidence to that transaction: for
+  `ethrelay+255`, the claim `Fact::commitment()`, the witness bytes as
+  they were handed over. It adds no action, submits nothing and reads
+  nothing, so nobody is asked a question for it.
+- It answers the claim (32 bytes). The caller compares it with the claim
+  its own action looks for and submits its transaction, or drops it.
+- **Whether the witness proves the fact is not looked at in the client.**
+  That is the validator's work, on the chain: a transaction whose
+  evidence fails it is refused there, whole.
+- Anybody's plugin may call it: what it attaches is a proof the chain
+  checks, of a fact about Ethereum, and it says nothing of the caller or
+  the user.
+
+`client-plugin/tests/attach.rs` holds this behind a played host, with the
+test evidence's facts, witnesses and recorded claims.
 
 ## The relayer
 
