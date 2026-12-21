@@ -262,6 +262,11 @@ every answer (`tie(peer: "bob", unit: 840)`,
 `quote(payee: "carol", unit: 840, amount: 2000, ...)`); a quote's
 `encodedRoute` is a list of bytes.
 
+The answer is pssz. A host that writes it out as a GraphQL answer for a
+client plugin (`clpsi`, the Supervisor) writes every 64-bit number as a JSON
+NUMBER, whatever its size, and that one form is what Favor's plugin reads: a
+number's digits in a string are refused, as a fraction or a sign is.
+
 Every list is a connection: 25 rows where no size is given, at most 50, with
 opaque cursors both ways. A page reads only its own rows.
 

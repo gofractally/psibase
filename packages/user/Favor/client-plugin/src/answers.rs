@@ -6,8 +6,13 @@
 //!
 //! A unit is its code and an amount a whole number, in what is asked and
 //! in what is read: an argument is written as a number, and a number of an
-//! answer is read as the number it is ([`whole`]). No amount and no unit
-//! is read from a person's words here.
+//! answer is read as a JSON number and as nothing else. That is the ONE
+//! form a 64-bit number of this service's answer has: the service answers
+//! pql (pssz), and each host writes it out as a GraphQL answer with every
+//! 64-bit integer a number, whatever its size (`clpsi`'s `pql.rs`, the
+//! Supervisor's `host/pql.ts`, and psio's reader in the same mode in the
+//! service's chain tests). Its digits in a string are refused. No amount
+//! and no unit is read from a person's words here.
 //!
 //! Every list is the service's connection, passed through: its cursors and
 //! its page info are the service's own, never made here. The one list the
@@ -241,49 +246,20 @@ pub fn page<R: DeserializeOwned, T>(
 // ---------------------------------------------------------------------
 // The rows, as the service names their fields
 
-/// A 64-bit number of an answer. The host writes the service's binary
-/// answer out as JSON, in which such a number is a number or, so that no
-/// reader rounds it, its digits: both are that number, and nothing else
-/// is (no sign, no fraction, no exponent, no leading zero).
-fn whole<'de, D: serde::Deserializer<'de>>(value: D) -> std::result::Result<u64, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Written {
-        Number(u64),
-        Digits(String),
-    }
-    match Written::deserialize(value)? {
-        Written::Number(number) => Ok(number),
-        Written::Digits(digits) => {
-            let canonical = !digits.is_empty()
-                && digits.len() <= 20
-                && digits.bytes().all(|b| b.is_ascii_digit())
-                && (digits.len() == 1 || !digits.starts_with('0'));
-            digits
-                .parse()
-                .ok()
-                .filter(|_| canonical)
-                .ok_or_else(|| serde::de::Error::custom("not a whole number"))
-        }
-    }
-}
+// A 64-bit number of an answer is a `u64` member, read by serde from a
+// JSON number: no sign, no fraction, no exponent, and not its digits in a
+// string.
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TieRow {
     peer: String,
     unit: u16,
-    #[serde(deserialize_with = "whole")]
     shown_to_you: u64,
-    #[serde(deserialize_with = "whole")]
     shown_by_you: u64,
-    #[serde(deserialize_with = "whole")]
     you_extend: u64,
-    #[serde(deserialize_with = "whole")]
     they_extend: u64,
-    #[serde(deserialize_with = "whole")]
     can_flow_to_you: u64,
-    #[serde(deserialize_with = "whole")]
     can_flow_to_them: u64,
     your_fee_ppm: u32,
     their_fee_ppm: u32,
@@ -326,15 +302,11 @@ pub struct EntryRow {
     kind: u8,
     unit: u16,
     peer: Option<String>,
-    #[serde(deserialize_with = "whole")]
     amount: u64,
     from: Option<String>,
     to: Option<String>,
-    #[serde(deserialize_with = "whole")]
     received: u64,
-    #[serde(deserialize_with = "whole")]
     sent: u64,
-    #[serde(deserialize_with = "whole")]
     earned: u64,
     memo: String,
     time: u32,
@@ -363,7 +335,6 @@ pub struct RequestRow {
     /// The request's name: a list of 32 bytes.
     hash: [u8; 32],
     unit: u16,
-    #[serde(deserialize_with = "whole")]
     amount: u64,
     expires_at: u32,
     from: Option<String>,
@@ -406,11 +377,8 @@ pub fn settings_of(row: SettingsRow) -> api::Settings {
 pub struct QuoteRow {
     payee: String,
     unit: u16,
-    #[serde(deserialize_with = "whole")]
     amount: u64,
-    #[serde(deserialize_with = "whole")]
     fee: u64,
-    #[serde(deserialize_with = "whole")]
     total: u64,
     expires_at: u32,
     /// The reference: a list of 16 bytes.
@@ -561,19 +529,18 @@ mod tests {
     }
 
     #[test]
-    fn a_number_of_an_answer_is_read_as_a_number_or_as_its_digits() {
+    fn a_number_of_an_answer_is_read_as_a_number_and_as_nothing_else() {
         let tie = |figures: &str| {
             format!(
                 r#"{{"data":{{"tie":{{"peer":"bob","unit":840,{figures},"yourFeePpm":0,"theirFeePpm":250,"yourForwarding":true,"theirForwarding":false}}}}}}"#
             )
         };
-        // As numbers, and as the digits a 64-bit number may be written in:
-        // the same record. The largest there is, 2^64 - 1, is exact.
+        // As numbers: the one form the hosts write a 64-bit number of this
+        // service's answer in, whatever its size. The largest there is,
+        // 2^64 - 1, is exact, and so is what can flow across a tie both of
+        // whose sides extend the most (more than 2^53).
         let numbers = tie(
             r#""shownToYou":150,"shownByYou":0,"youExtend":0,"theyExtend":9000000000000000,"canFlowToYou":18000000000000000,"canFlowToThem":18446744073709551615"#,
-        );
-        let digits = tie(
-            r#""shownToYou":"150","shownByYou":"0","youExtend":"0","theyExtend":"9000000000000000","canFlowToYou":"18000000000000000","canFlowToThem":"18446744073709551615""#,
         );
         let read = the_tie(&data(numbers.as_bytes()).unwrap())
             .unwrap()
@@ -595,14 +562,32 @@ mod tests {
                 their_forwarding: false,
             }
         );
-        assert_eq!(
-            the_tie(&data(digits.as_bytes()).unwrap()).unwrap(),
-            Some(read)
-        );
-        // Anything else is no amount: a fraction, a sign, an exponent,
-        // words, a number too large, a leading zero, nothing.
+        // The same figures as their digits in a string are NOT read: no
+        // host writes this service's answer so, and one form is the form.
+        for (figure, value) in [
+            ("shownToYou", "150"),
+            ("shownByYou", "0"),
+            ("youExtend", "0"),
+            ("theyExtend", "9000000000000000"),
+            ("canFlowToYou", "18000000000000000"),
+            ("canFlowToThem", "18446744073709551615"),
+        ] {
+            let digits = numbers.replace(
+                &format!("\"{figure}\":{value}"),
+                &format!("\"{figure}\":\"{value}\""),
+            );
+            assert_ne!(digits, numbers);
+            assert!(
+                the_tie(&data(digits.as_bytes()).unwrap()).is_err(),
+                "{figure} as digits"
+            );
+        }
+        // Anything else is no amount either: a fraction, a sign, an
+        // exponent, words, a number too large, a leading zero, nothing.
         for bad in [
             "1.5",
+            "1.0",
+            "1e3",
             "\"1.5\"",
             "-1",
             "\"-1\"",
@@ -610,6 +595,7 @@ mod tests {
             "\"\"",
             "\"12 USD\"",
             "\"007\"",
+            "\"7\"",
             "\"18446744073709551616\"",
             "18446744073709551616",
             "null",
@@ -634,7 +620,7 @@ mod tests {
     fn a_quote_is_read_with_its_sealed_way_as_bytes() {
         let route: Vec<u8> = (0..491u32).map(|n| (n % 251) as u8).collect();
         let answer = format!(
-            r#"{{"data":{{"quote":{{"payee":"bob","unit":1000,"amount":100000,"fee":"1000","total":101000,"expiresAt":99,"reference":{},"encodedRoute":{}}}}}}}"#,
+            r#"{{"data":{{"quote":{{"payee":"bob","unit":1000,"amount":100000,"fee":1000,"total":101000,"expiresAt":99,"reference":{},"encodedRoute":{}}}}}}}"#,
             serde_json::to_string(&[5u8; 16]).unwrap(),
             serde_json::to_string(&route).unwrap()
         );
@@ -652,6 +638,10 @@ mod tests {
                 encoded_route: route,
             }
         );
+        // An amount as its digits in a string is no quote.
+        let digits = answer.replace("\"fee\":1000", "\"fee\":\"1000\"");
+        assert_ne!(digits, answer);
+        assert!(the_quote(&data(digits.as_bytes()).unwrap()).is_err());
         // Text where the bytes belong is no quote.
         let text = answer.replace("\"encodedRoute\":[", "\"encodedRoute\":\"00\",\"x\":[");
         assert!(the_quote(&data(text.as_bytes()).unwrap()).is_err());

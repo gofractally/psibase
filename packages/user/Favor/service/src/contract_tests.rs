@@ -3240,6 +3240,60 @@ fn the_smallest_step_of_a_unit_goes_in_and_comes_out_as_it_is() {
     );
 }
 
+/// WHAT THE QUERY SERVICE REALLY GIVES FOR A 64-BIT NUMBER: a JSON number,
+/// whatever its size. (A host writes the 64-bit integers of a pql answer
+/// as numbers; this is psio's own reader in that mode, as the hosts use
+/// it.) What can flow across a tie both of whose sides extend the most is
+/// more than 2^53: it is a number still, not its digits in a string, and
+/// the client plugin's reader, which takes a number and nothing else,
+/// reads it exactly.
+#[test]
+fn a_figure_above_2_to_the_53_is_answered_as_a_number_and_read_exactly() {
+    use crate::answers;
+    let f = Fixture::new();
+    let most = routing::MAX_AMOUNT;
+    assert!(most < (1 << 53) && 2 * most > (1 << 53));
+    f.line(B, A, most, 0, true);
+    f.line(A, B, most, 0, true);
+    let q = f.preview(A, B, most, "most-there-is-1", None);
+    f.ok(vec![q.action(A)]);
+    // B has shown A the most there is: twice that can flow back to B.
+    let raw = f.tie(A, B, USD);
+    for (figure, value) in [
+        ("shownToYou", most),
+        ("shownByYou", 0),
+        ("youExtend", most),
+        ("theyExtend", most),
+        ("canFlowToYou", 0),
+        ("canFlowToThem", 2 * most),
+    ] {
+        assert!(raw[figure].is_u64(), "{figure} is {}", raw[figure]);
+        assert_eq!(raw[figure].as_u64(), Some(value), "{figure}");
+    }
+    let read = answers::the_tie(
+        &answers::data(
+            &serde_json::to_vec(&f.query(Some(A), &answers::query(&answers::tie("bob", USD.0))))
+                .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        (
+            read.shown_to_you,
+            read.can_flow_to_you,
+            read.can_flow_to_them
+        ),
+        (most, 0, 2 * most)
+    );
+    // The quote's own figures are numbers too.
+    let quoted = f.preview_result(B, A, USD, 2 * S, "numbers-only-1", None);
+    for figure in ["amount", "total", "fee"] {
+        assert!(quoted["data"]["quote"][figure].is_u64(), "{quoted}");
+    }
+}
+
 /// A favor that goes by way of somebody is in one unit from end to end:
 /// it moves the ties of that unit and touches no tie of another, although
 /// the same people are tied in the others, and more directly.
