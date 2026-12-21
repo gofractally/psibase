@@ -855,6 +855,19 @@ fn a_cover_in_part(f: Faults) -> Play {
                 )
             },
         )?;
+        // What her loan cost falls with the units covered, as at a payment of them.
+        let cut = was.units - is.units;
+        let left = |v: u64| v - (v as u128 * cut / was.units) as u64;
+        check(
+            "what her loan cost falls with the units covered",
+            (is.principal, is.cost) == (left(was.principal), left(was.cost)),
+            || {
+                format!(
+                    "principal {} cost {} from {} and {}, {cut} of {} units covered",
+                    is.principal, is.cost, was.principal, was.cost, was.units
+                )
+            },
+        )?;
         // The same action with every invariant and the picture.
         w.ok("the cover's action", "cyd", a)?;
         return Ok(());
@@ -896,6 +909,10 @@ fn a_due_group_is_covered_in_part_at_its_members_cost() {
             (
                 Fault::CvRatioNoHair,
                 "the group's exact collateral a unit is written on its step",
+            ),
+            (
+                Fault::MgPartRoundsUp,
+                "what her loan cost falls with the units covered",
             ),
             (Fault::CvAverageStays, "invariants"),
             // (The books: what the covered paid is all counted, in a pot or as rounding.)

@@ -10573,3 +10573,28 @@ leaf, all 172; and one new file):
 - Nothing else. Counted again from the new files alone: each of the 192 orders in a final
   answer says the kind and (in a stage 2 file) the mode of the `placeLimit` step that made
   it, and the number its event 4 carries is that kind plus 2 for margin.
+
+## 21 Dec, 02:32: THE MODEL'S 749e6cba8e (the section above) MERGED INTO THE COVERS: what the two say together
+
+- THE CLOCK STEP. Both sides had changed `margin_clock`: here the interest is charged in
+  `Run::gap` (part 3), there the rate's periods became `margin::rate_periods`. Together:
+  this branch's step, its periods counted by that function.
+- THE COVER HAD ITS OWN COPY OF ONE OF THE RULES (a piece that is on this branch alone):
+  a cover in part took `floor(v * (u0 - u1) / u0)` of each covered loan's `principal` and
+  `cost` by a line of its own. It is a payment of the units covered and is taken by
+  `margin::paid_part` now; no figure moved. Test: the play of
+  `a_due_group_is_covered_in_part_at_its_members_cost` holds what her loan cost after the
+  cover (what it was, less the part of the units covered, rounded down), red by
+  `MgPartRoundsUp`. The other four rules and `lent` have no second writing in `cover.rs`.
+- THE FILES, each as it was at e10e3b2eda against the new one, leaf by leaf, all 200, and
+  one new file:
+  - 187 the same, among them every play, every chase file and every stage 1 file.
+  - 12 moved in their `me.orders` queries alone (the text of 15 queries, `mode` in 18
+    orders, all `SPOT`): the ten of the section above, and `cover-stream-bid` and
+    `cover-stream-orders`.
+  - `margin-order`, as the section above has it (here its events 10 carry `ratio`, as
+    every file's of this branch).
+  - `margin-pool-before-trade`, new, written by this branch's model: the same amounts
+    (bob's 884,115,748 quote, carol's 8,311,253 base) and the same answers.
+  - Counted again from the new files alone: each of the 194 orders in a final answer says
+    the kind and, in a stage 2 file, the mode of the `placeLimit` step that made it.
