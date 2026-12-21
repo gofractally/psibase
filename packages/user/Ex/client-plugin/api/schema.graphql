@@ -465,6 +465,21 @@ OFF_GRID (an order's price has more digits than a price this far
 from the average may have: `below`, `above`, the nearest prices
 either side at which an order may rest now).
 A figure that is null: not known, or none passes.
+`leastOrder`: NO AMOUNT PASSES, FOR THE SMALLEST ORDER IS TOO LARGE.
+Of an order refused for being too large (the kinds that say a
+`most`), where every amount that is not too large (or none is) is
+under the smallest order of this kind at this price: `most` and
+`mostBorrow` are then null, and this is that smallest order, IN
+THE UNIT `most` AND THE ORDER'S `amount` ARE IN (atoms of the base
+token, whichever side): a limit order's minimum at its price; a
+market order's least, which the service measures on what the order
+hands over (of a buy the quote token, with the fee), said here as
+the amount that hands over as much. Null everywhere else: an
+amount passes (a `most` equal to the smallest order is said); the
+refusal is of a kind that says no `most`, or of a move; or the
+smallest order is not too large and is refused for something else
+(its loan would be under the least loan).
+It is NOT `least`, the least LOAN of BORROW_TOO_SMALL.
 """
 type Refusal {
   kind: String!
@@ -475,6 +490,7 @@ type Refusal {
   least: UInt64
   below: Price
   above: Price
+  leastOrder: UInt64
 }
 
 """

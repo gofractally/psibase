@@ -262,6 +262,9 @@ pub fn mode_number(mode: &str) -> u8 {
 /// The text the service refuses a price off the grid with.
 const OFF_GRID: &str = "not on the grid at this distance from the average";
 const INSUFFICIENT: &str = "insufficient funds";
+/// The text the service refuses an order under the smallest of its kind with (a limit order under the
+/// minimum at its price, a market order that would hand over less than the least).
+const TOO_SMALL: &str = "order too small";
 /// The text the service refuses a market's short name with.
 pub const BAD_NAME: &str = "bad name";
 
@@ -709,9 +712,25 @@ pub fn quote(
                         let most = math::largest(amount, |a| {
                             a == 0 || !run(mode, a, me).is_err_and(|why| too_much(&why))
                         });
-                        if let (true, Ok((_, done))) = (most > 0, run(mode, most, me)) {
-                            r.most = Some(most);
-                            r.most_borrow = Some(done.more.lent.unwrap_or_default().borrowed);
+                        match (most > 0).then(|| run(mode, most, me)) {
+                            Some(Ok((_, done))) => {
+                                r.most = Some(most);
+                                r.most_borrow = Some(done.more.lent.unwrap_or_default().borrowed);
+                            }
+                            // NONE PASSES, and the order of that amount is refused for
+                            // something else than its size (its loan under the least loan):
+                            // nothing more is said.
+                            Some(Err(why)) if !why.ends_with(TOO_SMALL) => {}
+                            // NONE PASSES, FOR THE SMALLEST ORDER IS TOO LARGE. The service
+                            // tests an order's size before anything that says too much, so
+                            // every amount under the smallest order of this kind at this price
+                            // (a limit order's minimum; a market order's least, measured on
+                            // what it hands over and so, of a buy, in the quote token) counts
+                            // above as not too large. The largest of them is refused as too
+                            // small an order, or there is none: one atom more is refused as
+                            // too large, so the size test let it through, and IT is the
+                            // smallest order, in the amount's own unit.
+                            _ => r.least_order = Some(most + 1),
                         }
                         if r.kind == said::UNDER_OPENING {
                             // The least collateral more that makes this same order pass.

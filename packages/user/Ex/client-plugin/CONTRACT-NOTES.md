@@ -1458,6 +1458,8 @@ now and the forced-cover price. How the service files a loan is in
   market's `minBorrow`), `token`, and `below` / `above` (OFF_GRID: the
   nearest prices either side that are on the grid at their own distance
   from the average: `clock::grid_bits`, `clock::on_grid`).
+  `leastOrder` (none passes, for the smallest order is too large:
+  section 21).
 - OPEN WITH THE OWNER, and so decided by nothing here: every risk group
   in use is passed on as its own kind (RISK_GROUPS_IN_USE, the service's
   `too many steps`); a market fee above the surcharge cap is not
@@ -1472,7 +1474,8 @@ now and the forced-cover price. How the service files a loan is in
   `loanToken` (optional: `HistoryRow` is a table on the device, and an
   older row must still read); `Entry.what` BORROW and MOVE; and THE
   MARGIN LEVEL as a figure beside each `holds` (18.2): `Owes.level`,
-  `MarginQuote.levelAfter`, `MoveQuote.levelAfter`. Kept:
+  `MarginQuote.levelAfter`, `MoveQuote.levelAfter`; and
+  `Refusal.leastOrder` (section 21). Kept:
   `MARGIN_NOT_OPEN`, the service's text. `Balance.inOrders` and
   `claimable` are of SPOT orders (a margin order's are its position's).
 
@@ -1531,10 +1534,8 @@ now and the forced-cover price. How the service files a loan is in
   NOT the collateral's worth over the loan's at the pool's price: the
   test has `margin::factor` in it and what buying the loan out would
   move the price (in the test's play that plain quotient is about 1.35
-  where the level is 1.27). THE TERMINAL shows no position anywhere
-  (none of its queries selects `positions` or a quote's `margin`), so
-  it draws the level nowhere; a screen of the margin account is not
-  built.
+  where the level is 1.27). THE TERMINAL draws it on its margin screen
+  (section 20).
 - ONE SOURCE FOR EVERY BALANCE SHOWN: `positions.held` is the wallet's
   live `heldBy` answer (kind 17, the tag the market: `seam_held`), at
   load and after. The exchange's event 10 carries the same two balances
@@ -2098,3 +2099,191 @@ each a capital letter or a digit.
 - NOT TESTED: a text over 32 bytes at the intent; an event 0 that
   carries no name (the service always carries both); the page's call
   (it sends named arguments through its own library).
+
+## 20. The terminal's margin screen (2026-12-20)
+
+Ordered by the coordinator (20 Dec): every app has its terminal view,
+so the terminal gets the margin account of a market, with a trader's
+figures alone, in the page's words (`ui`'s `components/margin.tsx`).
+
+- THE SCREEN (`cli-view/src/model.rs`, `Screen::Margin`,
+  `margin_lines`): from a market's screen the key `m` (named there:
+  `m   Margin`), `Esc` back to the market. Under the head
+  `BTC/USD   Margin`:
+  `Borrowed` what is owed, the interest so far in it, in the token
+  owed by its name in THIS market; `Interest` what a day of it costs
+  now, in that token, `a day`; `Collateral` what the margin account
+  holds, of each token it holds some of (`0.0001 BTC + 7,584.84 USD`;
+  none: a dash); `Margin level` the level in times, two places, cut
+  and never rounded up (`1.27x`), and beside it, where the level is
+  under what a loan must have, `Under 1.25x` (the market's figure).
+  The plugin's largest figure is said `over 4,294x`. Nothing owed:
+  `Nothing borrowed` and the collateral. Nobody signed in: `Sign in`.
+  No answer yet, or no row in it (the wallet has not said the
+  account's balances): `…`, never an empty account.
+- NOT SHOWN, AND WHY. THE FORCED-COVER PRICE: the plugin says none
+  until part 3 (`Owes.at` is null), nothing here works one out, and no
+  line of it is drawn or selected; it comes with part 3. How the
+  exchange files a loan (`Owes.details`): never. The rate a year, the
+  entry price, what the account's orders hold: not asked for by the
+  order, the page has them.
+- NO ACTION IS ON THIS SCREEN: funds are not moved in or out of the
+  margin account from the terminal, and the terminal's order form
+  places spot orders only. Neither was ordered.
+- THE QUERY (`queries::position`, prepared against the published
+  schema): `positions(market) { market held owes { token amount
+  interestDay level holds } }` and `marginMarket(market) {
+  openMarginPpm }`, open while the screen is shown and withdrawn when
+  it is left; with nobody signed in it is not opened. COST: the
+  plugin answers it from the open market's picture and the wallet's
+  live balances, as the page's; no scan, no read of its own.
+- WHOSE ACCOUNT: the answer says its market, and an account is drawn
+  under its own market alone (while the next market's answer is out,
+  the one before is not shown). Another person signed in: nothing of
+  the one before is kept.
+- NOT LIVE is marked by the answers the screen already stands on (the
+  market's, the person's own lists), with the same key; the account's
+  own answer adds no mark of its own.
+- Tests (`cli-view/tests/screen.rs`). The figures on the screen are
+  compared with what the plugin says of the same account at the same
+  moment (the plugin's are held to the chain in its own tests, 18.7).
+  `a_markets_margin_screen_says_what_is_borrowed_its_cost_a_day_the_collateral_and_the_level`
+  (nothing in it; funds moved in; the largest short sale; the price
+  moved against her; nearly all paid back; the way in and out and the
+  queries open),
+  `a_loan_of_the_quote_is_said_in_the_quote_and_its_collateral_in_the_base`,
+  `the_margin_screen_shows_the_open_markets_account_of_who_is_signed_in_and_no_other`,
+  `a_margin_account_the_wallet_has_not_said_is_not_shown_as_an_empty_one`,
+  `a_margin_level_is_said_in_times_cut_to_two_places`.
+  Red under each of 52 faults in the terminal's model, one at a time.
+  READ FROM THE ANSWER: what is borrowed from the interest and the
+  interest from what is borrowed; the level from another figure;
+  `holds`, the token owed, the account's market, what a loan must
+  have, each not read; the two balances changed about. DRAWN: the loan
+  in the market's other token, or always in the base; a token by its
+  own name; the two lines saying each other's figure; the interest not
+  said to be of a day; a token the account holds none of said as
+  collateral; the quote alone; the two tokens' names changed about;
+  nothing held said as 0; two holdings not said as a sum; an amount
+  cut to two places; "Under" said where it holds, saying the level, or
+  the level's line saying what a loan must have; the level's line left
+  out; an account not answered yet said to have nothing borrowed;
+  nothing borrowed not said; another market's account shown; nobody
+  signed in not told to sign in; the head not naming the market; the
+  not-live mark not drawn there. THE LEVEL'S WORDS: rounded up; one
+  place; the largest figure not said as over, or said as any other;
+  the figure under it said as over too; thousands not grouped. KEYS
+  AND QUERIES: `m` not opening it; `Esc` leaving to the list; the
+  account asked for with nobody signed in, or on every screen of the
+  market; the market's own query not open there; the market's screen
+  and its hint not naming the key; the account's hint not saying the
+  way back; another person keeping the account of the one before. And
+  each of the seven words changed.
+- NOT TESTED: an account whose `positions` field fails outright (it is
+  read as no row); a level between 1,000x and the largest figure on
+  the screen itself (the words alone are tested there). NOT RUN: the
+  screen in a real terminal host (`module.rs` draws what the model
+  says and is not built here).
+
+## 21. No amount is offered that the order's own minimum refuses (2026-12-20)
+
+Ordered by the coordinator (20 Dec). The most a refusal offers must
+never be under the smallest order at that price, where the order of
+that amount would be refused again; and where none passes for that
+reason the refusal says the smallest order. The comparison is the
+plugin's, which holds the book and the rules; a page makes none.
+
+- WHAT WAS SO ALREADY: `most` is said only where the order of that
+  amount runs through on the model as the person (18.1), so an amount
+  under the smallest order was never offered: `most` and `mostBorrow`
+  were null there, with nothing saying why.
+- THE NAME ADDED: `Refusal.leastOrder`, last in its shape. Nothing is
+  renamed or dropped. It is NOT `least`, the least LOAN of
+  BORROW_TOO_SMALL.
+- WHAT IT SAYS: none passes, for the smallest order of this kind at
+  this price is too large. Under it the service refuses the order as
+  too small; from it on, as too large. UNIT: atoms of the BASE token,
+  the unit the order's `amount` and `most` are in, whichever side.
+- WHERE IT COMES FROM: the service tests an order's size before any
+  test that says too much (the model's `place` and `take`: `order too
+  small` comes first). So in the search for `most` every amount under
+  the smallest order counts as not too large, and where the largest
+  such amount is itself refused as too small, one atom more is the
+  smallest order: the size test let it through (it is refused as too
+  large). No figure of the plugin's own: the two refusals are the
+  model's, of this same order. A LIMIT ORDER: the model's `too_small`
+  (the minimum at its price, `Quote.minimum`). A MARKET ORDER: the
+  model's `least_take`, measured on what the order HANDS OVER, the fee
+  in it (`Quote.leastTake`: of a sale base atoms, of a purchase QUOTE
+  atoms): said here as the amount of base whose order hands over as
+  much on the book as pictured (a sale's least of 10,000 with a 0.1%
+  fee: 9,990; a purchase's least of 100 quote atoms at a price near 2:
+  49 base atoms). COST: none. The run of the largest amount was made
+  already; its refusal is read.
+- WHEN IT IS SAID: of an order's quote refused with a kind that says a
+  `most` (UNDER_OPENING, COLLATERAL_IN_USE, DEBT_LIMIT,
+  UNDER_MAINTENANCE, RISK_GROUP_FULL, POOL_LENT_OUT), where no amount
+  from the smallest order up passes. That is also so where no amount
+  at all is not too large: the smallest order is then one atom, and 1
+  is said (met only where the least loan and the least a market order
+  hands over are one atom each). A `most` EQUAL to the smallest order
+  is offered, and nothing more is said.
+- WHEN IT IS NULL THOUGH NONE PASSES: the smallest order is not too
+  large, and the order of the largest amount that is not too large is
+  refused for something else. MET: its loan would be under the least
+  loan (`marginMarket`'s `minBorrow`). With the model's default least
+  loan of 10,000 atoms, which is over most smallest orders, this is
+  the usual case of a small collateral: `most`, `mostBorrow` and
+  `leastOrder` are then all null and the refusal's kind and `more`
+  are what a page has. NOT MET: a limit order that would neither
+  trade nor make a share at its level (the model says `nothing done`,
+  not too small).
+- NO CASE WITHOUT A SINGLE SMALLEST ORDER was found: for each kind of
+  order the model refuses too small an order by one test, which a
+  larger amount passes.
+- THE MOCK answers no refusal's figures (`most`, `more`, `leastOrder`
+  are the plugin's, made on the picture): nothing in it changed. THE
+  TERMINAL words no refusal of a margin order: its order form places
+  spot orders only and its quote asks for `refused` alone; nothing in
+  it changed.
+- Tests (`client-plugin/tests/margin.rs`), each figure held to what
+  the CHAIN does with this same order from the margin account: one
+  atom under `leastOrder` it says `order too small`, at `leastOrder`
+  it refuses for the collateral; a `most` it makes, and one atom more
+  it refuses for the collateral.
+  `a_limit_sale_on_loan_is_offered_from_the_smallest_order_at_its_price_on`
+  (none passes; then collateral an atom at a time: the first amount
+  offered IS the smallest order; then the least loan set one atom
+  over the smallest order: none passes and no smallest order is
+  said, and the order of that size says BORROW_TOO_SMALL with no
+  smallest order),
+  `a_limit_purchase_on_loan_under_the_smallest_order_at_its_price_is_not_offered`,
+  `a_market_sale_on_loan_under_the_least_it_may_hand_over_is_not_offered`
+  (and the least raised to all that the sale of the most hands over:
+  still offered; one atom more: none passes),
+  `a_market_purchase_on_loan_under_the_least_it_may_hand_over_is_not_offered`
+  (the least in quote atoms, the figure in base atoms),
+  `where_no_amount_at_all_passes_the_smallest_order_is_said_all_the_same`,
+  `a_refusal_that_offers_no_most_says_no_smallest_order` (NOT_OPEN,
+  OFF_GRID, OWES_OTHER), and one line in
+  `one_and_a_quarter_is_held_after_the_movement_and_the_figures_are_the_chains`
+  (a refused move says none).
+  Red under each of 20 faults in `preview.rs`, one at a time: the
+  smallest order never said; said one atom under; one atom over; said
+  as the quote's own figures have it (a market order's as what it
+  hands over, a purchase's in the quote token); the most, or a loan
+  of it, said beside the smallest order; the refusal named as another
+  kind; a smallest order said where an amount passes; the most one
+  atom over; one atom under; a most equal to the smallest order not
+  offered; a smallest order said where it is the least loan that
+  refuses; another refusal taken for too small an order; nothing said
+  where no amount at all is not too large; an amount under the
+  smallest order counted as too large in the search for the most; and
+  a smallest order said by a loan under the least, by a loan of the
+  other token, by a price off the grid, by every refusal, by a
+  refused move.
+- NOT TESTED: `leastOrder` beside the other kinds that say a `most`
+  (COLLATERAL_IN_USE of an order, DEBT_LIMIT, UNDER_MAINTENANCE,
+  RISK_GROUP_FULL, POOL_LENT_OUT: no play reaches them with a small
+  amount; the code is the same for all six); a post-only order; a
+  limit order that crosses the book; the `nothing done` case above.

@@ -101,7 +101,7 @@ fn quote(
 ) -> Value {
     let at_least = at_least.map_or("null".to_string(), |a| a.to_string());
     host.now(&format!(
-        "{{ quote(market: 1, mode: \"{mode}\", side: \"{side}\", amount: {amount}, limitQuote: {}, limitBase: {}, atLeast: {at_least}) {{ base quote fee atMost rests returned refused surcharge refusal {{ kind token more most mostBorrow least below {{ m x }} above {{ m x }} }} margin {{ uses borrows borrowsNow repays heldAfter {{ base quote }} owesToken owesAfter collateralAfter interestDayAfter holdsAfter levelAfter atAfter {{ base quote }} inADayAfter {{ base quote }} }} }} }}",
+        "{{ quote(market: 1, mode: \"{mode}\", side: \"{side}\", amount: {amount}, limitQuote: {}, limitBase: {}, atLeast: {at_least}) {{ base quote fee atMost rests returned minimum leastTake refused surcharge refusal {{ kind token more most mostBorrow least leastOrder below {{ m x }} above {{ m x }} }} margin {{ uses borrows borrowsNow repays heldAfter {{ base quote }} owesToken owesAfter collateralAfter interestDayAfter holdsAfter levelAfter atAfter {{ base quote }} inADayAfter {{ base quote }} }} }} }}",
         limit.0, limit.1
     ))["quote"]
         .clone()
@@ -109,7 +109,7 @@ fn quote(
 
 fn move_quote(host: &mut Host, token: u32, amount: u64, to: &str) -> Value {
     host.now(&format!(
-        "{{ marginMove(market: 1, token: {token}, amount: {amount}, to: \"{to}\") {{ repays heldAfter {{ base quote }} owesAfter holdsAfter levelAfter most refused refusal {{ kind token most }} }} }}"
+        "{{ marginMove(market: 1, token: {token}, amount: {amount}, to: \"{to}\") {{ repays heldAfter {{ base quote }} owesAfter holdsAfter levelAfter most refused refusal {{ kind token most leastOrder }} }} }}"
     ))["marginMove"]
         .clone()
 }
@@ -830,6 +830,8 @@ fn one_and_a_quarter_is_held_after_the_movement_and_the_figures_are_the_chains()
     );
     let most = n(&all["most"]);
     assert_eq!(n(&all["refusal"]["most"]), most, "{all}");
+    // (A move is no order: its refusal says no smallest order.)
+    assert!(all["refusal"]["leastOrder"].is_null(), "{all}");
     assert!(most < held, "{all}");
     if most > 0 {
         assert!(chain_would(&host, "alice", &out(most)).is_ok(), "{all}");
@@ -1650,4 +1652,271 @@ fn a_margin_trade_a_loan_at_a_posting_a_payment_and_a_move_each_leave_their_line
         (&json!("MOVE"), &json!("SPOT"), &json!(false)),
         "{lines:?}"
     );
+}
+
+const SELL: u8 = 1;
+const BUY: u8 = 0;
+
+/// The least loan of market 1, as the market's keeper sets it.
+fn least_loan(host: &mut Host, atoms: u32) {
+    let mut params = host.chain.model.s2.markets[&1].params;
+    params.pos.min_borrow = atoms;
+    host.act("ex", Action::Two(Action2::SetParams { market: 1, params }))
+        .unwrap();
+    host.block();
+}
+
+/// The least a market order may hand over, as the exchange's keeper sets it.
+fn least_handed_over(host: &mut Host, n: u64) {
+    host.act("ex", Action::SetMinTake { n }).unwrap();
+    host.block();
+}
+
+/// A world in which THE ORDER'S OWN SIZE is what can stand in the way of a
+/// small loan: the least loan is one atom, and a market order hands over a
+/// whole token of what it pays with at the least (10,000 base atoms, 100
+/// quote atoms). The margin account is the collateral given, and nothing
+/// is owed.
+fn small_orders(token: u32, atoms: u64) -> Host {
+    let mut host = world(ALL);
+    least_loan(&mut host, 1);
+    least_handed_over(&mut host, 10_000);
+    collateral(&mut host, token, atoms);
+    host
+}
+
+/// More collateral into the margin account.
+fn collateral(host: &mut Host, token: u32, atoms: u64) {
+    assert_eq!(moved(host, "to_margin", token, atoms).state, state::APPLIED);
+    host.block();
+}
+
+/// The order a form asks of, from the margin account: a limit order at
+/// `limit`, or (none) a market order at any price.
+fn asked(host: &mut Host, side: u8, amount: u64, limit: Option<(u64, u64)>) -> Value {
+    let name = if side == SELL { "SELL" } else { "BUY" };
+    match (limit, side) {
+        (Some(limit), _) => quote(host, "MARGIN", name, amount, limit, None),
+        (None, SELL) => quote(host, "MARGIN", name, amount, (1, 1_000), Some(0)),
+        (None, _) => quote(host, "MARGIN", name, amount, (1_000, 1), Some(0)),
+    }
+}
+
+/// The same order as the chain's own action.
+fn chains(side: u8, amount: u64, limit: Option<(u64, u64)>) -> Action {
+    match limit {
+        Some(limit) => margin_order(side, amount, limit),
+        None => margin_take(side, amount),
+    }
+}
+
+/// NONE PASSES, AND THE SMALLEST ORDER IS SAID. The order of 1,000,000 is
+/// refused for its collateral; no `most` is offered; and `leastOrder` is
+/// the amount under which the CHAIN refuses this same order as too small
+/// an order and at which it refuses it for its collateral. So the chain
+/// makes no amount of it: under the figure too small, from it on too
+/// large. The figure is in the unit of the order's amount, whichever side.
+fn none_passes(host: &mut Host, side: u8, limit: Option<(u64, u64)>) -> u64 {
+    let q = asked(host, side, 1_000_000, limit);
+    let r = &q["refusal"];
+    assert_eq!(
+        (r["kind"].as_str(), &r["most"], &r["mostBorrow"]),
+        (Some(refusal::UNDER_OPENING), &Value::Null, &Value::Null),
+        "{q}"
+    );
+    let least = n(&r["leastOrder"]);
+    assert_eq!(
+        chain_would(host, "alice", &chains(side, least - 1, limit)).unwrap_err(),
+        "order too small",
+        "one atom under the smallest order: {q}"
+    );
+    assert_eq!(
+        chain_would(host, "alice", &chains(side, least, limit)).unwrap_err(),
+        margin::text::UNDER_OPENING,
+        "the smallest order: {q}"
+    );
+    least
+}
+
+/// AN AMOUNT PASSES: it is offered, and no smallest order is said. The
+/// chain makes the order of that amount, and refuses one atom more for its
+/// collateral.
+fn most_offered(host: &mut Host, side: u8, limit: Option<(u64, u64)>) -> u64 {
+    let q = asked(host, side, 1_000_000, limit);
+    let r = &q["refusal"];
+    assert!(r["leastOrder"].is_null(), "{q}");
+    let most = n(&r["most"]);
+    assert!(
+        chain_would(host, "alice", &chains(side, most, limit)).is_ok(),
+        "{q}"
+    );
+    assert_eq!(
+        chain_would(host, "alice", &chains(side, most + 1, limit)).unwrap_err(),
+        margin::text::UNDER_OPENING,
+        "{q}"
+    );
+    most
+}
+
+/// A REFUSAL NEVER OFFERS A MOST THE ORDER'S OWN MINIMUM REFUSES: a limit
+/// sale on loan. With collateral for less than the smallest order at its
+/// price, none passes and that order is said. Collateral then comes an
+/// atom at a time: THE FIRST AMOUNT OFFERED IS THE SMALLEST ORDER ITSELF
+/// (a most equal to the minimum is offered). And where it is the least
+/// LOAN that refuses the smallest order, not the order's size, none passes
+/// and no smallest order is said.
+#[test]
+fn a_limit_sale_on_loan_is_offered_from_the_smallest_order_at_its_price_on() {
+    let at = Some((9, 4));
+    let mut host = small_orders(QUOTE, 10);
+    let _view = host.open(POSITION);
+    let least = none_passes(&mut host, SELL, at);
+    for _ in 0..200 {
+        if !asked(&mut host, SELL, 1_000_000, at)["refusal"]["most"].is_null() {
+            break;
+        }
+        collateral(&mut host, QUOTE, 1);
+    }
+    assert_eq!(most_offered(&mut host, SELL, at), least);
+
+    // The least loan is one atom over the smallest order: the order of that size is refused for its loan.
+    least_loan(&mut host, least as u32 + 1);
+    let small = asked(&mut host, SELL, least, at);
+    let r = &small["refusal"];
+    assert_eq!(
+        (r["kind"].as_str(), n(&r["least"]), &r["leastOrder"]),
+        (Some(refusal::BORROW_TOO_SMALL), least + 1, &Value::Null),
+        "{small}"
+    );
+    let q = asked(&mut host, SELL, 1_000_000, at);
+    let r = &q["refusal"];
+    assert_eq!(
+        (r["kind"].as_str(), &r["most"], &r["leastOrder"]),
+        (Some(refusal::UNDER_OPENING), &Value::Null, &Value::Null),
+        "{q}"
+    );
+}
+
+/// The same of a limit purchase on loan, whose collateral is the base
+/// token and whose loan is of the quote token: the smallest order is said
+/// in the base token, as the amount is: with one atom of collateral and
+/// with five; with twenty an amount passes.
+#[test]
+fn a_limit_purchase_on_loan_under_the_smallest_order_at_its_price_is_not_offered() {
+    let at = Some((7, 4));
+    let mut host = small_orders(BASE, 1);
+    let _view = host.open(POSITION);
+    none_passes(&mut host, BUY, at);
+    collateral(&mut host, BASE, 4);
+    none_passes(&mut host, BUY, at);
+    collateral(&mut host, BASE, 15);
+    most_offered(&mut host, BUY, at);
+}
+
+/// The same of a market sale on loan, whose least is measured on what the
+/// order hands over (the amount and the fee): the smallest order is the
+/// amount that hands over as much. And A MOST EQUAL TO THE SMALLEST ORDER
+/// IS OFFERED: the least is raised to all that the sale of the most hands
+/// over (the highest at which the chain still makes that sale) and an
+/// amount is still offered; one atom more, at which the chain refuses that
+/// sale as too small, and none passes.
+#[test]
+fn a_market_sale_on_loan_under_the_least_it_may_hand_over_is_not_offered() {
+    let mut host = small_orders(QUOTE, 400);
+    let _view = host.open(POSITION);
+    none_passes(&mut host, SELL, None);
+    least_handed_over(&mut host, 1);
+    let most = most_offered(&mut host, SELL, None);
+    let hands = ex_model::math::largest(10_000, |n| {
+        let mut chain = chain_as_pictured(&host);
+        chain.act("ex", &Action::SetMinTake { n }).unwrap();
+        chain.act("alice", &margin_take(SELL, most)).is_ok()
+    });
+    least_handed_over(&mut host, hands);
+    most_offered(&mut host, SELL, None);
+    least_handed_over(&mut host, hands + 1);
+    none_passes(&mut host, SELL, None);
+}
+
+/// The same of a market purchase on loan, whose least is in the QUOTE
+/// token (what it pays with) while the amount is in the base token: the
+/// smallest order is said in the amount's unit, by the chain's own run.
+#[test]
+fn a_market_purchase_on_loan_under_the_least_it_may_hand_over_is_not_offered() {
+    let mut host = small_orders(BASE, 5);
+    let _view = host.open(POSITION);
+    none_passes(&mut host, BUY, None);
+    collateral(&mut host, BASE, 15);
+    most_offered(&mut host, BUY, None);
+}
+
+/// NO AMOUNT AT ALL IS NOT TOO LARGE, where the smallest order is one atom
+/// (the least a market order hands over and the least loan one atom each,
+/// and nothing in the margin account): the smallest order said is that
+/// atom, whose sale on loan the chain refuses for its collateral.
+#[test]
+fn where_no_amount_at_all_passes_the_smallest_order_is_said_all_the_same() {
+    let mut host = world(ALL);
+    let _view = host.open(POSITION);
+    least_loan(&mut host, 1);
+    let q = asked(&mut host, SELL, 1_000_000, None);
+    let r = &q["refusal"];
+    assert_eq!(
+        chain_would(&host, "alice", &margin_take(SELL, n(&r["leastOrder"]))).unwrap_err(),
+        margin::text::UNDER_OPENING,
+        "{q}"
+    );
+    assert_eq!(
+        (
+            r["kind"].as_str(),
+            &r["most"],
+            &r["mostBorrow"],
+            &r["leastOrder"]
+        ),
+        (
+            Some(refusal::UNDER_OPENING),
+            &Value::Null,
+            &Value::Null,
+            &json!(1)
+        ),
+        "{q}"
+    );
+}
+
+/// THE KINDS THAT OFFER NO MOST SAY NO SMALLEST ORDER: an order where
+/// margin is not open, a price off the grid, and a loan of the other
+/// token than the one owed.
+#[test]
+fn a_refusal_that_offers_no_most_says_no_smallest_order() {
+    let said = |q: &Value| {
+        (
+            q["refusal"]["kind"].as_str().map(str::to_string),
+            q["refusal"]["leastOrder"].clone(),
+        )
+    };
+    let no = |kind: &str| (Some(kind.to_string()), Value::Null);
+    let mut host = world(bit::BAND);
+    let _view = host.open(POSITION);
+    host.block();
+    let q = asked(&mut host, SELL, 1_000_000, Some((9, 4)));
+    assert_eq!(said(&q), no(refusal::NOT_OPEN), "{q}");
+
+    let mut host = world(ALL);
+    let _view = host.open(POSITION);
+    assert_eq!(
+        moved(&mut host, "to_margin", QUOTE, 20_000_000).state,
+        state::APPLIED
+    );
+    host.block();
+    let q = asked(&mut host, SELL, 1_000_000, Some((2_201, 1_000)));
+    assert_eq!(said(&q), no(refusal::OFF_GRID), "{q}");
+    // A sale on loan; then a purchase for more than the account holds: its loan would be of the other token.
+    assert_eq!(
+        host.intent("take", take_body(Some("MARGIN"), "SELL", 1_000_000))
+            .state,
+        state::APPLIED
+    );
+    host.block();
+    let q = asked(&mut host, BUY, 20_000_000, Some((7, 4)));
+    assert_eq!(said(&q), no(refusal::OWES_OTHER), "{q}");
 }

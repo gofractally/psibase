@@ -3083,3 +3083,324 @@ fn shares_of_pools_of_pools_are_named_through_four_pools_and_cut_short_past_them
         open.text()
     );
 }
+
+/// `user`'s view over [`margin_host`]'s chain.
+fn margin_markets(user: &str) -> Open {
+    Open::over(margin_host(), user)
+}
+
+/// A chain with margin open and two markets by carol, each with short names: 1, BTC/USD (10,000 BTC against
+/// 2,000,000.00 USD), and 2, XBT/EUR (the same base against token 3).
+fn margin_host() -> Host {
+    let mut host = Host::start();
+    host.act(
+        "ex",
+        Action::Two(ex_model::stage2::Action2::SetOpen { bits: 35 }),
+    )
+    .unwrap();
+    for (quote, base_amount, quote_amount, base_name, quote_name) in [
+        (QUOTE, 100_000_000, 200_000_000, "BTC", "USD"),
+        (OTHER, 10_000_000, 5_000_000, "XBT", "EUR"),
+    ] {
+        host.act(
+            "carol",
+            Action::CreateMarket {
+                base: BASE,
+                quote,
+                base_amount,
+                quote_amount,
+                fee_ppm: 1000,
+                base_name: base_name.into(),
+                quote_name: quote_name.into(),
+            },
+        )
+        .unwrap();
+    }
+    host.block();
+    host
+}
+
+/// A figure of the plugin's answer: a number, or a number's text.
+fn figure(v: &serde_json::Value) -> u64 {
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        .unwrap_or_else(|| panic!("a number: {v}"))
+}
+
+/// WHAT THE PLUGIN SAYS of the signed-in person's margin account of market 1 now: the figures the screen is
+/// to show. (They are held to the chain in the plugin's own tests.)
+fn told(open: &mut Open) -> serde_json::Value {
+    open.host.now(
+        "{ positions(market: 1) { held { base quote } owes { token amount interestDay level holds } } marginMarket(market: 1) { openMarginPpm } }",
+    )
+}
+
+/// The Margin screen under its head line, each line as its cells with one space between.
+fn account(open: &Open) -> Vec<String> {
+    let shown = lines(&open.model);
+    let head = shown
+        .iter()
+        .position(|l| l.ends_with("   Margin"))
+        .unwrap_or_else(|| panic!("no margin screen:\n{}", open.text()));
+    shown[head + 1..]
+        .iter()
+        .map(|l| cells(l).join(" "))
+        .collect()
+}
+
+/// A level in millionths as the page says it, by this test's own hand: times, two places, cut.
+fn times(level: u64) -> String {
+    format!("{}.{:02}x", level / 1_000_000, level % 1_000_000 / 10_000)
+}
+
+fn margin_take(side: u8, amount: u64) -> Action {
+    Action::Take {
+        market: 1,
+        mode: 1,
+        side,
+        amount,
+        worst_price: match side {
+            1 => Ratio {
+                quote: 1,
+                base: 1_000,
+            },
+            _ => Ratio {
+                quote: 1_000,
+                base: 1,
+            },
+        },
+        at_least: 0,
+    }
+}
+
+/// A MARKET'S MARGIN ACCOUNT, in the page's words and a trader's figures alone: what is borrowed, in the
+/// token owed by its name in this market; what a day of it costs; the collateral; the margin level in times,
+/// with what a loan must have where the level is under it; and the largest level the plugin says as "over".
+/// The market's screen names the key; the account's query is open on its screen alone.
+#[test]
+fn a_markets_margin_screen_says_what_is_borrowed_its_cost_a_day_the_collateral_and_the_level() {
+    let mut open = margin_markets("alice");
+    let slots = |open: &Open| open.watches.iter().map(|w| w.0).collect::<Vec<_>>();
+    open.press("Enter");
+    assert_eq!(open.line("Margin"), "  m   Margin", "{}", open.text());
+    assert!(open.model.hint().contains("m margin"));
+    open.press("m");
+    assert_eq!(
+        slots(&open),
+        [Slot::List, Slot::Mine, Slot::Market, Slot::Position]
+    );
+    assert_eq!(open.model.hint(), "Esc back");
+
+    // NOTHING IN IT, then 2,000.00 USD moved in: nothing is borrowed, and they are her collateral.
+    assert_eq!(open.line("   Margin"), "  BTC/USD   Margin");
+    assert_eq!(account(&open), ["Nothing borrowed", "Collateral —"]);
+    let usd = Action::ToMargin {
+        market: 1,
+        token: QUOTE,
+        amount: 200_000,
+    };
+    does(&mut open, usd);
+    assert_eq!(account(&open), ["Nothing borrowed", "Collateral 2,000 USD"]);
+
+    // THE LARGEST SHORT SALE that collateral carries (the plugin says how much): BTC is borrowed.
+    let asked = "{ quote(market: 1, mode: \"MARGIN\", side: \"SELL\", amount: 100000000, limitQuote: 1, limitBase: 1000, atLeast: 0) { refusal { most } } }";
+    let most = figure(&open.host.now(asked)["quote"]["refusal"]["most"]);
+    does(&mut open, margin_take(1, most));
+    let said = told(&mut open);
+    let (o, held) = (&said["positions"][0]["owes"], &said["positions"][0]["held"]);
+    assert_eq!(
+        account(&open),
+        [
+            format!("Borrowed {} BTC", model::amount(figure(&o["amount"]), 4, 4)),
+            format!(
+                "Interest {} BTC a day",
+                model::amount(figure(&o["interestDay"]), 4, 4)
+            ),
+            format!(
+                "Collateral {} USD",
+                model::amount(figure(&held["quote"]), 2, 2)
+            ),
+            format!("Margin level {}", times(figure(&o["level"]))),
+        ],
+        "{said}"
+    );
+
+    // THE PRICE MOVES AGAINST HER: the level is under what a loan must have, and the screen says so.
+    open.host
+        .act("bob", take(1, 0, 3_000_000, 1_000, 1))
+        .unwrap();
+    open.block();
+    let said = told(&mut open);
+    let o = &said["positions"][0]["owes"];
+    assert_eq!(o["holds"], false, "this play moves the price far enough");
+    assert_eq!(
+        account(&open)[3],
+        format!(
+            "Margin level {} Under {}",
+            times(figure(&o["level"])),
+            times(figure(&said["marginMarket"]["openMarginPpm"]))
+        ),
+        "{said}"
+    );
+
+    // SHE PAYS NEARLY ALL OF IT BACK: the collateral is thousands of times what the loan needs, and the level
+    // is said as over the largest figure there is. (The payment leaves an atom of the BTC in the account: what
+    // it holds of both tokens is said.)
+    let nearly = Action::ToMargin {
+        market: 1,
+        token: BASE,
+        amount: figure(&o["amount"]) - 20,
+    };
+    does(&mut open, nearly);
+    let said = told(&mut open);
+    let (o, held) = (&said["positions"][0]["owes"], &said["positions"][0]["held"]);
+    assert_eq!(
+        account(&open)[0..4],
+        [
+            format!("Borrowed {} BTC", model::amount(figure(&o["amount"]), 4, 4)),
+            format!(
+                "Interest {} BTC a day",
+                model::amount(figure(&o["interestDay"]), 4, 4)
+            ),
+            format!(
+                "Collateral {} BTC + {} USD",
+                model::amount(figure(&held["base"]), 4, 4),
+                model::amount(figure(&held["quote"]), 2, 2)
+            ),
+            "Margin level over 4,294x".to_string(),
+        ],
+        "{said}"
+    );
+
+    // LEFT: Esc is the market again, and the account's query is withdrawn.
+    open.press("Esc");
+    assert_eq!(open.model.screen, Screen::Market);
+    assert_eq!(slots(&open), [Slot::List, Slot::Mine, Slot::Market]);
+}
+
+/// A LOAN OF THE QUOTE TOKEN (a purchase on loan) is said in the quote, and its collateral is the base.
+#[test]
+fn a_loan_of_the_quote_is_said_in_the_quote_and_its_collateral_in_the_base() {
+    let mut open = margin_markets("alice");
+    let btc = Action::ToMargin {
+        market: 1,
+        token: BASE,
+        amount: 100_000,
+    };
+    does(&mut open, btc);
+    does(&mut open, margin_take(0, 200_000));
+    open.keys("Enter m");
+    let said = told(&mut open);
+    let (o, held) = (&said["positions"][0]["owes"], &said["positions"][0]["held"]);
+    assert_eq!(
+        account(&open),
+        [
+            format!("Borrowed {} USD", model::amount(figure(&o["amount"]), 2, 2)),
+            format!(
+                "Interest {} USD a day",
+                model::amount(figure(&o["interestDay"]), 2, 2)
+            ),
+            format!(
+                "Collateral {} BTC",
+                model::amount(figure(&held["base"]), 4, 4)
+            ),
+            format!("Margin level {}", times(figure(&o["level"]))),
+        ],
+        "{said}"
+    );
+}
+
+/// THE ACCOUNT SHOWN IS THE OPEN MARKET'S, OF WHO IS SIGNED IN. While another market's account is still
+/// held and this one's answer is out, nothing of the other is shown. Another person signed in is shown
+/// nothing of the one before. Nobody signed in: no account is asked for.
+#[test]
+fn the_margin_screen_shows_the_open_markets_account_of_who_is_signed_in_and_no_other() {
+    let mut open = margin_markets("alice");
+    let usd = Action::ToMargin {
+        market: 1,
+        token: QUOTE,
+        amount: 200_000,
+    };
+    does(&mut open, usd);
+    does(&mut open, margin_take(1, 100_000));
+    open.keys("Enter m");
+    assert!(
+        account(&open)[0].starts_with("Borrowed 10"),
+        "{}",
+        open.text()
+    );
+
+    // The second market: until its account is answered, the first's is not shown under its name.
+    open.keys("Esc Esc Down Enter");
+    open.model.press("m");
+    assert_eq!(open.line("   Margin"), "  XBT/EUR   Margin");
+    assert_eq!(account(&open), ["…"], "the answer is still out");
+    open.sync();
+    assert_eq!(account(&open), ["Nothing borrowed", "Collateral —"]);
+
+    // Back on the first, another person signed in: nothing of alice's stays on the screen.
+    open.keys("Esc Esc Up Enter m");
+    assert!(
+        account(&open)[0].starts_with("Borrowed 10"),
+        "{}",
+        open.text()
+    );
+    open.model.signed_in("bob");
+    assert_eq!(account(&open), ["…"], "bob's answer is still out");
+
+    // Nobody signed in: the screen says so, and no account is asked for.
+    let mut open = margin_markets("");
+    open.keys("Enter m");
+    assert_eq!(account(&open), ["Sign in"]);
+    assert!(!open.opened.contains(&Slot::Position));
+}
+
+/// A MARGIN LEVEL IS SAID IN TIMES, two places, CUT (never said higher than it is), grouped; the plugin's
+/// largest figure stands for anything over it and is said as "over".
+#[test]
+fn a_margin_level_is_said_in_times_cut_to_two_places() {
+    let said: Vec<String> = [
+        1_600_000,
+        1_268_800,
+        1_999_999,
+        1_009_999,
+        999_999,
+        0,
+        1_234_567_891,
+        u32::MAX - 1,
+        u32::MAX,
+    ]
+    .into_iter()
+    .map(model::times)
+    .collect();
+    assert_eq!(
+        said,
+        [
+            "1.60x",
+            "1.26x",
+            "1.99x",
+            "1.00x",
+            "0.99x",
+            "0.00x",
+            "1,234.56x",
+            "4,294.96x",
+            "over 4,294x"
+        ]
+    );
+}
+
+/// AN ACCOUNT THE WALLET HAS NOT SAID (it cannot read what the exchange holds) is not shown as an empty one:
+/// nothing is said of it, under the mark of a picture that is not live. When the wallet can say it, it is
+/// shown, with no key pressed.
+#[test]
+fn a_margin_account_the_wallet_has_not_said_is_not_shown_as_an_empty_one() {
+    let mut host = margin_host();
+    host.wallet.fail_held = Some("the wallet could not read what the exchange holds".into());
+    let mut open = Open::over(host, "alice");
+    open.keys("Enter m");
+    assert_eq!(account(&open), ["…"], "{}", open.text());
+    assert_eq!(lines(&open.model)[1], "Not live   r   Refresh");
+    open.host.wallet.fail_held = None;
+    open.block();
+    assert_eq!(account(&open), ["Nothing borrowed", "Collateral —"]);
+}
