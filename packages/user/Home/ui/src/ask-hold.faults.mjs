@@ -1,14 +1,17 @@
 // Plants faults, one at a time, in the rule of when the page of another app's question is drawn and when it takes a
-// press or a key (ask-hold.ts), in what does the rule to the sheet and the frame (ask-hold-frame.ts), and in what
-// holds the answers of the dock's OWN questions (answer-hold.ts), and says which tests each turns red.
+// press or a key (ask-hold.ts), in what does the rule to the sheet and the frame (ask-hold-frame.ts), in what holds
+// the answers of the dock's OWN questions (answer-hold.ts), and in what the two sheets that keep their own hold do
+// when they are told that their answers moved (background-core.ts, signed-core.ts `moved`), and says which tests
+// each turns red.
 //
-//   node src/ask-hold.faults.mjs [rule|frame|answers]      (from packages/user/Home/ui; Node 22, offline)
+//   node src/ask-hold.faults.mjs [rule|frame|answers|background|signed]      (from packages/user/Home/ui; Node 22, offline)
 //
 // A fault here is what a careless edit makes: every function keeps its name and what it takes, and does the wrong
 // thing. Each part, what it imports and its tests are copied to a scratch folder of this run's own, inside this
 // package (so that the tests' imports resolve) and outside `src` (so that no other run of the suite meets them); each
 // fault is put into a copy of its own, ONE run of the tests goes over all the copies (four at a time at most), and the
-// folder is removed when the run ends, however it ends. The files in `src` are never changed. A fault that leaves
+// folder is removed when the run ends, however it ends. What a copy imports from beside it that is not copied with it
+// is read from `src` itself, as it is: only the part has the fault. The files in `src` are never changed. A fault that leaves
 // every test green is a hole in the tests, and a test no fault turns red shows nothing: either is printed and the run
 // fails. (The form of src/open-apps.faults.mjs.)
 import { spawnSync } from "node:child_process";
@@ -259,11 +262,26 @@ const ANSWER_FAULTS = [
     ["a sheet's watch outlives it", "            watch.stop();\n", ""],
 ];
 
-/** The parts: the file the faults go into, what it imports from beside it, and its tests. */
+// ---- the two sheets that keep their own hold: told that their answers moved (background-core.ts, signed-core.ts) ----
+const KEPT_MOVED = "if (!line[0]) return;\n            hold();\n            drawn();";
+/** (`figure`: the sheet's one figure, by its name in that file.) */
+const movedFaults = (figure) => [
+    ["a move is not heeded", KEPT_MOVED, "void 0;"],
+    ["a move draws the hold anew and does not start its time anew", KEPT_MOVED, "if (!line[0]) return;\n            moment++;\n            drawn();"],
+    ["a move starts the hold's time anew and the view is not told: nothing is drawn anew", KEPT_MOVED, "if (!line[0]) return;\n            hold();"],
+    ["a move starts the time anew under the same moment: the view has nothing new to draw", KEPT_MOVED, "if (!line[0]) return;\n            since = now();\n            drawn();"],
+    ["a move that comes while the answers are held is not counted", KEPT_MOVED, `if (!line[0] || now() - since < ${figure}) return;\n            hold();\n            drawn();`],
+    ["with no question up a move starts a moment all the same, and the view is told to draw", KEPT_MOVED, "hold();\n            drawn();"],
+    // (What a walk no longer sees by itself: the sheet comes down moving, and its coming to rest is a move.)
+    ["with no word of a move, the hold is counted from when the question came, not from when the sheet came into view", "            if (!visible || !line[0]) return;\n            hold();\n", "            if (!visible || !line[0]) return;\n"],
+];
+/** The parts: the file the faults go into, what is copied with it of what it imports from beside it, and its tests. */
 const SETS = [
     { name: "rule", model: "ask-hold.ts", beside: ["ask-sheet.ts"], tests: "ask-hold.test.ts", faults: RULE_FAULTS },
     { name: "frame", model: "ask-hold-frame.ts", beside: ["ask-hold.ts", "ask-sheet.ts"], tests: "ask-hold-frame.test.ts", faults: FRAME_FAULTS },
     { name: "answers", model: "answer-hold.ts", beside: [], tests: "answer-hold.test.ts", faults: ANSWER_FAULTS },
+    { name: "background", model: "background-core.ts", beside: [], tests: "background-moved.test.ts", faults: movedFaults("BACKGROUND_HOLD_MS") },
+    { name: "signed", model: "signed-core.ts", beside: [], tests: "signed-moved.test.ts", faults: movedFaults("SIGNED_HOLD_MS") },
 ];
 /** `node src/ask-hold.faults.mjs rule`: one part only. */
 const only = process.argv[2];
@@ -282,6 +300,8 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => (
 /** A copy's text: what it imports from outside this package by a path from `src` (the library's files) is read from where that path leads from here. */
 const OUTSIDE = '"../../../CommonApi/';
 const fromHere = (text) => text.replaceAll(OUTSIDE, `"${path.resolve(here, "../../../CommonApi")}/`);
+/** And what it imports from beside it that is not among the files `copied` with it is read from `src` itself. */
+const fromSrc = (text, copied) => text.replace(/(from |import )"\.\/([^"]+)"/g, (all, lead, name) => (copied.includes(`${name}.ts`) || copied.includes(name) ? all : `${lead}"${path.join(here, name)}"`));
 const tag = (set, n) => `${set.name}-${String(n).padStart(3, "0")}`;
 let holes = 0;
 /** The tests no planted fault has turned red: a test that stays here shows nothing. */
@@ -299,8 +319,9 @@ try {
             // (Under `src`, where this package's own configuration of the tests looks for them.)
             const dir = path.join(scratch, "src", tag(set, n));
             mkdirSync(dir, { recursive: true });
-            writeFileSync(path.join(dir, set.model), fromHere(model));
-            for (const file of [...set.beside, set.tests]) writeFileSync(path.join(dir, file), fromHere(readFileSync(path.join(here, file), "utf8")));
+            const copied = [set.model, ...set.beside, set.tests];
+            writeFileSync(path.join(dir, set.model), fromSrc(fromHere(model), copied));
+            for (const file of [...set.beside, set.tests]) writeFileSync(path.join(dir, file), fromSrc(fromHere(readFileSync(path.join(here, file), "utf8")), copied));
         });
     }
     const report = path.join(scratch, "report.json");

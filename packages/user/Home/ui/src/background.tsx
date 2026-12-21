@@ -10,7 +10,8 @@
 //                   its own, `.app-said`: text, never markup, its line breaks not kept); then what allowing means,
 //                   in Home's three sentences. Nothing an app writes stands outside its block.
 //   two presses     "Allow" (the one primary) and "Not now"; for a moment after the sheet comes into view neither is
-//                   taken, and they are drawn so
+//                   taken, and they are drawn so; and for that moment again each time they stand elsewhere than they
+//                   stood (answer-hold.ts `answerMoves`)
 //   closing it      the × and Escape: nothing is answered for the person and nothing is kept
 //   refused         the supervisor did not take the answer: the body says so in Home's own words
 //                   (`BACKGROUND_WORDS.notKept`, `.why`), and its one press is "Close"
@@ -36,6 +37,8 @@
 import { type ReactNode, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 
+import { answerMoves } from "./answer-hold";
+import { answerParts } from "./answer-parts";
 import "./background.css";
 import { BACKGROUND_NAME, BACKGROUND_WORDS, type BackgroundNotices, type BackgroundQuestions, backgroundQuestions, backgroundWay, noticeFacts } from "./background-core";
 import type { BackgroundHooks } from "./hooks";
@@ -110,6 +113,21 @@ export function BackgroundSheet(props: BackgroundProps) {
     useLayoutEffect(() => {
         if (which) head.current?.focus({ preventScroll: true });
     }, [which, refused]);
+    // THE ANSWERS MOVED (answer-hold.ts `answerMoves`; issue 2945): "Allow" and "Not now" stand elsewhere than they
+    // stood (the sheet came to rest, its words wrapped, the window was turned). The questions are told, and their hold
+    // starts anew (`questions.moved`). Watched while the question's two answers are drawn, and looked at each time
+    // this is drawn.
+    const moves = useRef<{ look(): void } | undefined>(undefined);
+    useLayoutEffect(() => {
+        if (!which || refused) return;
+        const watch = answerMoves({ answers: () => [document.getElementById("bg-ask-allow"), document.getElementById("bg-ask-not-now")], moved: () => questions.moved(), page: document, parts: answerParts(() => [document.getElementById("bg-ask-body")]) });
+        moves.current = watch;
+        return () => {
+            moves.current = undefined;
+            watch.end();
+        };
+    }, [which, refused, questions]);
+    useLayoutEffect(() => moves.current?.look());
 
     if (!up || covered) return null;
     const app = props.app(up.app);

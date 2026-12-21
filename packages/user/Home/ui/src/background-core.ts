@@ -180,6 +180,19 @@ export const backgroundQuestions = (hooks: Pick<BackgroundHooks, "backgroundAsks
             drawn();
         },
         /**
+         * THE PAGE'S WORD THAT THE ANSWERS MOVED (answer-hold.ts `answerMoves`; issue 2945): "Allow" and "Not now" stand
+         * elsewhere than they stood (the sheet came to rest, its size changed, the window was turned). The hold of the
+         * question that is up starts anew, as when it comes back into view: a press that was aimed at where an answer
+         * stood a moment ago is not taken, the answers are drawn held anew, and the time the supervisor is told is
+         * counted from the move. THE ONE FIGURE, `BACKGROUND_HOLD_MS`. (Out of view nothing is taken whatever is said here,
+         * and the hold starts when the sheet is back in view.) Closing the sheet with nothing decided is taken as ever.
+         */
+        moved() {
+            if (!line[0]) return;
+            hold();
+            drawn();
+        },
+        /**
          * THE PERSON'S PRESS on the question that is up. False: not taken (none is up, an answer is on its way, or
          * "Allow" or "Not now" came before the question had been in view for `BACKGROUND_HOLD_MS`, or its answer was
          * refused before).

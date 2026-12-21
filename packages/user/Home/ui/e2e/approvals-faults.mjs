@@ -46,6 +46,14 @@ const A_FIRST = "first = question === undefined ? undefined : how.keys;";
 /** The browser's parts for a question's answers: the sizes that are watched. */
 const PARTS = "src/answer-parts.ts";
 const A_DRAWN = '[data-answers][aria-disabled="true"] { opacity: 0.6; cursor: default; }';
+/** The two sheets that keep their own hold: what they do when they are told that their answers moved, and what tells them. */
+const KEPT = [
+    { what: "the question about background transactions", core: "src/background-core.ts", page: "src/background.tsx", css: "src/background.css", drawn: "animation: bg-held 1.25s steps(1, end);", early: "animation: bg-held .6s steps(1, end);", closed: 'if (answer === "undecided") {', late: 'if (answer === "undecided" && now() - since >= BACKGROUND_HOLD_MS) {' },
+    { what: "the question about the record of what was sent", core: "src/signed-core.ts", page: "src/signed.tsx", css: "src/signed.css", drawn: "animation: signed-held 1.25s steps(1, end);", early: "animation: signed-held .6s steps(1, end);", closed: 'if (press === "closed") {', late: 'if (press === "closed" && now() - since >= SIGNED_HOLD_MS) {' },
+];
+const K_MOVED = "if (!line[0]) return;\n            hold();\n            drawn();";
+const K_SAYS = "moved: () => questions.moved(),";
+const K_KEYS = "    }, [which, refused]);";
 /** What the dock does when it hears that a page took the keys hides this from a walk: the unit tests hold it (src/ask-hold.faults.mjs). */
 const TAKEN_BACK = "keys given to a page that is first held are taken back as the dock hears that they left its document, before the walk looks; the unit tests hold this fault";
 const MEANS = 'el("small", { id: "host-means" }, `${ALLOWING_MEANS} ${HOST_WORDS.kept}`),';
@@ -179,6 +187,16 @@ const FAULTS = [
     { name: `"OK" of the notice that a role was left is not marked as an answer`, file: MADE, find: `"data-do": "role-left-ok", id: "role-left-ok", [ANSWERS]: ""`, put: `"data-do": "role-left-ok", id: "role-left-ok"` },
     { name: "the notice's card, the dock's own place for the keys, cannot have them", file: MADE, find: `el("div", { class: "card", tabindex: "-1" }`, put: `el("div", { class: "card" }` },
     { name: "the dock's own place for the keys is taken for a control: a press on it while the answers are held takes the keys there", file: ANSWER, find: `[tabindex]:not([tabindex="-1"])`, put: "[tabindex]" },
+    // ---- the two sheets that keep their own hold: their answers moved ----
+    ...KEPT.flatMap((sheet) => [
+        { name: `${sheet.what}: that its answers moved is not heeded`, file: sheet.core, find: K_MOVED, put: "void 0;" },
+        { name: `${sheet.what}: answers that moved are drawn held anew, and the hold's time is not started anew`, file: sheet.core, find: K_MOVED, put: "if (!line[0]) return;\n            moment++;\n            drawn();" },
+        { name: `${sheet.what}: its page does not say that its answers moved`, file: sheet.page, find: K_SAYS, put: "moved: () => undefined," },
+        { name: `${sheet.what}: its title bar takes the keys again each time the hold starts anew`, file: sheet.page, find: K_KEYS, put: "    }, [which, refused, moment]);" },
+        { name: `${sheet.what}: closing it with nothing decided is held as an answer is`, file: sheet.core, find: sheet.closed, put: sheet.late },
+        { name: `${sheet.what}: its answers are drawn whole before they take a press`, file: sheet.css, find: sheet.drawn, put: sheet.early },
+    ]),
+    { name: "a sheet that keeps its own hold is told that its answers moved at every look, moved or not", file: ANSWER, find: "const looks = () => watch.look();", put: "const looks = () => (watch.look(), at.moved());" },
     // ---- the dummy-hooks page's own ----
     { name: "an error is thrown whenever a picture is drawn", file: MOCK, find: `    if (!word) return;\n`, put: `    if (!word) return;\n    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n` },
 ];

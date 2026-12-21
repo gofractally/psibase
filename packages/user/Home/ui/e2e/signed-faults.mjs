@@ -42,6 +42,14 @@ const HELD = "#signed-ask .row .press { animation: signed-held 1.25s steps(1, en
 const RAISED = "const seen = signedNotices(hooks, account, (sentence) => void raiseOnDevice(typeof Notification === \"undefined\" ? undefined : Notification, account, sentence));";
 /** Whether the person can see the notice's line, as the view says it (signed.tsx); and what the notice does when its line has been in view (signed-core.ts). */
 const IN_VIEW = `const say = () => notices.seen(within && document.visibilityState === "visible" && !drawn.closest("[inert]"));`;
+/**
+ * Why a walk does not see by itself where the hold of a question that waited is counted from: the sheet comes down
+ * moving, and when it has come to rest its answers stand elsewhere than they stood, so the hold starts anew THERE
+ * (answer-hold.ts `answerMoves`, issue 2945), before a press can be aimed at an answer that stands. Where the sheet
+ * comes in with no motion that line is all there is, and it is held by tests: src/signed-moved.test.ts, against the
+ * same fault (src/ask-hold.faults.mjs, part "signed"), and src/signed-core.test.ts.
+ */
+const SEEN_AT_REST = "the sheet's coming to rest starts the hold anew, whatever coming into view did: held by src/signed-moved.test.ts against this fault";
 const HELD_SEEN = "            shown(these);\n            hold();\n        }, SIGNED_HOLD_MS);\n";
 const SAYS = "        void hooks.signedTold(owed.splice(0, TOLD_MAX)).then(after, after);\n";
 const MISSED_JOIN = "                    if (mine !== starts || stopped || !said.ok) return;\n";
@@ -107,7 +115,7 @@ const FAULTS = [
     { name: "the answers are never drawn dim", file: CSS, find: HELD, put: "" },
     { name: "the answers are drawn whole before they are taken", file: CSS, find: HELD, put: "#signed-ask .row .press { animation: signed-held .3s steps(1, end); }" },
     { name: "an answer is taken at once", file: CORE, find: "            if (!ask || shown < SIGNED_HOLD_MS) return false;\n", put: "            if (!ask) return false;\n" },
-    { name: "the moment is counted from when the question came, not from when it came into view", file: CORE, find: "            if (!visible || !line[0]) return;\n            hold();\n", put: "            if (!visible || !line[0]) return;\n" },
+    { name: "the moment is counted from when the question came, not from when it came into view", file: CORE, find: "            if (!visible || !line[0]) return;\n            hold();\n", put: "            if (!visible || !line[0]) return;\n", unseen: SEEN_AT_REST },
     { name: "how long the question was in view is not told", file: CORE, find: `.signedAnswer(ask, press === "allow" ? "allow" : "deny", shown)`, put: `.signedAnswer(ask, press === "allow" ? "allow" : "deny", 0)` },
     { name: `"Allow" is said as Not now`, file: TSX, find: `onClick={() => questions.answer("allow")}>`, put: `onClick={() => questions.answer("not-now")}>` },
     { name: `"Not now" is said as Allow`, file: TSX, find: `onClick={() => questions.answer("not-now")}>`, put: `onClick={() => questions.answer("allow")}>` },

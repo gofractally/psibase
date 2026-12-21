@@ -11,6 +11,10 @@
 // is for the moment, from its drawing and from every move of it; held, it is drawn as a press that takes none; a
 // hold takes the keys from nothing. THE CLOCK OF THE HOLD IS THIS WALK'S, as the played sheet's is.
 //
+// AND THE DOCK'S TWO SHEETS THAT KEEP THEIR OWN HOLD (issue 2945; `keptMoved`: the question about background
+// transactions, `#ask`, and the one about the record of what was sent, `#signed-ask`; the real sheets, on the
+// dummy's supervisor): their answers are moved, and what is checked is that the hold starts anew there.
+//
 // AND ANOTHER APP'S OWN PAGE IN THE DOCK'S SHEET, PLAYED (issue 2945; `#page-ask`): there the sheet and the frame are
 // kept by what keeps them in the dock's page (src/ask-hold-frame.ts, by the rule of src/ask-hold.ts), and the page in
 // the frame says its hello and its height when this walk has it say them, grows when this walk has it grow, and keeps
@@ -556,6 +560,91 @@ const asked = (kind) => async ({ page, check, touch, picture }) => {
     await page.setViewportSize(size);
 };
 
+// ---- a sheet of the dock's that keeps its own hold: its answers moved (issue 2945) ----
+/**
+ * THE DOCK'S TWO SHEETS THAT KEEP THEIR OWN HOLD (src/background-core.ts, src/signed-core.ts: counted from when the
+ * sheet came into view, and told to the supervisor), each with what a walk needs to know of it: the sheet, its parts
+ * that come down moving, its two answers, its close, where the page notes what the supervisor was told
+ * (`data-…` of the document), and what the supervisor is told when the sheet is closed with nothing decided.
+ */
+const KEPT = {
+    background: { what: "the question about background transactions", sheet: "#bg-ask", parts: ["#bg-ask > header", "#bg-ask-body"], allow: "#bg-ask-allow", no: "#bg-ask-not-now", close: "#bg-ask-x", told: "sent", closed: "undecided" },
+    signed: { what: "the question about the record of what was sent", sheet: "#signed-ask", parts: ["#signed-ask > header", "#signed-ask-body"], allow: "#signed-ask-allow", no: "#signed-ask-not-now", close: "#signed-ask-x", told: "reads", closed: "deny" },
+};
+/** The hold of those sheets: Home's one figure (src/ask-hold.ts `ASK_HOLD_MS`). */
+const KEPT_HOLD_MS = 1200;
+/**
+ * ONE OF THOSE SHEETS, ITS ANSWERS MOVED. THE RULE: "Allow" and "Not now" take no press until they have stood where
+ * they are for the sheet's moment, counted from when it came into view AND FROM EVERY MOVE OF THEM; held anew, they
+ * are drawn so (as the sheet draws its hold); the keys are taken from nothing; the sheet's close stays live. The
+ * sheet's clock is the page's own here, so every wait is on what is drawn, with a bound, and a press that is to come
+ * "in that moment" says how long after the move it came.
+ */
+const keptMoved = (kind) => async ({ page, check, touch }) => {
+    const k = KEPT[kind];
+    const play = answering(page, touch, { within: k.sheet });
+    const finger = touch ? "a finger" : "the pointer";
+    const bound = { timeout: 5000 };
+    const yes = () => true;
+    const no = () => false;
+    /** The sheet is up, alone, and has come to rest (it comes down moving). */
+    const atRest = () => page.waitForFunction(([sheet, parts]) => document.querySelectorAll(sheet).length === 1 && parts.every((part) => document.querySelector(part)?.getAnimations().length === 0), [k.sheet, k.parts], bound).then(yes, no);
+    /** Its two answers are drawn held (dim), or whole: waited for. When they were first seen so, by the page's clock. */
+    const drawnAs = (dim) =>
+        page
+            .waitForFunction(
+                ([answers, dim]) =>
+                    answers.every((sel) => {
+                        const one = document.querySelector(sel);
+                        return !!one && Number(getComputedStyle(one).opacity) < 0.9 === dim;
+                    }) && performance.now(),
+                [[k.allow, k.no], dim],
+                bound,
+            )
+            .then((at) => at.jsonValue(), no);
+    const up = () => page.evaluate((sheet) => !!document.querySelector(sheet), k.sheet);
+    const gone = () => page.waitForFunction((sheet) => !document.querySelector(sheet), k.sheet, bound).then(yes, no);
+    /** What the supervisor was told of a question, in order. */
+    const told = () => page.evaluate((key) => JSON.parse(document.documentElement.dataset[key] ?? "[]").filter((one) => "answer" in one), k.told);
+    const size = page.viewportSize();
+
+    // ---- the answers move while the keys are on the sheet's close: held anew, the keys stay, the close is live ----
+    let rested = await atRest();
+    let whole = await drawnAs(false);
+    check(rested && !!whole, `${k.what} is up and has come to rest, and its two answers come to be drawn whole`);
+    await play.keysTo(k.close);
+    const keysWere = await play.keys();
+    let before = await told();
+    await page.setViewportSize({ width: size.width - 40, height: size.height });
+    let dim = await drawnAs(true);
+    check(!!dim, "the window was made narrower and the answers stand elsewhere: they are drawn held anew, by that alone");
+    check((await play.keys()) === keysWere, `the keys are where they were, on the sheet's close: the hold that started anew took them from nothing (${keysWere})`, await play.keys());
+    await page.keyboard.press("Enter");
+    let went = await gone();
+    let after = await told();
+    check(went && after.length === before.length + 1 && after[after.length - 1].answer === k.closed, "Enter on the close while the answers are held anew: the sheet goes at once, with nothing decided", after);
+
+    // ---- asked again; the answers move: a press in that moment is not taken, and one after it is ----
+    await page.reload();
+    await page.waitForFunction(() => document.documentElement.dataset.ready === "1", null, bound);
+    rested = await atRest();
+    whole = await drawnAs(false);
+    before = await told();
+    await page.setViewportSize(size);
+    dim = await drawnAs(true);
+    check(rested && !!whole && !!dim, "asked again, come to rest and drawn whole; the window was made wider: the answers are drawn held anew");
+    let made = await play.tap(k.no);
+    const pressedAfter = Math.round((await page.evaluate(() => performance.now())) - dim);
+    after = await told();
+    check(made && pressedAfter < KEPT_HOLD_MS && (await up()) && after.length === before.length, `${finger} on "Not now" in that moment: not taken, the sheet stays and the supervisor is told nothing`, { pressedAfter, after });
+    whole = await drawnAs(false);
+    made = await play.tap(k.allow);
+    went = await gone();
+    after = await told();
+    const last = after[after.length - 1];
+    check(!!whole && made && went && after.length === before.length + 1 && last?.answer === "allow" && last.shown_ms >= KEPT_HOLD_MS, `${finger} on "Allow" once they are drawn whole again: taken, and the supervisor is told how long they had stood (${KEPT_HOLD_MS} ms at the least)`, after);
+};
+
 // ---- another app's own page in the dock's sheet, played ----
 /** What the page was given, in words: "click on decline", "keydown Enter on approve". */
 const told = (got) => got.map((one) => `${one.type}${one.key ? ` ${one.key === " " ? "Space" : one.key}` : ""} on ${one.on}`);
@@ -1019,6 +1108,14 @@ try {
     ]) {
         await part(browser, `1280x800, ${name}`, { width: 1280, height: 800, state }, asked(kind));
         await part(browser, `390x844 dark, ${name}`, { ...phone, state }, asked(kind));
+    }
+    // (The dock's two sheets that keep their own hold, their answers moved: at 1280x800 and at 390x844.)
+    for (const [name, state, kind] of [
+        ["the question about background transactions, its answers moved", "#ask", "background"],
+        ["the question about the record of what was sent, its answers moved", "#signed-ask", "signed"],
+    ]) {
+        await part(browser, `1280x800, ${name}`, { width: 1280, height: 800, state }, keptMoved(kind));
+        await part(browser, `390x844 dark, ${name}`, { ...phone, state }, keptMoved(kind));
     }
 } catch (error) {
     bad++;
