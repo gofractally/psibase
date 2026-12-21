@@ -656,6 +656,9 @@ for (const engine of ENGINES) {
         // ONE LINE FOR ONE FACT: a loan and its interest are one line, the interest beside the loan. Where the two do
         // not fit beside the line's label (names at their limit) the interest stands under the loan, whole, and nothing
         // is cut; the words are the same. In each scheme the interest's ink can be read on what is behind it.
+        // THE LIQ. PRICE A DAY ON SAYS WHAT MOVES IT: in the Positions row, under the liq. price, small, the plugin's
+        // other price with the words "after a day's interest", whole within the row. The form's head says the liq. price
+        // alone: no second price beside it with no word of its own.
         if (part("fit") && !keptOnly) {
             const loans = (page) =>
                 page.evaluate(() => {
@@ -676,8 +679,8 @@ for (const engine of ENGINES) {
                     return { loan: apr(owes?.rate_ppm), base: apr(market.base?.rate_ppm), quote: apr(market.quote?.rate_ppm) };
                 });
             const APR = /^interest \d+\.\d\d% APR$/;
-            /** No money a day and no "a year" in a text of the page ("in a day" is the liq. price's, and stays). */
-            const noDay = (text) => !/a year/.test(text ?? "a year") && !/(?<!in) a day/.test(text ?? "");
+            /** No money a day and no "a year" in a text of the page ("after a day's interest" is the liq. price's, and stays). */
+            const noDay = (text) => !/a year/.test(text ?? "a year") && !/ a day(?!'s interest)/.test(text ?? "");
             for (const scheme of ["dark", "light"]) {
                 // (a loan stands and the order borrows more of its token: the rate at the loan, the two lines the money alone)
                 let page = await fresh(`scheme=${scheme}&margin=long&type=market&amount=0.05`);
@@ -687,6 +690,8 @@ for (const engine of ENGINES) {
                 ok(loan.there && loan.beside && loan.whole && loan.row <= 24 && APR.test(loan.says[1] ?? "") && loan.says[1] === said.loan, `the margin form, ${scheme}: the loan that stands does not say its interest as an APR, the plugin's rate, on the loan's own line beside what is owed`, { loan, said });
                 ok([borrows, after].every((l) => l.there && l.says[1] === null && l.all === l.says[0] && l.whole && l.row <= 24) && /^[\d,.]+ USD$/.test(borrows.all ?? "") && /^≈ [\d,.]+ USD$/.test(after.all ?? ""), `the margin form, ${scheme}: "Borrows" of the token already owed, or "Owed after", is not the money alone on one line (the rate is said once, at the loan)`, { borrows, after });
                 ok(noDay(text), `the margin form, ${scheme}: money a day, or "a year", is said on the form`, text);
+                const head = await page.evaluate(() => ({ drift: document.querySelectorAll("#form [data-drift]").length, cell: document.querySelector("#mliqnow")?.closest("div")?.textContent ?? null }));
+                ok(head.drift === 0 && /^Liq\. price≈ [\d,.]+$/.test(head.cell ?? ""), `the margin form, ${scheme}: the head's liq. price is not the one price alone (a second price stands beside it)`, head);
                 const ink = await contrast(page, "#mowed .cost");
                 ok(ink !== null && ink >= 4.5, `the margin form, ${scheme}: the interest's ink does not stand out from what is behind it (4.5 to 1 at least)`, ink);
                 await page.close();
@@ -705,6 +710,15 @@ for (const engine of ENGINES) {
                 });
                 said = await rates(page);
                 ok(APR.test(cell.says ?? "") && cell.says === said.loan && cell.under && cell.whole && noDay(cell.text), `the Positions row, ${scheme}: under what is borrowed its interest is not said as an APR, the plugin's rate, whole within the row; or money a day is said`, { ...cell, said });
+                // (the liq. price a day on: under the price, with its cause, another figure than the price)
+                const drift = await page.evaluate(() => {
+                    const liq = document.querySelector(".pos [data-liq]"), later = document.querySelector(".pos [data-drift]"), l = liq?.getBoundingClientRect(), d = later?.getBoundingClientRect(), card = document.querySelector(".pos").getBoundingClientRect(); // prettier-ignore
+                    return { liq: liq?.textContent ?? null, says: later?.textContent ?? null, under: !!l && !!d && d.top >= l.bottom - 2 && Math.abs(d.left - l.left) <= 1, whole: !!d && d.width > 0 && d.left >= card.left && d.right <= card.right && d.bottom <= card.bottom && later.scrollWidth <= later.clientWidth + 1, lines: d ? Math.round(d.height / parseFloat(getComputedStyle(later).lineHeight)) : 0 };
+                });
+                const figure = /^(≈ [\d,.]+) after a day's interest$/.exec(drift.says ?? "");
+                ok(figure !== null && figure[1] !== drift.liq && drift.under && drift.whole && drift.lines === 1, `the Positions row, ${scheme}: under the liq. price the price a day on is not said with its cause ("after a day's interest"), another figure than the price, whole within the row on one line`, drift);
+                const inkDrift = await contrast(page, ".pos [data-drift]");
+                ok(inkDrift !== null && inkDrift >= 4.5, `the Positions row, ${scheme}: the ink of the liq. price a day on does not stand out from what is behind it (4.5 to 1 at least)`, inkDrift);
                 const inkRow = await contrast(page, ".pos [data-borrowed] .cost");
                 ok(inkRow !== null && inkRow >= 4.5, `the Positions row, ${scheme}: the interest's ink does not stand out from what is behind it (4.5 to 1 at least)`, inkRow);
                 // (the Pool tab's rates of borrowing: by the same one word)
@@ -760,8 +774,8 @@ for (const engine of ENGINES) {
         // one column, the three boxes one width; one of the two places is the margin account, a plain value with no
         // press, the other the choice Wallet | Spot; the press between them turns the two round and is in view. THE
         // TOKEN IS CHOSEN AT THE AMOUNT, beside the field, which has no unit in it; what the From place has is a figure
-        // alone under it. The button is off with its reason while nothing is entered, over what the place has, and out
-        // of an account whose funds do not carry its loan. WHAT IS SENT IS WHAT WAS TYPED: the account holds that much
+        // alone under it. The button is off with its reason over what the place has and out of an account whose funds
+        // do not carry its loan; while nothing is entered it is off and no words are said. WHAT IS SENT IS WHAT WAS TYPED: the account holds that much
         // more, or less, after it. THE WORD: what an account holds is its "Margin balance" where nothing is owed and
         // "Collateral" where a loan stands. In each scheme the grid's words can be read on what is behind them.
         if (part("transfer") && !keptOnly) {
@@ -815,6 +829,15 @@ for (const engine of ENGINES) {
                 await until(page, (token) => !!document.querySelector("#dlg #mv-avail") && (!token || document.querySelector('#mv-token [aria-pressed="true"]')?.textContent === token), token);
                 return dialog(page);
             };
+            /** The dialog once the mock has said what a transfer of nothing does: asked after the dialog's own question of it, it is answered after it; and what the answer changed is drawn. */
+            const answered = async (page) => {
+                await page.evaluate(async () => {
+                    const first = (live) => new Promise((said) => { const stop = live((v) => { said(v); queueMicrotask(() => stop()); }); }); // prettier-ignore
+                    await first(globalThis.exMock.margin_move(1, 2, 0n, "MARGIN"));
+                    await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)));
+                });
+                return (await dialog(page)) ?? NONE;
+            };
             /** (no dialog opened: said so by the checks that read it, and nothing of it is pressed) */
             const NONE = { title: null, ok: null, off: null, why: null, from: null, to: null, rows: [{}, {}], token: null, tokens: [], typed: null, units: 0, avail: null, availTokens: 0, text: "", labels: [], boxes: null, swapOnTop: false, window: [0, 0] };
             const opened = async (page, token = null) => { await until(page, () => !!document.querySelector("#dlg #mv")); return (await settled(page, token)) ?? NONE; }; // prettier-ignore
@@ -830,7 +853,9 @@ for (const engine of ENGINES) {
                 ok(at.title === "Transfer" && at.ok === "Transfer" && !/collateral/i.test(at.text), `the transfer, ${scheme}: its title and its button are not "Transfer", or it says "collateral"`, { title: at.title, ok: at.ok, text: at.text });
                 ok(at.from === "SPOT" && at.to === "MARGIN" && same(at.rows, [{ choice: ["Wallet", "Spot*"] }, MARGIN]) && at.token === "USD" && same(at.tokens, ["USD", "BTC"]), `the transfer, ${scheme}, from the form's button: it is not into the account from the exchange balance, the quote token chosen; or the account is not a plain value`, { from: at.from, to: at.to, rows: at.rows, token: at.token, tokens: at.tokens });
                 ok(amiss(at).length === 0, `the transfer, ${scheme}: its grid is not as drawn`, { amiss: amiss(at), boxes: at.boxes, labels: at.labels });
-                ok(at.off && at.why === "Enter an amount" && at.avail === "25,000", `the transfer, ${scheme}: with nothing entered its button is not off with "Enter an amount", or what the exchange balance has is not said`, { off: at.off, why: at.why, avail: at.avail });
+                // (read once the plugin has answered: a button that is off only until then is not off)
+                at = await answered(page);
+                ok(at.off && at.why === "" && at.avail === "25,000", `the transfer, ${scheme}: with nothing entered its button is not off with no words said, or what the exchange balance has is not said`, { off: at.off, why: at.why, avail: at.avail });
                 for (const [what, selector] of [["a label", "#mv .lbl"], ["the margin account's name", "#mv-margin"], ["what the place has", "#mv-avail"]]) {
                     const ink = await contrast(page, selector);
                     ok(ink !== null && ink >= 4.5, `the transfer, ${scheme}: the ink of ${what} does not stand out from what is behind it (4.5 to 1 at least)`, ink);
@@ -856,7 +881,7 @@ for (const engine of ENGINES) {
                 at = await settled(page);
                 ok(at.to === "SPOT" && same(at.rows, [MARGIN, { choice: ["Wallet", "Spot*"] }]) && at.typed === "" && at.avail === "1,000" && amiss(at).length === 0, `the transfer, ${scheme}, turned round: From is not the account as a plain value and To the choice, the amount is not emptied, what the account has is not said, or the grid is not as drawn`, { to: at.to, rows: at.rows, typed: at.typed, avail: at.avail, amiss: amiss(at) });
                 await page.fill("#mv-amt", "5000");
-                await until(page, () => document.querySelector("#dlg #dmsg").textContent !== "" && document.querySelector("#dlg #dmsg").textContent !== "Enter an amount");
+                await until(page, () => document.querySelector("#dlg #dmsg").textContent !== "");
                 at = await dialog(page);
                 ok(at.off && at.why === "Only 1,000 USD available", `the transfer, ${scheme}: over what the account has its button is not off with the reason, the figure the dialog says is there`, { off: at.off, why: at.why, avail: at.avail });
                 await tap(page, '#mv-place [data-v="WALLET"]');
@@ -887,7 +912,7 @@ for (const engine of ENGINES) {
                 ok(at.title === "Transfer" && at.from === "MARGIN" && at.to === "SPOT" && same(at.rows, [MARGIN, { choice: ["Wallet", "Spot*"] }]) && at.token === "BTC" && num(at.avail) > 0 && num(at.avail) < 0.1 && amiss(at).length === 0, `the transfer, ${scheme}, from a position's "Withdraw": it is not out of the account to the exchange balance, the token the account holds chosen, with the most that can leave now`, { ...out, amiss: amiss(at) });
                 // (more than can leave: the reason names the figure the dialog says is there, not all the account holds)
                 await page.fill("#mv-amt", "100");
-                await until(page, () => !["", "Enter an amount"].includes(document.querySelector("#dlg #dmsg").textContent));
+                await until(page, () => document.querySelector("#dlg #dmsg").textContent !== "");
                 const over = await dialog(page);
                 ok(over.off && over.why === `Only ${at.avail} BTC available`, `the transfer, ${scheme}, out of an account with a loan: over what can leave its button is not off, or the reason does not name the figure the dialog says is there`, { off: over.off, why: over.why, avail: at.avail });
                 await page.close();
@@ -1458,7 +1483,7 @@ for (const engine of ENGINES) {
             // no amount passes, for the smallest order at that price is too large: no press is offered, and the button says so
             page = await open("margin=waiting&type=limit&amount=0.01");
             const little = (await page.textContent("#go")).trim();
-            ok((await page.isDisabled("#go")) && /^Too little collateral for the smallest order \(.+\)$/.test(little) && (await page.locator("#o-most").count()) === 0, "a most under the smallest order is offered, or not said", little);
+            ok((await page.isDisabled("#go")) && /^Too little in margin for the smallest order \(.+\)$/.test(little) && (await page.locator("#o-most").count()) === 0, "a most under the smallest order is offered, or not said", little);
             // (Max and its parts would each fail: all four are off, and no Max is written)
             const parts = () => page.evaluate(() => ({ on: [...document.querySelectorAll("#form .pct button")].filter((b) => !b.disabled).map((b) => b.textContent), of: document.querySelectorAll("#form .pct button").length, max: document.querySelector("#mmax").textContent }));
             let fills = await parts();
