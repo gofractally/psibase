@@ -351,6 +351,6 @@ fn the_plugin_packs_what_the_service_unpacks_and_reads_what_it_answers() {
     assert!(read_noticed(r#"{"data":{"noticed":true}}"#).unwrap());
     assert!(!read_noticed(r#"{"data":{"noticed":false}}"#).unwrap());
     assert!(read_noticed(r#"{"data":{}}"#).is_err());
-    assert_eq!(api::outbox_path("bob"), "to/bob");
+    assert_eq!(api::outbox_path("bob").as_deref(), Some("to/bob"));
     assert_eq!(APP, api::SERVICE);
 }
