@@ -12,6 +12,15 @@
 # signatures and the proofs are real and are really checked, by the
 # deployed validator, on the chain.
 #
+# THE TEST BEACON CHAIN CROSSES A GLOAS FORK DURING THE WALK: its schedule
+# is the fixture's second test network's (`gloas`: a Gloas fork at slot
+# 9024), and its clock is set so that the checkpoint is of the last slot
+# before the fork and the update is of a slot after it. So the deployed
+# validator checks one proof in each form: the payload header before
+# Gloas, and after it the header of the block the beacon block builds on.
+# (The bridge's walk, apps/ethereum/tests/walk.sh, sets its relay up on the
+# first test network, which has no Gloas fork.)
+#
 # Every step prints "ok" or "FAIL"; the first failure ends the run.
 set -uo pipefail
 : "${BUILD:?}" "${CHAIN:?}" "${PSIBASE_HOST:?}" "${HTTP_PORT:?}" "${APP_DIR:?}" "${LOGS:?}" "${REPO:?}"
@@ -78,22 +87,50 @@ accounts() {
 }
 step "a relayer's account (relayer1, with its own key) exists and has fuel" accounts
 
-# The test beacon chain: slot 9000 is now.
+# The test beacon chain: its Gloas fork (slot 9024) was two slots ago.
 python3 - "$APP_DIR/core/fixtures/relay-fixture.json" "$W" <<'PY'
 import json, sys, time
 f = json.load(open(sys.argv[1])); w = sys.argv[2]
-network = {"genesis_root": "01" * 32, "genesis_time": int(time.time()) // 12 * 12 - 9000 * 12, "forks": f["network"]["forks"]}
+forks = f["gloas"]["network"]["forks"]
+assert forks[-1].get("gloas") is True, forks
+fork = forks[-1]["epoch"] * 32
+network = {"genesis_root": "01" * 32, "genesis_time": int(time.time()) // 12 * 12 - (fork + 2) * 12, "forks": forks}
 json.dump(network, open(w + "/network.json", "w"))
 json.dump(f["evm"], open(w + "/evm.json", "w"))
 PY
 # beacon <evm block name> <bootstrap: true|false> <out>: the test committee's proof that the block is final now.
+# The checkpoint is of the last slot before the fork (three slots ago, or
+# four); an update is of the slot three slots ago, which is after the fork
+# once a slot has passed.
 beacon() {
     python3 - "$W" "$1" "$2" <<'PY' | "$BEACON" > "$3"
 import json, sys, time
 w, block, bootstrap = sys.argv[1], sys.argv[2], sys.argv[3] == "true"
 network = json.load(open(w + "/network.json")); evm = json.load(open(w + "/evm.json"))
+fork = network["forks"][-1]["epoch"] * 32
 slot = (int(time.time()) - network["genesis_time"]) // 12 - 3
+if bootstrap:
+    slot = min(slot, fork - 1)
 print(json.dumps({"network": network, "block": evm[block]["block"], "slot": slot, "bootstrap": bootstrap}))
+PY
+}
+# form <proof file> <before|after>: the proof's beacon block is on that side
+# of the fork, and its execution part has that side's form.
+form() {
+    python3 - "$W" "$1" "$2" <<'PY'
+import json, sys
+w, proof, side = sys.argv[1:4]
+network = json.load(open(w + "/network.json")); p = json.load(open(proof))
+fork = network["forks"][-1]["epoch"] * 32
+fact, witness = p["fact"]["fact"], p["witness"]["witness"]
+slot = fact["slot"] if p["fact"]["kind"] == "Bootstrap" else fact["finalized_slot"]
+members = sorted(witness["execution"])
+print(p["fact"]["kind"], "slot", slot, "fork", fork, "execution proof", members, "branch", len(witness["execution"]["branch"]))
+if side == "before":
+    assert slot < fork and members == ["branch", "fields"] and len(witness["execution"]["branch"]) == 4
+else:
+    assert slot >= fork and members == ["branch", "header"] and len(witness["execution"]["branch"]) == 11
+    assert fact["attested_slot"] > fork and len(witness["finality_branch"]) == 9
 PY
 }
 # bundle <proof file> <sender> <init|update> <with witness: true|false> <out>
@@ -119,6 +156,7 @@ submit() { "$RELAYER" submit "$NODE_URL" "$1" "${@:2}"; }
 # to have one, and the action's sender is ethrelay.)
 make_bootstrap() { beacon config true "$W/bootstrap.json" && bundle "$W/bootstrap.json" ethrelay init false "$W/init-bare.json" && bundle "$W/bootstrap.json" ethrelay init true "$W/init.json"; }
 step "the test beacon chain proves a checkpoint (SSZ branches from the block to the committee)" make_bootstrap
+step "the checkpoint is of a slot BEFORE the test chain's Gloas fork: its execution proof is the payload header" form "$W/bootstrap.json" before
 bare_refused() { ! submit "$W/init-bare.json" "$W/relayer1.pem" && [ "$(state 2>/dev/null)" = "" ]; }
 step "stated WITHOUT its proof, the checkpoint is refused and the relay holds nothing" bare_refused
 step "stated WITH its proof, the checkpoint is checked by the deployed validator and the relay starts" submit "$W/init.json" "$W/relayer1.pem"
@@ -131,7 +169,8 @@ step "the relay's state names that checkpoint and is not paused (getState)" star
 # committee's signature (512 BLS keys aggregated, one pairing check).
 next_slot() { sleep 13; beacon deposit false "$W/update.json" && bundle "$W/update.json" relayer1 update true "$W/update-bundle.json"; }
 step "a beacon slot later, the test committee signs a newer finalized block" next_slot
-step "relayer1 submits the finality update; the validator checks the BLS signature on the chain" submit "$W/update-bundle.json" "$W/relayer1.pem"
+step "that block is AFTER the Gloas fork: its proof is in Gloas's form (the header of the block it builds on, its hash 11 levels under the body; the finalized root 9 levels under the state)" form "$W/update.json" after
+step "relayer1 submits the finality update; the validator checks the BLS signature and the Gloas proof on the chain" submit "$W/update-bundle.json" "$W/relayer1.pem"
 advanced() {
     state > "$W/state-2.json" && python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); b=json.load(open(sys.argv[2])); sys.exit(0 if int(b["finalized_slot"]) > int(a["finalized_slot"]) and b["finalized_root"] != a["finalized_root"] else 1)' "$W/state-1.json" "$W/state-2.json"
 }
