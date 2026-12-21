@@ -201,6 +201,13 @@ impl Host {
         host
     }
 
+    /// Another account signs in, at the host: the plugin learns of it
+    /// where it next asks the host who is signed in.
+    pub fn signs_in(&mut self, user: &str) {
+        broker::login(plugin, user, "favor", "c0ffee");
+        self.serve();
+    }
+
     fn stamp(&self) -> Option<Stamp> {
         Some(Stamp {
             number: self.node.block,

@@ -86,6 +86,9 @@ use psibase::{AccountNumber, UiEvents};
 use psibase_client_plugin::{self as pcp, host, Error, Result, Signal};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
+use std::future::Future;
+use std::pin::Pin;
+use std::task::Poll;
 
 /// The rows one request of the node asks for (the query service's most).
 const ROWS: usize = 50;
@@ -99,6 +102,8 @@ thread_local! {
     static CHANGED: Signal = Signal::new();
     /// A read of the node ended.
     static READ: Signal = Signal::new();
+    /// Another account is signed in than the picture was of.
+    static USER: Signal = Signal::new();
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -130,25 +135,48 @@ pub fn announce() {
     CHANGED.with(Signal::notify_all);
 }
 
+/// What is said of why the service's events are not followed where
+/// ANOTHER ACCOUNT IS SIGNED IN than the subscription was made as.
+pub const ANOTHER_ACCOUNT: &str =
+    "another account is signed in: its events are followed once the node answers a subscription made as it";
+
 /// Whose picture this is from now on: `user`, the name the host says is
-/// signed in. Another account's is not kept.
+/// signed in. Another account's is not kept, AND NOTHING OF THE FOLLOWING
+/// IS: the subscription there is was made as the account before, and
+/// sends that account's events. So the fresh picture is NOT FOLLOWED
+/// (where a query is open; it says why, [`ANOTHER_ACCOUNT`]) until
+/// [`follow`], which is woken here, has let go of that subscription and
+/// the node sends the events of one made as the account now.
 pub fn user_is(user: &str) {
     let account = account(user);
-    with(|s| {
-        if s.user != account {
-            let fresh = State {
-                user: account,
-                epoch: s.epoch + 1,
-                readers: std::mem::take(&mut s.readers),
-                status: s.status,
-                ended: s.ended.take(),
-                follow_from: s.follow_from,
-                next: s.next,
-                ..State::default()
-            };
-            *s = fresh;
+    let another = with(|s| {
+        if s.user == account {
+            return false;
         }
-    })
+        // (Not idle: there is a subscription, or one is being made.)
+        let subscribed = s.status != Status::Idle;
+        let fresh = State {
+            user: account,
+            epoch: s.epoch + 1,
+            readers: std::mem::take(&mut s.readers),
+            status: if subscribed {
+                Status::Ended
+            } else {
+                Status::Idle
+            },
+            ended: subscribed.then(|| Ended {
+                kind: String::new(),
+                text: ANOTHER_ACCOUNT.to_string(),
+            }),
+            next: s.next,
+            ..State::default()
+        };
+        *s = fresh;
+        true
+    });
+    if another {
+        USER.with(Signal::notify_all);
+    }
 }
 
 // ------------------------------------------------------ what is held, read
@@ -868,42 +896,66 @@ fn begin_following(answered: u32) {
 /// subscription, and when it ends the next, at once. THE HOST holds a
 /// subscription until the node can be asked; nothing here pauses, and
 /// nothing here reads because time passed.
+///
+/// A subscription is made AS THE ACCOUNT SIGNED IN THEN. When another
+/// account is signed in ([`user_is`] counts the picture's epoch up and
+/// wakes this), the subscription is the account before's: it is let go of
+/// (dropped, which tells the host), and one is made as the account now.
 async fn follow() -> Result<()> {
     loop {
+        // Whose subscription this is: the account of this epoch's.
+        let epoch = with(|s| s.epoch);
         // The block of this subscription's answer, once it came.
         let mut answered = None;
         let mut updates = host::subscribe(subscription());
-        // (The loop ends with why the subscription did.)
+        let mut another = USER.with(Signal::wait);
+        // (The loop ends with why the subscription did; none: another
+        // account is signed in, and the picture says so already.)
         let why = loop {
-            let update = updates.next().await;
+            // The subscription's next update, or (none) another account.
+            let update = std::future::poll_fn(|cx| {
+                if Pin::new(&mut another).poll(cx).is_ready() {
+                    return Poll::Ready(None);
+                }
+                let mut next = updates.next();
+                Pin::new(&mut next).poll(cx).map(Some)
+            })
+            .await;
             // No query is open any more: the subscription is let go of.
             let over = with(|s| {
                 let over = s.readers.is_empty();
                 if over {
                     s.status = Status::Idle;
                     s.follow_from = 0;
+                    s.ended = None;
                 }
                 over
             });
             if over {
                 return Ok(());
             }
+            // Another account is signed in: whatever this subscription
+            // sent or ended with is not that account's.
+            let update = match update {
+                Some(update) if with(|s| s.epoch) == epoch => update,
+                _ => break None,
+            };
             let update = match update {
                 Some(Ok(update)) => update,
                 // The end, and why: the host's failure as it said it
                 // (one of the kinds a subscription is documented to end
                 // with, or any other), or no reason at all.
                 Some(Err(why)) => {
-                    break Ended {
+                    break Some(Ended {
                         kind: why.kind().to_string(),
                         text: why.text().to_string(),
-                    }
+                    })
                 }
                 None => {
-                    break Ended {
+                    break Some(Ended {
                         kind: String::new(),
                         text: NO_REASON.to_string(),
-                    }
+                    })
                 }
             };
             if update.answer.is_some() {
@@ -928,6 +980,15 @@ async fn follow() -> Result<()> {
             if changed {
                 announce();
             }
+        };
+        // (Let go of before the next is made: the host is told.)
+        drop(updates);
+        let Some(why) = why else {
+            // Another account is signed in. Its picture says it is not
+            // followed, and why ([`user_is`]); every open query is
+            // answered again, as that account.
+            announce();
+            continue;
         };
         // It ended (the node has no place, the connection was lost, the
         // chain went another way, nobody is signed in): the open queries

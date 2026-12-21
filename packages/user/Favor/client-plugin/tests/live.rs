@@ -1078,3 +1078,74 @@ fn the_requests_answer_says_the_chains_time_it_was_read_at() {
     }
     assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
 }
+
+/// Fault caught: when another account signs in, its fresh picture carried
+/// the status and the block of the subscription made as the account
+/// before, and its answers said "followed" while the node sent the other
+/// account's events. Nothing of the following is carried: the old
+/// subscription is let go of, one is made as the account now, and until
+/// the node sends that one's events the answers say NOT FOLLOWED, and why.
+#[test]
+fn another_account_signs_in_and_is_not_followed_until_its_own_subscription_is() {
+    const SEEN: &str = "{ ties { rows { peer theyExtend } more } notFollowed { kind text } }";
+    let mut host = Host::start();
+    host.node.ties.push(tie_row("bob", USD, 30, 500, 200));
+    let seen = Prepared::new(SEEN);
+    let page = host.open(seen.request("{}"));
+    let item = host.item(page);
+    assert!(item.followed);
+    let read = seen.read(&item.answer);
+    assert_eq!(read["data"]["ties"]["rows"][0]["peer"], json!("bob"));
+    assert!(read["data"]["notFollowed"].is_null(), "{read}");
+    assert_eq!(host.subscriptions.len(), 1);
+
+    // Carol signs in. What the node holds for her is another tie. The
+    // subscription the plugin makes as her is not answered yet.
+    host.hold_subscriptions = true;
+    host.node.ties = vec![tie_row("dan", USD, 0, 100, 100)];
+    host.signs_in("carol");
+    // A query she opens: her ties, read from the node; NOT FOLLOWED, and why.
+    let hers = host.open(seen.request("{}"));
+    let item = host.item(hers);
+    let read = seen.read(&item.answer);
+    assert_eq!(
+        read["data"]["ties"]["rows"][0]["peer"],
+        json!("dan"),
+        "{read}"
+    );
+    assert!(!item.followed, "the subscription there was is alice's");
+    assert_eq!(
+        read["data"]["notFollowed"],
+        json!({"kind": "", "text": favor_client_plugin::picture::ANOTHER_ACCOUNT})
+    );
+    // The subscription made as alice was let go of, and one was made as carol.
+    assert_eq!(host.let_go, [host.subscriptions[0]]);
+    assert_eq!((host.subscriptions.len(), host.pauses), (2, 0));
+    // The query that was open is answered again, as carol, and says the same.
+    let item = host.items(page).pop().expect("an answer as carol");
+    let read = seen.read(&item.answer);
+    assert_eq!(
+        read["data"]["ties"]["rows"][0]["peer"],
+        json!("dan"),
+        "{read}"
+    );
+    assert!(!item.followed);
+    // Her ties were read once, by whichever query asked first.
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+
+    // The node answers her subscription and sends its events: followed.
+    host.follow();
+    for query in [page, hers] {
+        let item = host.items(query).pop().expect("followed is said");
+        assert!(item.followed);
+        assert!(seen.read(&item.answer)["data"]["notFollowed"].is_null());
+    }
+    // An event of hers is folded, and nothing is read.
+    host.block(42, vec![said(extended("dan", "carol", 900, 100, 0))]);
+    for query in [page, hers] {
+        let read = seen.read(&host.item(query).answer);
+        assert_eq!(whole(&read["data"]["ties"]["rows"][0]["theyExtend"]), 900);
+    }
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+    assert_eq!(host.subscriptions.len(), 2);
+}

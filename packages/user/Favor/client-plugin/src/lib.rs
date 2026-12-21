@@ -515,6 +515,10 @@ impl ApiHandler for Plugin {
         // field's to say: with nobody signed in it fails, and is answered
         // again when somebody is.)
         own_view()?;
+        // Whose picture it is is settled BEFORE the service's events are
+        // followed for this query: a subscription is made as the account
+        // signed in then.
+        picture::user_is(&host::user());
         // (Withdrawn: this task is dropped where it waits, and the reader with it.)
         let reader = picture::Reader::open();
         let changed = picture::changed();
