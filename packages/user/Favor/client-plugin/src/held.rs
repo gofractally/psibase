@@ -767,9 +767,11 @@ impl State {
                 Some(single) => {
                     // Something moved over a tie the node said is not
                     // there: it is there now, and how it stands is the
-                    // node's to say.
-                    if block >= single.none_from {
+                    // node's to say. (That is a change: the query that
+                    // asks about it is evaluated again, and asks.)
+                    if block >= single.none_from && !single.stale {
                         single.stale = true;
+                        return true;
                     }
                     None
                 }
@@ -1415,7 +1417,7 @@ mod tests {
         assert!(!s.single_needed(none));
         // Something moved over it: it is there now, and how it stands is
         // the node's to say.
-        assert!(!s.apply(Part::Ties, &recorded(9, Some((CAROL, 3)), None), 27));
+        assert!(s.apply(Part::Ties, &recorded(9, Some((CAROL, 3)), None), 27));
         assert!(s.single_needed(none));
         s.asking.insert(none, 0);
         s.take_single(none, None, 27);

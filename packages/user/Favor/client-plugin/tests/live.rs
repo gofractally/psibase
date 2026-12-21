@@ -994,6 +994,34 @@ fn a_tie_beyond_the_ties_held_is_asked_for_by_itself_and_follows_the_events() {
     assert_eq!(host.reads.len(), 12 + 10 + 2, "{:?}", &host.reads[12..]);
 }
 
+/// Fault caught: a tie is held as "the node said there is none", a favor
+/// moves over it (the tie began meanwhile, and that event was not heard),
+/// the single tie is marked as to be asked again, and nobody is told: the
+/// query went on answering null. That is a change: the query is evaluated
+/// again, and asks the node.
+#[test]
+fn a_favor_over_a_tie_held_as_none_has_the_node_asked_again() {
+    let mut host = Host::start();
+    for name in &many(520) {
+        host.node.ties.push(tie_row(name, USD, 0, 100, 100));
+    }
+    let tie = Prepared::new(TIE);
+    let none = host.open(tie.request(&json!({"peer": "nobody", "unit": USD}).to_string()));
+    assert!(tie.read(&host.item(none).answer)["data"]["tie"].is_null());
+    assert_eq!(host.reads.len(), 11, "{:?}", host.reads);
+    // The tie is there now, and bob's favor of 20 moved over it. Only
+    // the favor's event is heard.
+    host.node.ties.push(tie_row("nobody", USD, 20, 0, 77));
+    host.block(42, vec![said(recorded(1, "nobody", 20, None))]);
+    let row = &tie.read(&host.item(none).answer)["data"]["tie"];
+    assert_eq!(
+        (whole(&row["shownByYou"]), whole(&row["theyExtend"])),
+        (20, 77),
+        "{row}"
+    );
+    assert_eq!(host.reads.len(), 12, "{:?}", host.reads);
+}
+
 /// The single ties held are bounded: more than the bound of them asked
 /// for, the one asked about least recently is let go of, and is asked of
 /// the node again when it is next asked about. A query that asks for more
