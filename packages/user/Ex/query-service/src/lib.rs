@@ -654,6 +654,10 @@ mod service {
         minimum: u64,
         reach: Option<Price>,
         refused: Option<String>,
+        /// The part of `fee` that is the pool's protection (the
+        /// surcharge: what the trade pays above the market's fee, kept in
+        /// the market's pot), in the token the fee is paid in.
+        surcharge: u64,
         /// The least a market order on this side must hand over, its fee
         /// with it, in atoms of the token it pays with (actions.md rule 9:
         /// the configuration's figure, held to one whole token).
@@ -1269,6 +1273,7 @@ mod service {
                         out.base = t.base;
                         out.quote = t.quote;
                         out.fee = t.fee;
+                        out.surcharge = t.surcharge;
                         out.levels = t.levels as i32;
                         out.returned = o.amount - t.base;
                         out.at_most = paid(t.base, t.quote, t.fee, 0, None);
@@ -1282,6 +1287,7 @@ mod service {
                         out.base = p.base;
                         out.quote = p.quote;
                         out.fee = p.fee;
+                        out.surcharge = p.surcharge;
                         out.levels = p.levels as i32;
                         out.rests_at = p.rests_at.map(price);
                         out.rests = p.rested;
