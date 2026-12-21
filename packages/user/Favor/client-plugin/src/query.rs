@@ -390,6 +390,7 @@ impl Root {
                 })
                 .collect(),
             more,
+            chain_time: picture::requests_time(),
         })
     }
 

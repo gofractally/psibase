@@ -248,6 +248,12 @@ pub struct Requests {
     pub rows: Vec<Request>,
     /// You made more requests than are given here.
     pub more: bool,
+    /// The chain's own time these are as of, in seconds since 1970: the
+    /// time of the node's answer they were last read from (0: not read
+    /// yet). The chain's time now is this or later. A request whose
+    /// `expiresAt` is before it has run out; of the others this does not
+    /// say. It is the chain's, never a clock of the device.
+    pub chain_time: u32,
 }
 
 /// Your settings, and whether the network is set up.

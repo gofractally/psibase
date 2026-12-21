@@ -304,6 +304,11 @@ pub struct State {
     pub ready: bool,
     pub requests: BTreeMap<Name, Request>,
     pub requests_more: bool,
+    /// THE CHAIN'S OWN TIME the requests are as of: that of the answer
+    /// they were last read from (seconds since 1970; 0: never read). The
+    /// chain's time now is this or later. No event says the time, so it
+    /// is not moved on by one; and no clock of the device is asked.
+    pub requests_time: u32,
     /// The newest first.
     pub history: Vec<Entry>,
     pub history_more: bool,
@@ -364,6 +369,8 @@ pub enum Brought {
     Requests {
         rows: Vec<(Name, Request)>,
         more: bool,
+        /// The chain's own time at the block the first page was read at.
+        time: u32,
     },
     History {
         rows: Vec<Entry>,
@@ -655,11 +662,14 @@ impl State {
                     self.request_only = request_only;
                     self.ready = ready;
                 }
-                Brought::Requests { rows, more } => {
+                Brought::Requests { rows, more, time } => {
                     let rows: BTreeMap<Name, Request> = rows.into_iter().collect();
-                    changed |= self.requests != rows || self.requests_more != more;
+                    changed |= self.requests != rows
+                        || self.requests_more != more
+                        || self.requests_time != time;
                     self.requests = rows;
                     self.requests_more = more;
+                    self.requests_time = time;
                 }
                 Brought::History { rows, more, before } => {
                     changed |= self.history != rows || self.history_more != more;

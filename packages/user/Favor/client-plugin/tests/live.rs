@@ -1035,3 +1035,46 @@ fn the_single_ties_held_are_bounded_and_the_least_recently_asked_is_let_go_of() 
     host.item(page);
     assert_eq!(host.reads.len(), 10 + 66, "{:?}", &host.reads[10..]);
 }
+
+/// The answer of the requests says THE CHAIN'S OWN TIME it is as of: the
+/// time of the node's answer the requests were read from, asked in the
+/// same query. A view says "ran out" by it; no clock of the device is
+/// asked, and nothing is read for it.
+#[test]
+fn the_requests_answer_says_the_chains_time_it_was_read_at() {
+    const AS_OF: &str = "{ requests { chainTime rows { name expiresAt } more } }";
+    let mut host = Host::start();
+    host.hold_subscriptions = true;
+    let name = [9u8; 32];
+    host.node
+        .requests
+        .push(request_row(&name, 150, common::T + 3600));
+    // The device's clock is nowhere near the chain's time.
+    psibase_client_plugin::rt::testing::set_now(1_000);
+    let requests = Prepared::new(AS_OF);
+    let page = host.open(requests.request("{}"));
+    let read = requests.read(&host.item(page).answer);
+    assert_eq!(
+        whole(&read["data"]["requests"]["chainTime"]),
+        u64::from(common::T),
+        "{read}"
+    );
+    // One read: the requests with the chain's time, in one answer.
+    assert_eq!(host.reads.len(), 1, "{:?}", host.reads);
+    assert!(host.reads[0].contains("requests(") && host.reads[0].contains("serverTime"));
+    // The chain's time moves on. Nothing is read because it did, and what
+    // is held says the time it was read at.
+    host.node.time = common::T + 7200;
+    let second = host.open(requests.request("{}"));
+    // (Not followed: a query that is opened reads what it selects. Its
+    // answer, and the first query's, are as of the chain's time then.)
+    for query in [second, page] {
+        let read = requests.read(&host.item(query).answer);
+        assert_eq!(
+            whole(&read["data"]["requests"]["chainTime"]),
+            u64::from(common::T) + 7200,
+            "{read}"
+        );
+    }
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+}

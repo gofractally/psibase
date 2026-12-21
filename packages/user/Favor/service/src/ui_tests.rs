@@ -803,6 +803,9 @@ mod replay {
                         .collect::<Result<_, _>>()
                         .expect("requests for accounts, or for nobody in particular"),
                     more: requests.page_info.has_next_page,
+                    // (The chain's time is nothing the fold keeps, and no
+                    // event says it: it is not asked for or compared here.)
+                    time: 0,
                 },
                 Brought::History {
                     rows: history

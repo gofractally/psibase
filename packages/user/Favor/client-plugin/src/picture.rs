@@ -8,11 +8,14 @@
 //! receiving setting and whether quotes can be sealed; its requests; the
 //! newest part of its history. An account is held by its NUMBER, a unit
 //! by its code, an amount as a whole number, a request by its 32 bytes.
-//! The chain's time is not held: it changes with every block and no event
-//! says it. It is ASKED FOR WITH THE REQUESTS, in the same query, each
-//! time they are read from the node, and used once: the secrets this
-//! device keeps of requests that have run out by it are erased
-//! (`crate::Kept`). The device's clock is never asked.
+//! The chain's time changes with every block and no event says it. It is
+//! ASKED FOR WITH THE REQUESTS, in the same query, each time they are read
+//! from the node, and it is used for two things: the secrets this device
+//! keeps of requests that have run out by it are erased (`crate::Kept`),
+//! and it is held with the requests as the time they are as of
+//! ([`requests_time`]), which the answer of the requests says: a view
+//! says "ran out" of a request by that time and by no other. The device's
+//! clock is never asked.
 //!
 //! HOW IT LEARNS OF A CHANGE.
 //! - A part is READ from the node when a query first selects it, whole
@@ -207,6 +210,13 @@ pub fn single(key: TieKey) -> Option<Option<Tie>> {
 /// The receiving setting, and whether quotes can be sealed.
 pub fn settings() -> (bool, bool) {
     with(|s| (s.request_only, s.ready))
+}
+
+/// The chain's own time the requests are as of: that of the answer they
+/// were last read from (0: they were never read). The chain's time now
+/// is this or later.
+pub fn requests_time() -> u32 {
+    with(|s| s.requests_time)
 }
 
 pub fn requests() -> (Vec<(Name, Request)>, bool) {
@@ -438,13 +448,16 @@ async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result
         }
         let (data, block) = ask(fields.join(" ")).await?;
         note(block);
+        // The chain's own time at the block of this answer.
+        let mut chain_time = 0;
         if with_time {
+            chain_time = answers::the_settings(&data)?.server_time;
             // A secret that opens nothing any more is not kept: by the
             // time of the answer the requests are read from, whether or
             // not the chain lists the request, and by nothing else (see
             // `crate::Kept`). Before anything of this answer is held: a
             // read whose erasing failed is made again.
-            crate::forget_run_out(answers::the_settings(&data)?.server_time).await?;
+            crate::forget_run_out(chain_time).await?;
         }
         for part in parts {
             match part {
@@ -504,6 +517,9 @@ async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result
                     brought.push(Brought::Requests {
                         rows: requests,
                         more: read.page_info.has_next_page,
+                        // (Of the first page's answer: the earliest of
+                        // them, so the chain's time is this or later.)
+                        time: chain_time,
                     });
                 }
                 Part::History => {

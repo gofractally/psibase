@@ -38,8 +38,10 @@ const PSI: u16 = 1002;
 const HOUR: u16 = 1003;
 /// One PSI, in its smallest steps (4 places).
 const P: u64 = 10_000;
-/// The time of these tests, on the view's clock and in what was recorded:
-/// 2026-12-17 14:05 UTC.
+/// The chain's time in these tests when the plugin reads the node, and in
+/// what was recorded: 2026-12-17 14:05 UTC. (The device's clock is set to
+/// it too when a world opens, and to anything else where a test shows
+/// that the view asks no clock of the device.)
 const NOW: u32 = 1_797_516_300;
 
 fn units() -> Vec<api::Unit> {
@@ -153,6 +155,9 @@ struct World {
     /// Each with its secret where this device made it.
     requests: Vec<live::Request>,
     settings: live::Settings,
+    /// How far the chain's own time is past [`NOW`] at the plugin's next
+    /// read of the node, in seconds.
+    later: u32,
     /// The chain's events do not reach the plugin.
     not_followed: bool,
     /// Nobody is signed in.
@@ -222,6 +227,7 @@ impl World {
                     Brought::Requests {
                         rows: self.requests.iter().map(held_request).collect(),
                         more: false,
+                        time: NOW + self.later,
                     },
                     Brought::History {
                         rows: self.entries.iter().map(held_entry).collect(),
@@ -1242,13 +1248,19 @@ fn a_request_that_ran_out_is_listed_until_it_is_withdrawn() {
     ];
     let mut w = world.open();
     w.key("q");
-    assert_eq!(w.line("State"), "Request State Amount For Good until");
-    assert!(w
-        .line("a1a1a1a1a1a1")
-        .starts_with("> a1a1a1a1a1a1 ran out 5.00 PSI anybody"));
-    assert!(w
-        .line("b2b2b2b2b2b2")
-        .starts_with("b2b2b2b2b2b2 open any PSI @bob"));
+    assert_eq!(
+        w.line("Runs out"),
+        "Request Amount For Runs out (the chain's time when read: 2026-12-17 14:05 UTC)"
+    );
+    assert_eq!(
+        w.line("a1a1a1a1a1a1"),
+        "> a1a1a1a1a1a1 5.00 PSI anybody ran out 2026-12-17 14:04 UTC"
+    );
+    // (One that has not run out by the chain's time: WHEN it runs out.)
+    assert_eq!(
+        w.line("b2b2b2b2b2b2"),
+        "b2b2b2b2b2b2 any PSI @bob 2026-12-17 14:15 UTC"
+    );
     w.key("v");
     assert!(w
         .flat()
@@ -1261,7 +1273,9 @@ fn a_request_that_ran_out_is_listed_until_it_is_withdrawn() {
         [0xa1; 32]
     );
     assert!(!w.screen().contains("a1a1a1a1a1a1"), "{}", w.screen());
-    assert!(w.line("b2b2b2b2b2b2").starts_with("> b2b2b2b2b2b2 open"));
+    assert!(w
+        .line("b2b2b2b2b2b2")
+        .starts_with("> b2b2b2b2b2b2 any PSI @bob 2026-12-17 14:15 UTC"));
 }
 
 #[test]
@@ -1290,7 +1304,7 @@ fn a_request_is_made_shown_with_its_secret_and_revoked() {
         .contains("Request made. Give its secret to the person it is for."));
     assert_eq!(
         w.line("c0c0c0c0c0c0"),
-        "> c0c0c0c0c0c0 open any PSI @bob 2026-12-24 14:05 UTC"
+        "> c0c0c0c0c0c0 any PSI @bob 2026-12-24 14:05 UTC"
     );
     assert!(w.screen().contains(&"5e".repeat(32)), "its secret is shown");
 
@@ -1337,11 +1351,8 @@ fn the_settings_are_shown_and_requests_only_is_switched() {
         "Requests only off: anybody who has a way to you can record a favor you showed them"
     ));
     assert!(w.flat().contains("Recording favors ready"));
-    // The time is this device's, and is said to be.
-    assert!(w.flat().contains("The time here 2026-12-17 14:05 UTC"));
-    assert!(w
-        .flat()
-        .contains("When a request runs out is the chain's to decide."));
+    // (No time is said here: the view asks no clock of the device.)
+    assert!(!w.flat().contains("The time here"), "{}", w.screen());
     w.key("o");
     assert!(
         psio::from_pssz::<args::set_receiving>(&w.last("set_receiving").body)
@@ -1815,10 +1826,14 @@ fn a_view_that_is_not_following_says_why_in_the_plugins_words() {
     assert!(!w.screen().contains("no reason was given"));
 }
 
-/// Whether a request ran out is said by this device's clock, as a hint:
-/// the chain's time is not asked for.
+/// Fault caught: whether a request ran out was said by this device's
+/// clock. It is said by THE CHAIN'S OWN TIME, which the plugin's answer of
+/// the requests carries (the time of the node's answer they were read
+/// from), and by nothing else: a device whose clock is a year ahead says
+/// "ran out" of nothing the chain's time is not past, and a request the
+/// chain's time is not past is said WHEN it runs out, never "open".
 #[test]
-fn a_request_that_ran_out_is_said_so_by_the_views_own_clock() {
+fn a_request_ran_out_by_the_chains_time_and_by_no_clock_of_the_device() {
     let request = |name: u8, expires_at| live::Request {
         name: vec![name; 32],
         unit: PSI,
@@ -1831,13 +1846,37 @@ fn a_request_that_ran_out_is_said_so_by_the_views_own_clock() {
         ..world()
     }
     .open();
+    // This device's clock is a year ahead of the chain.
+    client::advance(365 * 86_400_000);
     w.key("q");
-    assert!(w.line("a1a1a1a1a1a1").contains("ran out"));
-    assert!(w.line("b2b2b2b2b2b2").contains("open"));
-    // The clock moves on: at the next thing drawn the other ran out too.
+    assert_eq!(
+        w.line("a1a1a1a1a1a1"),
+        "> a1a1a1a1a1a1 1.00 PSI anybody ran out 2026-12-17 14:04 UTC"
+    );
+    assert_eq!(
+        w.line("b2b2b2b2b2b2"),
+        "b2b2b2b2b2b2 1.00 PSI anybody 2026-12-17 14:06 UTC"
+    );
+    assert!(w
+        .line("Runs out")
+        .ends_with("(the chain's time when read: 2026-12-17 14:05 UTC)"));
+    // The device's clock moves on, and something is drawn: nothing changes.
     client::advance(120_000);
     w.key("Down");
-    assert!(w.line("b2b2b2b2b2b2").contains("ran out"));
+    assert!(!w.line("b2b2b2b2b2b2").contains("ran out"));
+    // The plugin reads the requests again, two minutes of the chain's
+    // time later: its answer says that time, and by it the other ran out
+    // too. No key is pressed.
+    w.later = 120;
+    w.read();
+    w.push();
+    assert_eq!(
+        w.line("b2b2b2b2b2b2"),
+        "> b2b2b2b2b2b2 1.00 PSI anybody ran out 2026-12-17 14:06 UTC"
+    );
+    assert!(w
+        .line("Runs out")
+        .ends_with("(the chain's time when read: 2026-12-17 14:07 UTC)"));
     assert_eq!(
         w.commands(),
         ["live"],

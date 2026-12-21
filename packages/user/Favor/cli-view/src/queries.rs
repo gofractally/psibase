@@ -24,5 +24,5 @@ psio_pql_macros::pql_query! {
 psio_pql_macros::pql_query! {
     pub mod requests,
     schema = "../client-plugin/api/schema.bin",
-    query = "{ requests { rows { name unit amount expiresAt from secret pending } more } }",
+    query = "{ requests { rows { name unit amount expiresAt from secret pending } more chainTime } }",
 }
