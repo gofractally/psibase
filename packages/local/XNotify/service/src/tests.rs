@@ -1493,6 +1493,9 @@ fn a_push_service_s_answers_are_taken_in(mut chain: psibase::Chain) -> Result<()
         "gone"
     );
     assert_eq!(test(&chain)["outlet"], Value::Null);
+    // (That address never took a wake-up: the account's next such
+    // address is not tried for a minute.)
+    later(&chain, &mut skew, 61_000);
 
     // 429 with a time: nothing more goes to that service until then, and
     // what waited goes after.
@@ -3532,6 +3535,9 @@ fn what_a_push_service_says_is_taken_by_its_kind(
     hand(&chain, 100, vec![event(WALLET, 0, &[ALICE], b"one")]);
     assert_eq!(figures(&chain)["gone"], 1);
     assert!(gone(&chain, &device));
+    // (That address never took a wake-up: the account's next such
+    // address is not tried for a minute.)
+    later(&chain, &mut skew, 61_000);
 
     // 503 that says no time: a minute. The turn is given back; what
     // waited waits again; nothing goes to that service meanwhile.
@@ -3819,9 +3825,12 @@ fn a_wake_up_that_never_left_gives_no_device_up_and_charges_no_app(
 /// of a fourth account whose address passes for a push service's and
 /// opens no socket (here its wake-up ends the look). Its event comes
 /// first, so it is the device that waits longest: the three are sent to
-/// in that look all the same. Removed and registered again, twice: the
-/// three are never kept waiting. And two such devices at once are sent to
-/// one a look, with a look arranged for each.
+/// in that look all the same. Removed and registered again, twice (a
+/// quarter of an hour apart: sooner, her account's address is not tried
+/// at all, `a_dead_address_removed_and_registered_again_is_tried_no_sooner`):
+/// the three are never kept waiting. And two such devices at once, of two
+/// accounts, are sent to one a look, with a look arranged for each; a
+/// second one of the same account waits for the first.
 #[psibase::test_case(packages("Tokens"))]
 fn a_new_device_whose_wake_up_ends_the_look_keeps_no_other_waiting(
     mut chain: psibase::Chain,
@@ -3833,12 +3842,15 @@ fn a_new_device_whose_wake_up_ends_the_look_keeps_no_other_waiting(
     let ghost = account!("ghost");
     let carol = account!("carol");
     let mallory = account!("mallory");
-    for who in [carol, mallory] {
+    let trent = account!("trent");
+    for who in [carol, mallory, trent] {
         chain.new_account(who).unwrap();
     }
     chain.start_block();
     let carol_s = chain.login(carol, Wrapper::SERVICE).unwrap();
     let mallory_s = chain.login(mallory, Wrapper::SERVICE).unwrap();
+    let trent_s = chain.login(trent, Wrapper::SERVICE).unwrap();
+    let mut skew = 0;
     operator(
         &chain,
         "POST",
@@ -3870,6 +3882,10 @@ fn a_new_device_whose_wake_up_ends_the_look_keeps_no_other_waiting(
         assert!(trace.error.is_none(), "{:?}", trace.error);
     };
     for round in 0..3u32 {
+        // (Her account's addresses that never took a wake-up are left
+        // alone after each that was not taken, a quarter of an hour at
+        // most.)
+        moved(&chain, &mut skew, 16 * 60_000);
         let hers = register(
             &chain,
             &mallory_s,
@@ -3900,20 +3916,22 @@ fn a_new_device_whose_wake_up_ends_the_look_keeps_no_other_waiting(
     }
     assert_eq!(figures(&chain)["delivered"], 12);
 
-    // TWO SUCH DEVICES AT ONCE: one a look, and a look is arranged for
-    // each. THE NODE'S TIMER makes the looks here, not the test.
+    // TWO SUCH DEVICES AT ONCE, OF TWO ACCOUNTS: one a look, and a look
+    // is arranged for each. THE NODE'S TIMER makes the looks here, not
+    // the test.
+    moved(&chain, &mut skew, 16 * 60_000);
     let mut hers: Vec<String> = Vec::new();
-    for n in 1..=2 {
+    for (n, token) in [(1, &mallory_s), (2, &trent_s)] {
         hers.push(register(
             &chain,
-            &mallory_s,
+            token,
             &format!("https://{DEAD}/w/{n}"),
             &secret,
             ghost,
         ));
     }
     let before = sent(&chain).len();
-    hand_now(&chain, 120, &[mallory, ALICE, BOB, carol]);
+    hand_now(&chain, 120, &[mallory, trent, ALICE, BOB, carol]);
     let state = test(&chain);
     let at = state["now"].as_u64().unwrap();
     let soon = state["looks"]
@@ -3935,6 +3953,38 @@ fn a_new_device_whose_wake_up_ends_the_look_keeps_no_other_waiting(
         let new = hers.iter().any(|id| row["device"] == id.as_str());
         assert_eq!(row["sending"].as_u64().unwrap() != 0, new, "{row}");
     }
+
+    // A SECOND SUCH DEVICE OF THE SAME ACCOUNT WAITS FOR THE FIRST: while
+    // what became of the wake-up for her first address is not in, her
+    // second is not sent to (a minute from when the first was decided).
+    let second = register(
+        &chain,
+        &mallory_s,
+        &format!("https://{DEAD}/w/3"),
+        &secret,
+        ghost,
+    );
+    hand_now(&chain, 121, &[mallory]);
+    assert!(!look_ends(&chain));
+    let state = test(&chain);
+    let row = state["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["device"] == second.as_str())
+        .unwrap();
+    assert_eq!(row["sending"], 0, "{row}");
+    let kept = state["unproven"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["account"] == "mallory")
+        .unwrap();
+    assert_eq!(
+        row["look"].as_u64().unwrap(),
+        kept["trying"].as_u64().unwrap() + 60_000,
+        "{row} {kept}"
+    );
     Ok(())
 }
 
@@ -4676,5 +4726,155 @@ fn a_count_of_looks_that_is_too_high_is_righted_from_the_rows(
     // what was due then; the timer's call took every look that is over.)
     let left = looks(&chain);
     assert_eq!(counted(&chain), left.len() as u64, "{left:?}");
+    Ok(())
+}
+/// The limits of an app that are not what a test of the push services'
+/// side is about: out of the way.
+fn no_app_limit(chain: &Chain, more: Value) {
+    let mut limits = json!({ "nowHour": 1000, "nowDay": 1000, "appHour": 1000, "appDay": 1000 });
+    for (name, value) in more.as_object().unwrap() {
+        limits[name] = value.clone();
+    }
+    operator(chain, "POST", "/config", Some(json!({ "limits": limits })));
+}
+
+/// REMOVING A DEVICE SETTLES THE WAKE-UP THAT IS ON ITS WAY FOR IT, AND
+/// REGISTERING IT AGAIN BUYS NO TRY. An account registers an address that
+/// passes for a push service's and opens no socket, has an event told to
+/// it, and removes the device once the wake-up is decided; every minute
+/// of an hour. What the wake-up was charged is given back at the removal
+/// (the push service's minute, the app's hour for the account); and the
+/// account's addresses that never took a wake-up share one back-off, kept
+/// for the account: a minute after the first that was not taken, a minute
+/// longer after each, so the hour has 11 tries (in the minutes 0, 1, 3,
+/// 6, 10, 15, 21, 28, 36, 45 and 55) and not 60.
+#[psibase::test_case(packages("Tokens"))]
+fn a_dead_address_removed_and_registered_again_is_tried_no_sooner(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    const DEAD: &str = "nobody.notify.windows.com";
+    set_up(&mut chain);
+    let secret = [1u8; 32];
+    let mut skew = 0;
+    // (An app nobody answers for: nothing waits for its words.)
+    let ghost = account!("ghost");
+    let mallory = account!("mallory");
+    chain.new_account(mallory).unwrap();
+    chain.start_block();
+    let mallory_s = chain.login(mallory, Wrapper::SERVICE).unwrap();
+    no_app_limit(&chain, json!({}));
+    operator(&chain, "POST", "/test", Some(json!({ "closed": DEAD })));
+    let remove = |chain: &Chain, device: &str| {
+        ok(ask(
+            chain,
+            "DELETE",
+            &format!("/devices/{device}"),
+            None,
+            &[bearer(&mallory_s)],
+        ));
+    };
+    let hand_hers = |chain: &Chain, block: u32| {
+        let trace = hand_as(
+            chain,
+            AccountNumber::new(0),
+            block,
+            now(chain),
+            vec![event(ghost, 0, &[mallory], &block.to_le_bytes())],
+        );
+        assert!(trace.error.is_none(), "{:?}", trace.error);
+    };
+
+    let mut tried: Vec<u32> = Vec::new();
+    let mut left_charged = 0u64;
+    for minute in 0..60u32 {
+        if minute > 0 {
+            moved(&chain, &mut skew, 60_001);
+        }
+        let hers = register(
+            &chain,
+            &mallory_s,
+            &format!("https://{DEAD}/w/1"),
+            &secret,
+            ghost,
+        );
+        hand_hers(&chain, 100 + minute);
+        if look_ends(&chain) {
+            tried.push(minute);
+        }
+        remove(&chain, &hers);
+        left_charged += service_row(&chain, "notify.windows.com")["minute"]
+            .as_u64()
+            .unwrap_or(0);
+    }
+    let usage = operator(&chain, "GET", "/usage?account=mallory", None)["apps"][0].clone();
+    assert!(
+        tried == [0, 1, 3, 6, 10, 15, 21, 28, 36, 45, 55]
+            && left_charged == 0
+            && usage["hour"] == 0,
+        "a dead address removed and registered again in every minute of an hour was sent to {} \
+         times (in the minutes {tried:?}); its push service's minute was left charged after \
+         {left_charged} of the 60 removals; the app's hour for the account reads {}",
+        tried.len(),
+        usage["hour"]
+    );
+    assert_eq!(usage["sent"], 0, "{usage}");
+    // Each was counted as a wake-up nobody answered, against no device.
+    let day = figures(&chain);
+    assert_eq!(day["wakes"], 11, "{day}");
+    assert_eq!(day["notLeft"], 11, "{day}");
+    assert_eq!(day["failed"], 0, "{day}");
+    // What is kept for the account: eleven in a row, and when the next
+    // of its addresses that never took a wake-up may be tried.
+    let state = test(&chain);
+    let kept = &state["unproven"][0];
+    assert_eq!(kept["account"], "mallory", "{state}");
+    assert_eq!(kept["failed"], 11, "{kept}");
+    let at = state["now"].as_u64().unwrap();
+    let hold = kept["hold"].as_u64().unwrap();
+    assert!(
+        hold > at + 5 * 60_000 && hold <= at + 7 * 60_000,
+        "{kept} at {at}"
+    );
+
+    // THE SOCKET A WAKE-UP'S ANSWER COMES ON IS FORGOTTEN WITH THE DEVICE
+    // (a simulated node opens none: the test's door writes the row), and
+    // an answer that comes for it after is nobody's.
+    moved(&chain, &mut skew, 16 * 60_000);
+    let hers = register(
+        &chain,
+        &mallory_s,
+        &format!("https://{DEAD}/w/1"),
+        &secret,
+        ghost,
+    );
+    hand_hers(&chain, 200);
+    assert!(look_ends(&chain));
+    operator(
+        &chain,
+        "POST",
+        "/test",
+        Some(json!({ "sending": { "socket": 7, "device": hers }, "look": false })),
+    );
+    assert_eq!(test(&chain)["sendings"], 1);
+    remove(&chain, &hers);
+    assert_eq!(test(&chain)["sendings"], 0);
+    let before = figures(&chain);
+    let late = push_answer(&chain, 7, Some(403));
+    assert!(late.error.is_none(), "{:?}", late.error);
+    assert_eq!(figures(&chain), before);
+    // (An hour after the last of them the count begins again.)
+    assert_eq!(test(&chain)["unproven"][0]["failed"], 12);
+    moved(&chain, &mut skew, 3_600_000 + 15 * 60_000);
+    let hers = register(
+        &chain,
+        &mallory_s,
+        &format!("https://{DEAD}/w/1"),
+        &secret,
+        ghost,
+    );
+    hand_hers(&chain, 201);
+    assert!(look_ends(&chain));
+    remove(&chain, &hers);
+    assert_eq!(test(&chain)["unproven"][0]["failed"], 1);
     Ok(())
 }

@@ -155,6 +155,12 @@ pub mod tables {
         /// opens to its address. 0: one has. (A number: it is the first
         /// part of the order the devices are looked at in.)
         pub never: u8,
+        /// The key of the node's (its epoch in the vault) under which a
+        /// push service last TOOK a wake-up for it (2xx). None: none
+        /// ever took one, under any key, and nothing shows that the
+        /// address is one this node can wake: such a device waits with
+        /// the account's others like it ([`Unproven`]).
+        pub taken_under: Option<u32>,
     }
     impl Device {
         #[secondary_key(1)]
@@ -487,7 +493,8 @@ pub mod tables {
         /// words notices.
         pub schema_reads: u64,
         /// Wake-ups no push service answered: they never left the node,
-        /// or nothing came back. (Of `wakes`; counted against no device
+        /// or nothing came back, or their device was removed while they
+        /// were on their way. (Of `wakes`; counted against no device
         /// and no app.)
         pub not_left: u64,
     }
@@ -665,6 +672,54 @@ pub mod tables {
         }
     }
 
+    /// AN ACCOUNT'S ADDRESSES THAT NEVER TOOK A WAKE-UP SHARE ONE
+    /// BACK-OFF, KEPT FOR THE ACCOUNT. A device that is removed and
+    /// registered again is a new device: what is kept in its own row
+    /// (how often it failed, how long it is left alone) would begin
+    /// again each time, and any account can register an address that no
+    /// socket opens to, or that a push service takes nothing for, as
+    /// often as it likes. So a wake-up for an address that never took
+    /// one, that was not taken (nobody answered it, the push service
+    /// answered anything but a 2xx or "later", or the device was
+    /// removed while it was on its way), is counted here, and NONE OF
+    /// THE ACCOUNT'S ADDRESSES THAT NEVER TOOK ONE IS SENT TO for a
+    /// minute after it, a minute longer after each (a quarter of an
+    /// hour at most). The count begins again an hour after the last of
+    /// them, and by nothing else: not by a device of the account that
+    /// takes one (an account that keeps one live browser would have a
+    /// free try at a dead address each time). At most 11 such tries in
+    /// an hour for an account (after 0, 1, 3, 6, 10, 15, 21, 28, 36, 45
+    /// and 55 minutes), 4 an hour kept up, whatever it registers and
+    /// removes. A device a push service has taken a wake-up for is not
+    /// held by this.
+    #[table(name = "UnprovenTable", index = 18, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Unproven {
+        #[primary_key]
+        pub account: AccountNumber,
+        /// Such wake-ups that were not taken, since an hour passed
+        /// without one.
+        pub failed: u32,
+        /// When the last of them was.
+        pub at: u64,
+        /// None of the account's addresses that never took a wake-up is
+        /// sent to before then.
+        pub hold: u64,
+        /// When a wake-up for one of them was decided, while what
+        /// became of it is not in: the others wait a minute from then.
+        /// 0: none is on its way.
+        pub trying: u64,
+    }
+
     /// A wake-up on its way: the socket its answer comes on.
     #[table(name = "SendingTable", index = 13, db = "Session")]
     #[derive(
@@ -681,6 +736,8 @@ pub mod tables {
         #[primary_key]
         pub socket: i32,
         pub device: u64,
+        /// The key that signed it: its epoch in the vault.
+        pub epoch: u32,
     }
     impl Sending {
         #[secondary_key(1)]
@@ -809,6 +866,10 @@ pub mod service {
     const RETRY_MS: u64 = 60_000;
     const UNANSWERED_MOST_MS: u64 = 15 * wire::MINUTE_MS;
     const REFUSED_S: u64 = 60;
+    /// How long after the last wake-up that was not taken, for an
+    /// address that never took one, an account's count of them begins
+    /// again (`Unproven`).
+    const UNPROVEN_FORGET_MS: u64 = wire::HOUR_MS;
     /// How long a device is left alone after a push service did not take
     /// a wake-up from this node (401, 403).
     const DENIED_MS: u64 = 10 * RETRY_MS;
@@ -1456,9 +1517,35 @@ pub mod service {
     }
 
     /// Takes a device away with all that is its own: its apps, what waits
-    /// for it, what it said it has, what it was given.
-    fn remove_device(device: &Device) {
+    /// for it, what it said it has, what it was given. Inside a
+    /// subjective transaction.
+    ///
+    /// A WAKE-UP THAT IS ON ITS WAY FOR IT IS SETTLED HERE, as one that
+    /// did not leave: all it was charged is given back (each app's
+    /// count for the account, and the push service's minute and each
+    /// app's part of it), and the socket its answer would come on is
+    /// forgotten: an answer that comes after is nobody's. And where the
+    /// address never took a wake-up, it is counted for the account as
+    /// one that was not taken (`Unproven`): removing a device and
+    /// registering it again is no way to be tried sooner.
+    fn remove_device(device: &Device, now: u64, config: &Config) {
         let id = device.id;
+        let sendings = SendingTable::new();
+        let mine: Vec<Sending> = sendings
+            .get_index_by_device()
+            .range((id, i32::MIN)..=(id, i32::MAX))
+            .collect();
+        for sending in mine {
+            sendings.erase(&sending.socket);
+        }
+        if device.sending != 0 {
+            let mut gone = device.clone();
+            give_back(&mut gone, device.sending, true, config);
+            if device.taken_under.is_none() {
+                unproven_failed(device.account, now);
+            }
+            figures(now, |figures| figures.not_left += 1);
+        }
         let notices = NoticeTable::new();
         for notice in notices_of(id) {
             notices.erase(&notice.pk());
@@ -1527,6 +1614,71 @@ pub mod service {
         slots.put(&slot).unwrap();
     }
 
+    // ---- an account's addresses that never took a wake-up (`Unproven`) -----
+
+    /// When an address of `account` that never took a wake-up may be
+    /// sent to: not while the account is left alone after one that was
+    /// not taken, and not for a minute after one was decided whose
+    /// outcome is not in. 0: at any time.
+    fn unproven_until(account: AccountNumber) -> u64 {
+        let Some(row) = UnprovenTable::read().get_index_pk().get(&account) else {
+            return 0;
+        };
+        match row.trying {
+            0 => row.hold,
+            trying => row.hold.max(trying.saturating_add(RETRY_MS)),
+        }
+    }
+
+    /// A wake-up for such an address was decided. Inside a subjective
+    /// transaction.
+    fn unproven_tried(account: AccountNumber, now: u64) {
+        let table = UnprovenTable::new();
+        let mut row = table.get_index_pk().get(&account).unwrap_or(Unproven {
+            account,
+            ..Default::default()
+        });
+        row.trying = now;
+        table.put(&row).unwrap();
+    }
+
+    /// It was not taken: counted, and the account's addresses that
+    /// never took a wake-up are left alone a minute longer than after
+    /// the one before. Inside a subjective transaction.
+    fn unproven_failed(account: AccountNumber, now: u64) {
+        let table = UnprovenTable::new();
+        let mut row = table.get_index_pk().get(&account).unwrap_or(Unproven {
+            account,
+            ..Default::default()
+        });
+        if now >= row.at.saturating_add(UNPROVEN_FORGET_MS) {
+            row.failed = 0;
+        }
+        row.failed = row.failed.saturating_add(1);
+        row.at = now;
+        let wait = RETRY_MS.saturating_mul(u64::from(row.failed));
+        row.hold = now.saturating_add(wait.min(UNANSWERED_MOST_MS));
+        row.trying = 0;
+        table.put(&row).unwrap();
+    }
+
+    /// What became of it is in, and is nothing the account is counted
+    /// for: it was taken, or its push service refused for a time, or it
+    /// never left this service. (A row that says nothing any more
+    /// goes.) Inside a subjective transaction.
+    fn unproven_settled(account: AccountNumber, now: u64) {
+        let table = UnprovenTable::new();
+        let Some(mut row) = table.get_index_pk().get(&account) else {
+            return;
+        };
+        row.trying = 0;
+        if row.hold <= now && now >= row.at.saturating_add(UNPROVEN_FORGET_MS) {
+            table.erase(&account);
+        } else {
+            table.put(&row).unwrap();
+        }
+    }
+
     fn devices_of(account: AccountNumber) -> Vec<Device> {
         DeviceTable::read()
             .get_index_by_account()
@@ -1553,7 +1705,7 @@ pub mod service {
         let at = wire::Endpoint::parse(&device.endpoint)
             .and_then(|endpoint| Some((service_for(&endpoint, config).ok()?, endpoint)));
         let Some((name, endpoint)) = at else {
-            remove_device(&device);
+            remove_device(&device, now, config);
             return None;
         };
         // A WAKE-UP ON ITS WAY: the device is not looked at before what
@@ -1578,7 +1730,7 @@ pub mod service {
             for sending in mine {
                 sendings.erase(&sending.socket);
             }
-            settle(id, 0, None, now, config);
+            settle(id, 0, None, 0, now, config);
             device = devices.get_index_pk().get(&id)?;
         }
         if device.hold > now {
@@ -1672,6 +1824,19 @@ pub mod service {
             }
             Plan::Wake { apps, urgent } => (apps, urgent),
         };
+        // AN ADDRESS THAT NEVER TOOK A WAKE-UP WAITS WITH THE ACCOUNT'S
+        // OTHERS LIKE IT (`Unproven`): not while the account is left
+        // alone after one that was not taken, and one at a time.
+        let unproven = device.taken_under.is_none();
+        if unproven {
+            let until = unproven_until(device.account);
+            if until > now {
+                device.look = until;
+                devices.put(&device).unwrap();
+                return None;
+            }
+            unproven_tried(device.account, now);
+        }
         // Everything the device has goes with this wake-up.
         let notices = NoticeTable::new();
         for mut notice in rows.into_iter().filter(|notice| !notice.woken) {
@@ -1771,9 +1936,10 @@ pub mod service {
 
     /// A wake-up that was decided and never left this service (the vault
     /// did not sign it): what it was for waits again, all it was charged
-    /// is given back, and the device is not sent to before `until`.
-    /// Inside a subjective transaction.
-    fn unsent(id: u64, until: u64, config: &Config) {
+    /// is given back, and the device is not sent to for a minute. Inside
+    /// a subjective transaction.
+    fn unsent(id: u64, now: u64, config: &Config) {
+        let until = now + RETRY_MS;
         let devices = DeviceTable::new();
         let Some(mut device) = devices.get_index_pk().get(&id) else {
             return;
@@ -1789,17 +1955,28 @@ pub mod service {
         device.look = until;
         device.hold = until;
         devices.put(&device).unwrap();
+        if device.taken_under.is_none() {
+            unproven_settled(device.account, now);
+        }
     }
 
     /// What a push service said to a wake-up (`status`; 0: nothing came
-    /// back, or it never left), taken in. Inside a subjective transaction.
+    /// back, or it never left), taken in. `epoch` is the key that signed
+    /// it. Inside a subjective transaction.
     ///
     /// ONLY WHAT A PUSH SERVICE ANSWERED COUNTS TOWARD GIVING A DEVICE
     /// UP. A wake-up that no push service answered is the node's failure
     /// (it has no way out, a name does not resolve, a socket does not
     /// open, the call that was to send ended), however often and for
     /// however long.
-    fn settle(id: u64, status: u16, retry_after: Option<&str>, now: u64, config: &Config) {
+    fn settle(
+        id: u64,
+        status: u16,
+        retry_after: Option<&str>,
+        epoch: u32,
+        now: u64,
+        config: &Config,
+    ) {
         let limits = &config.limits;
         let devices = DeviceTable::new();
         let Some(mut device) = devices.get_index_pk().get(&id) else {
@@ -1811,6 +1988,16 @@ pub mod service {
         if status != 0 {
             device.unanswered = 0;
             device.never = ANSWERED_FOR;
+        }
+        // AN ADDRESS THAT NEVER TOOK A WAKE-UP: what became of this one
+        // is the account's to be counted for (`Unproven`), unless it
+        // was taken or the push service refused for a time.
+        let unproven = device.taken_under.is_none();
+        let account = device.account;
+        match status {
+            200..=299 | 429 | 500..=599 if unproven => unproven_settled(account, now),
+            _ if unproven => unproven_failed(account, now),
+            _ => {}
         }
         // Not woken after all: what it has waits again.
         let again = |device: &mut Device, at: u64| {
@@ -1849,13 +2036,14 @@ pub mod service {
             200..=299 => {
                 device.failed = 0;
                 device.charged.clear();
+                device.taken_under = Some(epoch);
                 rest(&mut device);
                 devices.put(&device).unwrap();
                 figures(now, |figures| figures.delivered += 1);
             }
             // The push service no longer knows the device: it is gone.
             404 | 410 => {
-                remove_device(&device);
+                remove_device(&device, now, config);
                 figures(now, |figures| figures.gone += 1);
             }
             // Asked to slow down, or the service is not well: obeyed for
@@ -1906,7 +2094,7 @@ pub mod service {
                 device.charged.clear();
                 figures(now, |figures| figures.failed += 1);
                 if device.failed >= limits.tries {
-                    remove_device(&device);
+                    remove_device(&device, now, config);
                 } else {
                     rest(&mut device);
                     devices.put(&device).unwrap();
@@ -1934,7 +2122,7 @@ pub mod service {
             // is given back, and the device is looked at again in a
             // minute.
             subjective_tx! {
-                unsent(wake.device, now + RETRY_MS, config);
+                unsent(wake.device, now, config);
                 figures(now, |figures| figures.locked += 1);
             }
             return;
@@ -1963,7 +2151,7 @@ pub mod service {
                     ttl: ttl.clone(),
                     urgency: urgency.to_string(),
                 }).unwrap();
-                settle(wake.device, test.status, retry_after.as_deref(), now, config);
+                settle(wake.device, test.status, retry_after.as_deref(), key.0, now, config);
             }
             return;
         }
@@ -1984,7 +2172,7 @@ pub mod service {
         let socket = XHttp::call().sendRequest(request, tls, None);
         subjective_tx! {
             XHttp::call().setCallback(socket, method!("onPush"), method!("onFail"));
-            SendingTable::new().put(&Sending { socket, device: wake.device }).unwrap();
+            SendingTable::new().put(&Sending { socket, device: wake.device, epoch: key.0 }).unwrap();
         }
     }
 
@@ -2441,7 +2629,7 @@ pub mod service {
             // this browser goes first, with all that was its own.
             let mine = match held {
                 Some(other) if other.account != account => {
-                    remove_device(&other);
+                    remove_device(&other, now, &config);
                     None
                 }
                 held => held,
@@ -2484,6 +2672,7 @@ pub mod service {
                             unanswered: 0,
                             charged: Vec::new(),
                             never: NEVER_ANSWERED,
+                            taken_under: None,
                         })
                         .unwrap();
                     state(|state| state.devices += 1);
@@ -3081,6 +3270,12 @@ pub mod service {
             let Ok(set) = serde_json::from_slice::<SetTest>(&request.body) else {
                 return bad(request, "status, retryAfter, skewMs");
             };
+            // (The key a wake-up the test writes down as on its way was
+            // signed with: the node's now.)
+            let epoch = match set.sending.is_some() {
+                true => wire::vault::key(&mut Node).map_or(0, |key| key.0),
+                false => 0,
+            };
             subjective_tx! {
                 let table = TestTable::new();
                 let mut row = table.get_index_pk().get(&()).unwrap_or_default();
@@ -3109,7 +3304,7 @@ pub mod service {
                 if let Some(device) = set.sending.as_ref().and_then(|plant| {
                     Some((plant.socket, wire::device_of_text(&plant.device)?))
                 }) {
-                    SendingTable::new().put(&Sending { socket: device.0, device: device.1 }).unwrap();
+                    SendingTable::new().put(&Sending { socket: device.0, device: device.1, epoch }).unwrap();
                 }
             }
             // (As many looks as are arranged for the devices that are
@@ -3155,6 +3350,7 @@ pub mod service {
                     "look": device.look, "tokens": device.bucket.tokens, "failed": device.failed,
                     "sending": device.sending, "hold": device.hold,
                     "unanswered": device.unanswered, "never": device.never == NEVER_ANSWERED,
+                    "takenUnder": device.taken_under,
                 })
             })
             .collect();
@@ -3184,6 +3380,12 @@ pub mod service {
                 "arranging": looks_row.calls,
                 // The wake-ups whose answers are awaited, by socket.
                 "sendings": SendingTable::read().get_index_pk().iter().take(1024).count(),
+                // What is kept for an account of its addresses that
+                // never took a wake-up.
+                "unproven": UnprovenTable::read().get_index_pk().iter().take(1024).map(|row| json!({
+                    "account": row.account.to_string(), "failed": row.failed,
+                    "at": row.at, "hold": row.hold, "trying": row.trying,
+                })).collect::<Vec<_>>(),
                 "outlet": outlet.map(|row| row.on),
             }),
         )
@@ -3703,7 +3905,7 @@ pub mod service {
             let table = SendingTable::new();
             if let Some(sending) = table.get_index_pk().get(&socket) {
                 table.erase(&socket);
-                settle(sending.device, status, retry_after.as_deref(), now, &config);
+                settle(sending.device, status, retry_after.as_deref(), sending.epoch, now, &config);
             }
         }
         // (A push service's answer is not a timer's call.)
@@ -3887,9 +4089,11 @@ pub mod service {
                 );
             };
             *somebody = true;
+            let now = now_ms();
+            let config = config();
             subjective_tx! {
                 if let Some(row) = DeviceTable::read().get_index_pk().get(&device.id) {
-                    remove_device(&row);
+                    remove_device(&row, now, &config);
                 }
             }
             return done(&request);
