@@ -18,7 +18,7 @@
 
 use ex_model::cover::Chase;
 use ex_model::fault::Faults;
-use ex_model::margin::{Debt, Position, KIND_MARGIN};
+use ex_model::margin::{placed_kind, Debt, Position};
 use ex_model::math::{ASK, BID};
 use ex_model::params::MarginParams;
 use ex_model::tape::Row;
@@ -902,7 +902,13 @@ pub struct MyOrder {
     pub s: u128,
     /// The level's `acc` when the order joined or was last paid.
     pub acc0: u128,
+    /// Its kind AS IT WAS PLACED (0 STANDARD, 1 POST_ONLY), and ...
     pub kind: u8,
+    /// ... whether it was placed from the person's margin account of its
+    /// market: the two an order's row says in one number, read back by the
+    /// model's `placed_kind` where the row's number arrives (the order's
+    /// event), and said apart by the read.
+    pub margin: bool,
     pub remaining: u64,
     /// What it can collect, which is what a claim PAYS it: ALONE in its generation, all the
     /// generation is due; sharing it, `floor(s * (acc - acc0) / 2^64)`, what it earned since it joined
@@ -915,10 +921,9 @@ impl MyOrder {
     pub fn claimable(&self) -> u64 {
         self.earned
     }
-    /// An order of the person's margin account of its market (its row's
-    /// kind is its kind and [`KIND_MARGIN`]).
+    /// An order of the person's margin account of its market.
     pub fn margin(&self) -> bool {
-        self.kind >= KIND_MARGIN
+        self.margin
     }
     fn at(&self) -> (u32, u8, u16, i8, u32) {
         (self.market, self.side, self.m, self.x, self.generation)
@@ -1081,6 +1086,8 @@ impl Mine {
                         }
                     }
                     None => {
+                        // The event has the row's number: the model reads it back.
+                        let (kind, margin) = placed_kind(*kind);
                         let mut new = MyOrder {
                             id: *order,
                             market: *market,
@@ -1090,7 +1097,8 @@ impl Mine {
                             generation: *generation,
                             s: *s,
                             acc0: *acc0,
-                            kind: *kind,
+                            kind,
+                            margin,
                             remaining: 0,
                             earned: 0,
                             open: true,

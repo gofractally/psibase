@@ -2813,3 +2813,40 @@ read's `cover`.
     view is told after a real reload of the subscription (the fold is
     held to a fresh read of the node by the plugin's own reader
     instead).
+
+### 22.7 The model's margin sums a caller uses (21 Dec)
+
+The covers model's `4c6b29f07b` (merged here) writes each rule a
+service calls as ONE function of `ex_model::margin`: `loan_units`,
+`paid_part`, `fetched`, `fetched_at`, `rate_periods`, `lent`,
+`placed_kind`. Ordered by the coordinator: where the plugin had its
+own copy of one of these sums it calls the model's function.
+
+- FOUND, ONE: an order's kind read back from its row's number (a
+  margin order's row says its kind two up). It was written three
+  times here (`query.rs` the kind's word, `picture.rs` whether the
+  order is of the margin account, the mock's read) and once the other
+  way (`wire.rs`: the read's two words made into the row's number).
+  NOW: `placed_kind` is called where the row's number arrives, the
+  order's event (`picture.rs`, `Mine::apply`), and in the mock's read
+  (`mock-backends/src/ex.rs`, `order`). The picture's order keeps the
+  two APART (`MyOrder.kind`: as placed; `MyOrder.margin`), as the read
+  says them, so nothing here makes a row's number any more and
+  `KIND_MARGIN` is named nowhere in the plugin or the mock.
+- NO COPY OF THE OTHER SIX. A quote before a press plays the model's
+  own run on the picture's rows (18.2), so a loan's units, what a loan
+  fetched or will fetch at an order's price, a payment's part of what
+  a position cost and the rate's periods are the model's lines by
+  construction; what the pool has lent is `Book::lent` (the preview's
+  pool row), which the model says keeps its form. The history's lines
+  are the exchange's transfers and events as they are (18.6): no sum.
+- NOTHING A VIEW IS TOLD CHANGED: `Order.kind` and `Order.mode` are
+  as they were.
+- GUARDED BY THE TESTS THAT WERE THERE
+  (`the_picture_folded_event_by_event_is_the_picture_a_reload_reads`,
+  `a_margin_order_borrows_at_its_posting_and_the_quote_says_so_before_the_press`),
+  red under each of five faults, one at a time: an order heard of by
+  its event taken for a spot order; such an order keeping its row's
+  number for its kind; the read's margin order taken for a spot order;
+  the mock saying every order's mode SPOT; the mock saying the kind by
+  the row's number.

@@ -223,10 +223,9 @@ fn point(p: &Point) -> PoolPoint {
     }
 }
 
-/// An order's kind, from its row's (a margin order's is its kind and
-/// `KIND_MARGIN`).
+/// An order's kind as it was placed, in the read's word.
 pub fn kind_word(kind: u8) -> &'static str {
-    match kind % ex_model::margin::KIND_MARGIN {
+    match kind {
         0 => "STANDARD",
         _ => "POST_ONLY",
     }
