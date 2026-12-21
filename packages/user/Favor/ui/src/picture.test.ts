@@ -2,7 +2,27 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { type Entry, type Tie, type Unit, KIND, amountOf, groupsOf, historyWith, hundredOf, marksOf, noTie, passingOf, percentOf, ppmTyped, tiesWith, told, unitOf } from "./picture";
+import {
+    type Entry,
+    type Tie,
+    type Unit,
+    KIND,
+    amountOf,
+    groupsOf,
+    hexOf,
+    historyWith,
+    hundredOf,
+    marksOf,
+    noTie,
+    passingOf,
+    percentOf,
+    ppmTyped,
+    ranOut,
+    secretTyped,
+    tiesWith,
+    told,
+    unitOf,
+} from "./picture";
 
 const USD: Unit = { code: 840, letters: "USD", name: "US Dollar", places: 2 };
 const PSI: Unit = { code: 1002, letters: "PSI", name: "Psi", places: 4 };
@@ -189,4 +209,31 @@ test("the entries about one person, and the invite marks the history bears out",
     // Who invited you stays so, whatever else is recorded with them.
     assert.equal(marksOf([entry(KIND.inviteShownByYou, { peer: "dan" }), entry(KIND.inviteShownToYou, { peer: "dan" })]).get("dan"), "invited-you");
     assert.equal(marksOf([entry(KIND.inviteShownToYou, { peer: "dan" }), entry(KIND.inviteShownByYou, { peer: "dan" })]).get("dan"), "invited-you");
+});
+
+// ---- the rest of the picture: requests ---------------------------------------------------------------------------
+
+test("a request ran out only where the chain's own time is past it (fault caught: one that runs out this very second said to have run out)", () => {
+    assert.equal(ranOut({ expiresAt: 1_800_000_000 }, 1_800_000_001), true);
+    // At its last moment it has not run out; before it, it has not.
+    assert.equal(ranOut({ expiresAt: 1_800_000_000 }, 1_800_000_000), false);
+    assert.equal(ranOut({ expiresAt: 1_800_000_000 }, 1_799_999_999), false);
+    // The chain's time is not known yet: nothing is said to have run out, however long ago it was.
+    assert.equal(ranOut({ expiresAt: 1 }, 0), false);
+});
+
+test("bytes are hex digits for a person, and a typed or pasted secret is its 32 bytes (fault caught: 63 digits taken; spaces inside taken)", () => {
+    const secret = Uint8Array.from({ length: 32 }, (_, at) => at * 8 + 3);
+    assert.equal(hexOf(secret), "030b131b232b333b434b535b636b737b838b939ba3abb3bbc3cbd3dbe3ebf3fb");
+    assert.equal(hexOf([0, 15, 16, 255]), "000f10ff");
+    assert.equal(hexOf([]), "");
+    assert.deepEqual(secretTyped(hexOf(secret)), secret);
+    // Either case, and spaces around it are dropped.
+    assert.deepEqual(secretTyped(`  ${hexOf(secret).toUpperCase()}\n`), secret);
+    assert.deepEqual(secretTyped("5E".repeat(32)), new Uint8Array(32).fill(0x5e));
+    // Nothing typed is no secret, and is not wrong.
+    assert.equal(secretTyped(""), null);
+    assert.equal(secretTyped("   "), null);
+    for (const not of ["5".repeat(63), "5".repeat(65), `${"5".repeat(31)} ${"5".repeat(32)}`, `0x${"5".repeat(62)}`, `+${"5".repeat(63)}`, "g".repeat(64), "é".repeat(32), "secret"])
+        assert.equal(secretTyped(not), "wrong", not);
 });

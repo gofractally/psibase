@@ -29,7 +29,7 @@ export type OnExtend = (asked: Extend) => Promise<unknown>;
 
 /** The names Profiles gave, by account; an account without one is `@account`. */
 export type Names = ReadonlyMap<string, string>;
-const nameOf = (names: Names | undefined, account: string) => names?.get(account) || `@${account}`;
+export const nameOf = (names: Names | undefined, account: string) => names?.get(account) || `@${account}`;
 
 /**
  * An "i": what a drawing means, for whoever asks. Pressed, the words stand under it; pressed again, they go.
@@ -79,7 +79,8 @@ function useAsking(ties: Tie[], onExtend: OnExtend) {
     };
 }
 
-const Refused = ({ text }: { text: string }) =>
+/** What the plugin refused, in its words, above what is drawn. */
+export const Refused = ({ text }: { text: string }) =>
     text ? (
         <p className="problem" role="alert" data-testid="drawn-problem">
             {text}

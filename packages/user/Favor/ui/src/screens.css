@@ -41,3 +41,41 @@
 .sheet .fd-move { margin: 0 0 14px; }
 .fs-way { margin: 0 0 14px; color: var(--dim); font-size: 0.9em; }
 .sheet .rows + .quiet { margin: -6px 0 14px; }
+
+/* ---- what a screen says besides its rows (states.tsx): not updating by itself, not known yet, nothing there, failed ---- */
+.fs-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 8px 8px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); }
+.fs-notice-words { font-weight: 600; }
+.fs-notice .btn { margin-left: auto; }
+/* The reason stands under the line, whatever is beside the "i". */
+.fs-notice .fs-i-text { order: 1; }
+.fs-failed { display: grid; gap: 10px; justify-items: start; }
+.fs-failed .problem { justify-self: stretch; margin: 0; }
+
+/* ---- the settings (settings.tsx) ---- */
+.fs-settings { display: grid; gap: 14px; }
+
+/* ---- choosing a unit (units.tsx): a field that filters, and the rows to pick from ---- */
+.fs-units { margin: 0 0 14px; }
+.fs-units .field { margin-bottom: 8px; }
+.fs-unit-chosen { margin-left: 8px; font-weight: 400; color: var(--dim); }
+.fs-unit-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 6px; }
+/* A row: as tall as any control (44 on a phone), the whole of it to press. */
+.fs-unit-row { display: flex; align-items: center; gap: 7px; min-width: 0; min-height: var(--control); padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); cursor: pointer; -webkit-user-select: none; user-select: none; }
+.fs-unit-row b { flex: none; font-size: 0.85em; font-weight: 700; letter-spacing: 0.06em; }
+.fs-unit-row span { min-width: 0; overflow: hidden; color: var(--dim); font-size: 0.85em; text-overflow: ellipsis; white-space: nowrap; }
+.fs-unit-row:hover { background: var(--soft); }
+.fs-unit-row[aria-selected="true"] { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
+.fs-unit-row[aria-selected="true"] span { color: inherit; opacity: 0.85; }
+/* The row the arrows are on, while the keyboard is in the field. */
+.fs-units:focus-within .fs-unit-row.fs-at { outline: 2px solid var(--accent); outline-offset: 1px; }
+.fs-units .quiet { margin: 6px 0 0; }
+
+/* ---- the requests (requests.tsx) ---- */
+.fs-requests { display: grid; gap: 14px; }
+.entry > .fs-confirm { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 10px 12px; border-radius: 10px; background: var(--soft); }
+.entry > .fs-secret { flex-basis: 100%; }
+.fs-secret { display: grid; gap: 8px; min-width: 0; }
+.sheet .fs-secret { margin: 0 0 14px; }
+.fs-secret-line { display: flex; align-items: flex-start; gap: 8px; }
+/* All 64 digits, wrapped and never cut; a press selects them all. (They wrap by the page's own rule for every long word: style.css, body.) */
+.fs-secret-text { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); font: 0.85em/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; -webkit-user-select: all; user-select: all; }
