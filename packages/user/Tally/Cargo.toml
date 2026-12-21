@@ -14,6 +14,8 @@ services = ["tally"]
 
 [package.metadata.psibase.dependencies]
 Accounts = "0.29.0"
+Aes = "0.29.0"
+Base64 = "0.29.0"
 Host = "0.29.0"
 HttpServer = "0.29.0"
 Invite = "0.29.0"
