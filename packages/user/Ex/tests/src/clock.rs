@@ -308,7 +308,7 @@ fn set_open_refusals_in_their_order_and_its_event(chain: Chain) -> Result<(), Er
         );
     }
     // A part this build does not have, alone or beside one it has.
-    for bits in [1, 4, 8, 16, 2 | 64, 1 << 31] {
+    for bits in [4, 8, 16, 2 | 64, 1 | 2 | 32, 1 << 31] {
         assert_eq!(
             b.set_open(EX, bits).refused.as_deref(),
             Some("not built"),
@@ -316,28 +316,44 @@ fn set_open_refusals_in_their_order_and_its_event(chain: Chain) -> Result<(), Er
         );
     }
     assert_eq!(b.config2(), None, "a refused setOpen wrote");
+    // Margin (1) needs the clock's part (2): alone it is `missing part`,
+    // and nothing is written.
+    assert_eq!(b.set_open(EX, 1).refused.as_deref(), Some("missing part"));
+    assert_eq!(b.config2(), None, "a refused setOpen wrote");
     // Nothing open is a value too: the event says what is open (nothing)
-    // and what this build has (the clock's part, 2), which are not the same.
+    // and what this build has (the clock's part and margin, 2 and 1),
+    // which are not the same.
     let done = b.set_open(EX, 0);
     assert_eq!(done.refused, None);
     assert_eq!(
         done.more,
-        [json!({ "name": "openChanged", "fields": [0, 2] })]
+        [json!({ "name": "openChanged", "fields": [0, 3] })]
     );
     let done = b.set_open(EX, 2);
     assert_eq!(done.refused, None);
     assert_eq!(
         done.more,
-        [json!({ "name": "openChanged", "fields": [2, 2] })]
+        [json!({ "name": "openChanged", "fields": [2, 3] })]
     );
     assert!(done.events.is_empty() && done.sent.is_empty());
     assert_eq!(b.config2().map(|c| c.open), Some(2));
     // The clock's part is never closed again; a part not built comes first.
     assert_eq!(b.set_open(EX, 0).refused.as_deref(), Some("missing part"));
-    assert_eq!(b.set_open(EX, 1).refused.as_deref(), Some("not built"));
+    assert_eq!(b.set_open(EX, 4).refused.as_deref(), Some("not built"));
+    // Margin in the clock's place closes the clock's part: `missing part`.
+    assert_eq!(b.set_open(EX, 1).refused.as_deref(), Some("missing part"));
     assert_eq!(b.config2().map(|c| c.open), Some(2));
     // Setting what is set is accepted, and said.
     assert_eq!(b.set_open(EX, 2).more.len(), 1);
+    // Margin beside the clock's part opens, and is never closed again.
+    let done = b.set_open(EX, 3);
+    assert_eq!(done.refused, None);
+    assert_eq!(
+        done.more,
+        [json!({ "name": "openChanged", "fields": [3, 3] })]
+    );
+    assert_eq!(b.set_open(EX, 2).refused.as_deref(), Some("missing part"));
+    assert_eq!(b.config2().map(|c| c.open), Some(3));
     Ok(())
 }
 

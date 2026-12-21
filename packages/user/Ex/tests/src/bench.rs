@@ -502,7 +502,7 @@ impl Bench {
             .unwrap_or(0)
     }
 
-    fn done(&mut self, trace: TransactionTrace, result: Value) -> Done {
+    pub fn done(&mut self, trace: TransactionTrace, result: Value) -> Done {
         self.last_ns = trace
             .action_traces
             .first()
@@ -726,7 +726,7 @@ impl Bench {
         let r = self.ex(sender).placeLimit(order);
         let result = r
             .get()
-            .map(|p: PlaceResult| json!({ "order": p.order, "base": p.base, "quote": p.quote, "fee": p.fee, "restsAt": p.restsAt.map(|g| json!({ "m": g.m, "x": g.x })), "rested": p.rested, "returned": p.returned }))
+            .map(|p: PlaceResult| json!({ "order": p.order, "base": p.base, "quote": p.quote, "fee": p.fee, "restsAt": p.restsAt.map(|g| json!({ "m": g.m, "x": g.x })), "rested": p.rested, "returned": p.returned, "borrowed": p.borrowed, "repaid": p.repaid }))
             .unwrap_or(Value::Null);
         self.done(r.trace, result)
     }
@@ -795,6 +795,8 @@ impl Bench {
                     "levels": t.levels,
                     "stopped": t.stopped,
                     "surcharge": t.surcharge,
+                    "borrowed": t.borrowed,
+                    "repaid": t.repaid,
                 })
             })
             .unwrap_or(Value::Null);
@@ -841,6 +843,23 @@ impl Bench {
             .get_index_pk()
             .get(&market)
             .map_or((0, 0), |r| (r.base, r.quote))
+    }
+
+    /// The kind an order's row keeps (a margin order's: its own and 2).
+    pub fn order_kind(&self, id: u64) -> Option<u8> {
+        self.chain
+            .open::<OrderRow, OrderTable>()
+            .get_index_pk()
+            .get(&id)
+            .map(|o| o.kind)
+    }
+
+    /// A token's debt in a market: its row, as it lies.
+    pub fn debt(&self, market: u32, token: u32) -> Option<DebtRow> {
+        self.chain
+            .open::<DebtRow, DebtTable>()
+            .get_index_pk()
+            .get(&(market, token))
     }
 
     /// A market's figures: its row, as it lies.
@@ -950,12 +969,29 @@ impl Bench {
                 self.at(m.quote, pool_row(EX, m.id)),
             );
             let (sx, sy) = self.pots(m.id);
-            if has_base != p.x + p.fx + sx || has_quote != p.y + p.fy + sy {
+            // Margin, part 2: less what the row has lent, which is the
+            // debt without the interest charged and the payments' rounding:
+            // `(sd - earned - residual) / 2^32`, a whole number of atoms.
+            let lent = |token: u32| {
+                self.debt(m.id, token).map_or(0, |d| {
+                    let out = d.sd as i128 - d.earned as i128 - d.residual as i128;
+                    if out & ((1 << 32) - 1) != 0 {
+                        panic!(
+                            "market {} token {token}: what is lent is no whole number of atoms",
+                            m.id
+                        );
+                    }
+                    out >> 32
+                })
+            };
+            let says = (
+                (p.x + p.fx + sx) as i128 - lent(m.base),
+                (p.y + p.fy + sy) as i128 - lent(m.quote),
+            );
+            if (has_base as i128, has_quote as i128) != says {
                 faults.push(format!(
                     "I1 market {}: POOL holds ({has_base}, {has_quote}), the figures say ({}, {})",
-                    m.id,
-                    p.x + p.fx + sx,
-                    p.y + p.fy + sy
+                    m.id, says.0, says.1
                 ));
             }
             // I3: PAID holds what is unclaimed, which is the sum of `due`.

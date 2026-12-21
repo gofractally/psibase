@@ -101,6 +101,34 @@ impl World for Reader {
         SurchargeTable::with_service(EX).get_index_pk().get(&market)
     }
     fn put_surcharge(&mut self, _: &SurchargeRow) {}
+    // Margin, part 2: the rows as they are; a dry run writes none.
+    fn position(&mut self, account: AccountNumber, market: u32) -> Option<PositionRow> {
+        PositionTable::with_service(EX)
+            .get_index_pk()
+            .get(&(account, market))
+    }
+    fn put_position(&mut self, _: &PositionRow) {}
+    fn del_position(&mut self, _: &PositionRow) {}
+    fn step(&mut self, market: u32, token: u32, step: i32) -> Option<StepRow> {
+        let key = ex::margin::step_key(step);
+        StepTable::with_service(EX)
+            .get_index_pk()
+            .get(&(market, token, key))
+    }
+    fn put_step(&mut self, _: &StepRow) {}
+    fn del_step(&mut self, _: &StepRow) {}
+    fn lowest_step(&mut self, market: u32, token: u32) -> Option<StepRow> {
+        StepTable::with_service(EX)
+            .get_index_pk()
+            .range((market, token, 0)..=(market, token, u32::MAX))
+            .next()
+    }
+    fn debt(&mut self, market: u32, token: u32) -> Option<DebtRow> {
+        DebtTable::with_service(EX)
+            .get_index_pk()
+            .get(&(market, token))
+    }
+    fn put_debt(&mut self, _: &DebtRow) {}
     fn market_of_pair(&mut self, lo: u32, hi: u32, fee_ppm: u32) -> bool {
         MarketTable::with_service(EX)
             .get_index::<(u32, u32, u32)>(1)

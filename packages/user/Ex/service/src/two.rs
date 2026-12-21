@@ -26,12 +26,14 @@ use ex_model::params as model;
 pub mod part {
     /// The clock's protections of a pool leg: the speed limit and the surcharge.
     pub const BAND: u32 = 2;
+    /// Margin, part 2: positions, steps and debts (`margin`).
+    pub const MARGIN: u32 = 1;
     /// The gradual pool exit.
     pub const QUEUE: u32 = 32;
     /// Never closed again once open.
-    pub const KEPT: u32 = BAND | QUEUE;
+    pub const KEPT: u32 = BAND | QUEUE | MARGIN;
     /// WHAT THIS BUILD CONTAINS. Any other bit is `not built`.
-    pub const BUILT: u32 = BAND;
+    pub const BUILT: u32 = BAND | MARGIN;
 }
 
 impl MarginParams {
@@ -215,18 +217,25 @@ fn step<W: World>(w: &mut W, p: &PoolRow, now: u32) -> R<Option<ClockRow>> {
 /// C1, THE CLOCK STEP of the market whose pool is `p`, at `now`: before
 /// anything else of an action that names the market. Event 8 where the
 /// clock moved. It sends no transfer.
-pub fn clock_step<W: World>(w: &mut W, p: &PoolRow, now: u32) -> R<()> {
-    if let Some(c) = step(w, p, now)? {
+pub fn clock_step<W: World>(w: &mut W, p: &PoolRow, now: u32) -> R<bool> {
+    let moved = step(w, p, now)?;
+    if let Some(c) = moved {
         w.emit(Event::ClockChanged(c));
     }
-    Ok(())
+    Ok(moved.is_some())
 }
 
 /// Rule 19: the clock step and nothing else.
 pub fn poke<W: World>(w: &mut W, market: u32) -> R<()> {
     let p = w.pool(market).ok_or(NO_MARKET)?;
     let now = w.now();
-    clock_step(w, &p, now)
+    if clock_step(w, &p, now)? {
+        // Margin, part 2: interest and the rate's periods (event 11).
+        if let Some(mut debts) = crate::margin::clock_rows(w, &p, now, true)? {
+            debts.write(w);
+        }
+    }
+    crate::margin::cover_check(w, market)
 }
 
 /// Rule 20.
@@ -239,6 +248,10 @@ pub fn set_open<W: World>(w: &mut W, bits: u32) -> R<()> {
     }
     let mut c = w.config2();
     if c.open & part::KEPT & !bits != 0 {
+        return Err("missing part");
+    }
+    // Margin needs the clock's protections.
+    if bits & part::MARGIN != 0 && bits & part::BAND == 0 {
         return Err("missing part");
     }
     c.open = bits;
@@ -269,10 +282,18 @@ pub fn set_params<W: World>(w: &mut W, market: u32, params: MarginParams) -> R<(
     // The clock step first, with the old figures; its event after 16.
     let now = w.now();
     let moved = step(w, &pool, now)?;
+    // Margin, part 2: the step's interest and rate, with the old figures too.
+    let debts = match moved {
+        Some(_) => crate::margin::clock_rows(w, &pool, now, true)?,
+        None => None,
+    };
     w.put_params(market, &params);
     w.emit(Event::ParamsChanged(market, params));
     if let Some(c) = moved {
         w.emit(Event::ClockChanged(c));
     }
-    Ok(())
+    if let Some(mut debts) = debts {
+        debts.write(w);
+    }
+    crate::margin::cover_check(w, market)
 }

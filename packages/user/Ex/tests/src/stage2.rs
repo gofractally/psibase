@@ -14,7 +14,7 @@
 //! TIME. The vector's second 0 is played at a whole day of the chain, so a
 //! whole sample of the vector (every 300 s) is one of the chain. A time the
 //! service says (`clockChanged.time`, `poolChanged.time`, `traded.time`,
-//! the clock's `time` in a query) is the chain's: the vector's plus that day.
+//! `debtChanged.rateTime` and `.time`, the clock's `time` in a query) is the chain's: the vector's plus that day.
 //!
 //! EVENTS are out when their block is over: they are compared block by
 //! block, in ORDER, against the expected events of the block's steps one
@@ -40,7 +40,10 @@ type R<T> = Result<T, String>;
 const DAY: u32 = 86_400;
 
 /// The actions of the parts this build has.
-const ACTIONS: [&str; 15] = [
+const ACTIONS: [&str; 18] = [
+    "toMargin",
+    "toSpot",
+    "withdrawMargin",
     "open",
     "createMarket",
     "enterPool",
@@ -62,10 +65,26 @@ fn steps(v: &Value) -> &[Value] {
     v["steps"].as_array().map_or(&[], |a| a.as_slice())
 }
 
+/// THE PARTS A VECTOR OPENS, AS THIS BUILD PLAYS IT. A margin vector opens
+/// the exit queue too (35), a part this build does not have. Where no step
+/// of it leaves a pool, the queue's bit is HELD TO THIS BUILD: the vector
+/// is played with the other parts open, and its test says so.
+fn open_here(v: &Value) -> u32 {
+    let open = v["config"].get("open").map_or(0, num) as u32;
+    let queue = two::part::QUEUE & !two::part::BUILT;
+    let margin = open & two::part::MARGIN != 0;
+    let leaves = steps(v).iter().any(|s| s["action"] == "exitPool");
+    if margin && !leaves {
+        open & !queue
+    } else {
+        open
+    }
+}
+
 /// Why this build does not play the vector; none: it plays it whole.
 pub fn not_played(v: &Value) -> Option<String> {
     let open = v["config"].get("open").map_or(0, num) as u32;
-    if open & !two::part::BUILT != 0 {
+    if open_here(v) & !two::part::BUILT != 0 {
         return Some(format!(
             "`config.open` is {open}: it opens a part this build does not have (built: {})",
             two::part::BUILT
@@ -160,6 +179,11 @@ fn as_written(run: &Run, e: &Value, day: u32, chain_block: u32, place: u32) -> V
         }
         "poolChanged" => back(&mut e["fields"][6]),
         "clockChanged" => back(&mut e["fields"][2]),
+        // The debt row's two times: `rateTime`, `time`.
+        "debtChanged" => {
+            back(&mut e["fields"][5]);
+            back(&mut e["fields"][6]);
+        }
         _ => {}
     }
     e
@@ -177,7 +201,11 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
             return Err(format!("setup: `config.params` is refused `{why}`"));
         }
     }
-    let open = vector["config"].get("open").map_or(0, num) as u32;
+    let stated = vector["config"].get("open").map_or(0, num) as u32;
+    let open = open_here(vector);
+    if open != stated {
+        println!("stage 2 vector: HELD TO THIS BUILD: `config.open` is {stated}, played with {open} (the exit queue is not built; no step of the vector leaves a pool)");
+    }
     if let Some(why) = run.b.set_open(EX, open).refused {
         return Err(format!("setup: setOpen({open}) is refused `{why}`"));
     }
@@ -257,6 +285,18 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
                 run.names.push((named, made));
             }
             let want = expect.get("result").ok_or(at("no `result` is stated"))?;
+            // A vector written before margin states neither `borrowed`
+            // nor `repaid`: mode 0 borrows nothing.
+            let mut done = done;
+            if want.is_object() && want.get("borrowed").is_none() {
+                if let Some(o) = done.result.as_object_mut() {
+                    for name in ["borrowed", "repaid"] {
+                        if o.remove(name).is_some_and(|s| num(&s) != 0) {
+                            return Err(at(&format!("`{name}`, and the vector states none")));
+                        }
+                    }
+                }
+            }
             if !same(want, &done.result) {
                 return Err(at(&format!("result {}, expected {want}", done.result)));
             }
@@ -379,6 +419,28 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
             );
             *built = json!(two::part::BUILT);
         }
+        // A margin order's kind. The model's vector writer names every
+        // kind but 0 `POST_ONLY`, so a STANDARD margin order (its row keeps
+        // 2) is written `POST_ONLY`; the query answers the kind as placed
+        // (the plugin's list, 18.4 line 7).
+        if let Some(edges) = want
+            .pointer_mut("/me/orders/edges")
+            .and_then(|e| e.as_array_mut())
+        {
+            for edge in edges {
+                let id = num(&edge["node"]["id"]);
+                if edge["node"]["kind"] == "POST_ONLY" && run.b.order_kind(id) == Some(2) {
+                    println!("stage 2 vector: HELD TO THIS BUILD: order {id} is a STANDARD margin order (its row's kind is 2); the vector's writer names it POST_ONLY");
+                    edge["node"]["kind"] = json!("STANDARD");
+                }
+            }
+        }
+        if let Some(said) = want.pointer_mut("/public/config/open") {
+            if num(said) as u32 != open {
+                println!("stage 2 vector: HELD TO THIS BUILD: `config.open` is {open} here, the vector says {said}");
+                *said = json!(open);
+            }
+        }
         // The clock's time is the chain's.
         if let Some(t) = got.pointer_mut("/public/market/clock/time") {
             let at = num(t);
@@ -403,7 +465,15 @@ fn file(name: &str) -> Value {
 
 /// THE VECTORS THIS BUILD PLAYS, by name: a file that is missing fails,
 /// and a file nobody listed must be one [`not_played`] refuses.
-const PLAYED: [&str; 27] = [
+const PLAYED: [&str; 35] = [
+    "margin-buy-borrows",
+    "margin-far-atom-ratio",
+    "margin-far-near-one",
+    "margin-interest-share",
+    "margin-loan-refusals",
+    "margin-order",
+    "margin-rate",
+    "margin-sell-borrows",
     "band-beyond-toward",
     "band-edge",
     "band-enter-and-order",

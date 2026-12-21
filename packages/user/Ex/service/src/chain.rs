@@ -160,6 +160,37 @@ impl World for OnChain {
     fn put_surcharge(&mut self, s: &SurchargeRow) {
         SurchargeTable::new().put(s).unwrap();
     }
+    fn position(&mut self, account: AccountNumber, market: u32) -> Option<PositionRow> {
+        PositionTable::new().get_index_pk().get(&(account, market))
+    }
+    fn put_position(&mut self, p: &PositionRow) {
+        PositionTable::new().put(p).unwrap();
+    }
+    fn del_position(&mut self, p: &PositionRow) {
+        PositionTable::new().remove(p);
+    }
+    fn step(&mut self, market: u32, token: u32, step: i32) -> Option<StepRow> {
+        let key = crate::margin::step_key(step);
+        StepTable::new().get_index_pk().get(&(market, token, key))
+    }
+    fn put_step(&mut self, s: &StepRow) {
+        StepTable::new().put(s).unwrap();
+    }
+    fn del_step(&mut self, s: &StepRow) {
+        StepTable::new().remove(s);
+    }
+    fn lowest_step(&mut self, market: u32, token: u32) -> Option<StepRow> {
+        StepTable::new()
+            .get_index_pk()
+            .range((market, token, 0)..=(market, token, u32::MAX))
+            .next()
+    }
+    fn debt(&mut self, market: u32, token: u32) -> Option<DebtRow> {
+        DebtTable::new().get_index_pk().get(&(market, token))
+    }
+    fn put_debt(&mut self, d: &DebtRow) {
+        DebtTable::new().put(d).unwrap();
+    }
     fn now(&self) -> u32 {
         // The block's header as `transact` gives it, of which one field
         // is read where it lies (as the token service does).
@@ -423,6 +454,44 @@ impl World for OnChain {
             Event::OpenChanged(open, built) => {
                 let e = ui::OpenChanged { open, built };
                 stream(&Audience::Public, ui::OPEN_CHANGED, &psio::to_pssz(&e));
+            }
+            Event::PositionChanged {
+                account,
+                market,
+                held,
+                pos,
+            } => {
+                let e = ui::PositionChanged {
+                    account,
+                    market,
+                    heldBase: held[0],
+                    heldQuote: held[1],
+                    token: pos.as_ref().map_or(0, |p| p.token),
+                    units: pos.as_ref().map_or(0, |p| p.units),
+                    step: pos.as_ref().map_or(0, |p| p.step),
+                    principal: pos.as_ref().map_or(0, |p| p.principal),
+                    cost: pos.as_ref().map_or(0, |p| p.cost),
+                };
+                stream(
+                    &Audience::of(&[account.value]),
+                    ui::POSITION_CHANGED,
+                    &psio::to_pssz(&e),
+                );
+            }
+            Event::DebtChanged(d) => {
+                let e = ui::DebtChanged {
+                    market: d.market,
+                    token: d.token,
+                    sd: d.sd,
+                    shares: d.shares,
+                    rate: d.rate,
+                    rateTime: d.rate_time,
+                    time: d.time,
+                    earned: d.earned,
+                    residual: d.residual,
+                    steps: d.steps,
+                };
+                stream(&Audience::Public, ui::DEBT_CHANGED, &psio::to_pssz(&e));
             }
             Event::Traded {
                 market,

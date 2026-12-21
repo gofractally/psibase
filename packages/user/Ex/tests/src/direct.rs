@@ -1044,3 +1044,40 @@ fn a_bid_that_earned_more_than_a_u64_since_it_joined_is_paid(chain: Chain) -> Re
     b.sound();
     Ok(())
 }
+
+/// MARGIN, PART 2: THE POOL'S ROW CANNOT PAY WHAT IT HAS LENT. A margin
+/// sale of base the seller's margin row does not hold borrows all it
+/// hands over from the pool's row. The pool's figures count that base
+/// still; its row holds it no more. A share-holder who then leaves with
+/// nearly all the shares asks the row for more base than it holds: the
+/// exit is refused `pool is lent out`, in `ex`'s own words and not the
+/// token service's. A tenth of the shares leaves as before.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_pool_does_not_pay_out_what_it_has_lent(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    b.set_open(EX, 3).ok();
+    let moved = b.ex(bob).toMargin(market, quote, 500_000_000).trace;
+    assert_eq!(moved.error_text(), None);
+    // Sells 10,000,000 base it does not hold: borrowed whole, fee included.
+    let sold = b.take(bob, market, 1, 1, 10_000_000, ratio(1, u64::MAX), 0);
+    assert_eq!(sold.refused, None);
+    assert_eq!(sold.u64("base"), 10_000_000);
+    assert_eq!(sold.u64("borrowed"), 10_000_000 + sold.u64("fee"));
+    b.sound();
+    let nothing = crate::Pair { base: 0, quote: 0 };
+    assert_eq!(
+        b.exit_pool(alice, market, 999_000_000, nothing)
+            .refused
+            .as_deref(),
+        Some("pool is lent out")
+    );
+    assert_eq!(
+        b.exit_pool(alice, market, 100_000_000, nothing).refused,
+        None
+    );
+    b.sound();
+    Ok(())
+}

@@ -18,6 +18,7 @@
 
 pub mod chain;
 pub mod index;
+pub mod margin;
 pub mod math;
 pub mod rules;
 #[cfg(test)]
@@ -164,6 +165,10 @@ pub struct TakeResult {
     pub stopped: u8,
     /// The part of `fee` booked to the surcharge pot.
     pub surcharge: u64,
+    /// Margin (mode 1): atoms of the token handed over that were borrowed.
+    pub borrowed: u64,
+    /// Margin (mode 1): atoms of the token owed that were paid back.
+    pub repaid: u64,
 }
 
 /// What `placeLimit` did. `order`: 0 when nothing rests. `rested` and
@@ -189,6 +194,10 @@ pub struct PlaceResult {
     pub restsAt: Option<Price>,
     pub rested: u64,
     pub returned: u64,
+    /// Margin (mode 1): atoms of the token handed over that were borrowed.
+    pub borrowed: u64,
+    /// Margin (mode 1): atoms of the token owed that were paid back.
+    pub repaid: u64,
 }
 
 /// What `cancelAll` did (rule 7b). `cancelled`: the orders it cancelled, at
@@ -307,12 +316,72 @@ pub mod ui {
     /// balance is the token service's to say, and the wallet's plugin says
     /// it live. The number is not given to another event.)
     pub const CONFIG_CHANGED: u8 = 6;
-    /// The protections' events. (10 to 15 are not sent by this build;
+    /// The protections' events. (12 to 15 are not sent by this build;
     /// their numbers are kept for them.)
     pub const CLOCK_CHANGED: u8 = 8;
     pub const SURCHARGE_CHANGED: u8 = 9;
+    /// Margin, part 2.
+    pub const POSITION_CHANGED: u8 = 10;
+    pub const DEBT_CHANGED: u8 = 11;
     pub const PARAMS_CHANGED: u8 = 16;
     pub const OPEN_CHANGED: u8 = 17;
+
+    /// 10, to the account only: the sender's margin rows of a market and
+    /// its position after an action that changed either. Absolute values.
+    /// `token` 0 with `units` 0: nothing is owed.
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct PositionChanged {
+        pub account: AccountNumber,
+        pub market: u32,
+        /// The margin rows after the action: base, quote.
+        pub heldBase: u64,
+        pub heldQuote: u64,
+        pub token: u32,
+        pub units: u128,
+        pub step: i32,
+        pub principal: u64,
+        pub cost: u64,
+    }
+
+    /// 11, to everybody: a token's debt in a market after an action that
+    /// changed it. The row whole, in its field order.
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct DebtChanged {
+        pub market: u32,
+        pub token: u32,
+        pub sd: u128,
+        pub shares: u128,
+        pub rate: u128,
+        pub rateTime: u32,
+        pub time: u32,
+        pub earned: u128,
+        pub residual: u128,
+        pub steps: u32,
+    }
 
     /// 8: a market's clock after the clock step that moved it (and at
     /// `createMarket`). The whole row: a picture replaces what it holds.
@@ -957,6 +1026,125 @@ pub mod tables {
         pub base: u64,
         pub quote: u64,
     }
+
+    /// MARGIN, PART 2. A PERSON'S POSITION in a market: ONE debt, in one
+    /// token. No row: nothing is owed. The collateral is not here: it is
+    /// in the person's own margin rows of the token service
+    /// (`{ex, person, 17, market}`), never pooled.
+    #[table(name = "PositionTable", index = 13)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct PositionRow {
+        pub account: AccountNumber,
+        pub market: u32,
+        /// The token owed (the market's base or its quote).
+        pub token: u32,
+        /// The step it is filed on. Never shown to anyone.
+        pub step: i32,
+        /// Its part of the token's debt: it owes
+        /// `ceil(units * Debt.sd / Debt.shares)`, atoms times 2^32.
+        pub units: u128,
+        /// Atoms of the token owed borrowed and not yet paid back.
+        pub principal: u64,
+        /// Atoms of the other token those were traded for.
+        pub cost: u64,
+    }
+    impl PositionRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u32) {
+            (self.account, self.market)
+        }
+    }
+
+    /// WHAT A STEP HOLDS: the positions filed on one step of the ladder,
+    /// of one token owed in one market. No row: nobody is filed there.
+    /// `rung` is the step moved up by the ladder's span
+    /// (`margin::step_key`), so the rows of a token lie lowest step first.
+    #[table(name = "StepTable", index = 14)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct StepRow {
+        pub market: u32,
+        pub token: u32,
+        pub rung: u32,
+        /// The units of the positions filed on it.
+        pub units: u128,
+        /// Their counted collateral, atoms of the other token.
+        pub locked: u64,
+        /// How many positions.
+        pub members: u32,
+        /// The step's own ratio over 2^112, in four 64-bit limbs, lowest
+        /// first; all 0 (always, in this part): the ladder's figure.
+        pub ratio: [u64; 4],
+    }
+    impl StepRow {
+        #[primary_key]
+        fn pk(&self) -> (u32, u32, u32) {
+            (self.market, self.token, self.rung)
+        }
+    }
+
+    /// A TOKEN'S DEBT in a market. Made with the market, or by the
+    /// market's first clock step with margin open.
+    #[table(name = "DebtTable", index = 15)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct DebtRow {
+        pub market: u32,
+        pub token: u32,
+        /// All that is owed, interest included: atoms times 2^32.
+        pub sd: u128,
+        /// The units of all positions.
+        pub shares: u128,
+        /// The stored rate, a second, times 2^64.
+        pub rate: u128,
+        /// Up to when the rate's periods are counted.
+        pub rate_time: u32,
+        /// Up to when interest is in `sd`.
+        pub time: u32,
+        /// Interest charged so far, atoms times 2^32: the pool's.
+        pub earned: u128,
+        /// What rounding payments up to whole atoms has left, times 2^32.
+        pub residual: u128,
+        /// The occupied steps.
+        pub steps: u32,
+    }
+    impl DebtRow {
+        #[primary_key]
+        fn pk(&self) -> (u32, u32) {
+            (self.market, self.token)
+        }
+    }
 }
 
 #[psibase::service(name = "ex", tables = "tables")]
@@ -1122,6 +1310,8 @@ pub mod service {
             restsAt: out.rests_at.map(|p| Price { m: p.m, x: p.x }),
             rested: out.rested,
             returned: out.returned,
+            borrowed: out.borrowed,
+            repaid: out.repaid,
         }
     }
 
@@ -1179,6 +1369,8 @@ pub mod service {
             levels: o.levels,
             stopped: o.stopped,
             surcharge: o.surcharge,
+            borrowed: o.borrowed,
+            repaid: o.repaid,
         }
     }
 
@@ -1216,22 +1408,42 @@ pub mod service {
         done(crate::two::set_params(&mut OnChain::new(), market, params))
     }
 
-    /// Rule 12: stage 2. The three shapes exist; all answer `margin not open`.
+    /// Rule 12, margin part 2: `amount` of one of the market's two tokens
+    /// from the sender's spot row into its margin row of the market. If
+    /// the token is the one it owes, it pays back.
     #[action]
-    #[allow(unused_variables)]
     fn toMargin(market: u32, token: u32, amount: u64) {
-        abort_message(rules::MARGIN)
+        done(crate::margin::moved(
+            &mut OnChain::new(),
+            crate::margin::Move::ToMargin,
+            market,
+            token,
+            amount,
+        ))
     }
 
+    /// From the sender's margin row of the market to its spot row; refused
+    /// `collateral in use` where what is left would not back what it owes.
     #[action]
-    #[allow(unused_variables)]
     fn toSpot(market: u32, token: u32, amount: u64) {
-        abort_message(rules::MARGIN)
+        done(crate::margin::moved(
+            &mut OnChain::new(),
+            crate::margin::Move::ToSpot,
+            market,
+            token,
+            amount,
+        ))
     }
 
+    /// From the sender's margin row of the market to its own balance.
     #[action]
-    #[allow(unused_variables)]
     fn withdrawMargin(market: u32, token: u32, amount: u64) {
-        abort_message(rules::MARGIN)
+        done(crate::margin::moved(
+            &mut OnChain::new(),
+            crate::margin::Move::Withdraw,
+            market,
+            token,
+            amount,
+        ))
     }
 }

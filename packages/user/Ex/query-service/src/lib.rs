@@ -239,9 +239,10 @@ mod service {
         }
     }
     fn kind_of(wire: u8) -> OrderKind {
+        // A margin order's kind is its own kind and 2.
         match wire {
-            0 => OrderKind::Standard,
-            1 => OrderKind::PostOnly,
+            0 | 2 => OrderKind::Standard,
+            1 | 3 => OrderKind::PostOnly,
             _ => OrderKind::Lend,
         }
     }

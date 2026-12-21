@@ -261,20 +261,16 @@ impl Run {
             "setMaxLevels" => b.set_max_levels(sender, arg(args, "n") as u32),
             "setMinTake" => b.set_min_take(sender, arg(args, "n")),
             "toMargin" | "toSpot" | "withdrawMargin" => {
-                let w = crate::Wrapper::push_from(&b.chain, sender);
                 let (m, t, a) = (arg(args, "market") as u32, tk("token"), arg(args, "amount"));
-                let r = match action {
-                    "toMargin" => w.toMargin(m, t, a),
-                    "toSpot" => w.toSpot(m, t, a),
-                    _ => w.withdrawMargin(m, t, a),
+                let trace = {
+                    let w = b.ex(sender);
+                    match action {
+                        "toMargin" => w.toMargin(m, t, a).trace,
+                        "toSpot" => w.toSpot(m, t, a).trace,
+                        _ => w.withdrawMargin(m, t, a).trace,
+                    }
                 };
-                Done {
-                    refused: r.trace.error_text(),
-                    result: Value::Null,
-                    sent: vec![],
-                    events: vec![],
-                    more: vec![],
-                }
+                b.done(trace, Value::Null)
             }
             // "reject": strangers' deposits into the sender's own balance fail.
             "tokens.setReject" => {
@@ -538,6 +534,17 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
                     o.remove("stopped");
                     if o.remove("surcharge").is_some_and(|s| num(&s) != 0) {
                         return Err(at("a surcharge, and the vector states none"));
+                    }
+                }
+            }
+            // A vector written before margin states neither `borrowed`
+            // nor `repaid`: mode 0 borrows nothing.
+            if want.is_object() && want.get("borrowed").is_none() {
+                if let Some(o) = done.result.as_object_mut() {
+                    for name in ["borrowed", "repaid"] {
+                        if o.remove(name).is_some_and(|s| num(&s) != 0) {
+                            return Err(at(&format!("`{name}`, and the vector states none")));
+                        }
                     }
                 }
             }

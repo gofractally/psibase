@@ -122,6 +122,9 @@ impl Leg {
             "enter" => "Pool entry",
             "exit" => "Pool exit",
             "dust" => "Rounding to the pool",
+            "move" => "Margin transfer",
+            "borrow" => "Margin borrow",
+            "repay" => "Margin repayment",
             _ => "",
         }
     }
@@ -160,6 +163,16 @@ pub enum Event {
     ParamsChanged(u32, crate::MarginParams),
     /// 17: the parts open, and the parts this build has.
     OpenChanged(u32, u32),
+    /// 10, to the account: its margin rows of a market (base, quote) and
+    /// its position (none: nothing is owed) after its action.
+    PositionChanged {
+        account: AccountNumber,
+        market: u32,
+        held: [u64; 2],
+        pos: Option<PositionRow>,
+    },
+    /// 11: a token's debt in a market, the row whole.
+    DebtChanged(DebtRow),
 }
 
 pub trait World {
@@ -193,6 +206,19 @@ pub trait World {
     /// A market's surcharge pots; none: both are 0.
     fn surcharge(&mut self, market: u32) -> Option<SurchargeRow>;
     fn put_surcharge(&mut self, s: &SurchargeRow);
+
+    // Margin, part 2 (`margin`).
+    fn position(&mut self, account: AccountNumber, market: u32) -> Option<PositionRow>;
+    fn put_position(&mut self, p: &PositionRow);
+    fn del_position(&mut self, p: &PositionRow);
+    fn step(&mut self, market: u32, token: u32, step: i32) -> Option<StepRow>;
+    fn put_step(&mut self, s: &StepRow);
+    fn del_step(&mut self, s: &StepRow);
+    /// The lowest occupied step of a token owed in a market: the first
+    /// row of the table's own key from (market, token).
+    fn lowest_step(&mut self, market: u32, token: u32) -> Option<StepRow>;
+    fn debt(&mut self, market: u32, token: u32) -> Option<DebtRow>;
+    fn put_debt(&mut self, d: &DebtRow);
 
     fn head(&mut self, market: u32, side: u8, rank: u32) -> Option<LevelRow>;
     fn put_head(&mut self, h: &LevelRow);
@@ -266,7 +292,7 @@ fn amount(v: u128) -> R<u64> {
 }
 
 /// One transfer by `ex`. A transfer of nothing is not made.
-fn send<W: World>(
+pub(crate) fn send<W: World>(
     w: &mut W,
     token: u32,
     from: &Address,
@@ -283,7 +309,7 @@ fn send<W: World>(
 /// RULE S1, THE ONE DEBIT OF A SPOT ROW. `ex` takes funds out of
 /// SPOT(owner) only inside an action whose sender is `owner`. No other
 /// function of this build names a spot row as `from`.
-fn debit_spot<W: World>(
+pub(crate) fn debit_spot<W: World>(
     w: &mut W,
     owner: AccountNumber,
     token: u32,
@@ -496,7 +522,12 @@ pub fn create_market<W: World>(
         }),
         ..pool_record(&p, now)
     });
-    w.emit(Event::PoolChanged(p, now));
+    w.emit(Event::PoolChanged(p.clone(), now));
+    // Margin, part 2: the two tokens' debt rows are made with the market
+    // (event 11 after the pool's).
+    if let Some(mut debts) = crate::margin::clock_rows(w, &p, now, false)? {
+        debts.write(w);
+    }
     Ok(id)
 }
 
@@ -544,6 +575,9 @@ pub struct TakeOut {
     pub levels: u32,
     pub stopped: u8,
     pub surcharge: u64,
+    /// Margin: what the take borrowed and what it paid back.
+    pub borrowed: u64,
+    pub repaid: u64,
 }
 
 /// PART 1'S PROTECTIONS as they stand for an action's pool legs: the slow
@@ -580,6 +614,9 @@ pub struct PlaceOut {
     pub rested: u64,
     pub returned: u64,
     pub levels: u32,
+    /// Margin: what the order borrowed and what it paid back.
+    pub borrowed: u64,
+    pub repaid: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -672,9 +709,9 @@ pub fn order_pays(o: &OrderRow, g: &GenRow) -> R<(u64, u64)> {
 /// the action is done, with its events and the PAID check.
 pub struct Act<'a, W: World> {
     pub w: &'a mut W,
-    ex: AccountNumber,
-    sender: AccountNumber,
-    now: u32,
+    pub(crate) ex: AccountNumber,
+    pub(crate) sender: AccountNumber,
+    pub(crate) now: u32,
     pub m: MarketRow,
     pub p: PoolRow,
     before: PoolRow,
@@ -707,6 +744,12 @@ pub struct Act<'a, W: World> {
     pooled: (u64, u64),
     /// Without funds, PAID check or transfers: the query's "what would it do".
     pub dry: bool,
+    /// Margin, part 2: whether the part is open; the market's two debt
+    /// rows once the action has them in hand; the sender's own margin
+    /// action's notes.
+    pub(crate) margin_open: bool,
+    pub(crate) debts: Option<crate::margin::Debts>,
+    pub(crate) mg: Option<crate::margin::Notes>,
 }
 
 impl<'a, W: World> Act<'a, W> {
@@ -716,6 +759,7 @@ impl<'a, W: World> Act<'a, W> {
         let config = w.config();
         let (max_levels, min_take) = (config.max_levels, config.min_take);
         let s = crate::two::pot_of(w, market);
+        let margin_open = crate::two::is_open(w, crate::two::part::MARGIN);
         Ok(Act {
             ex: w.ex(),
             sender: w.sender(),
@@ -738,6 +782,9 @@ impl<'a, W: World> Act<'a, W> {
             paid: (0, 0),
             pooled: (0, 0),
             dry: false,
+            margin_open,
+            debts: None,
+            mg: None,
         })
     }
 
@@ -748,7 +795,70 @@ impl<'a, W: World> Act<'a, W> {
     /// C1: the market's clock step, from the pool as the action found it.
     /// The first thing of an action that names the market.
     pub fn clock_step(&mut self) -> R<()> {
-        crate::two::clock_step(self.w, &self.p, self.now)
+        if crate::two::clock_step(self.w, &self.p, self.now)? {
+            // Margin, part 2: interest and the rate's periods, from the
+            // pool as the step found it.
+            self.margin_clock()?;
+        }
+        Ok(())
+    }
+
+    /// The row the sender's action pays from: its margin row of the
+    /// market in a margin action, else its spot row.
+    fn debit_me(&mut self, token: u32, to: &Address, amount: u64, terms: u8, leg: &Leg) -> R<()> {
+        if self.margin_mode() {
+            if self.w.sender() != self.sender {
+                return Err("fault: margin");
+            }
+            let from = self.margin_at();
+            send(self.w, token, &from, to, amount, terms, leg);
+            Ok(())
+        } else {
+            debit_spot(self.w, self.sender, token, to, amount, terms, leg)
+        }
+    }
+
+    /// The row the sender's action is paid into.
+    fn pay_me(&mut self, token: u32, from: &Address, amount: u64, leg: &Leg) {
+        if self.margin_mode() {
+            let to = self.margin_at();
+            send(
+                self.w,
+                token,
+                from,
+                &to,
+                amount,
+                crate::margin::TERMS_MARGIN,
+                leg,
+            );
+        } else {
+            pay_person(self.w, token, from, self.sender, amount, leg);
+        }
+    }
+
+    /// What an order is paid goes to its owner's spot row; a margin
+    /// order's to its owner's margin row of the market.
+    fn pay_owner(&mut self, o: &OrderRow, token: u32, from: &Address, amount: u64, leg: &Leg) {
+        if o.kind >= crate::margin::KIND_ORDER {
+            let to = crate::margin::margin_row(self.ex, o.owner, self.m.id);
+            send(
+                self.w,
+                token,
+                from,
+                &to,
+                amount,
+                crate::margin::TERMS_MARGIN,
+                leg,
+            );
+        } else {
+            pay_person(self.w, token, from, o.owner, amount, leg);
+        }
+    }
+
+    /// The pool's rows and the interest charged so far: a share's worth.
+    fn totals(&self, earned: (u64, u64)) -> (u128, u128) {
+        let (rx, ry) = pool_totals(&self.p, &self.s);
+        (rx + earned.0 as u128, ry + earned.1 as u128)
     }
 
     /// The protections of this action's pool legs; none: bit 2 is closed.
@@ -987,6 +1097,8 @@ impl<'a, W: World> Act<'a, W> {
             self.w.put_surcharge(&self.s);
             self.w.emit(Event::SurchargeChanged(self.s));
         }
+        // Event 11 stands after 1 and 9.
+        self.debts_done();
         for g in core::mem::take(&mut self.levels) {
             self.w.emit(Event::LevelChanged(g));
         }
@@ -1066,6 +1178,10 @@ impl<'a, W: World> Act<'a, W> {
             }
             self.w.index(r);
         }
+        // Event 10 stands after 3.
+        if !self.dry {
+            self.position_done();
+        }
         if self.paid_touched && !self.dry {
             // E4: PAID holds exactly what is unclaimed, or the action is refused.
             let at = self.paid_at();
@@ -1074,6 +1190,10 @@ impl<'a, W: World> Act<'a, W> {
             {
                 return Err("fault: paid");
             }
+        }
+        // Margin, until part 3: a step past its line is a cover due.
+        if self.margin_open && !self.dry {
+            crate::margin::cover_check(self.w, self.m.id)?;
         }
         Ok(())
     }
@@ -1403,11 +1523,9 @@ impl<'a, W: World> Act<'a, W> {
         let book = if buy { ASK } else { BID };
         for (rank, out) in &l.fills {
             let from = self.level(book, *rank);
-            pay_person(
-                self.w,
+            self.pay_me(
                 gets,
                 &from,
-                self.sender,
                 *out,
                 &Leg {
                     w: "fill",
@@ -1418,15 +1536,7 @@ impl<'a, W: World> Act<'a, W> {
         }
         let pay = Leg { w: "pay", ..leg };
         let (paid, pool) = (self.paid_at(), self.pool_at());
-        debit_spot(
-            self.w,
-            self.sender,
-            pays,
-            &paid,
-            l.level_pay,
-            TERMS_PAID,
-            &pay,
-        )?;
+        self.debit_me(pays, &paid, l.level_pay, TERMS_PAID, &pay)?;
         if l.level_pay != 0 {
             self.paid_touched = true;
         }
@@ -1435,9 +1545,7 @@ impl<'a, W: World> Act<'a, W> {
         } else {
             (add(l.pool_base, l.fee)?, l.pool_quote)
         };
-        debit_spot(
-            self.w,
-            self.sender,
+        self.debit_me(
             pays,
             &pool,
             to_pool,
@@ -1447,14 +1555,8 @@ impl<'a, W: World> Act<'a, W> {
                 ..pay
             },
         )?;
-        pay_person(
-            self.w,
-            gets,
-            &pool,
-            self.sender,
-            from_pool,
-            &Leg { w: "fill", ..leg },
-        );
+        self.pool_pays(gets, from_pool)?;
+        self.pay_me(gets, &pool, from_pool, &Leg { w: "fill", ..leg });
         Ok(())
     }
 
@@ -1487,7 +1589,11 @@ impl<'a, W: World> Act<'a, W> {
         let l = self.legs(buy, amount, limit)?;
         let cost = Self::cost(buy, &l);
         let pays = if buy { self.m.quote } else { self.m.base };
-        self.need_sum(pays, cost)?;
+        // A margin take borrows what its row lacks: the loan's own tests bound it.
+        let margin = self.margin_mode();
+        if !margin {
+            self.need_sum(pays, cost)?;
+        }
         if l.base < at_least {
             return Err("filled too little");
         }
@@ -1506,10 +1612,25 @@ impl<'a, W: World> Act<'a, W> {
             return Err(TOO_SMALL);
         }
         if !self.dry {
+            // Margin: what the margin row lacks of what it hands over is
+            // lent first; after the trade the loan's books, the payment,
+            // the filing and the tests.
+            let lent = if margin {
+                self.margin_fund(pays, cost)?
+            } else {
+                0
+            };
             self.settle_legs(buy, &l, 0)?;
+            if margin {
+                let got = if buy { l.base } else { l.quote };
+                self.margin_traded(pays, lent, cost, got)?;
+            }
         }
         self.traded(side, &l);
+        let (borrowed, repaid) = self.lent();
         Ok(TakeOut {
+            borrowed,
+            repaid,
             base: l.base,
             quote: l.quote,
             fee: l.fee,
@@ -1642,15 +1763,7 @@ impl<'a, W: World> Act<'a, W> {
                 ..Default::default()
             };
             let (to, token) = (self.level(r.side, rank), self.offered(r.side));
-            debit_spot(
-                self.w,
-                self.sender,
-                token,
-                &to,
-                r.offered,
-                TERMS_LEVEL,
-                &leg,
-            )?;
+            self.debit_me(token, &to, r.offered, TERMS_LEVEL, &leg)?;
         }
         self.orders.push((order, true));
         Ok(id)
@@ -1672,6 +1785,10 @@ impl<'a, W: World> Act<'a, W> {
             return Err(TOO_SMALL);
         }
         let pays = if buy { self.m.quote } else { self.m.base };
+        // A margin order's row says so in its kind, and it borrows what
+        // its margin row lacks when it is posted.
+        let margin = self.margin_mode();
+        let kind = o.kind + if margin { crate::margin::KIND_ORDER } else { 0 };
         if o.kind == 1 {
             // Post only: it rests at `g` or is refused.
             let offered = if buy {
@@ -1679,13 +1796,25 @@ impl<'a, W: World> Act<'a, W> {
             } else {
                 o.amount
             };
-            self.need(pays, offered)?;
+            if !margin {
+                self.need(pays, offered)?;
+            }
             let plan = self.plan(o.side, g, o.amount)?;
-            let id = self.rest(plan, o.kind)?;
+            let lent = match margin {
+                true => Some(self.margin_rest(buy, pays, (0, 0), offered, g)?),
+                false => None,
+            };
+            let id = self.rest(plan, kind)?;
+            if let Some(lent) = lent {
+                self.margin_posted(pays, lent)?;
+            }
+            let (borrowed, repaid) = self.lent();
             return Ok(PlaceOut {
                 order: id,
                 rests_at: Some(g),
                 rested: o.amount,
+                borrowed,
+                repaid,
                 ..Default::default()
             });
         }
@@ -1703,7 +1832,19 @@ impl<'a, W: World> Act<'a, W> {
             return Err(NOTHING);
         }
         let cost = Self::cost(buy, &l) + plan.as_ref().map_or(0, |p| p.offered) as u128;
-        self.need_sum(pays, cost)?;
+        if !margin {
+            self.need_sum(pays, cost)?;
+        }
+        // Margin: the loan for the part that trades and for the part that
+        // rests is taken now, when the order is posted.
+        let lent = match margin {
+            true => {
+                let got = if buy { l.base } else { l.quote };
+                let rests = plan.as_ref().map_or(0, |p| p.offered);
+                Some(self.margin_rest(buy, pays, (Self::cost(buy, &l), got), rests, g)?)
+            }
+            false => None,
+        };
         // The order's number is known before the legs are sent: their
         // data names it.
         let next = if plan.is_some() {
@@ -1726,10 +1867,14 @@ impl<'a, W: World> Act<'a, W> {
             out.rested = plan.base;
             out.returned = 0;
             out.rests_at = Some(g);
-            out.order = self.rest(plan, o.kind)?;
+            out.order = self.rest(plan, kind)?;
             self.line_order = out.order;
         }
         self.traded(o.side, &l);
+        if let Some(lent) = lent {
+            self.margin_posted(pays, lent)?;
+        }
+        (out.borrowed, out.repaid) = self.lent();
         Ok(out)
     }
 
@@ -1752,10 +1897,10 @@ impl<'a, W: World> Act<'a, W> {
             ..Default::default()
         };
         let (from, token) = (self.level(o.side, o.rank), self.offered(o.side));
-        pay_person(self.w, token, &from, o.owner, left, &leg);
+        self.pay_owner(&o, token, &from, left, &leg);
         if claimable != 0 {
             let (from, token) = (self.paid_at(), self.proceeds(o.side));
-            pay_person(self.w, token, &from, o.owner, claimable, &leg);
+            self.pay_owner(&o, token, &from, claimable, &leg);
             g.due -= claimable;
             *self.unclaimed(o.side) -= claimable;
             self.paid_touched = true;
@@ -1770,6 +1915,24 @@ impl<'a, W: World> Act<'a, W> {
     /// Rules 7 and 8 after `no order` and `not owner`.
     /// `claim`: false for `cancel`.
     pub fn cancel_or_claim(&mut self, id: u64, claim: bool) -> R<()> {
+        // The sender's own margin order: its market's clock step and its
+        // position off its step first; after it what it brought pays back
+        // and the position is filed again.
+        let margin = self
+            .w
+            .order(id)
+            .is_some_and(|o| o.kind >= crate::margin::KIND_ORDER && o.owner == self.sender);
+        if margin {
+            self.margin_enter()?;
+        }
+        self.settle_order(id, claim)?;
+        if margin {
+            self.margin_end()?;
+        }
+        Ok(())
+    }
+
+    fn settle_order(&mut self, id: u64, claim: bool) -> R<()> {
         let Some(mut o) = self.w.order(id) else {
             return Err("no order");
         };
@@ -1794,7 +1957,7 @@ impl<'a, W: World> Act<'a, W> {
         };
         if claimable != 0 {
             let (from, token) = (self.paid_at(), self.proceeds(o.side));
-            pay_person(self.w, token, &from, o.owner, claimable, &leg);
+            self.pay_owner(&o, token, &from, claimable, &leg);
             g.due -= claimable;
             *self.unclaimed(o.side) -= claimable;
             self.paid_touched = true;
@@ -1821,7 +1984,7 @@ impl<'a, W: World> Act<'a, W> {
         // A closed generation: what is left of the order is paid too and
         // the order is gone.
         let (from, token) = (self.level(o.side, o.rank), self.offered(o.side));
-        pay_person(self.w, token, &from, o.owner, left, &leg);
+        self.pay_owner(&o, token, &from, left, &leg);
         g.r -= left;
         g.n -= 1;
         self.w.del_order(&o);
@@ -1849,13 +2012,21 @@ impl<'a, W: World> Act<'a, W> {
         let mut done = 0usize;
         // An examined order the limit left unjudged.
         let mut left = false;
+        let mut margin = false;
         for o in mine {
             if done >= math::CANCEL_ALL_MAX {
                 left = true;
                 break;
             }
+            if o.kind >= crate::margin::KIND_ORDER {
+                self.margin_enter()?;
+                margin = true;
+            }
             self.remove(o)?;
             done += 1;
+        }
+        if margin {
+            self.margin_end()?;
         }
         let more = beyond || left;
         if done == 0 && !more {
@@ -1885,7 +2056,11 @@ impl<'a, W: World> Act<'a, W> {
         let mut last_level: Option<Price> = None;
         let mut deliveries: Vec<(u32, u64)> = Vec::new();
         let (mut levels, mut passed) = (0u32, 0u32);
-        let (rx, ry) = pool_totals(&self.p, &self.s);
+        // Margin, part 2: the interest charged so far is the pool's,
+        // outside the curve; a share's worth counts it as it counts the fee
+        // pot, and the entrant pays for its part of it into the pot.
+        let earned = self.earned();
+        let (rx, ry) = self.totals(earned);
         let selling = match math::cmp_mul(a, ry, b, rx) {
             Ordering::Greater => Some(true),
             Ordering::Less => Some(false),
@@ -1904,7 +2079,7 @@ impl<'a, W: World> Act<'a, W> {
                     out.whole = false;
                     break;
                 }
-                let (rx, ry) = pool_totals(&self.p, &self.s);
+                let (rx, ry) = self.totals(earned);
                 // 1. In proportion: done.
                 let excess = if selling {
                     math::cmp_mul(a, ry, b, rx)
@@ -2133,14 +2308,24 @@ impl<'a, W: World> Act<'a, W> {
                 math::mul_div_ceil64(sy, sh, t),
             )
         };
+        // The interest charged so far: once, paid into the fee pot.
+        let interest = |sh: u64| {
+            (
+                math::mul_div_ceil64(earned.0, sh, t),
+                math::mul_div_ceil64(earned.1, sh, t),
+            )
+        };
         let sh = math::largest(u64::MAX - t, |sh| {
             let (dx, dfx, dy, dfy, dsx, dsy) = price(sh);
-            dx + dfx + dsx <= a && dy + dfy + dsy <= b
+            let (dex, dey) = interest(sh);
+            dx + dfx + dsx + dex <= a && dy + dfy + dsy + dey <= b
         });
         if sh == 0 || sh < at_least {
             return Err("too few shares");
         }
         let (dx, dfx, dy, dfy, dsx, dsy) = price(sh);
+        let (dex, dey) = interest(sh);
+        let (dfx, dfy) = (dfx + dex, dfy + dey);
         self.p.x = add(x, amount(dx)?)?;
         self.p.fx = add(fx, amount(dfx)?)?;
         self.p.y = add(y, amount(dy)?)?;
@@ -2258,14 +2443,9 @@ impl<'a, W: World> Act<'a, W> {
                     &leg,
                 )?;
             } else {
-                pay_person(
-                    self.w,
-                    token,
-                    &pool,
-                    self.sender,
-                    amount(gets - gives)?,
-                    &leg,
-                );
+                let out = amount(gets - gives)?;
+                self.pool_pays(token, out)?;
+                pay_person(self.w, token, &pool, self.sender, out, &leg);
             }
         }
         self.w.mint(self.m.share_token, sh);
@@ -2342,6 +2522,8 @@ impl<'a, W: World> Act<'a, W> {
         )?;
         self.w.burn(self.m.share_token, shares);
         let pool = self.pool_at();
+        self.pool_pays(self.m.base, gets.0)?;
+        self.pool_pays(self.m.quote, gets.1)?;
         pay_person(self.w, self.m.base, &pool, self.sender, gets.0, &leg);
         pay_person(self.w, self.m.quote, &pool, self.sender, gets.1, &leg);
         // The leaver's own line: what the shares were paid.
@@ -2389,8 +2571,17 @@ pub fn pool_totals(p: &PoolRow, s: &SurchargeRow) -> (u128, u128) {
 /// conversion leg: they are in proportion, or the other token is over by
 /// less than one atom, and rule 4 converts whole atoms and never past the
 /// proportion.
-pub fn proportion(m: &MarketRow, p: &PoolRow, s: &SurchargeRow, token: u32, amount: u64) -> R<u64> {
+pub fn proportion(
+    m: &MarketRow,
+    p: &PoolRow,
+    s: &SurchargeRow,
+    earned: (u64, u64),
+    token: u32,
+    amount: u64,
+) -> R<u64> {
     let (rx, ry) = pool_totals(p, s);
+    // Margin, part 2: with the interest charged so far.
+    let (rx, ry) = (rx + earned.0 as u128, ry + earned.1 as u128);
     let (of_token, of_other) = if token == m.base {
         (rx, ry)
     } else if token == m.quote {
@@ -2414,7 +2605,8 @@ pub fn in_proportion<W: World>(w: &mut W, market: u32, token: u32, amount: u64) 
     let m = w.market(market).ok_or(NO_MARKET)?;
     let p = w.pool(market).ok_or(NO_MARKET)?;
     let s = crate::two::pot_of(w, market);
-    proportion(&m, &p, &s, token, amount)
+    let earned = crate::margin::earned_of(w, &m);
+    proportion(&m, &p, &s, earned, token, amount)
 }
 
 /// Rule 4c: rule 4's entry of `amount` of `token` and of rule 4b's figure
@@ -2435,7 +2627,8 @@ pub fn enter_in_proportion<W: World>(
     // What the action does first of its own, so that the figure is taken
     // after it: its clock step.
     act.clock_step()?;
-    let other = proportion(&act.m, &act.p, &act.s, token, amount)?;
+    let earned = act.earned();
+    let other = proportion(&act.m, &act.p, &act.s, earned, token, amount)?;
     if other > at_most {
         return Err(TOO_MUCH);
     }
@@ -2492,7 +2685,12 @@ pub fn place_checks(o: &OrderIn) -> R<()> {
 pub fn place_limit<W: World>(w: &mut W, o: &OrderIn) -> R<PlaceOut> {
     let mut act = Act::new(w, o.market)?;
     act.clock_step()?;
-    place_checks(o)?;
+    // Margin (mode 1) where the part is open; any other mode but 0 is
+    // `margin not open`, as before.
+    if o.mode != 0 {
+        act.margin_begin(o.mode)?;
+    }
+    place_checks(&OrderIn { mode: 0, ..*o })?;
     let out = act.place(o)?;
     act.done()?;
     Ok(out)
@@ -2527,7 +2725,10 @@ pub fn take<W: World>(
 ) -> R<TakeOut> {
     let mut act = Act::new(w, market)?;
     act.clock_step()?;
-    take_checks(mode, side, amount, worst)?;
+    if mode != 0 {
+        act.margin_begin(mode)?;
+    }
+    take_checks(0, side, amount, worst)?;
     let out = act.take(side, amount, worst, at_least)?;
     act.done()?;
     Ok(out)
@@ -2591,7 +2792,7 @@ mod tests {
         fn set_accepted(&mut self, _: u32, _: u32) { unimplemented!() }
         fn share_of(&mut self, _: u32) -> u32 { unimplemented!() }
         fn next_seq(&mut self) -> u64 { unimplemented!() }
-        fn config2(&mut self) -> Config2Row { unimplemented!() }
+        fn config2(&mut self) -> Config2Row { crate::two::config2_default() }
         fn put_config2(&mut self, _: &Config2Row) { unimplemented!() }
         fn params(&mut self, _: u32) -> Option<crate::MarginParams> { unimplemented!() }
         fn put_params(&mut self, _: u32, _: &crate::MarginParams) { unimplemented!() }
@@ -2599,6 +2800,15 @@ mod tests {
         fn put_clock(&mut self, _: &ClockRow) { unimplemented!() }
         fn surcharge(&mut self, _: u32) -> Option<SurchargeRow> { None }
         fn put_surcharge(&mut self, _: &SurchargeRow) { unimplemented!() }
+        fn position(&mut self, _: AccountNumber, _: u32) -> Option<PositionRow> { unimplemented!() }
+        fn put_position(&mut self, _: &PositionRow) { unimplemented!() }
+        fn del_position(&mut self, _: &PositionRow) { unimplemented!() }
+        fn step(&mut self, _: u32, _: u32, _: i32) -> Option<StepRow> { unimplemented!() }
+        fn put_step(&mut self, _: &StepRow) { unimplemented!() }
+        fn del_step(&mut self, _: &StepRow) { unimplemented!() }
+        fn lowest_step(&mut self, _: u32, _: u32) -> Option<StepRow> { unimplemented!() }
+        fn debt(&mut self, _: u32, _: u32) -> Option<DebtRow> { unimplemented!() }
+        fn put_debt(&mut self, _: &DebtRow) { unimplemented!() }
         fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { unimplemented!() }
         fn put_head(&mut self, _: &LevelRow) { unimplemented!() }
         fn del_head(&mut self, _: u32, _: u8, _: u32) { unimplemented!() }

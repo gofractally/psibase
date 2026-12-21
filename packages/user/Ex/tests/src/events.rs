@@ -187,6 +187,40 @@ pub fn taken(chain: &Chain) -> Vec<Value> {
                     vec![json!(e.market), s(e.base), s(e.quote)],
                 )
             }
+            ui::POSITION_CHANGED => {
+                let e: ui::PositionChanged = psio::from_pssz(data).unwrap();
+                (
+                    "positionChanged",
+                    vec![
+                        json!(e.account.to_string()),
+                        json!(e.market),
+                        json!([s(e.heldBase), s(e.heldQuote)]),
+                        json!(e.token),
+                        s(e.units),
+                        json!(e.step),
+                        s(e.principal),
+                        s(e.cost),
+                    ],
+                )
+            }
+            ui::DEBT_CHANGED => {
+                let e: ui::DebtChanged = psio::from_pssz(data).unwrap();
+                (
+                    "debtChanged",
+                    vec![
+                        json!(e.market),
+                        json!(e.token),
+                        s(e.sd),
+                        s(e.shares),
+                        s(e.rate),
+                        json!(e.rateTime),
+                        json!(e.time),
+                        s(e.earned),
+                        s(e.residual),
+                        json!(e.steps),
+                    ],
+                )
+            }
             ui::PARAMS_CHANGED => {
                 let e: ui::ParamsChanged = psio::from_pssz(data).unwrap();
                 (

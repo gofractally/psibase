@@ -95,6 +95,15 @@ impl World for Asked {
     fn put_clock(&mut self, _: &ClockRow) { self.say("WRITES clock") }
     fn surcharge(&mut self, market: u32) -> Option<SurchargeRow> { self.say(&format!("surcharge {market}")); None }
     fn put_surcharge(&mut self, _: &SurchargeRow) { self.say("WRITES surcharge") }
+    fn position(&mut self, _: AccountNumber, _: u32) -> Option<PositionRow> { self.say("position"); None }
+    fn put_position(&mut self, _: &PositionRow) { self.say("WRITES position") }
+    fn del_position(&mut self, _: &PositionRow) { self.say("WRITES position") }
+    fn step(&mut self, _: u32, _: u32, _: i32) -> Option<StepRow> { self.say("step"); None }
+    fn put_step(&mut self, _: &StepRow) { self.say("WRITES step") }
+    fn del_step(&mut self, _: &StepRow) { self.say("WRITES step") }
+    fn lowest_step(&mut self, _: u32, _: u32) -> Option<StepRow> { self.say("lowest step"); None }
+    fn debt(&mut self, market: u32, token: u32) -> Option<DebtRow> { self.say(&format!("debt {market} {token}")); None }
+    fn put_debt(&mut self, _: &DebtRow) { self.say("WRITES debt") }
     fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { self.say("head"); None }
     fn put_head(&mut self, _: &LevelRow) { self.say("WRITES head") }
     fn del_head(&mut self, _: u32, _: u8, _: u32) { self.say("WRITES head") }
@@ -192,6 +201,8 @@ fn the_read_asks_for_the_market_and_its_pool_and_nothing_else() {
             format!("market {market}"),
             format!("pool {market}"),
             format!("surcharge {market}"),
+            // Whether margin is open: closed, no debt row is asked for.
+            "config2".to_string(),
         ]
     };
     let cases: [(u32, u32, u64, rules::R<u64>); 18] = [
@@ -334,7 +345,7 @@ fn the_service_answers_what_the_model_answers() {
                     .filter_map(|a| u64::try_from(a).ok()),
             );
             for amount in amounts {
-                let service = rules::proportion(&market, &pool, &pots, token, amount);
+                let service = rules::proportion(&market, &pool, &pots, (0, 0), token, amount);
                 let at = format!("inProportion of {amount} of token {token} in {pool:?}");
                 assert_eq!(
                     service.map_err(str::to_string),
@@ -995,6 +1006,15 @@ impl World for Mem {
     fn put_clock(&mut self, c: &ClockRow) { self.clock = c.clone() }
     fn surcharge(&mut self, _: u32) -> Option<SurchargeRow> { None }
     fn put_surcharge(&mut self, _: &SurchargeRow) { self.not("put_surcharge") }
+    fn position(&mut self, _: AccountNumber, _: u32) -> Option<PositionRow> { self.not("position") }
+    fn put_position(&mut self, _: &PositionRow) { self.not("put_position") }
+    fn del_position(&mut self, _: &PositionRow) { self.not("del_position") }
+    fn step(&mut self, _: u32, _: u32, _: i32) -> Option<StepRow> { self.not("step") }
+    fn put_step(&mut self, _: &StepRow) { self.not("put_step") }
+    fn del_step(&mut self, _: &StepRow) { self.not("del_step") }
+    fn lowest_step(&mut self, _: u32, _: u32) -> Option<StepRow> { self.not("lowest_step") }
+    fn debt(&mut self, _: u32, _: u32) -> Option<DebtRow> { self.not("debt") }
+    fn put_debt(&mut self, _: &DebtRow) { self.not("put_debt") }
     fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { self.not("head") }
     fn put_head(&mut self, _: &LevelRow) { self.not("put_head") }
     fn del_head(&mut self, _: u32, _: u8, _: u32) { self.not("del_head") }
