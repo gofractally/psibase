@@ -2971,3 +2971,35 @@ fn a_kept_page_of_the_tape_that_is_no_answer_any_more_is_dropped_and_asked_again
         );
     }
 }
+
+/// "THE NODE HAS NONE OLDER" IS SAID ANEW WHEN A RELOAD REPLACES THE TAPE.
+/// A market opened with fewer rows than a page has none older at the node,
+/// and the node is not asked. That was said of THAT tape: after a reload
+/// puts the newest 100 in its place, the rows under them are the node's to
+/// give.
+///
+/// The device opens the market with five rows on its tape. It then hears
+/// nothing (its subscription is lost) while more rows than a page are
+/// made. The person refreshes: the newest 100 take the tape's place. The
+/// page under the oldest of them is the older rows, as the exchange's
+/// events say them. For a person signed in under a name the coding holds
+/// and under one it does not.
+#[test]
+fn none_older_is_said_anew_when_a_reload_replaces_the_tape() {
+    for user in ["alice", HASHED] {
+        let mut host = play_world();
+        small_trades(&mut host, 5);
+        host.sign_in(user);
+        let tape = host.open(TAPE);
+        host.latest(&tape);
+        host.end_subscriptions("lost");
+        small_trades(&mut host, 130);
+        host.view("refresh", psio::to_pssz(&())).unwrap();
+        let chains = chains_tape(&host.chain);
+        assert_eq!(
+            tape_said(&host.now(&older(chains[99].0))),
+            chains[100..],
+            "{user}: the rows under the newest 100 are asked of the node"
+        );
+    }
+}

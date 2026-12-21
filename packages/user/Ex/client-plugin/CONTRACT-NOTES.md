@@ -2768,11 +2768,10 @@ read's `cover`.
      is dropped and asked of the node again, once. (Still no second
      way of reading: the earlier form is not read, it is replaced.)
   2. NOT OF THIS STEP, found by its tests: "the node has none older"
-     (`Reached.trades`) is set where a market is opened with fewer
-     than 100 rows and is not cleared when a later reload puts the
-     newest 100 in the tape's place; rows the node still has under
-     them are then not asked for. Not changed here; said to the
-     coordinator.
+     (`Reached.trades`) was set where a market is opened with fewer
+     than 100 rows and was not cleared when a later reload put the
+     newest 100 in the tape's place; rows the node still had under
+     them were then not asked for. MENDED, 22.9.
   3. THE JOIN WITH THE REAL SERVICES (`tests/`, not run): the read's
      text now asks `cover`, event 13's bytes end with `seq`, and a
      trade's `seq` after a cover in its block is one more: it is red
@@ -2930,3 +2929,30 @@ Ordered by the coordinator, on limit 1 of 22.6.
   function is the tape's; no test puts back an earlier form of a
   candle's or a point's page); a kept ROW the library cannot unpack
   (it fails the read, as before).
+
+### 22.9 "None older" is said anew when a reload replaces the tape (21 Dec)
+
+Ordered by the coordinator, on limit 2 of 22.6.
+
+- WHAT. A market opened with fewer rows than a page has none older at
+  the node, and the node is not asked for a page under them. That was
+  said of the tape that answer made. WHEN A RELOAD PUTS ANOTHER TAPE IN
+  ITS PLACE, IT IS SAID ANEW by that answer: fewer than 100 rows, none
+  older; a whole page, the node may have older rows, and a page under
+  the oldest held is asked of it again.
+- WHERE. `lib.rs`, `take`, at the open market's answer: the market is
+  put into or taken out of `Reached.trades` by that answer's own
+  tape. Cost: one key of a set.
+- TEST (`client-plugin/tests/margin.rs`,
+  `none_older_is_said_anew_when_a_reload_replaces_the_tape`; for a
+  person signed in under a name the coding holds and under one it does
+  not): the device opens the market with five rows on its tape, hears
+  nothing while more rows than a page are made (its subscription is
+  lost), and the person refreshes; the page under the oldest of the
+  newest 100 is the older rows as the exchange's events say them. Red
+  under each of two faults: none older, once said of a market,
+  standing after the reload; the reload saying anew of another market.
+- FOUND, NOT CHANGED, the same in the two series: `Reached.candles` and
+  `Reached.points` are set where a series is read with fewer than 500
+  rows and are not taken out when a later read of the same series (a
+  reload makes one) gives a whole page. Said to the coordinator.

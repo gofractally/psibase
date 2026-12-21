@@ -494,9 +494,13 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
             Part::Base => w.picture.base = Some(wire::base(answer, update.block)?),
             Part::Open(market) => match wire::open(answer, update.block)? {
                 Some(open) => {
-                    // Fewer trades than a page: the node has none older.
+                    // WHETHER THE NODE HAS OLDER ROWS is said by the answer that makes the tape, each time:
+                    // fewer trades than a page, none older; a whole page, it may have. (What was said of the
+                    // tape this one takes the place of was said of that one.)
                     if open.tape.len() < 100 {
                         w.reached.trades.insert(*market);
+                    } else {
+                        w.reached.trades.remove(market);
                     }
                     opened(w, *market, open);
                 }
