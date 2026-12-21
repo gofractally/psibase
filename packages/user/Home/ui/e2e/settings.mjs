@@ -10,12 +10,21 @@
 //   5. a reload on a section returns to that section; an address of a section that does not exist shows General;
 //   6. narrow: the section's row back shows the list; the browser's Back does the same; Back again leaves Settings.
 //      Wide: Back leaves Settings;
-//   7. IN A ROLE (a shared account the walk makes on the chain, with the person a member): "Settings" is that role's
-//      own page, the person's sections are not there, and what is set there is kept apart from the person's own.
+//   7a. the person ACCEPTS AN INVITATION to a shared account. The walk makes the account on the chain in step 1: an
+//      account of the walk's own makes it (auth-multi::newAccount), is its one member and invites the person. Nobody
+//      is made a member by somebody else (MultiAuth service/src/lib.rs), so the person accepts as a person does: the
+//      account menu's "＋ New shared account", the invitation there, ONE press of "Accept": one transaction, no
+//      passkey prompt (the walks' own way of it: MultiAuth ui/e2e/accept-invite.mjs);
+//   7b. IN THAT ROLE: "Settings" is that role's own page, the person's sections are not there, and what is set there
+//      is kept apart from the person's own.
 //
 // One engine and ONE SIZE a run (VIEW); with no VIEW, both sizes one after the other. Presses are made where the
 // thing is drawn: one that is not in the window, or that something is drawn over, or (narrow) that is smaller than
 // 44 by 44, is a RED. WebKit is Playwright's WebKit with a software passkey (Vault e2e/soft-passkey.mjs): NOT Safari.
+//
+// A CHAIN MADE FOR TESTING: the walk makes an account of its own with no key (`psibase create -i`: the chain has
+// auth-any) and sends as it and as the first producer through the node's own socket, unsigned. A node in production
+// mode has neither, and this walk's first step ends there.
 //
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> PSIBASE=<the psibase command line> CHAIN_DIR=<the chain's
 //   directory: its socket and psi-token> [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>]
@@ -33,6 +42,8 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
+import { isHashed, kindOf } from "../../../Tokens/ui/e2e/names.mjs";
+import { acceptInvitation } from "../../../../system/MultiAuth/ui/e2e/accept-invite.mjs";
 import { chainTool } from "./chain-tool.mjs";
 
 const port = process.argv[2];
@@ -63,7 +74,16 @@ const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
 const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
 // (Free names: four characters or more, with a digit.)
 const NAME = `s${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
-const TEAM = `tm${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
+// (THE SHARED ACCOUNT IS MADE BY ITS SERVICE, auth-multi::newAccount: the accounts service takes from a service only a
+// name of eight characters or more whose number reads back as the name, and about half the names of this shape are
+// stored hashed instead (Tokens ui/e2e/names.mjs). Drawn until one is of the readable kind.)
+const TEAM = (() => {
+    for (let i = 0; i < 10000; i++) {
+        const name = `tm${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
+        if (!isHashed(name)) return name;
+    }
+    throw new Error("no readable name was found under tm in 10000 tries");
+})();
 const MATE = `mt${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
 const tag = `[${ENGINE} ${VIEW}]`;
 const { P, fuel } = chainTool({ cli: process.env.PSIBASE, chainDir: process.env.CHAIN_DIR, host });
@@ -281,18 +301,15 @@ await step(`1. ${NAME} signs up by the host's invitation and is in Home`, async 
     page = home;
     if (invite !== home) await invite.close().catch(() => {});
     opened = undefined;
-    // THE SHARED ACCOUNT of step 7, made now on the chain (its own socket lets a walk act as an account of the walk's):
-    // the person and one other are its members. Nothing of it is pressed here.
+    // THE SHARED ACCOUNT of steps 7a and 7b, made now on the chain (its own socket lets a walk act as an account of the
+    // walk's): MATE, an account of the walk's own, makes it and is its one member, and the person is INVITED. They are
+    // no member until they accept, which only they can do: step 7a. Nothing of it is pressed here.
+    // (Fuel: MATE pays for what it sends; the shared account is given it as it was before.)
     P(["create", "-i", MATE]);
-    P(["create", "-i", TEAM]);
+    fuel(MATE);
+    P(["push", "-"], JSON.stringify([{ sender: MATE, service: "auth-multi", method: "newAccount", data: { name: TEAM, needed: 1, control: 1, invited: [{ person: NAME, level: 3 }] } }]));
     fuel(TEAM);
-    const member = (account) => ({ account, key: null, level: 3, label: "" });
-    P(["push", "-"], JSON.stringify([
-        { sender: TEAM, service: "auth-multi", method: "setRecord", data: { account: TEAM, members: [member(NAME), member(MATE)], needed: 1, control: 1, public: false, lifetime: 604800 } },
-        { sender: TEAM, service: "accounts", method: "setAuthServ", data: { authService: "auth-multi" } },
-    ]));
-    P(["push", "-"], JSON.stringify([{ sender: "prod", service: "auth-multi", method: "refresh", data: { account: TEAM } }]));
-    return `in Home as ${NAME}; the shared account ${TEAM} is on the chain`;
+    return `in Home: ${kindOf(NAME)}; ${MATE} made the shared account ${TEAM} on the chain and invited ${NAME}`;
 });
 
 // ------------------------------------------------------------------ 2: from the menu
@@ -463,8 +480,19 @@ await step(NARROW ? "6. narrow: the list, a section, the row back; the browser's
     return `left to ${out.hash}`;
 });
 
-// ------------------------------------------------------------------ 7: in a role
-await step(`7. as a member of ${TEAM}: "Settings" is that role's own page, the person's sections are not there, and Light set there leaves the person's Dark as it was`, async () => {
+// ------------------------------------------------------------------ 7a: the invitation, accepted as a person does
+await step(`7a. ${NAME} was invited to ${TEAM} and accepts on the page the account's menu offers, "＋ New shared account": ONE press of "Accept", one transaction, no passkey prompt`, async () => {
+    await openMe();
+    const got = await acceptInvitation({ tag, presses: 0 }, page, TEAM, { prompts: async () => soft.asked.length });
+    // (What the walks' library called a red at its presses is this walk's red; and a phone's finger, as at every press here.)
+    reds.push(...got.reds);
+    if (NARROW) for (const one of got.pressed) if (one.width < 43.5 || one.height < 43.5) red(`SMALLER THAN 44x44 at ${VIEW}: ${one.what}: "${one.label}" is ${Math.round(one.width)}x${Math.round(one.height)}`);
+    await shot("accepted");
+    return got.said;
+});
+
+// ------------------------------------------------------------------ 7b: in a role
+await step(`7b. as a member of ${TEAM}: "Settings" is that role's own page, the person's sections are not there, and Light set there leaves the person's Dark as it was`, async () => {
     await openMe();
     await press(page, `#panel-me [data-role-enter="${TEAM}"]`, "the account's menu, the shared accounts");
     await until(`in the role ${TEAM}`, async () => (await homeState()).role.join() === TEAM);
