@@ -71,7 +71,19 @@ export function App() {
     // every market in which they owe or hold (the Positions tab). Asked where `features.margin` is on.
     const marginSide = useLive(`mside:${id}`, features.margin && id !== null ? () => hooks.margin_market(id) : null) ?? null;
     const account = useLive(`macct:${who}:${id}`, user && features.margin && id !== null && marginSide?.open ? () => hooks.positions(id) : null) ?? [];
-    const positions = useLive(`mpos:${who}`, user && features.margin ? () => hooks.positions(null) : null) ?? [];
+    const everywhere = useLive(`mpos:${who}`, user && features.margin ? () => hooks.positions(null) : null);
+    // ONE ANSWER FOR THE MARKET SHOWN. The form's lines and the Positions pane's row of this market are drawn from the
+    // same answer, the market's own account (`account`): one drawing changes both. The list of every market says the
+    // other markets' rows, and this market's only where its own account has no row (it is not asked, or could not be
+    // read). A row the list does not have yet stands where the list will have it (by the market's number).
+    const own = account.find((p) => p.market === id);
+    const positions = useMemo(() => {
+        const list = everywhere ?? [];
+        if (!own) return list;
+        if (list.some((p) => p.market === own.market)) return list.map((p) => (p.market === own.market ? own : p));
+        const next = list.findIndex((p) => p.market > own.market);
+        return next < 0 ? [...list, own] : [...list.slice(0, next), own, ...list.slice(next)];
+    }, [own, everywhere]);
     // (the mock-up's alone: lending, and the margin screens of the design before)
     const extras = useLive(`extras:${who}`, user && (stage2 || features.order_loan) ? () => hooks.order_extras : null) ?? [];
     const marginBalances = useLive(`mbal:${who}:${id}`, user && stage2 && id !== null ? () => hooks.margin_balances(id) : null) ?? [];
@@ -224,7 +236,7 @@ export function App() {
                 <Trades market={market} />
                 {features.margin && mode === "MARGIN" ? (
                     <MarginForm
-                        market={market} book={book} position={account.find((p) => p.market === market.id)} margin={marginSide} orders={orders} setMode={setMode}
+                        market={market} book={book} position={own} margin={marginSide} orders={orders} setMode={setMode}
                         picked={picked} onPending={onPending} onPlaced={(rested) => { if (rested) setAtab("orders"); }} open={setMsheet}
                     />
                 ) : (

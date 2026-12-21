@@ -1164,3 +1164,86 @@ describe("what the plugin has no answer for is not on a network's page", () => {
         expect(rates!.quote!.rate_ppm).not.toBe(rates!.base!.rate_ppm);
     });
 });
+
+/**
+ * ONE DRAWING. The form's Borrowed and Collateral and the Positions pane's row of the market shown are drawn from ONE
+ * answer, the market's own account: a single answer changes both. (On a node the list of every market says the same a
+ * few milliseconds later, in another answer: the pane said "No open position" beside the form's new loan meanwhile.)
+ */
+describe("the market shown: the form's lines and the Positions row are of one answer", () => {
+    /** The page with a network's flags over the mock-up's long; from then on the test says each of the two queries' answers itself. */
+    async function pageOver() {
+        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=positions");
+        vi.resetModules();
+        const { hooks } = await import("#hooks");
+        hooks.features = (handler) => (handler(LIVE), () => undefined);
+        let own: Position[] = [], listed: Position[] = [], second: Market | null = null; // prettier-ignore
+        hooks.positions(1)((v) => (own = v))();
+        hooks.positions(null)((v) => (listed = v))();
+        hooks.market(2)((v) => (second = v))();
+        const one = new Set<(v: Position[]) => void>(), all = new Set<(v: Position[]) => void>(); // prettier-ignore
+        hooks.positions = (market) => (handler) => {
+            const to = market === null ? all : one;
+            to.add(handler);
+            handler(market === null ? listed : own);
+            return () => void to.delete(handler);
+        };
+        const { App } = await import("./app");
+        document.body.innerHTML = '<div id="root"></div>';
+        root = createRoot(document.getElementById("root")!);
+        await act(async () => root!.render(<App />));
+        for (let i = 0; i < 100 && !document.querySelector("#positions .pm"); i++) await settle();
+        return {
+            row: own[0], listed, second: second!,
+            /** The market's own account says this, and nothing else is said. */
+            one: (rows: Position[]) => act(async () => ((own = rows), one.forEach((h) => h(rows)))),
+            /** The list of every market says this, and nothing else is said. */
+            all: (rows: Position[]) => act(async () => ((listed = rows), all.forEach((h) => h(rows)))),
+        }; // prettier-ignore
+    }
+    /** The first figure a text says. */
+    const figure = (said: string | null) => /[\d,]*\.?\d+/.exec(said ?? "")?.[0] ?? null;
+    const drawn = () => ({
+        form: [figure(text("#mowed")), text("#mcoll")],
+        rows: [...document.querySelectorAll("#positions .pm")].map((pm) => pm.textContent),
+        row: [figure(text("#positions [data-borrowed] [data-owed]")), text("#positions [data-coll]")],
+        none: !!document.querySelector("#nopos"),
+        count: text("#n-pos"),
+    });
+
+    it("one answer of the market's own account changes the form's Borrowed and Collateral and the Positions row together: a position closed, one opened, one that grew; what the list of every market says of that market, before or after, changes nothing; the other markets' rows are the list's, in the list's order", async () => {
+        const at = await pageOver();
+        const first = drawn();
+        expect([first.rows.length, first.none, first.count, first.form[0] !== null, first.form[0] === first.row[0], first.form[1] === first.row[1]]).toEqual([1, false, "1", true, true, true]);
+        // CLOSED: the market's own answer says nothing is owed (the list of every market has not said so yet)
+        await at.one([{ ...at.row, held: { base: 0n, quote: at.row.held.quote + 77_770_000n }, owes: null }]);
+        const closed = drawn();
+        expect([closed.form[0], closed.rows, closed.none, closed.count]).toEqual([null, [], true, null]);
+        expect(closed.form[1]).not.toBe(first.form[1]);
+        // (the list says the old row once more, and then that there is none: nothing is drawn anew)
+        await at.all(at.listed);
+        expect(drawn()).toEqual(closed);
+        await at.all([]);
+        expect(drawn()).toEqual(closed);
+        // OPENED: the market's own answer says a loan twice the first (the list still says no row)
+        const grown: Position = { ...at.row, held: { base: at.row.held.base * 2n, quote: 0n }, owes: { ...at.row.owes!, amount: at.row.owes!.amount * 2n, collateral: at.row.held.base * 2n } };
+        await at.one([grown]);
+        const opened = drawn();
+        expect([opened.rows, opened.none, opened.count]).toEqual([first.rows, false, "1"]);
+        expect([opened.form[0] !== first.form[0], opened.form[0] === opened.row[0], opened.form[1] !== first.form[1], opened.form[1] === opened.row[1]]).toEqual([true, true, true, true]);
+        // (the list catches up with an older figure of this market: the row stays the market's own answer's)
+        await at.all(at.listed);
+        expect(drawn()).toEqual(opened);
+        // ANOTHER MARKET'S ROW is the list's: after this market's, as the list has them (by the market's number)
+        const other: Position = { market: 2, held: { base: 50_000_000n, quote: 0n }, in_orders: { base: 0n, quote: 0n }, claimable: { base: 0n, quote: 0n }, owes: { ...at.row.owes!, token: at.second.quote.id, collateral_token: at.second.base.id } };
+        await at.all([other]);
+        let now = drawn();
+        expect([now.rows.length, now.rows[0], now.count, now.row]).toEqual([2, first.rows[0], "2", opened.row]);
+        await at.all([...at.listed, other]);
+        expect(drawn()).toEqual(now);
+        // THE MARKET'S OWN ACCOUNT HAS NO ANSWER OF ITS ROW (it could not be read): the list's row of it is what is drawn
+        await at.one([]);
+        now = drawn();
+        expect([now.rows.length, now.rows[0], now.row]).toEqual([2, first.rows[0], first.row]);
+    });
+});
