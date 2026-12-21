@@ -448,3 +448,64 @@ fn an_apps_grant_reaches_no_site_its_own_users_or_another_accounts(
     );
     Ok(())
 }
+
+/// NOT RUN where it was written (no chain there: it needs `cargo psibase
+/// test`, rs-test-Ipfs). A file of an app's folder whose name begins with
+/// `#` (an account's number written out: what Mail names a file by) or
+/// has one in it: stored by `setAppPath`, listed and resolved by a query
+/// whose argument is a quoted string, read over HTTP at the Files origin
+/// with the `#` written `%23`, and taken out again.
+#[psibase::test_case(packages("Ipfs"))]
+fn an_apps_file_whose_name_begins_with_a_hash_sign_or_has_one_in_it_is_stored_listed_read_and_removed(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    a.grant(SHOP, 2000).get()?;
+    let names = ["#lahl5g6q6hxia", "a#b"];
+    for name in names {
+        let id = store(&chain, alice, name.as_bytes());
+        a.setAppPath(SHOP, format!("to/{name}"), id.to_string())
+            .get()?;
+        let at = entry_at(&chain, alice, &format!("/apps/shop/to/{name}")).unwrap();
+        assert_eq!((at.cid, at.kind), (id, FILE), "{name}");
+    }
+    chain.finish_block();
+    // Listed and resolved by the query service: the name is a quoted string of the query.
+    let listed: Value = chain.graphql(
+        IPFS,
+        r#"query { folder(account: "alice", path: "/apps/shop/to") { entries { name kind } } }"#,
+    )?;
+    let entries = listed["data"]["folder"]["entries"].as_array().unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        names
+    );
+    for name in names {
+        let found: Value = chain.graphql(
+            IPFS,
+            &format!(
+                r#"query {{ resolve(account: "alice", folder: "", path: "/apps/shop/to/{name}") {{ kind handle }} }}"#
+            ),
+        )?;
+        assert_eq!(found["data"]["resolve"]["kind"], "file", "{name}: {found}");
+        // Over HTTP, by its name: the `#` escaped, as a browser must be given it.
+        let escaped = name.replace('#', "%23");
+        let reply = chain.get(IPFS, &format!("/@alice/apps/shop/to/{escaped}"))?;
+        assert_eq!((reply.status, body(&reply).as_str()), (200, name), "{name}");
+        // And under the folder's id.
+        let to = entry_at(&chain, alice, "/apps/shop/to").unwrap().cid;
+        let reply = chain.get(IPFS, &format!("/ipfs/{to}/{escaped}"))?;
+        assert_eq!((reply.status, body(&reply).as_str()), (200, name), "{name}");
+    }
+    // Taken out, each by its name.
+    for name in names {
+        a.setAppPath(SHOP, format!("to/{name}"), String::new())
+            .get()?;
+        assert!(entry_at(&chain, alice, &format!("/apps/shop/to/{name}")).is_none());
+    }
+    Ok(())
+}
