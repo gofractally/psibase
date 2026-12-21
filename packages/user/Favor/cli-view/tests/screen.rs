@@ -3,7 +3,10 @@
 //! asks, and the frames it sends are read back as text.
 
 use favor_cli_view::__dispatcher as view;
-use favor_cli_view::{BALANCE, NO_PEOPLE, PAGE};
+use favor_cli_view::{
+    ASIDE, BALANCE, CANNOT_ASIDE, FROM_OTHERS, HOW_MUCH, NOTHING_ASIDE, NO_OFFERS, NO_OTHERS,
+    NO_PEOPLE, OFFERS, PAGE,
+};
 use favor_client_api::{self as api, api::args};
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
 use psibase_client_plugin::rt::testing as client;
@@ -46,6 +49,29 @@ fn said(amount: u64, unit: u16) -> String {
     format!("{} {}", api::shown(amount, unit.places), unit.letters)
 }
 
+/// What the fake plugin says `extend` did, as the real one does.
+fn extended(peer: &str, unit: u16, amount: u64, accept: u64) -> String {
+    let letters = said(0, unit).rsplit_once(' ').unwrap().1.to_string();
+    let yours = if amount == 0 {
+        format!(
+            "You extend @{peer} no good will in {letters}; what is on record between you stays."
+        )
+    } else {
+        format!("You extend @{peer} good will of {}.", said(amount, unit))
+    };
+    let theirs = if accept >= api::ACCEPT_ALL {
+        format!("You accept whatever good will @{peer} extends you.")
+    } else if accept == 0 {
+        format!("You accept none of the good will @{peer} extends you.")
+    } else {
+        format!(
+            "You accept up to {} of the good will @{peer} extends you.",
+            said(accept, unit)
+        )
+    };
+    format!("{yours} {theirs}")
+}
+
 /// Words no screen of this app says.
 const NEVER: &[&str] = &["debt", "owe", "iou", "collect", "repay", "credit"];
 
@@ -53,6 +79,11 @@ const NEVER: &[&str] = &["debt", "owe", "iou", "collect", "repay", "credit"];
 #[derive(Default)]
 struct World {
     ties: Vec<api::Tie>,
+    /// What was extended to the account and is not its own tie: by
+    /// people it has a tie with, by anybody else, and what it put aside.
+    offers: Vec<api::Tie>,
+    others: Vec<api::Tie>,
+    aside: Vec<api::Tie>,
     /// The newest first, as the plugin gives them.
     entries: Vec<api::Entry>,
     requests: Vec<api::Request>,
@@ -130,6 +161,18 @@ impl World {
                 &self.ties,
                 &psio::from_pssz::<args::people>(b).unwrap().page,
             )),
+            "offers" => ok(&page_of(
+                &self.offers,
+                &psio::from_pssz::<args::offers>(b).unwrap().page,
+            )),
+            "offers_from_others" => ok(&page_of(
+                &self.others,
+                &psio::from_pssz::<args::offers_from_others>(b).unwrap().page,
+            )),
+            "put_aside" => ok(&page_of(
+                &self.aside,
+                &psio::from_pssz::<args::put_aside>(b).unwrap().page,
+            )),
             "history" => ok(&page_of(
                 &self.entries,
                 &psio::from_pssz::<args::history>(b).unwrap().page,
@@ -170,33 +213,61 @@ impl World {
             }
             "extend" => {
                 let a = psio::from_pssz::<args::extend>(b).unwrap();
+                // As the service: setting its side makes the tie the
+                // account's own, whichever list it was in.
+                for list in [&mut self.offers, &mut self.others, &mut self.aside] {
+                    if let Some(at) = list
+                        .iter()
+                        .position(|tie| tie.peer == a.peer && tie.unit == a.unit)
+                    {
+                        self.ties.push(list.remove(at));
+                    }
+                }
                 match self
                     .ties
                     .iter_mut()
                     .find(|tie| tie.peer == a.peer && tie.unit == a.unit)
                 {
                     Some(tie) => {
-                        (tie.you_extend, tie.your_fee_ppm, tie.your_forwarding) =
-                            (a.amount, a.fee_ppm, a.forwarding)
+                        (
+                            tie.you_extend,
+                            tie.you_accept,
+                            tie.your_fee_ppm,
+                            tie.your_forwarding,
+                        ) = (a.amount, a.accept, a.fee_ppm, a.forwarding)
                     }
                     None => self.ties.push(api::Tie {
                         peer: a.peer.clone(),
                         unit: a.unit,
                         you_extend: a.amount,
+                        you_accept: a.accept,
+                        // (The other has not answered.)
+                        they_accept: 0,
                         your_fee_ppm: a.fee_ppm,
                         your_forwarding: a.forwarding,
                         ..tie("", 0, 0, 0)
                     }),
                 }
-                ok(&done(if a.amount == 0 {
-                    format!("Your good will to @{} in {} has ended. What is on record between you stays.", a.peer, said(0, a.unit).rsplit_once(' ').unwrap().1)
-                } else {
-                    format!(
-                        "You extend @{} good will of {}.",
-                        a.peer,
-                        said(a.amount, a.unit)
-                    )
-                }))
+                ok(&done(extended(&a.peer, a.unit, a.amount, a.accept)))
+            }
+            "set_aside" => {
+                let a = psio::from_pssz::<args::set_aside>(b).unwrap();
+                for list in [&mut self.ties, &mut self.offers, &mut self.others] {
+                    if let Some(at) = list
+                        .iter()
+                        .position(|tie| tie.peer == a.peer && tie.unit == a.unit)
+                    {
+                        let mut tie = list.remove(at);
+                        tie.you_accept = 0;
+                        self.aside.push(tie);
+                    }
+                }
+                ok(&done(format!(
+                    "Put aside: the good will @{} extends you in {}. Nothing of it is in effect, and @{} is told nothing.",
+                    a.peer,
+                    said(0, a.unit).rsplit_once(' ').unwrap().1,
+                    a.peer
+                )))
             }
             "reference" => {
                 self.given += 1;
@@ -400,12 +471,27 @@ fn tie(peer: &str, unit: u16, shown_to_you: u64, shown_by_you: u64) -> api::Tie 
         shown_by_you,
         you_extend: 0,
         they_extend: 0,
+        // Each accepts whatever the other extends, where a test does not
+        // say otherwise.
+        you_accept: api::ACCEPT_ALL,
+        they_accept: api::ACCEPT_ALL,
         can_flow_to_you: 0,
         can_flow_to_them: 0,
         your_fee_ppm: 0,
         their_fee_ppm: 0,
         your_forwarding: true,
         their_forwarding: true,
+    }
+}
+
+/// Good will `peer` extends the account, which the account has not
+/// answered: nothing of it is accepted, and the account's side is not set.
+fn offer(peer: &str, unit: u16, they_extend: u64) -> api::Tie {
+    api::Tie {
+        they_extend,
+        you_accept: 0,
+        your_forwarding: false,
+        ..tie(peer, unit, 0, 0)
     }
 }
 
@@ -428,9 +514,12 @@ fn entry(id: u32, kind: u8, peer: &str, amount: u64, memo: &str) -> api::Entry {
 /// two places: 3.5 of them is 350.
 fn world() -> World {
     // The newcomer's own side of the invite's tie is not set: it extends
-    // nothing, keeps nothing and passes nothing on.
+    // nothing, keeps nothing and passes nothing on. What the inviter
+    // extends it accepted by taking the invite.
     let invited = api::Tie {
         they_extend: 200 * P,
+        you_accept: 200 * P,
+        they_accept: 0,
         can_flow_to_them: 200 * P,
         your_forwarding: false,
         ..tie("dan", PSI, 200 * P, 0)
@@ -483,17 +572,19 @@ fn the_people_are_listed_each_with_its_figures() {
     // The figures, in the order of the heading.
     assert_eq!(
         w.line("Person"),
-        "Person Unit Showed you You showed You extend They extend Can flow to you Can flow back"
+        "Person Unit Showed you You showed You extend They accept They extend You accept Can flow to you Can flow back"
     );
     // An amount is written with its unit's places: 350 of the hour's
     // smallest steps is 3.50, and a whole number of a unit has no fraction.
+    // What is accepted stands beside what is extended: `all` where it is
+    // whatever the other extends.
     assert_eq!(
         w.line("@bob"),
-        "> @bob HOUR 0.00 3.50 10.00 10.00 13.50 6.50"
+        "> @bob HOUR 0.00 3.50 10.00 all 10.00 all 13.50 6.50"
     );
     assert_eq!(
         w.line("@dan"),
-        "@dan PSI 200.00 0.00 0.00 200.00 0.00 200.00"
+        "@dan PSI 200.00 0.00 0.00 0.00 200.00 200.00 0.00 200.00"
     );
     assert!(w.hint().contains("e: extend good will") && w.hint().contains("f: record a favor"));
 }
@@ -538,6 +629,15 @@ fn one_person_is_shown_in_full() {
         w.line("Good will they extend"),
         "Good will they extend 200.00 PSI theirs to set"
     );
+    // What is accepted of each, under it.
+    assert_eq!(
+        w.line("of it @dan accepts"),
+        "of it @dan accepts 0.00 PSI theirs to set; the smaller of the two is in effect"
+    );
+    assert_eq!(
+        w.line("of it you accept"),
+        "of it you accept 200.00 PSI yours to set: e; the smaller of the two is in effect"
+    );
     assert_eq!(
         w.line("Can flow to you"),
         "Can flow to you 0.00 PSI how much more favor they can show you"
@@ -559,6 +659,14 @@ fn one_person_is_shown_in_full() {
     assert!(w
         .flat()
         .contains("By way of @bob toward you: no; they keep 0 millionths."));
+    assert_eq!(
+        w.line("of it @bob accepts"),
+        "of it @bob accepts all theirs to set; the smaller of the two is in effect"
+    );
+    assert_eq!(
+        w.line("of it you accept"),
+        "of it you accept all yours to set: e; the smaller of the two is in effect"
+    );
 }
 
 #[test]
@@ -692,22 +800,39 @@ fn good_will_is_extended_to_somebody_new() {
     w.key("Tab");
     w.key("Tab");
     w.type_in("50");
+    // How much of what they extend is accepted is said by the person: no
+    // figure is put there, and nothing is sent without one.
+    assert_eq!(
+        w.line("You accept of theirs"),
+        "You accept of theirs (all, or an amount)"
+    );
+    w.key("Enter");
+    assert!(w.commands().is_empty() && w.flat().contains(HOW_MUCH));
+    w.key("Tab");
+    w.type_in("all");
     w.key("Enter");
     let a = psio::from_pssz::<args::extend>(&w.last("extend").body).unwrap();
     // What was typed went to the plugin as a unit's code and a whole
-    // number of its smallest steps.
+    // number of its smallest steps; `all` as whatever is extended.
     assert_eq!(
-        (a.peer.as_str(), a.unit, a.amount, a.fee_ppm, a.forwarding),
-        ("carol", PSI, 50 * P, 0, true)
+        (
+            a.peer.as_str(),
+            a.unit,
+            a.amount,
+            a.accept,
+            a.fee_ppm,
+            a.forwarding
+        ),
+        ("carol", PSI, 50 * P, api::ACCEPT_ALL, 0, true)
     );
     // What is shown was read again, and the plugin's sentence is said.
     assert_eq!(w.commands(), ["extend", "people", "settings"]);
-    assert!(w
-        .screen()
-        .contains("You extend @carol good will of 50.00 PSI."));
+    assert!(w.flat().contains(
+        "You extend @carol good will of 50.00 PSI. You accept whatever good will @carol extends you."
+    ));
     assert_eq!(
         w.line("@carol"),
-        "@carol PSI 0.00 0.00 50.00 0.00 0.00 0.00"
+        "@carol PSI 0.00 0.00 50.00 0.00 0.00 all 0.00 0.00"
     );
 }
 
@@ -726,6 +851,10 @@ fn good_will_is_changed_and_ended_from_the_persons_own_screen() {
         w.line("You keep (millionths)"),
         "You keep (millionths) 2500"
     );
+    assert_eq!(
+        w.line("You accept of theirs"),
+        "You accept of theirs (all, or an amount) all"
+    );
     for _ in 0..2 {
         w.key("Tab");
     }
@@ -734,6 +863,12 @@ fn good_will_is_changed_and_ended_from_the_persons_own_screen() {
         w.key("Backspace");
     }
     w.type_in("25");
+    // What is accepted: 4 hours of whatever they extend.
+    w.key("Tab");
+    for _ in 0.."all".len() {
+        w.key("Backspace");
+    }
+    w.type_in("4");
     w.key("Tab");
     w.key("Tab");
     w.key("Backspace");
@@ -741,12 +876,19 @@ fn good_will_is_changed_and_ended_from_the_persons_own_screen() {
     w.key("Enter");
     let a = psio::from_pssz::<args::extend>(&w.last("extend").body).unwrap();
     assert_eq!(
-        (a.peer.as_str(), a.unit, a.amount, a.fee_ppm, a.forwarding),
-        ("bob", HOUR, 2500, 2500, false)
+        (
+            a.peer.as_str(),
+            a.unit,
+            a.amount,
+            a.accept,
+            a.fee_ppm,
+            a.forwarding
+        ),
+        ("bob", HOUR, 2500, 400, 2500, false)
     );
-    assert!(w
-        .screen()
-        .contains("You extend @bob good will of 25.00 HOUR."));
+    assert!(w.flat().contains(
+        "You extend @bob good will of 25.00 HOUR. You accept up to 4.00 HOUR of the good will @bob extends you."
+    ));
 
     // Ending it is asked once more, and any other key leaves it.
     w.key("Enter");
@@ -761,13 +903,20 @@ fn good_will_is_changed_and_ended_from_the_persons_own_screen() {
     w.key("y");
     let a = psio::from_pssz::<args::extend>(&w.last("extend").body).unwrap();
     assert_eq!(
-        (a.peer.as_str(), a.unit, a.amount, a.fee_ppm, a.forwarding),
-        ("bob", HOUR, 0, 2500, false),
-        "what is kept and passed on stays as it was"
+        (
+            a.peer.as_str(),
+            a.unit,
+            a.amount,
+            a.accept,
+            a.fee_ppm,
+            a.forwarding
+        ),
+        ("bob", HOUR, 0, 400, 2500, false),
+        "what is accepted, kept and passed on stays as it was"
     );
     assert!(w
         .flat()
-        .contains("Your good will to @bob in HOUR has ended."));
+        .contains("You extend @bob no good will in HOUR; what is on record between you stays."));
 }
 
 #[test]
@@ -1276,19 +1425,199 @@ fn good_will_that_is_shown_is_sent_back_as_it_was() {
     let mut w = World {
         ties: vec![api::Tie {
             you_extend: 1234,
+            you_accept: 5678,
             ..tie("bob", 414, 0, 0)
         }],
         ..world()
     }
     .open();
-    assert_eq!(w.line("@bob"), "> @bob KWD 0.00 0.00 1.234 0.00 0.00 0.00");
+    assert_eq!(
+        w.line("@bob"),
+        "> @bob KWD 0.00 0.00 1.234 all 0.00 5.678 0.00 0.00"
+    );
     w.key("Enter");
     w.key("e");
     assert_eq!(
         w.line("Good will (0 ends it)"),
         "Good will (0 ends it) 1.234"
     );
+    assert_eq!(
+        w.line("You accept of theirs"),
+        "You accept of theirs (all, or an amount) 5.678"
+    );
     w.key("Enter");
     let a = psio::from_pssz::<args::extend>(&w.last("extend").body).unwrap();
-    assert_eq!((a.unit, a.amount), (414, 1234));
+    assert_eq!((a.unit, a.amount, a.accept), (414, 1234, 5678));
+}
+
+/// The lists of what was extended to the account: `o` goes from the
+/// people to what people it has a tie with extend it, to what anybody
+/// else does, to what it put aside, and back. Each is read when it is
+/// shown, and Esc on one of them goes back to the people.
+#[test]
+fn what_was_extended_to_you_is_listed_apart_from_your_people() {
+    let mut w = World {
+        offers: vec![offer("erin", USD, 5000)],
+        others: vec![offer("frank", JPY, 900), offer("gina", USD, 100_000_000)],
+        aside: vec![offer("harry", HOUR, 300)],
+        ..world()
+    }
+    .open();
+    assert!(w.hint().contains("o: extended to you"));
+    w.key("o");
+    assert_eq!(w.commands(), ["offers", "settings"]);
+    assert!(w.flat().contains(OFFERS));
+    assert_eq!(
+        w.line("@erin"),
+        "> @erin USD 0.00 0.00 0.00 all 50.00 0.00 0.00 0.00"
+    );
+    assert!(!w.screen().contains("@bob") && !w.screen().contains("@frank"));
+    assert!(w.hint().contains("o: next list"));
+    w.asked.clear();
+    w.key("o");
+    assert_eq!(w.commands(), ["offers_from_others", "settings"]);
+    assert!(w.flat().contains(FROM_OTHERS));
+    assert_eq!(w.line("@frank"), "> @frank JPY 0 0 0 all 900 0 0 0");
+    assert_eq!(
+        w.line("@gina"),
+        "@gina USD 0.00 0.00 0.00 all 1000000.00 0.00 0.00 0.00"
+    );
+    w.asked.clear();
+    w.key("o");
+    assert_eq!(w.commands(), ["put_aside", "settings"]);
+    assert!(w.flat().contains(ASIDE));
+    assert_eq!(
+        w.line("@harry"),
+        "> @harry HOUR 0.00 0.00 0.00 all 3.00 0.00 0.00 0.00"
+    );
+    w.asked.clear();
+    w.key("o");
+    assert_eq!(w.commands(), ["people", "settings"]);
+    assert!(w.screen().contains("@bob") && w.screen().contains(BALANCE));
+    // Esc on one of the lists goes back to the people; it leaves from there.
+    w.key("o");
+    w.asked.clear();
+    w.key("Esc");
+    assert_eq!(w.commands(), ["people", "settings"]);
+    assert!(w.screen().contains("@bob"));
+}
+
+/// A list of what was extended that has nothing says so.
+#[test]
+fn a_list_with_nothing_extended_says_so() {
+    let mut w = world().open();
+    for none in [NO_OFFERS, NO_OTHERS, NOTHING_ASIDE] {
+        w.key("o");
+        assert!(w.screen().contains(none), "{none}");
+    }
+}
+
+/// Good will somebody extended is accepted in the form of its own
+/// screen: all of it, a part, or none. What is accepted is typed (no
+/// figure is put there), and the tie is the account's own from then on.
+#[test]
+fn good_will_somebody_extended_is_accepted_in_part() {
+    let mut w = World {
+        offers: vec![offer("erin", USD, 5000)],
+        ..world()
+    }
+    .open();
+    w.key("o");
+    w.key("Enter");
+    assert_eq!(w.line("@erin ·"), "@erin · USD");
+    assert_eq!(
+        w.line("Good will they extend"),
+        "Good will they extend 50.00 USD theirs to set"
+    );
+    assert_eq!(
+        w.line("of it you accept"),
+        "of it you accept 0.00 USD yours to set: e; the smaller of the two is in effect"
+    );
+    assert!(w.hint().contains("a: put aside"));
+    w.key("e");
+    assert_eq!(w.line("Person"), "Person erin");
+    assert_eq!(
+        w.line("You accept of theirs"),
+        "You accept of theirs (all, or an amount)"
+    );
+    // The field that is still to be typed is where the typing goes.
+    w.asked.clear();
+    w.type_in("20");
+    w.key("Enter");
+    let a = psio::from_pssz::<args::extend>(&w.last("extend").body).unwrap();
+    assert_eq!(
+        (
+            a.peer.as_str(),
+            a.unit,
+            a.amount,
+            a.accept,
+            a.fee_ppm,
+            a.forwarding
+        ),
+        ("erin", USD, 0, 2000, 0, false)
+    );
+    // The list it was in is read again, and it is in it no more.
+    assert_eq!(w.commands(), ["extend", "offers", "settings"]);
+    assert!(w.screen().contains(NO_OFFERS));
+    assert!(w.flat().contains(
+        "You extend @erin no good will in USD; what is on record between you stays. You accept up to 20.00 USD of the good will @erin extends you."
+    ));
+    // It is among the people now.
+    w.key("Esc");
+    assert_eq!(
+        w.line("@erin"),
+        "@erin USD 0.00 0.00 0.00 all 50.00 20.00 0.00 0.00"
+    );
+}
+
+/// What somebody extended is put aside on a yes: it leaves the list, and
+/// is among what was put aside. A tie the account extends good will on,
+/// or something stands on, is not put aside, and nothing is asked.
+#[test]
+fn good_will_somebody_extended_is_put_aside_on_a_yes() {
+    let mut w = World {
+        others: vec![offer("frank", JPY, 900)],
+        ..world()
+    }
+    .open();
+    w.key("o");
+    w.key("o");
+    w.key("Enter");
+    w.asked.clear();
+    w.key("a");
+    assert!(w.flat().contains(
+        "Put the good will @frank extends you in JPY aside? It leaves your people and what waits for your answer, nothing of it is in effect, and @frank is told nothing. y: yes"
+    ));
+    w.key("n");
+    assert!(w.commands().is_empty() && w.screen().contains("Nothing was changed."));
+    w.key("a");
+    w.key("y");
+    let a = psio::from_pssz::<args::set_aside>(&w.last("set_aside").body).unwrap();
+    assert_eq!((a.peer.as_str(), a.unit), ("frank", JPY));
+    assert_eq!(
+        w.commands(),
+        ["set_aside", "offers_from_others", "settings"]
+    );
+    assert!(w.screen().contains(NO_OTHERS));
+    assert!(w.flat().contains(
+        "Put aside: the good will @frank extends you in JPY. Nothing of it is in effect, and @frank is told nothing."
+    ));
+    w.key("o");
+    assert_eq!(w.line("@frank"), "> @frank JPY 0 0 0 all 900 0 0 0");
+}
+
+/// A tie the account extends good will on, or that something stands on,
+/// is not put aside: it is said why, and nothing is asked.
+#[test]
+fn a_tie_you_extend_on_or_something_stands_on_is_not_put_aside() {
+    let mut w = world().open();
+    w.key("Enter");
+    w.asked.clear();
+    w.key("a");
+    assert!(w.commands().is_empty() && w.flat().contains(CANNOT_ASIDE));
+    w.key("Esc");
+    w.key("Down");
+    w.key("Enter");
+    w.key("a");
+    assert!(w.commands().is_empty() && w.flat().contains(CANNOT_ASIDE));
 }

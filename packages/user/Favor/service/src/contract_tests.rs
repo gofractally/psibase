@@ -2507,16 +2507,20 @@ impl Fixture {
     }
 }
 
+/// A tie as the plugin's query reads it. `accepts`: what you accept of
+/// what they extend, and what they accept of what you extend.
 fn tie_json(
     peer: &str,
     unit: Unit,
     figures: [u64; 6],
+    accepts: [u64; 2],
     fees: [u32; 2],
     forwarding: [bool; 2],
 ) -> Value {
     json!({
         "peer": peer, "unit": unit.0,
         "shownToYou": figures[0], "shownByYou": figures[1], "youExtend": figures[2], "theyExtend": figures[3],
+        "youAccept": accepts[0], "theyAccept": accepts[1],
         "canFlowToYou": figures[4], "canFlowToThem": figures[5],
         "yourFeePpm": fees[0], "theirFeePpm": fees[1], "yourForwarding": forwarding[0], "theirForwarding": forwarding[1],
     })
@@ -3027,14 +3031,16 @@ fn every_kind_of_entry_is_told_in_favor_words() {
         json!([{"kind": PASSED_ON, "peer": null, "from": "alice", "to": "carol", "received": 202 * S / 10, "sent": 20 * S, "earned": 2 * S / 10, "amount": 20 * S, "memo": ""}])
     );
 
-    // The ties, as each sees them. B extends A 100 and C extends B 100.
-    // A has not set its own side of its tie with B: it passes nothing on.
+    // The ties, as each sees them. B extends A 100 and C extends B 100,
+    // and each accepts whatever the other extends. A's own side of its tie
+    // with B says no more than that: it passes nothing on.
     assert_eq!(
         f.tie(A, B, USD),
         tie_json(
             "bob",
             USD,
             [202 * S / 10, 0, 0, 100 * S, 798 * S / 10, 202 * S / 10],
+            [ALL, ALL],
             [0, 0],
             [false, true]
         )
@@ -3045,6 +3051,7 @@ fn every_kind_of_entry_is_told_in_favor_words() {
             "alice",
             USD,
             [0, 202 * S / 10, 100 * S, 0, 202 * S / 10, 798 * S / 10],
+            [ALL, ALL],
             [0, 0],
             [true, false]
         )
@@ -3055,6 +3062,7 @@ fn every_kind_of_entry_is_told_in_favor_words() {
             "carol",
             USD,
             [15 * S, 0, 0, 100 * S, 85 * S, 15 * S],
+            [ALL, ALL],
             [10_000, 0],
             [true, true]
         )
@@ -3065,6 +3073,7 @@ fn every_kind_of_entry_is_told_in_favor_words() {
             "bob",
             USD,
             [0, 15 * S, 100 * S, 0, 15 * S, 85 * S],
+            [ALL, ALL],
             [0, 10_000],
             [true, true]
         )
@@ -3092,8 +3101,8 @@ fn an_invites_favor_is_told_to_both_by_its_kind_and_no_note_is_reserved() {
             "alice",
             PSI,
             [200 * S, 0, 0, 200 * S, 0, 200 * S],
-            [0, 0],
-            // The newcomer's side is not set; the inviter's passes on.
+            [INVITED, 0], // (Taking the invite accepted what the inviter extends.)
+            [0, 0],       // The newcomer's side is not set; the inviter's passes on.
             [false, true]
         )])
     );
@@ -3107,6 +3116,7 @@ fn an_invites_favor_is_told_to_both_by_its_kind_and_no_note_is_reserved() {
             "dan",
             PSI,
             [0, 200 * S, 200 * S, 0, 200 * S, 0],
+            [0, INVITED],
             [0, 0],
             [true, false]
         )])
@@ -3149,6 +3159,7 @@ fn an_invites_favor_is_told_to_both_by_its_kind_and_no_note_is_reserved() {
             "alice",
             PSI,
             [200 * S, 0, 200 * S, 200 * S, 0, 200 * S],
+            [ALL, 0],
             [0, 0],
             [true, true]
         )
@@ -3159,6 +3170,7 @@ fn an_invites_favor_is_told_to_both_by_its_kind_and_no_note_is_reserved() {
             "dan",
             PSI,
             [0, 200 * S, 200 * S, 200 * S, 200 * S, 0],
+            [0, ALL],
             [0, 0],
             [true, true]
         )
@@ -3179,6 +3191,7 @@ fn an_invites_favor_is_told_to_both_by_its_kind_and_no_note_is_reserved() {
             "alice",
             PSI,
             [200 * S, 0, 200 * S, 200 * S, 0, 400 * S],
+            [ALL, ALL],
             [0, 0],
             [true, true]
         )
@@ -3189,6 +3202,7 @@ fn an_invites_favor_is_told_to_both_by_its_kind_and_no_note_is_reserved() {
             "dan",
             PSI,
             [0, 200 * S, 200 * S, 200 * S, 400 * S, 0],
+            [ALL, ALL],
             [0, 0],
             [true, true]
         )
@@ -3234,6 +3248,7 @@ fn an_invites_favor_is_told_to_both_by_its_kind_and_no_note_is_reserved() {
             "dan",
             PSI,
             [200 * S, 0, 200 * S, 200 * S, 0, 400 * S],
+            [ALL, ALL],
             [0, 0],
             [true, true]
         )
@@ -3244,6 +3259,7 @@ fn an_invites_favor_is_told_to_both_by_its_kind_and_no_note_is_reserved() {
             "alice",
             PSI,
             [0, 200 * S, 200 * S, 200 * S, 400 * S, 0],
+            [ALL, ALL],
             [0, 0],
             [true, true]
         )
@@ -3314,15 +3330,20 @@ fn the_client_plugins_queries_are_answered_and_read() {
             shown_by_you: 0,
             you_extend: 0,
             they_extend: 100 * S,
+            // Each takes whatever the other extends (the fixture's `line`).
+            you_accept: crate::api::ACCEPT_ALL,
+            they_accept: crate::api::ACCEPT_ALL,
             can_flow_to_you: 97 * S,
             can_flow_to_them: 3 * S,
             your_fee_ppm: 0,
             their_fee_ppm: 250,
-            // A has not set its own side; B set its own to pass nothing on.
+            // A's own side says no more than that it accepts; B set its
+            // own to pass nothing on.
             your_forwarding: false,
             their_forwarding: false,
         }
     );
+    assert_eq!(crate::api::ACCEPT_ALL, ALL);
     assert_eq!(
         answers::the_tie(&as_the_plugin(Some(A), answers::tie("carol", USD.0)).unwrap()).unwrap(),
         None
@@ -3479,6 +3500,56 @@ fn the_client_plugins_queries_are_answered_and_read() {
         .text(),
         INVALID
     );
+
+    // The three lists of what was extended to A and is no tie of its own,
+    // asked and read as the people are: B, whom A has a tie with, extends
+    // it hours; C, whom it has none with, USD and BTC, and A puts the BTC
+    // aside. What A accepts of each is nothing; each of them accepts
+    // whatever A extends.
+    f.ok(vec![
+        Wrapper::pack_from(B).set_line(A, HOUR, 5 * S, ALL, 0, true),
+        Wrapper::pack_from(C).set_line(A, USD, 7 * S, ALL, 0, true),
+        Wrapper::pack_from(C).set_line(A, BTC, 9 * S, ALL, 0, true),
+        Wrapper::pack_from(A).set_aside(C, BTC),
+    ]);
+    for (list, expected) in [
+        (answers::OFFERS, ("bob", HOUR.0, 5 * S)),
+        (answers::OFFERS_FROM_OTHERS, ("carol", USD.0, 7 * S)),
+        (answers::PUT_ASIDE, ("carol", BTC.0, 9 * S)),
+    ] {
+        let read = answers::ties_of(
+            &as_the_plugin(Some(A), answers::ties(list, &Page::first(10))).unwrap(),
+            list,
+            5,
+        )
+        .unwrap();
+        assert!(!read.page_info.has_next_page, "{list}");
+        let rows: Vec<_> = read
+            .nodes()
+            .map(|tie| {
+                (
+                    tie.peer.as_str(),
+                    tie.unit,
+                    tie.they_extend,
+                    tie.you_accept,
+                    tie.they_accept,
+                    tie.can_flow_to_you,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [(expected.0, expected.1, expected.2, 0, ALL, 0)],
+            "{list}"
+        );
+        // Nobody signed in is refused, in the plugin's reading too.
+        assert_eq!(
+            as_the_plugin(None, answers::ties(list, &Page::first(10)))
+                .unwrap_err()
+                .text(),
+            SIGN_IN
+        );
+    }
 }
 
 // ---- Units: the built-in ones, by their codes -------------------------------
@@ -3599,6 +3670,7 @@ fn the_smallest_step_of_a_unit_goes_in_and_comes_out_as_it_is() {
                 "bob",
                 unit,
                 [1, 0, 1, most, most - 1, 2],
+                [ALL, ALL],
                 [0, 0],
                 [true, true]
             )
@@ -3623,6 +3695,7 @@ fn the_smallest_step_of_a_unit_goes_in_and_comes_out_as_it_is() {
                 "bob",
                 unit,
                 [rest, 0, 1, most, 1, rest + 1],
+                [ALL, ALL],
                 [0, 0],
                 [true, true]
             )
@@ -3633,6 +3706,7 @@ fn the_smallest_step_of_a_unit_goes_in_and_comes_out_as_it_is() {
                 "alice",
                 unit,
                 [0, rest, most, 1, rest + 1, 1],
+                [ALL, ALL],
                 [0, 0],
                 [true, true]
             )
@@ -3882,8 +3956,8 @@ fn a_favor_in_hours_is_recorded_and_returned_like_any_other() {
             "bob",
             HOUR,
             [150, 0, 0, 1000, 850, 150],
-            [0, 0],
-            // A has not set its own side of the tie.
+            [ALL, ALL],
+            [0, 0], // A has not set its own side of the tie.
             [false, true]
         )
     );
@@ -3899,6 +3973,7 @@ fn a_favor_in_hours_is_recorded_and_returned_like_any_other() {
             "alice",
             HOUR,
             [0, 100, 1000, 0, 100, 900],
+            [ALL, ALL],
             [0, 0],
             [true, false]
         )
@@ -4450,7 +4525,7 @@ impl Fixture {
     /// history, its requests, its settings (but for the chain's time), and
     /// what it is told when it asks for a quote to `peer`.
     fn all_it_can_ask(&self, user: AccountNumber, peer: AccountNumber, unit: Unit) -> Value {
-        let row = format!("{TIE} youAccept theyAccept");
+        let row = TIE;
         let said = self.query(
             Some(user),
             &format!(

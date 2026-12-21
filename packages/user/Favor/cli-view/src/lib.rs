@@ -4,9 +4,17 @@
 //! should balance out. The screens: the people the signed-in account has a
 //! tie with (each with its figures), one of them in full, what was
 //! recorded (the newest first), the requests the account made, its
-//! settings, and the forms: extending (changing, ending) good will,
-//! recording a favor somebody showed you (a quote first, then a yes),
-//! recording a favor returned, making a request.
+//! settings, and the forms: extending (changing, ending) good will and
+//! accepting what the other extends, recording a favor somebody showed
+//! you (a quote first, then a yes), recording a favor returned, making a
+//! request.
+//!
+//! GOOD WILL IS AN OFFER AND AN ACCEPTANCE: what one extends counts as far
+//! as the other accepts it. So beside the people there are three lists of
+//! what was extended to the account and it has not made its own (`o`
+//! goes from one to the next): by people it has a tie with, by anybody
+//! else, and what it put aside. A tie of any of them is shown the same
+//! way; `e` on it accepts (all, a part, none) and `a` puts it aside.
 //!
 //! It asks its own app's plugin and nothing else, holds no logic of its
 //! own, and says what a command answered in the plugin's sentence.
@@ -49,6 +57,58 @@ enum Mode {
     Quoted,
 }
 
+/// Which of the account's lists of ties is shown: its people, or one of
+/// the three of what was extended to it and is not its own tie.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum List {
+    /// The people the account has a tie with: the ties whose side it set.
+    #[default]
+    People,
+    /// Extended to it by somebody it has a tie with, and not answered.
+    Offers,
+    /// Extended to it by anybody else, and not answered.
+    FromOthers,
+    /// What it put aside.
+    Aside,
+}
+
+impl List {
+    /// The list `o` goes to from this one.
+    fn next(self) -> List {
+        match self {
+            List::People => List::Offers,
+            List::Offers => List::FromOthers,
+            List::FromOthers => List::Aside,
+            List::Aside => List::People,
+        }
+    }
+    fn title(self) -> &'static str {
+        match self {
+            List::People => "Favor",
+            List::Offers => "Favor · good will extended to you",
+            List::FromOthers => "Favor · good will extended to you by others",
+            List::Aside => "Favor · put aside",
+        }
+    }
+    fn about(self) -> String {
+        match self {
+            List::People => format!("The people you have a tie with. {BALANCE}"),
+            List::Offers => OFFERS.to_string(),
+            List::FromOthers => FROM_OTHERS.to_string(),
+            List::Aside => ASIDE.to_string(),
+        }
+    }
+    /// What is said where the list has nothing.
+    fn none(self) -> &'static str {
+        match self {
+            List::People => NO_PEOPLE,
+            List::Offers => NO_OFFERS,
+            List::FromOthers => NO_OTHERS,
+            List::Aside => NOTHING_ASIDE,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Form {
     Extend,
@@ -72,6 +132,7 @@ impl Form {
                 "Person",
                 "Unit",
                 "Good will (0 ends it)",
+                "You accept of theirs (all, or an amount)",
                 "You keep (millionths)",
                 "Pass favors on (y/n)",
             ],
@@ -93,7 +154,7 @@ impl Form {
     }
     fn about(self) -> &'static str {
         match self {
-            Form::Extend => "Good will is how much favor you are willing to show somebody before any comes back. It is yours alone to set, and it binds nobody.",
+            Form::Extend => "Good will is how much favor you are willing to show somebody before any comes back. It is yours alone to set, and it binds nobody. What they extend you counts only as far as you accept it: all accepts whatever they extend, an amount accepts that much, 0 none.",
             Form::Favor => "Somebody did something for you: put it on record. A way is looked for first (directly, or by way of people who pass favors on), and shown to you before anything is recorded.",
             Form::Return => "Somebody you have shown favors returned one, outside this app: put it on record. It lowers the favors you have shown them, and cannot be more than those.",
             Form::Request => "A request lets one favor you showed somebody be recorded by whoever holds its secret, once, until it runs out.",
@@ -106,6 +167,8 @@ impl Form {
 enum Confirm {
     /// Ending the good will extended to a person in a unit.
     End(String, u16),
+    /// Putting aside what a person extends in a unit.
+    Aside(String, u16),
     /// The request of this name.
     Revoke([u8; 32]),
 }
@@ -118,6 +181,8 @@ struct Ui {
     loaded: bool,
     /// The built-in units, as the plugin listed them (once).
     units: Units,
+    /// Which list `ties` is a page of.
+    list: List,
     ties: Vec<api::Tie>,
     /// Where the next page of each list begins; none: it has no more.
     more_ties: Option<String>,
@@ -164,8 +229,9 @@ fn command() -> api::api::Proxy<Remote> {
     api::api::Proxy(Remote::to(host::service()).timeout(0))
 }
 
-const HINT_PEOPLE: &str = "Enter: show   e: extend good will   f: record a favor   t: a favor returned   h: history   q: requests   s: settings   m: more   r: read again   Esc: leave";
-const HINT_ONE: &str = "e: change good will   x: end it   f: record a favor they showed you   t: record a favor returned   Esc: back";
+const HINT_PEOPLE: &str = "Enter: show   e: extend good will   f: record a favor   t: a favor returned   o: extended to you   h: history   q: requests   s: settings   m: more   r: read again   Esc: leave";
+const HINT_OFFERS: &str = "Enter: show, then e accepts or a puts aside   o: next list   m: more   r: read again   Esc: your people";
+const HINT_ONE: &str = "e: good will, yours and what you accept   x: end yours   a: put aside   f: record a favor they showed you   t: record a favor returned   Esc: back";
 const HINT_HISTORY: &str = "Up, Down: scroll   m: older   r: read again   Esc: back";
 const HINT_REQUESTS: &str = "n: new request   v: revoke   m: more   r: read again   Esc: back";
 const HINT_SETTINGS: &str = "o: requests only, on or off   r: read again   Esc: back";
@@ -175,6 +241,16 @@ const HINT_QUOTED: &str = "y: record it   Esc: back";
 pub const NO_PEOPLE: &str =
     "Nobody yet. e extends somebody good will; f records a favor somebody showed you.";
 pub const BALANCE: &str = "Favors should balance out: nothing here is a claim on anybody.";
+pub const OFFERS: &str = "Good will people you have a tie with extend you, in a unit you have not answered in. None of it is in effect until you accept it.";
+pub const FROM_OTHERS: &str =
+    "Good will anybody else extends you. Anybody may; none of it is in effect until you accept it.";
+pub const ASIDE: &str = "What you put aside. Nothing of it is in effect, and nobody was told.";
+pub const NO_OFFERS: &str = "Nothing waits for your answer.";
+pub const NO_OTHERS: &str = "Nobody else has extended you good will.";
+pub const NOTHING_ASIDE: &str = "You have put nothing aside.";
+pub const CANNOT_ASIDE: &str = "This is put aside only where you extend no good will on it and nothing stands between you. x ends your good will first.";
+pub const HOW_MUCH: &str =
+    "Say how much of the good will they extend you accept: all, or an amount (0: none).";
 
 // ---------------------------------------------------------------- words
 
@@ -284,6 +360,26 @@ fn amount_of(text: &str, unit: &api::Unit) -> std::result::Result<u64, String> {
     }
 }
 
+/// What is accepted of good will that is extended, as a person reads and
+/// types it: `all` for whatever is extended (the most an amount may be),
+/// and the figure otherwise.
+pub fn accepted(amount: u64, unit: u16, units: &Units) -> String {
+    if amount >= api::ACCEPT_ALL {
+        "all".to_string()
+    } else {
+        units.figure(amount, unit)
+    }
+}
+
+/// What a person typed as what they accept: `all`, or an amount of the unit.
+fn accept_of(text: &str, unit: &api::Unit) -> std::result::Result<u64, String> {
+    match text.trim() {
+        "" => Err(HOW_MUCH.to_string()),
+        all if all.eq_ignore_ascii_case("all") => Ok(api::ACCEPT_ALL),
+        amount => amount_of(amount, unit),
+    }
+}
+
 /// What stands between you and a person, in a sentence.
 pub fn standing(tie: &api::Tie, units: &Units) -> String {
     let (peer, unit) = (&tie.peer, tie.unit);
@@ -355,8 +451,9 @@ const LIST_TOP: u16 = 4;
 /// How many lines below the rows are kept for what was said.
 const SAID_ROOM: u16 = 4;
 
-fn hint_of(mode: Mode) -> &'static str {
+fn hint_of(mode: Mode, list: List) -> &'static str {
     match mode {
+        Mode::People if list != List::People => HINT_OFFERS,
         Mode::People => HINT_PEOPLE,
         Mode::One(_) => HINT_ONE,
         Mode::History => HINT_HISTORY,
@@ -369,7 +466,7 @@ fn hint_of(mode: Mode) -> &'static str {
 
 fn redraw() {
     with(|ui| {
-        let hint = hint_of(ui.mode);
+        let hint = hint_of(ui.mode, ui.list);
         if ui.screen.is_some() && ui.hint != hint {
             ui.hint = hint;
             term::client().hint(hint.to_string());
@@ -391,24 +488,26 @@ fn redraw() {
             match ui.mode {
                 Mode::People => {
                     list = true;
-                    lines.push(Line::styled("Favor", head));
-                    lines.push(Line::styled(format!("  The people you have a tie with. {BALANCE}"), dim));
+                    lines.push(Line::styled(ui.list.title(), head));
+                    lines.push(Line::styled(format!("  {}", ui.list.about()), dim));
                     lines.push(Line::from(""));
                     lines.push(Line::styled(
-                        format!("  {:<14} {:<7} {:>13} {:>13} {:>11} {:>11} {:>13} {:>13}", "Person", "Unit", "Showed you", "You showed", "You extend", "They extend", "Can flow to you", "Can flow back"),
+                        format!("  {:<14} {:<7} {:>13} {:>13} {:>11} {:>11} {:>11} {:>11} {:>13} {:>13}", "Person", "Unit", "Showed you", "You showed", "You extend", "They accept", "They extend", "You accept", "Can flow to you", "Can flow back"),
                         dim,
                     ));
                     let first = (ui.selected + 1).saturating_sub(room);
                     for (row, tie) in ui.ties.iter().enumerate().skip(first).take(room) {
                         let text = format!(
-                            "{} {:<14} {:<7} {:>13} {:>13} {:>11} {:>11} {:>13} {:>13}",
+                            "{} {:<14} {:<7} {:>13} {:>13} {:>11} {:>11} {:>11} {:>11} {:>13} {:>13}",
                             if row == ui.selected { ">" } else { " " },
                             format!("@{}", tie.peer),
                             ui.units.letters(tie.unit),
                             ui.units.figure(tie.shown_to_you, tie.unit),
                             ui.units.figure(tie.shown_by_you, tie.unit),
                             ui.units.figure(tie.you_extend, tie.unit),
+                            accepted(tie.they_accept, tie.unit, &ui.units),
                             ui.units.figure(tie.they_extend, tie.unit),
+                            accepted(tie.you_accept, tie.unit, &ui.units),
                             ui.units.figure(tie.can_flow_to_you, tie.unit),
                             ui.units.figure(tie.can_flow_to_them, tie.unit),
                         );
@@ -419,7 +518,7 @@ fn redraw() {
                         lines.push(if row == ui.selected { Line::styled(text, bold) } else { Line::from(text) });
                     }
                     if ui.ties.is_empty() && ui.loaded {
-                        lines.push(Line::from(format!("  {NO_PEOPLE}")));
+                        lines.push(Line::from(format!("  {}", ui.list.none())));
                     }
                     if ui.more_ties.is_some() {
                         lines.push(Line::styled("  There are more: m reads on.", dim));
@@ -435,8 +534,15 @@ fn redraw() {
                         lines.push(Line::from(""));
                         lines.push(figure("Favors they have shown you".into(), tie.shown_to_you, ""));
                         lines.push(figure("Favors you have shown them".into(), tie.shown_by_you, ""));
+                        // What is accepted of it stands under what is extended: the smaller of the two is in effect.
+                        let accept = |name: String, amount: u64, about: &str| {
+                            let (value, letters) = if amount >= api::ACCEPT_ALL { ("all".to_string(), " ".repeat(letters.chars().count())) } else { (ui.units.figure(amount, tie.unit), letters.clone()) };
+                            Line::from(format!("  {name:<30} {value:>14} {letters}   {about}"))
+                        };
                         lines.push(figure("Good will you extend".into(), tie.you_extend, "yours to set: e"));
+                        lines.push(accept(format!("  of it @{peer} accepts"), tie.they_accept, "theirs to set; the smaller of the two is in effect"));
                         lines.push(figure("Good will they extend".into(), tie.they_extend, "theirs to set"));
+                        lines.push(accept("  of it you accept".into(), tie.you_accept, "yours to set: e; the smaller of the two is in effect"));
                         lines.push(figure("Can flow to you".into(), tie.can_flow_to_you, "how much more favor they can show you"));
                         lines.push(figure(format!("Can flow back to @{peer}"), tie.can_flow_to_them, "how much favor you can show them"));
                         lines.push(Line::from(""));
@@ -600,7 +706,18 @@ fn rest(info: &pcp::PageInfo) -> Option<String> {
     info.has_next_page.then(|| info.end_cursor.clone())
 }
 
-/// The first page of the people, and the settings. A failure is said (and
+/// A page of one of the account's lists of ties.
+async fn read(list: List, page: Page) -> Result<pcp::Connection<api::Tie>> {
+    match list {
+        List::People => plugin().people(page).await,
+        List::Offers => plugin().offers(page).await,
+        List::FromOthers => plugin().offers_from_others(page).await,
+        List::Aside => plugin().put_aside(page).await,
+    }
+}
+
+/// The first page of the list that is shown (the people, or one of the
+/// lists of what was extended), and the settings. A failure is said (and
 /// returned): what was read before stays, under the sentence.
 async fn load() -> Result<()> {
     // The units are the plugin's own list, which does not change: once.
@@ -613,7 +730,7 @@ async fn load() -> Result<()> {
             }
         }
     }
-    let people = plugin().people(Page::first(PAGE)).await;
+    let people = read(with(|ui| ui.list), Page::first(PAGE)).await;
     let settings = match &people {
         Ok(_) => plugin().settings().await,
         Err(error) => Err(error.clone()),
@@ -701,7 +818,7 @@ async fn more_people() {
     let Some(cursor) = with(|ui| ui.more_ties.clone()) else {
         return;
     };
-    match plugin().people(Page::after(PAGE, cursor)).await {
+    match read(with(|ui| ui.list), Page::after(PAGE, cursor)).await {
         Ok(read) => with(|ui| {
             ui.more_ties = rest(&read.page_info);
             ui.ties.extend(read.edges.into_iter().map(|edge| edge.node));
@@ -738,12 +855,23 @@ fn open(form: Form, back: Mode) {
                     peer,
                     letters,
                     ui.units.figure(tie.you_extend, tie.unit),
+                    // What you accept of theirs: as it is on a tie of
+                    // your own. On one you have not answered or put aside
+                    // it is yours to say now, and nothing is put there
+                    // for you.
+                    if ui.list == List::People {
+                        accepted(tie.you_accept, tie.unit, &ui.units)
+                    } else {
+                        String::new()
+                    },
                     tie.your_fee_ppm.to_string(),
                     if tie.your_forwarding { "y" } else { "n" }.to_string(),
                 ],
+                // (What is accepted is typed: no figure is put there.)
                 None => vec![
                     peer,
                     letters,
+                    String::new(),
                     String::new(),
                     "0".to_string(),
                     "y".to_string(),
@@ -798,13 +926,19 @@ async fn submit(form: Form) {
         Ok(amount) => amount,
         Err(words) => return refuse(words),
     };
+    let typed_unit = unit.clone();
     let unit = unit.code;
     match form {
         Form::Extend => {
-            let Ok(fee) = field(3).parse::<u32>() else {
+            // How much of what they extend is accepted: said, never assumed.
+            let accept = match accept_of(&field(3), &typed_unit) {
+                Ok(accept) => accept,
+                Err(words) => return refuse(words),
+            };
+            let Ok(fee) = field(4).parse::<u32>() else {
                 return refuse("What you keep is a whole number of millionths: 0 keeps nothing, 10000 keeps one in a hundred.");
             };
-            let forwarding = match field(4).to_lowercase().as_str() {
+            let forwarding = match field(5).to_lowercase().as_str() {
                 "y" | "yes" => true,
                 "n" | "no" => false,
                 _ => return refuse("Passing favors on is y or n."),
@@ -812,7 +946,7 @@ async fn submit(form: Form) {
             say(Ok("Waiting for your approval…".to_string()));
             after(
                 command()
-                    .extend(field(0), unit, amount, fee, forwarding)
+                    .extend(field(0), unit, amount, accept, fee, forwarding)
                     .await,
                 Mode::People,
             )
@@ -911,20 +1045,26 @@ async fn record() {
 async fn confirmed(what: Confirm) {
     say(Ok("Waiting for your approval…".to_string()));
     match what {
-        // Ending it keeps what you keep and whether you pass on as they are.
+        // Ending it keeps what you accept, what you keep and whether you
+        // pass on as they are.
         Confirm::End(peer, unit) => {
             let kept = with(|ui| {
                 ui.ties
                     .iter()
                     .find(|tie| tie.peer == peer && tie.unit == unit)
-                    .map(|tie| (tie.your_fee_ppm, tie.your_forwarding))
+                    .map(|tie| (tie.you_accept, tie.your_fee_ppm, tie.your_forwarding))
             });
-            let (fee, forwarding) = kept.unwrap_or((0, true));
+            let (accept, fee, forwarding) = kept.unwrap_or((0, 0, true));
             after(
-                command().extend(peer, unit, 0, fee, forwarding).await,
+                command()
+                    .extend(peer, unit, 0, accept, fee, forwarding)
+                    .await,
                 Mode::People,
             )
             .await;
+        }
+        Confirm::Aside(peer, unit) => {
+            after(command().set_aside(peer, unit).await, Mode::People).await;
         }
         Confirm::Revoke(hash) => match command().revoke_request(hash).await {
             Ok(done) => {
@@ -996,7 +1136,43 @@ impl ViewHandler for View {
                         }
                     }
                 }
+                // Putting aside what this person extends: where you extend
+                // nothing on the tie and nothing stands on it.
+                "a" if mode != Mode::People => {
+                    if let Mode::One(row) = mode {
+                        if let Some(tie) = with(|ui| ui.ties.get(row).cloned()) {
+                            if tie.you_extend != 0 || tie.shown_to_you != 0 || tie.shown_by_you != 0
+                            {
+                                refuse(CANNOT_ASIDE);
+                            } else {
+                                let letters = with(|ui| {
+                                    ui.confirm = Some(Confirm::Aside(tie.peer.clone(), tie.unit));
+                                    ui.units.letters(tie.unit)
+                                });
+                                say(Ok(format!("Put the good will @{} extends you in {letters} aside? It leaves your people and what waits for your answer, nothing of it is in effect, and @{} is told nothing. y: yes", tie.peer, tie.peer)));
+                            }
+                        }
+                    }
+                }
                 "Esc" | "Left" | "Backspace" if mode != Mode::People => to(Mode::People),
+                // From a list of what was extended, back to the people.
+                "Esc" | "o"
+                    if mode == Mode::People
+                        && (code == "o" || with(|ui| ui.list != List::People)) =>
+                {
+                    with(|ui| {
+                        ui.list = if code == "o" {
+                            ui.list.next()
+                        } else {
+                            List::People
+                        };
+                        ui.ties.clear();
+                        (ui.more_ties, ui.selected, ui.loaded) = (None, 0, false);
+                        ui.message.clear();
+                        ui.failed = false;
+                    });
+                    let _ = load().await;
+                }
                 "Esc" => term::client().quit(),
                 "Up" if mode == Mode::People => {
                     with(|ui| ui.selected = ui.selected.saturating_sub(1))
