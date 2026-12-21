@@ -15,6 +15,11 @@
 // `key_answer_open`): each refused in the role in the same words; as the person none is (the control), and the
 // person's key in the app, which the control reads, is in no answer in the role.
 //
+// THE TEAM is made on the chain by an account of the walk's own (auth-multi::newAccount), which is its one member and
+// invites the person. Nobody is made a member of a shared account by somebody else (MultiAuth service/src/lib.rs):
+// THE PERSON ACCEPTS, AS A PERSON DOES, on the page the account menu offers, and that is the walk's first line
+// (MultiAuth ui/e2e/accept-invite.mjs: one press of "Accept", one transaction, no passkey prompt).
+//
 // HOW IT IS RUN (a scratch chain with Home, Supervisor, AuthMulti and Profiles installed, never somebody's demo):
 //   PSIBASE=<the psibase binary> PSIBASE_HOST=<root host> PSIBASE_SCHEME=https PLAYWRIGHT_CORE=<dir with playwright-core>
 //   NODE_EXTRA_CA_CERTS=<the scratch CA> ROLES_SOCKET=<the node's unix socket> ROLES_BUILD=<tool set dir> ROLES_CHAIN=<chain dir>
@@ -30,9 +35,11 @@
 //   `psibase files upload <folder> -S key-roots --to /site`), and the package is installed again afterwards
 //   (`psibase install --reinstall KeyRoots`). A scratch chain only.>
 //   node roles-x.mjs <port>
-// (ROLES_BUILD and ROLES_CHAIN are what tools/apps-demo/fuel.sh takes: the team needs fuel to be an account in use.)
-// (Like the other walks here it is run from a folder where `playwright-core` resolves, beside lib.mjs; copied there,
-// it is told where fuel.sh is with ROLES_FUEL=<this tree>/tools/apps-demo/fuel.sh.)
+// (ROLES_BUILD and ROLES_CHAIN are what tools/apps-demo/fuel.sh takes: the team needs fuel to be an account in use,
+// and the account that makes it pays for what it sends.)
+// (IT IS RUN IN THE TREE: the names' coder and the way an invitation is accepted are other packages' (Tokens
+// ui/e2e/names.mjs, MultiAuth ui/e2e/accept-invite.mjs), taken from where they are. lib.mjs asks for `playwright-core`
+// by its name: a folder above this one holds node_modules/playwright-core, which is not tracked.)
 // It ends "all held" or "<n> failed", each export on a line of its own. Faults it is known to catch, by name: the
 // accounts reader answering the person (`legacySaid`), the vault's status naming the person (`vaultNamed`), a vault
 // operation let through (`vaultRefusal`), and, PLANTED IN THE SUPERVISOR INSTALLED ON THE CHAIN (2026-12-14): a client
@@ -44,6 +51,8 @@ import { walkLimit } from "./walk-limit.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
+import { acceptInvitation } from "../../../../system/MultiAuth/ui/e2e/accept-invite.mjs";
 const need = (name) => process.env[name] || (console.error(`roles-x: ${name} is not set (see the top of this file)`), process.exit(2));
 const A = ["-a", `http://${process.env.PSIBASE_HOST}/`, "--proxy", `unix:${need("ROLES_SOCKET")}`];
 const FUEL = process.env.ROLES_FUEL || fileURLToPath(new URL("../../../../../tools/apps-demo/fuel.sh", import.meta.url));
@@ -53,7 +62,7 @@ const cli = (args, input) => execFileSync(process.env.PSIBASE, [...args, ...A], 
  * fuel from): said at the start, and the walk does not start where it would not cover what the walk gives.
  */
 const FUEL_EACH = process.env.ROLES_FUEL_AMOUNT || "10000";
-const ACCOUNTS_MADE = 1;
+const ACCOUNTS_MADE = 2;
 {
     const token = Number(fs.readFileSync(path.join(need("ROLES_CHAIN"), "psi-token"), "utf8").trim());
     const trace = cli(["push", "--trace", "json", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "getBalance", data: { token_id: token, account: "prod" } }]));
@@ -67,21 +76,20 @@ const ACCOUNTS_MADE = 1;
     }
 }
 const name = "rp" + rand();
-const team = "team" + rand();
-// (The other member of every account made here: an account of the walk's own, which sends nothing and is given no fuel.)
+// (The team is made by its service, auth-multi::newAccount: the accounts service takes from a service only a name of
+// eight characters or more whose number reads back as the name. Drawn of that kind: Tokens ui/e2e/names.mjs.)
+const team = readableName("team");
+// (The other member of the team: an account of the walk's own, with no key. It MAKES the team and invites the person, and is given fuel for what it sends.)
 const mate = "mate" + rand();
 const p = await person();
 await signUpAtWww(p, name);
+const fuel = (account) => execFileSync("bash", [FUEL, need("ROLES_BUILD"), need("ROLES_CHAIN"), account, FUEL_EACH], { env: { ...process.env }, encoding: "utf8" });
 cli(["create", "-i", mate]);
-cli(["create", "-i", team]);
-execFileSync("bash", [FUEL, need("ROLES_BUILD"), need("ROLES_CHAIN"), team, FUEL_EACH], { env: { ...process.env }, encoding: "utf8" });
-const m = (a) => ({ account: a, key: null, level: 3, label: "" });
-cli(["push", "-"], JSON.stringify([
-    { sender: team, service: "auth-multi", method: "setRecord", data: { account: team, members: [m(name), m(mate)], needed: 1, control: 1, public: false, lifetime: 604800 } },
-    { sender: team, service: "accounts", method: "setAuthServ", data: { authService: "auth-multi" } },
-]));
-cli(["push", "-"], JSON.stringify([{ sender: "prod", service: "auth-multi", method: "refresh", data: { account: team } }]));
-console.log("signed up", name, "made", team);
+fuel(mate);
+// (The team has `mate` alone from here, and the person invited: they are no member until they accept, the walk's first line.)
+cli(["push", "-"], JSON.stringify([{ sender: mate, service: "auth-multi", method: "newAccount", data: { name: team, needed: 1, control: 1, invited: [{ person: name, level: 3 }] } }]));
+fuel(team);
+console.log(`signed up: ${kindOf(name)}; ${mate} made ${team} and invited ${name}`);
 const { page } = p;
 let failed = 0;
 // (THE WALK ENDS: a limit on the whole of it and on each step, walk-limit.mjs. Each line said starts the next step's.)
@@ -215,6 +223,12 @@ const carries = (value, who) => {
 };
 const short = (r) => ("failed" in r ? `refused/failed: ${r.failed}` : `answered ${JSON.stringify(r.answer)}`).slice(0, 150);
 try {
+    // THE PERSON ACCEPTS THE TEAM'S INVITATION, as a person does: Home's account menu, "＋ New shared account", the
+    // invitation's "Accept" (the walks' own way of it, with what it holds: MultiAuth ui/e2e/accept-invite.mjs). The
+    // passkey's uses are the browser's own count, over all the device's passkeys.
+    const prompts = async () => (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials.reduce((n, c) => n + c.signCount, 0);
+    const accepted = await acceptInvitation({ tag: "[roles-x]", presses: 0 }, page, team, { prompts });
+    say(accepted.reds.length === 0, `THE PERSON ACCEPTS THE INVITATION TO ${team} ON THE PAGE THE ACCOUNT MENU OFFERS, each thing pressed in the window with nothing over it: ${accepted.said}${accepted.reds.length ? `; ${accepted.reds.join("; ")}` : ""}`);
     // THE CONTROL, as the person: the reader does answer the person, so the check below can fail.
     const own = await answers(name);
     const ownCarry = own.out.filter(([, r]) => carries(r, name)).map(([n]) => n);
