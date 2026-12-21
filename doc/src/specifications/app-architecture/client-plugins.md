@@ -785,7 +785,8 @@ comparison first.
   that answers only whom it can tell apart, the host asks for a guest's token with a key it
   makes for the occasion (the user's keys have no part in it); such a node tells a guest of
   blocks only and closes the socket of one that asks a service's query, so the host does not
-  send a guest's subscription: it fails as `not-signed-in`, paced like any that came to nothing.
+  send a guest's subscription: it fails as `not-signed-in` at once, and the app's next one is
+  held like any after one that came to nothing.
 - **Signing in is the host's own screen.** No view draws it and no module sees a key, a key
   file's path or a passphrase: a view asks for it (`sign_in`), and the host draws it, takes
   the key from its vault or from a file, asks the node whether that key is the account's, and
@@ -2011,15 +2012,20 @@ tests):
 - A subscription the node refuses, or whose answer the plugin cannot read, is no longer waited
   on forever: the plugin's sync state says `failed` with the node's word, reads that waited
   for the first answer fail with the kind `refused`, the plugin asks again at once and the
-  HOST holds an app's next subscription back after one came to nothing. The terminal host
-  (`clpsi`) passes it on by a schedule (3 s, doubling, at most a minute). The browser host
-  sets no timer for it: a subscription that failed is not asked for again because time
-  passed. Its call stays open until a person's moment in that app (a page of the app
-  connects, calls its plugin, opens a live query on it, or comes to the front) that comes
-  not sooner than the wait (2 s, doubling, at most a minute); a moment of another app's page
-  passes nothing on, except for an app that has no page and no dock channel of its own in
-  that host (its plugin runs because another app's plugin addressed it): a moment of any
-  page there is taken for it. WHICH of the app's next subscriptions the browser host holds:
+  HOST holds an app's next subscription back after one came to nothing. The browser host
+  and the terminal host (`clpsi`) follow ONE rule in this, and neither sets a timer for it:
+  a subscription that failed is not asked for again because time passed. Its call stays
+  open until a person's moment in that app that comes not sooner than the wait (2 s,
+  doubling, at most a minute). A moment in the browser: a page of the app connects, calls
+  its plugin, opens a live query on it, or comes to the front. A moment in the terminal:
+  the app's view is opened or comes to the front, a key or a press of the pointer is passed
+  to it, or a command calls the app's plugin; what the terminal says of itself (its size, a
+  tick) and what a plugin or a view asks of its own accord are none. A moment of another
+  app passes nothing on, except for an app that has no page (in the terminal: no view) and
+  no dock channel of its own in that host (its plugin runs because another app's plugin
+  addressed it): a moment of any page or view there is taken for it. One let go of before
+  any answer, and one the node ended, count nothing. WHICH of the app's next subscriptions
+  a host holds:
   after one the node refused, one whose query could not be made ready, and a guest's, every
   one, whatever it asks. After one its plugin let go of within a second of its answer, only
   THE SAME QUERY asked again (the request as the plugin made it, content type and body,
@@ -2037,9 +2043,10 @@ tests):
   on AND answered, then "live" again; each change once. Not the dock's own channel to the
   app's plugin (there "not live" is a host that lost the network), and not a guest's page;
   and while the socket's own word is not "live", that word is what a page is told.
-  The terminal host does not tell a replacement from a failure yet:
-  there every subscription let go of before its answer, or within 2 s of it, delays the
-  app's next one by its schedule, whatever that asks.
+  The terminal host does not say it yet: its bar says what the socket says, and no view is
+  told of a hold. And one point is the terminal host's alone: an answer it cannot read with
+  what it compiled the query with is one that came to nothing there, and holds every next
+  one; the browser host fails that call and counts nothing.
   A stream a plugin lets go of is cancelled at the node (`cancel`).
 - The vault takes both curves the chain's signature service accepts: P-256 (PEM) and secp256k1
   (PEM or WIF), keeping a secp256k1 public key's point in the form the key says; `clpsi key
