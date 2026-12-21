@@ -915,6 +915,8 @@ impl Host {
                     base_amount: 10_000_000,
                     quote_amount: 20_000_000,
                     fee_ppm: 3000,
+                    base_name: String::new(),
+                    quote_name: String::new(),
                 },
             )
             .unwrap();
@@ -1901,6 +1903,9 @@ pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
                 base_amount,
                 quote_amount,
                 fee_ppm,
+                // The plugin sends the five arguments (the older caller): no short names.
+                base_name: String::new(),
+                quote_name: String::new(),
             }
         }
         "enterPool" => {

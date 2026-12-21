@@ -1,7 +1,8 @@
 //! Writes `vectors/clock-functions.txt`: the outputs of the PAPER MODEL's own
 //! `dirfee.rs` (with its `wide.rs`), compiled as it is and included by path.
 //! Not part of the crate (cargo does not build this folder); it has no
-//! dependency. With the paper model's checkout where the two paths below say:
+//! dependency. The two paths below are relative to this file: they expect the paper
+//! model's checkout, named `exchange-model`, beside this repository's checkout. Then:
 //!
 //!     rustc --edition 2021 -C opt-level=2 -C overflow-checks=on -o <somewhere>/paper-outputs tools/paper_outputs.rs
 //!     <somewhere>/paper-outputs > ../vectors/clock-functions.txt
@@ -9,9 +10,9 @@
 //! `tests/clock.rs` then recomputes every line with the port in `src/clock.rs`.
 
 #![allow(dead_code)]
-#[path = "/Users/dlarimer/agents/app/exchange-model/packages/user/Exchange/margin-model/src/dirfee.rs"]
+#[path = "../../../../../../exchange-model/packages/user/Exchange/margin-model/src/dirfee.rs"]
 mod dirfee;
-#[path = "/Users/dlarimer/agents/app/exchange-model/packages/user/Exchange/margin-model/src/wide.rs"]
+#[path = "../../../../../../exchange-model/packages/user/Exchange/margin-model/src/wide.rs"]
 mod wide;
 use dirfee::*;
 

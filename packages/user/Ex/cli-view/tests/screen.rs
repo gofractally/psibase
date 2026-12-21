@@ -597,6 +597,8 @@ fn two_markets() -> Open {
         base_amount: 10_000_000,
         quote_amount: 5_000_000,
         fee_ppm: 1000,
+        base_name: String::new(),
+        quote_name: String::new(),
     };
     host.act("carol", second).unwrap();
     host.block();
@@ -1734,6 +1736,8 @@ fn far_apart() -> Open {
                 base_amount: 10_000_000_000,
                 quote_amount: 1_234_000_000,
                 fee_ppm: 3000,
+                base_name: String::new(),
+                quote_name: String::new(),
             },
         )
         .unwrap();

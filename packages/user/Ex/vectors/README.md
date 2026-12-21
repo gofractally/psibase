@@ -6,6 +6,26 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-20: TWO TAKES NO FILE HELD, found by the service's builder (two faults planted in the
+  service that every file passed). Three new files in `stage2/`, no other file moved.
+  `band-level-past-stop`: an order resting further out than the pool can go in the take (more
+  than about 8% from the average) is taken AFTER the pool has stopped at its limit, with the
+  pool standing there: levels 1, `stopped` 3. `stopped-level-limit` (family `stopped`, new): a
+  take the level limit ends with base left says `stopped` 1; `stopped-level-limit-enough`: the
+  same take with 32 levels is whole, `stopped` 0. Two more of the tested model's own answers in
+  `tested/`: `tested-order-past-the-stop` and `tested-two-orders-on-the-way` (the tested model
+  has no level limit: it is the 32-level take that stands beside it).
+- 2026-12-20: THE MARKET'S SHORT NAMES (family `names`, 6 files). `createMarket` has two more
+  fields at its end, `baseName` and `quoteName`, each optional: 0 to 8 characters, each a capital
+  letter A to Z or a digit. A key not written (an older caller) and the empty text are the same:
+  none given. Anything else is refused `bad name` (after `bad fee`, before `market exists`).
+  `marketCreated` has two fields more at its end, the two names, ALWAYS, empty when none: every
+  file with a market moved in that and in nothing else (150 files, 179 events). A market that
+  was given a name has one more query in its file's `final`,
+  `public { market(id: N) { baseName quoteName } }`; the files of markets without names keep
+  their queries as they were. Planted faults of the family `names`: `NameNineAccepted`,
+  `NameLowercaseAccepted`, `NameSymbolAccepted`, `NameCheckedAfterExists`, `NamesSwapped`,
+  `NamesNotInEvent`.
 - 2026-12-20: SHOWN = PAID. `levelChanged` has two fields more at its end, `due` and `n`: what the
   generation is still due and how many orders it has, as the action left them (never frozen; a
   swept generation says 0 and 0). The event is sent when either moved too, so a claim in an open
@@ -142,13 +162,13 @@ checked after every action; the generator also reports the attacker's best resul
 ## Files
 
 `pool-leg-pinned.vec.json` in this folder is the format's example. Its numbers are Trade's pinned
-pool leg (`/Users/dlarimer/agents/c++/notes/trade-spec-stage1.md` section 3 and A1) restated as a
+pool leg (`c++/notes/trade-spec-stage1.md` section 3 and A1) restated as a
 `take`; the starting share count and the events are filled in by package A.
 
 ## In this folder (package A, 2026-12-18, contract list (8))
 
 This file is the contract's `vectors/README.md` as of change list (14) of `actions.md`, copied (one line differs: the `poolChanged` example in "Format" has its seventh field, the block's time, which the contract's file still lacks; and the families `proportion`, rule 4b, and `proportion-enter`, rule 4c, are this tree's additions of 2026-12-19; and since point 6, 2026-12-20, the example's fee is the
-fee inside what is handed over and its pool query asks `product`). The 100 `.vec.json` files beside
+fee inside what is handed over and its pool query asks `product`). The 106 `.vec.json` files beside
 it are WRITTEN BY THE MODEL (`packages/user/Ex/model`, `ex-vec gen`) from the scripts in
 `model/src/scenarios.rs`; nobody typed an `expect`. The figures worked out by hand are held apart,
 in `model/tests/hand.rs` and `model/tests/live.rs`. To check a build against them: read each file,
@@ -224,7 +244,8 @@ fresh read after every step") is a property of a driver, not of a file: the mode
 - Thirteen files that show small amounts on purpose say `"min_take": "1"`; the four of
   `take-least` play at the default and set the figure in their own steps (`setMinTake`, rule
   tag `11b`).
-- `marketCreated` has an eighth field, the quote token's precision, and `configChanged` two:
+- `marketCreated` has an eighth field, the quote token's precision (and since the short names a
+  ninth and a tenth, `baseName` and `quoteName`), and `configChanged` two:
   `[maxLevels, "<minTake>"]`.
 
 ### `found/`: traces the stress driver finds (package G)
@@ -280,7 +301,7 @@ The same driver exports any run as vectors for a chain driver to replay
 **20 Dec: the old stage 2 margin left the model, and its files left with it.** What `stage2/`
 holds now: the families of 2b (the clock and the band), 2f (the exit queue) and of rules 19 to
 21: `open-bits`, `params`, `clock`, `band`, `exit-queue`, `exit-net`, `exit-claim`, `timeless-2`,
-`events-2`, `bounds`, `proportion-enter`, `surcharge`, `grid`: 54 files. Gone with their rules, and readable at commit
+`events-2`, `bounds`, `proportion-enter`, `surcharge`, `grid`, `stopped`: 57 files. Gone with their rules, and readable at commit
 46ddd102b8: `m-*`, `wall`, `borrow`, `creation`, `repay`, `interest`, `rate`, `line`, `payback`,
 `cover-*`, `hold`, `loss`, `least`, `ahead`, `turn`, `lend-*`, `role`, `threshold`, `notice`,
 `due`, `tie-*`, `shares-2`, `rounding-2`, `open-bits-missing-part` and the `proportion` files

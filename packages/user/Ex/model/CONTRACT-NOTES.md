@@ -2792,7 +2792,7 @@ penalty and the fee, not the walk.
 whose parameters keep the tie). `ex-vec coverage`: 0 not covered (rule 17 and 2g not looked
 for). `ex-vec faults`: 172 caught, 0 still passing, 15 with no family (held by the crate's
 tests; the five added here among them), 1 waits (`LossFromOwed`, needs a loss while lenders
-are owed interest). Suite, logged: `ex model stage2 on jubilee: 228.9 s, pass, 118 tests`
+are owed interest). Suite, logged: `ex model stage2: 228.9 s, pass, 118 tests`
 (the two stream runs under (D) and the walks add about 70 s: the model bisects the cover on a
 copy of the state).
 
@@ -3420,7 +3420,7 @@ every stream); the worlds of tests/adv.rs and tests/k2.rs plant them off there.
 
 ### 19 Dec: a cover made ahead pays the pool (K1b, the 00:10 decision (b)); C4b's rounding (the 01:20 decision, shape (a)); two checker gaps
 
-(A2c, run 5. This piece was cut short by the coordinator after abraham's long run at
+(A2c, run 5. This piece was cut short by the coordinator after another machine's long run at
 ba0d0c697b booked a loss: D to H of the 22:30 line, the clock covering the sender's own and
 the leaver's wait are NOT in it.)
 
@@ -3610,7 +3610,7 @@ the test at the pool as it stands.
 
 **Checks on this commit**:
 - Suite through the logger, every test binary run (`--no-fail-fast`), note "run 5: seed 155 (red on
-  purpose by seed_155_books_nothing)": `ex model stage2 on jubilee: 387.7 s, fail, 135 tests`:
+  purpose by seed_155_books_nothing)": `ex model stage2: 387.7 s, fail, 135 tests`:
   134 pass, 1 fails on purpose (`seed_155_books_nothing`), 2 ignored (the two long runs). It is
   also the first whole logged run since a42575367b: every other binary is green.
 - `ex-vec check`: 191 vectors, 0 failed.
@@ -3685,7 +3685,7 @@ rows read, and K1's covers still not foreseen); (c) `enterPool` takes one amount
 - `ex-vec faults`: 203 caught, 0 still passing, 15 held by the crate's tests, 1 waits
   (`LossFromOwed`).
 - Suite through the logger, every binary, note "run 5: merge of claude/exchange c8cd292167":
-  `ex model stage2 on jubilee: 384.8 s, fail, 140 tests`: 139 pass, 2 ignored, and the one red is
+  `ex model stage2: 384.8 s, fail, 140 tests`: 139 pass, 2 ignored, and the one red is
   `seed_155_books_nothing` in `tests/fuzz2.rs`, red on purpose (a finding that waits), untouched.
   Every other binary green: adv 21, adversarial 9, clock 3, fuzz 3, fuzz2 6 of 7, hand 18,
   hand2 40, k2 10, lend 2, live 7, live2 3, math 10, proportion 2, vectors 5.
@@ -3865,7 +3865,7 @@ checkout (not run here):
 - `ex-vec faults` (once): 207 caught, 0 still passing, 15 held by the crate's tests, 1 waits
   (`LossFromOwed`).
 - Suite through the logger, every binary, note "run 5: rule 15, a repayment never weakens":
-  `ex model stage2 on jubilee: 431.2 s, pass, 145 tests`: ALL GREEN, 2 ignored (the two long
+  `ex model stage2: 431.2 s, pass, 145 tests`: ALL GREEN, 2 ignored (the two long
   runs): adv 21, adversarial 9, clock 3, fuzz 3, fuzz2 8, hand 18, hand2 44, k2 10, lend 2,
   live 7, live2 3, math 10, proportion 2, vectors 5.
 
@@ -4096,7 +4096,7 @@ are over generation numbers, level keys and order ids.
 - Seeds 0 to 300 of the borrowing stream (301 streams of 1,500 steps, `EX_ALL=1`): PASSED. Its line:
   "RULE 15, seeds 0..301: failing seeds []; in the seeds that passed: payBacks that repaid 2499; of them the break-even bound cut short 0; payBacks it left with nothing sold (accepted, nothing sold: the readings at rule 15, 19 Dec) 16; left their sender weaker 0; weaker by the raw figures (the debt before the action began) 932, of which by the interest of the action's own clock step only 905, with his own position covered in the same action 0, and by what the action did before its sale began (a found deposit repaid, somebody else covered: an atom of rounding), not by the sale 27; borrows 9713; cover steps 5806; K6 losses 0; steps short 0 and of dust 0 (I16 at the average AND at the pool as it stands, asserted after every step: a step short is a failing seed)"
 - Suite through the logger, every binary, note "run 5: decided small things R1": 
-  `testlog: ex model stage2 on jubilee: 421.2 s, pass, 152 tests`: ALL GREEN, 152 tests, 4 ignored (the long runs and the two searches): adv 23, adversarial 9, clock 3, fuzz 3, fuzz2 9, hand 18, hand2 48, k2 10, lend 2, live 7, live2 3, math 10, proportion 2, vectors 5.
+  `testlog: ex model stage2: 421.2 s, pass, 152 tests`: ALL GREEN, 152 tests, 4 ignored (the long runs and the two searches): adv 23, adversarial 9, clock 3, fuzz 3, fuzz2 9, hand 18, hand2 48, k2 10, lend 2, live 7, live2 3, math 10, proportion 2, vectors 5.
 
 ### 19 Dec: the coordinator's 22:30 decisions D to H, and two leftovers (the fork after R1)
 
@@ -6727,14 +6727,14 @@ replaced one), b (`payBack`'s bound and F2) is not started, no source is changed
 834bb12895 but for this section. Where a thing below was not read again, it says so.
 
 WHAT "THE DESIGN WE TESTED" IS, AS FAR AS I CAN FIND.
-- P: `/Users/dlarimer/agents/c++/exchange-check/model.py` (c-a6, Python, 11 Dec, 748 lines; its
+- P: `c++/exchange-check/model.py` (c-a6, Python, 11 Dec, 748 lines; its
   `REPORT.md` beside it). It models REVISION 3 of the design note
   (`c++/notes/exchange-margin-lending-design.md`), the one before r4: every resting order
   lends, ratio levels, displacement paid by whoever causes it, redemption on 24 hours' notice;
   no averages, no speed limit, no lender's notice.
-- R: psibase-ea's Rust host model, `/Users/dlarimer/agents/app/exchange-model/packages/user/
+- R: psibase-ea's Rust host model, the checkout `exchange-model`, `packages/user/
   Exchange/margin-model/` (`src/model.rs`, `src/model/r4.rs`; report
-  `/Users/dlarimer/agents/app/notes/exchange-r4-model-report.md`, 12 Dec). r4 was "built and
+  `app/notes/exchange-r4-model-report.md`, 12 Dec). r4 was "built and
   tested" in it; it is what this contract calls "the paper model". It was cross-checked against
   P at revision 3 (`app/notes/exchange-model-crosscheck.md`).
 - I FOUND NO PYTHON MODEL OF r4. If the owner means one, I do not know where it is.
@@ -6883,7 +6883,7 @@ model code).** The owner, first-hand: "I believe R4 is the design that was teste
 no need for a minimum reserve because the math should always balance out"; "One position per
 person"; the ratio is "implicitly ... total debt / total collatearl ... not a fixed multiple
 you pick once". The reference is r4 and the model that tested it. `T/` below is
-`/Users/dlarimer/agents/app/exchange-model/packages/user/Exchange/margin-model/src/` at
+`packages/user/Exchange/margin-model/src/` of the tested model's checkout `exchange-model`, at
 43d171db86 (read, never built or changed); plain names are this crate's `src/` at 5dc78b2d37.
 READ of T: `params.rs` 96-507; `model.rs` 70-102, 244-396, 583-612, 706-790, 1254-1485,
 1706-2262, 2300-2358, 2508-2539, 2797-2864; `model/r4.rs` 104-210, 356-654; `check.rs` 13-60
@@ -8461,3 +8461,217 @@ grid. What the judge still holds apart from agreements, each a test named `findi
 several makers at one price are paid the rounding differently; a newcomer pays for the fee
 pot here; a leaver holds one base atom more here after the last collect. And the departures
 pinned in the sections above.
+
+## 20 Dec, 18:17: (e) MARKET SHORT NAMES, THE DECLARED SHAPES (nothing built); (f) no local path
+
+THE OWNER (20 Dec, first-hand): "the market's creator gives short names"; the page shows a
+token by that name inside that market. THE SHAPES, DECLARED (proposed here, the
+coordinator's yes to every point, 20 Dec). The next run builds from this section.
+
+1. `createMarket(base, quote, baseAmount, quoteAmount, feePpm, baseName, quoteName)`: the
+   two names are its LAST two fields, each an OPTIONAL string. The older caller: the
+   network's packing lets a struct's trailing optional members be left out, and an action's
+   arguments are packed as such a struct; a reader built with the longer list reads what is
+   missing at the end as "none". So five packed arguments are read as (..., none, none). It
+   holds only while both are optional and last; whatever is added later goes after them,
+   optional too. NOT VERIFIED HERE: the service proves it with a test of its own (a
+   five-argument call packed the old way, read by the new service). In a vector's JSON the
+   two keys may be absent.
+   DECIDED (the coordinator, 20 Dec, 20 Dec, 19:44; measured by the plugin's builder, its notes
+   section 19): wherever a name is PACKED it is declared `Option<BoundedString<8>>`
+   (`psio::pssz`), as the repository declares every text a rule bounds: the action's two
+   last arguments, event 0's two names, the market's row, the query's answer. The reason is
+   the packing: with two optional strings of NO bound the action's header is four bytes
+   (32 bytes with both absent) where the five arguments alone have one (29 bytes), and a
+   reader built so REFUSES the older five-argument body ("record fixed region truncated");
+   with names bounded to 8 the header stays one byte and the older body is read as
+   (none, none), which is what this point promises. Writer and reader must declare the
+   same type: a body packed with unbounded names is refused by a bounded reader. What
+   follows: a ninth character cannot be packed at all, so at the service the length is
+   refused by the packing and `bad name` is for the alphabet; this model takes text and
+   keeps its own length test (the plugin's dry run and the page's typing meet it). The
+   service's vector driver runs `names-too-long` by showing that its over-long step
+   cannot be packed (not by skipping it), and the service proves the older caller with a
+   five-argument body packed the old way. Whatever is added to the action later is
+   optional, last, and BOUNDED too, or the header changes and every older body is refused.
+2. A NAME is 0 to 8 characters, each a capital letter A to Z or a digit 0 to 9. Absent and
+   empty are the same: none given (the page then falls back to the issuer's name, then the
+   handle; the page itself asks for both, and converts what is typed). Anything else, a
+   lowercase letter too, is refused with ONE new text: `bad name`. Its place: with
+   `createMarket`'s checks of the arguments' form, before any fund is read; the exact place
+   is taken from the function's own order at the build and written here. No uniqueness
+   between markets: none was asked.
+3. KEPT AND SAID: the market's row gains `baseName` and `quoteName` as its last two fields
+   (strings, empty when none; optional in the packing, so rows already on a chain still
+   read). Event `marketCreated` gains the same two, APPENDED (optional in the packing), and
+   ALWAYS carries them, "" when none: a shape never depends on its content. The market's
+   query answers `baseName` and `quoteName`, "" when none.
+4. No action renames them. Pool-share tokens: nothing new; the page builds "BTC/USD Pool"
+   from the two names itself.
+
+WHAT FOLLOWS FROM "ALWAYS": `createMarket` is stage 1, and the stage 1 service's tests play
+every vector of the folder itself. Every vector with a `createMarket` moves in one
+regeneration (its event gains two fields), so the model's commit and the service's part
+land in ONE merge; the coordinator tells the service's builder beforehand.
+
+FOR THE BUILD (the next run):
+- where: `src/model.rs`: `Action::CreateMarket` and `Market` gain the two names; `create()`
+  refuses `bad name`. `src/vector.rs`: the action's arguments (an absent key is none), the
+  appended fields of `marketCreated`, the market's query, `bad name` in the list of stage 1
+  refusal texts. `src/scenarios.rs`: the vectors, in the folder itself.
+- vectors: names given and read back (event and query); the older caller (neither key);
+  one per way to be refused (nine characters; a lowercase letter; a character that is
+  neither a capital letter nor a digit).
+- faults to plant: nine characters accepted; a lowercase letter accepted; the two names
+  swapped in the row; the names missing from the event.
+- readers of `Market` and of `Action::CreateMarket` that must change at that commit:
+  `client-plugin/src/preview.rs`; `cli-view/tests/screen.rs` (two places); and the
+  service's chain tests, `tests/src/proportion.rs` (two), `tests/src/join/rig.rs`,
+  `tests/src/join/mod.rs` (two), `tests/src/join/fold.rs`, which are not built in this
+  tree's suites. Then the plugin, its mock, the terminal view and the stress suite built
+  and run against it.
+
+PART 1 (d)'s CONSEQUENCE, ANSWERED (the coordinator, 20 Dec): a limit order whose cap is off
+the grid far from the average needs no rule. The page moves a typed price onto the grid as
+it is typed (the network's rule: input is converted, never refused for its form); the
+tested refusal stays as it is.
+
+(f) NO LOCAL PATH IN THE MODEL'S TRACKED FILES. Seven lines named a folder of one machine;
+what each became:
+- `tools/paper_outputs.rs`, the two `#[path]` lines: paths relative to that file, which
+  expect the paper model's checkout, named `exchange-model`, beside this repository's
+  checkout; the file's head says so. Built again by its own `rustc` line from those paths,
+  the tool writes `vectors/clock-functions.txt` byte for byte as it is tracked.
+- this file, "WHAT THE DESIGN WE TESTED IS": P is `c++/exchange-check/model.py`; R is "the
+  checkout `exchange-model`, `packages/user/Exchange/margin-model/`"; its report is
+  `app/notes/exchange-r4-model-report.md`.
+- this file, where `T/` is defined: `packages/user/Exchange/margin-model/src/` of the
+  tested model's checkout `exchange-model`.
+- `vectors/README.md`, the pinned pool leg's source: `c++/notes/trade-spec-stage1.md`.
+A search of the model's folder and the vectors' for a home folder, a temporary folder or a
+machine's absolute path comes back empty.
+
+## 20 Dec, 18:25: (e) THE MARKET'S SHORT NAMES, BUILT in the model, exactly the declared shapes
+
+WHAT IS BUILT (the shapes of the section "20 Dec, 18:17" above, none changed):
+- `Action::CreateMarket` has `base_name` and `quote_name` as its last two fields; in a
+  step's `args` the keys `baseName` and `quoteName` may be absent (the older caller) or
+  `null`, both read as the empty text; `action_json` writes a key only for a name given.
+- A name is 0 to 8 characters, each `A` to `Z` or `0` to `9`; anything else is refused
+  `bad name`. ITS PLACE, from `create()`'s own order: `same token`, `no token`, `token not
+  listable`, `token frozen`, `bad fee`, then `bad name`, then `market exists`, `pool too
+  small`, `insufficient funds`: with the checks of the arguments' form, before anything is
+  read of what exists or of funds.
+- `Market` keeps `base_name` and `quote_name` as its last two fields; no action changes them.
+- Event 0 `marketCreated` has ten fields: the two names appended, ALWAYS carried, empty
+  when none.
+- The market's query answers `baseName` and `quoteName`. In a vector's `final` it is asked,
+  `public { market(id: N) { baseName quoteName } }`, of every market that was given a
+  name; the files of markets without names keep their queries as they were.
+- No rename, no uniqueness between markets.
+
+THE FILES. Six new, family `names`, in the folder itself: `names-given` (three markets:
+both names; eight characters with a digit and the other not written; an empty name and a
+name of one character; read back from event 0 and from the query), `names-absent` (the
+older caller: neither key), `names-too-long` (nine characters), `names-lowercase`,
+`names-bad-character` (a hyphen, a space, a full stop, a capital letter outside A to Z),
+`names-refusal-place`. Every file with a market was written again by `ex-vec gen`, none by
+hand: 150 files moved (98 in the folder itself, 52 in `stage2/`), 179 lines, and every one
+of those lines is an event 0 gaining its two fields, empty; nothing else moved in them
+(`target/g7/e/moved.py`, a scratch script, compares each changed line).
+
+FAULTS (family `names`), each caught by a `names-*` file and held by hand in
+`tests/hand.rs a_markets_short_names_are_checked_kept_and_said`: `NameNineAccepted`,
+`NameLowercaseAccepted`, `NameSymbolAccepted`, `NameCheckedAfterExists` (asked only after
+`market exists`), `NamesSwapped` (the row keeps them the wrong way round: the query
+answers `USD/BTC`), `NamesNotInEvent`.
+
+THE JUDGE: the tested model has no names. This model's market is made with none, and the
+comparison reads nothing of them: nothing to compare, no finding.
+
+READERS CHANGED AT THIS COMMIT (they build the action, take the event apart or build the
+row; each only gained the two fields, empty, or ignores them):
+- `client-plugin/src/preview.rs` (the row); `client-plugin/tests/`: `stream.rs` (2),
+  `intents.rs` (2), `seam.rs`, `live.rs`, `common/mod.rs` (2: one reads the five arguments
+  the plugin sends, the older caller's form, into an action with no names), `names.rs`;
+- `mock-backends/src/ex.rs` (takes event 0 apart: the two names are NOT sent on to the
+  plugin until the service's event has them), `mock-backends/tests/names.rs`;
+- `cli-view/tests/screen.rs` (2); `stress/src/lib.rs`;
+- the model's own tests and the judge.
+NOT TOUCHED, the service builder's: the service's chain tests (`tests/src/proportion.rs`,
+`tests/src/join/rig.rs`, `join/mod.rs`, `join/fold.rs`, `join/names.rs`) and the service.
+They do NOT compile against the model from this commit until the service's part lands, in
+the same merge; and the stage 1 service's vector tests are red against these files until it
+sends the two fields and reads the two arguments.
+
+NOT BUILT HERE: the plugin showing the names, the page asking for them (and converting what
+is typed), the terminal view showing them: this commit only keeps those crates building.
+
+## 20 Dec, 22:09: TWO TAKES NO FILE HELD (found by the service's builder): a file, a planted fault and a stream beside the tested model for each
+
+The service's builder played the stage 2 files through the service and planted faults of its
+own there; two of them every file passed. Each now has its file, its planted fault in THIS
+model's table (caught by the new file and by no other), its figures by hand, and a stream
+the judge runs beside `T/`. No declared shape changed and no rule was added: the model did
+both takes rightly already. No existing file moved: three new files in `stage2/`, two in
+`tested/`.
+
+1. AN ORDER RESTING PAST THE POOL'S STOP. `stage2/band-level-past-stop` (rules 9b, I14,
+9): the head of `band-level-beyond` (two markets of 1,000,000,000 and 100,000,000,000, fee
+1,000 and 1,001, the protections open), carol's ask of 5,000,000 at 110 and dave's bid for
+5,000,000 at 90. The pool's limit is at 105.127 and 95.123, and near it the pool charges up
+to 3% on top: an order within about 8% of the average is handed over BEFORE the pool stops
+(that is `band-level-beyond`, its orders at 106 and 94), one further out only after.
+- Bob's buy of 40,000,000 in market 1: the pool's part, to the atom the take
+  `band-beyond-toward` begins with (24,688,797 base for 2,531,376,354, fee 61,303,008 of
+  which 58,710,334 surcharge, the quote reserve at 102,531,376,354); then the ask whole with
+  the pool standing at its limit, 550,000,000 with 550,551 on top (ceil(550,000,000 * 1,000
+  / 999,000)). The take: 29,688,797 base for 3,081,376,354, fee 61,853,559, levels 1,
+  `stopped` 3, surcharge 58,710,334.
+- His sell of 40,000,000 in market 2: the pool takes 25,313,763 base (its base reserve at
+  1,025,313,763) for 2,468,879,665; then the bid whole, 5,000,000 for 450,000,000 with
+  5,011 base on top (ceil(5,000,000 * 1,001 / 998,999)). The take: 30,313,763 base for
+  2,918,879,665, fee 618,104, levels 1, `stopped` 3, surcharge 587,149.
+- PLANTED `LevelLegStopsAfterCut` (family `band`): once the limit has cut the pool leg the
+  take ends, though an order rests further out. `ex-vec faults`: 1 vector fails, 1 of its
+  family, `band-level-past-stop`. (`band-level-beyond` passes under it: there the order is
+  taken before the cut.)
+- THE JUDGE, stream `tested-order-past-the-stop` on the tested model's own pool
+  (1,000,000,000 and 150,000,000,000, average 150): an ask of 5,000,000 at 164, a buy of
+  40,000,000; ten minutes; a bid for 5,000,000 at 136, a sell of 60,000,000. EQUAL TO `T/`
+  AT EVERY STEP in every figure compared (the answer, the fee, the surcharge in it, every
+  balance, the pool, the fee pots, the surcharge pots, the average). The buy: 29,688,797
+  base for 4,617,064,531, fee 92,775,330, 24,688,797 of the base through the pool. The sell:
+  38,919,974 base for 5,849,075,802, fee 39,164, 33,919,974 through the pool. With the fault
+  planted the stream differs, first at its buy: here the pool's part alone (test
+  `an_order_past_the_pools_stop_is_taken_as_the_tested_model_takes_it`).
+
+2. A TAKE THE LEVEL LIMIT ENDS WITH BASE LEFT. `stage2/stopped-level-limit` (rule 9, the
+protections closed, `config.max_levels` 2): asks of 1,000,000 at 101 and at 102, a buy of
+13,000,000. The pool up to 101 (its base reserve at 995,037,191), the first ask, the pool up
+to 102 (990,147,543), the second ask, and the take ends: 11,852,457 base for 1,198,049,382
+(995,049,382 to the pool, 203,000,000 to the maker), fee 1,199,252, levels 2, `stopped` 1.
+`stage2/stopped-level-limit-enough`: the same steps with the 32 levels a configuration
+begins with: the pool goes on to 989,000,000 and the take is whole, 13,000,000 for
+1,315,234,581, fee 1,316,555, levels 2, `stopped` 0.
+- PLANTED `LevelLimitNotSaid` (family `stopped`, new): a take the level limit ended says
+  `stopped` 0. `ex-vec faults`: 1 vector fails, 1 of its family, `stopped-level-limit`.
+- THE JUDGE: `T/` HAS NO LEVEL LIMIT. Its take goes on while base is left, and nothing in
+  its configuration counts the orders passed. So the two-level ending cannot stand beside
+  it: it is stage 1's rule, this model's alone, and `stopped` 1 has no figure there to be
+  compared with. What stands beside `T/` is the same kind of take at 32 levels on its own
+  pool, stream `tested-two-orders-on-the-way` (asks of 1,000,000 at 151.5 and at 153, a buy
+  of 13,000,000): EQUAL AT EVERY STEP, the buy 13,000,000 base for 1,972,851,871, fee
+  26,422,842, 11,000,000 through the pool. Test `the_level_limit_is_this_models_alone`
+  holds both halves: with two levels a take this model ends at 7,298,133 base for
+  1,103,453,037 (no longer the tested answer), and with one level more planted
+  (`LevelLimitOffByOne`) it gives the tested answer again.
+
+BY HAND, `tests/hand2.rs`: `an_order_past_the_pools_stop_is_taken_with_the_pool_at_its_limit`
+(the pool's part taken from `band-beyond-toward`, the order's part and its fee computed;
+each plant's figures) and `a_take_the_level_limit_ends_says_so` (the two reserves from the
+kept product; `stopped` 1; the plant's 0; the whole take at 32 levels).
+
+THE JUDGE'S COUNTS after the two streams: twelve further streams, none differs at any step;
+the bands and the limit are each compared against the tested model's own at 41 steps (33
+before), the deviation at 13 of its clock steps (12).

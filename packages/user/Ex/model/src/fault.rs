@@ -152,6 +152,14 @@ faults! {
     GridFromPool = "grid", "the grid's distance measured from the pool's own price instead of the average";
     GridOneBitMore = "grid", "an order's price may have one significant bit more than its distance from the average allows";
     GridNearToo = "grid", "near the average too an order's price may not use its last bit";
+    LevelLegStopsAfterCut = "band", "after the limit cut a take's pool leg, an order resting further out is not taken";
+    LevelLimitNotSaid = "stopped", "a take the level limit ended says `stopped` 0";
+    NameNineAccepted = "names", "a market's short name of nine characters is accepted";
+    NameLowercaseAccepted = "names", "a lowercase letter is accepted in a market's short name";
+    NameSymbolAccepted = "names", "a character that is neither a capital letter nor a digit is accepted in a market's short name";
+    NameCheckedAfterExists = "names", "a market's short names are asked only after `market exists`";
+    NamesSwapped = "names", "the market's row keeps the two short names the wrong way round";
+    NamesNotInEvent = "names", "event 0 says no short names";
     ExitNoCarry = "exit-queue", "paying by whole shares with no carried fraction";
     EntrantMintedTwice = "exit-net", "the entrant's shares minted twice";
     BurnAtSlice = "exit-claim", "burning at the slice instead of at the claim";

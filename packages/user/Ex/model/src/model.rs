@@ -44,6 +44,11 @@ pub struct Market {
     /// The number the market's next generation gets (list 13: one counter
     /// a market, never reused).
     pub next_g: u32,
+    /// Point (e): THE SHORT NAMES its creator gave the base and the quote token in this
+    /// market: 0 to 8 characters, each a capital letter or a digit; empty: none given. No
+    /// action changes them.
+    pub base_name: String,
+    pub quote_name: String,
 }
 
 impl Market {
@@ -141,6 +146,10 @@ pub enum Action {
         base_amount: u64,
         quote_amount: u64,
         fee_ppm: u32,
+        /// Point (e): the action's last two fields, each optional: the short names of the
+        /// base and of the quote token. Absent and empty are the same: none given.
+        base_name: String,
+        quote_name: String,
     },
     EnterPool {
         market: u32,
@@ -368,6 +377,9 @@ pub enum Event {
         base_precision: u8,
         side_pool_of: u32,
         quote_precision: u8,
+        /// Point (e), appended: the two short names, always carried, empty when none.
+        base_name: String,
+        quote_name: String,
     },
     /// `time`: the block's time, as `traded.time` of the same block (list (11)).
     PoolChanged {
@@ -838,8 +850,17 @@ impl Run {
                 base_amount,
                 quote_amount,
                 fee_ppm,
+                base_name,
+                quote_name,
             } => self
-                .create(*base, *quote, *base_amount, *quote_amount, *fee_ppm)
+                .create(
+                    *base,
+                    *quote,
+                    *base_amount,
+                    *quote_amount,
+                    *fee_ppm,
+                    [base_name, quote_name],
+                )
                 .map(Answer::Number),
             Action::EnterPool {
                 market,
@@ -982,8 +1003,32 @@ impl Run {
     }
 
     // Rule 3.
-    fn create(&mut self, base: u32, quote: u32, x0: u64, y0: u64, fee_ppm: u32) -> R<u32> {
+    fn create(
+        &mut self,
+        base: u32,
+        quote: u32,
+        x0: u64,
+        y0: u64,
+        fee_ppm: u32,
+        names: [&str; 2],
+    ) -> R<u32> {
         let f = self.f();
+        // Point (e): a short name is 0 to 8 characters, each a capital letter A to Z or a
+        // digit; empty is none given.
+        let name_ok = |name: &str| {
+            // PLANTED (NameNineAccepted): nine characters pass.
+            let most = 8 + f.has(Fault::NameNineAccepted) as usize;
+            name.chars().count() <= most
+                && name.chars().all(|c| {
+                    c.is_ascii_uppercase()
+                        || c.is_ascii_digit()
+                        // PLANTED (NameLowercaseAccepted): a lowercase letter passes.
+                        || (f.has(Fault::NameLowercaseAccepted) && c.is_ascii_lowercase())
+                        // PLANTED (NameSymbolAccepted): whatever is no lowercase letter passes.
+                        || (f.has(Fault::NameSymbolAccepted) && !c.is_ascii_lowercase())
+                })
+        };
+        let bad_name = !names.iter().all(|n| name_ok(n));
         if base == quote {
             return no("same token");
         }
@@ -1012,6 +1057,12 @@ impl Run {
         if fee_ppm > MAX_FEE_PPM {
             return no("bad fee");
         }
+        // The names are asked with the arguments' form: after the fee, before anything is
+        // read of what exists or of funds.
+        // PLANTED (NameCheckedAfterExists): asked only after `market exists`.
+        if bad_name && !f.has(Fault::NameCheckedAfterExists) {
+            return no("bad name");
+        }
         let same = |m: &Market| {
             m.fee_ppm == fee_ppm
                 && ((m.base == base && m.quote == quote)
@@ -1019,6 +1070,9 @@ impl Run {
         };
         if self.m.markets.values().any(same) {
             return no("market exists");
+        }
+        if bad_name {
+            return no("bad name");
         }
         let bp = self.m.ledger.tokens[&base].precision;
         let qp = self.m.ledger.tokens[&quote].precision;
@@ -1071,6 +1125,9 @@ impl Run {
                 unclaimed: [0, 0],
                 last: None,
                 next_g: 0,
+                // PLANTED (NamesSwapped): kept the wrong way round.
+                base_name: names[f.has(Fault::NamesSwapped) as usize].to_string(),
+                quote_name: names[!f.has(Fault::NamesSwapped) as usize].to_string(),
             },
         );
         let data = Data::new("enter", id).deal(x0, y0);
@@ -1095,6 +1152,15 @@ impl Run {
             base_precision: bp,
             side_pool_of,
             quote_precision: qp,
+            // PLANTED (NamesNotInEvent): the event says no names.
+            base_name: names[0]
+                .chars()
+                .filter(|_| !f.has(Fault::NamesNotInEvent))
+                .collect(),
+            quote_name: names[1]
+                .chars()
+                .filter(|_| !f.has(Fault::NamesNotInEvent))
+                .collect(),
         });
         Ok(id)
     }
@@ -1485,6 +1551,11 @@ impl Run {
                         continue;
                     }
                 }
+            }
+            // PLANTED (LevelLegStopsAfterCut): once the limit has cut the pool leg the take
+            // ends, though an order rests further out.
+            if f.has(Fault::LevelLegStopsAfterCut) && l.band_cut {
+                break;
             }
             // The level leg; a round that makes no leg ends the loop.
             let Some((key, g)) = level else { break };

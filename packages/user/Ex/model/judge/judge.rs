@@ -270,6 +270,10 @@ fn our_market(ledger: Ledger, faults: Faults, at: u32) -> Model {
             base_amount: X0,
             quote_amount: Y0,
             fee_ppm: FEE,
+            // The tested model has no short names: none is given here, and the comparison
+            // reads nothing of them (nothing to compare, no finding).
+            base_name: String::new(),
+            quote_name: String::new(),
         },
     )
     .expect("our market");
@@ -2055,6 +2059,30 @@ fn further_streams() -> Vec<(&'static str, &'static str, Vec<&'static str>, Vec<
             ],
             true,
         ),
+        (
+            "tested-order-past-the-stop",
+            "An order resting further out than the pool can go in the take. An ask of 5,000,000 base atoms at 164, 9.3% over the average: a buy of 40,000,000 takes the pool as far as its limit and THEN the ask whole, with the pool standing at its limit; the rest is not taken. Ten minutes later the same on the other side: a bid for 5,000,000 at 136 and a sell of 60,000,000.",
+            vec!["B", "C", "E", "F"],
+            vec![
+                Op::Ask(MAKER, 656, 5_000_000),
+                Op::Buy(TAKER, 40_000_000),
+                Op::Wait(600),
+                Op::Bid(MAKER, 544, 5_000_000),
+                Op::Sell(OTHER, 60_000_000),
+            ],
+            true,
+        ),
+        (
+            "tested-two-orders-on-the-way",
+            "Two asks of 1,000,000 base atoms, at 151.5 and at 153, and a buy of 13,000,000 that goes on past both: pool, the first ask, pool, the second ask, pool. The tested model has no limit on the orders a take may pass.",
+            vec!["C", "F"],
+            vec![
+                Op::Ask(MAKER, 606, 1_000_000),
+                Op::Ask(MAKER, 612, 1_000_000),
+                Op::Buy(TAKER, 13_000_000),
+            ],
+            true,
+        ),
     ]
 }
 
@@ -2596,12 +2624,12 @@ fn side_by_side(stream: &[Op], wide: bool, faults: Faults, speed: Option<u32>) -
 }
 
 // NO STREAM DIFFERS since part 1 (c), third piece (the hand-over that knows the fee): at every
-// step of the ten streams the answer, the fee, the surcharge in it, every balance, the pool,
+// step of the twelve streams the answer, the fee, the surcharge in it, every balance, the pool,
 // the fee pots, the surcharge pots and the average are the tested model's. The table stays:
 // a difference that comes back is pinned here word for word, or closed.
 
 /// Each further stream and the steps at which this model differs from the tested one today.
-const PINNED: [(&str, &[&str]); 10] = [
+const PINNED: [(&str, &[&str]); 12] = [
     ("tested-ask-filled-whole", &[]),
     ("tested-bid-filled-whole", &[]),
     ("tested-surcharge-buy", &[]),
@@ -2612,6 +2640,8 @@ const PINNED: [(&str, &[&str]); 10] = [
     ("tested-limit-buy", &[]),
     ("tested-limit-sell", &[]),
     ("tested-limit-order-beyond", &[]),
+    ("tested-order-past-the-stop", &[]),
+    ("tested-two-orders-on-the-way", &[]),
 ];
 
 #[test]
@@ -2673,6 +2703,66 @@ fn the_hand_over_that_knows_the_fee_is_the_tested_models() {
         ),
         "{there}"
     );
+}
+
+/// AN ORDER RESTING PAST THE POOL'S STOP is taken with the pool standing at its limit, there
+/// and here. With the take ending at the cut planted here, the stream made for it differs
+/// again, first at its buy: here the pool's part alone, there the ask of 5,000,000 at 164 on
+/// top of it (820,000,000 for the maker and 820,821 of fee).
+#[test]
+fn an_order_past_the_pools_stop_is_taken_as_the_tested_model_takes_it() {
+    let streams = further_streams();
+    let (_, _, _, stream, wide) = streams
+        .iter()
+        .find(|s| s.0 == "tested-order-past-the-stop")
+        .expect("the stream");
+    assert!(side_by_side(stream, *wide, Faults::NONE, None).is_empty());
+    let fault = Faults::one(Fault::LevelLegStopsAfterCut);
+    let planted = side_by_side(stream, *wide, fault, None);
+    let (here, there) = planted[0].split_once(" | there: ").expect("both sides");
+    let pool = take_answer(24_688_797, 3_797_064_531, 91_954_509, 24_688_797);
+    let both = take_answer(29_688_797, 4_617_064_531, 92_775_330, 24_688_797);
+    assert!(
+        here.starts_with(&format!("step 1 Buy(2, 40000000) | here: {pool}")),
+        "{here}"
+    );
+    assert!(there.starts_with(&both), "{there}");
+}
+
+/// THE LEVEL LIMIT IS THIS MODEL'S ALONE: the tested model has no limit on the orders a take
+/// may pass. At the 32 levels a market is made with, the buy past two asks is the tested
+/// model's at every figure; with two levels a take it ends here after the second ask, base
+/// left, and is no longer the tested model's. PLANTED (one level more than the limit): the
+/// two-level take is whole again.
+#[test]
+fn the_level_limit_is_this_models_alone() {
+    let streams = further_streams();
+    let (_, _, _, stream, wide) = streams
+        .iter()
+        .find(|s| s.0 == "tested-two-orders-on-the-way")
+        .expect("the stream");
+    assert!(side_by_side(stream, *wide, Faults::NONE, None).is_empty());
+    let v = tested_vector("x", "", &[], stream, None, *wide)
+        .unwrap_or_else(|e| panic!("the tested model's side: {e}"));
+    let tested = there(&v["steps"][3], &v["steps"][2]["tested"]).answer;
+    let two_levels = |faults: Faults| {
+        let mut ours = Ours::new(faults, *wide, None);
+        ours.m.max_levels = 2;
+        let mut last = None;
+        for op in stream {
+            last = Some(ours.step(*op).answer);
+        }
+        last.expect("the take")
+    };
+    assert_eq!(
+        tested,
+        take_answer(13_000_000, 1_972_851_871, 26_422_842, 11_000_000)
+    );
+    assert_eq!(
+        two_levels(Faults::NONE),
+        take_answer(7_298_133, 1_103_453_037, 3_025_016, 5_298_133)
+    );
+    assert_eq!(two_levels(Faults::one(Fault::LevelLimitOffByOne)), tested);
 }
 
 /// The answers of both to one step from the first pool: ours with `speed` (see `Ours::new`).
@@ -2788,7 +2878,7 @@ fn bands_against_the_tested(fee: u32, cap: u32) -> Result<usize, String> {
 
 #[test]
 fn the_bands_are_the_tested_models_on_its_own_pool_average_and_deviation() {
-    assert_eq!(bands_against_the_tested(1_000, 30_000), Ok(33));
+    assert_eq!(bands_against_the_tested(1_000, 30_000), Ok(41));
     assert_eq!(
         bands_against_the_tested(1_000, 30_001),
         Err("tested-surcharge-buy, step 0 (Buy(2, 4000000)), token 0 handed in: band 20 here Some((1007213008, 30001)) of 21, tested Some((1007213008, 30000)) of 21".to_string())
@@ -2801,7 +2891,7 @@ fn the_bands_are_the_tested_models_on_its_own_pool_average_and_deviation() {
 
 #[test]
 fn the_limit_is_the_tested_models_on_its_own_pool_and_average() {
-    assert_eq!(limits_against_the_tested(50_000), Ok(33));
+    assert_eq!(limits_against_the_tested(50_000), Ok(41));
     assert_eq!(
         limits_against_the_tested(50_001),
         Err("tested-surcharge-buy, step 0 (Buy(2, 4000000)): the pool stops here at [1025314276, 153797141425], tested [1025313763, 153797064531]".to_string())
@@ -2923,8 +3013,8 @@ fn deviation_against_the_tested(after_the_step: bool) -> Result<usize, String> {
 
 #[test]
 fn the_deviation_is_the_tested_models_on_its_own_prices() {
-    // Twelve clock steps of the tested model, every one the same in all four figures.
-    assert_eq!(deviation_against_the_tested(false), Ok(12));
+    // Thirteen clock steps of the tested model, every one the same in all four figures.
+    assert_eq!(deviation_against_the_tested(false), Ok(13));
     assert_eq!(
         deviation_against_the_tested(true),
         Err("tested-limit-buy, step 4 (Buy(4, 30000000)): variance, sample, sum, deviation here (0, 31047539865, 1883138106240, 15490000), tested (0, 31047539865, 1880678400660, 15490000)".to_string())
