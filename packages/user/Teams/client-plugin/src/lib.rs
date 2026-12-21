@@ -1314,6 +1314,37 @@ fn members_of(team: &Joined) -> Vec<String> {
     })
 }
 
+/// WHICH TEAMMATE A TEXT IS, BY THE ACCOUNT'S NUMBER: the member, under
+/// the name files are kept under, whose number the text's is. An account's
+/// name and the text of its number are ONE teammate, and a text that is no
+/// member's is nobody. (Who is a member is known from the team's files:
+/// they are held before this is asked.) ONE FUNCTION FOR THE CALLS AND THE
+/// QUERIES: a page that was shown a conversation under either text reads
+/// it, marks it read and writes in it under that text.
+fn teammate(team: &Joined, text: &str) -> Option<String> {
+    let number = fold::number(text)?;
+    members_of(team)
+        .into_iter()
+        .find(|member| is_account(member) && fold::number(member) == Some(number))
+}
+
+/// The conversation a call names AS IT IS HELD: a channel's id as it is,
+/// and the one with a teammate as `@` and the account as files are kept
+/// under it ([`teammate`]; the team is read first where it was not).
+/// Everything a call does from there on, it does under that text. A text
+/// that is no member's fails the call here, before anything is read or
+/// stored under it.
+async fn held_as(team: &Joined, conversation: &str) -> Result<String> {
+    let Some(text) = conversation.strip_prefix('@') else {
+        return Ok(conversation.to_string());
+    };
+    ensure_read(team).await?;
+    match teammate(team, text) {
+        Some(peer) => Ok(format!("@{peer}")),
+        None => Err(Error::new(NOT_A_TEAMMATE)),
+    }
+}
+
 /// THE PERSON STORED PARTS OF THEIR OWN FILE OF THE TEAM: what was stored
 /// is held from here on.
 ///
@@ -2234,14 +2265,13 @@ fn kilobytes(bytes: usize) -> String {
 
 // ---- a conversation, folded ----
 
+/// A conversation's lines, read where they are not held. (`conversation`
+/// as it is held: [`held_as`].)
 async fn folded(team: &Joined, conversation: &str) -> Result<Vec<Line>> {
     let own = own().await?;
     let saved: BTreeSet<String> = own.saved.into_iter().collect();
     let user = host::user();
     if let Some(peer) = conversation.strip_prefix('@') {
-        if !is_account(peer) {
-            return Err(Error::new(NOT_A_TEAMMATE));
-        }
         // Read when it is first opened; after that when the page looks again (`refresh`) or its writer says so (`heard`).
         if !opened_direct(team).contains(peer) {
             read_conversation_direct(team, peer).await?;
@@ -2383,12 +2413,10 @@ async fn unread_of(of: &str, team: &str, conversation: &str) -> Result<Vec<Line>
         .collect())
 }
 
+/// (`conversation` as it is held: [`held_as`].)
 async fn add_entry(team: &Joined, conversation: &str, entry: Entry) -> Result<()> {
     match conversation.strip_prefix('@') {
         Some(peer) => {
-            if !members_of(team).iter().any(|m| m == peer) {
-                return Err(Error::new(format!("{peer} is not on this team")));
-            }
             let mut entry = entry;
             entry.conv.clear();
             change_direct(team, peer, |entries| Ok(entries.push(entry))).await
@@ -2670,6 +2698,7 @@ impl ApiHandler for Teams {
     async fn mark_read(&self, team: String, conversation: String, line: String) -> Result<bool> {
         let user = me()?;
         let joined = joined(&team).await?;
+        let conversation = held_as(&joined, &conversation).await?;
         let all = folded(&joined, &conversation).await?;
         let held = marks_of(&user, &team, &conversation).await?;
         let me = rt::user_number().value;
@@ -2771,9 +2800,9 @@ impl ApiHandler for Teams {
 
     async fn lines(&self, team: String, conversation: String) -> Result<Vec<Line>> {
         me()?;
-        Ok(fold::shown(
-            folded(&joined(&team).await?, &conversation).await?,
-        ))
+        let joined = joined(&team).await?;
+        let conversation = held_as(&joined, &conversation).await?;
+        Ok(fold::shown(folded(&joined, &conversation).await?))
     }
 
     async fn thread(
@@ -2783,10 +2812,9 @@ impl ApiHandler for Teams {
         root: String,
     ) -> Result<Option<Thread>> {
         me()?;
-        Ok(fold::thread(
-            &folded(&joined(&team).await?, &conversation).await?,
-            &root,
-        ))
+        let joined = joined(&team).await?;
+        let conversation = held_as(&joined, &conversation).await?;
+        Ok(fold::thread(&folded(&joined, &conversation).await?, &root))
     }
 
     async fn threads(&self, team: String) -> Result<Vec<Found>> {
@@ -2861,6 +2889,7 @@ impl ApiHandler for Teams {
     async fn history(&self, team: String, conversation: String) -> Result<History> {
         let user = me()?;
         let joined = joined(&team).await?;
+        let conversation = held_as(&joined, &conversation).await?;
         // (What is folded is read: a direct conversation's two files too.)
         folded(&joined, &conversation).await?;
         Ok(history_held(&user, &team, &conversation))
@@ -2869,6 +2898,7 @@ impl ApiHandler for Teams {
     async fn set_history(&self, team: String, conversation: String, days: u32) -> Result<String> {
         let user = me()?;
         let joined = joined(&team).await?;
+        let conversation = held_as(&joined, &conversation).await?;
         if !api::KEEP_DAYS.contains(&days) {
             return Err(Error::new(
                 "messages are kept forever, or for 365, 90, 30, 7 or 1 days",
@@ -2916,6 +2946,7 @@ impl ApiHandler for Teams {
     async fn free_space(&self, team: String, conversation: String) -> Result<String> {
         let user = me()?;
         let joined = joined(&team).await?;
+        let conversation = held_as(&joined, &conversation).await?;
         folded(&joined, &conversation).await?;
         room().await?;
         let device = store().await;
@@ -3026,6 +3057,7 @@ impl ApiHandler for Teams {
         let user = me()?;
         let joined = joined(&team).await?;
         ensure_read(&joined).await?;
+        let conversation = held_as(&joined, &conversation).await?;
         let text = checked_text(&message.text)?;
         if text.is_empty() && message.pictures.is_empty() {
             return Err(Error::new("there is nothing to send"));
@@ -3105,6 +3137,7 @@ impl ApiHandler for Teams {
     ) -> Result<String> {
         let user = me()?;
         let joined = joined(&team).await?;
+        let conversation = held_as(&joined, &conversation).await?;
         let text = checked_text(&text)?;
         let all = folded(&joined, &conversation).await?;
         let Some(target) = all.iter().find(|l| l.id == line) else {
@@ -3150,6 +3183,7 @@ impl ApiHandler for Teams {
     ) -> Result<String> {
         let user = me()?;
         let joined = joined(&team).await?;
+        let conversation = held_as(&joined, &conversation).await?;
         if emoji.is_empty() || emoji.len() > 32 {
             return Err(Error::new("that is not a reaction"));
         }

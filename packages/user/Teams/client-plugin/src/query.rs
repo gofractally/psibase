@@ -144,9 +144,9 @@ impl Root {
     /// teammate's account as files are kept under it), and what the person
     /// saved.
     ///
-    /// WHICH TEAMMATE `@account` IS, BY THE ACCOUNT'S NUMBER: the name and
-    /// the text of its number are one conversation, and a text that is no
-    /// member's is nobody's.
+    /// WHICH TEAMMATE `@account` IS, BY THE ACCOUNT'S NUMBER, as in the
+    /// calls (`crate::teammate`): the name and the text of its number are
+    /// one conversation, and a text that is no member's is nobody's.
     fn conversation(
         &self,
         team: &str,
@@ -158,13 +158,7 @@ impl Root {
         let Some(text) = conversation.strip_prefix('@') else {
             return Ok((conversation.to_string(), saved));
         };
-        let peer = fold::number(text)
-            .and_then(|number| {
-                crate::members_of(&joined).into_iter().find(|member| {
-                    crate::is_account(member) && fold::number(member) == Some(number)
-                })
-            })
-            .ok_or_else(|| NOT_A_TEAMMATE.to_string())?;
+        let peer = crate::teammate(&joined, text).ok_or_else(|| NOT_A_TEAMMATE.to_string())?;
         let held = crate::with_held(team, |held| {
             held.direct.contains_key(&(peer.clone(), self.user.clone()))
         });

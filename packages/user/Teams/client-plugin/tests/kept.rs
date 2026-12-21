@@ -18,7 +18,7 @@ use common::*;
 use psibase_client_plugin::envelope::HOST;
 use psibase_client_plugin::names::AccountNumber;
 use std::collections::BTreeSet;
-use teams_client_plugin::api::{Found, NewMessage, NewPicture, MAX_TEXT};
+use teams_client_plugin::api::{Found, History, Line, NewMessage, NewPicture, Thread, MAX_TEXT};
 use teams_client_plugin::fold::{Entry, CLOSED, DAY_MS, TEXT};
 
 /// Who plays: the person whose page it is, two teammates, and one who is
@@ -3941,5 +3941,176 @@ fn a_storing_of_the_persons_record_or_of_an_invitation_waits_for_no_storing_of_a
             invited
         });
         assert!(invited);
+    });
+}
+
+// ---- one teammate under either text of their account, in the calls ----
+
+fn texts(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| word.to_string()).collect()
+}
+
+/// The texts of a conversation's lines, as a call answers them.
+fn shown(peer: &Peer, team: &str, conversation: &str) -> Result<Vec<String>, String> {
+    peer.try_call::<_, Vec<Line>>("lines", (team.to_string(), conversation.to_string()))
+        .map(|lines| lines.into_iter().map(|line| line.text).collect())
+}
+
+#[test]
+fn a_call_reads_a_conversation_under_the_text_of_the_teammates_number_as_under_their_name() {
+    each(|cast| {
+        let Scene {
+            world: _world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let hello = bobby.write(minute(1), &team, &alone(cast.me), says("Hello"));
+        me.refresh(&team);
+        let number = alone(&numbered(cast.bobby));
+
+        // THE LINES, THE THREAD AND THE LIMIT of the conversation with bobby, asked for under the text of
+        // his number.
+        assert_eq!(shown(&me, &team, &number), Ok(texts(&["Hello"])));
+        let thread = me.try_call::<_, Option<Thread>>(
+            "thread",
+            (team.clone(), number.clone(), hello.id.clone()),
+        );
+        assert_eq!(
+            thread.map(|thread| thread.map(|thread| thread.root.id)),
+            Ok(Some(hello.id.clone()))
+        );
+        let history = me.try_call::<_, History>("history", (team.clone(), number.clone()));
+        assert_eq!(
+            history.map(|history| history.managers),
+            Ok(texts(&[cast.me, cast.bobby]))
+        );
+        // MARKED READ UNDER IT: the message waits no more.
+        let marked = me.try_call::<_, bool>("mark_read", (team.clone(), number, hello.id));
+        assert_eq!((marked, waits(&me, &team)), (Ok(true), vec![]));
+    });
+}
+
+#[test]
+fn a_call_writes_in_a_conversation_under_the_text_of_the_teammates_number_as_under_their_name() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let (name, number) = (alone(cast.bobby), alone(&numbered(cast.bobby)));
+
+        // SENT UNDER THE TEXT OF BOBBY'S NUMBER: it is in the one conversation with him, and he reads it.
+        me.clock(minute(1));
+        let sent = me.try_call::<_, String>("send", (team.clone(), number.clone(), says("Hi")));
+        assert_eq!(
+            (sent.is_ok(), shown(&bobby, &team, &alone(cast.me))),
+            (true, Ok(texts(&["Hi"])))
+        );
+        let hi = sent.unwrap();
+        // CHANGED AND ANSWERED WITH A REACTION UNDER IT.
+        let edit = (
+            team.clone(),
+            number.clone(),
+            hi.clone(),
+            "Hi there".to_string(),
+        );
+        let edited = me.try_call::<_, String>("edit", edit);
+        assert_eq!(
+            (edited.is_ok(), shown(&me, &team, &name)),
+            (true, Ok(texts(&["Hi there"])))
+        );
+        let react = (team.clone(), number.clone(), hi, "+".to_string());
+        let reacted = me.try_call::<_, String>("react", react);
+        let reactions: Vec<String> = me
+            .lines(&team, &name)
+            .into_iter()
+            .flat_map(|line| line.reactions)
+            .map(|reaction| reaction.emoji)
+            .collect();
+        assert_eq!((reacted.is_ok(), reactions), (true, texts(&["+"])));
+        // THE LIMIT CHANGED UNDER IT is the conversation's.
+        me.clock(minute(2));
+        let limited = me.try_call::<_, String>("set_history", (team.clone(), number.clone(), 1u32));
+        let days = me.call::<_, History>("history", (team.clone(), name)).days;
+        assert_eq!((limited.is_ok(), days), (true, 1));
+        // SPACE FREED UNDER IT: what is past the limit is in the person's file for him no more.
+        me.clock(minute(2) + 2 * DAY_MS);
+        let freed = me.try_call::<_, String>("free_space", (team.clone(), number));
+        assert_eq!(
+            (
+                freed.is_ok(),
+                stored_words_alone(&world, cast.me, cast.bobby, &team)
+            ),
+            (true, all(&[]))
+        );
+    });
+}
+
+#[test]
+fn a_call_under_a_text_that_is_no_teammates_fails_and_nothing_is_read_or_stored_under_it() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let stranger = alone(cast.dana);
+        let of_her = |since: usize| {
+            world
+                .asked_since(since)
+                .iter()
+                .filter(|asked| asked.contains(cast.dana))
+                .count()
+        };
+
+        // READ: the call fails in the query's words, and nothing was asked for under her account.
+        let before = world.asked();
+        let read = shown(&me, &team, &stranger);
+        assert_eq!(
+            (read, of_her(before)),
+            (Err("that is not a teammate".to_string()), 0)
+        );
+        // WRITTEN: the same.
+        let before = world.asked();
+        let sent = me.try_call::<_, String>("send", (team.clone(), stranger, says("Psst")));
+        assert_eq!(
+            (sent, of_her(before)),
+            (Err("that is not a teammate".to_string()), 0)
+        );
+    });
+}
+
+#[test]
+fn a_call_that_names_a_teammate_while_the_team_is_read_for_the_first_time_waits_for_that_read() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        // DANA JOINS AFTER CAROL DID, and writes to her. (Carol's own record does not name dana: who is on
+        // the team she knows from its files.)
+        me.invite(&team, cast.dana);
+        let dana = world.device(cast.dana);
+        assert_eq!(dana.join(cast.me), team);
+        dana.write(minute(1), &team, &alone(cast.carol), says("Hello"));
+
+        // CAROL'S PLUGIN STARTS, and its first read of the team is not answered yet WHEN A CALL NAMES DANA.
+        let carol = world.device_with(cast.carol, |host| host.park = Some(("ipfs", "app_ids_of")));
+        let lines = psio::to_pssz(&(team.clone(), alone(cast.dana)));
+        let call = carol.on(move |host| host.begin("lines", lines));
+        // THE CALL WAITS FOR THAT READ: dana is not refused because the team's files are not held yet.
+        // Once they are, it is answered.
+        let (waited, answer) = carol.on(move |host| {
+            let waited = host.answered(call).is_none();
+            host.release();
+            (waited, host.answered(call))
+        });
+        let shown = answer.map(|answer| {
+            answer.map(|body| {
+                let lines: Vec<Line> = psio::from_pssz(&body).unwrap();
+                lines.into_iter().map(|line| line.text).collect::<Vec<_>>()
+            })
+        });
+        assert_eq!((waited, shown), (true, Some(Ok(texts(&["Hello"])))));
     });
 }
