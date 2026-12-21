@@ -88,8 +88,9 @@ describe("a receiver at a provider", () => {
         }
     });
 
-    it("lets exactly two origins of another network ask the check window: its bridge page and its home page", () => {
-        expect(askerOfSite("https://bridge.open.localhost:8841")).toEqual({ network: "open.localhost:8841", through: "bridge" });
+    it("lets exactly one origin of another network ask the check window: its home page; that network's bridge host is refused", () => {
+        // (An app is used in Home, never at its own address: a window at the other network's bridge host is not the bridge.)
+        expect(askerOfSite("https://bridge.open.localhost:8841")).toBeNull();
         expect(askerOfSite("https://home.open.localhost:8841")).toEqual({ network: "open.localhost:8841", through: "home" });
         for (const other of ["https://tokens.open.localhost", "http://bridge.open.localhost", "https://bridge.", "https://homes.open.localhost", "https://open.localhost", "null", ""]) expect(askerOfSite(other), other).toBeNull();
     });

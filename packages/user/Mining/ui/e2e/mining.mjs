@@ -8,16 +8,24 @@
 // the rates measured, per thread and together; what the graphics
 // processor answered; screenshots light, dark and at phone width.
 //
+// THE PAGE IS USED IN HOME (gofractally/psibase#2892): its own address typed into a tab ends at
+// home.<network>/@mining/ with the page in Home's frame, and that is where every step drives it
+// (../../../Home/ui/e2e/in-home.mjs; the same steps pass where the page still draws at its own address).
+//
 // Run from a directory that holds node_modules/playwright-core:
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=<ca.pem> SHOTS=<dir> node mining.mjs <port>
 import fs from "node:fs";
 
+import { addFromLink } from "../../../AppStore/ui/e2e/add-from-link.mjs";
+import { appIn } from "../../../Home/ui/e2e/in-home.mjs";
 import { T, browser, carryOn, check, done, originOf, person, rand, root, shots, step } from "../../../Home/ui/e2e/lib.mjs";
 
 const MINING = originOf("mining");
 const name = "mine" + rand();
 const shot = (p, label) => p.page.screenshot({ path: `${shots}/${label}.png`, fullPage: true });
-const text = (p, sel) => p.page.locator(sel).innerText({ timeout: T });
+/** The Mining page of a person's tab, wherever it is: Home's frame of it, or the tab itself. */
+const miningOf = (p) => (p.mining ??= appIn(p.page, "mining", root));
+const text = (p, sel) => miningOf(p).locator(sel).innerText({ timeout: T });
 /** "1.2 million" -> 1200000 */
 const rateOf = (words) => {
     const [n, unit] = words.split(" ");
@@ -28,7 +36,7 @@ const measured = {};
 const figureOf = async (sel) => Number(/([0-9][0-9,.]*)/.exec(await text(p, sel))?.[1].replace(/,/g, "") ?? NaN);
 /** The mining service's own public word: what accounts have earned and not claimed, in all, in the token's smallest units; and the token's precision. */
 const owedNow = () =>
-    p.page.evaluate(async () => {
+    page.evaluate(async () => {
         const answer = await fetch("/graphql", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: "{ rules { owed precision } }" }) });
         return (await answer.json()).data.rules;
     });
@@ -38,46 +46,60 @@ const visitor = await person();
 // The page's own background threads: Playwright also lists the supervisor's worker, which is not the miner's.
 const workers = (p) => p.page.workers().filter((w) => new URL(w.url()).host === `mining.${root}`).length;
 await step(visitor, "a visitor with no account is asked to sign in and nothing is hashed", async () => {
-    await visitor.page.goto(`${MINING}/`);
-    await visitor.page.waitForFunction((host) => location.host !== host || !!document.querySelector("#signed-out, #start"), `mining.${root}`, { timeout: T });
-    // On a network whose gate sends a visitor to the sign-in page, that is where a visitor is; else the page says "Sign in".
+    const mining = miningOf(visitor);
+    await visitor.page.goto(`${MINING}/`).catch(() => {});
+    // The tab comes to rest: at the network's sign-in page (a network whose gate sends a visitor there), at Home with
+    // no page of Mining, or at Home with Mining in its frame saying "Sign in". Never at Mining's own address.
+    let rest = 0;
+    for (const end = Date.now() + T; rest < 10; ) {
+        check(Date.now() < end, `the visitor's tab did not come to rest: ${visitor.page.url()}`);
+        const resting = new URL(visitor.page.url()).host !== `mining.${root}` && (await visitor.page.evaluate(() => document.readyState === "complete").catch(() => false));
+        rest = resting ? rest + 1 : 0;
+        await visitor.page.waitForTimeout(150);
+    }
+    check(mining.where() !== "tab", `Mining's page is the top of the visitor's tab at ${visitor.page.url()}`);
     const here = new URL(visitor.page.url()).host;
-    if (here === `mining.${root}`) {
-        check(await visitor.page.locator("#signed-out").isVisible(), "the page did not ask the visitor to sign in");
-        check((await visitor.page.locator("#start").count()) === 0, "a visitor was offered the start button");
+    if (mining.where() === "home") {
+        await mining.shown();
+        check(await mining.locator("#signed-out").isVisible(), "the page did not ask the visitor to sign in");
+        check((await mining.locator("#start").count()) === 0, "a visitor was offered the start button");
     }
     await visitor.page.waitForTimeout(1500);
     check(workers(visitor) === 0, `a visitor's page started ${workers(visitor)} background thread(s)`);
-    return here === `mining.${root}` ? "the page asks to sign in" : `sent to ${here}`;
+    return mining.where() === "home" ? "in Home's frame the page asks to sign in" : `sent to ${here}, with no page of Mining`;
 });
 await visitor.context.close();
 
 // ---- a miner ----------------------------------------------------------------
 const p = await person({ width: 1100, height: 1000 });
-const { page } = p;
+// (The tab, answering as Mining's document while it shows it: in-home.mjs `asPage`.)
+const page = miningOf(p).asPage();
 await step(p, `sign up as ${name} and arrive at the page`, async () => {
+    // Mining's own address, typed by somebody who is nobody yet: the tab ends at Home with the page in its frame
+    // (or at the sign-in page, on a network whose gate sends a visitor there), and the round starts from there.
     await page.goto(`${MINING}/`);
-    // The page's host answers visitors: its own "Sign in" starts the round.
-    await page.waitForFunction((host) => location.host !== host || !!document.querySelector("#sign-in, #start"), `mining.${root}`, { timeout: T });
-    if (await page.locator("#sign-in").isVisible().catch(() => false)) await page.click("#sign-in");
-    // (A sign-up ends in Home, at the welcome: the new account then comes back to this page, at its own address.)
-    // At this page's own address the new account is nobody yet: its "Sign in" once more, and the round as that account.
-    let again = false;
+    // In Home's frame the page says "Sign in" to a visitor: one press, and the tab goes to the network's sign-in page.
+    if (miningOf(p).where() === "home") {
+        await page.locator("#sign-in").click({ timeout: T });
+        await page.tab.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
+    }
+    // (A sign-up ends in Home, at the welcome: the new account then types this page's address, and the tab ends at
+    // Home with the page open, as the account Home is entered as. There is no second "Sign in" to press there.)
+    // HOME OPENS ONLY AN APP THAT IS ON THE ACCOUNT'S DOCK: a new account is shown the App Store's page of Mining
+    // ("You were sent a link to @mining. Add it to open the link."), adds it there, and Home opens the link.
+    const add = addFromLink("mining", root);
     await carryOn(
         p,
         name,
         async () => {
-            if (new URL(page.url()).host !== `mining.${root}`) return false;
-            if (await page.locator("#start").isVisible()) return true;
-            if (p.arrived !== undefined && !again && (await page.locator("#sign-in").isVisible().catch(() => false))) {
-                again = true;
-                await page.click("#sign-in");
-            }
-            return false;
+            if (p.arrived !== undefined) await add(page.tab);
+            return miningOf(p).where() === "home" && (await page.locator("#start").isVisible());
         },
         150000,
         `${MINING}/`,
     );
+    check(new URL(page.tab.url()).href === `https://home.${root}/@mining/`, `the tab is at ${page.tab.url()}, not at Home with Mining open`);
+    check((await page.locator("#signed-out").count()) === 0, "in Home's frame the page asks the account to sign in");
     check((await text(p, "#status")).includes(`@${name}`), "the page does not say whom it pays");
     return await text(p, "#status");
 });
@@ -195,8 +217,8 @@ await step(p, "the graphics processor's rate, where there is one", async () => {
 await step(p, "hidden: mining pauses, unless the person chose to keep going", async () => {
     const hide = (hidden) =>
         page.evaluate((hidden) => {
-            // (The tab's own word, both ways it is said: the page asks the dock's helper, which at the page's
-            // own address goes by `visibilityState`.)
+            // (The document's own word, both ways it is said: the page asks the dock's helper, which goes by the
+            // document's `visibilityState` and, in Home, by Home's word on which app is in front as well.)
             Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
             Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
             document.dispatchEvent(new Event("visibilitychange"));

@@ -64,12 +64,15 @@ export const offerAddress = (address: string) => `${offerOrigin(address)}/offer.
 
 /**
  * WHO MAY ASK THE WINDOW, by the origin the browser names: another
- * network's relay app's page, or that network's home page (the dock),
- * which opens the window for a framed page and passes its messages on.
+ * network's home page (the dock), which opens the window for the relay
+ * app's page and passes its messages on. The relay app runs in Home, never
+ * at its own address (gofractally/psibase#2892; DOCK-APPS.md section 7),
+ * so nothing arrives from `https://relay.<network>` and a window there is
+ * not the relay app.
  */
-export const askerOf = (origin: string): { network: string; through: "relay" | "home" } | null => {
-    const found = /^https:\/\/(relay|home)\.([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?)$/.exec(origin);
-    return found ? { network: found[2], through: found[1] as "relay" | "home" } : null;
+export const askerOf = (origin: string): { network: string; through: "home" } | null => {
+    const found = /^https:\/\/home\.([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?)$/.exec(origin);
+    return found ? { network: found[1], through: "home" } : null;
 };
 
 /** The dock's own first message to a window it opened for an app: which app of its network asks. */

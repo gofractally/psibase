@@ -13,11 +13,12 @@ const lib = vi.hoisted(() => {
     const opened: { query: Uint8Array; onItem: (item: { block: number; pending: boolean; followed: boolean; answer: Uint8Array }) => void; onEnd?: (error?: string) => void; stopped: boolean }[] = [];
     const stateHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
     const sessionHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
-    return { opened, stateHandlers, sessionHandlers, state: { status: "live", user: "cornershop", reason: "" } };
+    return { opened, stateHandlers, sessionHandlers, state: { status: "live", user: "cornershop", reason: "" }, made: 0, madeAtLoad: -1 };
 });
 vi.mock("@psibase/common-lib", () => ({
     account: { links: { signIn: () => {} } },
     clientPlugin: () => ({
+        made: ++lib.made,
         state: () => lib.state,
         onState: (handler: (state: State) => void) => {
             lib.stateHandlers.add(handler);
@@ -38,6 +39,9 @@ vi.mock("@psibase/common-lib", () => ({
 
 import { hooks } from "./hooks-live";
 
+// (Read before any test asks anything: how many times the plugin was made by loading the file.)
+lib.madeAtLoad = lib.made;
+
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "fixtures", `${name}.bin`)));
 const setState = (state: State, session = false) => {
     lib.state = state;
@@ -53,6 +57,16 @@ beforeEach(() => {
     lib.stateHandlers.clear();
     lib.sessionHandlers.clear();
     lib.state = { status: "live", user: "cornershop", reason: "" };
+});
+
+describe("the live hooks, loaded", () => {
+    // THE FAULT THIS HOLDS OFF: the page's entry loads this file BEFORE it asks whether the tab stays (main.ts,
+    // owner-main.ts); a plugin made as the file loads is a supervisor's frame made at the app's own address.
+    it("make no plugin by being loaded: the plugin is made when a hook first asks it", () => {
+        expect(lib.madeAtLoad).toBe(0);
+        hooks.session();
+        expect(lib.made).toBeGreaterThan(0);
+    });
 });
 
 describe("the live hooks' owner watch", () => {

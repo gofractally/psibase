@@ -89,5 +89,5 @@ window.addEventListener("message", (event) => {
     }
 });
 
-if (home && window.parent !== window) post({ type: "wrap-ready" });
-else page.replaceChildren(h("p", { class: "uv-note", text: "This page is shown by Home when somebody acts as a union. There is nothing to do here by itself." }));
+// (Loaded only in a frame: ask-entry.js. `post` says nothing to a parent that is not Home.)
+post({ type: "wrap-ready" });

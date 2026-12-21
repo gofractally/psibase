@@ -91,7 +91,7 @@ const tell = (message: Heard | Answer | Want | Posted | Here | Fresh) => {
 const siteName = () => {
     const asker = held.site ? askerOfSite(held.site) : null;
     if (!asker) return (held.site ?? "").replace(/^https:\/\//, "");
-    return asker.through === "home" ? `bridge.${asker.network} (through home.${asker.network})` : `bridge.${asker.network}`;
+    return `bridge.${asker.network} (through home.${asker.network})`;
 };
 /** This network and the one that asks, as a person knows them: by their addresses. */
 const thisNetwork = () => providerOfSite(window.location.origin) ?? window.location.host;
@@ -275,21 +275,19 @@ const postReceipt = async () => {
 window.addEventListener("message", (event: MessageEvent) => {
     // Only the window that opened this one, and only another chain's bridge.
     if (!opener() || event.source !== opener()) return;
-    // EXACTLY TWO ORIGINS of another network may ask: its bridge page, and its home page (the dock), which
-    // first says which of its apps the messages are from.
+    // EXACTLY ONE ORIGIN of another network may ask: its home page (the dock), which first says which of its
+    // apps the messages are from. (That network's bridge host was a second, for the bridge on a page of its own.)
     const asker = askerOfSite(event.origin);
     if (!asker || event.origin === window.location.origin) return;
     // One site for the life of this window: the first that asked.
     if (held.site && held.site !== event.origin) return;
-    if (asker.through === "home") {
-        const from = dockFrom(event.data);
-        if (from !== null) {
-            held.app = from;
-            keep();
-            return;
-        }
-        if (held.app !== "bridge") return;
+    const from = dockFrom(event.data);
+    if (from !== null) {
+        held.app = from;
+        keep();
+        return;
     }
+    if (held.app !== "bridge") return;
     const message = readMessage(event.data);
     if (!message) return;
     if (isNew && (message.type === "ask" || message.type === "post")) {

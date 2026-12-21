@@ -33,12 +33,11 @@ const SEED = /^[0-9a-f]{64}$/;
 export type SeedRead = { kind: "seed"; seed: Hex } | { kind: "none" } | { kind: "locked" } | { kind: "unreadable"; text: string };
 
 /**
- * Another app (Files) needs the person's word before the file can be written: its sentence, and what one button
- * hands back (`hop`). IN THE DOCK there is no hop (""): the dock itself showed Files' question over this page and
- * the call waited; the refusal comes when the person put the question off ("Not now"), and asking again shows it
- * again.
+ * Another app (Files) needs the person's word before the file can be written: its sentence. Home showed Files'
+ * question over this page and the call waited; the refusal comes when the person put the question off ("Not
+ * now"), and asking again shows it again.
  */
-export type Grant = { sentence: string; hop: string };
+export type Grant = { sentence: string };
 
 /** Why a seed was not saved. */
 export class SeedNotSaved extends Error {
@@ -207,19 +206,16 @@ export interface Vault {
     unseal(name: string, sealed: Uint8Array, account: string): Promise<Uint8Array>;
 }
 
-type Failure = { message?: unknown; code?: unknown; needs?: { app?: unknown; hop?: unknown } };
+type Failure = { message?: unknown; code?: unknown };
 
-/** A `ClientPluginError`'s "another app needs the person's decision" (common-lib `needsUser`), read by its shape. */
+/** A failure's "the person is needed first" (a message that begins `needs-user: `, as common-lib `needsUser` reads it): its sentence. */
 const NEEDS_USER = "needs-user: ";
+/** `<app> <request>: ` before the sentence, where another app's plugin worded it: not for the person. */
+const NEEDS_USER_OF = /^[a-z][a-z0-9-]* [A-Za-z0-9_-]{1,64}: /;
 export const grantOf = (error: unknown): Grant | undefined => {
     const e = error as Failure | null;
-    if (!e || typeof e.message !== "string") return undefined;
-    const hop = e.needs && typeof e.needs.hop === "string" ? e.needs.hop : "";
-    // (In the dock the refusal names no hop: the person was asked on the spot and did not answer.)
-    if (!hop && !e.message.startsWith(NEEDS_USER)) return undefined;
-    // `needs-user: <app> <id>: <the app's sentence>`: only the sentence is shown.
-    const at = e.message.indexOf(": ", NEEDS_USER.length);
-    return { sentence: at < 0 ? e.message : e.message.slice(at + 2), hop };
+    if (!e || typeof e.message !== "string" || !e.message.startsWith(NEEDS_USER)) return undefined;
+    return { sentence: e.message.slice(NEEDS_USER.length).replace(NEEDS_USER_OF, "") };
 };
 const lockedOf = (error: unknown) => (error as Failure | null)?.code === "locked";
 

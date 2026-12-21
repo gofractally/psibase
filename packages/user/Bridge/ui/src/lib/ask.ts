@@ -1,12 +1,13 @@
 // WHAT THE PAGE KEEPS ACROSS A VISIT TO ANOTHER APP, and the addresses it
 // is brought back at.
 //
-// Where the wallet has to ask the person, on a page of its own host the
-// plugin's call ends with the library's `needsUser` (DOCK-APPS.md section
-// 5): the page shows the wallet's sentence and ONE button, which hands
-// the need to `plugin.proceed`. The page reads no id and builds no
-// address. In the dock the wallet's page is shown on top and the call
-// simply waits. Back here the page asks its plugin again, the same.
+// Where the wallet has to ask the person, in Home (where this page runs)
+// the wallet's page is shown on top and the call simply waits. A call
+// that ends with the library's `needsUser` all the same is shown as the
+// wallet's own sentence, with no button: the page hands nothing to the
+// library and goes nowhere. What is kept here is for the addresses the
+// bridge's plugin gives the wallet to bring a person back at: opened
+// there, the page asks its plugin again, the same.
 
 import { MAX_ACCOUNT_NAME_LENGTH, MAX_SUBACCOUNT } from "@shared/lib/schemas/account";
 

@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import dayjs from "dayjs";
 import { useRef, useState } from "react";
 
-import { type NeedsUser, needsUser } from "@psibase/common-lib";
+import { needsUser } from "@psibase/common-lib";
 import { Link } from "react-router-dom";
 
 import { AmountDialog } from "@/components/amount-dialog";
@@ -30,7 +30,6 @@ import {
     normalizeAmount,
     toUnits,
 } from "@/lib/decimal";
-import { appCalled } from "@/lib/host";
 import {
     CANCELLED,
     PROXY,
@@ -46,7 +45,7 @@ import {
     zHolderPage,
     zHolderStanding,
 } from "@/lib/schemas";
-import { callWallet, callWalletAs, walletPlugin } from "@/lib/plugin";
+import { callWallet, callWalletAs } from "@/lib/plugin";
 import { ACCOUNT_PATTERN, tokenName } from "@/lib/wallet";
 
 import {
@@ -1213,10 +1212,15 @@ const FreezeBalance = ({ token }: { token: TokenInfo }) => {
 const IconUpload = ({ token }: { token: TokenInfo }) => {
     const input = useRef<HTMLInputElement>(null);
     const [file, setFile] = useState<File | null>(null);
-    // The Files app's question, where it must be answered first: the
+    // The Files app's question, where it was not answered with a yes: the
     // image is kept in the account's own files, and the first time Files
-    // asks the person to let the wallet keep files there.
-    const [need, setNeed] = useState<NeedsUser | null>(null);
+    // asks the person to let the wallet keep files there. FILES ASKS IT
+    // ITSELF, in its own sheet that Home shows over the wallet while the
+    // wallet's call waits (gofractally/psibase#2892: the wallet is shown
+    // in Home, and no page is sent anywhere for it). What is kept here is
+    // Files' own sentence for a call that came back unanswered, to show
+    // in the wallet's page; the way to be asked again is Upload.
+    const [need, setNeed] = useState<{ sentence: string } | null>(null);
 
     // THE PLUGIN DOES THE STORING (`set_icon`): the page hands it the
     // image's bytes and its type, and names no address.
@@ -1289,21 +1293,11 @@ const IconUpload = ({ token }: { token: TokenInfo }) => {
                 <div
                     className="bg-muted/50 space-y-2 rounded-md border p-3"
                     data-testid="icon-needs-you"
-                    data-app={need.app}
                 >
                     <p className="text-sm">{need.sentence}</p>
                     <p className="text-muted-foreground text-sm">
-                        Nothing was stored. Once you have answered, choose
-                        the image and upload it again.
+                        Nothing was stored. Upload it again to be asked.
                     </p>
-                    <Button
-                        type="button"
-                        size="sm"
-                        data-testid="icon-decide"
-                        onClick={() => walletPlugin().proceed(need)}
-                    >
-                        Answer in {appCalled(need.app)}
-                    </Button>
                 </div>
             )}
             <p

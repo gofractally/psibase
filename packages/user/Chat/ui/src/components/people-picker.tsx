@@ -63,7 +63,7 @@ export const PeoplePicker = ({
     /** The helper line under the field. */
     hint?: string;
 }) => {
-    const { plugin, user, lookup, setLookup, proceed } = useChat();
+    const { plugin, user, lookup, setLookup } = useChat();
     const [filter, setFilter] = useState("");
     const [people, setPeople] = useState<Person[] | null>(null);
     const [error, setError] = useState("");
@@ -193,16 +193,10 @@ export const PeoplePicker = ({
             {lookup.kind === "put-off" && (
                 <div className="contacts-ask" data-testid="contacts-refused">
                     <small className="muted">Names are not looked up in your contacts yet. Contacts says: {lookup.sentence}. You can type the exact account name of the person instead.</small>
-                    {lookup.hop ? (
-                        <button type="button" className="btn" data-testid="contacts-proceed" onClick={() => proceed(lookup.hop)}>
-                            Continue in Contacts
+                    {typed && (
+                        <button type="button" className="btn" data-testid="contacts-again" disabled={searching} onClick={searchContacts}>
+                            <Search aria-hidden /> Ask me again, and search for “{typed}”
                         </button>
-                    ) : (
-                        typed && (
-                            <button type="button" className="btn" data-testid="contacts-again" disabled={searching} onClick={searchContacts}>
-                                <Search aria-hidden /> Ask me again, and search for “{typed}”
-                            </button>
-                        )
                     )}
                 </div>
             )}

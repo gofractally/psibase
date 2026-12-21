@@ -26,6 +26,8 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 
+import { addFromLink } from "../../../AppStore/ui/e2e/add-from-link.mjs";
+import { appIn } from "../../../Home/ui/e2e/in-home.mjs";
 import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
@@ -60,6 +62,24 @@ const listen = (page) => {
         if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`);
     });
 };
+/**
+ * THE FILES APP IS USED IN HOME (gofractally/psibase#2892): its own address typed into a tab ends at
+ * home.<network>/@ipfs/<path> with the page in Home's frame. `page` below is the tab answering as the Files app's
+ * document while it shows it, in Home's frame or as the tab itself, and as the tab's own document otherwise (the
+ * sign-in pages): ../../../Home/ui/e2e/in-home.mjs `asPage`. `page.tab` is the tab itself.
+ */
+const files = (tab) => appIn(tab, "ipfs", root);
+/** Answers the one thing the network may ask on the way to an app at its own address: "Continue as <account>", once. */
+const continueAs = (name) => {
+    let pressed = false;
+    return async (tab) => {
+        const go = tab.locator(`text=Continue as ${name}`);
+        if (!pressed && new URL(tab.url()).host.startsWith("supervisor.") && (await go.first().isVisible().catch(() => false))) {
+            pressed = true;
+            await go.first().click().catch(() => {});
+        }
+    };
+};
 const enter = async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true });
     await context.grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => {});
@@ -74,7 +94,7 @@ const enter = async () => {
     const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
         options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true },
     });
-    return { context, page, device: { cdp, authenticatorId } };
+    return { context, page: files(page).asPage(), device: { cdp, authenticatorId } };
 };
 
 // (`device`: the passkeys of `page`.)
@@ -124,12 +144,19 @@ const signUp = async (name, to) => {
     await page.click("#start-providers button >> nth=0");
     // The sign-up service's first page, its provider, the invite's own page, where the name is chosen, the vault's
     // window, where the passkey is made, Home, and on to the Files app (signup-steps.mjs; gofractally/psibase#2532).
-    const visitor = { context, page, ...device, log: [], visited: [], hasPrf: true, handle: name };
-    await carryOn(visitor, name, { host: `ipfs.${root}` });
+    // (A sign-up ends in Home. The account then types the Files app's own address: the tab ends at Home with the
+    // app open; where the app still draws at its own address the network asks "Continue as <account>" on the way.)
+    const visitor = { context, page: page.tab, ...device, log: [], visited: [], hasPrf: true, handle: name };
+    await carryOn(visitor, name, { host: `home.${root}` });
+    await visitor.invitePage?.close().catch(() => {});
     // THE ACCOUNT'S PAGE IS THE VAULT'S WINDOW FROM HERE, and the passkey is on that window's device.
-    page = visitor.page;
+    listen(visitor.page);
+    page = files(visitor.page).asPage();
     device = { cdp: visitor.cdp, authenticatorId: visitor.authenticatorId };
-    listen(page);
+    // (The app's first page goes on to the account's own files, /@<account>/: the page is waited for, not the path.)
+    await page.goto(`${FILES}/`);
+    await files(visitor.page).shown({ between: addFromLink("ipfs", root, { also: continueAs(name) }) });
+    if (files(visitor.page).where() === "home") check(new URL(visitor.page.url()).pathname.startsWith("/@ipfs/"), `the tab is at ${visitor.page.url()}, not at Home with the Files app open`);
     await page.waitForFunction((who) => document.querySelector('[data-testid="whoami"]')?.textContent === who, name, { timeout: T });
 };
 /** Dialog 2: waits for the estimate, says what it shows, presses Upload. */
@@ -152,6 +179,11 @@ const downloaded = async (name) => {
 };
 const sha = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex").slice(0, 16);
 const refused = () => page.evaluate(() => window.__refused ?? []);
+/**
+ * What was copied. Read by the tab's own document: in Home the app's page is in a frame, which may write to the
+ * clipboard on a press and is not let read it (the frame is given no `clipboard-read`); the tab's document is.
+ */
+const copied = () => page.tab.evaluate(() => navigator.clipboard.readText());
 
 const NOTES = Buffer.from("notes of the first file\n".repeat(40));
 const SECOND = Buffer.from("the second file\n".repeat(25));
@@ -348,19 +380,19 @@ await step("the compressed file, fetched whole by its name in the page: sent as 
 await step("Copy link: the address by name, of a small file and of a large one; and by content", async () => {
     await menu("notes.txt", "link");
     await page.waitForFunction(() => /Link copied\.$/.test(document.querySelector('[data-name="notes.txt"] [data-testid="row-note"]')?.textContent ?? ""), null, { timeout: T });
-    const link = await page.evaluate(() => navigator.clipboard.readText());
+    const link = await copied();
     check(link === `${FILES}/@${A}/notes.txt`, `the link is ${link}`);
     const small = await context.request.get(link);
     check(small.status() === 200 && (await small.body()).equals(NOTES), `the link answers ${small.status()}`);
     await menu("big.bin", "link");
     await page.waitForFunction(() => /Link copied\.$/.test(document.querySelector('[data-name="big.bin"] [data-testid="row-note"]')?.textContent ?? ""), null, { timeout: T });
-    const bigLink = await page.evaluate(() => navigator.clipboard.readText());
+    const bigLink = await copied();
     check(bigLink === `${FILES}/@${A}/big.bin`, `the large file's link is ${bigLink}`);
     const big = await context.request.get(bigLink);
     check(big.status() === 200 && (await big.body()).equals(BIG), `the large file's link answers ${big.status()}`);
     await menu("notes.txt", "content");
     await page.waitForTimeout(300);
-    const byContent = await page.evaluate(() => navigator.clipboard.readText());
+    const byContent = await copied();
     check(byContent.startsWith(`${FILES}/ipfs/b`), `the link by content is ${byContent}`);
     // By content: the bytes AS STORED, which is what the id names. This file is stored compressed (Brotli).
     const same = await context.request.get(byContent);
