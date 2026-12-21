@@ -25,6 +25,7 @@ mod group_cases;
 
 use serde_json::{json, Value};
 use tokens_client_plugin::api::{self, draft as kind, Address, Draft};
+use tokens_client_plugin::own_list::{self, OwnList, OwnName};
 use tokens_client_plugin::show::{self, AccountFacts};
 use tokens_client_plugin::ticket::{self, Context};
 
@@ -2120,6 +2121,54 @@ fn figures() -> Vec<Value> {
         .collect()
 }
 
+/// What the PAGE shows of the same tokens in the person's own list
+/// (gofractally/psibase#2848): the token's name, a figure only for what
+/// is not zero (`says_not`: the labels it leaves out), what waits to be
+/// claimed; and, last, a token the person gave a name of their own, whose
+/// unique name stays beside it.
+fn listed() -> Vec<Value> {
+    let of = |name: &str, f: api::TokenFigures, own: &OwnList| {
+        let list = own_list::arrange(vec![f.clone()], false, own).expect("a list");
+        let token = &list.groups[0].tokens[0];
+        let mut says = texts(&[&token.own_name, &token.token_name]);
+        for figure in &token.figures {
+            says.extend([figure.label.clone(), figure.figure.clone()]);
+        }
+        says.extend(texts(&[&token.to_claim, &token.status]));
+        let left_out: Vec<String> = f
+            .figures
+            .iter()
+            .filter(|figure| !token.figures.iter().any(|kept| kept.id == figure.id))
+            .map(|figure| figure.label.clone())
+            .collect();
+        json!({ "name": name, "me": group_cases::ME, "list": record(&list), "says": says, "says_not": left_out })
+    };
+    let cases = group_cases::cases();
+    let mut out: Vec<Value> = cases
+        .iter()
+        .filter(|case| case.kept.is_none())
+        .map(|case| of(case.name, case.figures(), &OwnList::default()))
+        .collect();
+    let named = cases
+        .iter()
+        .find(|case| case.kept.is_none())
+        .expect("a case")
+        .figures();
+    let own = OwnList {
+        names: vec![OwnName {
+            token: named.token.id,
+            name: "Rainy day".into(),
+        }],
+        ..OwnList::default()
+    };
+    out.push(of(
+        "a name of the person's own: the token's unique name stays beside it",
+        named,
+        &own,
+    ));
+    out
+}
+
 const ROOT: &str = "psibase.localhost:8080";
 
 /// The addresses of the page's tests: (route, query), read with [`ROOT`].
@@ -2442,7 +2491,7 @@ fn said() -> Vec<Value> {
 
 fn cases() -> Value {
     json!({
-        "about": "Made by client-plugin/tests/view_cases.rs from the plugin's own functions; never edited by hand. Every view draws every case of `groups`, `figures`, `rows`, `waiting`, `activity`, `forms`, `links` and `said` and must show every text of its `says`. `groups` is one token's balances in three groups (the user's own, held for the user, held by the user for others) and `figures` the same token's row in the list of tokens: the layout of gofractally/psibase#2404; a case of `groups` also has `says_when_open`, by a row's key: what a view shows of that row once it is opened or selected. Of `rows` (what `accounts` answers) a view draws the user's sub-accounts, which is the one list it still makes of them: a balance and what a keeper holds are rows of a token's groups now. `says_among_tokens` (the token's name) is required only where rows of several tokens are listed together; a screen of one token shows the figure alone. `not_held_yet` lists texts the plugin answers whose words are still to be chosen: no view is held to them yet. `typed` is the table of amounts as typed (what `amount_typed` answers): each of its refusals is also said by a form.",
+        "about": "Made by client-plugin/tests/view_cases.rs from the plugin's own functions; never edited by hand. Every view draws every case of `groups`, `figures`, `rows`, `waiting`, `activity`, `forms`, `links` and `said` and must show every text of its `says`. `groups` is one token's balances in three groups (the user's own, held for the user, held by the user for others) and `figures` the same token's row in the list of tokens: the layout of gofractally/psibase#2404; a case of `groups` also has `says_when_open`, by a row's key: what a view shows of that row once it is opened or selected. Of `rows` (what `accounts` answers) a view draws the user's sub-accounts, which is the one list it still makes of them: a balance and what a keeper holds are rows of a token's groups now. `says_among_tokens` (the token's name) is required only where rows of several tokens are listed together; a screen of one token shows the figure alone. `not_held_yet` lists texts the plugin answers whose words are still to be chosen: no view is held to them yet. `typed` is the table of amounts as typed (what `amount_typed` answers): each of its refusals is also said by a form. `listed` is the same tokens in the person's own list as the page draws it (gofractally/psibase#2848; what `tokenList` answers): a figure only for what is not zero, and `says_not` the labels of the figures left out, which the page must not show; the terminal view still lists the three figures (`figures`) and is not held to `listed` yet.",
         "rows": rows(),
         "waiting": waiting(),
         "activity": activity(),
@@ -2452,6 +2501,7 @@ fn cases() -> Value {
         "typed": typed(),
         "groups": groups(),
         "figures": figures(),
+        "listed": listed(),
     })
 }
 
@@ -2467,7 +2517,7 @@ fn the_cases_every_view_is_held_to_are_what_the_plugin_answers() {
     // Enough of them: every list, every kind of form, every state of the liveness.
     let cases = cases();
     let count = |list: &str| cases[list].as_array().unwrap().len();
-    assert!(count("groups") >= 16 && count("figures") >= 14);
+    assert!(count("groups") >= 16 && count("figures") >= 14 && count("listed") >= 15);
     assert!(
         count("rows") >= 11
             && count("waiting") >= 4

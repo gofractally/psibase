@@ -176,10 +176,14 @@ describe("present, for a request the app's own page started", () => {
 });
 
 describe("present, for a request made through THE DOCK (gofractally/psibase#2444)", () => {
-    /** A page of `app` in the dock: its channel is the dock's (the frame said so from the page's origin). */
+    /**
+     * A page of `app` in the dock: its channel is the dock's (the frame said so from the page's origin), and A PAGE
+     * (`Channel.page`, as the frame makes the channel of a page the dock carries). Only such a channel has another
+     * app's page put over it; the dock's own channel to an app's plugin has not (host-reads-only.test.ts).
+     */
     const docked = (h: ReturnType<typeof made>, app: string) => {
         const got: Payload[] = [];
-        const channel: Channel = { app, shell: "home", send: (payload) => void got.push(payload) };
+        const channel: Channel = { app, shell: "home", page: true, send: (payload) => void got.push(payload) };
         h.inner.channels.add(channel);
         return { channel, got };
     };

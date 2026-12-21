@@ -745,8 +745,57 @@ The dock does not stop anything for you: it cannot reach into your frame.
 Examples: Favor (`ui/src/app.tsx`, its 30 second read), the Wallet's
 approval page (`Tokens/ui/src/approve/main.ts`).
 
+## 14. When the dock asks your plugin something by itself — there
+
+The dock asks apps' plugins for what its own bar and home screen show (a
+balance, a count, who an account is): its page calls your plugin on a
+channel of its own, `dock/<app>`, and the host takes that call as your
+app's own view calling its plugin. So that being asked can never cost the
+person anything, SUCH A CALL ONLY READS. While your plugin answers one,
+and in everything it calls on the way:
+
+- NOTHING IS SIGNED: `submit`, `submit_under`, a joined transaction and a
+  write into your folder of the person's files are refused, on every
+  branch of the host's check.
+- NO KEY OF THE PERSON'S IS USED: `app_decap`, `app_sign`, `app_publish`,
+  every `vault_*` call, and an answer to a key ask (`key_answer`).
+- NO OUTSIDE HOST IS REACHED (`outside`).
+- NOBODY IS SHOWN OR ASKED ANYTHING: `present`, `ask`, `background_ask`.
+  Another app's plugin that needs the person's approval on the way answers
+  `needs-user`; no page is put on top and no page is told a request waits.
+
+Each is the host's own failure, in one sentence that begins
+`host: ... this call may only read`. Everything that reads goes on as
+ever: `query`, `read`, `subscribe`, calls to other plugins, your tables,
+your events, your public keys (`app_pub`, `app_xpub`).
+
+WHICH CALLS THESE ARE is the host's frame's word, never your plugin's and
+never a page's: on the dock's own channel EVERY LIVE QUERY, and EVERY CALL
+that the dock does not say a press of the person is behind. The dock says
+so (`intent: true` beside the call; Home `carry.ts` `intent`) only for
+what the person does in the dock's own UI, of an app it means by name
+(adding and removing an app in the store, taking or dismissing a changed
+key). A call that says nothing only reads: a caller that forgets the word
+is refused the first time its plugin tries, and opens nothing.
+
+WHAT THIS MEANS FOR YOUR PLUGIN: a method the dock may ask by itself (a
+`badge`, a live query of your view) must answer from what it can read.
+Do not send, open sealed data with the person's key, or ask for approval
+in it; if the answer needs any of those, answer without it and let your
+own page do the rest when the person opens it. A page of your app (in the
+dock or at your own address) is not held to this: its calls are the
+person's, as ever.
+
+The same holds on the legacy path for what the dock has the frame ask a
+plugin when a role is used (`render`, `working-on`, `level` and `wrap` of
+the roles hook): the plugin that is asked adds nothing to a transaction
+and nothing is pushed for it; only what the bottom layer signs is sent.
+
 ## Rules that do not change
 
+- A plugin that is only asked something (the dock's own questions, and the
+  roles hook's) has nothing signed, no key of the person's used, no outside
+  host reached and nobody shown anything: it may only read (section 14).
 - A page reaches its own app's plugin and no other.
 - No page of an app holds a token or sets a session.
 - Nobody but the owning app asks about its actions: the dock shows whose
