@@ -82,6 +82,8 @@ const dock = (given: Partial<Facts> = {}) => {
     const say = (data: unknown, from: { source?: object | null; origin?: string } = {}) => {
         for (const hear of listeners) hear({ data, source: "source" in from ? from.source : host, origin: from.origin ?? SUPERVISOR });
     };
+    // (The frame is up: what the dock posts to it from here on is posted, not kept for its hello.)
+    say({ type: READY, protocol: PROTOCOL, answers: [] });
     return { facts, say, went, told, posted: host.postMessage, again, carry, frame };
 };
 
@@ -126,7 +128,6 @@ describe("the dock's own frame of the supervisor's host says that this device ca
 
     it("THE PAGE WHOSE CALL FAILED IS ANSWERED AS BEFORE: the frame's refusal goes to its channel word for word, beside what the dock does", () => {
         const { say, went, told, carry } = dock();
-        say({ type: READY, protocol: PROTOCOL, answers: [] });
         carry.from(3, "tokens", { type: REQUEST, channel: "c1", action: "open" });
         const refusal = { kind: "reply", id: 5, ok: false, source: "plugin", message: "needs-user: alice1's vault is locked. Use your passkey to unlock it, then try again." };
         say({ type: SAID });
@@ -136,6 +137,18 @@ describe("the dock's own frame of the supervisor's host says that this device ca
 });
 
 describe("who is heard: the frame the dock made, by its window and its origin", () => {
+    it("ONLY THOSE WORDS: the frame's hello, its answer on a channel, a message of another type, and one that is no object lead nowhere; then those words lead", () => {
+        const { say, went } = dock({ pressed: true });
+        say({ type: READY, protocol: PROTOCOL, answers: [] });
+        say({ type: MESSAGE, channel: "dock", payload: { kind: "session", id: 2, user: READABLE, accounts: [READABLE] } });
+        say({ type: "PSIBASE_SIGN_IN", enter: "rq-1" });
+        say({ kind: SAID });
+        say(SAID);
+        expect(went).toEqual([]);
+        say({ type: SAID });
+        expect(went.map(read)).toEqual([ROUND]);
+    });
+
     it("THE SAME WORDS FROM AN APP'S FRAME, from that frame's window under another origin, from another window at the supervisor's origin, or from no window, lead nowhere; the dock's own frame is heard after each", () => {
         const others: [string, { source?: object | null; origin?: string }][] = [
             ["an app's frame at the app's origin", { source: { postMessage: () => undefined }, origin: APP }],
