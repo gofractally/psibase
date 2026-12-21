@@ -82,10 +82,10 @@ import xml.etree.ElementTree as ElementTree
 # The units ISO 4217 does not have: (code, letters, name, places). A code
 # is never reused and never changed.
 #
-# PSI has 4 places: the token's own. (The invite service still passes an
-# invite's favor scaled to 8, its `favorDecimals`. That is the invite
-# service's to change. Nothing here, and nothing in Favor, scales to suit
-# it.)
+# PSI has 4 places: the token's own. (The invite service passes an
+# invite's favor in them: its `favorDecimals` is this row's places, and its
+# query service says a favor by this row, `favor_core::row`. Nothing here,
+# and nothing in Favor, scales.)
 OWN = [
     (1000, "BTC", "Bitcoin", 8),
     (1001, "ETH", "Ether", 9),
