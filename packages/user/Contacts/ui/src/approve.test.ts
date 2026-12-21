@@ -27,6 +27,8 @@ const open = async (plugin: FakePlugin, search = "?request=r1") => {
     document.body.innerHTML = body;
     window.history.replaceState(null, "", `/approve.html${search}`);
     vi.resetModules();
+    // The sheet is in Home's window: a frame of another page. (What it does at the top of a tab: approve-entry.test.ts.)
+    Object.defineProperty(window, "top", { configurable: true, value: {} });
     await import("./approve");
     await settle();
 };
