@@ -345,7 +345,10 @@ async fn push(action: psibase::Action) -> Result<host::Applied> {
 /// One action of the favor service whose effect is known: `change` shows
 /// at once, marked pending; when the chain has applied the action the
 /// change waits for the chain's own word of it, and if the chain refuses
-/// it is taken back.
+/// it is taken back. A failure that does not say nothing was applied
+/// ([`nothing_applied`]: no reply came, say) is no refusal: the change
+/// shows no more, and what it shows in is the chain's to say
+/// ([`picture::unknown`]).
 async fn push_showing(action: psibase::Action, change: Change) -> Result<host::Applied> {
     let shown = picture::begin(change);
     match push(action).await {
@@ -353,9 +356,13 @@ async fn push_showing(action: psibase::Action, change: Change) -> Result<host::A
             picture::confirm(shown, applied.block.as_ref().map(|block| block.number));
             Ok(applied)
         }
-        Err(refused) => {
-            picture::drop_change(shown);
-            Err(refused)
+        Err(failed) => {
+            if nothing_applied(&failed) {
+                picture::drop_change(shown);
+            } else {
+                picture::unknown(shown);
+            }
+            Err(failed)
         }
     }
 }

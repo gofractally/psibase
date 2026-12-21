@@ -897,6 +897,53 @@ fn a_change_applied_while_its_part_is_being_read_is_read_once_more() {
     assert_eq!(host.reads.len(), 3, "{:?}", host.reads);
 }
 
+/// The person's own change whose outcome nobody said (no reply came: the
+/// chain may have applied it all the same), while the service's events
+/// are not followed, so that no event will say. No outcome is guessed:
+/// the change shows no more, and what it shows in is read once, by the
+/// queries that select it. A refusal that says nothing was applied reads
+/// nothing.
+#[test]
+fn a_change_whose_outcome_nobody_said_is_read_for_while_the_events_are_not_followed() {
+    let mut host = Host::start();
+    host.hold_subscriptions = true;
+    host.node.ties.push(tie_row("bob", USD, 30, 500, 200));
+    let ties = Prepared::new(TIES);
+    let page = host.open(ties.request("{}"));
+    // (The subscription is not answered: no event of the service comes.)
+    host.item(page);
+    host.hold_transactions = true;
+    let extend = |host: &mut Host, amount: u64| {
+        host.view(
+            "extend",
+            psio::to_pssz(&("bob".to_string(), USD, amount, 0u32, true)),
+        )
+    };
+    let call = extend(&mut host, 700);
+    assert!(host.item(page).pending);
+    // The chain applied it (block 41), and no reply came.
+    host.node.block = 41;
+    host.node.ties[0] = tie_row("bob", USD, 30, 700, 200);
+    host.refused(&failure("unknown-outcome", "no reply came"));
+    assert!(host.reply(call).unwrap().is_err());
+    let item = host.items(page).pop().expect("an answer");
+    let row = &rows(&ties, &item.answer, "ties")[0];
+    assert!(!item.pending && row["pending"] == json!(false));
+    assert_eq!((whole(&row["youExtend"]), item.block), (700, 41));
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+    // The chain REFUSED the next: nothing was applied, what was held
+    // shows again, and nothing is read for it.
+    let call = extend(&mut host, 900);
+    assert!(host.item(page).pending);
+    host.refused(&failure("chain", "favor: Amount too large"));
+    assert!(host.reply(call).unwrap().is_err());
+    let item = host.items(page).pop().expect("an answer");
+    let row = &rows(&ties, &item.answer, "ties")[0];
+    assert!(!item.pending && row["pending"] == json!(false));
+    assert_eq!(whole(&row["youExtend"]), 700);
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+}
+
 /// A read that was on its way when the service's events began to be
 /// followed, and is answered as of a block BEFORE the subscription's
 /// answer. What was said between the two is in neither: the events come

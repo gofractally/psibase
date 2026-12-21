@@ -349,7 +349,7 @@ pub fn pending(part: Part) -> Vec<Change> {
 }
 
 /// The person did this now: it shows at once, marked as pending. The
-/// handle is given to [`confirm`] or [`drop_change`].
+/// handle is given to [`confirm`], [`drop_change`] or [`unknown`].
 pub fn begin(change: Change) -> u64 {
     let id = with(|s| {
         s.next += 1;
@@ -368,6 +368,31 @@ pub fn begin(change: Change) -> u64 {
 /// The chain refused it (or it never got there): what was held shows again.
 pub fn drop_change(id: u64) {
     with(|s| s.pending.retain(|p| p.id != id));
+    announce();
+}
+
+/// NOBODY SAID WHETHER THE CHAIN APPLIED IT (no reply came, the module
+/// that was asked ended): it may have applied all the same, and no
+/// outcome is guessed. The change shows no more. While the service's
+/// events are followed, the chain's word of it comes by itself if there
+/// is one. While they are not, no event will say: the parts it shows in
+/// are marked as to be read, and each open query that selects one reads
+/// it when it is evaluated now, once (the others when they are next
+/// selected).
+pub fn unknown(id: u64) {
+    with(|s| {
+        let Some(at) = s.pending.iter().position(|p| p.id == id) else {
+            return;
+        };
+        let parts = s.pending[at].change.parts();
+        s.pending.remove(at);
+        if s.status == Status::Following {
+            return;
+        }
+        for part in parts {
+            s.mark(*part);
+        }
+    });
     announce();
 }
 
