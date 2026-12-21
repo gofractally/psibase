@@ -450,15 +450,14 @@ pub struct Host {
     answers: BTreeMap<u64, Result<Vec<u8>, String>>,
     /// THE HOST'S ANSWERS ABOUT NAMES (`account_names`, `account_of`), as every host makes them
     /// (`psibase_client_plugin::names`), from the chain's Accounts rows (`Chain::spellings`). A test may
-    /// have the node say something else of a number (`names.node_says`).
+    /// have the node say something else of a number (`names.node_says`), or have THIS HOST answer a
+    /// number with whatever text, against the rule (`names.host_says`: a host that does not hold a
+    /// name to its number; no host of the tree, and a plugin takes no host's word for it).
     pub names: psibase_client_plugin::names::testing::Played,
     /// Every `account_names` the plugin asked the host: the numbers, in order.
     pub name_calls: Vec<Vec<u64>>,
     /// The host fails `account_names` with these words (a host without the call).
     pub names_fail: Option<String>,
-    /// What THIS HOST answers for a number in place of what its directory says (a host that does not
-    /// hold a name to its number: no host of the tree, and a plugin takes no host's word for it).
-    pub names_say: BTreeMap<u64, String>,
     /// This host answers `account_names` with one name fewer than it was asked.
     pub names_short: bool,
     /// THIS ACCOUNT SIGNS IN while the plugin waits for the next row it asked the store for (the
@@ -512,7 +511,6 @@ impl Host {
             names: psibase_client_plugin::names::testing::Played::new(),
             name_calls: Vec::new(),
             names_fail: None,
-            names_say: BTreeMap::new(),
             names_short: false,
             sign_in_at_read: None,
         };
@@ -735,10 +733,8 @@ impl Host {
                         Vec::new()
                     }
                     "account_names" | "account_of" => {
-                        let mut numbers = Vec::new();
                         if envelope.method == "account_names" {
                             let a: args::account_names = psio::from_pssz(&envelope.body).unwrap();
-                            numbers = a.numbers.clone();
                             self.name_calls.push(a.numbers);
                         }
                         let answer = match &self.names_fail {
@@ -757,19 +753,12 @@ impl Host {
                             }
                         };
                         match answer {
-                            Ok(body) if envelope.method != "account_names" => body,
-                            Ok(body) => {
+                            Ok(body) if envelope.method == "account_names" && self.names_short => {
                                 let mut names: Vec<String> = psio::from_pssz(&body).unwrap();
-                                for (number, name) in numbers.iter().zip(names.iter_mut()) {
-                                    if let Some(said) = self.names_say.get(number) {
-                                        *name = said.clone();
-                                    }
-                                }
-                                if self.names_short {
-                                    names.pop();
-                                }
+                                names.pop();
                                 psio::to_pssz(&names)
                             }
+                            Ok(body) => body,
                             Err(why) => {
                                 broker::reply(plugin, id, ERROR, psio::to_pssz(&why));
                                 continue;

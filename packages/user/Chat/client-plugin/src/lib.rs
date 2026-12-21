@@ -21,7 +21,6 @@ pub mod carrier;
 pub mod direct;
 pub mod engine;
 pub mod live;
-pub mod names;
 pub mod own;
 pub mod query;
 pub mod rand;
@@ -182,11 +181,12 @@ fn kind_word(kind: u8) -> &'static str {
     }
 }
 
-/// HOW AN ANSWER SAYS AN ACCOUNT. A LIVE ANSWER says it by its NAME
-/// ([`names::written`]): its bytes go to the view as they are, and nobody
-/// after the plugin spells an account. THE ANSWER OF A CALL says it as it
-/// always did, by the text of its number ([`engine::name`]): the host
-/// spells those.
+/// HOW AN ANSWER SAYS AN ACCOUNT. A LIVE ANSWER says it by its NAME, from
+/// the names every plugin keeps
+/// (`psibase_client_plugin::names::kept::written`): its bytes go to the
+/// view as they are, and nobody after the plugin spells an account. THE
+/// ANSWER OF A CALL says it as it always did, by the text of its number
+/// ([`engine::name`]): the host spells those.
 pub(crate) type Words = fn(Account) -> String;
 
 pub(crate) fn message_line(
