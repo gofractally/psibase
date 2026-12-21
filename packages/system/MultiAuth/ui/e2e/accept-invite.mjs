@@ -11,10 +11,15 @@
 // steps 2 and 4); this holds what a walk that goes on from it stands on:
 //
 //   - the way to the invitation pushes nothing;
-//   - ONE press of "Accept" is ONE transaction of the person's browser, which the node applied;
+//   - ONE press of "Accept" is ONE transaction of the person's browser, which the node applied: exactly one push
+//     between the menu and the page listing the account;
 //   - the page then lists the account among the person's shared accounts, no longer as being made, and the invitation
 //     is gone from it;
 //   - (where the walk can count them: `prompts`) the passkey is not asked.
+//
+// HOME'S OWN WRITE OF THE PERSON'S SETTINGS IS WAITED FOR FIRST (2026-12-20: 1 acceptance in about 45 heard two pushes
+// after one press). Home writes a changed setting to the person's files by itself, one transaction of the account's, a
+// moment later or at the next load (common-lib settings.ts): not the press's. The count begins once none is unwritten.
 //
 // It needs no chain of its own and no walk library: the walk gives its window. The window is at Home, signed in, the
 // person acting as themselves. Where "New shared account" is in front already (a second invitation, accepted right
@@ -55,6 +60,40 @@ const outcome = (push) => {
         return "an answer that is not the node's";
     }
 };
+/** The node's reply to a push (Transact PUSH-LEVELS.md, `PushReply`), or nothing of it where the answer is not one. */
+const replyOf = (push) => {
+    try {
+        return JSON.parse(push.text) ?? {};
+    } catch {
+        return {};
+    }
+};
+/**
+ * THE TRANSACTION'S OWN ACTIONS, in order ("service::method", as the node's trace spells them): what its first trace
+ * calls that the transaction's service did not send itself. None where the reply has no trace of that shape.
+ */
+const actionsOf = (reply) => {
+    const top = reply.trace?.actionTraces?.[0];
+    const called = Array.isArray(top?.innerTraces) ? top.innerTraces.map((one) => one?.inner?.ActionTrace?.action) : [];
+    return called.filter((action) => action && typeof action.service === "string" && typeof action.method === "string" && action.sender !== top.action?.service).map((action) => `${action.service}::${action.method}`);
+};
+/**
+ * A push in words, for the line somebody reads when the count is not what it should be: the node's word (and the
+ * level it speaks of, where that is not a block), the block, THE TRANSACTION'S ID as the node names it (two pushes
+ * with one id are one transaction sent twice; two ids are two transactions), ITS OWN ACTIONS (whose it is: the
+ * press's, or something the dock sent by itself), how many bytes were sent and when the answer was heard, and a
+ * refusal's own words.
+ */
+const toldOf = (push) => {
+    const word = outcome(push);
+    const reply = replyOf(push);
+    const actions = actionsOf(reply).join(", ") || "its actions are not in the answer";
+    const level = typeof reply.level === "string" && reply.level !== "block" ? ` at the level ${reply.level}` : "";
+    const block = reply.block?.number ? ` in block ${reply.block.number}` : "";
+    const id = typeof reply.id === "string" && reply.id ? `transaction ${reply.id.slice(0, 12)}…` : "no transaction id said";
+    const why = word === "ok" ? "" : `: ${words(typeof reply.error === "string" && reply.error ? reply.error : push.text).slice(0, 160)}`;
+    return `${word}${level}${block}, ${id} (${actions}), ${push.sent} bytes sent, answered at ${push.at} UTC${why}`;
+};
 
 export const acceptInvitation = async (p, page, account, { prompts } = {}) => {
     const at = new URL(page.url());
@@ -75,6 +114,13 @@ export const acceptInvitation = async (p, page, account, { prompts } = {}) => {
                 return false;
             }
         });
+    // HOME HAS NOTHING OF ITS OWN ON THE WAY: the header says why. What is asked is what the dock says of the account's
+    // settings (`window.__home.settings`): they are open on this page, and they are the account's file's (`synced`: read,
+    // and nothing here unwritten), or this account has no file to write to at all (`remote` false: nothing is ever sent).
+    await until(
+        'Home says the person\'s settings are written to their files (it writes a changed setting by itself, one transaction of the account\'s; Settings > General reads "Kept on this device" until that is through): no press\'s transactions can be counted while that one may still come',
+        async () => page.evaluate(() => window.__home.settings.values !== null && (window.__home.settings.synced === true || window.__home.settings.remote === false)),
+    );
     // (Every transaction the person's browser pushes from here on, and what the node answered.)
     const context = page.context();
     const pushes = [];
@@ -86,13 +132,15 @@ export const acceptInvitation = async (p, page, account, { prompts } = {}) => {
             return;
         }
         if (response.request().method() !== "POST" || !url.pathname.endsWith("/push_transaction")) return;
-        const push = { status: response.status(), text: "" };
+        const push = { status: response.status(), text: "", sent: response.request().postDataBuffer()?.length ?? 0, at: new Date().toISOString().slice(11, 23) };
         push.read = response.text().then((text) => void (push.text = text), () => undefined); // prettier-ignore
         pushes.push(push);
     };
     const answered = async () => {
         await Promise.all(pushes.map((push) => push.read));
-        return pushes.map((push) => `${outcome(push)}${outcome(push) === "ok" ? "" : ` ${words(push.text).slice(0, 160)}`}`).join(" | ") || "none";
+        const ids = pushes.map((push) => replyOf(push).id).filter((id) => typeof id === "string" && id);
+        const twice = new Set(ids).size < ids.length ? "ONE TRANSACTION SENT MORE THAN ONCE (the node names one id for them): " : "";
+        return twice + (pushes.map(toldOf).join(" | ") || "none");
     };
     context.on("response", heard);
     try {
@@ -138,7 +186,7 @@ export const acceptInvitation = async (p, page, account, { prompts } = {}) => {
         check(listed, `after "Accept" the page does not list @${account} among the person's shared accounts (${T / 1000} s); the browser pushed: ${await answered()}`);
         await until(`the invitation to @${account} gone from the page`, async () => (await invite.count()) === 0);
         const said = await answered();
-        check(pushes.length === 1, `"Accept" pushed ${pushes.length} transaction(s), not 1 (${said})`);
+        check(pushes.length === 1, `ONE PRESS OF "Accept" WAS ${pushes.length} PUSHES, not 1: ${said}`);
         check(outcome(pushes[0]) === "ok", `the node did not apply the push of "Accept": ${said}`);
         let passkey = "";
         if (prompts) {
@@ -147,7 +195,7 @@ export const acceptInvitation = async (p, page, account, { prompts } = {}) => {
             passkey = ", no passkey prompt";
         }
         const way = pressed.slice(0, -1).map((one) => `"${one.label}"`).join(", "); // prettier-ignore
-        return { pressed, reds: reds.slice(redsBefore), said: `${way ? `by ${way}: no transaction; ` : '"New shared account" was in front; '}"Accept" of @${account}: 1 transaction (applied)${passkey}; the page lists @${account}` };
+        return { pressed, reds: reds.slice(redsBefore), said: `${way ? `by ${way}: no transaction; ` : '"New shared account" was in front; '}"Accept" of @${account}: 1 transaction (applied${actionsOf(replyOf(pushes[0])).length ? `: ${actionsOf(replyOf(pushes[0])).join(", ")}` : ""})${passkey}; the page lists @${account}` };
     } finally {
         context.off("response", heard);
     }
