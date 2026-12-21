@@ -61,12 +61,19 @@ that is not on it hands over.
 | Vault `frame.html`, `enter.html` | Frames with no page: the vault as the supervisor reaches it. |
 | Www `index.html`, `signing.html` | The network's front page and its case files: the same for everyone, static, no session. |
 | Invite `/i/<id>` (`Invite/ui/src/accept.ts`) | An invitation's page: for somebody who has no account yet, at the top of the tab and never in a frame. (Invite's own page hands over.) |
-| Bridge `check.html`, Relay `offer.html` | Windows for ANOTHER network (section 7): the other network's Home opens them, and they run as the person signed in on this one. |
+| Bridge `check.html`, Relay `offer.html` | Windows for ANOTHER network (section 7): the other network's Home opens them, and nothing but that Home may ask them (commit 9eebdadaab); they run as the person signed in on this one. |
 | Permissions `index.html` and its `plugin/web/prompt/permissions` | The first says only that nothing is used there; the second is the body of the old plugin prompt, framed by the supervisor's `prompt.html`. |
 | Identity `index.html` | A drawing of sample data: no plugin, no account, no key. |
 | `x-admin`, `x-proxy`, `x-signup` (and its `ready.html`) | A node's own services, answered by the node itself: not apps of the network, and Home frames none of them. |
 | The plugin tester (`CommonApi/common/packages/plugin-tester/ui`) | A legacy tool with a sign-in bar of its own at an app's address (`LoginBar`, on the old `Supervisor` class). Not changed here: it leaves with gofractally/psibase#2585. |
-| TEMPORARY: `approve.html` of the Wallet, Contacts, Files and Relay | Sheets that still start at the top of a tab. Nothing leads there any more: the host's trip to them is gone (commit 625d6b193e). Each is to start only in a frame, as Profile's does (commit d3e4a81d7a), and then leaves this list. |
+| TEMPORARY: Config, Escrow, Evaluations, Workshop (each `ui/src/main.tsx`) | Legacy page: it cannot ask for permission inside Home; handed over when rewritten on the client plugin. (Its supervisor sends the page's own frame to the prompt, which refuses to be framed: seen in Escrow's walk. Commit d6a56476eb took the hand-over out of the four again. Config and Escrow can be framed by Home; Evaluations and Workshop have no `_csp` of their own, so Home shows a link that opens them at their own address.) |
+| TEMPORARY: `approve.html` of the Wallet, Contacts, Files and Relay | Sheets that still start at the top of a tab. Nothing leads there any more: the host's trip to them is gone (commit 625d6b193e) and no page can ask for it (commit 612269e2e2). Each is to start only in a frame, as Profile's does (commit d3e4a81d7a), and then leaves this list. What each is today: the Wallet's (`Tokens/ui/src/approve/main.ts`) starts at the top of a tab and still leaves by itself there after the answer (`lib/host.ts` `leaveTo`); Contacts' (`Contacts/ui/src/approve.ts`) and Files' (`Ipfs/ui/src/approve.ts`) start there, Files' with its own "Sign in" and "Back to" buttons; Relay's is its app's entry (`Relay/ui/src/main.tsx`), which leaves the sheet's address out of its hand-over. The entry test of Contacts', Files' and Relay's holds that the sheet starts at the top of a tab: it changes with the sheet. |
+
+**A REDIRECT MADE BY THE HOST.** Should the node itself ever answer an app's
+address with a redirect to Home, in place of each page's `onlyInHome()`, it
+must leave out every page on this list, the TEMPORARY rows included for as
+long as they stand: a page on the list that is answered with Home is a page
+nobody can reach.
 
 ## 1. Let the dock frame your pages — there
 
@@ -192,7 +199,9 @@ page stays loaded; keep no draft for this.
 
 NO PAGE IS SENT TO ANOTHER APP'S APPROVAL PAGE. The trip a page at its own
 address made there and back (the refusal's hop, `proceed`, the host's `go`)
-is removed with the rule above: the host offers none.
+is removed with the rule above: the host offers none (commit 625d6b193e), and
+the library has no `proceed` and hears no `go` (commit 612269e2e2;
+`common-lib/test/needs-user.test.mjs` holds what a page gets).
 
 A call can still fail with WORDS FOR THE PERSON, a failure that begins
 `needs-user: `:
@@ -200,6 +209,8 @@ A call can still fail with WORDS FOR THE PERSON, a failure that begins
 - the supervisor's signing step, where the account's vault is locked or this
   browser keeps no key for the account ("Use your passkey to unlock it, then
   try again."): in Home too;
+- another app's question that the person put off in Home ("Not now"): the
+  owning plugin's refusal is the answer, and the same press asks again;
 - another app's question, on a page Home does not carry (a page of the list
   above, the terminal page): it is not shown, and the owning plugin's refusal
   is the answer at once.
@@ -208,7 +219,7 @@ A call can still fail with WORDS FOR THE PERSON, a failure that begins
 try {
     await plugin.call("buy", args);
 } catch (e) {
-    const need = needsUser(e);          // null for any other failure; from "@psibase/common-lib"
+    const need = needsUser(e);          // { sentence }, or null for any other failure; from "@psibase/common-lib"
     if (!need) throw e;
     // show need.sentence where the person pressed. It leads nowhere.
 }
