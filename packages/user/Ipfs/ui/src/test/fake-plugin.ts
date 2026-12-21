@@ -6,6 +6,7 @@ import type { ClientPluginState } from "@psibase/common-lib";
 import type { AppFolder, Cost, Entry, Events, FilesPlugin, GrantRequest, Methods, Opened, Upload } from "@/lib/plugin";
 
 import { fromHex, toHex } from "@psibase/host-stores";
+import { accountName, accountNumberFromString } from "@shared/lib/account-codec";
 import { join, nameOf, namesOf, parentOf } from "@/lib/words";
 
 type Node = { kind: "file"; bytes: Uint8Array } | { kind: "folder" };
@@ -25,6 +26,9 @@ const sumOf = (bytes: Uint8Array) => {
     for (const byte of bytes) sum = (sum * 31 + byte) >>> 0;
     return `b${bytes.length}x${sum.toString(16)}`;
 };
+
+/** The text of an account's number: the name where the number gives it back, `#…` where the name is hashed. */
+const numberText = (account: string): string => accountName(accountNumberFromString(account)) || account;
 
 export class FakePlugin implements FilesPlugin {
     calls: Call[] = [];
@@ -187,13 +191,16 @@ export class FakePlugin implements FilesPlugin {
         const answer = (value: unknown) => value as Methods[K]["result"];
         switch (method) {
             case "open_folder": {
-                const account = (a.account as string) || this.user;
+                // As the plugin (`account_of`, `is_users`): the account it answers is THE TEXT OF THE NUMBER of the
+                // one asked for, which for an account whose name is hashed is `#` and 13 characters and never the
+                // name; and whose the files are is said by number.
+                const account = numberText((a.account as string) || this.user);
                 const path = `/${namesOf(a.path).join("/")}`;
                 this.opened = {
                     account,
                     path,
                     found: this.nodes.get(`${account}:${path}`)?.kind === "folder",
-                    mine: account === this.user,
+                    mine: account === numberText(this.user),
                     site: path === "/site" || path.startsWith("/site/"),
                     id: `folder-${path}`,
                     block: 1,

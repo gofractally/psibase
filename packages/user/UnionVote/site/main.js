@@ -174,7 +174,9 @@ const motionPage = async (id) => {
     const { motion: m } = await ask(`query { motion(id: "${id}") { ${MOTION} } }`);
     if (!m) return [top(null, me), h("div", { class: "uv-body" }, link("‹ Your unions", "", "uv-back"), h("p", { class: "uv-note bad", text: `There is no motion ${id}. Motions that ended long ago are not kept.` }))];
     shows = [m.account];
-    // (What the motion does is asked for first: the supervisor's frame is then there for the client plugin to share.)
+    // (What the motion does is asked for first: at the page's own address the supervisor's frame is then there for the
+    // client plugin to share. In the dock, where the dock carries, the client plugin is carried by the dock all the same:
+    // common-lib client-plugin.ts.)
     const describing = does(m);
     const union = await seen(m.account);
     const everyone = union.members;
