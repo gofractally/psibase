@@ -25,13 +25,13 @@ psio_pql_macros::pql_query! {
 psio_pql_macros::pql_query! {
     pub mod history,
     schema = "../client-plugin/api/schema.bin",
-    query = "{ history(last: 20) { seq time what market side order token amount incoming base quote avg { quote base } borrowed repaid interest loanToken to } historyState { behind failed } }",
+    query = "{ history(last: 20) { seq time what market side order token amount incoming base quote avg { quote base } borrowed repaid interest loanToken to fee feeToken } historyState { behind failed } }",
 }
 
 psio_pql_macros::pql_query! {
     pub mod position,
     schema = "../client-plugin/api/schema.bin",
-    query = "query($market: Int!) { positions(market: $market) { market held { base quote } owes { token amount interestDay level holds } } marginMarket(market: $market) { openMarginPpm } }",
+    query = "query($market: Int!) { positions(market: $market) { market held { base quote } owes { token amount interestDay level holds at { base quote } inADay { base quote } } } marginMarket(market: $market) { openMarginPpm } }",
 }
 
 psio_pql_macros::pql_query! {

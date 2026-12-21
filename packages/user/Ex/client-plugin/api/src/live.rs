@@ -269,7 +269,17 @@ shape! {
     /// posting and did not trade (`side`, `order`; `token`, `amount`: what
     /// was borrowed). MOVE: funds moved into or out of a margin account
     /// (`token`, `amount`; `to`: MARGIN, SPOT or WALLET; `incoming`: into
-    /// the margin account). `seq`: the line's place in the list,
+    /// the margin account). FORCED_COVER (margin; the exchange's doing,
+    /// in an action of anybody's): the exchange sold some of the margin
+    /// account's collateral and paid the loan down with it. `side`: SELL,
+    /// base was sold (quote was owed); BUY, base was bought back with
+    /// quote (base was owed). `base`, `quote`: the two amounts, the one
+    /// sold and the one paid back, the charge in what was sold; `avg`:
+    /// quote over base, the cover's own price; `token`, `amount`: the
+    /// token owed and what of the loan was paid back (not `incoming`:
+    /// nothing came to the person); `fee`: THE CHARGE, in atoms of
+    /// `feeToken`, which is the token SOLD (the collateral's), as the
+    /// exchange takes it: nothing is converted here. `seq`: the line's place in the list,
     /// and what `before` takes. `final`: the line is older than an hour, or
     /// (a deposit, a withdrawal) is kept on the device. `mode`: of a line
     /// of the exchange's own, SPOT or MARGIN (the person's margin account
@@ -280,6 +290,10 @@ shape! {
     /// exchange's own figures); null otherwise. `loanToken`: the token
     /// of the loan the action borrowed or paid back, which those three
     /// are atoms of (one loan a market, of one token); null: neither.
+    /// A forced cover's line says `repaid` and `loanToken` and no
+    /// `interest` (null: the exchange says none of it). `feeToken`: the
+    /// token `fee` is atoms of, on a FORCED_COVER line; null on every
+    /// other line (a trade's fee is as it was).
     pub struct Entry {
         pub seq: u64,
         pub time: u32,
@@ -303,6 +317,7 @@ shape! {
         pub interest: Option<u64>,
         pub to: Option<String>,
         pub loan_token: Option<u32>,
+        pub fee_token: Option<u32>,
     }
 }
 
@@ -384,7 +399,6 @@ shape! {
     /// service's further limits on a loan: `most`, `mostBorrow` where an
     /// amount passes);
     /// POOL_LENT_OUT (the pool cannot pay this out now);
-    /// COVER_DUE (said by the service only);
     /// OFF_GRID (an order's price has more digits than a price this far
     /// from the average may have: `below`, `above`, the nearest prices
     /// either side at which an order may rest now).
@@ -430,9 +444,10 @@ shape! {
     /// `interestDayAfter` (atoms of the token owed a day, at the rate now),
     /// `holdsAfter` (the collateral is 1.25 times what is owed, by the
     /// service's test). `atAfter`, `inADayAfter`: the forced-cover price
-    /// after it, as `Owes.at` and `Owes.inADay`: NULL, NOT KNOWN YET (a
-    /// read of the service will say it). `levelAfter`: the margin level
-    /// after it, as `Owes.level`; null: nothing is owed after it.
+    /// after it, as `Owes.at` and `Owes.inADay` (the same function, asked
+    /// of the market as this order would leave it; null: nothing is owed
+    /// after it, or no price brings a cover). `levelAfter`: the margin
+    /// level after it, as `Owes.level`; null: nothing is owed after it.
     pub struct MarginQuote {
         pub uses: u64,
         pub borrows: u64,
@@ -491,10 +506,23 @@ shape! {
     /// day at it, atoms of the token owed. `holds`: the collateral is 1.25
     /// times what is owed, by the service's test on the pool as it stands;
     /// false: only a market order that pays the loan down is accepted.
-    /// `at`, `inADay`, `dueAt`: the forced-cover price (as the two reserves
-    /// of a pool standing at it), the same a day on, and the time at which
-    /// interest alone brings it: NULL, NOT KNOWN YET (a read of the service
-    /// will say them). `borrowed`: what was borrowed and is not paid back,
+    /// `at`, `inADay`, `dueAt`: THE FORCED-COVER PRICE, the same a day on,
+    /// and the chain time at which interest alone brings it. `at` is the
+    /// price at which a first part of the collateral is sold to pay the
+    /// loan down, said as the two reserves (atoms) of a pool of the
+    /// market standing at it: the price is `quote` over `base`. Null:
+    /// no price brings a cover (`dueAt` null: not in any time a clock
+    /// holds). IT IS AN APPROXIMATE FIGURE, to be drawn as one ("≈"):
+    /// it is a price of the market's SLOW AVERAGE (ten minutes by
+    /// default), not of the last trade, so a move the average has not
+    /// yet followed has not reached it; it MOVES WHEN OTHERS BORROW OR
+    /// PAY BACK the same token; a forced cover in part of the group the
+    /// loan stands in writes it anew; and `inADay` and `dueAt` hold the
+    /// rate still, which moves each period: the day-on figure holds only
+    /// if nobody touches the market in the day, no cover falls due,
+    /// nobody else borrows or pays back the token and no trade moves the
+    /// pool. As of `asOf`, like every figure here.
+    /// `borrowed`: what was borrowed and is not paid back,
     /// no interest in it; `cost`: what that was traded for, of the other
     /// token; `entry`: the two as a price, quote over base (null: either
     /// is 0). `level`: THE MARGIN LEVEL, in millionths (1,600,000: 1.60

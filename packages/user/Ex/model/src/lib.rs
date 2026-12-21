@@ -23,6 +23,9 @@ pub mod stage2;
 // Margin, part 2: positions on the tested ladder, interest, the rate.
 pub mod margin;
 
+// Margin, part 3: forced covers, and no chase after one.
+pub mod cover;
+
 #[cfg(feature = "vectors")]
 pub mod scenarios;
 #[cfg(feature = "vectors")]

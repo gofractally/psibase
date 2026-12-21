@@ -2922,6 +2922,100 @@ fn the_history_says_funds_moved_a_loan_and_a_payment_with_its_interest_in_the_to
     );
 }
 
+/// A FORCED COVER IN THE HISTORY, in the page's words. Alice owes on a loan (a short sale: BTC; a purchase:
+/// USD); bob's trades move the price against her hour by hour, and once the market's average has followed far
+/// enough one of them (an action of his, not hers) makes the exchange sell some of her collateral for the loan.
+/// Her history then has the line "Forced cover": what was sold of her collateral, out of the account, at the
+/// cover's own price; and under it what of the loan that paid back, and the charge in the token it was taken
+/// in (the one sold). The figures are the plugin's own of that line.
+#[test]
+fn the_history_says_a_forced_cover_what_it_sold_what_it_paid_back_and_its_charge() {
+    // (Her loan's side, what she puts in first, and the side of bob's trades: against her.)
+    for (short, own, against) in [
+        (true, (QUOTE, 200_000u64), 0u8),
+        (false, (BASE, 100_000), 1),
+    ] {
+        let mut open = margin_markets("alice");
+        let put = Action::ToMargin {
+            market: 1,
+            token: own.0,
+            amount: own.1,
+        };
+        does(&mut open, put);
+        does(&mut open, margin_take(short as u8, 200_000));
+        let owed = |open: &Open| {
+            let book = &open.host.chain.model.s2.margin;
+            book.positions
+                .get(&("alice".to_string(), 1))
+                .map_or(0, |p| p.units)
+        };
+        let opened = owed(&open);
+        // (One trade moves the price only so far from the market's average: hour by hour.)
+        for _ in 0..12 {
+            open.host.block_after(3_600);
+            let worst = if against == 0 { (1_000, 1) } else { (1, 1_000) };
+            open.host
+                .act("bob", take(1, against, 3_000_000, worst.0, worst.1))
+                .unwrap();
+            open.block();
+            if owed(&open) < opened {
+                break;
+            }
+        }
+        assert!(owed(&open) < opened, "this play covers her");
+        open.press("4");
+        assert_eq!(open.model.screen, Screen::History);
+        let said = open.host.now(
+            "{ history(last: 100, what: [\"FORCED_COVER\"]) { side base quote fee feeToken repaid loanToken avg { quote base } } }",
+        );
+        let c = &said["history"][0];
+        // (A short: BTC was owed and bought back with her USD. A purchase on loan: her BTC was sold for the USD owed.)
+        let (side, loan, sold) = if short {
+            ("BUY", BASE, QUOTE)
+        } else {
+            ("SELL", QUOTE, BASE)
+        };
+        assert_eq!(
+            (
+                c["side"].as_str(),
+                figure(&c["loanToken"]),
+                figure(&c["feeToken"])
+            ),
+            (Some(side), loan as u64, sold as u64),
+            "{said}"
+        );
+        let of = |token: u32, atoms: &serde_json::Value| match token {
+            BASE => format!("{} BTC", model::amount(figure(atoms), 4, 4)),
+            _ => format!("{} USD", model::amount(figure(atoms), 2, 2)),
+        };
+        // (The newest line is the first under the heading: its own cells, then the two lines under it.)
+        let shown = lines(&open.model);
+        let head = shown
+            .iter()
+            .position(|l| l.contains("Time") && l.contains("What"))
+            .unwrap_or_else(|| panic!("no history:\n{}", open.text()));
+        let price = model::fixed(
+            figure(&c["avg"]["quote"]) as f64 / figure(&c["avg"]["base"]) as f64 * 100.0,
+            2,
+        );
+        let was_sold = if short { &c["quote"] } else { &c["base"] };
+        assert_eq!(
+            [
+                cells(&shown[head + 1])[2..].join(" "),
+                cells(&shown[head + 2]).join(" "),
+                cells(&shown[head + 3]).join(" ")
+            ],
+            [
+                format!("Forced cover BTC/USD −{} {price}", of(sold, was_sold)),
+                format!("Repaid {}", of(loan, &c["repaid"])),
+                format!("Charge {}", of(sold, &c["fee"])),
+            ],
+            "{}",
+            open.text()
+        );
+    }
+}
+
 /// What a table's rows are of: each row's first cell, whole, with the spaces inside it (the rows from `from`
 /// down to the first empty line).
 fn named(open: &Open, from: usize) -> Vec<String> {
@@ -3131,8 +3225,28 @@ fn figure(v: &serde_json::Value) -> u64 {
 /// to show. (They are held to the chain in the plugin's own tests.)
 fn told(open: &mut Open) -> serde_json::Value {
     open.host.now(
-        "{ positions(market: 1) { held { base quote } owes { token amount interestDay level holds } } marginMarket(market: 1) { openMarginPpm } }",
+        "{ positions(market: 1) { held { base quote } owes { token amount interestDay level holds at { base quote } inADay { base quote } } } marginMarket(market: 1) { openMarginPpm } }",
     )
+}
+
+/// THE FORCED-COVER PRICE'S LINE of market 1, from what the plugin says of the loan (`owes`), by this test's
+/// own hand: the page's "Liq. price"; the price as USD a BTC (USD of 2 decimals over BTC of 4), to the two
+/// places a price of this market is said to; "≈" before it; and the same a day on behind it. None: the plugin
+/// says no price, and the screen has no such line.
+fn liq_line(owes: &serde_json::Value) -> Option<String> {
+    let price = |p: &serde_json::Value| {
+        model::fixed(
+            figure(&p["quote"]) as f64 / figure(&p["base"]) as f64 * 100.0,
+            2,
+        )
+    };
+    (!owes["at"].is_null()).then(|| {
+        format!(
+            "Liq. price ≈ {} ≈ {} in a day",
+            price(&owes["at"]),
+            price(&owes["inADay"])
+        )
+    })
 }
 
 /// The Margin screen under its head line, each line as its cells with one space between.
@@ -3175,7 +3289,8 @@ fn margin_take(side: u8, amount: u64) -> Action {
 
 /// A MARKET'S MARGIN ACCOUNT, in the page's words and a trader's figures alone: what is borrowed, in the
 /// token owed by its name in this market; what a day of it costs; the collateral; the margin level in times,
-/// with what a loan must have where the level is under it; and the largest level the plugin says as "over".
+/// with what a loan must have where the level is under it; the largest level the plugin says as "over"; and
+/// THE FORCED-COVER PRICE as the plugin says it (the page's "Liq. price"), with "≈" and the same a day on.
 /// The market's screen names the key; the account's query is open on its screen alone.
 #[test]
 fn a_markets_margin_screen_says_what_is_borrowed_its_cost_a_day_the_collateral_and_the_level() {
@@ -3221,6 +3336,7 @@ fn a_markets_margin_screen_says_what_is_borrowed_its_cost_a_day_the_collateral_a
                 model::amount(figure(&held["quote"]), 2, 2)
             ),
             format!("Margin level {}", times(figure(&o["level"]))),
+            liq_line(o).expect("this play has a forced-cover price"),
         ],
         "{said}"
     );
@@ -3271,6 +3387,8 @@ fn a_markets_margin_screen_says_what_is_borrowed_its_cost_a_day_the_collateral_a
         ],
         "{said}"
     );
+    // (So small a loan against so much is covered only at a price of millions: said all the same.)
+    assert_eq!(account(&open).get(4).cloned(), liq_line(o), "{said}");
 
     // LEFT: Esc is the market again, and the account's query is withdrawn.
     open.press("Esc");
@@ -3305,6 +3423,7 @@ fn a_loan_of_the_quote_is_said_in_the_quote_and_its_collateral_in_the_base() {
                 model::amount(figure(&held["base"]), 4, 4)
             ),
             format!("Margin level {}", times(figure(&o["level"]))),
+            liq_line(o).expect("this play has a forced-cover price"),
         ],
         "{said}"
     );

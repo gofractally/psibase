@@ -84,10 +84,18 @@ pub const INTEREST_IN_IT: &str = "of which interest";
 /// what paid the loan and paid the person nothing: the line says what was paid back, and nothing of a payout.
 pub const REPAID_FROM: &str = "Repaid from order";
 pub const REPAID_FROM_ALL: &str = "Repaid from cancelled orders";
+/// A FORCED COVER (the page's words, components/account.tsx and margin.tsx): the exchange sold some of the
+/// margin account's collateral and paid the loan down with it. The line's amount is what was sold, out of
+/// the account, and its price the cover's own; under it, each on a line of its own, what of the loan that
+/// paid back and the charge, in the token it was taken in.
+pub const FORCED_COVER: &str = "Forced cover";
+pub const CHARGE: &str = "Charge";
 /// Funds moved into a market's margin account, back to the exchange balance, or out to the person's own.
 pub const MOVED_TO_MARGIN: &str = "Moved to margin";
 /// A market's margin account, in the page's words (components/margin.tsx): what is borrowed and what it costs
 /// a day, the collateral, the margin level; and, where the level is under what a loan must have, that it is.
+/// The forced-cover price is the page's "Liq. price", written with "≈" (it is a figure that moves), and the
+/// same a day on behind it.
 pub const MARGIN: &str = "Margin";
 pub const NOTHING_BORROWED: &str = "Nothing borrowed";
 pub const INTEREST: &str = "Interest";
@@ -95,6 +103,9 @@ pub const A_DAY: &str = "a day";
 pub const COLLATERAL: &str = "Collateral";
 pub const MARGIN_LEVEL: &str = "Margin level";
 pub const UNDER: &str = "Under";
+pub const LIQ_PRICE: &str = "Liq. price";
+pub const ABOUT: &str = "≈";
+pub const IN_A_DAY: &str = "in a day";
 pub const MOVED_TO_SPOT: &str = "Moved to spot";
 pub const MOVED_TO_WALLET: &str = "Moved to wallet";
 /// One "cancel all" cancels 32 orders at the most: what is said when it is applied, with none of the person's
@@ -124,6 +135,7 @@ fn line_word(e: &HistoryRow) -> String {
         ("PAYOUT", _, None) => PAID_OUT_ALL.into(),
         ("BORROW", _, Some(order)) => format!("{BORROWED_FOR} #{order}"),
         ("BORROW", _, None) => BORROWED.into(),
+        ("FORCED_COVER", _, _) => FORCED_COVER.into(),
         ("MOVE", _, _) => match e.to.as_deref() {
             Some("MARGIN") => MOVED_TO_MARGIN.into(),
             Some("SPOT") => MOVED_TO_SPOT.into(),
@@ -367,6 +379,11 @@ pub struct OwesRow {
     pub level: u32,
     /// The level is at or over what a loan must have in this market.
     pub holds: bool,
+    /// THE FORCED-COVER PRICE, as the plugin says it and as (quote, base) atoms: the price at which a first
+    /// part of the collateral would be sold for the loan. None: no price brings that.
+    pub at: Option<(u64, u64)>,
+    /// The same a day on, should nothing else change.
+    pub in_a_day: Option<(u64, u64)>,
 }
 
 /// The person's margin account of one market.
@@ -403,6 +420,9 @@ pub struct HistoryRow {
     pub loan_token: Option<u32>,
     /// Funds moved: MARGIN, SPOT or WALLET.
     pub to: Option<String>,
+    /// A forced cover: its charge, in atoms of `fee_token` (the token the exchange sold).
+    pub fee: Option<u64>,
+    pub fee_token: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1091,6 +1111,8 @@ impl Model {
                             interest: e.interest,
                             loan_token: e.loan_token,
                             to: e.to,
+                            fee: e.fee,
+                            fee_token: e.fee_token,
                         })
                         .collect();
                     self.history_known = true;
@@ -1116,6 +1138,9 @@ impl Model {
                         interest_day: o.interest_day,
                         level: o.level,
                         holds: o.holds,
+                        at: o.at.map(|p| (p.quote, p.base)),
+                        // (`inADay`, as the query's macro spells the field.)
+                        in_a_day: o.in_aday.map(|p| (p.quote, p.base)),
                     }),
                 });
                 self.needed = d.margin_market.flatten().map(|m| m.open_margin_ppm);
@@ -2005,6 +2030,15 @@ pub fn lines(model: &Model) -> Vec<String> {
                     // (All that the order gave back went to the loan: the line's amount is what was paid
                     // back, of the loan's token, out of the account.)
                     (Some((repaid, loan)), _, _) => vec![one("−", repaid, &model.token(loan))],
+                    // (A forced cover: what the exchange sold of the collateral, out of the account. It sold
+                    // base where base was sold, and quote where base was bought back.)
+                    (None, "FORCED_COVER", Some(m)) => {
+                        let (sold, token) = match e.side.as_deref() {
+                            Some("SELL") => (e.base, &m.base),
+                            _ => (e.quote, &m.quote),
+                        };
+                        vec![one("−", sold.unwrap_or_default(), token)]
+                    }
                     (None, "PAYOUT" | "ENTER" | "EXIT", Some(m)) => {
                         [(e.base, &m.base), (e.quote, &m.quote)]
                             .into_iter()
@@ -2050,6 +2084,16 @@ pub fn lines(model: &Model) -> Vec<String> {
                             ));
                         }
                     }
+                }
+                // A FORCED COVER'S CHARGE, on a line of its own, in the token it was taken in (the one sold).
+                // (Only a forced cover's line names the token of its charge.)
+                if let Some((charge, of)) = e.fee.zip(e.fee_token) {
+                    let empty = String::new;
+                    let figure = one("", charge, &model.token(of));
+                    rows.push((
+                        " ",
+                        vec![empty(), CHARGE.to_string(), empty(), figure, empty()],
+                    ));
                 }
             }
             let columns = [
@@ -2188,10 +2232,12 @@ fn market_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
 }
 
 /// THE PERSON'S MARGIN ACCOUNT OF THE MARKET, the figures a trader watches and no other: what is borrowed, of
-/// which token (by its name in this market), what a day of it costs, the collateral, and the margin level
-/// (with what a loan must have, where the level is under it). How the exchange files a loan is not shown.
-/// THE PRICE AT WHICH COLLATERAL WOULD BE SOLD FOR THE LOAN IS NOT SHOWN: the plugin cannot say it yet, and
-/// nothing here works one out.
+/// which token (by its name in this market), what a day of it costs, the collateral, the margin level (with
+/// what a loan must have, where the level is under it), and THE FORCED-COVER PRICE: the price at which a
+/// first part of the collateral would be sold for the loan, as the plugin says it, and the same a day on.
+/// Both are written with "≈": the price is of the market's slow average and moves as others borrow or pay
+/// back. Where the plugin says none (no price brings a cover), no line is drawn; nothing here works one out.
+/// How the exchange files a loan is not shown.
 fn margin_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     out.push(format!("  {}   {MARGIN}", model.pair(&m.row)));
     if model.user == 0 {
@@ -2246,6 +2292,14 @@ fn margin_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
             .map(|needed| format!("   {UNDER} {}", times(needed)))
             .unwrap_or_default();
         out.push(format!("  {MARGIN_LEVEL:<14} {}{under}", times(o.level)));
+        if let Some(at) = o.at {
+            let px = Px::of(&m.row);
+            let later = o
+                .in_a_day
+                .map(|later| format!("   {ABOUT} {} {IN_A_DAY}", px.text(later)))
+                .unwrap_or_default();
+            out.push(format!("  {LIQ_PRICE:<14} {ABOUT} {}{later}", px.text(at)));
+        }
     }
 }
 

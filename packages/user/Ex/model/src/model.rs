@@ -353,6 +353,7 @@ impl Data {
             "move" => "Margin transfer",
             "borrow" => "Margin borrow",
             "repay" => "Margin repayment",
+            "cover" => "Forced cover",
             _ => "Rounding to the pool",
         }
         .to_string()
@@ -512,6 +513,7 @@ pub(crate) struct Legs {
     pub(crate) band_cut: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct Run {
     pub(crate) m: Model,
     pub(crate) sender: String,
@@ -823,7 +825,12 @@ impl Run {
         };
         // Margin, part 2: a margin row is debited in its beneficiary's own action only, and
         // the pool's row cannot pay what it has lent.
-        if from.is_margin() && from.beneficiary != self.sender {
+        // (Part 3: but by a forced cover, which takes from the covered row what the cover
+        // cost.)
+        if from.is_margin()
+            && from.beneficiary != self.sender
+            && data.w != crate::cover::transfer::COVER.0
+        {
             return no("fault: margin");
         }
         if from.kind == kind::POOL
@@ -853,16 +860,42 @@ impl Run {
     }
 
     pub(crate) fn act(&mut self, action: &Action) -> R<Answer> {
+        // Margin, part 3: an action that names a market (but an order's cancel) makes the
+        // market's clock step first, with the covers time has made due; then the covers
+        // its own effect would make due are made BEFORE that effect, from the state as it
+        // stood (T `apply_r4`, `r4_covers`).
+        let covered = self.margin_named(action).filter(|mk| {
+            self.m.s2.is_open(crate::margin::BIT)
+                && self.m.markets.contains_key(mk)
+                && self.m.s2.markets.contains_key(mk)
+        });
+        let Some(mk) = covered else {
+            return self.act_plain(action);
+        };
+        if matches!(action, Action::Cancel { .. }) {
+            // T: a cancel makes no cover. Nothing but the sender's own position can be
+            // past its line after one.
+            let answer = self.act_plain(action)?;
+            if !self.failing(mk).is_empty() {
+                return no(crate::margin::text::PAST_LINE);
+            }
+            return Ok(answer);
+        }
+        self.clock_step(mk)?;
+        self.covers(mk, crate::cover::ACTION, &|run: &mut Run| {
+            run.act_plain(action)
+        })
+    }
+
+    /// The action's own effect.
+    fn act_plain(&mut self, action: &Action) -> R<Answer> {
         // Stage 2: the clock step first (C1) and the actions actions-2.md
         // adds or replaces; then what it does after stage 1's effects.
-        let named = self.margin_named(action);
         let answer = match self.before2(action) {
             Some(answer) => answer?,
             None => self.act1(action)?,
         };
         self.after2(action, &answer)?;
-        // Margin, part 2 (until part 3): a step past its line is a cover due.
-        self.cover_check(named)?;
         Ok(answer)
     }
 
@@ -1426,6 +1459,8 @@ impl Run {
             };
             (fee, fee - own)
         };
+        // Margin, part 3: the no chase bands of this take, laid out once.
+        let chase = self.chase2(mk, !buy, ppm);
         while l.left > 0 && l.used < max {
             let found = if hidden { None } else { self.m.best(mk, book) };
             if let (false, Some((key, g))) = (buy, found) {
@@ -1451,7 +1486,15 @@ impl Run {
             }
             // Stage 2, the surcharge's bands over the reserve of the token handed in: the
             // rate of the band the pool stands in, and where that band ends.
-            let (rate, end) = self.schedule2(mk, !buy, ppm).at(if buy { y } else { x });
+            // PLANTED (ChaseBandsEachRound): laid out again from the reserve as it stands.
+            let chase = if f.has(Fault::ChaseBandsEachRound) {
+                self.chase2(mk, !buy, ppm)
+            } else {
+                chase.clone()
+            };
+            let (rate, end) = self
+                .schedule2(mk, !buy, ppm, &chase)
+                .at(if buy { y } else { x });
             // The hand-over (point 6, 4): with a level ahead the pool is
             // taken only while its reserve stands above the level's limit
             // on the kept product; otherwise the level comes first. Stage 2: the limit
@@ -1593,6 +1636,11 @@ impl Run {
                         continue;
                     }
                 }
+            }
+            // PLANTED (LevelLegStopsAfterCut): once the limit has cut the pool leg the take
+            // ends, though an order rests further out.
+            if f.has(Fault::LevelLegStopsAfterCut) && l.band_cut {
+                break;
             }
             // The level leg; a round that makes no leg ends the loop.
             let Some((key, g)) = level else { break };
@@ -2283,6 +2331,9 @@ impl Run {
         let excess = w(a).mul(w(ry0)).cmp(&w(b).mul(w(rx0)));
         let max = self.m.max_levels;
         let mut used = 0;
+        // Margin, part 3: the no chase bands of the conversion, laid out once for the token
+        // it hands the pool (at its first pool leg of that token).
+        let mut chases: [Option<Option<crate::clock::Schedule>>; 2] = [None, None];
         while used < max && excess.is_ne() {
             let sell = excess.is_gt();
             let m = self.m.markets[&mk].clone();
@@ -2311,9 +2362,17 @@ impl Run {
             // Stage 2, the surcharge's bands: the conversion's pool leg pays the rate of the
             // band the pool stands in and ends at that band's end (`edge`); the round after
             // it goes on in the next band.
-            let (rate, end) = self
-                .schedule2(mk, sell, ppm)
-                .at(if sell { m.x } else { m.y });
+            let chase = match &chases[sell as usize] {
+                Some(chase) => chase.clone(),
+                None => {
+                    let chase = self.chase2(mk, sell, ppm);
+                    chases[sell as usize] = Some(chase.clone());
+                    chase
+                }
+            };
+            let (rate, end) =
+                self.schedule2(mk, sell, ppm, &chase)
+                    .at(if sell { m.x } else { m.y });
             // The hand-over knows the fee, as a take's does.
             // PLANTED (EnterHandOverByPrice): as if the pool leg paid the market's fee.
             let over = if f.has(Fault::EnterHandOverByPrice) {
@@ -2759,6 +2818,12 @@ impl Run {
         let Some((base, quote)) = amounts else {
             return Ok(Answer::None);
         };
+        // (Margin, part 3: the covers the action itself makes before its effect.)
+        if self.m.s2.is_open(crate::margin::BIT) && self.m.s2.markets.contains_key(&mk) {
+            self.covers_first(mk, crate::cover::ACTION, &|run: &mut Run| {
+                run.act_plain(action)
+            })?;
+        }
         let answer = Answer::Enter(self.enter_alone(mk, base, quote)?.0);
         self.after2(action, &answer)?;
         Ok(answer)

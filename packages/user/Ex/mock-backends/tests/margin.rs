@@ -174,6 +174,7 @@ struct PositionChanged {
     step: i32,
     principal: u64,
     cost: u64,
+    ratio: psio::pssz::Uint256,
 }
 #[derive(PsszPack, PsszUnpack, Debug, PartialEq)]
 struct DebtChanged {
@@ -309,6 +310,8 @@ fn the_packed_events_unpack_to_the_models_rows() {
             step: p.step,
             principal: p.principal,
             cost: p.cost,
+            // (No forced cover wrote a figure on her group: the ladder's own stands.)
+            ratio: psio::pssz::Uint256::ZERO,
         }]
     );
     assert_eq!((p.principal, held(BASE)), (SOLD_SHORT, 0));

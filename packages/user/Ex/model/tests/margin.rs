@@ -4,11 +4,12 @@
 //! the one that turns red.
 
 use ex_model::check::check_invariants;
+use ex_model::cover::{self, Chase, CoverEvent};
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::{flags, terms};
 use ex_model::margin::{self, text, Pool, Position};
 use ex_model::model::{Action, Answer, OrderInput};
-use ex_model::stage2::Action2;
+use ex_model::stage2::{Action2, Event2};
 use ex_model::wide::w as wide;
 use ex_model::{Address, Ledger, Model, Outcome, Ratio, Token};
 #[path = "common/picture2.rs"]
@@ -51,6 +52,11 @@ fn check(label: &str, ok: bool, what: impl FnOnce() -> String) -> Play {
 impl World {
     /// A pool of `x` base and `y` quote at 0.1%, the clock's protections and margin open.
     fn of(f: Faults, x: u64, y: u64, precisions: (u8, u8)) -> World {
+        World::among(f, x, y, precisions, &[])
+    }
+
+    /// The same with more people funded.
+    fn among(f: Faults, x: u64, y: u64, precisions: (u8, u8), more: &[String]) -> World {
         let mut ledger = Ledger::default();
         for (id, precision) in [(BASE, precisions.0), (QUOTE, precisions.1)] {
             ledger.tokens.insert(
@@ -65,9 +71,12 @@ impl World {
                 },
             );
             ledger.accepted.insert(id);
-            for who in ["lp", "ann", "bea", "cyd", "dan"] {
+            let people = ["lp", "ann", "bea", "cyd", "dan"].into_iter();
+            for who in people.chain(more.iter().map(String::as_str)) {
                 let funds = if who == "lp" {
                     x.max(y).max(RICH)
+                } else if more.iter().any(|m| m == who) {
+                    1 << 40
                 } else {
                     RICH
                 };
@@ -672,6 +681,11 @@ fn a_later_loan_is_rounded_against_the_borrower() {
 
 // ----- a cover is due ------------------------------------------------------------------------
 
+/// How many covers an action made (events 13).
+fn covers(out: &Outcome) -> u32 {
+    out.more.covers.map_or(0, |c| c.covers)
+}
+
 fn a_cover_is_due(f: Faults) -> Play {
     let mut w = World::new(f);
     // With no 1.25 the opening test is the line itself, at the pool before the trade.
@@ -681,31 +695,30 @@ fn a_cover_is_due(f: Faults) -> Play {
     w.act("ann", to_margin(QUOTE, enough))?;
     w.act("ann", take(1, SELL, 10_000_000))?;
     // The pool's price leaves the average in the same second: no cover is due for that.
-    w.ok(
+    let out = w.ok(
         "a trade makes no cover due by moving the pool",
         "cyd",
         take(0, BUY, 21_500_000),
     )?;
-    // The average follows over the next blocks: then one is, and the stream fails there.
-    let mut due = false;
+    check(
+        "a trade makes no cover due by moving the pool",
+        covers(&out) == 0,
+        || "the pool's price moved inside one second and a cover was made".into(),
+    )?;
+    // The average follows over the next blocks: then one is, and it is made.
+    let mut made = false;
     for _ in 0..20 {
         w.now += 600;
-        match w.act("cyd", take(0, BUY, 5_000_000)) {
-            Err(t) if t == text::COVER_DUE => {
-                due = true;
-                break;
-            }
-            Err(t) if t.starts_with('[') => return Err(t),
-            _ => {}
-        }
+        let out = w.ok("the price rises", "cyd", take(0, BUY, 5_000_000))?;
+        made |= covers(&out) > 0;
     }
-    check("a cover that is due is said", due, || {
-        "the price rose for twenty blocks over a position at its line and nothing was said".into()
+    check("a cover that is due is made", made, || {
+        "the price rose for twenty blocks over a position at its line and no cover was made".into()
     })
 }
 
 #[test]
-fn a_cover_that_is_due_fails_the_stream() {
+fn a_cover_is_made_when_the_average_passes_the_line() {
     red(
         "a cover is due",
         a_cover_is_due,
@@ -714,8 +727,1101 @@ fn a_cover_that_is_due_fails_the_stream() {
                 Fault::MgLineAtSpot,
                 "a trade makes no cover due by moving the pool",
             ),
-            (Fault::MgCoverSilent, "a cover that is due is said"),
+            (Fault::CvDueSkipped, "invariants"),
         ],
+    );
+}
+
+// ----- margin, part 3: forced covers ---------------------------------------------------------
+
+/// The covers an action made (events 13) and the positions they touched (events 15).
+fn cover_events(out: &Outcome) -> (Vec<CoverEvent>, Vec<CoverEvent>) {
+    let (mut made, mut touched) = (vec![], vec![]);
+    for e in &out.more.events {
+        match e {
+            Event2::Cover(c @ CoverEvent::CoverMade { .. }) => made.push(c.clone()),
+            Event2::Cover(c @ CoverEvent::Covered { .. }) => touched.push(c.clone()),
+            _ => {}
+        }
+    }
+    (made, touched)
+}
+
+/// Ann owes base with her collateral at the line itself (no 1.25).
+fn short_at_the_line(f: Faults) -> Result<World, String> {
+    let mut w = World::new(f);
+    w.params(|p| p.open_margin_ppm = 1_000_000);
+    let (base, quote, fee) = w.dry(SELL, 10_000_000);
+    let (_, enough) = least_collateral(&w, base + fee, quote);
+    w.act("ann", to_margin(QUOTE, enough))?;
+    w.act("ann", take(1, SELL, 10_000_000))?;
+    Ok(w)
+}
+
+fn a_cover_in_part(f: Faults) -> Play {
+    let mut w = short_at_the_line(f)?;
+    w.ok("the price rises", "cyd", take(0, BUY, 21_500_000))?;
+    for _ in 0..20 {
+        w.now += 600;
+        let a = take(0, BUY, 5_000_000);
+        let (next, out) =
+            w.m.step(w.now, "cyd", &a)
+                .map_err(|t| format!("[the price rises] {t}"))?;
+        if covers(&out) == 0 {
+            w.ok("the price rises", "cyd", a)?;
+            continue;
+        }
+        let (made, touched) = cover_events(&out);
+        let (
+            [CoverEvent::CoverMade {
+                token,
+                cause,
+                bought,
+                sold,
+                fee,
+                charge,
+                part_ppm,
+                accounts,
+                ..
+            }],
+            [CoverEvent::Covered {
+                account,
+                sold: paid,
+                charge: her_charge,
+                ..
+            }],
+        ) = (&made[..], &touched[..])
+        else {
+            return Err(format!(
+                "[one cover of one position] the action made {made:?} and touched {touched:?}"
+            ));
+        };
+        let was = w.position("ann").expect("she owes").clone();
+        let is = next.s2.margin.positions.get(&("ann".to_string(), MK));
+        check(
+            "only the part that brings her group back is covered",
+            (1..1_000_000).contains(part_ppm)
+                && is.is_some_and(|p| p.units > 0 && p.units < was.units && p.step == was.step)
+                && (*token, *accounts, account.as_str()) == (BASE, 1, "ann")
+                // (Made in the gap since the last block, at the first second of it at
+                // which the average, moved over the gap, has her group past its line.)
+                && *cause == 0,
+            || format!("she stood as {was:?} and stands as {is:?} after {made:?}"),
+        )?;
+        let is = is.expect("she still owes");
+        // What left her row: the purchase with its fee, the charge, and the atom or two
+        // the written ratio is rounded down by.
+        check(
+            "she pays what the purchase cost, the charge and the rounding",
+            (0..=2).contains(&(*paid as i128 - *sold as i128 - *charge as i128))
+                && *fee as u128 == ((*sold - *fee) as u128 * 1_000).div_ceil(PPM)
+                && *bought > 0,
+            || {
+                format!("{paid} left her row for a purchase of {sold} (fee {fee}) and a charge of {charge}")
+            },
+        )?;
+        check(
+            "the charge is a thousandth of what the cover cost",
+            *charge as u128 == (*sold as u128 * 1_000).div_ceil(PPM) && her_charge == charge,
+            || format!("the cover cost {sold} and the charge is {charge}, hers {her_charge}"),
+        )?;
+        check(
+            "her own row pays it",
+            w.held("ann", QUOTE) - next.ledger.balance(&Address::margin("ann", MK), QUOTE) == *paid,
+            || {
+                format!(
+                    "her row held {} and holds {}; the cover says {paid} left it",
+                    w.held("ann", QUOTE),
+                    next.ledger.balance(&Address::margin("ann", MK), QUOTE)
+                )
+            },
+        )?;
+        // T: the exact collateral a unit of what is left, a hair down, on the same step.
+        let step0 = &w.m.s2.margin.steps[&(MK, BASE, was.step)];
+        let rest = step0.locked - sold - charge;
+        let exact = wide(((rest - 1) as u128) << 64)
+            .div_floor(wide(is.units))
+            .shl(64);
+        let step1 = &next.s2.margin.steps[&(MK, BASE, was.step)];
+        check(
+            "the group's exact collateral a unit is written on its step",
+            step1.ratio == exact && exact > rung(was.step),
+            || {
+                format!(
+                    "the step holds {step1:?}; {rest} for {} units is {exact}",
+                    is.units
+                )
+            },
+        )?;
+        // The same action with every invariant and the picture.
+        w.ok("the cover's action", "cyd", a)?;
+        return Ok(());
+    }
+    Err(
+        "[a cover that is due is made] the price rose for twenty blocks and no cover was made"
+            .into(),
+    )
+}
+
+#[test]
+fn a_due_group_is_covered_in_part_at_its_members_cost() {
+    red(
+        "a cover in part",
+        a_cover_in_part,
+        &[
+            (
+                Fault::CvAlwaysWhole,
+                "only the part that brings her group back is covered",
+            ),
+            (
+                Fault::CvChargeDropped,
+                "the charge is a thousandth of what the cover cost",
+            ),
+            (
+                Fault::CvChargeDoubled,
+                "the charge is a thousandth of what the cover cost",
+            ),
+            (
+                Fault::CvAtPoolPrice,
+                "she pays what the purchase cost, the charge and the rounding",
+            ),
+            (Fault::CvCollateralStays, "her own row pays it"),
+            // (With no ratio written no part brings the group back: it is covered whole.)
+            (
+                Fault::CvRatioNotWritten,
+                "only the part that brings her group back is covered",
+            ),
+            (
+                Fault::CvRatioNoHair,
+                "the group's exact collateral a unit is written on its step",
+            ),
+            (Fault::CvAverageStays, "invariants"),
+            // (The books: what the covered paid is all counted, in a pot or as rounding.)
+            (Fault::CvChargeNotBooked, "invariants"),
+            (Fault::CvDustNotBooked, "invariants"),
+        ],
+    );
+}
+
+fn a_loan_covers_others_first(f: Faults) -> Play {
+    let mut w = short_at_the_line(f)?;
+    // Bea borrows base too, with collateral to spare. All that is owed rises, what the
+    // pool would have left of the base falls, and Ann's line moves past her: Ann is
+    // covered FIRST, from the pool as it stood, and then Bea's loan is made.
+    w.act("bea", to_margin(QUOTE, 30_000_000_000))?;
+    let loan = take(1, SELL, 50_000_000);
+    let (_, out) =
+        w.m.step(w.now, "bea", &loan)
+            .map_err(|t| format!("[bea's loan] {t}"))?;
+    let (made, touched) = cover_events(&out);
+    let last_cover = out.transfers.iter().rposition(|t| t.data.w == "cover");
+    let first_own = out.transfers.iter().position(|t| t.data.w != "cover");
+    let said: Vec<&str> = out.transfers.iter().map(|t| t.data.w).collect();
+    check(
+        "a cover an action makes due is made before the action's own effect",
+        covers(&out) > 0
+            && made
+                .iter()
+                .all(|c| matches!(c, CoverEvent::CoverMade { cause: 2, .. }))
+            && touched
+                .iter()
+                .all(|c| matches!(c, CoverEvent::Covered { account, .. } if account == "ann"))
+            && last_cover < first_own
+            && said.contains(&"borrow"),
+        || format!("the transfers are {said:?}; the covers {made:?}"),
+    )?;
+    // The same action with every invariant and the picture.
+    w.ok("bea's loan", "bea", loan).map(|_| ())
+}
+
+#[test]
+fn a_cover_an_action_makes_due_is_made_before_its_own_effect() {
+    red(
+        "covers first",
+        a_loan_covers_others_first,
+        &[(
+            Fault::CvAfterAction,
+            "a cover an action makes due is made before the action's own effect",
+        )],
+    );
+}
+
+/// FILING MEETS A WRITTEN RATIO (the coordinator's reading). Ann's group is covered in part,
+/// so its step carries the exact collateral a unit the cover left, above the ladder's figure
+/// of that step. Dan then borrows with the collateral the ladder files on that same step.
+fn a_filing_under_a_written_ratio(f: Faults) -> Play {
+    let mut w = short_at_the_line(f)?;
+    let step = w.position("ann").expect("she owes").step;
+    // Bea's loan moves Ann's line past her: Ann is covered in part, first.
+    w.act("bea", to_margin(QUOTE, 30_000_000_000))?;
+    let out = w.ok("bea's loan", "bea", take(1, SELL, 50_000_000))?;
+    let written = w.m.s2.margin.steps[&(MK, BASE, step)].ratio;
+    check(
+        "the play: a cover in part wrote the group's collateral a unit",
+        covers(&out) > 0 && written > rung(step) && w.position("ann").is_some(),
+        || {
+            format!(
+                "the step holds {:?}",
+                w.m.s2.margin.steps.get(&(MK, BASE, step))
+            )
+        },
+    )?;
+    // Bea buys back all she owes, and the line is where it was.
+    let owes = w.owed("bea");
+    w.ok("bea pays back", "bea", take(1, BUY, owes + owes / 500))?;
+    check(
+        "the play: bea owes nothing",
+        w.position("bea").is_none(),
+        || format!("bea stands as {:?}", w.position("bea")),
+    )?;
+    // The price falls a little and the average follows, so that the step under Ann's is
+    // inside the line and above the bound for a new loan.
+    w.ok("the price falls", "cyd", take(0, SELL, 14_000_000))?;
+    w.now += 3_000;
+    w.poke("the average follows")?;
+    // Dan: a small loan, with just the collateral that the ladder files on Ann's step.
+    let (base, quote, fee) = w.dry(SELL, 100_000);
+    let debt = w.debt(BASE).clone();
+    let units = wide((base + fee) as u128)
+        .shl(32)
+        .mul(wide(debt.shares))
+        .div_ceil(wide(debt.sd))
+        .to_u128()
+        .expect("units");
+    let puts = (0..4_000_000u64)
+        .step_by(100)
+        .find(|c| margin::file(units, c + quote, Faults::NONE) == Some(step))
+        .ok_or("[the play: some collateral files on her step] none does")?;
+    w.ok("dan's collateral", "dan", to_margin(QUOTE, puts))?;
+    let loan = take(1, SELL, 100_000);
+    let (next, _) =
+        w.m.step(w.now, "dan", &loan)
+            .map_err(|t| format!("[dan's loan is accepted] {t}"))?;
+    let dan = next.s2.margin.positions[&("dan".to_string(), MK)].clone();
+    let held = next.ledger.balance(&Address::margin("dan", MK), QUOTE);
+    let group = &next.s2.margin.steps[&(MK, BASE, step)];
+    check(
+        "he is filed on the next step down, whose collateral a unit he has",
+        dan.step == step - margin::LADDER_STRIDE
+            && group.members == 1
+            && margin::counted(dan.units, rung(dan.step)).is_some_and(|c| c <= held),
+        || format!("dan stands as {dan:?} with {held} in his row; her step holds {group:?}"),
+    )?;
+    // The same action with every invariant and the picture.
+    w.ok("dan's loan", "dan", loan).map(|_| ())
+}
+
+#[test]
+fn a_position_is_filed_under_a_step_whose_written_ratio_is_above_it() {
+    red(
+        "filing under a written ratio",
+        a_filing_under_a_written_ratio,
+        &[(
+            Fault::CvFiledAtLadder,
+            "he is filed on the next step down, whose collateral a unit he has",
+        )],
+    );
+}
+
+/// The least collateral of `token`, in steps of `by`, with which `who`'s `loan` is accepted.
+fn least_put(w: &World, who: &str, token: u32, by: u64, loan: &Action) -> Result<u64, String> {
+    (1..5_000u64)
+        .map(|i| i * by)
+        .find(|c| {
+            w.m.step(w.now, who, &to_margin(token, *c))
+                .is_ok_and(|(m, _)| m.step(w.now, who, loan).is_ok())
+        })
+        .ok_or(format!("[the play: {who}'s loan] no collateral is enough"))
+}
+
+/// A WHOLE COVER OF BOTH TOKENS IN ONE ROUND, WITH THE CROSSING (T `cover`, `settle`). Ann
+/// owes base and Bea owes quote, each with the least collateral accepted. The least cover
+/// is set above both debts, so that neither can be covered in part (at the default only a
+/// group owing 10,000 atoms or less is covered whole). Then the maintenance margin is
+/// raised: both are past their lines at once, and the one action covers both first.
+fn both_whole_with_the_crossing(f: Faults) -> Play {
+    let mut w = World::new(f);
+    let mut params = w.m.s2.markets[&MK].params;
+    params.pos.open_margin_ppm = 1_000_000;
+    params.cover.cover_min = u32::MAX;
+    w.act("ex", Action::Two(Action2::SetParams { market: MK, params }))?;
+    let (short, long) = (take(1, SELL, 10_000_000), take(1, BUY, 10_000_000));
+    let puts = least_put(&w, "ann", QUOTE, 1_000_000, &short)?;
+    w.act("ann", to_margin(QUOTE, puts))?;
+    w.act("ann", short)?;
+    let puts = least_put(&w, "bea", BASE, 10_000, &long)?;
+    w.act("bea", to_margin(BASE, puts))?;
+    w.act("bea", long)?;
+    // What stands before the cover.
+    let (x, y) = (w.m.markets[&MK].x as u128, w.m.markets[&MK].y as u128);
+    let want = [w.owed("ann") as u128, w.owed("bea") as u128];
+    let rows = [w.held("ann", QUOTE), w.held("bea", BASE)];
+    params.pos.maint_margin_ppm = 100_000;
+    let raise = Action::Two(Action2::SetParams { market: MK, params });
+    let (next, out) =
+        w.m.step(w.now, "ex", &raise)
+            .map_err(|t| format!("[the margin is raised] {t}"))?;
+    let (made, touched) = cover_events(&out);
+    let (
+        [CoverEvent::CoverMade {
+            token: BASE,
+            cause: 2,
+            bought: b_bought,
+            sold: b_sold,
+            fee: b_fee,
+            charge: b_charge,
+            from_pool: b_pool,
+            crossed: b_crossed,
+            part_ppm: 0,
+            accounts: 1,
+            ..
+        }, CoverEvent::CoverMade {
+            token: QUOTE,
+            cause: 2,
+            bought: q_bought,
+            sold: q_sold,
+            fee: q_fee,
+            charge: q_charge,
+            from_pool: q_pool,
+            crossed: q_crossed,
+            part_ppm: 0,
+            accounts: 1,
+            ..
+        }],
+        [CoverEvent::Covered {
+            sold: ann_paid,
+            repaid: ann_repaid,
+            ..
+        }, CoverEvent::Covered {
+            sold: bea_paid,
+            repaid: bea_repaid,
+            ..
+        }],
+    ) = (&made[..], &touched[..])
+    else {
+        return Err(format!(
+            "[both are covered whole in one round] the action made {made:?} and touched {touched:?}"
+        ));
+    };
+    let book = &next.s2.margin;
+    check(
+        "both are covered whole in one round",
+        book.positions.is_empty()
+            && [BASE, QUOTE]
+                .iter()
+                .all(|t| book.debts[&(MK, *t)].sd == 0 && book.debts[&(MK, *t)].shares == 0)
+            && (*b_bought as u128, *q_bought as u128) == (want[0], want[1])
+            && (*ann_repaid as u128, *bea_repaid as u128) == (want[0], want[1]),
+        || format!("they owed {want:?}; the covers {made:?}; the book {book:?}"),
+    )?;
+    // T `settle`: the smaller of the two, at the pool's price before them, is paid by the
+    // other's collateral and bought from nobody.
+    let q_of_b = want[0] * y / x;
+    let cross = if want[1] <= q_of_b {
+        [want[1] * x / y, want[1]]
+    } else {
+        [want[0], q_of_b]
+    };
+    check(
+        "the two covers pay each other at the pool's price before them",
+        (*b_crossed as u128, *q_crossed as u128) == (cross[0], cross[1])
+            && (*b_pool as u128, *q_pool as u128) == (want[0] - cross[0], want[1] - cross[1])
+            && cross[0] > 0
+            && cross[1] > 0,
+        || {
+            format!(
+                "{want:?} owed with the pool at {x} and {y} cross {cross:?}; the covers {made:?}"
+            )
+        },
+    )?;
+    // What each cost: what the pool was paid for the rest, the other's crossed part, and
+    // the market's fee on the purchase alone.
+    let paid =
+        |sold: u64, fee: u64, crossed_other: u128| sold as u128 - fee as u128 - crossed_other;
+    let (b_paid, q_paid) = (
+        paid(*b_sold, *b_fee, cross[1]),
+        paid(*q_sold, *q_fee, cross[0]),
+    );
+    check(
+        "the crossed part pays no fee",
+        *b_fee as u128 == (b_paid * 1_000).div_ceil(PPM)
+            && *q_fee as u128 == (q_paid * 1_000).div_ceil(PPM)
+            && (b_paid == 0) == (*b_pool == 0)
+            && (q_paid == 0) == (*q_pool == 0),
+        || format!("the pool was paid {b_paid} and {q_paid}; the covers {made:?}"),
+    )?;
+    check(
+        "the charge is a thousandth of what the cover cost",
+        *b_charge as u128 == (*b_sold as u128 * 1_000).div_ceil(PPM)
+            && *q_charge as u128 == (*q_sold as u128 * 1_000).div_ceil(PPM),
+        || format!("the covers {made:?}"),
+    )?;
+    // Each row pays its own cover and charge, and what is left of the collateral stays.
+    let left = [
+        next.ledger.balance(&Address::margin("ann", MK), QUOTE),
+        next.ledger.balance(&Address::margin("bea", MK), BASE),
+    ];
+    check(
+        "each row pays its cover and the charge, and the rest stays its own",
+        rows[0] - left[0] == b_sold + b_charge
+            && rows[1] - left[1] == q_sold + q_charge
+            && (*ann_paid, *bea_paid) == (b_sold + b_charge, q_sold + q_charge)
+            && left[0] > 0
+            && left[1] > 0,
+        || format!("the rows held {rows:?} and hold {left:?}; the covers {made:?} {touched:?}"),
+    )?;
+    // The same action with every invariant and the picture.
+    w.ok("the margin is raised", "ex", raise).map(|_| ())
+}
+
+/// NO CHASE, THE ROW (T `nc_note`, `nc_now`). Ann owes base with the least collateral
+/// accepted, and the maintenance margin is raised step by step: each raise covers her in
+/// part first, and each cover buys base from the pool. The row of base says the pool's
+/// price before the cover, after it, and when; a cover made while an earlier row still
+/// stands keeps for its top the price still standing (on the straight line from the old top
+/// to the old low), which is further from the pool's than the price before it; a cover made
+/// when the window has just ended takes the price before it. `zero`: the same first cover
+/// with `chaseWindow` 0 writes no row.
+fn the_chase_row(f: Faults, zero: bool) -> Play {
+    use ex_model::clock::lq;
+    let mut w = World::new(f);
+    let mut params = w.m.s2.markets[&MK].params;
+    params.pos.open_margin_ppm = 1_000_000;
+    if zero {
+        params.cover.chase_window = 0;
+    }
+    w.act("ex", Action::Two(Action2::SetParams { market: MK, params }))?;
+    let window = params.cover.chase_window;
+    let short = take(1, SELL, 10_000_000);
+    let puts = least_put(&w, "ann", QUOTE, 1_000_000, &short)?;
+    w.act("ann", to_margin(QUOTE, puts))?;
+    w.act("ann", short)?;
+    let price = |w: &World| lq(w.m.markets[&MK].x, w.m.markets[&MK].y);
+    let row = |w: &World| w.m.s2.margin.chases.get(&(MK, BASE)).copied();
+    let raise = |w: &mut World, ppm: u32, label: &str| -> Result<(i64, i64), String> {
+        let mut params = params;
+        params.pos.maint_margin_ppm = ppm;
+        let before = price(w);
+        let out = w.ok(
+            label,
+            "ex",
+            Action::Two(Action2::SetParams { market: MK, params }),
+        )?;
+        let (made, _) = cover_events(&out);
+        check(
+            label,
+            made.iter().any(|e| matches!(e, CoverEvent::CoverMade { token: BASE, from_pool, .. } if *from_pool > 0))
+                && price(w) > before,
+            || format!("no cover bought base from the pool: {made:?}"),
+        )?;
+        Ok((before, price(w)))
+    };
+    // The first cover.
+    let (top, low) = raise(
+        &mut w,
+        100_000,
+        "the margin is raised and a cover buys from the pool",
+    )?;
+    if zero {
+        return check(
+            "with no window a cover writes no row",
+            row(&w).is_none(),
+            || format!("the row: {:?}", row(&w)),
+        );
+    }
+    let first = Chase {
+        top,
+        low,
+        since: w.now,
+    };
+    check(
+        "the row says the pool's price before the cover, after it, and when",
+        row(&w) == Some(first),
+        || format!("the row {:?}; the prices and the time {first:?}", row(&w)),
+    )?;
+    // Half the window later, a second cover: the price still standing is half way down the
+    // straight line, and further from the pool's than the price before this cover.
+    w.now += window / 2;
+    let (before, after) = raise(
+        &mut w,
+        150_000,
+        "the margin is raised again inside the window",
+    )?;
+    let standing = first.low
+        + ((first.top - first.low) as i128 * (window - window / 2) as i128 / window as i128) as i64;
+    let second = Chase {
+        top: standing,
+        low: after,
+        since: w.now,
+    };
+    check(
+        "inside the window the top is the price still standing, on the straight line",
+        standing < before && row(&w) == Some(second),
+        || {
+            format!(
+                "the row {:?}; the first {first:?}; the price before this cover {before}, still standing {standing}, after {after}",
+                row(&w)
+            )
+        },
+    )?;
+    // The margin goes back, so that a purchase covers nobody; the pool's price rises; and
+    // exactly a window after the second cover a third is made: the old row says nothing.
+    // (`params` still holds the first figure, 5.5%.)
+    w.ok(
+        "the margin goes back",
+        "ex",
+        Action::Two(Action2::SetParams { market: MK, params }),
+    )?;
+    w.ok("a purchase lifts the price", "cyd", take(0, BUY, 5_000_000))?;
+    check(
+        "a purchase lifts the price",
+        price(&w) > second.low && row(&w) == Some(second),
+        || {
+            format!(
+                "the price {} and the row {:?}; the second {second:?}",
+                price(&w),
+                row(&w)
+            )
+        },
+    )?;
+    w.now = second.since + window;
+    // (A poke first: the second row has ended and nothing has written another; the read
+    // still answers it, as the events' picture still holds it.)
+    w.ok(
+        "a poke at the window's end",
+        "cyd",
+        Action::Two(Action2::Poke { market: MK }),
+    )?;
+    let (before, after) = raise(
+        &mut w,
+        200_000,
+        "the margin is raised when the window has just ended",
+    )?;
+    let third = Chase {
+        top: before,
+        low: after,
+        since: w.now,
+    };
+    check(
+        "at the window's end the old row says nothing: the top is the price before the cover",
+        row(&w) == Some(third),
+        || {
+            format!(
+                "the row {:?}; the prices and the time {third:?}; the second {second:?}",
+                row(&w)
+            )
+        },
+    )
+}
+
+#[test]
+fn a_cover_that_buys_from_the_pool_writes_the_chase_row() {
+    red(
+        "the chase row",
+        |f| the_chase_row(f, false),
+        &[
+            (
+                Fault::ChaseNotWritten,
+                "the row says the pool's price before the cover, after it, and when",
+            ),
+                        (Fault::ChaseEventNotSent, "the picture"),
+            (Fault::ChaseReadDropsEnded, "the picture"),
+            (
+                Fault::ChaseTopForgotten,
+                "inside the window the top is the price still standing, on the straight line",
+            ),
+            (
+                Fault::ChaseFallNotStraight,
+                "inside the window the top is the price still standing, on the straight line",
+            ),
+            (
+                Fault::ChaseWindowOff,
+                "at the window's end the old row says nothing: the top is the price before the cover",
+            ),
+        ],
+    );
+    red(
+        "the chase row, no window",
+        |f| the_chase_row(f, true),
+        &[(
+            Fault::ChaseZeroWrites,
+            "with no window a cover writes no row",
+        )],
+    );
+}
+
+/// What a pool leg pays on top, band by band (part 1's arithmetic, done here): each part
+/// of it inside a band pays `ceil(part * rate / (10^6 - rate))`, of which
+/// `floor(that * fee / rate)` is the market's and the rest surcharge. All of it, and the
+/// surcharge in it, for a reserve that goes from `from` to `to`.
+fn on_top(bands: &[(u64, u64)], from: u64, to: u64) -> (u64, u64) {
+    let (mut fee, mut surcharge) = (0u128, 0u128);
+    for (i, (start, rate)) in bands.iter().enumerate() {
+        let end = bands.get(i + 1).map_or(u64::MAX, |b| b.0);
+        let (a, b) = ((*start).max(from), end.min(to));
+        if a < b {
+            let f = ((b - a) as u128 * *rate as u128).div_ceil(1_000_000 - *rate as u128);
+            fee += f;
+            surcharge += f - f * 1_000 / *rate as u128;
+        }
+    }
+    (fee as u64, surcharge as u64)
+}
+
+/// NO CHASE, THE BANDS BY HAND (T `nc_sched`, `r4_schedule`). The pool and the row are set
+/// so that every figure is a power of two: the pool holds 2^31 base and 2^49 quote (price
+/// 2^18), and the chase row of base says a cover moved the price from 2^16 (`top`) to 2^17
+/// (`low`). THE ROW IS PLACED BY HAND: no cover moves a pool that far (the debt limit); the
+/// arithmetic is what is shown. A sale of base is a trade back. Right after the cover the
+/// standing price is 2^16, where the pool would hold 2^32 base: sixteen bands of 2^27 atoms
+/// from 2^31 to 2^32, the band that begins at `b` paying the fee and `1 - b^2 / 2^64`.
+fn the_chase_bands(f: Faults) -> Play {
+    let place = |x: u64, y: u64, low: i64| -> World {
+        let mut w = World::of(f, x, y, (4, 4));
+        w.m.s2.margin.chases.insert(
+            (MK, BASE),
+            Chase {
+                top: 16 << 32,
+                low,
+                since: w.now,
+            },
+        );
+        w
+    };
+    let w = place(1 << 31, 1 << 49, 17 << 32);
+    let bands = w.m.bands(MK, true, w.now);
+    // 1,000 + 10^6 - floor((16 + i)^2 * 10^6 / 1024), i = 0 to 15.
+    let rates: [u64; 16] = [
+        751_000, 718_774, 684_594, 648_461, 610_375, 570_336, 528_344, 484_399, 438_500, 390_649,
+        340_844, 289_086, 235_375, 179_711, 122_094, 62_524,
+    ];
+    let by_hand: Vec<(u64, u64)> = std::iter::once((0, 1_000))
+        .chain((0..16).map(|i| ((1u64 << 31) + (i << 27), rates[i as usize])))
+        .collect();
+    check(
+        "sixteen bands between the pool and the standing price, each paying what brings its price to it",
+        bands.len() == 18 && bands[..17] == by_hand[..],
+        || format!("the bands {bands:?}; by hand {by_hand:?}"),
+    )?;
+    // From 2^32 on the no chase bands say the fee; the surcharge's band there is at its cap.
+    check(
+        "from the standing price on, the surcharge's band where it is the greater",
+        bands[17] == (1 << 32, 30_000),
+        || format!("the last band {:?}", bands[17]),
+    )?;
+    // Half the window later the standing price is half way down the line (in the log):
+    // 2^16.5, where the pool would hold 2^31.75 = 3,611,622,602.8 base.
+    let half = w.m.s2.markets[&MK].params.cover.chase_window / 2;
+    let later = w.m.bands(MK, true, w.now + half);
+    let ends = later
+        .iter()
+        .rev()
+        .find(|b| b.1 > 30_000)
+        .map(|_| later[later.len() - 1].0);
+    check(
+        "half the window later the bands end at the price half way down the line",
+        ends == Some(3_611_622_602),
+        || format!("the bands {later:?}"),
+    )?;
+    // A second before the window ends the bands stand (the pool is above `low`); at its end
+    // there are none: the surcharge's bands alone, none over its cap.
+    let window = w.m.s2.markets[&MK].params.cover.chase_window;
+    let over = |at: u32| w.m.bands(MK, true, at).iter().any(|b| b.1 > 30_000);
+    check(
+        "the bands end with the window",
+        over(w.now + window - 1) && !over(w.now + window),
+        || {
+            format!(
+                "a second before {:?}; at the end {:?}",
+                w.m.bands(MK, true, w.now + window - 1),
+                w.m.bands(MK, true, w.now + window)
+            )
+        },
+    )?;
+    // THE CAP. A pool of 2^30 base (price 2^20) and the standing price 2^16: the first band
+    // would pay 1,000 + 937,500 and the second 912,866; both pay 900,000, and the third
+    // (from 2^30 * 22/16) its own 882,836.
+    let w = place(1 << 30, 1 << 50, 20 << 32);
+    let bands = w.m.bands(MK, true, w.now);
+    check(
+        "a band pays at most 900,000 ppm",
+        bands[1] == (1 << 30, 900_000) && bands[2] == (1_476_395_008, 882_836),
+        || format!("the bands {bands:?}"),
+    )
+}
+
+#[test]
+fn the_no_chase_bands_are_the_hand_figures() {
+    red(
+        "the no chase bands",
+        the_chase_bands,
+        &[
+            (
+                Fault::ChaseBandOffByOne,
+                "sixteen bands between the pool and the standing price, each paying what brings its price to it",
+            ),
+            (
+                Fault::ChaseDropsSurcharge,
+                "from the standing price on, the surcharge's band where it is the greater",
+            ),
+            (
+                Fault::ChaseFallNotStraight,
+                "half the window later the bands end at the price half way down the line",
+            ),
+            (Fault::ChaseWindowOff, "the bands end with the window"),
+            (Fault::ChaseCapOff, "a band pays at most 900,000 ppm"),
+        ],
+    );
+}
+
+/// NO CHASE, A TRADE BACK (r4 section 6: "the market maker shouldn't follow a liquidation
+/// sell off immediately"). Ann owes 1,000,000 base (a short that leaves the pool where the
+/// fee alone is paid: the surcharge of part 1 has no part in this play); the maintenance
+/// margin is raised and her cover buys base from the pool: the price rises. The margin is
+/// set back (nobody is covered from here on). Cyd sells 200,000 base in the same second,
+/// across several of the bands and inside them: his sale hands the pool the token the cover
+/// bought. He is paid the price BEFORE the cover, not the pool's: what he gets is no more
+/// than all he hands over would fetch at that price less the market's fee, and what he pays
+/// over the fee stays with the pool (the surcharge pot). Then a purchase lifts the price,
+/// and a sale of 600,000 is made a second before the window ends (it still pays) and at its
+/// end (the fee alone).
+fn a_trade_back(f: Faults) -> Play {
+    let mut w = World::new(f);
+    let mut params = w.m.s2.markets[&MK].params;
+    params.pos.open_margin_ppm = 1_000_000;
+    w.act("ex", Action::Two(Action2::SetParams { market: MK, params }))?;
+    let short = take(1, SELL, 1_000_000);
+    let puts = least_put(&w, "ann", QUOTE, 1_000_000, &short)?;
+    w.act("ann", to_margin(QUOTE, puts))?;
+    w.act("ann", short)?;
+    let pool = |w: &World| (w.m.markets[&MK].x, w.m.markets[&MK].y);
+    let before = pool(&w);
+    let mut raised = params;
+    raised.pos.maint_margin_ppm = 100_000;
+    w.ok(
+        "the margin is raised and a cover buys from the pool",
+        "ex",
+        Action::Two(Action2::SetParams {
+            market: MK,
+            params: raised,
+        }),
+    )?;
+    let (row, since) = (w.m.s2.margin.chases.get(&(MK, BASE)).copied(), w.now);
+    check(
+        "the margin is raised and a cover buys from the pool",
+        pool(&w).0 < before.0,
+        || format!("the pool was {before:?} and is {:?}", pool(&w)),
+    )?;
+    w.ok(
+        "the margin goes back",
+        "ex",
+        Action::Two(Action2::SetParams { market: MK, params }),
+    )?;
+    // The sale, and what it paid.
+    type Sale = ((u64, u64, u64), u64);
+    let sale = |w: &mut World, label: &str, amount: u64| -> Result<Sale, String> {
+        let bands = w.m.bands(MK, true, w.now);
+        let x0 = w.m.markets[&MK].x;
+        let out = w.ok(label, "cyd", take(0, SELL, amount))?;
+        let surcharge = out.more.take.map_or(0, |t| t.surcharge);
+        let by_hand = on_top(&bands, x0, w.m.markets[&MK].x);
+        check(
+            "a pool leg pays band by band, the bands laid out as the take begins",
+            (taken(&out).2, surcharge) == by_hand,
+            || {
+                format!(
+                    "{label}: fee and surcharge {:?}; by hand over {bands:?} from {x0} to {}: {by_hand:?}",
+                    (taken(&out).2, surcharge),
+                    w.m.markets[&MK].x
+                )
+            },
+        )?;
+        Ok((taken(&out), surcharge))
+    };
+    let pot = w.m.markets[&MK].sx;
+    let ((base, quote, fee), surcharge) = sale(&mut w, "a sale right after the cover", 200_000)?;
+    // All he hands over (base and fee), at the price before the cover, less the fee.
+    let (got, most) = (
+        quote as u128 * before.0 as u128 * 1_000_000,
+        (base + fee) as u128 * before.1 as u128 * 999_000,
+    );
+    check(
+        "a sale right after the cover is paid the price before it, not the pool's",
+        surcharge > 0 && got <= most && w.m.markets[&MK].sx == pot + surcharge,
+        || {
+            format!(
+                "he hands {base} and {fee} (surcharge {surcharge}) and gets {quote}; the pool before the cover {before:?}; the pot was {pot} and is {}",
+                w.m.markets[&MK].sx
+            )
+        },
+    )?;
+    // A purchase lifts the price (it hands the pool quote: no trade back, and no row).
+    w.ok("a purchase lifts the price", "dan", take(0, BUY, 2_000_000))?;
+    check(
+        "a purchase lifts the price",
+        w.m.s2.margin.chases.get(&(MK, BASE)).copied() == row,
+        || {
+            format!(
+                "the row {:?}; it was {row:?}",
+                w.m.s2.margin.chases.get(&(MK, BASE))
+            )
+        },
+    )?;
+    let window = params.cover.chase_window;
+    // The market's clock is stepped first (a poke): the surcharge's own bands are those of
+    // that second, as the sale's are.
+    let at = |secs: u32, label: &str| -> Result<u64, String> {
+        let mut then = World {
+            m: w.m.clone(),
+            now: since + secs,
+            picture: Picture2::read(&w.m),
+        };
+        then.ok(label, "lp", Action::Two(Action2::Poke { market: MK }))?;
+        Ok(sale(&mut then, label, 600_000)?.1)
+    };
+    let (still, ended) = (
+        at(window - 1, "a sale a second before the window ends")?,
+        at(window, "a sale at the window's end")?,
+    );
+    check(
+        "the charge ends with the window",
+        still > 0 && ended == 0,
+        || format!("the surcharge a second before the end {still}, at the end {ended}"),
+    )
+}
+
+#[test]
+fn a_trade_back_is_paid_the_price_before_the_cover() {
+    red(
+        "a trade back",
+        a_trade_back,
+        &[
+            (
+                Fault::ChaseNotWritten,
+                "a sale right after the cover is paid the price before it, not the pool's",
+            ),
+            (
+                Fault::ChaseBandsEachRound,
+                "a pool leg pays band by band, the bands laid out as the take begins",
+            ),
+            (Fault::ChaseWindowOff, "the charge ends with the window"),
+        ],
+    );
+}
+
+/// A PLUGIN THAT LOADS INSIDE A WINDOW stands where one that heard event 7 stands. The file
+/// `chase-again` is driven step by step. One picture is read before the first step and kept
+/// by the events alone. Another is read (the market's read, `chase { token top low since }`)
+/// right after the first cover, inside its window, and kept by the events from there. After
+/// every later step the two hold the same chase rows.
+fn a_load_inside_a_window(f: Faults) -> Play {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../vectors/stage2/chase-again.vec.json");
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("the file")).expect("JSON");
+    let mut m = ex_model::vector::setup(&v).expect("the file's world");
+    m.faults = f;
+    let mut heard = Picture2::read(&m);
+    let mut loaded: Option<Picture2> = None;
+    let (mut block, mut block_time, mut compared) = (0u32, None, 0);
+    for (i, step) in v["steps"].as_array().expect("steps").iter().enumerate() {
+        let time = step["time"].as_u64().expect("time") as u32;
+        if block_time != Some(time) {
+            block += 1;
+            block_time = Some(time);
+        }
+        m.at_block(block);
+        let act = ex_model::vector::action(step["action"].as_str().expect("action"), &step["args"])
+            .expect("an action");
+        let Ok((next, out)) = m.step(time, step["sender"].as_str().expect("sender"), &act) else {
+            continue;
+        };
+        m = next;
+        heard.step(&out);
+        if let Some(loaded) = loaded.as_mut() {
+            loaded.step(&out);
+            compared += 1;
+            check(
+                "a plugin that loads inside a window stands where one that heard event 7 stands",
+                loaded.chases == heard.chases,
+                || {
+                    format!(
+                        "after step {i}: loaded {:?}, heard {:?}",
+                        loaded.chases, heard.chases
+                    )
+                },
+            )?;
+        } else if let Some((_, row)) = ex_model::cover::chase_rows(&m, MK).first() {
+            let window = m.s2.markets[&MK].params.cover.chase_window;
+            check(
+                "the plugin loads inside the first cover's window",
+                time < row.since + window,
+                || format!("the row {row:?} at second {time}"),
+            )?;
+            loaded = Some(Picture2::read(&m));
+        }
+    }
+    check(
+        "the plugin loads inside the first cover's window",
+        compared > 0,
+        || "no cover wrote a row: nothing was loaded".to_string(),
+    )
+}
+
+#[test]
+fn a_plugin_that_loads_inside_a_window_holds_what_the_events_say() {
+    red(
+        "a load inside a window",
+        a_load_inside_a_window,
+        &[
+            (
+                Fault::ChaseNotWritten,
+                "the plugin loads inside the first cover's window",
+            ),
+            (
+                Fault::ChaseEventNotSent,
+                "a plugin that loads inside a window stands where one that heard event 7 stands",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn whole_covers_of_both_tokens_pay_each_other_first() {
+    red(
+        "both whole, with the crossing",
+        both_whole_with_the_crossing,
+        &[
+            (
+                Fault::CvNoCross,
+                "the two covers pay each other at the pool's price before them",
+            ),
+            (Fault::CvFeeOnCrossed, "the crossed part pays no fee"),
+            (
+                Fault::CvChargeDropped,
+                "the charge is a thousandth of what the cover cost",
+            ),
+            (
+                Fault::CvChargeDoubled,
+                "the charge is a thousandth of what the cover cost",
+            ),
+            (
+                Fault::CvSurplusTaken,
+                "each row pays its cover and the charge, and the rest stays its own",
+            ),
+            (
+                Fault::CvCollateralStays,
+                "each row pays its cover and the charge, and the rest stays its own",
+            ),
+        ],
+    );
+}
+
+fn interest_alone(f: Faults) -> Play {
+    let mut w = short_at_the_line(f)?;
+    // The rate climbs to its top (five times the debt a year) whatever is lent.
+    w.params(|p| p.rate_target_ppm = 1);
+    w.now += 30 * 86_400;
+    w.poke("the rate climbs")?;
+    let t0 = w.now;
+    // What the read tells her now: when interest alone will have made the cover due.
+    let told = w.m.cover_line("ann", MK, t0).expect("she owes").due_at;
+    // Nobody trades. Three days on, somebody pokes.
+    w.now += 3 * 86_400;
+    let out = w.poke("the poke after three days")?;
+    let (made, _) = cover_events(&out);
+    let inside = made.first().is_some_and(|c| {
+        matches!(c, CoverEvent::CoverMade { cause: 0, time, part_ppm, .. }
+            if *time > t0 && *time < w.now && *part_ppm > 0 && *time == told)
+    });
+    check(
+        "interest alone makes a cover due, at the moment the read foretold, inside the gap",
+        inside,
+        || {
+            format!(
+                "from {t0} to {} the poke made {made:?}; the read said {told}",
+                w.now
+            )
+        },
+    )
+}
+
+#[test]
+fn interest_makes_a_cover_due_at_the_moment_it_does() {
+    red(
+        "interest alone",
+        interest_alone,
+        &[(
+            Fault::CvGapIgnored,
+            "interest alone makes a cover due, at the moment the read foretold, inside the gap",
+        )],
+    );
+}
+
+fn the_line_she_is_shown(f: Faults) -> Play {
+    let w = short_at_the_line(f)?;
+    let line = w.m.cover_line("ann", MK, w.now).expect("she owes");
+    let p = w.position("ann").expect("she owes");
+    let (d, m, pp) = (
+        w.debt(BASE),
+        &w.m.markets[&MK],
+        w.m.s2.markets[&MK].params.pos,
+    );
+    // She owes base: the reserve of the base at the average with which her group still
+    // holds, to the atom; the quote is the kept product over it.
+    let holds = |r: u64| margin::line_ok(d.shares, d.sd, rung(p.step), r, m.k, 1_000, &pp);
+    check(
+        "the forced-cover price is the least reserve with which her group holds",
+        line.token == BASE
+            && holds(line.at.base)
+            && !holds(line.at.base - 1)
+            && line.at.quote as u128 == m.k / line.at.base as u128
+            && line.in_a_day.base > line.at.base,
+        || format!("the read says {line:?}"),
+    )
+}
+
+#[test]
+fn the_read_of_the_forced_cover_price_is_the_covers_own_test() {
+    red(
+        "the line",
+        the_line_she_is_shown,
+        &[(
+            Fault::CvLineOff,
+            "the forced-cover price is the least reserve with which her group holds",
+        )],
+    );
+}
+
+fn the_no_default_check(f: Faults) -> Play {
+    let mut w = short_at_the_line(f)?;
+    check(
+        "a sound state passes the no-default check",
+        cover::check_state(&w.m).is_ok(),
+        || format!("{:?}", cover::check_state(&w.m)),
+    )?;
+    // By hand, what no action can do: half the pool's base is gone, the average
+    // standing. Her collateral no longer buys what she owes.
+    let pool = w.m.markets.get_mut(&MK).expect("the market");
+    pool.x /= 2;
+    let said = cover::check_state(&w.m);
+    check(
+        "a state in which a cover would fall short fails the no-default check",
+        said.as_ref()
+            .is_err_and(|t| t.starts_with("no default:") && t.ends_with(cover::text::SHORT)),
+        || format!("the check says {said:?}"),
+    )
+}
+
+#[test]
+fn a_cover_that_would_fall_short_fails_the_no_default_check() {
+    red(
+        "no default",
+        the_no_default_check,
+        &[(
+            Fault::CvNoDefaultSilent,
+            "a state in which a cover would fall short fails the no-default check",
+        )],
     );
 }
 
@@ -1145,4 +2251,183 @@ fn the_figures_of_the_plays() {
         "under 1.25: owed {} base with {} quote of collateral; after buying 200,000 base by market: owed {} with {}",
         before.0, before.1, after.0, after.1
     );
+}
+
+#[test]
+#[ignore = "prints the figures of part 3's plays; it asserts nothing"]
+fn the_figures_of_the_covers() {
+    // THE DUST PLAY: one person, a few atoms.
+    let mut w = World::new(Faults::NONE);
+    let say = |w: &World, what: &str| {
+        let m = &w.m.markets[&MK];
+        let p = w.position("ann").cloned();
+        let step = p
+            .as_ref()
+            .and_then(|p| w.m.s2.margin.steps.get(&(MK, p.token, p.step)));
+        println!(
+            "dust: {what}: pool {} base, {} quote (price {:.4}); ann owes {} quote atoms, her margin row holds {} base atoms and {} quote atoms, counted collateral {:?}, position {:?}",
+            m.x, m.y, m.y as f64 / m.x as f64, w.owed("ann"), w.held("ann", BASE), w.held("ann", QUOTE), step.map(|s| s.locked), p
+        );
+    };
+    w.act("ann", to_margin(BASE, 40)).unwrap();
+    let out = w.act("ann", take(1, BUY, 100)).unwrap();
+    println!(
+        "dust: the purchase of 100 base atoms: {:?}, lent {:?}",
+        taken(&out),
+        out.more.lent
+    );
+    say(&w, "after the loan");
+    // She pays back all but about a hundred atoms.
+    let owes = w.owed("ann");
+    w.act("ann", to_margin(QUOTE, owes - 100)).unwrap();
+    say(&w, "after paying back");
+    // She takes out all the collateral the 1.25 lets her.
+    let holds = w.held("ann", BASE);
+    let most = largest(holds, |n| {
+        n == 0 || w.m.step(w.now, "ann", &to_spot(BASE, n)).is_ok()
+    });
+    // (Applied with no check after it: the no-default check fails here at once.)
+    w.m.apply(w.now, "ann", &to_spot(BASE, most)).unwrap();
+    say(&w, &format!("after taking out {most} base atoms"));
+    println!(
+        "dust: the state check now says: {:?}",
+        cover::check_state(&w.m)
+    );
+    {
+        let m = &w.m.markets[&MK];
+        let d = w.debt(QUOTE);
+        let owed = margin::ceil_atoms(d.sd);
+        let paid = m.k.div_ceil((m.y - owed) as u128) as u64 - m.x;
+        println!(
+            "dust: covering her whole now: {owed} quote atoms cost the pool's price {paid} base atoms (exactly {:.4}), the fee on top {}",
+            owed as f64 * m.x as f64 / m.y as f64,
+            cover::fee_on(paid, 1_000)
+        );
+    }
+    // The price of the base falls, block after block.
+    for block in 1..=40 {
+        w.now += 600;
+        match w.m.apply(w.now, "cyd", &take(0, SELL, 20_000_000)) {
+            Ok(out) => {
+                if covers(&out) > 0 {
+                    println!("dust: block {block}: covered: {:?}", cover_events(&out));
+                    say(&w, "after the cover");
+                    break;
+                }
+            }
+            Err(t) => {
+                say(&w, &format!("block {block}: the sale is refused: {t}"));
+                let m = &w.m.markets[&MK];
+                let d = w.debt(QUOTE);
+                let owed = margin::ceil_atoms(d.sd);
+                let paid = m.k.div_ceil((m.y - owed) as u128) as u64 - m.x;
+                let fee = cover::fee_on(paid, 1_000);
+                println!(
+                    "dust: the whole cover: all debt {} (2^-32 atoms) is {owed} quote atoms; from the pool they cost {paid} base atoms, the fee on top {fee}: {} base atoms against her counted collateral",
+                    d.sd,
+                    paid + fee
+                );
+                // Does anybody get through?
+                for (who, a) in [
+                    ("ann", to_margin(BASE, 1_000)),
+                    ("ann", to_margin(QUOTE, 1_000)),
+                    ("lp", Action::Two(Action2::Poke { market: MK })),
+                    ("cyd", take(0, BUY, 1_000_000)),
+                ] {
+                    println!(
+                        "dust: then {who} {a:?}: {:?}",
+                        w.m.step(w.now, who, &a).map(|_| "accepted")
+                    );
+                }
+                break;
+            }
+        }
+    }
+}
+
+/// THE COST PLAY: `n` people owe base on one footing; the price rises until their
+/// group is due; what the action that makes the cover does, counted from its outcome.
+fn cost_of_one_cover(n: usize, whole: bool) {
+    let names: Vec<String> = (0..n).map(|i| format!("m{i:04}")).collect();
+    let f = if whole {
+        Faults::one(Fault::CvAlwaysWhole)
+    } else {
+        Faults::NONE
+    };
+    // A pool a thousand times the usual one, so that a thousand least loans move nothing.
+    let mut w = World::among(f, X * 1_000, Y * 1_000, (4, 4), &names);
+    w.params(|p| p.open_margin_ppm = 1_000_000);
+    for who in &names {
+        w.m.apply(w.now, who, &to_margin(QUOTE, 120_000)).unwrap();
+        w.m.apply(w.now, who, &take(1, SELL, 10_000)).unwrap();
+    }
+    let groups: Vec<(i32, u32)> =
+        w.m.s2
+            .margin
+            .steps
+            .iter()
+            .map(|((_, _, step), s)| (*step, s.members))
+            .collect();
+    // The price rises 3% in one block; the average follows over the next.
+    w.m.apply(w.now, "cyd", &take(0, BUY, 15_000_000_000))
+        .unwrap();
+    for block in 1..=40 {
+        w.now += 600;
+        let before = w.m.clone();
+        let (next, out) =
+            w.m.step(w.now, "lp", &Action::Two(Action2::Poke { market: MK }))
+                .unwrap();
+        w.m = next;
+        if covers(&out) == 0 {
+            continue;
+        }
+        let mut sent: std::collections::BTreeMap<&str, usize> = Default::default();
+        for t in &out.transfers {
+            *sent.entry(t.data.w).or_default() += 1;
+        }
+        let mut events: std::collections::BTreeMap<u8, usize> = Default::default();
+        for e in &out.more.events {
+            *events.entry(e.number()).or_default() += 1;
+        }
+        let (was, is) = (&before.s2.margin, &w.m.s2.margin);
+        let positions = was
+            .positions
+            .iter()
+            .filter(|(k, p)| is.positions.get(*k) != Some(*p))
+            .count();
+        let steps = was
+            .steps
+            .iter()
+            .filter(|(k, p)| is.steps.get(*k) != Some(*p))
+            .count();
+        let debts = was
+            .debts
+            .iter()
+            .filter(|(k, p)| is.debts.get(*k) != Some(*p))
+            .count();
+        let rows = before
+            .ledger
+            .rows
+            .keys()
+            .filter(|(a, t)| before.ledger.balance(a, *t) != w.m.ledger.balance(a, *t))
+            .count();
+        let (made, _) = cover_events(&out);
+        println!(
+            "cost: {n} people, groups (step, members) {groups:?}, {} cover: block {block}: transfers {sent:?}; events of stage 2 by number {events:?}, of stage 1 {}; rows changed: positions {positions}, groups {steps}, debts {debts}, token rows {rows}; the cover {:?}",
+            if whole { "WHOLE" } else { "in part" },
+            out.events.len(),
+            made
+        );
+        return;
+    }
+    println!("cost: {n} people: no cover in forty blocks");
+}
+
+#[test]
+#[ignore = "prints the cost play of part 3; it asserts nothing"]
+fn the_cost_of_one_cover() {
+    for n in [1, 10, 100, 1_000] {
+        cost_of_one_cover(n, false);
+        cost_of_one_cover(n, true);
+    }
 }

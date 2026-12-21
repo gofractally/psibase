@@ -16,10 +16,12 @@
 //! without the one before it, leaves the fields it names right. The one
 //! append, `traded`, is keyed by `seq`.
 
+use ex_model::cover::Chase;
 use ex_model::margin::{Debt, Position, KIND_MARGIN};
 use ex_model::math::{ASK, BID};
 use ex_model::params::MarginParams;
 use ex_model::wide::w;
+use ex_model::wide::W;
 use ex_model::Price;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -103,6 +105,16 @@ pub enum Ev {
         market: u32,
         held: [u64; 2],
         owes: Option<Position>,
+        /// The collateral a unit a forced cover in part wrote on the group
+        /// the loan stands in; zero: none, the group's own figure stands.
+        ratio: W,
+    },
+    /// 7: a market's no-chase row of a token, whole: written by a forced
+    /// cover that bought that token from the pool.
+    ChaseChanged {
+        market: u32,
+        token: u32,
+        chase: Chase,
     },
     /// 11: a token's debt in a market, the row whole.
     DebtChanged { market: u32, token: u32, debt: Debt },
@@ -136,6 +148,12 @@ pub struct Two {
     pub pot: [u64; 2],
     /// By token: the token's debt in this market.
     pub debts: BTreeMap<u32, Debt>,
+    /// By token: the market's no-chase row of it (margin part 3). The token
+    /// is the one a forced cover bought from the pool; a trade that hands
+    /// the pool that token inside the market's `chaseWindow` pays more than
+    /// the fee. A row is written over and never removed: one whose window
+    /// has ended stands and says nothing.
+    pub chases: BTreeMap<u32, Chase>,
 }
 
 pub const DAY: u32 = 86_400;
@@ -717,6 +735,13 @@ impl Open {
             } if *market == self.market.id => {
                 self.two.debts.insert(*token, debt.clone());
             }
+            Ev::ChaseChanged {
+                market,
+                token,
+                chase,
+            } if *market == self.market.id => {
+                self.two.chases.insert(*token, *chase);
+            }
             Ev::ParamsChanged { market, params } if *market == self.market.id => {
                 self.two.params = Some(*params);
             }
@@ -876,6 +901,10 @@ pub struct Mine {
     /// By market: what the person owes there (no row: nothing). One loan a
     /// market. As the load (`me.margin`) or the person's own event 10 said.
     pub owes: BTreeMap<u32, Position>,
+    /// By market: the collateral a unit that a forced cover in part wrote
+    /// on the group the person's loan stands in (no row: none was written,
+    /// the group's own figure stands). As the load or event 10 said.
+    pub ratio: BTreeMap<u32, W>,
     /// The `levelChanged` of the block being heard: an order placed in an
     /// action finds its generation's figures here (levels come before
     /// orders within an action).
@@ -1014,15 +1043,23 @@ impl Mine {
                 account,
                 market,
                 owes,
+                ratio,
                 ..
-            } if *account == self.user => match owes {
-                Some(position) => {
-                    self.owes.insert(*market, position.clone());
+            } if *account == self.user => {
+                match owes {
+                    Some(position) => {
+                        self.owes.insert(*market, position.clone());
+                    }
+                    None => {
+                        self.owes.remove(market);
+                    }
                 }
-                None => {
-                    self.owes.remove(market);
+                if owes.is_some() && !ratio.is_zero() {
+                    self.ratio.insert(*market, *ratio);
+                } else {
+                    self.ratio.remove(market);
                 }
-            },
+            }
             _ => {}
         }
     }

@@ -7,8 +7,10 @@ use crate::history::{Line, Stand};
 use crate::picture::{
     Base, Candle, Clock, Ev, Gen, MarketP, Mine, MyOrder, Open, Point, Rank, Side, Trade, Two,
 };
+use ex_model::cover::Chase;
 use ex_model::margin::{Debt, Position, KIND_MARGIN};
 use ex_model::params::MarginParams;
+use ex_model::wide::W;
 use ex_model::Price;
 use psibase::AccountNumber;
 use psio::{PsszPack, PsszUnpack};
@@ -49,6 +51,7 @@ pub mod index {
     // (5 was `balanceChanged`: the service has no such event, and the number is not used again.)
     pub const CONFIG_CHANGED: u8 = 6;
     // Stage 2 (12 and 14, the exit queue's, are not folded).
+    pub const CHASE_CHANGED: u8 = 7;
     pub const CLOCK_CHANGED: u8 = 8;
     pub const SURCHARGE_CHANGED: u8 = 9;
     pub const POSITION_CHANGED: u8 = 10;
@@ -168,6 +171,21 @@ pub struct PositionChanged {
     pub step: i32,
     pub principal: u64,
     pub cost: u64,
+    /// Part 3's one trailing field: the collateral a unit of the group the
+    /// position stands in, where a forced cover in part wrote it (256
+    /// bits, over 2^112); 0: the ladder's own figure of `step`.
+    pub ratio: psio::pssz::Uint256,
+}
+/// 7: a market's no-chase row of one token, whole (margin part 3): the
+/// token a forced cover bought from the pool, the pool's price before and
+/// after it (the clock's logs) and the chain time of the cover.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct ChaseChanged {
+    pub market: u32,
+    pub token: u32,
+    pub top: i64,
+    pub low: i64,
+    pub since: u32,
 }
 /// 11: a token's debt row in a market, whole.
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
@@ -183,7 +201,7 @@ pub struct DebtChanged {
     pub residual: u128,
     pub steps: u32,
 }
-/// A market's parameters: 23 numbers, in the order of `MarginParams::fields`.
+/// A market's parameters: 25 numbers, in the order of `MarginParams::fields`.
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct ParamsW {
     pub speed_ppm: u32,
@@ -209,6 +227,8 @@ pub struct ParamsW {
     pub rate_ceiling_ppm: u32,
     pub rate_initial_ppm: u32,
     pub rate_catchup_max: u32,
+    pub cover_min: u32,
+    pub chase_window: u32,
 }
 impl ParamsW {
     fn params(&self) -> MarginParams {
@@ -269,6 +289,7 @@ impl ParamsW {
             self.rate_initial_ppm,
             self.rate_catchup_max,
         );
+        (p.cover.cover_min, p.cover.chase_window) = (self.cover_min, self.chase_window);
         p
     }
 }
@@ -373,6 +394,18 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
                 min_take: e.min_take,
             }
         }
+        index::CHASE_CHANGED => {
+            let e = psio::from_pssz::<ChaseChanged>(data).ok()?;
+            Ev::ChaseChanged {
+                market: e.market,
+                token: e.token,
+                chase: Chase {
+                    top: e.top,
+                    low: e.low,
+                    since: e.since,
+                },
+            }
+        }
         index::CLOCK_CHANGED => {
             let e = psio::from_pssz::<ClockChanged>(data).ok()?;
             Ev::ClockChanged {
@@ -408,6 +441,7 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
                     principal: e.principal,
                     cost: e.cost,
                 }),
+                ratio: wide(e.ratio),
             }
         }
         index::DEBT_CHANGED => {
@@ -457,7 +491,7 @@ const ORDER: &str =
     "id market side kind mode price { m x } generation shares acc0 remaining claimable open";
 /// What the person owes in a market (`me.margin`).
 const OWED: &str =
-    "edges { node { market token units step principal cost } } pageInfo { hasNextPage endCursor }";
+    "edges { node { market token units step principal cost ratio } } pageInfo { hasNextPage endCursor }";
 
 /// What stage 2 adds to an open market's row: its surcharge pots (by the
 /// name the model's vector asks them, `surchargePot`), its clock, its
@@ -469,7 +503,7 @@ fn market_two() -> String {
         .iter()
         .map(|(name, _)| *name)
         .collect();
-    format!("surchargePot {{ base quote }} clock {{ slow time variance sample sum }} params {{ {} }} debts {{ token sd shares rate rateTime time earned residual steps }}", params.join(" "))
+    format!("surchargePot {{ base quote }} clock {{ slow time variance sample sum }} params {{ {} }} debts {{ token sd shares rate rateTime time earned residual steps }} chase {{ token top low since }}", params.join(" "))
 }
 
 /// The list's subscription: the configuration and the first page of markets.
@@ -780,6 +814,8 @@ struct JMarket {
     params: Option<BTreeMap<String, u32>>,
     #[serde(default)]
     debts: Option<Vec<JDebt>>,
+    #[serde(default)]
+    chase: Option<Vec<JChase>>,
 }
 impl JMarket {
     /// What stage 2 adds, of an open market's row. `open`: the parts that are open.
@@ -814,6 +850,22 @@ impl JMarket {
                             earned: d.earned,
                             residual: d.residual,
                             steps: d.steps,
+                        },
+                    )
+                })
+                .collect(),
+            // (A row whose window has ended is answered too, and kept: the dry run reads its age.)
+            chases: self
+                .chase
+                .iter()
+                .flatten()
+                .map(|c| {
+                    (
+                        c.token,
+                        Chase {
+                            top: c.top,
+                            low: c.low,
+                            since: c.since,
                         },
                     )
                 })
@@ -894,6 +946,17 @@ struct JClock {
     sum: i128,
 }
 
+/// A no-chase row of the market: its two prices as decimal text.
+#[derive(Deserialize)]
+struct JChase {
+    token: u32,
+    #[serde(deserialize_with = "text_number")]
+    top: i64,
+    #[serde(deserialize_with = "text_number")]
+    low: i64,
+    since: u32,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JDebt {
@@ -925,6 +988,35 @@ struct JOwed {
     principal: u64,
     #[serde(deserialize_with = "u64_any")]
     cost: u64,
+    /// The collateral a unit written on the group the loan stands in (256
+    /// bits, as decimal text); "0": none is written.
+    #[serde(deserialize_with = "text_wide")]
+    ratio: W,
+}
+
+/// A packed 256-bit figure as the model's wide number (limb 0 the least).
+fn wide(v: psio::pssz::Uint256) -> W {
+    let mut limbs = [0u64; 8];
+    limbs[..4].copy_from_slice(&v.limb);
+    W(limbs)
+}
+
+/// A 256-bit figure said as decimal text.
+fn text_wide<'de, D: Deserializer<'de>>(d: D) -> Result<W, D::Error> {
+    let text = String::deserialize(d)?;
+    let digits = text
+        .bytes()
+        .map(|b| b.is_ascii_digit().then(|| (b - b'0') as u64));
+    let ten = W::from(10u64);
+    let mut v = W::ZERO;
+    for digit in digits {
+        let digit = digit.ok_or_else(|| serde::de::Error::custom("a number as decimal text"))?;
+        v = v.mul(ten).add(W::from(digit));
+    }
+    if text.is_empty() || v.0[4..].iter().any(|limb| *limb != 0) {
+        return Err(serde::de::Error::custom("a 256-bit number as decimal text"));
+    }
+    Ok(v)
 }
 
 /// A market's parameters, by the names of `MarginParams::fields`: every one, and no other.
@@ -1367,13 +1459,12 @@ pub fn mine(body: &[u8], block: u32, user: u64) -> Result<(Mine, Option<String>)
         .has_next_page
         .then(|| orders.page_info.end_cursor.clone())
         .flatten();
+    let margin = me.margin.ok_or_else(|| missing("margin"))?;
     let mut mine = Mine {
         block,
         followed: true,
         user,
-        owes: me
-            .margin
-            .ok_or_else(|| missing("margin"))?
+        owes: margin
             .edges
             .iter()
             .map(|e| {
@@ -1392,6 +1483,12 @@ pub fn mine(body: &[u8], block: u32, user: u64) -> Result<(Mine, Option<String>)
             .collect(),
         ..Mine::default()
     };
+    mine.ratio = margin
+        .edges
+        .iter()
+        .filter(|e| !e.node.ratio.is_zero())
+        .map(|e| (e.node.market, e.node.ratio))
+        .collect();
     for e in &orders.edges {
         mine.put(e.node.order()?);
     }
@@ -1455,10 +1552,15 @@ pub fn lines(body: &[u8]) -> Result<(Vec<Line>, Option<Stand>), String> {
                 "EXITED" => crate::history::Kind::Exited,
                 "BORROWED" => crate::history::Kind::Borrowed,
                 "MOVED" => crate::history::Kind::Moved,
+                "COVERED" => crate::history::Kind::Covered,
                 other => return Err(format!("the exchange's answer: a line of kind {other}")),
             };
-            // (A loan's line is of a token: the exchange says which.)
-            if kind == crate::history::Kind::Borrowed && l.loan_token.is_none() {
+            // (A loan's line and a forced cover's are of a token: the exchange says which.)
+            let of_a_loan = [
+                crate::history::Kind::Borrowed,
+                crate::history::Kind::Covered,
+            ];
+            if of_a_loan.contains(&kind) && l.loan_token.is_none() {
                 return Err(missing("history.loanToken"));
             }
             Ok(Line {
