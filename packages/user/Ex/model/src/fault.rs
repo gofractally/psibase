@@ -169,7 +169,7 @@ faults! {
     CvGapIgnored = "", "interest over a gap is charged at once; a step it made due inside the gap is covered at its end";
     CvCollateralStays = "", "the covered keep in their rows what the cover cost";
     CvLineOff = "", "the read of the forced-cover price answers one atom under the least reserve that holds";
-    CvFiledAtLadder = "", "a position is filed on a step whose written ratio is above its collateral";
+    CvFiledAtLadder = "cover-filing", "a position is filed on a step whose written ratio is above its collateral";
     MgCollateralPooled = "", "a loan's collateral is moved to the pool's row";
     MgLineAtSpot = "", "the line reads the pool as it stands, not the slow average";
     MgLadderEndsAtT = "", "the ladder ends at the tested model's 700 steps";

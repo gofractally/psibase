@@ -943,6 +943,83 @@ fn a_cover_an_action_makes_due_is_made_before_its_own_effect() {
     );
 }
 
+/// FILING MEETS A WRITTEN RATIO (the coordinator's reading). Ann's group is covered in part,
+/// so its step carries the exact collateral a unit the cover left, above the ladder's figure
+/// of that step. Dan then borrows with the collateral the ladder files on that same step.
+fn a_filing_under_a_written_ratio(f: Faults) -> Play {
+    let mut w = short_at_the_line(f)?;
+    let step = w.position("ann").expect("she owes").step;
+    // Bea's loan moves Ann's line past her: Ann is covered in part, first.
+    w.act("bea", to_margin(QUOTE, 30_000_000_000))?;
+    let out = w.ok("bea's loan", "bea", take(1, SELL, 50_000_000))?;
+    let written = w.m.s2.margin.steps[&(MK, BASE, step)].ratio;
+    check(
+        "the play: a cover in part wrote the group's collateral a unit",
+        covers(&out) > 0 && written > rung(step) && w.position("ann").is_some(),
+        || {
+            format!(
+                "the step holds {:?}",
+                w.m.s2.margin.steps.get(&(MK, BASE, step))
+            )
+        },
+    )?;
+    // Bea buys back all she owes, and the line is where it was.
+    let owes = w.owed("bea");
+    w.ok("bea pays back", "bea", take(1, BUY, owes + owes / 500))?;
+    check(
+        "the play: bea owes nothing",
+        w.position("bea").is_none(),
+        || format!("bea stands as {:?}", w.position("bea")),
+    )?;
+    // The price falls a little and the average follows, so that the step under Ann's is
+    // inside the line and above the bound for a new loan.
+    w.ok("the price falls", "cyd", take(0, SELL, 14_000_000))?;
+    w.now += 3_000;
+    w.poke("the average follows")?;
+    // Dan: a small loan, with just the collateral that the ladder files on Ann's step.
+    let (base, quote, fee) = w.dry(SELL, 100_000);
+    let debt = w.debt(BASE).clone();
+    let units = wide((base + fee) as u128)
+        .shl(32)
+        .mul(wide(debt.shares))
+        .div_ceil(wide(debt.sd))
+        .to_u128()
+        .expect("units");
+    let puts = (0..4_000_000u64)
+        .step_by(100)
+        .find(|c| margin::file(units, c + quote, Faults::NONE) == Some(step))
+        .ok_or("[the play: some collateral files on her step] none does")?;
+    w.ok("dan's collateral", "dan", to_margin(QUOTE, puts))?;
+    let loan = take(1, SELL, 100_000);
+    let (next, _) =
+        w.m.step(w.now, "dan", &loan)
+            .map_err(|t| format!("[dan's loan is accepted] {t}"))?;
+    let dan = next.s2.margin.positions[&("dan".to_string(), MK)].clone();
+    let held = next.ledger.balance(&Address::margin("dan", MK), QUOTE);
+    let group = &next.s2.margin.steps[&(MK, BASE, step)];
+    check(
+        "he is filed on the next step down, whose collateral a unit he has",
+        dan.step == step - margin::LADDER_STRIDE
+            && group.members == 1
+            && margin::counted(dan.units, rung(dan.step)).is_some_and(|c| c <= held),
+        || format!("dan stands as {dan:?} with {held} in his row; her step holds {group:?}"),
+    )?;
+    // The same action with every invariant and the picture.
+    w.ok("dan's loan", "dan", loan).map(|_| ())
+}
+
+#[test]
+fn a_position_is_filed_under_a_step_whose_written_ratio_is_above_it() {
+    red(
+        "filing under a written ratio",
+        a_filing_under_a_written_ratio,
+        &[(
+            Fault::CvFiledAtLadder,
+            "he is filed on the next step down, whose collateral a unit he has",
+        )],
+    );
+}
+
 fn interest_alone(f: Faults) -> Play {
     let mut w = short_at_the_line(f)?;
     // The rate climbs to its top (five times the debt a year) whatever is lent.

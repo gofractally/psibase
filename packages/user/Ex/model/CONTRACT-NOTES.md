@@ -9553,3 +9553,37 @@ NOT COMPARED, said plainly:
   planted fault that reaches them first; the streams agree only with them in place.
 - `CvFiledAtLadder` is seen by no stream: nobody files on a step a cover wrote.
 - No chase; vectors from these streams.
+
+## 20 Dec, 19:35: MARGIN PART 3: FILING MEETS A WRITTEN RATIO, the play and the vector
+
+THE COORDINATOR'S READING of the design's point 4 (filing), NOT THE OWNER'S WORDS: a position
+is filed on the ladder's step at or under its collateral a unit; where that step carries an
+exact ratio a cover in part wrote ABOVE the position's own collateral a unit, it is filed on
+the next step down that it reaches. Why: every member of a step is counted at the step's
+one ratio, and a member counted for more than its row holds would have collateral that is
+not there.
+
+THE PLAY (`tests/margin.rs`, `a_filing_under_a_written_ratio`; pool 1,000,000,000 base and
+150,000,000,000 quote, the opening margin at the line's figure). Ann sells 10,000,000
+borrowed base with the least collateral accepted: step 512. Bea's loan covers Ann in part
+first; step 512 then carries 2.4% more collateral a unit than the ladder's figure of 512
+(4.5% more than that of 510). Bea buys back all she owes; the price falls a little and the
+average follows. Dan puts in 1,954,200 quote and sells 100,000 borrowed base for
+14,375,626: 16,329,826 in his row. The ladder alone files that on 512 (it counts
+16,329,758 there). At what is written on 512 he would be counted for 16,725,247, more than
+he has. HE IS FILED ON 510, counted for 16,007,997, and Ann's group keeps its one member.
+Planted, `CvFiledAtLadder` (filed on 512 whatever is written): the play's named check is red.
+
+THE VECTOR, the first with a forced cover: `stage2/cover-filing-written-ratio` (pool at 100
+quote a base). Bob's least collateral for a sale of 10,000,000 is 121,000,000 quote (step
+472). Carol's loan covers him first: event 13 (cause 2: 1,419,909 base bought for
+139,528,468 quote, the fee 139,390 in it; the charge 139,529; 140,038 parts per million of
+his position; one position), event 15, and his event 10 with `ratio` written; her answer
+says `covers` 1. Dave's loan of 100,101 base is filed on 470 with `ratio` 0. The planted
+fault now has a family, `cover-filing`, and `ex-vec faults` holds that this vector catches
+it.
+
+RULE NAMES of part 3 in the vectors' `rules` (looked for by `ex-vec coverage` once a vector
+carries them): CV1 when a cover is made; CV2 how much (the least part; the exact collateral
+a unit written on the step); CV3 the charge; CV5 filing meets a written ratio. CV4, the
+whole cover and the crossing, is named when its vector exists.

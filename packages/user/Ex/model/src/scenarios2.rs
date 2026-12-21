@@ -123,6 +123,7 @@ pub fn all() -> Vec<(String, Value)> {
     out.extend(across());
     out.extend(proportion_entries());
     out.extend(margins());
+    out.extend(covers());
     out.extend(surcharge());
     out.extend(grid());
     out
@@ -164,6 +165,72 @@ fn far(name: &str, price: u64, note: &str) -> (String, Value) {
         .step("carol", mv("toMargin", 1, 4_000))
         .step("carol", buy_m(10_000))
         .done()
+}
+
+/// Forced covers (margin, part 3). The rule names: CV1 when a cover is made, CV2 how much
+/// (the least part, and the exact collateral a unit written on the step), CV3 the charge,
+/// CV5 filing meets a written ratio.
+fn covers() -> Vec<(String, Value)> {
+    let act = |s: &Step| crate::vector::action(s.0, &s.1).expect("an action");
+    let position =
+        |m: &crate::Model, who: &str| m.s2.margin.positions.get(&(who.to_string(), 1)).cloned();
+    let mut out = vec![];
+    out.push(
+        s2("cover-filing-written-ratio", &["CV1", "CV2", "CV3", "CV5", "MG4"], "FILING MEETS A WRITTEN RATIO (the coordinator's reading of the design's point 4, not the owner's words). The opening margin is set to the line's own figure, so that a loan can stand near its line. (1) Bob puts in the least quote with which a margin sale of 10,000,000 base is accepted. (2) Carol's loan of 50,000,000 base would bring bob's group past its line: bob is covered FIRST, in part, from the pool as it stood (events 13 with cause 2 and 15; event 11 the debt; the pool's event; event 8, the average going with the cover's purchase), and his event 10 carries `ratio`: the exact collateral a unit the cover left his group, written on its step, above the ladder's figure of that step. Then her loan is made. (3) Carol buys back all she owes. (4) Alice sells, the price falls a little, and fifty minutes later the average has followed. (5) Dave borrows 100,000 base with just the quote that the ladder alone would file on bob's step: his collateral a unit is under what is written there, so he is filed on the NEXT STEP DOWN (his event 10: that step, `ratio` 0), and bob's group keeps its one member. (Planted: he is filed on bob's step, counted for more than his row holds.)", M)
+            .usual()
+            .step("ex", set_params(1, &[("openMarginPpm", 1_000_000)]))
+            .then(|v| {
+                let (m, now) = (v.model(), v.clock);
+                let sale = sell_m(10_000_000);
+                for c in (1..4_000).map(|i| i * 1_000_000u64) {
+                    let put = mv("toMargin", 2, c);
+                    let Ok((m1, _)) = m.step(now, "bob", &act(&put)) else {
+                        continue;
+                    };
+                    if m1.step(now, "bob", &act(&sale)).is_ok() {
+                        return vec![("bob", put), ("bob", sale)];
+                    }
+                }
+                panic!("no collateral is enough for bob's loan");
+            })
+            .step("carol", mv("toMargin", 2, 30_000_000_000))
+            .step("carol", sell_m(50_000_000))
+            .then(|v| {
+                let m = v.model();
+                let p = position(&m, "carol").expect("carol owes");
+                let d = &m.s2.margin.debts[&(1, p.token)];
+                let owes = crate::margin::owed(p.units, d.sd, d.shares);
+                vec![("carol", buy_m(owes + owes / 500))]
+            })
+            .step("alice", take(1, SELL, 14_000_000, ANY_SELL, 0))
+            .wait(3_000)
+            .step("alice", poke(1))
+            .same()
+            .then(|v| {
+                let (m, now) = (v.model(), v.clock);
+                let bob = position(&m, "bob").expect("bob owes");
+                let loan = sell_m(100_000);
+                for c in (1..2_000).map(|i| i * 10_000u64) {
+                    let put = mv("toMargin", 2, c);
+                    let Ok((m1, _)) = m.step(now, "dave", &act(&put)) else {
+                        continue;
+                    };
+                    let Ok((m2, _)) = m1.step(now, "dave", &act(&loan)) else {
+                        continue;
+                    };
+                    let dave = position(&m2, "dave").expect("dave owes");
+                    let held = m2.ledger.balance(&crate::Address::margin("dave", 1), 2);
+                    // What the ladder alone says: bob's step. Where he stands: the next down.
+                    let alone = crate::margin::file(dave.units, held, crate::fault::Faults::NONE);
+                    if alone == Some(bob.step) && dave.step == bob.step - crate::margin::LADDER_STRIDE {
+                        return vec![("dave", put), ("dave", loan)];
+                    }
+                }
+                panic!("no collateral files dave under bob's written ratio");
+            })
+            .done(),
+    );
+    out
 }
 
 fn margins() -> Vec<(String, Value)> {
