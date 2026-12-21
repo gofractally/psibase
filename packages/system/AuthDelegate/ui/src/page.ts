@@ -23,6 +23,11 @@
 // hooks answer (`NameRule`) and by no number or letter of this file's own.
 // What is still missing is shown as marks beside the field (`marksOf`).
 //
+// A BUTTON THAT IS OFF SAYS WHY, AT THE BUTTON: while a name is typed that
+// cannot be sent, one short line stands right above "Create account" with
+// the first thing the name still needs (`reasonOf`), and the button is
+// described by it. Nothing typed: the button is just off, and no line.
+//
 // ONE PRESS, ONE TRANSACTION: `create` is asked once per press, and not
 // again while it is on its way.
 //
@@ -76,6 +81,21 @@ export const marksOf = (rule: NameRule, name: string): Mark[] => {
 };
 /** Whether `name` can be sent: it is what `cleanName` leaves, and every mark is met. */
 export const fits = (rule: NameRule, name: string): boolean => !!name && cleanName(rule, name) === name && marksOf(rule, name).every((mark) => mark.met);
+/**
+ * WHY A NAME THAT IS TYPED CANNOT BE SENT, in one short line for the button it keeps off: the first thing it still
+ * needs, by the facts of the rule. "": nothing is typed (the button is just off), or the name can be sent.
+ */
+export const reasonOf = (rule: NameRule, name: string): string => {
+    if (!name || fits(rule, name)) return "";
+    const missing = marksOf(rule, name).find((mark) => !mark.met);
+    if (missing?.id === "length") return [...name].length < rule.min ? `Name too short: ${rule.min} characters at least` : `Name too long: ${rule.max} characters at most`;
+    if (missing?.id === "digit") return "Name needs a digit";
+    if (missing?.id === "end") return "Name cannot end with a hyphen";
+    // (Every mark is met, and it is still not what typing leaves: the rule changed under what was typed.)
+    return "Name cannot be written this way";
+};
+/** The id of that line, which the button is described by while it is there. */
+export const WHY_ID = "create-why";
 
 type Child = Node | string | null | undefined | false;
 export const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string | boolean | undefined> = {}, ...children: Child[]): HTMLElementTagNameMap[K] => {
@@ -207,6 +227,15 @@ export const mount = (root: HTMLElement, hooks: NewAccountHooks): Mounted => {
                 ),
             ),
         );
+        /** The line at the button: there, right above it, while `name` is typed and cannot be sent; and the button described by it. */
+        const explain = (name: string) => {
+            const reason = reasonOf(now, name);
+            made.querySelector(`#${WHY_ID}`)?.remove();
+            if (reason) send.before(el("p", { class: "why", id: WHY_ID }, reason));
+            if (reason) send.setAttribute("aria-describedby", WHY_ID);
+            else send.removeAttribute("aria-describedby");
+        };
+        explain(at.name);
         input.addEventListener("input", () => {
             if (screen.at !== "form") return;
             const name = cleanName(now, input.value);
@@ -218,6 +247,7 @@ export const mount = (root: HTMLElement, hooks: NewAccountHooks): Mounted => {
             made.querySelector(".name-field")?.classList.remove("invalid");
             input.removeAttribute("aria-invalid");
             send.disabled = !fits(now, name);
+            explain(name);
         });
         made.addEventListener("submit", (event) => {
             event.preventDefault();

@@ -57,6 +57,8 @@ input[data-form-type="other"]::-webkit-contacts-auto-fill-button { visibility: h
 .marks li.met { color: var(--good); }
 .marks li.met .tick { opacity: 1; }
 .bad { color: var(--bad); }
+/* (Why the button under it is off: one short line, close to the button.) */
+.why { text-align: center; font-size: 0.9rem; margin-bottom: -0.4rem; }
 .owner { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; min-height: 44px; }
 .owner .label { color: var(--muted); }
 .chip { display: inline-flex; align-items: center; gap: 0.45rem; min-height: 36px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg); padding: 0.2rem 0.8rem 0.2rem 0.25rem; }

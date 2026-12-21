@@ -1,10 +1,10 @@
 // mock-shots.mjs: PICTURES OF THE MOCK (mock-dist/new.html and mock-dist/index.html, built by `yarn mock`), opened from disk in a headless
 // browser: no node, no network. Each screen at a phone's width and a desk's, light and dark:
-//   empty, filled, name taken, made, made as the network answers today, signed out
+//   empty, a name too short, filled, name taken, made, made as the network answers today, signed out
 // and for each it says the smallest control it found (a RED under 44 px, narrow or wide).
 //
 // At each screen that has a text field it also says whether the field is nobody's sign-in to the engine that drew
-// it (`loud`, below).
+// it (`loud`, below), and at each that has the button, whether what keeps it off is said at it (`unsaid`).
 //
 //   PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core> SHOTS=<folder for the pictures>
 //       [ENGINE=webkit] node e2e/mock-shots.mjs
@@ -46,7 +46,7 @@ for (const [width, height] of [[390, 844], [1280, 800]]) {
         const errors = [];
         page.on("pageerror", (e) => errors.push(String(e)));
         /** How many text fields each screen has. */
-        const FIELDS = { empty: 1, filled: 1, taken: 1 };
+        const FIELDS = { empty: 1, short: 1, filled: 1, taken: 1 };
         // EVERY TEXT FIELD IN SIGHT IS NOBODY'S SIGN-IN, as this engine has it: what the library has such a field say
         // (its attributes), no `name`, none of a manager's words in its id, its placeholder or what labels it, and
         // the rule that keeps Safari's own two buttons out of it among the page's styles. (The list a password
@@ -74,6 +74,41 @@ for (const [width, height] of [[390, 844], [1280, 800]]) {
                 },
                 { attributes: QUIET_ATTRIBUTES, words: WORDS_A_MANAGER_READS.source, wanted: FIELDS[screen] ?? 0 },
             );
+        /** What stands at the button on each screen to say why it is off (the mock's rule: 8 characters at the least). On the others: nothing. */
+        const WHY = { short: "Name too short: 8 characters at least" };
+        // WHY THE BUTTON IS OFF IS SAID AT THE BUTTON, as this engine draws it: one line with those words, in sight
+        // and inside the window's width, right above the button and no further from it than a line's own height,
+        // and the button, which is off, described by it. Where nothing is to be said: no line, and the button
+        // described by nothing.
+        const unsaid = (screen) =>
+            page.evaluate(
+                ({ wanted }) => {
+                    const button = document.querySelector("#page #create");
+                    if (!button) return wanted ? ["no button to say it at"] : [];
+                    const lines = [...document.querySelectorAll("#page #create-why")];
+                    const by = button.getAttribute("aria-describedby");
+                    const faults = [];
+                    if (!wanted) {
+                        if (lines.length) faults.push(`a line stands at the button: "${lines[0].textContent}"`);
+                        if (by) faults.push(`the button is described by ${by}`);
+                        return faults;
+                    }
+                    if (lines.length !== 1) return [`${lines.length} lines at the button, not 1`];
+                    const [line] = lines;
+                    if (line.textContent !== wanted) faults.push(`the line says "${line.textContent}", not "${wanted}"`);
+                    if (!button.disabled) faults.push("the button is on");
+                    if (by !== line.id) faults.push(`the button is described by ${by}, not by the line`);
+                    const at = line.getBoundingClientRect();
+                    const to = button.getBoundingClientRect();
+                    const drawn = getComputedStyle(line);
+                    if (!at.height || !at.width || drawn.visibility !== "visible" || Number(drawn.opacity) < 1) faults.push("the line is not in sight");
+                    if (at.left < 0 || at.right > window.innerWidth + 0.5 || line.scrollWidth > line.clientWidth + 1) faults.push("the line is cut at the window's edge");
+                    const above = to.top - at.bottom;
+                    if (above < -0.5 || above > at.height) faults.push(`the line ends ${Math.round(above)} px above the button`);
+                    return faults;
+                },
+                { wanted: WHY[screen] ?? "" },
+            );
         const shot = async (name) => {
             const file = path.join(shots, `new-account-${name}-${width}x${height}-${scheme}.png`);
             await page.screenshot({ path: file });
@@ -86,13 +121,18 @@ for (const [width, height] of [[390, 844], [1280, 800]]) {
             );
             const primary = await page.locator("#page button.primary").count();
             const read = await loud(name);
-            const ok = !small.length && primary <= 1 && !read.length;
+            const why = await unsaid(name);
+            const ok = !small.length && primary <= 1 && !read.length && !why.length;
             if (!ok) failed++;
-            console.log(ok ? "ok  " : "FAIL", path.basename(file), small.length ? `too small or out of the window: ${small.join(", ")}` : "", primary > 1 ? `${primary} primary actions` : "", read.length ? `a field a password manager would read as a sign-in's: ${read.join("; ")}` : "");
+            console.log(ok ? "ok  " : "FAIL", path.basename(file), small.length ? `too small or out of the window: ${small.join(", ")}` : "", primary > 1 ? `${primary} primary actions` : "", read.length ? `a field a password manager would read as a sign-in's: ${read.join("; ")}` : "", why.length ? `at the button: ${why.join("; ")}` : "");
         };
         await page.goto(pathToFileURL(mock).href);
         await page.waitForSelector("#handle");
         await shot("empty");
+        // (Six letters, as a person types them: short of the rule, and the button says so.)
+        await page.locator("#handle").pressSequentially("danllc");
+        await shot("short");
+        await page.locator("#handle").fill("");
         await page.locator("#handle").pressSequentially("Shop Front");
         await shot("filled");
         await page.locator("#handle").fill("bobsmith1");
