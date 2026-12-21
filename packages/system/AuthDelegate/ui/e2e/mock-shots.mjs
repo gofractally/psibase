@@ -3,9 +3,12 @@
 //   empty, filled, name taken, made, made as the network answers today, signed out
 // and for each it says the smallest control it found (a RED under 44 px, narrow or wide).
 //
+// At each screen that has a text field it also says whether the field is nobody's sign-in to the engine that drew
+// it (`loud`, below).
+//
 //   PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core> SHOTS=<folder for the pictures>
-//       node e2e/mock-shots.mjs
-// It ends "all held" or "<n> failed".
+//       [ENGINE=webkit] node e2e/mock-shots.mjs
+// It ends "all held (<engine>)" or "<n> failed (<engine>)".
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -21,10 +24,18 @@ if (!shots || !fs.existsSync(mock) || !fs.existsSync(ownerMock)) {
     process.exit(2);
 }
 const pw = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
+// Which engine draws it: Chromium, or Playwright's WebKit (which is not Safari, and has no password manager).
+const ENGINE = process.env.ENGINE ?? "chromium";
+if (!["chromium", "webkit"].includes(ENGINE)) {
+    console.error(`not started: ENGINE is ${ENGINE} (chromium or webkit)`);
+    process.exit(2);
+}
+// What a field that is nobody's sign-in says, and the words a password manager reads: the library's own source.
+const { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } = await import("../../../../user/CommonApi/common/packages/common-lib/src/quiet-field.ts");
 fs.mkdirSync(shots, { recursive: true });
 
 let failed = 0;
-const browser = await pw.chromium.launch({ headless: true });
+const browser = await pw[ENGINE].launch({ headless: true });
 for (const [width, height] of [[390, 844], [1280, 800]]) {
     for (const scheme of ["light", "dark"]) {
         const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, deviceScaleFactor: 2 });
@@ -34,6 +45,35 @@ for (const [width, height] of [[390, 844], [1280, 800]]) {
         const page = await context.newPage();
         const errors = [];
         page.on("pageerror", (e) => errors.push(String(e)));
+        /** How many text fields each screen has. */
+        const FIELDS = { empty: 1, filled: 1, taken: 1 };
+        // EVERY TEXT FIELD IN SIGHT IS NOBODY'S SIGN-IN, as this engine has it: what the library has such a field say
+        // (its attributes), no `name`, none of a manager's words in its id, its placeholder or what labels it, and
+        // the rule that keeps Safari's own two buttons out of it among the page's styles. (The list a password
+        // manager draws is not something a headless engine has: what is held is what a manager reads.)
+        const loud = (screen) =>
+            page.evaluate(
+                ({ attributes, words, wanted }) => {
+                    const reads = new RegExp(words, "i");
+                    const faults = [];
+                    const fields = [...document.querySelectorAll("#page input, #page textarea")].filter((field) => !["checkbox", "radio", "file", "hidden"].includes(field.getAttribute("type") ?? "text"));
+                    for (const field of fields) {
+                        const what = field.id || field.tagName;
+                        for (const [name, value] of Object.entries(attributes)) if (field.getAttribute(name) !== value) faults.push(`${what}: ${name} is ${field.getAttribute(name)}`);
+                        if (field.hasAttribute("name")) faults.push(`${what}: has a name`);
+                        if (field.type !== "text") faults.push(`${what}: is of type ${field.type}`);
+                        const said = { id: field.id, placeholder: field.placeholder, "aria-label": field.getAttribute("aria-label") ?? "", title: field.title, label: [...(field.labels ?? [])].map((label) => label.textContent).join(" ") };
+                        for (const [where, text] of Object.entries(said)) if (reads.test(text)) faults.push(`${what}: its ${where} says "${text}"`);
+                        if (!said["aria-label"].trim()) faults.push(`${what}: nothing is said to a screen reader`);
+                        if (!field.placeholder) faults.push(`${what}: no example`);
+                    }
+                    if (fields.length !== wanted) faults.push(`${fields.length} text fields, not ${wanted}`);
+                    const rules = [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules]).map((rule) => rule.selectorText ?? "");
+                    for (const button of ["credentials-auto-fill-button", "contacts-auto-fill-button"]) if (fields.length && !rules.some((selector) => selector.includes(`input[data-form-type="other"]::-webkit-${button}`))) faults.push(`no style rule keeps Safari's ${button} out of a field`);
+                    return faults;
+                },
+                { attributes: QUIET_ATTRIBUTES, words: WORDS_A_MANAGER_READS.source, wanted: FIELDS[screen] ?? 0 },
+            );
         const shot = async (name) => {
             const file = path.join(shots, `new-account-${name}-${width}x${height}-${scheme}.png`);
             await page.screenshot({ path: file });
@@ -45,27 +85,28 @@ for (const [width, height] of [[390, 844], [1280, 800]]) {
                     .map((c) => `${c.id} ${Math.round(c.box.width)}x${Math.round(c.box.height)}`),
             );
             const primary = await page.locator("#page button.primary").count();
-            const ok = !small.length && primary <= 1;
+            const read = await loud(name);
+            const ok = !small.length && primary <= 1 && !read.length;
             if (!ok) failed++;
-            console.log(ok ? "ok  " : "FAIL", path.basename(file), small.length ? `too small or out of the window: ${small.join(", ")}` : "", primary > 1 ? `${primary} primary actions` : "");
+            console.log(ok ? "ok  " : "FAIL", path.basename(file), small.length ? `too small or out of the window: ${small.join(", ")}` : "", primary > 1 ? `${primary} primary actions` : "", read.length ? `a field a password manager would read as a sign-in's: ${read.join("; ")}` : "");
         };
         await page.goto(pathToFileURL(mock).href);
-        await page.waitForSelector("#name");
+        await page.waitForSelector("#handle");
         await shot("empty");
-        await page.locator("#name").pressSequentially("Shop Front");
+        await page.locator("#handle").pressSequentially("Shop Front");
         await shot("filled");
-        await page.locator("#name").fill("bobsmith1");
+        await page.locator("#handle").fill("bobsmith1");
         await page.locator("#create").click();
         await page.waitForSelector("#problem");
         await shot("taken");
-        await page.locator("#name").fill("shop-front");
+        await page.locator("#handle").fill("shop-front");
         await page.locator("#create").click();
         await page.waitForSelector("#created-row");
         await shot("made");
         // (As the network answers today: no list of what the person owns, and no way to ask the dock to switch.)
         await page.goto(`${pathToFileURL(mock).href}?show=today`);
-        await page.waitForSelector("#name");
-        await page.locator("#name").fill("shop-front");
+        await page.waitForSelector("#handle");
+        await page.locator("#handle").fill("shop-front");
         await page.locator("#create").click();
         await page.waitForSelector("#created-row");
         await shot("made-today");
@@ -90,5 +131,5 @@ for (const [width, height] of [[390, 844], [1280, 800]]) {
     }
 }
 await browser.close();
-console.log(failed ? `${failed} failed` : "all held");
+console.log(failed ? `${failed} failed (${ENGINE})` : `all held (${ENGINE})`);
 process.exit(failed ? 1 : 0);

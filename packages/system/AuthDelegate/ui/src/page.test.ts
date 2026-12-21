@@ -17,7 +17,7 @@ const open = async (options: DummyOptions = {}) => {
     await settle();
     const q = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector);
     const type = (typed: string) => {
-        const input = q<HTMLInputElement>("#name")!;
+        const input = q<HTMLInputElement>("#handle")!;
         input.value = typed;
         input.dispatchEvent(new Event("input", { bubbles: true }));
     };
@@ -57,7 +57,7 @@ describe("the name, as it is typed", () => {
     it("is changed in the field itself: the person fixes nothing", async () => {
         const page = await open();
         page.type("My Shop_12!");
-        expect(page.q<HTMLInputElement>("#name")!.value).toBe("my-shop-12");
+        expect(page.q<HTMLInputElement>("#handle")!.value).toBe("my-shop-12");
     });
 });
 
@@ -113,7 +113,7 @@ describe("creating", () => {
         expect(page.q("#created-row")!.dataset.account).toBe("shop-front");
         expect(page.q("#created-row")!.textContent).toContain("@shop-front");
         expect(page.q("#created-row")!.textContent).toContain("Owned by @alice");
-        expect(page.q("#name")).toBeNull();
+        expect(page.q("#handle")).toBeNull();
     });
     it("sends nothing for a name that does not fit, however it is asked", async () => {
         const page = await open();
@@ -148,8 +148,8 @@ describe("creating", () => {
         page.type("bobsmith1");
         await page.press("#create");
         expect(page.q("#problem")!.textContent).toBe("The name bobsmith1 is already taken. Choose another.");
-        expect(page.q<HTMLInputElement>("#name")!.value).toBe("bobsmith1");
-        expect(page.q("#name")!.getAttribute("aria-invalid")).toBe("true");
+        expect(page.q<HTMLInputElement>("#handle")!.value).toBe("bobsmith1");
+        expect(page.q("#handle")!.getAttribute("aria-invalid")).toBe("true");
         expect(page.q("#created-row")).toBeNull();
         page.type("bobsmith2");
         expect(page.q("#problem")).toBeNull();
@@ -187,14 +187,14 @@ describe("what is watched", () => {
         await settle();
         expect(page.q('[data-owned="shopfront"]')).toBeNull();
         expect(page.q("#problem")!.textContent).toBe("The network did not take it.");
-        expect(page.q<HTMLInputElement>("#name")!.value).toBe("shopfront");
+        expect(page.q<HTMLInputElement>("#handle")!.value).toBe("shopfront");
     });
     it("follows the rule when it is handed another, keeping what is typed", async () => {
         const page = await open();
         page.type("shop");
         expect(page.q<HTMLButtonElement>("#create")!.disabled).toBe(true);
         page.hooks.setRule({ ...SAMPLE_RULE, min: 3 });
-        expect(page.q<HTMLInputElement>("#name")!.value).toBe("shop");
+        expect(page.q<HTMLInputElement>("#handle")!.value).toBe("shop");
         expect(page.q<HTMLButtonElement>("#create")!.disabled).toBe(false);
     });
     it("lists nothing where the hooks watch no such list, and still shows what the press made", async () => {
@@ -235,14 +235,14 @@ describe("after it is made", () => {
         page.type("shopfront");
         await page.press("#create");
         await page.press("#another");
-        expect(page.q<HTMLInputElement>("#name")!.value).toBe("");
+        expect(page.q<HTMLInputElement>("#handle")!.value).toBe("");
     });
 });
 
 describe("nobody signed in", () => {
     it("has the sign-in press and no form", async () => {
         const page = await open({ user: "" });
-        expect(page.q("#name")).toBeNull();
+        expect(page.q("#handle")).toBeNull();
         await page.press("#sign-in");
         expect(page.hooks.calls).toEqual(["sign-in"]);
     });
@@ -251,7 +251,7 @@ describe("nobody signed in", () => {
         page.type("shopfront");
         page.hooks.become("carol");
         await settle();
-        expect(page.q<HTMLInputElement>("#name")!.value).toBe("");
+        expect(page.q<HTMLInputElement>("#handle")!.value).toBe("");
         expect(page.q("#owner")!.textContent).toContain("@carol");
     });
 });
