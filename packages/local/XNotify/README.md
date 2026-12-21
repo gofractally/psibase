@@ -184,7 +184,13 @@ its `OPTIONS`. The page is the request's `Origin`:
   at which a device is to be looked at.
 - **One push address, one account**, however the address is written (the
   host's case, a default port): registering it for another account takes
-  the browser over. A query is part of the address as it is.
+  the browser over. A query is part of the address as it is. **An address
+  that names another port than 443 is refused** (400 `bad`).
+- **Removing a device settles the wake-up that is on its way for it**,
+  whoever removes it: what it was charged is given back, and an answer
+  that comes for it later is nobody's. Removing a device and registering
+  its address again is no way to be woken sooner (below, "An account's
+  new addresses").
 - **A notice** is `{"id","app","title","text","path","at","count"}`.
   `last` is the last one given: what to show when woken and nothing waits.
   The dock words the app's name itself, from `app`, and holds `title` and
@@ -200,9 +206,12 @@ its `OPTIONS`. The page is the request's `Origin`:
   of a notice the device was given). Any other id opens nothing.
 - **The key can change** (the operator replaced the vault's). A push
   service then takes nothing this node signs for a browser that subscribed
-  under the old key, and the node does not remove the device for it. The
-  dock compares `GET /key` with the key it subscribed under and, if they
-  differ, removes its device and registers again.
+  under the old key, and the node does not remove a device that took a
+  wake-up before for it. The dock compares `GET /key` with the key it
+  subscribed under and, if they differ, removes its device and registers
+  again. **A browser must subscribe under the key `GET /key` gives**: an
+  address that never took a wake-up and is refused as not this node's is
+  given up after `tries` refusals (below).
 
 ## For the operator
 
@@ -222,26 +231,78 @@ time this hour (`usedMs`, `allUsedMs`).
 `blocked`; `kept`, `had`, `full`, `same` (an event that was the same as
 one of its block); `wakes` (wake-ups decided and given to the node to
 send), `delivered`, `refused`, `failed` (a push service answered and did
-not take it for what it is), `gone`, `denied` (a push service did not take
-a wake-up from this node: 401, 403), `notLeft` (no push service answered:
-it never left the node, or nothing came back), `locked` (the vault was
-locked, or did not sign, when a wake-up was due); `given`, `counted`,
-`opened`; `asked` (calls of the timer spent on an app: its server's
-schema looked up, its server asked, or both), `askDied` (those that never
-came back) and `schemaReads` (those that read a schema).
+not take it for what it is; a 401 or 403 that is the registrant's is
+among them), `gone`, `denied` (a push service did not take a wake-up from
+this node, 401 or 403, and that is not counted against the device),
+`notLeft` (no push service answered: it never left the node, or nothing
+came back, or its device was removed while it was on its way), `locked`
+(the vault was locked, or did not sign, when a wake-up was due); `given`,
+`counted`, `opened`; `asked` (calls of the timer spent on an app: its
+server's schema looked up, its server asked, or both), `askDied` (those
+that never came back) and `schemaReads` (those that read a schema). And
+for each push service: `minute`, `refusedUntil`, `refusals` (refusals for
+a time in a row) and `takenUnder` (the key, by its number in the vault,
+under which the service last took a wake-up).
 
 `services` are the push services the node sends to; by default Google's,
-Mozilla's, Apple's and Microsoft's. An address is https and at one of them,
-checked when a device registers and each time before it is sent to. A push
-service is one whatever host of it an address names: its limit and its
-answers are kept under its name in the list.
+Mozilla's, Apple's and Microsoft's. An address is https, at the port
+https has (443, named or not) and at one of them, checked when a device
+registers and each time before it is sent to. A push service is one
+whatever host of it an address names: its limit and its answers are kept
+under its name in the list. (On a test node a stand-in the operator named
+may be plain http and at any port.)
 
 A push service's answer: 2xx delivered; 404 or 410, the device is removed;
-429 or 5xx, the service is left alone as long as it says (a minute if it
-does not); 401 or 403, the service does not take what this node signs (a
-replaced key, or the node is not accepted): the device is left alone for
-ten minutes and is not given up for it; anything else it answers (a
-redirect, another 4xx), `tries` times in a row, the device is removed.
+429 or 5xx, the service is left alone (next paragraph); 401 or 403, see
+"Whose failure"; anything else it answers (a redirect, another 4xx),
+`tries` times in a row, the device is removed.
+
+**A push service that refuses for a time (429, 5xx) is left alone for as
+long as it says, and a minute at the least**: `Retry-After: 0` is not "at
+once". A minute longer after each refusal in a row (two minutes after the
+second, fifteen at most; longer where it says longer), counted for the
+service as one. When the time is over the service is tried with ONE
+wake-up: until its answer is in (a minute at most) no other goes to that
+service, and the devices that wait look again every two seconds. So a
+service that keeps refusing gets 11 requests in the first hour (in the
+minutes 0, 1, 3, 6, 10, 15, 21, 28, 36, 45 and 55) and 4 an hour from then
+on, however many devices wait. The first answer that is no such refusal
+ends the count. Nothing of it is counted against a device or an app.
+
+**Whose failure "not from this node" (401, 403) is.** The node keeps, for
+each device, under which of its keys a push service last took a wake-up
+for it, and for each push service under which key it last took one for
+anybody.
+
+- A device that took a wake-up before: the node's (the operator replaced
+  the key, or the service stopped accepting the node). Not counted; the
+  device is left alone ten minutes and is not given up for it.
+- An address that never took a wake-up, at a service that takes what the
+  same key signs for others: the registrant's (a browser subscribed under
+  another key and registered here is refused like that at will). It counts
+  toward giving the device up like any other refusal of the address:
+  `tries` of them and it is removed. Asking `/pending` does not begin that
+  count again for an address that never took a wake-up.
+- An address that never took a wake-up, at a service that has taken
+  nothing this key signed: nobody can tell (the node's own key or contact
+  may be what is refused). Not counted, left alone ten minutes, and bound
+  by the account's back-off below.
+
+**An account's new addresses.** Its addresses that never took a wake-up
+share one back-off, kept for the account and not for the device: a device
+that is removed and registered again is a new device, and any account can
+register an address nothing answers at as often as it likes. A wake-up for
+such an address that was not taken (nobody answered; any answer but a 2xx
+or a refusal for a time; or the device was removed with the wake-up on
+its way) is counted for the account, and none of the account's such
+addresses is sent to for a minute after it, a minute longer after each,
+fifteen at most. They go one at a time: while one is on its way the
+others wait. The count begins again an hour after the last such failure,
+and by nothing else (not by another device of the account being woken).
+**So an account has at most 11 tries at addresses that never took a
+wake-up in an hour (minutes 0, 1, 3, 6, 10, 15, 21, 28, 36, 45, 55), and 4
+an hour kept up, whatever it registers and removes.** A device a push
+service has taken a wake-up for is not held by this.
 
 **Only what a push service answered counts toward giving a device up.** A
 wake-up nobody answered (it never left the node: no way out, a name that
@@ -260,9 +321,11 @@ reason), and one of the push service's minute. All three are given back
 where it never left the node (`notLeft`, the vault). The device's turn and
 the apps' counts are given back, and the service's minute stays counted
 (the request reached it), where the service refused for a time (429, 5xx)
-or did not take it from this node (401, 403): the wake-up goes again and
-is counted then. A wake-up that was delivered, or refused for what it is,
-stays charged.
+or did not take it from this node (401, 403, where that is not the
+registrant's): the wake-up goes again and is counted then. A wake-up that
+was delivered, or refused for what it is, stays charged. A wake-up on its
+way to a device that is removed is given back in full, as one that never
+left.
 
 **Who is sent to first in a look.** The devices a push service has
 answered for, up to 32 in a call of the timer; then one device that none
@@ -272,7 +335,8 @@ end the call that asks it to send where no socket opens, and nobody knows
 that of a new device's address: any account can register one that passes
 for a push service's and opens no socket, and do it again. So the only
 send an account can make end a call at will is the last of its call, and
-keeps nobody else waiting. (Registration is not rate-limited for this.)
+keeps nobody else waiting. (Registration is not rate-limited; how often
+such an address is tried is: "An account's new addresses".)
 
 | Limit | | Default |
 |---|---|---|
@@ -300,8 +364,13 @@ keeps nobody else waiting. (Registration is not rate-limited for this.)
   ahead by the hand-over, a door asked by somebody (not a reading), or a
   push service's answer. A wait found out only in a look, with no look
   arranged after it, ends with the next of those. At most 256 looks are
-  arranged at a time, each for a whole second; none while notifications
-  are off, and none for a request that proved nobody. With 256 arranged,
+  arranged at a time; a look for a time is for a whole second, and the
+  looks for the devices that are due now (one for each 32, and one for
+  each that no push service has answered for, eight at a time) are a
+  millisecond apart; none while notifications are off, and none for a
+  request that proved nobody. The count of them is kept with each row in
+  one transaction, and is righted from the rows wherever it would refuse
+  a look and whenever no look is left. With 256 arranged,
   the last gives way to one that is sooner, and one that is later than all
   is not arranged: the devices of such a look have no look at their time,
   and are found by the look that the next hand-over, request of somebody or
@@ -319,14 +388,35 @@ keeps nobody else waiting. (Registration is not rate-limited for this.)
   answered for is the last of its call.
 - A device no push service has answered for yet shares one place in a look
   with all others like it: its first wake-up goes when its turn comes
-  among them, the one due longest first, a look for each (eight are
-  arranged at a time, and each answer arranges the next). An account that
-  keeps registering addresses that open no socket delays other NEW
-  devices' first wake-ups by that, and nobody else's.
+  among them, the one due longest first, a look for each. **How long an
+  honest new device waits behind dead ones:** an account has one such
+  address tried at a time and 11 tries an hour, so N dead ones ahead of it
+  take N accounts; it is sent to by look N+1. Eight looks, a millisecond
+  apart, are arranged by each hand-over, each request of somebody that is
+  not a reading, and each answer or failure that comes back, so with the
+  dead sends failing as they do that is about N looks one after the
+  other (N milliseconds and the looks' own time); where nothing comes
+  back and nothing else arranges, the looks after the first eight wait
+  for the next hand-over or request. That is its first wake-up only: once
+  a push service has answered for it, it is among those that go first.
 - A device at an address no push service ever answers at is never given
-  up: it is tried every fifteen minutes while notices wait for it, and its
-  notices go when they are a day old (`holdS`). The person removes it, or
-  the account's limit of devices (`devices`) is what bounds them.
+  up for that: it is tried when the account's back-off lets it (4 times an
+  hour kept up, for all such addresses of the account together) while
+  notices wait for it, and its notices go when they are a day old
+  (`holdS`). The person removes it, or the account's limit of devices
+  (`devices`) is what bounds them.
+- A wake-up that never left gives the push service's minute back only in
+  the minute it was decided in. Found later (a minute on, where the call
+  that was to send it ended), the minute it took one of is over: it held
+  one of the service's `serviceMinute`, and one of its app's part, for
+  the rest of that minute and no longer.
+- `marked` asks the chain's HTTP service who answers for an app
+  (`getServer`) once for each distinct app of the block that has an event
+  told to somebody here. That is a call in the hand-over, bounded by the
+  apps of one block; no schema is read there.
+- Two calls at once that arrange a look are one after the other by the
+  node's lock on its local state, which arranging a look now takes for
+  the whole of it. No test makes two calls at once: the tester runs one.
 - Of the apps that wait for words a call sees those of the 64 oldest
   notices that can still be asked about: an app with 64 or more such
   notices older than another app's is asked before it, and the other's
@@ -359,7 +449,16 @@ keeps nobody else waiting. (Registration is not rate-limited for this.)
 - The test node's tables and `/test` door are in the service that ships:
   the chain tests run the shipped service. They answer on a test node
   only, by x-admin's rule (which this service reads from x-admin's row,
-  since `isTestNode` answers only the node's HTTP service).
+  since `isTestNode` answers only the node's HTTP service). They are not
+  behind a build feature: the package's build has no place for one
+  (`cargo psibase test` builds the package under test exactly as
+  `cargo psibase package` does, and the gate's commands for it are not
+  this package's), and a second build of the service for the tests would
+  mean no chain test runs what ships. What it costs a node that is not a
+  test node: each reading of the clock, and each send, reads this
+  service's own test row, which is not there (one read of a missing
+  row); x-admin's row is read only where that row exists, at `/test`, and
+  for an address that is not https or names another port.
 - The timers are the node's and do not outlive it: after a restart, what
   waits is looked at with the next marked block or request.
 - Usage is logged per account and app (`/usage`); nothing is billed.
