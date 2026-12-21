@@ -84,6 +84,28 @@ const SAYS_THE_USER_ALLOWED: &[(&str, &str, usize)] = &[
         "add_under_grant",
         1,
     ),
+    // Files, the grant of an app the person ADDS in the app store (`app_grant_into`, gofractally/psibase#2624):
+    // `grant(app, quota)` in the transaction the store's plugin opened for its own `add`. `Allowed::Once`: after
+    // `store_calling` (the caller is the app store's own plugin, by the broker's stamp), the quota was made HERE
+    // (the larger of 262,144 bytes and what the listing states; more than the largest grant is refused), and
+    // `erase_if` used up the record of exactly this request (this app, these bytes), which the person answered
+    // yes in Files' own page not more than ten minutes before. With no such record the person is asked there and
+    // nothing is added.
+    (
+        "packages/user/Ipfs/client-plugin/src/apps.rs",
+        "grant_for_added",
+        1,
+    ),
+    // Files, the end of the grant of an app the person REMOVES in the app store (`app_revoke_into`): `revoke(app)`
+    // in the transaction the store's plugin opened for its own `remove`. `Allowed::Once`, said on FILES' OWN RULE
+    // and no approval of the person's (as relay's `register_from`): after `store_calling`, and only where a grant
+    // is there to end. `revoke` gives nothing away: it ends what one app may write into the person's files,
+    // deletes and moves nothing, and the person gives the grant back in Files.
+    (
+        "packages/user/Ipfs/client-plugin/src/apps.rs",
+        "revoke_for_removed",
+        1,
+    ),
 ];
 
 /// (file, function): adds to a joined transaction WITHOUT the word. What

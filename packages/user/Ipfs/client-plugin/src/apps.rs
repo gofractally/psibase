@@ -16,8 +16,8 @@
 //! host is asked to show the page, and the caller is told `needs-user`.
 
 use crate::api::apps::{
-    events, tier, ApiHandler, AppEntry, AppFolder, Folder, GrantRequest, Place, Usage, MAX_FILE,
-    MAX_PLACES,
+    events, size_says, tier, ApiHandler, AppEntry, AppFolder, Folder, GrantRequest, Place, Usage,
+    ADD_APPROVAL_S, MAX_FILE, MAX_PLACES, STORE,
 };
 use crate::node;
 use ipfs_core::{self as core, Cid};
@@ -41,8 +41,25 @@ pub struct GrantAsked {
     pub origin: String,
     pub bytes: u64,
     pub tier: u8,
+    /// The question of ADDING `app` in the app store (`app_grant_into`):
+    /// its id is `add-<app>`, `bytes` is exactly what would be granted,
+    /// and the answer is kept HERE (`status`, `at`) for the add that
+    /// waits, which uses it up. An app's own question (`grant-<app>`) has
+    /// none of the three: its yes is a transaction of its own.
+    pub adding: bool,
+    /// `decision::*`
+    pub status: u8,
+    /// Seconds: when the person answered.
+    pub at: u64,
 }
 table!(GrantAsked, persistent, String, |row| row.id.clone());
+
+/// What the person said to a question of adding an app.
+pub mod decision {
+    pub const WAITING: u8 = 0;
+    pub const ALLOWED: u8 = 1;
+    pub const DECLINED: u8 = 2;
+}
 
 /// The user said no to an app: it is not asked about again until the
 /// user grants from the Apps list.
@@ -157,6 +174,7 @@ async fn ask_user(app: &str, bytes: u64, of: u8) -> Result<Usage> {
             origin: host::origin(),
             bytes,
             tier: of,
+            ..GrantAsked::default()
         })
         .await?;
     emit().apps_changed();
@@ -407,6 +425,140 @@ async fn add_under_grant(tx: u64, actions: Vec<(String, Vec<u8>)>) -> Result<()>
     Ok(())
 }
 
+/// The app store's own plugin is calling (the broker's stamp): nobody
+/// else asks for another app's grant, or ends one, through this plugin.
+fn store_calling() -> Result<()> {
+    if host::sender() != STORE {
+        return Err(Error::new(
+            "an app's grant is given with the app, by the app store's own plugin",
+        ));
+    }
+    Ok(())
+}
+
+/// The id of the question of adding `app`: one an app at a time.
+fn add_id(app: &str) -> String {
+    format!("add-{app}")
+}
+
+/// What is said where an app's listing states more than any app may be
+/// given: all that "it does not fit" can mean while Files keeps no total
+/// for a person.
+pub fn does_not_fit(app: &str, min: u64) -> String {
+    format!(
+        "{} asks for {} of your files. That is more than any app may be given ({}), so it was not added.",
+        pcp::apps::name_of(app),
+        size_says(min),
+        size_says(ipfs::apps::MAX_QUOTA)
+    )
+}
+
+/// THE GRANT OF AN APP THE PERSON IS ADDING (`app_grant_into`): `grant`
+/// of the larger of 262,144 bytes and `min`, for the transaction `tx`
+/// the app store's plugin opened, added only on the person's word.
+async fn grant_for_added(tx: u64, app: &str, min: u64) -> Result<u64> {
+    store_calling()?;
+    let user = user()?;
+    let number = app_named(app)?;
+    let app = number.to_string();
+    // THE NUMBER IS FILES' OWN: the store says what the listing states,
+    // and what is granted is decided here.
+    let Some(quota) = ipfs::apps::added_quota(min) else {
+        return Err(Error::new(does_not_fit(&app, min)));
+    };
+    let folder = node::app_folder(&user, &app).await?;
+    if folder.granted && folder.quota >= quota {
+        // It has that much already (the person's own grant, or the
+        // network's for this app): nothing to add, nobody to ask.
+        return Ok(folder.quota);
+    }
+    let name = pcp::apps::name_of(&app);
+    let id = add_id(&app);
+    let table = Table::<GrantAsked>::new();
+    let now = pcp::now_ms() / 1000;
+    if let Some(row) = table.get(&id).await? {
+        // An answer is of the number that was shown, and is not kept long.
+        let stands = row.bytes == quota && now.saturating_sub(row.at) <= ADD_APPROVAL_S;
+        match row.status {
+            // Used up BEFORE the action is added, and only by the one
+            // call that finds it as it was.
+            decision::ALLOWED if stands && table.erase_if(&id, &row).await? => {
+                // FILES' WORD: the person said yes, in Files' own page, to exactly this (this app, these bytes),
+                // and that yes is now used up. The host signs `grant` on it, unasked.
+                host::join_transaction(tx)
+                    .add_allowed(
+                        "grant",
+                        psio::to_pssz(&(number, quota)),
+                        host::Allowed::Once,
+                    )
+                    .await?;
+                emit().apps_changed();
+                return Ok(quota);
+            }
+            decision::DECLINED if stands => {
+                // No, for this add: heard once. Asked again, the question is put again.
+                table.erase(&id).await?;
+                emit().apps_changed();
+                return Err(Error::of(
+                    kind::DECLINED,
+                    format!("You did not let {name} keep files for you, so it was not added."),
+                ));
+            }
+            _ => {}
+        }
+    }
+    table
+        .put(&GrantAsked {
+            id: id.clone(),
+            app: app.clone(),
+            origin: host::origin(),
+            bytes: quota,
+            tier: tier::FILES,
+            adding: true,
+            status: decision::WAITING,
+            at: 0,
+        })
+        .await?;
+    emit().apps_changed();
+    // Shown now, or not (a client where nobody can be shown it from here):
+    // the question is on record either way.
+    let service = host::service();
+    let _ = host::present("request", id.clone()).await;
+    Err(Error::needs_user(
+        &service,
+        &id,
+        format!(
+            "{name} would keep up to {} in your files. Files asks you before it is added.",
+            size_says(quota)
+        ),
+    ))
+}
+
+/// THE END OF THE GRANT OF AN APP THE PERSON IS REMOVING
+/// (`app_revoke_into`): `revoke`, for the transaction `tx` the app
+/// store's plugin opened.
+async fn revoke_for_removed(tx: u64, app: &str) -> Result<()> {
+    store_calling()?;
+    let user = user()?;
+    let number = app_named(app)?;
+    let app = number.to_string();
+    // A question of adding it that still waits is over.
+    Table::<GrantAsked>::new().erase(&add_id(&app)).await?;
+    if !node::app_folder(&user, &app).await?.granted {
+        return Ok(());
+    }
+    // FILES' WORD, ON FILES' OWN RULE and no approval of the person's: `revoke` gives nothing away. It ends what
+    // one app may write into the person's files, deletes nothing, moves nothing, and the person gives the grant
+    // back in Files whenever they like. It is added only for the app store's plugin (`store_calling`), in the
+    // transaction of the person's own Remove. The host has no word of its own for "the owning app's rule allows
+    // it": `once` is used until it has (as relay's `register_from`).
+    host::join_transaction(tx)
+        .add_allowed("revoke", psio::to_pssz(&(number,)), host::Allowed::Once)
+        .await?;
+    emit().apps_changed();
+    Ok(())
+}
+
 pub struct Apps;
 
 impl ApiHandler for Apps {
@@ -522,6 +674,16 @@ impl ApiHandler for Apps {
             .flatten())
     }
 
+    // ---- the app store's plugin ----
+
+    async fn app_grant_into(&self, tx: u64, app: String, min: u64) -> Result<u64> {
+        grant_for_added(tx, &app, min).await
+    }
+
+    async fn app_revoke_into(&self, tx: u64, app: String) -> Result<()> {
+        revoke_for_removed(tx, &app).await
+    }
+
     // ---- the Files app's own view ----
 
     async fn app_folders(&self) -> Result<Vec<AppFolder>> {
@@ -558,7 +720,12 @@ impl ApiHandler for Apps {
 
     async fn grant_request(&self, id: String) -> Result<Option<GrantRequest>> {
         own_view()?;
-        let Some(row) = Table::<GrantAsked>::new().get(&id).await? else {
+        // (A question of adding an app that was answered waits for nobody: it is kept only for the add.)
+        let Some(row) = Table::<GrantAsked>::new()
+            .get(&id)
+            .await?
+            .filter(|row| row.status == decision::WAITING)
+        else {
             return Ok(None);
         };
         let used = node::app_folder(&user()?, &row.app)
@@ -572,6 +739,7 @@ impl ApiHandler for Apps {
             bytes: row.bytes,
             tier: row.tier,
             used,
+            adding: row.adding,
         }))
     }
 
@@ -583,6 +751,33 @@ impl ApiHandler for Apps {
         let Some(row) = Table::<GrantAsked>::new().get(&id).await? else {
             return Err(Error::new("that request is not waiting any more"));
         };
+        if row.adding {
+            // THE ONE QUESTION OF AN ADD: nothing is sent from here. The
+            // answer is kept for the add that waits (`grant_for_added`),
+            // which sends the app's `add` and this `grant` as one
+            // transaction or neither.
+            if row.status != decision::WAITING {
+                return Err(Error::new("that request is not waiting any more"));
+            }
+            if allow && quota != row.bytes {
+                return Err(Error::new(
+                    "an app is added with exactly what was shown: change the amount in Files afterwards",
+                ));
+            }
+            Table::<GrantAsked>::new()
+                .put(&GrantAsked {
+                    status: if allow {
+                        decision::ALLOWED
+                    } else {
+                        decision::DECLINED
+                    },
+                    at: pcp::now_ms() / 1000,
+                    ..row
+                })
+                .await?;
+            emit().apps_changed();
+            return host::dismiss(id).await;
+        }
         if allow {
             let number = AccountNumber::from_exact(&row.app)
                 .map_err(|_| Error::new("the app that asked is not an account"))?;

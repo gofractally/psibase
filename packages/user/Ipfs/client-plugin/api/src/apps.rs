@@ -75,6 +75,39 @@ pub fn id_of(bytes: &[u8]) -> [u8; ID_BYTES] {
     id
 }
 
+/// A number of bytes as a person reads it: "322 bytes", "256 KB",
+/// "1.5 MB", "3.0 MB". (The Files page says sizes the same way: its
+/// `sizeOf`.)
+pub fn size_says(bytes: u64) -> String {
+    if bytes < 1024 {
+        return if bytes == 1 {
+            "1 byte".to_string()
+        } else {
+            format!("{bytes} bytes")
+        };
+    }
+    let units = ["KB", "MB", "GB", "TB"];
+    let mut unit = 0;
+    let mut whole = bytes / 1024;
+    let mut left = bytes % 1024;
+    while whole >= 1024 && unit < units.len() - 1 {
+        left = whole % 1024;
+        whole /= 1024;
+        unit += 1;
+    }
+    // From 100 up, whole; under it one decimal ("1.0 MB"), as the Files page says sizes. To the nearest.
+    if whole >= 100 {
+        return format!("{} {}", whole + u64::from(left >= 512), units[unit]);
+    }
+    let tenths = (left * 10 + 512) / 1024;
+    let (whole, tenths) = if tenths == 10 {
+        (whole + 1, 0)
+    } else {
+        (whole, tenths)
+    };
+    format!("{whole}.{tenths} {}", units[unit])
+}
+
 /// The most places one `app_ids_of` asks about. More is refused, never cut.
 pub const MAX_PLACES: usize = 64;
 
@@ -142,11 +175,23 @@ pub struct AppFolder {
     pub tier: u8,
 }
 
+/// The app store: the one app whose plugin asks for ANOTHER app's grant,
+/// when the person adds that app (`app_grant_into`), and ends it when
+/// they remove it (`app_revoke_into`).
+pub const STORE: &str = "appstore";
+
+/// How long the person's yes to "add this app" is good for, in seconds.
+/// It is used up by the add it was given for; one that was never used
+/// (the page that asked went away) is nothing after this.
+pub const ADD_APPROVAL_S: u64 = 600;
+
 /// An app's question, waiting for the user in the Files app's own page.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct GrantRequest {
     pub id: String,
-    /// Who asks: the broker's word for the plugin that called.
+    /// The app that would keep files: for an app's own question, the
+    /// broker's word for the plugin that called; where `adding`, the app
+    /// the person is adding.
     pub app: String,
     /// The app whose page started it (the broker's word).
     pub origin: String,
@@ -155,6 +200,11 @@ pub struct GrantRequest {
     pub tier: u8,
     /// What the app's folder holds now.
     pub used: u64,
+    /// THE PERSON IS ADDING THE APP in the app store, and this is the one
+    /// question of that: yes adds the app with exactly `bytes` (the
+    /// person gives no other number here), no adds nothing. An answer is
+    /// used once and is not remembered.
+    pub adding: bool,
 }
 
 interface! {
@@ -223,6 +273,39 @@ interface! {
         /// As `app_ids_of`, for one place.
         fn app_id_of(account: String, path: String) -> Option<[u8; 36]>;
 
+        // ---- for the app store's plugin: the caller is `STORE` ----
+        /// THE GRANT OF AN APP THE PERSON IS ADDING, as part of the
+        /// transaction the store's plugin opened for the add (`tx`): the
+        /// app is added with its grant or not at all
+        /// (gofractally/psibase#2624). `app`: the app being added. `min`:
+        /// the bytes its listing states it needs (0: it states nothing).
+        /// The grant is the larger of 262,144 bytes and `min`, DECIDED
+        /// HERE; the store names no other number.
+        ///
+        /// Answers the bytes the app may keep once the transaction is
+        /// applied. With a grant of at least that already (the person's
+        /// own, or the network's for that app), nothing is added and
+        /// nobody is asked. Otherwise the person is asked ONCE, in the
+        /// Files app's own page, one question for the add and the grant:
+        /// this call ends `needs-user` while it waits; `declined` when
+        /// they said no (heard once: asked again, the question is put
+        /// again); and after their yes it adds `grant` with the word that
+        /// they allowed it, and the yes is used up.
+        ///
+        /// REFUSED, in words, with nothing added and nobody asked: a
+        /// caller that is not the app store's plugin; an app that is no
+        /// account; a `min` above the most any app may be given
+        /// (1,099,511,627,776 bytes). That last is all "it does not fit"
+        /// can mean today: Files keeps no total for a person.
+        fn app_grant_into(tx: u64, app: String, min: u64) -> u64;
+        /// THE END OF THE GRANT OF AN APP THE PERSON IS REMOVING, as part
+        /// of the transaction the store's plugin opened for the removal:
+        /// `revoke`, added with no question (it gives nothing away: it
+        /// ends what the app may write). With no grant to end, nothing is
+        /// added. The app's files stay in the person's files until they
+        /// delete them. The app store's plugin only.
+        fn app_revoke_into(tx: u64, app: String);
+
         // ---- for the Files app's own view ----
         /// Every app that keeps something for the user or may: the Apps list.
         fn app_folders() -> Vec<AppFolder>;
@@ -234,6 +317,9 @@ interface! {
         /// A question that waits. None: it was decided.
         fn grant_request(id: String) -> Option<GrantRequest>;
         /// The user's answer: `allow` with the quota they chose, or no.
+        /// For a question of ADDING an app (`GrantRequest::adding`)
+        /// nothing is sent here: the answer is kept for the add that
+        /// waits, and `quota` must be the bytes that were shown.
         fn grant_answer(id: String, quota: u64, allow: bool);
     }
 }

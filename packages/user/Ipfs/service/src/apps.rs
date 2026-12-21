@@ -18,11 +18,20 @@
 //! - THE USER'S OWN EDITS (`setPath`, `unpin`, ... on `/apps/...`) are not
 //!   bound by the quota: the quota limits the app.
 //!
+//! AN APP A PERSON ADDS IN THE APP STORE is granted [`ADDED_QUOTA`] (or
+//! what its listing states, if more) by the person's own `grant` in the
+//! transaction that adds it, and loses it by their `revoke` in the one
+//! that removes it (gofractally/psibase#2624). Nothing here knows the
+//! store: both are the ordinary actions above.
+//!
 //! NOT IN THE BOOK, AND FLAGGED FOR ITS OWNER (2026-12-11): A DEFAULT
 //! GRANT. The network (this service's own account, and nobody else) may
 //! name an app and a small quota that holds for every user who has not
 //! decided otherwise (`setDefault`): the dock's own few settings are then
-//! written with no question. It is shown in the file manager like any
+//! written with no question. WHO STILL NEEDS IT after #2624: an app
+//! nobody adds. The dock (`home`) is no app of the store, and a
+//! PRE-ADDED app (`profiles`) is in every dock with no `add` and so no
+//! transaction to carry a grant. It is shown in the file manager like any
 //! grant and the user ends it like any grant (`revoke` writes the user's
 //! own row with `ended`), or sets a quota of their own (`grant`). The
 //! book's `AppGrant` row is unchanged; a default is a row of another
@@ -40,6 +49,23 @@ pub const MAX_QUOTA: u64 = 1 << 40;
 /// The most bytes a default grant may name: it is given with no question,
 /// so it is small (1 MiB).
 pub const MAX_DEFAULT_QUOTA: u64 = 1 << 20;
+/// What an app is given when a person ADDS it in the app store
+/// (gofractally/psibase#2624): 256 KiB of the person's files, in the
+/// app's own folder, or what its listing states it needs if that is more.
+/// The grant is the person's own `grant`, in the transaction that adds
+/// the app; the Files client plugin builds it (`app_grant_into`) and no
+/// action here reads this number.
+pub const ADDED_QUOTA: u64 = 262_144;
+
+/// The bytes an added app is granted: the larger of [`ADDED_QUOTA`] and
+/// what its listing states (`min`; 0: it states nothing). None: more than
+/// any app may be given ([`MAX_QUOTA`]), which is all that bounds it
+/// today: Files keeps NO TOTAL for a person, so there is no free space to
+/// measure a grant against.
+pub fn added_quota(min: u64) -> Option<u64> {
+    let quota = min.max(ADDED_QUOTA);
+    (quota <= MAX_QUOTA).then_some(quota)
+}
 
 fn fail(message: &str) -> ! {
     psibase::abort_message(message)
