@@ -134,9 +134,9 @@ const HARNESS_PATH = "/common/chainid";
 // A page that uses the LEGACY supervisor, to ask it what the host's page is answered without it.
 const LEGACY_HARNESS_PATH = "/common/rootdomain";
 // For three steps the supervisor's host-only frame must fail. With no route
-// to answer `/host.html` otherwise, the frame's own document is made to:
-// this item of the supervisor origin's localStorage, set by `hostFrame()`
-// below for the length of a step, is read as that frame's document is made.
+// to answer `/host.html` otherwise, the frame's own document is made to: by
+// this script, which `hostFrame()` below ADDS to every new document for the
+// length of a step, with the way to fail handed in, and REMOVES after it.
 //   "absent"          the frame's document is replaced by an empty one
 //                     before its script is asked for: it loads and says
 //                     nothing, as the answer to an address that is not
@@ -147,23 +147,27 @@ const LEGACY_HARNESS_PATH = "/common/rootdomain";
 //   "in-frame"        the frame's address is given `?host=frame` before its
 //                     script runs (src/host/frame.ts: the host then lives in
 //                     the frame, as in a browser with no SharedWorker).
-const HOST_FRAME_SWITCH = "__e2e-host-frame";
+//
+// IT READS NOTHING OF THE BROWSER'S STORES, AND NO SCRIPT OF A WALK MAY AS A
+// DOCUMENT IS MADE. The way to fail used to be an item of the supervisor
+// origin's localStorage, read by a script of every document as a host-only
+// frame's document was made. In a NEW tab Chromium answered that first read,
+// about one time in three, with an EMPTY localStorage, and the document kept
+// the empty store for its life: the frame found no record of who is signed
+// in, said nobody, and the node refused what Home then asked for
+// (gofractally/psibase#2933). A read one zero timer later, or as the head got
+// its first element, was never answered so (0 of 210 new tabs); one in the
+// making of the document, or in a microtask of it, was (91 of 340).
+const hostFrameFails = (mode) => {
+    if (window.top === window || window.location.pathname !== "/host.html" || !window.location.hostname.startsWith("supervisor.")) return;
+    if (mode === "absent") window.location.replace("about:blank");
+    else if (mode === "other-protocol") window.parent.postMessage({ type: "CLIENT_HOST_READY", protocol: 99 }, "*");
+    else if (mode === "in-frame") window.history.replaceState(null, "", "/host.html?host=frame");
+};
 await context.addInitScript(
-    ([clientPath, legacyPath, hostFrameSwitch]) => {
-        if (window.top !== window) {
-            // The supervisor's host-only frame, in a step that needs it to fail.
-            if (window.location.pathname !== "/host.html" || !window.location.hostname.startsWith("supervisor.")) return;
-            let mode = null;
-            try {
-                mode = window.localStorage.getItem(hostFrameSwitch);
-            } catch {
-                // No storage here: the frame is left as it is.
-            }
-            if (mode === "absent") window.location.replace("about:blank");
-            else if (mode === "other-protocol") window.parent.postMessage({ type: "CLIENT_HOST_READY", protocol: 99 }, "*");
-            else if (mode === "in-frame") window.history.replaceState(null, "", "/host.html?host=frame");
-            return;
-        }
+    ([clientPath, legacyPath]) => {
+        // (A framed document is no harness.)
+        if (window.top !== window) return;
         const client = async () => {
         const lib = await import("/common/common-lib.js");
         const plugin = lib.clientPlugin();
@@ -198,7 +202,7 @@ await context.addInitScript(
         if (document.body) start();
         else document.addEventListener("DOMContentLoaded", start);
     },
-    [HARNESS_PATH, LEGACY_HARNESS_PATH, HOST_FRAME_SWITCH],
+    [HARNESS_PATH, LEGACY_HARNESS_PATH],
 );
 /**
  * Makes `tab` a page of the supervisor's origin that has `clearHostState`
@@ -220,19 +224,20 @@ const clearHostStatePage = async (tab) => {
     }, script);
     await tab.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
 };
-/** Runs `during` with the supervisor's host-only frame failing as `mode` says (see HOST_FRAME_SWITCH), in every tab; then as served again. */
+/**
+ * Runs `during` with the supervisor's host-only frame failing as `mode` says (`hostFrameFails`), in every tab:
+ * the script is added to the new documents of the context for it, and taken away after it, so that a frame made
+ * later is as the node serves it.
+ */
 const hostFrame = async (mode, during) => {
-    const at = await context.newPage();
+    const added = await context.addInitScript(hostFrameFails, mode);
+    // (A Playwright that hands back nothing to take the script away by would leave the frame failing for the rest
+    // of the walk: said here, not found out forty steps on.)
+    if (typeof added?.dispose !== "function") throw new Error("this Playwright cannot take a document script away again (addInitScript handed back nothing to dispose of): the host-only frame would stay failing after the step");
     try {
-        await at.goto(`https://supervisor.${root}/common/chainid`);
-        await at.evaluate(([name, value]) => window.localStorage.setItem(name, value), [HOST_FRAME_SWITCH, mode]);
-        try {
-            return await during();
-        } finally {
-            await at.evaluate((name) => window.localStorage.removeItem(name), HOST_FRAME_SWITCH);
-        }
+        return await during();
     } finally {
-        await at.close();
+        await added.dispose();
     }
 };
 
