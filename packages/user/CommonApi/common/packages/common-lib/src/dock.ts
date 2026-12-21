@@ -1159,7 +1159,8 @@ const nodeIce = async (): Promise<IceServers> => {
 
 /**
  * A HOST OUTSIDE THE NETWORK (`dock.hosts`): THE PERSON'S APPROVAL, asked by the dock in its own bar, for this app
- * and one domain; an app cannot approve a domain for itself. THE DOCK MAKES NO REQUEST TO A HOST: a request is made
+ * and one domain (`allow`), or once on a sheet of its own for a list of them (`allowList`); an app cannot approve a
+ * domain for itself. THE DOCK MAKES NO REQUEST TO A HOST: a request is made
  * by the app's plugin (`host::outside`), through the supervisor, for a host on the person's list there
  * (packages/local/XFiles/XFILES.md, "Reaching a host: one path").
  */
@@ -1175,7 +1176,7 @@ export class HostRefused extends Error {
 }
 export interface HostsState {
     next: number;
-    waiting: Map<number, { allowed?: (yes: boolean) => void; refused: (error: HostRefused) => void; timer?: ReturnType<typeof setTimeout> }>;
+    waiting: Map<number, { allowed?: (yes: boolean) => void; list?: (allowed: unknown) => void; refused: (error: HostRefused) => void; timer?: ReturnType<typeof setTimeout> }>;
 }
 const hostsState = (): HostsState => (known().hosts ??= { next: 1, waiting: new Map() });
 const REFUSALS: readonly string[] = ["not-approved", "refused", "failed"];
@@ -1187,6 +1188,8 @@ export const hostsHeard = (state: HostsState, said: { type?: unknown; id?: unkno
     state.waiting.delete(said.id);
     clearTimeout(asked.timer);
     if (said.type === "host-allowed" && asked.allowed) return asked.allowed(said.allowed === true);
+    // (A list that was asked about: the dock's answers, one for each host, by their place in the list.)
+    if (said.type === "host-allowed" && asked.list) return asked.list(said.allowed);
     asked.refused(new HostRefused(REFUSALS.includes(said.reason as string) ? (said.reason as HostRefusal) : "refused", typeof said.why === "string" ? said.why : "the dock did not answer that"));
 };
 /** `dock.hosts`, over what it needs of the page (so that it is tested without one). */
@@ -1213,6 +1216,25 @@ export const hostsOf = (deps: { hello: () => Promise<unknown>; inDock: () => boo
          * resolves with their answer. `ask: false`: what the account's settings say now; nothing is shown.
          */
         allow: (domain: string, options: { ask?: boolean } = {}): Promise<boolean> => ask<boolean>({ op: "allow", domain, ask: options.ask === true }, (waiting, resolve) => (waiting.allowed = resolve)),
+        /**
+         * THE SAME FOR SEVERAL HOSTS, ASKED ONCE: one to eight hosts, each `host` or `host:port` as `allow` takes it,
+         * none twice. It resolves with ONE ANSWER FOR EACH HOST, IN THE ORDER ASKED. `ask: true` (inside the person's
+         * press): the dock puts ONE question for the hosts the account has not decided about, with a tick for each;
+         * a ticked host is allowed and one that was not ticked is refused, each for itself, and each is taken back by
+         * itself in the dock's Settings. A host that is already allowed answers true and is not asked about; one that
+         * the person refused before, or that may never be asked about (a numbered host, a name under `localhost`),
+         * answers false and is not asked about. A sheet the person closes answers false for what it asked about and
+         * keeps nothing. `ask: false`: what is allowed now; nothing is shown. It REJECTS, as `allow` does for what is
+         * no host, where the list is none the dock takes (none, more than eight, a host twice, or what has not the
+         * form of a host): nobody is asked then.
+         */
+        allowList: async (domains: string[], options: { ask?: boolean } = {}): Promise<{ domain: string; allowed: boolean }[]> => {
+            const asked = [...domains];
+            const allowed = await ask<unknown>({ op: "allow-list", domains: asked, ask: options.ask === true }, (waiting, resolve) => (waiting.list = resolve));
+            // (Only the dock's own `true`, at the host's own place, in an answer as long as the list, is a yes.)
+            const said = Array.isArray(allowed) && allowed.length === asked.length ? allowed : [];
+            return asked.map((domain, n) => ({ domain, allowed: said[n] === true }));
+        },
     };
 };
 
