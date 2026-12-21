@@ -20,12 +20,13 @@
 
 use key_roots_client_api::{self as roots, key_kind, key_state, KeyOf};
 use psibase_app_keys as keys;
-use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK, VIEWS};
+use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK, VIEWS};
 use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::host::{app_key, AppKey, DecapItem};
+use psibase_client_plugin::live::Live;
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -153,11 +154,21 @@ pub struct Host {
     pub locked: bool,
     /// ONCE: the next request the plugin makes of this (whom, method) is not answered until `release`.
     pub park: Option<(&'static str, &'static str)>,
+    /// ONCE: the next read of a file (anybody's) whose path begins so is not answered until `release`.
+    pub park_read: Option<&'static str>,
     parked: Vec<Parked>,
+    /// WHILE IT IS SET: every request the plugin makes of this (whom, method) fails, and the world's log
+    /// says "fail <whom> <method>" for each.
+    pub failing: Option<(&'static str, &'static str)>,
     /// ONCE: done to what the device keeps just before the plugin's next write to it is applied (another page
     /// of the person's on this device wrote meanwhile).
     #[allow(clippy::type_complexity)]
     pub meanwhile: Option<Box<dyn FnOnce(&mut Store) + Send>>,
+    /// THE LIVE QUERIES that are open (`open`), the items each was answered with and not yet taken
+    /// (`items`), and why one ended.
+    streams: BTreeSet<u64>,
+    items: BTreeMap<u64, Vec<Live>>,
+    pub ended: BTreeMap<u64, String>,
 }
 
 impl Host {
@@ -175,8 +186,13 @@ impl Host {
             next: 10,
             locked: false,
             park: None,
+            park_read: None,
             parked: Vec::new(),
+            failing: None,
             meanwhile: None,
+            streams: BTreeSet::new(),
+            items: BTreeMap::new(),
+            ended: BTreeMap::new(),
         }
     }
 
@@ -294,6 +310,16 @@ impl Host {
                 return;
             }
             for envelope in out {
+                if let Some(stream) = envelope.in_reply_to.filter(|of| self.streams.contains(of)) {
+                    if envelope.method == NEXT {
+                        let item = psio::from_pssz::<Live>(&envelope.body).unwrap();
+                        self.items.entry(stream).or_default().push(item);
+                    } else {
+                        let why = psio::from_pssz::<String>(&envelope.body).unwrap_or_default();
+                        self.ended.insert(stream, why);
+                    }
+                    continue;
+                }
                 if envelope.to == VIEWS {
                     self.events
                         .push((envelope.method.clone(), envelope.body.clone()));
@@ -306,11 +332,33 @@ impl Host {
                     continue;
                 }
                 let id = envelope.request;
+                if self.failing == Some((envelope.to.as_str(), envelope.method.as_str())) {
+                    let asked = format!("fail {} {}", envelope.to, envelope.method);
+                    self.world.lock().unwrap().log.push(asked);
+                    self.reply(id, Err("it could not be read just now".to_string()));
+                    continue;
+                }
                 let answer = self.answer(&envelope);
                 if self.park == Some((envelope.to.as_str(), envelope.method.as_str())) {
                     self.park = None;
                     self.parked.push((id, answer));
                     continue;
+                }
+                let path = match (envelope.to.as_str(), envelope.method.as_str()) {
+                    ("ipfs", "app_read") => psio::from_pssz::<(String,)>(&envelope.body)
+                        .ok()
+                        .map(|a| a.0),
+                    ("ipfs", "app_read_of") => psio::from_pssz::<(String, String)>(&envelope.body)
+                        .ok()
+                        .map(|a| a.1),
+                    _ => None,
+                };
+                if let (Some(start), Some(path)) = (self.park_read, path) {
+                    if path.starts_with(start) {
+                        self.park_read = None;
+                        self.parked.push((id, answer));
+                        continue;
+                    }
                 }
                 self.reply(id, answer);
             }
@@ -337,6 +385,13 @@ impl Host {
     pub fn release_first(&mut self) {
         let (id, answer) = self.parked.remove(0);
         self.reply(id, answer);
+        self.serve();
+    }
+
+    /// The request that was held back first FAILS now: what it asked for could not be read.
+    pub fn fail_first(&mut self) {
+        let (id, _) = self.parked.remove(0);
+        self.reply(id, Err("it could not be read just now".to_string()));
         self.serve();
     }
 
@@ -388,6 +443,48 @@ impl Host {
         let new = self.events[self.taken..].to_vec();
         self.taken = self.events.len();
         new
+    }
+
+    /// A LIVE QUERY of `from` (on a chain of requests a view of `origin` started) is opened: its number.
+    pub fn open(&mut self, origin: &str, from: &str, query: Vec<u8>) -> u64 {
+        self.next += 1;
+        let request = self.next;
+        self.streams.insert(request);
+        rt::deliver(
+            Envelope {
+                instance: rt::instance(),
+                request,
+                from: from.to_string(),
+                origin: Some(origin.to_string()),
+                method: "live".to_string(),
+                body: psio::to_pssz(&(query,)),
+                ..Envelope::default()
+            },
+            plugin,
+        );
+        self.serve();
+        request
+    }
+
+    /// The items the live query `request` was answered with since this was last asked.
+    pub fn items(&mut self, request: u64) -> Vec<Live> {
+        self.serve();
+        self.items.remove(&request).unwrap_or_default()
+    }
+
+    /// The asker lets go of the live query, or of a call it began (`begin`).
+    pub fn withdraw(&mut self, request: u64) {
+        rt::deliver(
+            Envelope {
+                instance: rt::instance(),
+                from: HOST.to_string(),
+                method: CANCEL.to_string(),
+                body: psio::to_pssz(&request),
+                ..Envelope::default()
+            },
+            plugin,
+        );
+        self.serve();
     }
 }
 
@@ -551,6 +648,21 @@ impl Peer {
     /// The events the plugin told its views since this was last asked.
     pub fn take_events(&self) -> Vec<(String, Vec<u8>)> {
         self.on(|host| host.take_events())
+    }
+
+    /// The app's own page opens a live query: its number.
+    pub fn open(&self, query: Vec<u8>) -> u64 {
+        self.on(move |host| host.open(APP, VIEW, query))
+    }
+
+    /// The items a live query was answered with since this was last asked.
+    pub fn items(&self, request: u64) -> Vec<Live> {
+        self.on(move |host| host.items(request))
+    }
+
+    /// Why a live query ended, if it has.
+    pub fn ended(&self, request: u64) -> Option<String> {
+        self.on(move |host| host.ended.get(&request).cloned())
     }
 }
 
@@ -749,5 +861,51 @@ pub fn entry(id: &str, conversation: &str, at_ms: u64, words: &str, mentions: &[
         text: words.to_string(),
         mentions: mentions.iter().map(|m| m.to_string()).collect(),
         ..Entry::default()
+    }
+}
+
+// ------------------------------------------------------- a prepared query
+
+/// A query prepared against the schema the plugin publishes, as a view has it when it is built; here,
+/// with the compiler at hand.
+pub struct Prepared {
+    schema: psio::graphql::GqlSchema,
+    query: psio::graphql::Query,
+}
+
+impl Prepared {
+    pub fn new(text: &str) -> Prepared {
+        let schema = psio::graphql::GqlSchema::from_bytes(teams_client_plugin::api::live::SCHEMA)
+            .expect("the published schema");
+        let query = psio::graphql::Query::prepare(
+            &schema,
+            text,
+            None,
+            &psio::graphql::Variables::new(),
+            None,
+        )
+        .unwrap_or_else(|why| panic!("{text}: {why:?}"));
+        Prepared { schema, query }
+    }
+
+    /// The request's bytes, with these values of its parameters (JSON).
+    pub fn request(&self, values: &str) -> Vec<u8> {
+        let values = psio::graphql::variables_from_json(values)
+            .unwrap_or_else(|why| panic!("{values}: {why:?}"));
+        self.query
+            .request(&self.schema, &values, None)
+            .unwrap_or_else(|why| panic!("{why:?}"))
+    }
+
+    /// What an answer says, as the GraphQL response it is: JSON text.
+    pub fn text(&self, answer: &[u8]) -> String {
+        self.query
+            .response_json(&self.schema, None, answer)
+            .unwrap_or_else(|why| panic!("the answer is not one to this query: {why:?}"))
+    }
+
+    /// The same, read.
+    pub fn read(&self, answer: &[u8]) -> psio::JsonValue {
+        psio::from_json::<psio::JsonValue>(&self.text(answer)).expect("JSON")
     }
 }
