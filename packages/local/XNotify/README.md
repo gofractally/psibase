@@ -26,7 +26,9 @@ on the app's icon shows it when the person next opens Home.
    (RFC 8030), signed with the node's key (VAPID, RFC 8292). The key is the
    node vault's `x-notify.vapid`: no key is in a row or in this code. It is
    sent from a call of the node's timer, never in the hand-over or in
-   anybody's request.
+   anybody's request. A notice goes at most a second after its time (and
+   what the node's timer is late by): a look that is not for now is for the
+   next whole second, one look for a second.
 5. The device asks `POST /pending` with its secret and shows what it is
    given.
 
@@ -59,10 +61,19 @@ app and says "New activity". An example: `test/app`.
   chain's package service (`packages.getSchema`; a package's install
   publishes it, `psibase deploy` with a schema does). It does not find out
   by calling: a server without the action, which is every server until its
-  app adds it, is never called, nothing waits for it, and none of the
-  node's time is counted for it. The schema is read when the app's
-  registered server changes and once an hour, so a server that gains the
-  action is asked within the hour.
+  app adds it, is never called. **The schema is read by the call of the
+  timer that asks the app, and nowhere else**: not in the node's hand-over
+  of a block, not in a request. It is read the first time an event of the
+  app is told here, and then at most once an hour for the app (so a server
+  that gains the action is asked within the hour); until that first call,
+  which the hand-over arranges for at once, the notice waits as for an app
+  that is asked, and after it nothing waits for an app whose server has no
+  such action. The read runs under the app's own time (`askMs`): a schema
+  that takes too long to read, or a read that dies, ends that one call and
+  is the app's dead call (below), and what it took is counted as the
+  app's. **An app that names another server** than the one that was looked
+  up **is not asked until the hour is over**, and nothing is read for it:
+  its notices name the app meanwhile. Naming another server buys no read.
 - **Who asks is the caller.** x-notify calls the action itself, so the
   sender is `x-notify`. Anybody can put the same action in a transaction and
   name any account: a server that would say anything about an account that
@@ -79,7 +90,9 @@ app and says "New activity". An example: `test/app`.
   is no way to be asked sooner: the hour is the app's. For an event it has
   no words for, a server answers `None`.
 - **One call of the node's timer asks one app**, so an app whose code dies
-  ends its own call and keeps no other app's words back.
+  ends its own call and keeps no other app's words back. Of the apps whose
+  notices wait for words, the one asked longest ago is asked next. A
+  notice whose `askS` is over is asked about no more.
 - **An app's answers have `askHourMs` (ten seconds) of the node's time in
   an hour, and all apps' together `askAllHourMs` (a minute).** Past either,
   nobody is asked until the hour is over, and notices name their app. What
@@ -152,15 +165,23 @@ its `OPTIONS`. The page is the request's `Origin`:
 | `DELETE /devices/<id>` | the device itself | Home | for a sign-out, when the session is gone already |
 | `POST /pending` | the device | Home | `{}` -> `{"notices":[...],"last"}`: all that waits, oldest first, and it waits no longer |
 | `POST /have` | the device | Home | `{"ids":[...]}` (64 at most): shown from the socket already; nothing is sent for them |
-| `POST /have` | the device, beside a session | the host page | the same, with `X-Device` |
 | `POST /opened` | the device | Home | `{"id"}`: the person pressed it |
 
 - **The person** is the session's token in `Authorization: Bearer`. A cookie
   names nobody here.
-- **The device** is `Authorization: Device <id>.<secret>`, or
-  `X-Device: <id>.<secret>` beside a session. The id is 16 hex digits; the
+- **The device** is `Authorization: Device <id>.<secret>`: that, and
+  nothing else, opens a device's doors (`/pending`, `/have`, `/opened`, and
+  its own `DELETE`). No person is asked for there, so a session is no part
+  of it, and the host page has no door to them. `X-Device: <id>.<secret>`
+  beside a session is for `GET /devices` only, to say which of the
+  person's devices is this one (`here`). The id is 16 hex digits; the
   secret is 32 bytes the browser made, base64url. The node keeps its hash.
   An unknown device: 410 `gone` (register again). A wrong secret: 401.
+- **Which requests arrange a look** (a timer of the node's): one that
+  passed a door's check, so proved the operator, a person or a device, and
+  is not a `GET`. The key, a page's question, every refusal and every
+  reading arrange nothing. A request arranges for the soonest eight times
+  at which a device is to be looked at.
 - **One push address, one account**, however the address is written (the
   host's case, a default port): registering it for another account takes
   the browser over. A query is part of the address as it is.
@@ -191,17 +212,23 @@ page: `GET`/`POST /config` (`on`, `contact`, `services`, `limits`),
 `GET /usage?account=`. (`/test` exists on a test node only.)
 
 `GET /apps?app=` says who answers for an app (`reader`), whether that
-server words notices (`words`: its schema declares `noticeFor`), whether
-it is asked now (`asked`), and what the app's answers and all apps' took of
-the node's time this hour (`usedMs`, `allUsedMs`).
+server words notices as it was looked up (`words`: its schema declares
+`noticeFor`; `null` where that was not looked up, within the hour, for the
+server the app names now: a reading looks nothing up), whether it is asked
+now (`asked`), and what the app's answers and all apps' took of the node's
+time this hour (`usedMs`, `allUsedMs`).
 
 `GET /figures` has two days of counts: `blocks`, `events`, `stale`,
 `blocked`; `kept`, `had`, `full`, `same` (an event that was the same as
-one of its block); `wakes`, `delivered`, `refused`, `failed`, `gone`,
-`denied` (a push service did not take a wake-up from this node: 401, 403),
-`locked` (the vault was locked, or did not sign, when a wake-up was due);
-`given`, `counted`, `opened`; `asked` (calls of the timer that asked an
-app's server) and `askDied` (those no answer came back to).
+one of its block); `wakes` (wake-ups decided and given to the node to
+send), `delivered`, `refused`, `failed` (a push service answered and did
+not take it for what it is), `gone`, `denied` (a push service did not take
+a wake-up from this node: 401, 403), `notLeft` (no push service answered:
+it never left the node, or nothing came back), `locked` (the vault was
+locked, or did not sign, when a wake-up was due); `given`, `counted`,
+`opened`; `asked` (calls of the timer spent on an app: its server's
+schema looked up, its server asked, or both), `askDied` (those that never
+came back) and `schemaReads` (those that read a schema).
 
 `services` are the push services the node sends to; by default Google's,
 Mozilla's, Apple's and Microsoft's. An address is https and at one of them,
@@ -213,12 +240,39 @@ A push service's answer: 2xx delivered; 404 or 410, the device is removed;
 429 or 5xx, the service is left alone as long as it says (a minute if it
 does not); 401 or 403, the service does not take what this node signs (a
 replaced key, or the node is not accepted): the device is left alone for
-ten minutes and is not given up for it; anything else, `tries` times in a
-row, the device is removed. Nothing coming back, or a wake-up that could
-not leave, counts the same toward `tries`, and the device is tried again
-a minute later for each failure in a row. A vault that is locked, or does
-not sign, is the node's failure: the device is tried again in a minute and
-nothing is counted against it.
+ten minutes and is not given up for it; anything else it answers (a
+redirect, another 4xx), `tries` times in a row, the device is removed.
+
+**Only what a push service answered counts toward giving a device up.** A
+wake-up nobody answered (it never left the node: no way out, a name that
+does not resolve, a socket that does not open, the call that was to send
+it ended; or nothing came back) is the node's failure, however often and
+for however long: it is counted in `notLeft` and against nobody, what it
+was for waits, and the device is tried again a minute later, a minute
+longer after each in a row, fifteen minutes at most, until a push service
+answers. A vault that is locked, or does not sign, is the node's failure
+too: the device is tried again in a minute.
+
+**What a wake-up is charged, and when it is given back.** A wake-up that
+is decided uses the device's turn, one of each app's wake-ups for the
+account in the hour and the day (of the apps whose notices were its
+reason), and one of the push service's minute. All three are given back
+where it never left the node (`notLeft`, the vault). The device's turn and
+the apps' counts are given back, and the service's minute stays counted
+(the request reached it), where the service refused for a time (429, 5xx)
+or did not take it from this node (401, 403): the wake-up goes again and
+is counted then. A wake-up that was delivered, or refused for what it is,
+stays charged.
+
+**Who is sent to first in a look.** The devices a push service has
+answered for, up to 32 in a call of the timer; then one device that none
+has ever answered for, the one that is due longest, and no more of those
+in that call (each has a look of its own). The node's HTTP service may
+end the call that asks it to send where no socket opens, and nobody knows
+that of a new device's address: any account can register one that passes
+for a push service's and opens no socket, and do it again. So the only
+send an account can make end a call at will is the last of its call, and
+keeps nobody else waiting. (Registration is not rate-limited for this.)
 
 | Limit | | Default |
 |---|---|---|
@@ -233,7 +287,7 @@ nothing is counted against it.
 | `devices`, `apps`, `pending` | devices of an account, apps of a device, notices kept for a device | 8, 64, 64 |
 | `staleS` | a block older than this is told to nobody | 3600 |
 | `holdS` | how long a push service is asked to hold a wake-up; a notice older is dropped | 86400 |
-| `tries` | failed wake-ups in a row before a device is given up | 5 |
+| `tries` | wake-ups in a row that a push service answered and refused for what they are, before a device is given up | 5 |
 | `askS` | how long a notice waits for its app's words | 3 |
 | `askMs` | the node's time an app's server has to answer in one call of the timer; past it the call is ended and the app left alone for an hour | 250 |
 | `askHourMs` | the node's time one app has for its answers in an hour; 0: no app's server is asked | 10000 |
@@ -243,23 +297,53 @@ nothing is counted against it.
 
 - A timer's callback cannot set a timer (the node's timer service is not
   entered again while it runs one), so every look at a device is arranged
-  ahead by the hand-over, a door asked by somebody, or a push service's
-  answer. A wait found out only in a look, with no look arranged after it,
-  ends with the next of those. At most 256 looks are arranged at a time,
-  each for a whole second; none while notifications are off, and none for
-  a request that proved nobody.
+  ahead by the hand-over, a door asked by somebody (not a reading), or a
+  push service's answer. A wait found out only in a look, with no look
+  arranged after it, ends with the next of those. At most 256 looks are
+  arranged at a time, each for a whole second; none while notifications
+  are off, and none for a request that proved nobody. With 256 arranged,
+  the last gives way to one that is sooner, and one that is later than all
+  is not arranged: the devices of such a look have no look at their time,
+  and are found by the look that the next hand-over, request of somebody or
+  push service's answer arranges, or by any later look. (With nothing
+  giving way, a notice for now would wait for the first of 256 looks.)
+- A request or a push service's answer arranges for the soonest eight
+  times, the hand-over of a block for the soonest 64: what is to be looked
+  at after those has its look arranged by the calls that come after.
 - A wake-up is sent in a call of the timer. If the node's HTTP service
-  cannot open a socket for it, that call ends there: the device is found a
-  minute later and counted as failed, and devices that were due after it in
-  that call are looked at by the next look (devices that failed before are
-  looked at last, so that is rare).
+  ends the call where it cannot open a socket, the device is found a
+  minute later as one whose wake-up did not leave (`notLeft`), and devices
+  that were to be sent to after it in that call are sent to by the next
+  look. For a device a push service has answered for, that is the node's
+  or the service's trouble and not an account's doing; a device none has
+  answered for is the last of its call.
+- A device no push service has answered for yet shares one place in a look
+  with all others like it: its first wake-up goes when its turn comes
+  among them, the one due longest first, a look for each (eight are
+  arranged at a time, and each answer arranges the next). An account that
+  keeps registering addresses that open no socket delays other NEW
+  devices' first wake-ups by that, and nobody else's.
+- A device at an address no push service ever answers at is never given
+  up: it is tried every fifteen minutes while notices wait for it, and its
+  notices go when they are a day old (`holdS`). The person removes it, or
+  the account's limit of devices (`devices`) is what bounds them.
+- Of the apps that wait for words a call sees those of the 64 oldest
+  notices that can still be asked about: an app with 64 or more such
+  notices older than another app's is asked before it, and the other's
+  notices go without words if `askS` ends first. (The line is by time, not
+  by app.)
 - A hand-over arranges one call of the timer for each app of the block that
   is asked, one more for each 64 notices, sixteen at most, and one that
   closes. With more apps than that waiting to be asked at once, or with a
   call lost to an app whose code died, the rest are told without their
   words when `askS` is over.
-- An app's server with a large schema costs the hand-over the reading of
-  it, once an hour for each such app whose events somebody here is told.
+- An app's server with a large schema costs the reading of it once an hour,
+  in the call of the timer that asks that app and of that app's time: more
+  than `askMs` of it, and the app is left alone for the hour as one whose
+  code died.
+- The first event of an app that is told here waits for the timer's call
+  that looks its server up (arranged at once by the hand-over; `askS` at
+  the longest), whether or not the server words notices.
 - A simulated node (the tester) has no time limit: that an app's server
   which never answers is ended is shown on a real node
   (`live-xnotify.sh`, the wake-up for its event arrives `askMs` later than
