@@ -367,6 +367,17 @@ describe("a question of the dock's own: when its answers take a press", () => {
         expect(at.fire("mousedown", null).prevented).toBe(false);
     });
 
+    it("with no question up a press that begins on the element's own ground is the browser's: before any question, and after one went", () => {
+        const at = bar();
+        const words = { closest: () => null };
+        expect(at.fire("mousedown", words).prevented).toBe(false);
+        at.hold.drew("host 1");
+        expect(at.fire("mousedown", words).prevented).toBe(true);
+        at.hold.drew();
+        expect(at.fire("mousedown", words).prevented).toBe(false);
+        expect(at.fire("mousedown", null).prevented).toBe(false);
+    });
+
     it("a press that begins is never stopped on its way: only what it would do to the keys is", () => {
         const at = bar();
         at.hold.drew("host 1");

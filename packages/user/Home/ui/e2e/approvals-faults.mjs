@@ -36,7 +36,7 @@ const A_MARK = 'if (held) one.setAttribute(HELD, "true");\n            else one.
 const A_EDGE = 'held = edge === "moved";\n        mark();';
 const A_TAKES = "watch?.look();\n        return !held;";
 const A_CLICK = "if (!answer(event.target) || takes()) return;\n        event.preventDefault();\n        event.stopPropagation();";
-const A_DOWN = "if (!own && !takes()) event.preventDefault();";
+const A_DOWN = "if (up !== undefined && !own && !takes()) event.preventDefault();";
 const A_KEY = 'if (event.repeat === true && (event.key === "Enter" || event.key === " ") && answer(event.target)) event.preventDefault();';
 const A_SAME = "if (question === up) watch?.look();";
 const A_NEW = "watch?.stop();\n                up = question;\n                held = true;";

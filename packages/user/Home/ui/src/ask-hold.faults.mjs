@@ -176,7 +176,7 @@ const A_ON = "(target as { closest?(selector: string): unknown } | null)?.closes
 const A_TAKES = "watch?.look();\n        return !held;";
 const A_CLICK = "if (!answer(event.target) || takes()) return;\n        event.preventDefault();\n        event.stopPropagation();";
 const A_OWN = "const own = !answer(event.target) && (event.target as { closest?(selector: string): unknown } | null)?.closest?.(CONTROL);";
-const A_DOWN = "if (!own && !takes()) event.preventDefault();";
+const A_DOWN = "if (up !== undefined && !own && !takes()) event.preventDefault();";
 const A_KEY = 'if (event.repeat === true && (event.key === "Enter" || event.key === " ") && answer(event.target)) event.preventDefault();';
 const A_SAME = "if (question === up) watch?.look();";
 const A_NEW = "watch?.stop();\n                up = question;\n                held = true;";
@@ -213,6 +213,7 @@ const ANSWER_FAULTS = [
     ["a press that begins on anything in the element is kept from the keys while the answers are held, on its close too", A_DOWN, "if (!takes()) event.preventDefault();"],
     ["a press that begins on a held answer is stopped on its way, and may take the keys", A_DOWN, "if (!own && !takes()) event.stopPropagation();"],
     ["a press that begins beside the held answers, on the element's own ground, takes the keys", A_DOWN, "if (answer(event.target) && !takes()) event.preventDefault();"],
+    ["with no question up a press that begins on the element's ground is kept from the keys all the same", A_DOWN, "if (!own && !takes()) event.preventDefault();"],
     ["a held answer is taken for a control that is none: a press that begins on it takes the keys", A_OWN, A_OWN.replace("!answer(event.target) && ", "")],
     ["a key that was down already presses an answer", `        ${A_KEY}\n`, ""],
     ["a key pressed now is kept from an answer as one that was down is", A_KEY, A_KEY.replace("event.repeat === true && ", "")],

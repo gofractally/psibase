@@ -27,7 +27,8 @@
 //     nothing (`mousedown`, which is what moves them to what was pressed): what is typed elsewhere goes on. NOR
 //     DOES ONE THAT LANDS BESIDE THE ANSWERS WHILE THEY ARE HELD, on the element's own ground: it was aimed at an
 //     answer that stood there a moment ago. A press on another control of the element (its close) is that
-//     control's, held answers or not.
+//     control's, held answers or not. WITH NO QUESTION UP nothing of the element is held: whatever else the page
+//     draws in it (a note, another app's page in a sheet) has every press on its ground as the browser gives it.
 //   - A KEY THAT WAS DOWN ALREADY (a repeat of Enter or Space) presses no answer, held or not: it was pressed for
 //     something else, before the keys were here.
 //   - WHAT COMES IN MOVING (the bar drops from under the dock's top bar, dock.css) HAS MOVED WHEN THAT ENDS: the
@@ -47,7 +48,8 @@
 // into view, and told to the supervisor) are only TOLD THAT THEIR ANSWERS MOVED (`answerMoves`): their hold starts
 // anew there, on their one figure, and is drawn as they draw it. `standing` is given no time of its own for them.
 //
-// This file names no browser object and reads no clock: `standing` is handed the page's (or a walk's) parts.
+// This file names no browser object and reads no clock: `standing` is handed the page's (or a walk's) parts
+// (answer-parts.ts: the browser's own, with the size of the element the question is drawn in).
 import { STANDING_MS, type Standing, type StandingButton, type StandingParts, standing } from "../../../CommonApi/common/packages/common-lib/src/standing";
 
 /** What marks a control of the dock's own that answers a question (an attribute without a value). */
@@ -144,7 +146,7 @@ export const answerHold = (at: {
     };
     const down = (event: AnswerEvent) => {
         const own = !answer(event.target) && (event.target as { closest?(selector: string): unknown } | null)?.closest?.(CONTROL);
-        if (!own && !takes()) event.preventDefault();
+        if (up !== undefined && !own && !takes()) event.preventDefault();
     };
     const key = (event: AnswerEvent) => {
         if (event.repeat === true && (event.key === "Enter" || event.key === " ") && answer(event.target)) event.preventDefault();
