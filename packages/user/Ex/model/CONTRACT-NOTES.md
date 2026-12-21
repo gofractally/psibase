@@ -9064,6 +9064,23 @@ coordinator's yes to every point, 20 Dec). The next run builds from this section
    optional too. NOT VERIFIED HERE: the service proves it with a test of its own (a
    five-argument call packed the old way, read by the new service). In a vector's JSON the
    two keys may be absent.
+   DECIDED (the coordinator, 20 Dec, 20 Dec, 19:44; measured by the plugin's builder, its notes
+   section 19): wherever a name is PACKED it is declared `Option<BoundedString<8>>`
+   (`psio::pssz`), as the repository declares every text a rule bounds: the action's two
+   last arguments, event 0's two names, the market's row, the query's answer. The reason is
+   the packing: with two optional strings of NO bound the action's header is four bytes
+   (32 bytes with both absent) where the five arguments alone have one (29 bytes), and a
+   reader built so REFUSES the older five-argument body ("record fixed region truncated");
+   with names bounded to 8 the header stays one byte and the older body is read as
+   (none, none), which is what this point promises. Writer and reader must declare the
+   same type: a body packed with unbounded names is refused by a bounded reader. What
+   follows: a ninth character cannot be packed at all, so at the service the length is
+   refused by the packing and `bad name` is for the alphabet; this model takes text and
+   keeps its own length test (the plugin's dry run and the page's typing meet it). The
+   service's vector driver runs `names-too-long` by showing that its over-long step
+   cannot be packed (not by skipping it), and the service proves the older caller with a
+   five-argument body packed the old way. Whatever is added to the action later is
+   optional, last, and BOUNDED too, or the header changes and every older body is refused.
 2. A NAME is 0 to 8 characters, each a capital letter A to Z or a digit 0 to 9. Absent and
    empty are the same: none given (the page then falls back to the issuer's name, then the
    handle; the page itself asks for both, and converts what is typed). Anything else, a
