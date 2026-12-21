@@ -68,7 +68,10 @@ pub struct Done {
     pub refused: Option<String>,
     pub result: Value,
     pub sent: Vec<Sent>,
+    /// The events a stage 1 vector states (0 to 6).
     pub events: Vec<Value>,
+    /// The protections' events (8, 16, 17), in the order they were sent.
+    pub more: Vec<Value>,
 }
 
 impl Done {
@@ -148,12 +151,131 @@ fn enter_json(e: &EnterResult) -> Value {
     })
 }
 
+/// THE BENCH'S PUSHER of `ex`'s actions. As the tester's own, it pushes one
+/// action as a transaction and starts a block after it; with `held`, it
+/// starts none, so that several actions are of ONE block (one block time:
+/// a market's clock steps once in it), and it numbers each transaction
+/// (sequenced), so that two of one sender with the same arguments in one
+/// block are not one transaction twice.
+#[derive(Clone)]
+pub struct Pusher<'a> {
+    chain: &'a Chain,
+    sender: AccountNumber,
+    /// The service whose action is pushed: `ex`, or the token service for
+    /// a read of its rows.
+    service: AccountNumber,
+    held: bool,
+}
+
+/// What a push answered: the trace, and the action's result read as the
+/// method declares it.
+pub struct Pushed<T> {
+    pub trace: TransactionTrace,
+    decode: fn(&[u8]) -> psio::pssz::PsszResult<T>,
+}
+
+impl<T> Pushed<T> {
+    pub fn get(&self) -> Result<T, String> {
+        if let Some(e) = self.trace.error_text() {
+            return Err(e);
+        }
+        let root = self.trace.action_traces.last().ok_or("no trace")?;
+        let mut results: Vec<Vec<u8>> = if root.raw_retval.is_empty() {
+            Vec::new()
+        } else {
+            psio::from_pssz(&root.raw_retval).map_err(|e| format!("{e:?}"))?
+        };
+        let ret = if results.is_empty() {
+            Vec::new()
+        } else {
+            results.swap_remove(0)
+        };
+        (self.decode)(&ret).map_err(|e| format!("{e:?}"))
+    }
+}
+
+pub struct PushedNothing {
+    pub trace: TransactionTrace,
+}
+
+impl Pusher<'_> {
+    fn push<Args: psio::interface::Method>(
+        &self,
+        method: MethodNumber,
+        args: Args,
+    ) -> TransactionTrace {
+        if !self.held {
+            // The tester's own pusher: a block after the push, unless the
+            // chain was told to start none.
+            let own = ChainPusher {
+                chain: self.chain,
+                sender: self.sender,
+                service: self.service,
+            };
+            return own.call_returns_nothing(method, args).trace;
+        }
+        let mut trx = Transaction {
+            tapos: Default::default(),
+            actions: vec![Action {
+                sender: self.sender,
+                service: self.service,
+                method,
+                rawData: psio::to_pssz(&args).into(),
+            }],
+            claims: vec![],
+        };
+        let sequence = self.chain.next_sequence(self.sender);
+        self.chain.fill_tapos_sequenced(&mut trx, sequence);
+        self.chain.push(&SignedTransaction {
+            transaction: psio::pssz::Nested::new(&trx).unwrap(),
+            proofs: Default::default(),
+            subjectiveData: None,
+        })
+    }
+}
+
+impl Caller for Pusher<'_> {
+    type ReturnsNothing = PushedNothing;
+    type ReturnType<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> =
+        Pushed<T>;
+
+    fn call_returns_nothing<Args: psio::interface::Method>(
+        &self,
+        method: MethodNumber,
+        args: Args,
+    ) -> PushedNothing {
+        PushedNothing {
+            trace: self.push(method, args),
+        }
+    }
+
+    fn call<
+        Ret: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>,
+        Args: psio::interface::Method<Result = Ret>,
+    >(
+        &self,
+        method: MethodNumber,
+        args: Args,
+    ) -> Pushed<Ret> {
+        Pushed {
+            trace: self.push(method, args),
+            decode: Args::result_from_pssz,
+        }
+    }
+}
+
 pub struct Bench {
+    /// No block is started after an action of `ex` ([`Pusher`]): the
+    /// driver of the vector starts them, one per vector second.
+    pub held: bool,
     pub chain: Chain,
     pub issuer: AccountNumber,
     pub accounts: Vec<AccountNumber>,
     /// Every token the bench made or a market made, for the audit.
     pub tokens: Vec<u32>,
+    /// The time the tester's trace states for the last action of `ex`
+    /// pushed (its first action trace's `total_time`), in nanoseconds.
+    pub last_ns: i64,
 }
 
 impl Bench {
@@ -166,11 +288,35 @@ impl Bench {
         let issuer = acct(issuer);
         chain.new_account(issuer).unwrap();
         Bench {
+            held: false,
             chain,
             issuer,
             accounts: Vec::new(),
             tokens: Vec::new(),
+            last_ns: 0,
         }
+    }
+
+    /// `ex`'s actions, pushed by `sender`.
+    pub fn ex(&self, sender: AccountNumber) -> crate::service::Actions<Pusher<'_>> {
+        crate::Wrapper::with_caller(Pusher {
+            chain: &self.chain,
+            sender,
+            service: EX,
+            held: self.held,
+        })
+    }
+
+    /// The token service's actions pushed by `sender`, for a READ of its
+    /// rows: held, the read starts no block either, so reading does not
+    /// end the block the steps are of.
+    fn asks(&self, sender: AccountNumber) -> tokens::Actions<Pusher<'_>> {
+        tokens::Wrapper::with_caller(Pusher {
+            chain: &self.chain,
+            sender,
+            service: TOKENS,
+            held: self.held,
+        })
     }
 
     /// The account of this name, made if it is new. (An account is its
@@ -329,7 +475,7 @@ impl Bench {
 
     /// What a row holds, asked as one of its parties.
     pub fn at(&self, token: u32, address: Address) -> u64 {
-        tokens::Wrapper::push_from(&self.chain, address.trustee)
+        self.asks(address.trustee)
             .getEscrow(token, address)
             .get()
             .unwrap()
@@ -338,7 +484,7 @@ impl Bench {
     }
     /// The terms a row is on.
     pub fn terms(&self, token: u32, address: Address) -> u8 {
-        tokens::Wrapper::push_from(&self.chain, address.trustee)
+        self.asks(address.trustee)
             .getEscrow(token, address)
             .get()
             .unwrap()
@@ -349,36 +495,45 @@ impl Bench {
         self.at(token, spot(EX, account))
     }
     pub fn wallet(&self, account: AccountNumber, token: u32) -> u64 {
-        tokens::Wrapper::push_from(&self.chain, account)
+        self.asks(account)
             .getBalance(token, account)
             .get()
             .map(|q| q.value)
             .unwrap_or(0)
     }
 
-    fn done(&mut self, trace: TransactionTrace, result: Value) -> Done {
+    pub fn done(&mut self, trace: TransactionTrace, result: Value) -> Done {
+        self.last_ns = trace
+            .action_traces
+            .first()
+            .map_or(0, |a| a.total_time.ticks());
         let refused = refusal(&trace);
         let mut sent = Vec::new();
         if refused.is_none() {
             collect(&trace.action_traces, &mut sent);
         }
-        let events = super::events::taken(&self.chain);
-        // (The pusher starts a new block after every push, reads too.)
+        // (The pusher starts a new block after every push, reads too. Held,
+        // it starts none: the events of a block are read when it is over.)
+        let all = super::events::taken(&self.chain);
+        let events = super::events::stage1(&all);
+        let more = all.into_iter().filter(|e| !events.contains(e)).collect();
         Done {
             refused,
             result,
             sent,
             events,
+            more,
         }
     }
 
     pub fn open(&self, sender: AccountNumber, token: u32) -> Done {
-        let r = crate::Wrapper::push_from(&self.chain, sender).open(token);
+        let r = self.ex(sender).open(token);
         Done {
             refused: refusal(&r.trace),
             result: Value::Null,
             sent: Vec::new(),
-            events: super::events::taken(&self.chain),
+            events: super::events::stage1(&super::events::taken(&self.chain)),
+            more: Vec::new(),
         }
     }
 
@@ -391,12 +546,40 @@ impl Bench {
         quote_amount: u64,
         fee_ppm: u32,
     ) -> Done {
-        let r = crate::Wrapper::push_from(&self.chain, sender).createMarket(
+        self.create_market_named(
+            sender,
             base,
             quote,
             base_amount,
             quote_amount,
             fee_ppm,
+            None,
+            None,
+        )
+    }
+
+    /// `createMarket` with the two names (none: the argument is none).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_market_named(
+        &mut self,
+        sender: AccountNumber,
+        base: u32,
+        quote: u32,
+        base_amount: u64,
+        quote_amount: u64,
+        fee_ppm: u32,
+        base_name: Option<&str>,
+        quote_name: Option<&str>,
+    ) -> Done {
+        let name = |n: Option<&str>| n.map(|n| psio::pssz::BoundedString(n.to_string()));
+        let r = self.ex(sender).createMarket(
+            base,
+            quote,
+            base_amount,
+            quote_amount,
+            fee_ppm,
+            name(base_name),
+            name(quote_name),
         );
         let result = r.get().map(|id| json!(id)).unwrap_or(Value::Null);
         if r.trace.error_text().is_none() {
@@ -404,6 +587,56 @@ impl Bench {
             self.tokens.push(share);
         }
         self.done(r.trace, result)
+    }
+
+    /// A `createMarket` whose name is longer than its type's bound: it
+    /// CANNOT BE PACKED, which is shown here (the packing refuses the
+    /// arguments), and nothing is pushed. Answered as the refusal the
+    /// vectors call `bad name`.
+    pub fn unpackable(&mut self, names: [Option<&str>; 2]) -> Done {
+        let name = |n: Option<&str>| n.map(|n| psio::pssz::BoundedString(n.to_string()));
+        let args: (u32, u32, u64, u64, u32, crate::Name, crate::Name) =
+            (1, 2, 1, 1, 0, name(names[0]), name(names[1]));
+        let refusal = psio::try_to_pssz(&args).expect_err("a name over the bound was packed");
+        assert!(
+            refusal.to_string().contains("BoundedString overflow"),
+            "{refusal}"
+        );
+        Done {
+            refused: Some("bad name".into()),
+            result: Value::Null,
+            sent: Vec::new(),
+            events: Vec::new(),
+            more: Vec::new(),
+        }
+    }
+
+    /// `createMarket` WITH THE FIVE ARGUMENTS ALONE in its body (the two
+    /// names are optional and last), in one transaction made by hand.
+    pub fn create_market_five(
+        &mut self,
+        sender: AccountNumber,
+        (base, quote, base_amount, quote_amount, fee_ppm): (u32, u32, u64, u64, u32),
+    ) -> (Vec<u8>, Option<String>) {
+        let body = psio::to_pssz(&(base, quote, base_amount, quote_amount, fee_ppm));
+        let mut trx = Transaction {
+            tapos: Default::default(),
+            actions: vec![Action {
+                sender,
+                service: EX,
+                method: MethodNumber::from("createMarket"),
+                rawData: body.clone().into(),
+            }],
+            claims: vec![],
+        };
+        let sequence = self.chain.next_sequence(sender);
+        self.chain.fill_tapos_sequenced(&mut trx, sequence);
+        let trace = self.chain.push(&SignedTransaction {
+            transaction: psio::pssz::Nested::new(&trx).unwrap(),
+            proofs: Default::default(),
+            subjectiveData: None,
+        });
+        (body, refusal(&trace))
     }
 
     pub fn enter_pool(
@@ -414,8 +647,7 @@ impl Bench {
         quote: u64,
         at_least: u64,
     ) -> Done {
-        let r =
-            crate::Wrapper::push_from(&self.chain, sender).enterPool(market, base, quote, at_least);
+        let r = self.ex(sender).enterPool(market, base, quote, at_least);
         let result = r.get().map(|e| enter_json(&e)).unwrap_or(Value::Null);
         self.done(r.trace, result)
     }
@@ -430,7 +662,8 @@ impl Bench {
         amount: u64,
         at_most: u64,
     ) -> Done {
-        let r = crate::Wrapper::push_from(&self.chain, sender)
+        let r = self
+            .ex(sender)
             .enterInProportion(market, token, amount, at_most);
         let result = r.get().map(|e| enter_json(&e)).unwrap_or(Value::Null);
         self.done(r.trace, result)
@@ -445,7 +678,7 @@ impl Bench {
         token: u32,
         amount: u64,
     ) -> Done {
-        let r = crate::Wrapper::push_from(&self.chain, sender).inProportion(market, token, amount);
+        let r = self.ex(sender).inProportion(market, token, amount);
         let result = r.get().map(|other| json!(other)).unwrap_or(Value::Null);
         self.done(r.trace, result)
     }
@@ -485,15 +718,15 @@ impl Bench {
         shares: u64,
         at_least: Pair,
     ) -> Done {
-        let r = crate::Wrapper::push_from(&self.chain, sender).exitPool(market, shares, at_least);
+        let r = self.ex(sender).exitPool(market, shares, at_least);
         self.done(r.trace, Value::Null)
     }
 
     pub fn place_limit(&mut self, sender: AccountNumber, order: OrderInput) -> Done {
-        let r = crate::Wrapper::push_from(&self.chain, sender).placeLimit(order);
+        let r = self.ex(sender).placeLimit(order);
         let result = r
             .get()
-            .map(|p: PlaceResult| json!({ "order": p.order, "base": p.base, "quote": p.quote, "fee": p.fee, "restsAt": p.restsAt.map(|g| json!({ "m": g.m, "x": g.x })), "rested": p.rested, "returned": p.returned }))
+            .map(|p: PlaceResult| json!({ "order": p.order, "base": p.base, "quote": p.quote, "fee": p.fee, "restsAt": p.restsAt.map(|g| json!({ "m": g.m, "x": g.x })), "rested": p.rested, "returned": p.returned, "borrowed": p.borrowed, "repaid": p.repaid }))
             .unwrap_or(Value::Null);
         self.done(r.trace, result)
     }
@@ -521,12 +754,12 @@ impl Bench {
     }
 
     pub fn cancel(&mut self, sender: AccountNumber, order: u64) -> Done {
-        let r = crate::Wrapper::push_from(&self.chain, sender).cancel(order);
+        let r = self.ex(sender).cancel(order);
         self.done(r.trace, Value::Null)
     }
 
     pub fn cancel_all(&mut self, sender: AccountNumber, market: u32) -> Done {
-        let r = crate::Wrapper::push_from(&self.chain, sender).cancelAll(market);
+        let r = self.ex(sender).cancelAll(market);
         let result = r
             .get()
             .map(|c| json!({ "cancelled": c.cancelled, "more": c.more }))
@@ -535,7 +768,7 @@ impl Bench {
     }
 
     pub fn claim(&mut self, sender: AccountNumber, order: u64) -> Done {
-        let r = crate::Wrapper::push_from(&self.chain, sender).claim(order);
+        let r = self.ex(sender).claim(order);
         self.done(r.trace, Value::Null)
     }
 
@@ -549,19 +782,105 @@ impl Bench {
         worst: Ratio,
         at_least: u64,
     ) -> Done {
-        let r = crate::Wrapper::push_from(&self.chain, sender)
+        let r = self
+            .ex(sender)
             .take(market, mode, side, amount, worst, at_least);
-        let result = r.get().map(|t: TakeResult| json!({ "base": t.base, "quote": t.quote, "fee": t.fee, "levels": t.levels })).unwrap_or(Value::Null);
+        let result = r
+            .get()
+            .map(|t: TakeResult| {
+                json!({
+                    "base": t.base,
+                    "quote": t.quote,
+                    "fee": t.fee,
+                    "levels": t.levels,
+                    "stopped": t.stopped,
+                    "surcharge": t.surcharge,
+                    "borrowed": t.borrowed,
+                    "repaid": t.repaid,
+                })
+            })
+            .unwrap_or(Value::Null);
         self.done(r.trace, result)
     }
 
     pub fn set_max_levels(&mut self, sender: AccountNumber, n: u32) -> Done {
-        let r = crate::Wrapper::push_from(&self.chain, sender).setMaxLevels(n);
+        let r = self.ex(sender).setMaxLevels(n);
         self.done(r.trace, Value::Null)
     }
 
+    pub fn poke(&mut self, sender: AccountNumber, market: u32) -> Done {
+        let r = self.ex(sender).poke(market);
+        self.done(r.trace, Value::Null)
+    }
+
+    pub fn set_open(&mut self, sender: AccountNumber, bits: u32) -> Done {
+        let r = self.ex(sender).setOpen(bits);
+        self.done(r.trace, Value::Null)
+    }
+
+    pub fn set_params(
+        &mut self,
+        sender: AccountNumber,
+        market: u32,
+        params: crate::MarginParams,
+    ) -> Done {
+        let r = self.ex(sender).setParams(market, params);
+        self.done(r.trace, Value::Null)
+    }
+
+    /// A market's clock row, as it lies.
+    pub fn clock(&self, market: u32) -> Option<ClockRow> {
+        self.chain
+            .open::<ClockRow, ClockTable>()
+            .get_index_pk()
+            .get(&market)
+    }
+
+    /// A market's surcharge pots: (base, quote), nothing where no row lies.
+    pub fn pots(&self, market: u32) -> (u64, u64) {
+        self.chain
+            .open::<SurchargeRow, SurchargeTable>()
+            .get_index_pk()
+            .get(&market)
+            .map_or((0, 0), |r| (r.base, r.quote))
+    }
+
+    /// The kind an order's row keeps (a margin order's: its own and 2).
+    pub fn order_kind(&self, id: u64) -> Option<u8> {
+        self.chain
+            .open::<OrderRow, OrderTable>()
+            .get_index_pk()
+            .get(&id)
+            .map(|o| o.kind)
+    }
+
+    /// A token's debt in a market: its row, as it lies.
+    pub fn debt(&self, market: u32, token: u32) -> Option<DebtRow> {
+        self.chain
+            .open::<DebtRow, DebtTable>()
+            .get_index_pk()
+            .get(&(market, token))
+    }
+
+    /// A market's figures: its row, as it lies.
+    pub fn params(&self, market: u32) -> Option<crate::MarginParams> {
+        self.chain
+            .open::<ParamsRow, ParamsTable>()
+            .get_index_pk()
+            .get(&market)
+            .map(|r| r.params)
+    }
+
+    /// The protections' one row (none: nobody has set anything).
+    pub fn config2(&self) -> Option<Config2Row> {
+        self.chain
+            .open::<Config2Row, Config2Table>()
+            .get_index_pk()
+            .get(&())
+    }
+
     pub fn set_min_take(&mut self, sender: AccountNumber, n: u64) -> Done {
-        let r = crate::Wrapper::push_from(&self.chain, sender).setMinTake(n);
+        let r = self.ex(sender).setMinTake(n);
         self.done(r.trace, Value::Null)
     }
 
@@ -644,17 +963,35 @@ impl Bench {
         let gens = self.gens();
         for m in self.markets() {
             let p = self.pool(m.id);
-            // I1: the pool's rows are reserve plus pot.
+            // I1: the pool's rows are reserve plus fee pot plus surcharge pot.
             let (has_base, has_quote) = (
                 self.at(m.base, pool_row(EX, m.id)),
                 self.at(m.quote, pool_row(EX, m.id)),
             );
-            if has_base != p.x + p.fx || has_quote != p.y + p.fy {
+            let (sx, sy) = self.pots(m.id);
+            // Margin, part 2: less what the row has lent, which is the
+            // debt without the interest charged and the payments' rounding:
+            // `(sd - earned - residual) / 2^32`, a whole number of atoms.
+            let lent = |token: u32| {
+                self.debt(m.id, token).map_or(0, |d| {
+                    let out = d.sd as i128 - d.earned as i128 - d.residual as i128;
+                    if out & ((1 << 32) - 1) != 0 {
+                        panic!(
+                            "market {} token {token}: what is lent is no whole number of atoms",
+                            m.id
+                        );
+                    }
+                    out >> 32
+                })
+            };
+            let says = (
+                (p.x + p.fx + sx) as i128 - lent(m.base),
+                (p.y + p.fy + sy) as i128 - lent(m.quote),
+            );
+            if (has_base as i128, has_quote as i128) != says {
                 faults.push(format!(
                     "I1 market {}: POOL holds ({has_base}, {has_quote}), the figures say ({}, {})",
-                    m.id,
-                    p.x + p.fx,
-                    p.y + p.fy
+                    m.id, says.0, says.1
                 ));
             }
             // I3: PAID holds what is unclaimed, which is the sum of `due`.
@@ -674,7 +1011,8 @@ impl Bench {
                 faults.push(format!("I3 market {}: PAID holds {paid:?}, unclaimed ({}, {}), the generations' due {summed:?}", m.id, p.unclaimed_base, p.unclaimed_quote));
             }
             // I5: the share token's supply is T. I4: ISSUER holds nothing.
-            let share = tokens::Wrapper::push_from(&self.chain, EX)
+            let share = self
+                .asks(EX)
                 .getToken(m.share_token)
                 .get()
                 .unwrap()
@@ -687,7 +1025,8 @@ impl Bench {
                     p.t
                 ));
             }
-            let own = tokens::Wrapper::push_from(&self.chain, EX)
+            let own = self
+                .asks(EX)
                 .getBalance(m.share_token, EX)
                 .get()
                 .map(|q| q.value)

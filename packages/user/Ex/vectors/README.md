@@ -6,6 +6,18 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-21 (second): TWO NEW FILES in `stage2/`, no other file moved. `margin-order-fetches`:
+  what a loan that RESTS will fetch at its order's price is rounded DOWN, on each side (bob's
+  ask of 5,000,001 base at 100.875: cost 504,375,100; carol's bid for 1,000,001 base at 99.125,
+  which offers 99,125,100 quote: cost 1,000,001), and a margin order that trades AND rests
+  splits its loan with the row's own funds trading first (dave, 100,000,000 quote of his own,
+  bids for 6,000,001 base at 100.5: 150,009,230 of his loan trade, 352,688,469 rest, cost
+  5,003,772). `margin-lent-out`: the pool's row cannot pay what it has lent. With half the
+  pool's base lent to a resting ask, a loan of ONE ATOM more than the row holds is `pool is lent
+  out`; a loan of what the row holds is refused by its own test, `under the opening margin`.
+  Planted faults of the family `margin`: `MgRestAskFetchedUp`, `MgRestBidFetchedUp`,
+  `MgSplitLoanFirst`, `MgSplitAllRests`, `MgLentOutUnsaid`. A driver that lists the margin
+  files by name has eleven now.
 - 2026-12-21: AN ORDER'S `kind` IS THE KIND AS PLACED, ITS `mode` IS SAID APART (found by the
   service's builder). The final `me.orders` answer named an order's kind from the number its row
   keeps, and a margin order's row keeps the kind as placed plus 2: a margin order placed STANDARD

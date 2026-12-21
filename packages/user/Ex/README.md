@@ -207,9 +207,12 @@ the token service's words).
 
 - STAGE 2: margin and lending. The service refuses them (`margin not
   open`, `bad kind`); the page keeps them, and stops, behind its `stage2`
-  switch, which is off. `enterInProportion` (rule 4c) is built without
-  what stage 2 puts before its figure, the action's own clock step and
-  its covers: today nothing runs between its start and the figure.
+  switch, which is off. BUILT of the margin stage: part 1, a market's
+  price clock and the trade protections that stand on it (the speed
+  limit, the surcharge and its pot, the hand-over that knows the fee, the
+  grid by distance from the average), behind bit 2 of `open` (`setOpen`);
+  with the bit closed every action answers as before. `enterInProportion`
+  (rule 4c) makes the action's clock step before its figure.
 - THE PERSON'S DEPOSITS AND WITHDRAWALS ON A CHAIN READ EMPTY TODAY (OPEN,
   with the owner; 2026-12-19): `r-ex` asks the token service for the
   pair's transfers

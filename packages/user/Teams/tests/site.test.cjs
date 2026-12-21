@@ -47,7 +47,7 @@ test("the document says host-only, and every file it names is in the site", () =
     for (const name of own) assert.ok(existsSync(at("site", name)), name);
     // The order the page needs: the decisions, then the layer that acts on them, then the page.
     const scripts = [...html.matchAll(/<script[^>]* src="(js\/[^"]+)"/g)].map((m) => m[1]);
-    assert.deepEqual(scripts, ["js/typed.js", "js/ways.js", "js/data.js", "js/app.js"]);
+    assert.deepEqual(scripts, ["js/typed.js", "js/ways.js", "js/rows.js", "js/data.js", "js/app.js"]);
 });
 
 test("no field of the page says a word a password manager reads as a sign-in's", () => {
