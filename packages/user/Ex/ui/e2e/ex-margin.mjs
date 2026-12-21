@@ -40,9 +40,10 @@
 //   - "max": IN SPOT, MAX IS AN AMOUNT THE ORDER BUTTON TAKES, where the exchange charges over the fee (a purchase in
 //     the market of a forced cover): the button is on after the press, and "You pay" is no more than what is held and
 //     nearly all of it;
-//   - "closed": THE CLOSE'S WORD WITH THE ANSWERS IN THE ORDER A NODE SAYS THEM (the account again as it stands at the
-//     press, the receipt, and what the close changed after it): Close, All, of a long and of a short ends with
-//     "Position closed" and no row in the pane; Close 50% says "Position reduced" and nothing after it;
+//   - "closed": A CLOSE SAYS ONE WORD, WITH THE ANSWERS IN THE ORDER A NODE SAYS THEM (the account again as it stands at
+//     the press, the receipt with its block, and what the close changed after it): Close, All, of a long and of a
+//     short says "Position closed" and nothing before it, with no row in the pane; Close 50% says "Position reduced"
+//     and nothing else; where the receipt names no block, All says what the order did and never "Position closed";
 //   - the strip is the same one row in Margin as in Spot;
 //   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
 //     is open, each form leads to the other, and a market whose margin is not open offers no switch;
@@ -544,19 +545,26 @@ for (const engine of ENGINES) {
             ok(taken && num(read.pays) <= num(read.held) && num(read.pays) >= num(read.held) * 0.99, "Max in Spot, where the exchange charges over the fee: the order button does not take the amount, or it is not nearly all that is held", read);
             await page.close();
         }
-        // ---- "closed": THE CLOSE'S WORD, WITH THE ANSWERS IN THE ORDER A NODE SAYS THEM (the mock's `answers=late`: at the
-        // press the account is said again as it stands, then the receipt comes, and what the close changed is said
-        // after it). Close, All, of a long and of a short: the last word the page says is "Position closed", and the
-        // pane has no row then. Close 50%: once the row says the smaller position, "Position reduced" is all that was
-        // said. (Every word said at the page's foot is kept in order, from before the press.)
+        // ---- "closed": A CLOSE SAYS ONE WORD, WITH THE ANSWERS IN THE ORDER A NODE SAYS THEM (the mock's `answers=late`: at
+        // the press the account is said again as it stands, then the receipt comes, naming its block, and what the
+        // close changed is said after it). Close, All, of a long and of a short: "Position closed" is all the page says,
+        // and the pane has no row then. Close 50%: "Position reduced" is all it says, once the row says the smaller
+        // position. A RECEIPT THAT NAMES NO BLOCK (`receipt=noblock`), in a node's order and in the mock's own: All says
+        // what the order did, with its figure, and never "Position closed". (Every word shown at the page's foot is
+        // kept in order from before the press, an empty one too.)
         if (part("closed") && !keptOnly) {
             const play = async (query, of) => {
-                const page = await fresh(`${query}&answers=late&atab=positions`, { tab: "account" });
+                const page = await fresh(`${query}&atab=positions`, { tab: "account" });
                 await page.waitForSelector("#positions [data-close]");
                 const { size, again } = await page.evaluate(() => {
                     const words = (window.walkWords = []);
-                    new MutationObserver(() => { const word = document.querySelector("#toast")?.textContent; if (word && word !== words.at(-1)) words.push(word); }).observe(document.body, { childList: true, subtree: true, characterData: true }); // prettier-ignore
-                    // (the walk's premise: this mock says its answers again at a press. One that names no order of hers changes nothing.)
+                    let shown = null;
+                    new MutationObserver(() => {
+                        const foot = document.querySelector("#toast");
+                        if (foot && (foot !== shown || foot.textContent !== words.at(-1))) words.push(foot.textContent);
+                        shown = foot;
+                    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+                    // (the walk's premise: whether this mock says its answers again at a press. One that names no order of hers changes nothing.)
                     let said = 0;
                     const stop = globalThis.exMock.stamp(() => said++), before = said; // prettier-ignore
                     void globalThis.exMock.cancel_stop("none");
@@ -568,20 +576,24 @@ for (const engine of ENGINES) {
                 if (of) await tap(page, `#dlg #c-part [data-v="${of}"]`);
                 await page.waitForFunction(() => document.querySelector("#dlg #ok") && !document.querySelector("#dlg #ok").disabled && document.querySelector("#c-avg").textContent !== "—");
                 await tap(page, "#dlg #ok");
-                // (until the pane says what the close left: no row, or the row of a smaller position; All: until the word, too)
-                const left = await page.waitForFunction((was) => { const row = document.querySelector("#positions [data-size]"); return row ? row.textContent !== was : !!document.querySelector("#nopos"); }, size, { timeout: 5000 }).then(() => true, () => false); // prettier-ignore
-                const closed = of ? null : await page.waitForFunction(() => window.walkWords.at(-1) === "Position closed", null, { timeout: 5000 }).then(() => true, () => false); // prettier-ignore
+                // (until the pane says what the close left, no row or the row of a smaller position, and a word has been said)
+                const left = await page.waitForFunction((was) => { const row = document.querySelector("#positions [data-size]"); return window.walkWords.length > 0 && (row ? row.textContent !== was : !!document.querySelector("#nopos")); }, size, { timeout: 5000 }).then(() => true, () => false); // prettier-ignore
                 const read = await page.evaluate(() => ({ words: window.walkWords, rows: document.querySelectorAll("#positions .pm").length, none: !!document.querySelector("#nopos"), sheet: !!document.querySelector("#dlg") }));
                 await page.close();
-                return { size, again, left, closed, ...read };
+                return { size, again, left, ...read };
             };
+            const one = (end, word) => end.words.length === 1 && (typeof word === "string" ? end.words[0] === word : word.test(end.words[0]));
             for (const state of ["long", "short"]) {
-                const end = await play(`margin=${state}`, null);
+                const end = await play(`margin=${state}&answers=late`, null);
                 ok(!!end.size && end.again === 1, `Close, All, of a ${state}, with the answers in a node's order: the walk's premise, a position and a mock that says its answers again at a press`, end);
-                ok(end.left && end.closed && end.words.at(-1) === "Position closed" && end.rows === 0 && end.none && !end.sheet, `Close, All, of a ${state}, with the answers in a node's order: the page does not end by saying the position is closed, or the pane still has a row`, end);
+                ok(end.left && one(end, "Position closed") && end.rows === 0 && end.none && !end.sheet, `Close, All, of a ${state}, with the answers in a node's order: "Position closed" is not the one word the page says, or the pane still has a row`, end);
             }
-            const end = await play("margin=long", 50);
-            ok(!!end.size && end.again === 1 && end.left && end.rows === 1 && !end.sheet && JSON.stringify(end.words) === JSON.stringify(["Position reduced"]), "Close 50%, with the answers in a node's order: the page does not say the position is reduced and nothing after it, or the row is gone", end);
+            let end = await play("margin=long&answers=late", 50);
+            ok(!!end.size && end.again === 1 && end.left && end.rows === 1 && !end.sheet && one(end, "Position reduced"), "Close 50%, with the answers in a node's order: \"Position reduced\" is not the one word the page says, or the row is gone", end);
+            for (const order of ["&answers=late", ""]) {
+                end = await play(`margin=long&receipt=noblock${order}`, null);
+                ok(!!end.size && end.again === (order ? 1 : 0) && end.left && one(end, /^Sold [\d,.]+ BTC$/) && end.rows === 0 && end.none && !end.sheet, `Close, All, where the receipt names no block (${order ? "a node's order" : "the mock's own order"}): what the order did is not the one word the page says`, end);
+            }
         }
         if (ONLY) {
             results.push(`done  ${where}: ${checks} checks`);

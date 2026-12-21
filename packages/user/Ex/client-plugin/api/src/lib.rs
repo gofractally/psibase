@@ -92,6 +92,15 @@ pub const EXPIRED: &str = "expired";
 /// `kind`: of a REFUSED intent whose refusal is one of [`refusal`]'s kinds,
 /// that kind (from the service's text; no figures: `quote` and `marginMove`
 /// say those before the press). `None`: applied, or refused otherwise.
+///
+/// `block`: of an APPLIED intent, THE BLOCK ITS ACTION WAS APPLIED IN, as
+/// the host said it of the plugin's own transaction. It is the number the
+/// answers of a live query are stamped with (`Live.block`): the first
+/// answer stamped with it or with a later one is of the chain after the
+/// action, and none stamped before it is. `None`: not applied; an intent
+/// that made no transaction of the plugin's own; or a host that named no
+/// block. It is never the plugin's own reckoning. (A trailing optional,
+/// added later.)
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Receipt {
     pub state: String,
@@ -99,6 +108,7 @@ pub struct Receipt {
     pub refused: Option<String>,
     pub more: Option<bool>,
     pub kind: Option<String>,
+    pub block: Option<u32>,
 }
 
 impl Receipt {

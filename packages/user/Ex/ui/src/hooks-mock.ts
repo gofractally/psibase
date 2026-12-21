@@ -38,6 +38,7 @@
 //                                                 "plain", is no kind)
 //   ?answers=late                                 the order in which a node says its answers: every open query again
 //                                                 as it stands at a press, and what the press changed after its receipt
+//   ?receipt=noblock                              the receipts name no block (a host that says none)
 //   ?market=1..  ?tab=chart|book|trades|order|account  ?view=price|depth|pool|rate
 import type { Scheme, Undecided } from "./hooks";
 import { MARGIN_SHOWS, type MarginShow, type Show, makeDummy, pace } from "./hooks-dummy";
@@ -68,6 +69,7 @@ export const hooks = makeDummy({
     fail: failing(query.get("fail")),
     ...(query.get("unread") ? { unread: `${query.get("unread")}: request 41 of alice42 at node-7` } : {}),
     ...(query.get("answers") === "late" ? { answers: "late" as const } : {}),
+    ...(query.get("receipt") === "noblock" ? { receipt: "noblock" as const } : {}),
 });
 // (For the walk: how often an older page of history was asked for.)
 (globalThis as { exMock?: unknown }).exMock = hooks;

@@ -18,10 +18,11 @@ export type Page = {
     /** A word at the foot of the page. */
     toast(text: string): void;
     /**
-     * Sends an intent; says `done` when it is applied (the words, or the words for that receipt), or the page's words
-     * for the failure (`said`). Resolves to what was said of the failure, or null.
+     * Sends an intent; says `done` when it is applied (the words, or the words for that receipt; null: nothing is
+     * said now, the caller says its word later by `toast`), or the page's words for the failure (`said`). Resolves to
+     * what was said of the failure, or null.
      */
-    act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string)): Promise<Said | null>;
+    act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string | null)): Promise<Said | null>;
     /** The wallet is asked to let this app read the balances: `act`, which says "Wallet shown". */
     read(): Promise<Said | null>;
     /** The market shown is changed. */

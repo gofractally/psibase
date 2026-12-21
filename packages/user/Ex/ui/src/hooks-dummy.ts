@@ -95,6 +95,11 @@ export type DummyOptions = {
      * what a press changed is said before its receipt, and nothing is said at the press.
      */
     answers?: "late";
+    /**
+     * "noblock": the receipts name no block (a host that says none). Absent: the receipt of an applied press names the
+     * block it was applied in, the number the answers are stamped with (every answer here is stamped).
+     */
+    receipt?: "noblock";
 };
 export type Dummy = ExHooks & {
     /**
@@ -722,8 +727,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
 
     // -------------------------------------------------------- live queries
     const subs = new Set<{ parts: Part[]; run: () => void }>();
+    // (EVERY ANSWER IS STAMPED, as the plugin's are: the block as it stands when the answer is said, and whether the node is followed)
     const open = <T,>(parts: Part[], compute: () => T): Live<T> => (handler) => {
-        const sub = { parts, run: () => handler(compute()) };
+        const sub = { parts, run: () => handler(compute(), { block, live }) };
         subs.add(sub);
         sub.run();
         return () => void subs.delete(sub);
@@ -766,11 +772,13 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                 const said = user ? apply() || null : "not signed in";
                 const refused = typeof said === "string" ? said : null;
                 if (!refused) block++;
+                const applied = block;
                 const moved: Part[] = [...parts, "STAMP", "HISTORY", ...(refused ? [] : again())];
                 if (!late) changed(...moved);
                 // (the person's own trade moves the pool as anybody's does: a stop is checked at every change of it)
                 if (!refused) checkStops();
-                done(refused ? { state: "REFUSED", id: null, refused } : { state: "APPLIED", id: "tx" + nextTx++, refused: null, ...(typeof said === "object" ? said : null) });
+                // (the receipt names the block the press was applied in: what it changed is in no answer stamped before it)
+                done(refused ? { state: "REFUSED", id: null, refused } : { state: "APPLIED", id: "tx" + nextTx++, refused: null, ...(options.receipt === "noblock" ? null : { block: applied }), ...(typeof said === "object" ? said : null) });
                 if (late) later(LATE_MS, () => changed(...moved));
             });
         });

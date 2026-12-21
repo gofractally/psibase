@@ -689,7 +689,7 @@ export function MarginSheets({ sheet, close, balances }: { sheet: MarginSheet | 
  * its button is off and the reason stands in the sheet's message line (`why`); what a press was answered with stands
  * there before it, until something in the sheet is changed.
  */
-function Frame(props: { title: ReactNode; ok: string; /** What is said of a press that was applied (a function: worked out at the receipt). */ done: string | (() => string); why?: Answered | null; disabled?: boolean; close: () => void; send: () => Promise<Receipt> | null; children: ReactNode }) {
+function Frame(props: { title: ReactNode; ok: string; /** What is said of a press that was applied (a function: worked out at the receipt, of the receipt; null: nothing is said yet). */ done: string | ((applied: Receipt) => string | null); why?: Answered | null; disabled?: boolean; close: () => void; send: () => Promise<Receipt> | null; children: ReactNode }) {
     const page = usePage();
     const ref = useRef<HTMLDialogElement>(null);
     const [msg, setMsg] = useState<Answered>("");
@@ -750,57 +750,62 @@ const interestUntilLanded = (owes: Owes, now: Time): Quantity => {
     return (owes.interest_day * BigInt(span) + 86_399n) / 86_400n + 1n;
 };
 /**
- * "POSITION CLOSED" IS SAID OF THE CLOSE'S OWN ANSWER, never of what an order was expected to do and never of the
- * reading the page happens to hold at the receipt. THE CLOSE'S OWN ANSWER is the first one of the account, after the
- * press, in which it HOLDS LESS OF WHAT THE ORDER HANDS OVER than at the press (a long's base token, a short's quote
- * token: an applied close always takes that out of the account), or OWES NOTHING. The plugin says an answer again as
- * it stands (at a press, at every block, with a block's interest more): one in which the account is as it stood at the
- * press is not the close's, before the receipt or after it, and is passed over.
- * Nothing owed in it: "Position closed", with the receipt where the answer has come by then, and when it comes where
- * the receipt came first (the sheet is gone by then, and this still hears that one answer). A loan stands in it: what
- * the order did, which the receipt says, and no more (what a later answer says is the Positions pane's to show).
- * NOT LIVE (the plugin's word of its source): nothing is waited for; the receipt says what the order did.
- * NOT EXACT where something else moved that token of the account in a block between the press and the close's own (a
- * press on another device, a forced cover in part, a waiting order's fill): that block's answer is taken for the
- * close's, or the close's is passed over. The receipt says no block to hold an answer's block against.
+ * A CLOSE SAYS ONE WORD, AND SAYS IT OF THE CLOSE'S OWN ANSWER, never of what an order was expected to do and never of
+ * the answer the page happens to hold at the receipt. THE CLOSE'S OWN ANSWER is the first one of the account STAMPED
+ * WITH THE RECEIPT'S BLOCK OR A LATER ONE: the receipt names the block the order was applied in, no answer stamped
+ * before that block shows the account after it, and the first stamped with it or later does, whole (the plugin's
+ * rule). The plugin says an answer again as it stands, at a press and at every block, so answers come on both sides
+ * of the receipt: of those since the press, the first of each block is kept until the receipt names its block.
+ * Nothing owed in the close's answer: "Position closed". A loan stands in it, or it has no row of the account: what
+ * the order did. With the receipt where the answer has come by then; where it has not, NOTHING IS SAID AT THE RECEIPT
+ * and the word is said when the answer comes (the sheet is gone by then, and this still hears that one answer). What
+ * a later answer says is the Positions pane's to show.
+ * THE RECEIPT NAMES NO BLOCK (a host that says none): nothing is claimed of the position from a guess. What the order
+ * did is said at the receipt, and never "Position closed" for that press.
+ * NOT LIVE (the plugin's word of its source, with every answer): nothing is waited for: what the order did, at the receipt.
  */
 function useClosed(id: MarketId) {
     const page = usePage();
-    const heard = useRef<{ from: { of: "base" | "quote"; held: Quantity } | null; news: Position | "none" | null; waits: boolean; live: boolean }>({ from: null, news: null, waits: false, live: true });
+    // `since`: of the answers since the press, the first of each block: its block, and whether the account owes nothing in
+    // it (null: no row of the account); null: no press is on its way. `waits`: the receipt's block and what the order
+    // did, while the close's answer is waited for. `live`: the newest answer's word.
+    const heard = useRef<{ since: { block: number; clear: boolean | null }[] | null; waits: { block: number; did: string } | null; live: boolean }>({ since: null, waits: null, live: true });
     useEffect(() => {
         const h = heard.current;
         if (!page.user) return;
-        let gone = false;
-        const stops: (() => void)[] = [];
-        const end = () => stops.forEach((stop) => stop());
-        stops.push(page.hooks.stamp((stamp) => void (h.live = stamp.live)));
-        stops.push(
-            page.hooks.positions(id)((list) => {
-                const account = list.find((p) => p.market === id);
-                // (no press is waited on, or its answer has come; the account as it stood at the press)
-                if (!h.from || h.news || (account?.owes && account.held[h.from.of] >= h.from.held)) return;
-                h.news = account ?? "none";
-                if (!h.waits) return;
-                h.waits = false;
-                if (account && !account.owes) page.toast("Position closed");
-                if (gone) end();
-            }),
-        );
+        let gone = false, stop: (() => void) | null = null; // prettier-ignore
+        stop = page.hooks.positions(id)((list, stamp) => {
+            // (an answer that says no block cannot be held against the receipt's)
+            if (!stamp) return;
+            h.live = stamp.live;
+            const account = list.find((p) => p.market === id), clear = account ? !account.owes : null; // prettier-ignore
+            if (!h.waits) return void (h.since && (h.since.at(-1)?.block ?? -1) < stamp.block && h.since.push({ block: stamp.block, clear }));
+            if (stamp.block < h.waits.block) return;
+            page.toast(clear ? "Position closed" : h.waits.did);
+            h.waits = null;
+            if (gone) stop?.();
+        });
         return () => {
             gone = true;
-            if (!h.waits) end();
+            if (!h.waits) stop?.();
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [id, page.user]);
     return {
-        /** At the press: what the account holds of what the order hands over; answers from here on are held against it. */
-        pressed: (of: "base" | "quote", held: Quantity) => void Object.assign(heard.current, { from: { of, held }, news: null, waits: false }),
-        /** At the receipt: "Position closed" where the close's answer has come and says so; else `did`, what the order did. */
-        said: (did: string) => {
-            const h = heard.current;
-            if (h.news) return h.news !== "none" && !h.news.owes ? "Position closed" : did;
-            h.waits = h.live;
-            return did;
+        /** At the press: the answers from here on are kept for the receipt. */
+        pressed: () => void Object.assign(heard.current, { since: [], waits: null }),
+        /**
+         * At the receipt, which names `block` (null: none). The word to say now: "Position closed" where the close's
+         * answer has come and says so; `did`, what the order did, where it says otherwise, or no block is named, or
+         * nothing is waited for; NULL where the close's answer is waited for: it says the word.
+         */
+        said: (did: string, block: number | null): string | null => {
+            const h = heard.current, own = block === null ? null : (h.since ?? []).find((answer) => answer.block >= block); // prettier-ignore
+            h.since = null;
+            if (own) return own.clear ? "Position closed" : did;
+            if (block === null || !h.live) return did;
+            h.waits = { block, did };
+            return null;
         },
     };
 }
@@ -851,11 +856,11 @@ function CloseSheet({ market: id, close }: { market: MarketId; close: () => void
         if (!order) return null;
         // (the sheet stood open while the reading aged a span: the order is sized anew, and the sheet's figures with it, before anything is sent)
         if (sized(hooks.now()) !== first) return again((n) => n + 1), null;
-        closed.pressed(long ? "base" : "quote", long ? held.base : held.quote);
+        closed.pressed();
         return hooks.take(id, side, order.amount, order.limit, 0n, "MARGIN");
     };
     return (
-        <Frame title={<>Close <Pair m={m} /> {long ? "long" : "short"}</>} ok={of === 100 ? "Close position" : `Close ${of}%`} done={() => closed.said(did)} why={why} disabled={!does} close={close} send={send}>
+        <Frame title={<>Close <Pair m={m} /> {long ? "long" : "short"}</>} ok={of === 100 ? "Close position" : `Close ${of}%`} done={(applied) => closed.said(did, applied.block ?? null)} why={why} disabled={!does} close={close} send={send}>
             <Seg id="c-part" items={[[25, "25%"], [50, "50%"], [75, "75%"], [100, "All"]]} value={of} set={setOf} />
             <div className="sum">
                 <div><span>{long ? "Sells" : "Buys"}</span><b id="c-amount">{q && q.base > 0n ? px.base(q.base) : px.base(order?.amount ?? first)} {b}</b></div>

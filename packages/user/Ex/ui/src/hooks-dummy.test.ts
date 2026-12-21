@@ -63,25 +63,34 @@ describe("the mock-up's margin account", () => {
         ]);
     });
 
-    it("the order a node says its answers in (`answers: \"late\"`): at a press the account is said again as it stands, the receipt comes while it is still said so, and what the press changed is said after the receipt; where nothing is asked for, what the press changed is said before its receipt and nothing is said at the press", async () => {
+    it("the order a node says its answers in (`answers: \"late\"`): at a press the account is said again as it stands, the receipt comes while it is still said so, and what the press changed is said after the receipt; where nothing is asked for, what the press changed is said before its receipt and nothing is said at the press. EVERY ANSWER IS STAMPED AND THE RECEIPT NAMES ITS BLOCK: no answer stamped before it says what the press changed, and the first stamped with it does; `receipt: \"noblock\"`: the receipt names none", async () => {
         const play = async (options: DummyOptions) => {
-            const d = dummy({ margin: "long", ...options }), said: bigint[] = []; // prettier-ignore
-            const stop = d.positions(1)((list) => void said.push(list[0].held.base));
+            const d = dummy({ margin: "long", ...options }), said: [bigint, number | undefined][] = []; // prettier-ignore
+            const stop = d.positions(1)((list, stamp) => void said.push([list[0].held.base, stamp?.block]));
             const sent = d.take(1, "SELL", 1_000_000n, price("1", "SELL"), 0n, "MARGIN");
-            const atPress = [...said];
+            const atPress = said.length;
             const receipt = await sent;
-            const atReceipt = [...said];
-            await vi.waitFor(() => expect(said.at(-1)).not.toBe(said[0]));
+            const atReceipt = said.length;
+            await vi.waitFor(() => expect(said.at(-1)![0]).not.toBe(said[0][0]));
             stop();
-            return { state: receipt.state, held: said[0], atPress, atReceipt, after: said.slice(atReceipt.length) };
+            return { receipt, held: said[0][0], began: said[0][1]!, said, atPress, atReceipt };
         };
         const late = await play({ answers: "late" });
-        expect([late.state, late.atPress, late.atReceipt]).toEqual(["APPLIED", [late.held, late.held], [late.held, late.held]]);
-        expect([late.after.length, late.after[0] < late.held]).toEqual([1, true]);
+        // (at the press: the same account again, under the same block; the receipt names the next block; then the account after)
+        expect([late.receipt.state, late.receipt.block, late.atPress, late.atReceipt]).toEqual(["APPLIED", late.began + 1, 2, 2]);
+        expect(late.said.slice(0, 2)).toEqual([[late.held, late.began], [late.held, late.began]]);
+        expect([late.said.length, late.said[2][0] < late.held, late.said[2][1]]).toEqual([3, true, late.receipt.block]);
         const plain = await play({});
-        expect([plain.state, plain.atPress, plain.atReceipt.length, plain.atReceipt[1] < plain.held, plain.after]).toEqual(["APPLIED", [plain.held], 2, true, []]);
+        expect([plain.receipt.state, plain.receipt.block, plain.atPress, plain.atReceipt, plain.said.length]).toEqual(["APPLIED", plain.began + 1, 1, 2, 2]);
+        expect([plain.said[1][0] < plain.held, plain.said[1][1]]).toEqual([true, plain.receipt.block]);
         // (the two say the same account in the end)
-        expect(late.after[0]).toBe(plain.atReceipt[1]);
+        expect(late.said[2][0]).toBe(plain.said[1][0]);
+        // A HOST THAT NAMES NO BLOCK: the receipt has none; the answers are stamped all the same
+        const none = await play({ receipt: "noblock" });
+        expect([none.receipt.state, "block" in none.receipt, none.said[1][1]]).toEqual(["APPLIED", false, none.began + 1]);
+        // (a refusal names none either)
+        const refused = await dummy({ margin: "long" }).take(1, "SELL", 0n, price("1", "SELL"), 0n, "MARGIN");
+        expect([refused.state, "block" in refused]).toEqual(["REFUSED", false]);
     });
 });
 const spot = async (d: Dummy, token: number) => (await now(d.balances([token])))[0] as Balance;
@@ -259,7 +268,7 @@ describe("cancel all", () => {
         const d = dummy();
         await more(d, 29);
         expect((await ids(d, 1)).length).toBe(32);
-        expect(await d.cancel((await ids(d, 2))[0])).toStrictEqual({ state: "APPLIED", id: expect.any(String), refused: null });
+        expect(await d.cancel((await ids(d, 2))[0])).toStrictEqual({ state: "APPLIED", id: expect.any(String), refused: null, block: expect.any(Number) });
         const all = await d.cancel_all(1);
         expect([all.state, all.more, await ids(d, 1)]).toEqual(["APPLIED", false, []]);
     });

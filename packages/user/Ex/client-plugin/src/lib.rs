@@ -2532,8 +2532,14 @@ async fn submit(actions: Vec<Act>, market: Option<u32>) -> Receipt {
     announce();
     match result {
         Ok(done) => {
-            applied(done.block.as_ref().map(|b| b.number), market).await;
-            Receipt::applied(done.id)
+            // (The block as the host said it, or none: what `applied` reckons where the host named none is
+            // not said to the view.)
+            let block = done.block.as_ref().map(|b| b.number);
+            applied(block, market).await;
+            Receipt {
+                block,
+                ..Receipt::applied(done.id)
+            }
         }
         Err(error) => refusal(&error),
     }
@@ -2683,8 +2689,12 @@ async fn through_wallet(steps: Vec<Step>) -> Result<Receipt> {
     announce();
     Ok(match result {
         Ok(done) => {
-            applied(done.block.as_ref().map(|b| b.number), None).await;
-            Receipt::applied(done.id)
+            let block = done.block.as_ref().map(|b| b.number);
+            applied(block, None).await;
+            Receipt {
+                block,
+                ..Receipt::applied(done.id)
+            }
         }
         Err(error) => refusal(&error),
     })
