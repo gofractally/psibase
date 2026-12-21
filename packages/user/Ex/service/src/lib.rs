@@ -23,6 +23,7 @@ pub mod rules;
 #[cfg(test)]
 #[path = "../../tests/src/mod.rs"]
 mod tests;
+pub mod two;
 
 /// A resting price: `m * 2^x` quote atoms per base atom.
 #[derive(
@@ -223,6 +224,38 @@ pub struct EnterResult {
     pub levels: u32,
 }
 
+/// THE PROTECTIONS' FIGURES of a market (rule 21), and the defaults a new
+/// market takes. The order is the order event 16 carries them in; what the
+/// margin adds comes after these eight.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct MarginParams {
+    /// The speed limit: how far from the average the pool may be moved,
+    /// in millionths of the price. 0: no limit.
+    pub speedPpm: u32,
+    /// Seconds: the window of the slow average.
+    pub slowWindow: u32,
+    pub exitRatePpm: u32,
+    pub exitDay: u32,
+    pub exitGapCap: u32,
+    pub exitGenerationsMax: u32,
+    /// The most a pool leg pays, the market's fee and the surcharge together.
+    pub surchargeCapPpm: u32,
+    /// The least one deviation is, in millionths of the price.
+    pub deviationFloorPpm: u32,
+}
+
 /// The UI events' numbers (`event-wire`) and their data: the pssz record
 /// of the fields in the order `actions.md` section 5 gives.
 pub mod ui {
@@ -237,6 +270,73 @@ pub mod ui {
     /// balance is the token service's to say, and the wallet's plugin says
     /// it live. The number is not given to another event.)
     pub const CONFIG_CHANGED: u8 = 6;
+    /// The protections' events. (9, the surcharge pot, and 10 to 15 are
+    /// not sent by this build; their numbers are kept for them.)
+    pub const CLOCK_CHANGED: u8 = 8;
+    pub const PARAMS_CHANGED: u8 = 16;
+    pub const OPEN_CHANGED: u8 = 17;
+
+    /// 8: a market's clock after the clock step that moved it (and at
+    /// `createMarket`). The whole row: a picture replaces what it holds.
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct ClockChanged {
+        pub market: u32,
+        pub slow: i64,
+        pub time: u32,
+        pub variance: u128,
+        pub sample: i64,
+        pub sum: i128,
+    }
+
+    /// 16: a market's figures after rule 21; market 0: the defaults.
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct ParamsChanged {
+        pub market: u32,
+        pub params: crate::MarginParams,
+    }
+
+    /// 17: rule 20. `built`: the parts this build has.
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct OpenChanged {
+        pub open: u32,
+        pub built: u32,
+    }
 
     #[derive(
         Debug,
@@ -688,6 +788,83 @@ pub mod tables {
             (self.owner, self.id)
         }
     }
+
+    /// The protections' one row: the parts that are open (rule 20) and
+    /// the figures a new market takes (rule 21 with market 0). Not there:
+    /// nothing is open and the defaults are the build's own.
+    #[table(name = "Config2Table", index = 9)]
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Config2Row {
+        pub open: u32,
+        pub defaults: crate::MarginParams,
+    }
+    impl Config2Row {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    /// A market's figures: written at `createMarket` and by rule 21.
+    #[table(name = "ParamsTable", index = 10)]
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct ParamsRow {
+        #[primary_key]
+        pub market: u32,
+        pub params: crate::MarginParams,
+    }
+
+    /// A MARKET'S CLOCK: the time of its last clock step, the slow average
+    /// `slow` (log2 of the price, times 2^48) and the three figures the
+    /// deviation is kept in (`ex_model::clock::Deviation`). Written at
+    /// most once per market and block time: by `createMarket`, then by
+    /// the clock step of the first action of a later block that names the
+    /// market, from the pool as that action found it.
+    #[table(name = "ClockTable", index = 11)]
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct ClockRow {
+        #[primary_key]
+        pub market: u32,
+        pub time: u32,
+        pub slow: i64,
+        pub variance: u128,
+        pub sample: i64,
+        pub sum: i128,
+    }
 }
 
 #[psibase::service(name = "ex", tables = "tables")]
@@ -696,7 +873,8 @@ pub mod service {
     use crate::math;
     use crate::rules::{self, OrderIn, R};
     use crate::{
-        CancelAllResult, EnterResult, OrderInput, Pair, PlaceResult, Price, Ratio, TakeResult,
+        CancelAllResult, EnterResult, MarginParams, OrderInput, Pair, PlaceResult, Price, Ratio,
+        TakeResult,
     };
     use psibase::*;
 
@@ -905,6 +1083,28 @@ pub mod service {
     #[action]
     fn setMinTake(n: u64) {
         done(rules::set_min_take(&mut OnChain::new(), n))
+    }
+
+    /// Rule 19. Anybody: the market's clock step and nothing else.
+    #[action]
+    fn poke(market: u32) {
+        done(crate::two::poke(&mut OnChain::new(), market))
+    }
+
+    /// Rule 20. Only `ex` itself. `bits`: the parts that are open from now
+    /// on, the whole value. Refused `not built` for a part this build does
+    /// not have, `missing part` where a part that is never closed again
+    /// would be.
+    #[action]
+    fn setOpen(bits: u32) {
+        done(crate::two::set_open(&mut OnChain::new(), bits))
+    }
+
+    /// Rule 21. Only `ex` itself. A market's figures, after its clock step
+    /// with the old ones; market 0: the defaults a new market takes.
+    #[action]
+    fn setParams(market: u32, params: MarginParams) {
+        done(crate::two::set_params(&mut OnChain::new(), market, params))
     }
 
     /// Rule 12: stage 2. The three shapes exist; all answer `margin not open`.

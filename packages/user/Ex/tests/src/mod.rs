@@ -6,6 +6,7 @@
 #![allow(non_snake_case)]
 
 mod bench;
+mod clock;
 mod direct;
 mod driver;
 mod events;

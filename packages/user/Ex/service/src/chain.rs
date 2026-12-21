@@ -128,6 +128,32 @@ impl World for OnChain {
         table.put(&SeqRow { block, next: n + 1 }).unwrap();
         (block as u64) << 32 | n as u64
     }
+    fn config2(&mut self) -> Config2Row {
+        Config2Table::new()
+            .get_index_pk()
+            .get(&())
+            .unwrap_or_else(crate::two::config2_default)
+    }
+    fn put_config2(&mut self, c: &Config2Row) {
+        Config2Table::new().put(c).unwrap();
+    }
+    fn params(&mut self, market: u32) -> Option<crate::MarginParams> {
+        ParamsTable::new()
+            .get_index_pk()
+            .get(&market)
+            .map(|r| r.params)
+    }
+    fn put_params(&mut self, market: u32, p: &crate::MarginParams) {
+        ParamsTable::new()
+            .put(&ParamsRow { market, params: *p })
+            .unwrap();
+    }
+    fn clock(&mut self, market: u32) -> Option<ClockRow> {
+        ClockTable::new().get_index_pk().get(&market)
+    }
+    fn put_clock(&mut self, c: &ClockRow) {
+        ClockTable::new().put(c).unwrap();
+    }
     fn now(&self) -> u32 {
         // The block's header as `transact` gives it, of which one field
         // is read where it lies (as the token service does).
@@ -362,6 +388,25 @@ impl World for OnChain {
                         minTake: min_take,
                     }),
                 );
+            }
+            Event::ClockChanged(c) => {
+                let e = ui::ClockChanged {
+                    market: c.market,
+                    slow: c.slow,
+                    time: c.time,
+                    variance: c.variance,
+                    sample: c.sample,
+                    sum: c.sum,
+                };
+                stream(&Audience::Public, ui::CLOCK_CHANGED, &psio::to_pssz(&e));
+            }
+            Event::ParamsChanged(market, params) => {
+                let e = ui::ParamsChanged { market, params };
+                stream(&Audience::Public, ui::PARAMS_CHANGED, &psio::to_pssz(&e));
+            }
+            Event::OpenChanged(open, built) => {
+                let e = ui::OpenChanged { open, built };
+                stream(&Audience::Public, ui::OPEN_CHANGED, &psio::to_pssz(&e));
             }
             Event::Traded {
                 market,

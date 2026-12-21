@@ -87,6 +87,12 @@ impl World for Asked {
     fn set_accepted(&mut self, _: u32, _: u32) { self.say("WRITES accepted") }
     fn share_of(&mut self, _: u32) -> u32 { self.say("share_of"); 0 }
     fn next_seq(&mut self) -> u64 { self.say("WRITES seq"); 0 }
+    fn config2(&mut self) -> Config2Row { self.say("config2"); crate::two::config2_default() }
+    fn put_config2(&mut self, _: &Config2Row) { self.say("WRITES config2") }
+    fn params(&mut self, _: u32) -> Option<crate::MarginParams> { self.say("params"); None }
+    fn put_params(&mut self, _: u32, _: &crate::MarginParams) { self.say("WRITES params") }
+    fn clock(&mut self, _: u32) -> Option<ClockRow> { self.say("clock"); None }
+    fn put_clock(&mut self, _: &ClockRow) { self.say("WRITES clock") }
     fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { self.say("head"); None }
     fn put_head(&mut self, _: &LevelRow) { self.say("WRITES head") }
     fn del_head(&mut self, _: u32, _: u8, _: u32) { self.say("WRITES head") }
@@ -891,6 +897,8 @@ struct Mem {
     rows: Vec<(u32, Address, u64)>,
     sent: Vec<(u32, Address, Address, u64, Leg)>,
     said: Vec<Event>,
+    /// The market's clock: as its creation at time 0 wrote it.
+    clock: ClockRow,
 }
 
 impl Mem {
@@ -910,6 +918,17 @@ impl Mem {
             ],
             sent: Vec::new(),
             said: Vec::new(),
+            clock: {
+                let d = ex_model::clock::Deviation::at(pool.x, pool.y, 0);
+                ClockRow {
+                    market: market.id,
+                    time: 0,
+                    slow: ex_model::clock::slow_at(pool.x, pool.y),
+                    variance: d.variance,
+                    sample: d.sample,
+                    sum: d.sum,
+                }
+            },
         }
     }
     fn row(&mut self, token: u32, at: &Address) -> &mut u64 {
@@ -942,6 +961,12 @@ impl World for Mem {
     fn set_accepted(&mut self, _: u32, _: u32) { self.not("set_accepted") }
     fn share_of(&mut self, _: u32) -> u32 { self.not("share_of") }
     fn next_seq(&mut self) -> u64 { 1 << 32 }
+    fn config2(&mut self) -> Config2Row { crate::two::config2_default() }
+    fn put_config2(&mut self, _: &Config2Row) { self.not("put_config2") }
+    fn params(&mut self, _: u32) -> Option<crate::MarginParams> { None }
+    fn put_params(&mut self, _: u32, _: &crate::MarginParams) { self.not("put_params") }
+    fn clock(&mut self, id: u32) -> Option<ClockRow> { (id == self.clock.market).then(|| self.clock.clone()) }
+    fn put_clock(&mut self, c: &ClockRow) { self.clock = c.clone() }
     fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { self.not("head") }
     fn put_head(&mut self, _: &LevelRow) { self.not("put_head") }
     fn del_head(&mut self, _: u32, _: u8, _: u32) { self.not("del_head") }
@@ -1158,11 +1183,35 @@ fn same_entry(
         })
         .collect();
     assert_eq!(sent, modelled, "{at}: the transfers");
+    // The clock step the entry made first: the service's event 8 and the
+    // model's, every figure. (The twin's clock stands at time 0, the entry
+    // is made at 1,000: three samples of the deviation end in between.)
+    let clocks: Vec<ex_model::stage2::Event2> = w
+        .said
+        .iter()
+        .filter_map(|e| match e {
+            Event::ClockChanged(c) => Some(ex_model::stage2::Event2::ClockChanged {
+                market: c.market,
+                slow: c.slow,
+                time: c.time,
+                variance: c.variance,
+                sample: c.sample,
+                sum: c.sum,
+            }),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(clocks, outcome.more.events, "{at}: the clock step's event");
+    assert!(
+        matches!(w.said.first(), Some(Event::ClockChanged(_))),
+        "{at}: the clock step's event is not the first"
+    );
     // What the service said, as the model writes an event (None: an event
     // the model's entry into an empty book never sends).
     let said: Vec<Option<ex_model::Event>> = w
         .said
         .iter()
+        .filter(|e| !matches!(e, Event::ClockChanged(_)))
         .map(|e| match e {
             Event::PoolChanged(p, time) => Some(ex_model::Event::PoolChanged {
                 market: p.id,

@@ -9,6 +9,33 @@ fn s(v: impl ToString) -> Value {
     Value::String(v.to_string())
 }
 
+/// The names of the protections' events (8, 16, 17). A stage 1 vector does
+/// not state them: its driver leaves them out ([`stage1`]).
+pub const MORE: [&str; 3] = ["clockChanged", "paramsChanged", "openChanged"];
+
+/// The events a stage 1 vector states: all but the protections'.
+pub fn stage1(events: &[Value]) -> Vec<Value> {
+    events
+        .iter()
+        .filter(|e| !MORE.iter().any(|name| e["name"] == *name))
+        .cloned()
+        .collect()
+}
+
+/// `MarginParams` as a vector writes it: every field by its name.
+pub fn params_json(p: &crate::MarginParams) -> Value {
+    json!({
+        "speedPpm": p.speedPpm,
+        "slowWindow": p.slowWindow,
+        "exitRatePpm": p.exitRatePpm,
+        "exitDay": p.exitDay,
+        "exitGapCap": p.exitGapCap,
+        "exitGenerationsMax": p.exitGenerationsMax,
+        "surchargeCapPpm": p.surchargeCapPpm,
+        "deviationFloorPpm": p.deviationFloorPpm,
+    })
+}
+
 /// Takes the events emitted since the last call and answers `ex`'s.
 pub fn taken(chain: &Chain) -> Vec<Value> {
     let mut out = Vec::new();
@@ -116,6 +143,31 @@ pub fn taken(chain: &Chain) -> Vec<Value> {
                     "configChanged",
                     vec![json!(e.maxLevels), json!(e.minTake.to_string())],
                 )
+            }
+            ui::CLOCK_CHANGED => {
+                let e: ui::ClockChanged = psio::from_pssz(data).unwrap();
+                (
+                    "clockChanged",
+                    vec![
+                        json!(e.market),
+                        s(e.slow),
+                        json!(e.time),
+                        s(e.variance),
+                        s(e.sample),
+                        s(e.sum),
+                    ],
+                )
+            }
+            ui::PARAMS_CHANGED => {
+                let e: ui::ParamsChanged = psio::from_pssz(data).unwrap();
+                (
+                    "paramsChanged",
+                    vec![json!(e.market), params_json(&e.params)],
+                )
+            }
+            ui::OPEN_CHANGED => {
+                let e: ui::OpenChanged = psio::from_pssz(data).unwrap();
+                ("openChanged", vec![json!(e.open), json!(e.built)])
             }
             _ => continue,
         };

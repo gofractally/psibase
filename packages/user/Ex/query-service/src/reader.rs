@@ -60,6 +60,24 @@ impl World for Reader {
         MarketTable::with_service(EX).get_index_pk().get(&id)
     }
     fn put_market(&mut self, _: &MarketRow) {}
+    fn config2(&mut self) -> Config2Row {
+        Config2Table::with_service(EX)
+            .get_index_pk()
+            .get(&())
+            .unwrap_or_else(ex::two::config2_default)
+    }
+    fn put_config2(&mut self, _: &Config2Row) {}
+    fn params(&mut self, market: u32) -> Option<ex::MarginParams> {
+        ParamsTable::with_service(EX)
+            .get_index_pk()
+            .get(&market)
+            .map(|r| r.params)
+    }
+    fn put_params(&mut self, _: u32, _: &ex::MarginParams) {}
+    fn clock(&mut self, market: u32) -> Option<ClockRow> {
+        ClockTable::with_service(EX).get_index_pk().get(&market)
+    }
+    fn put_clock(&mut self, _: &ClockRow) {}
     fn market_of_pair(&mut self, lo: u32, hi: u32, fee_ppm: u32) -> bool {
         MarketTable::with_service(EX)
             .get_index::<(u32, u32, u32)>(1)

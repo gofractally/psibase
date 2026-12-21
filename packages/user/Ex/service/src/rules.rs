@@ -150,6 +150,12 @@ pub enum Event {
     OrderChanged(OrderRow, bool),
     /// The whole configuration: the level limit and the least take.
     ConfigChanged(u32, u64),
+    /// 8: a market's clock as a clock step left it.
+    ClockChanged(ClockRow),
+    /// 16: a market's figures (0: the defaults).
+    ParamsChanged(u32, crate::MarginParams),
+    /// 17: the parts open, and the parts this build has.
+    OpenChanged(u32, u32),
 }
 
 pub trait World {
@@ -171,6 +177,15 @@ pub trait World {
     fn share_of(&mut self, token: u32) -> u32;
     /// The next trade's `seq`: block number << 32 | its number in the block.
     fn next_seq(&mut self) -> u64;
+
+    // The protections' rows (`two`).
+    /// The parts open and the defaults; the build's own where no row is.
+    fn config2(&mut self) -> Config2Row;
+    fn put_config2(&mut self, c: &Config2Row);
+    fn params(&mut self, market: u32) -> Option<crate::MarginParams>;
+    fn put_params(&mut self, market: u32, p: &crate::MarginParams);
+    fn clock(&mut self, market: u32) -> Option<ClockRow>;
+    fn put_clock(&mut self, c: &ClockRow);
 
     fn head(&mut self, market: u32, side: u8, rank: u32) -> Option<LevelRow>;
     fn put_head(&mut self, h: &LevelRow);
@@ -442,6 +457,8 @@ pub fn create_market<W: World>(
     w.put_pool(&p);
     w.emit(Event::MarketCreated(m, side_pool));
     let now = w.now();
+    // Its figures and its clock (events 16 and 8, before the pool's).
+    crate::two::created(w, &p, now)?;
     // The maker's own line: the creation is the pool's first entry.
     w.index(crate::index::Record {
         sender,
@@ -660,6 +677,12 @@ impl<'a, W: World> Act<'a, W> {
 
     fn id(&self) -> u32 {
         self.m.id
+    }
+
+    /// C1: the market's clock step, from the pool as the action found it.
+    /// The first thing of an action that names the market.
+    pub fn clock_step(&mut self) -> R<()> {
+        crate::two::clock_step(self.w, &self.p, self.now)
     }
 
     /// The token a side offers, and the token its proceeds are in.
@@ -2082,6 +2105,7 @@ pub fn enter_pool<W: World>(
     at_least: u64,
 ) -> R<EnterOut> {
     let mut act = Act::new(w, market)?;
+    act.clock_step()?;
     if base == 0 && quote == 0 {
         return Err("zero amount");
     }
@@ -2145,8 +2169,9 @@ pub fn enter_in_proportion<W: World>(
     at_most: u64,
 ) -> R<EnterOut> {
     let mut act = Act::new(w, market)?;
-    // (Stage 2, not built: what the action does first of its own, its clock
-    // step and its covers, comes HERE, so that the figure is taken after it.)
+    // What the action does first of its own, so that the figure is taken
+    // after it: its clock step.
+    act.clock_step()?;
     let other = proportion(&act.m, &act.p, token, amount)?;
     if other > at_most {
         return Err(TOO_MUCH);
@@ -2169,6 +2194,7 @@ pub fn exit_pool<W: World>(
     at_least: (u64, u64),
 ) -> R<(u64, u64)> {
     let mut act = Act::new(w, market)?;
+    act.clock_step()?;
     let mine = spot(act.ex, act.sender);
     if shares == 0 || act.w.look(act.m.share_token, &mine).amount < shares {
         return Err("insufficient shares");
@@ -2202,6 +2228,7 @@ pub fn place_checks(o: &OrderIn) -> R<()> {
 /// Rule 6.
 pub fn place_limit<W: World>(w: &mut W, o: &OrderIn) -> R<PlaceOut> {
     let mut act = Act::new(w, o.market)?;
+    act.clock_step()?;
     place_checks(o)?;
     let out = act.place(o)?;
     act.done()?;
@@ -2236,6 +2263,7 @@ pub fn take<W: World>(
     at_least: u64,
 ) -> R<TakeOut> {
     let mut act = Act::new(w, market)?;
+    act.clock_step()?;
     take_checks(mode, side, amount, worst)?;
     let out = act.take(side, amount, worst, at_least)?;
     act.done()?;
@@ -2300,6 +2328,12 @@ mod tests {
         fn set_accepted(&mut self, _: u32, _: u32) { unimplemented!() }
         fn share_of(&mut self, _: u32) -> u32 { unimplemented!() }
         fn next_seq(&mut self) -> u64 { unimplemented!() }
+        fn config2(&mut self) -> Config2Row { unimplemented!() }
+        fn put_config2(&mut self, _: &Config2Row) { unimplemented!() }
+        fn params(&mut self, _: u32) -> Option<crate::MarginParams> { unimplemented!() }
+        fn put_params(&mut self, _: u32, _: &crate::MarginParams) { unimplemented!() }
+        fn clock(&mut self, _: u32) -> Option<ClockRow> { unimplemented!() }
+        fn put_clock(&mut self, _: &ClockRow) { unimplemented!() }
         fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { unimplemented!() }
         fn put_head(&mut self, _: &LevelRow) { unimplemented!() }
         fn del_head(&mut self, _: u32, _: u8, _: u32) { unimplemented!() }

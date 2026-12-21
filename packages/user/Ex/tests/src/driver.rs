@@ -209,6 +209,23 @@ impl Run {
                 ratio_of(&args["worstPrice"]),
                 arg(args, "atLeast"),
             ),
+            "poke" => b.poke(sender, arg(args, "market") as u32),
+            "setOpen" => b.set_open(sender, arg(args, "bits") as u32),
+            "setParams" => {
+                let p = &args["params"];
+                let field = |name: &str| arg(p, name) as u32;
+                let params = crate::MarginParams {
+                    speedPpm: field("speedPpm"),
+                    slowWindow: field("slowWindow"),
+                    exitRatePpm: field("exitRatePpm"),
+                    exitDay: field("exitDay"),
+                    exitGapCap: field("exitGapCap"),
+                    exitGenerationsMax: field("exitGenerationsMax"),
+                    surchargeCapPpm: field("surchargeCapPpm"),
+                    deviationFloorPpm: field("deviationFloorPpm"),
+                };
+                b.set_params(sender, arg(args, "market") as u32, params)
+            }
             "setMaxLevels" => b.set_max_levels(sender, arg(args, "n") as u32),
             "setMinTake" => b.set_min_take(sender, arg(args, "n")),
             "toMargin" | "toSpot" | "withdrawMargin" => {
@@ -224,6 +241,7 @@ impl Run {
                     result: Value::Null,
                     sent: vec![],
                     events: vec![],
+                    more: vec![],
                 }
             }
             // "reject": strangers' deposits into the sender's own balance fail.
@@ -240,6 +258,7 @@ impl Run {
                     result: Value::Null,
                     sent: vec![],
                     events: vec![],
+                    more: vec![],
                 }
             }
             // A person's own deposit or withdrawal.
@@ -255,6 +274,7 @@ impl Run {
                     result: Value::Null,
                     sent: vec![],
                     events: vec![],
+                    more: vec![],
                 }
             }
             other => panic!("the driver does not know the action {other}"),
