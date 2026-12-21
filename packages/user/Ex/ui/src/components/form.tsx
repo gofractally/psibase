@@ -130,7 +130,10 @@ export function useShown(id: string, shows: string) {
 export function OrderForm(props: {
     market: Market; book: Level[]; balances: Balance[]; marginBalances: MarginBalance[]; orderCount: number;
     mode: Mode; setMode: (m: Mode) => void;
-    /** False: this market has no margin side, and the form offers none. Absent: it has. */
+    /**
+     * THE MARKET'S MARGIN IS OPEN (the page says so from what the plugin says of the market): the form offers Spot /
+     * Margin. Not open: the switch is not offered at all. No flag of the build is asked.
+     */
     marginOpen?: boolean;
     /** A price picked in the book. */
     picked: { price: Price; n: number } | null;
@@ -435,7 +438,7 @@ export function OrderForm(props: {
     const answered: Answered = trade ? (msg === off || msg === "" ? (unread && unreadDetails && off === unread.text ? unreadDetails : "") : msg) : msg || (q && tooSmall(q)) || "";
     return (
         <section className="panel" id="form">
-            {features.stage2 && props.marginOpen !== false && (
+            {props.marginOpen && (
                 <div className="seg modes" id="modes">
                     <button aria-pressed={!mg} onClick={() => { props.setMode("SPOT"); setMsg(""); }}>Spot</button>
                     <button aria-pressed={mg} disabled={sharesMarket} onClick={() => { props.setMode("MARGIN"); setMsg(""); if (kind === "LEND") setKind("STANDARD"); }}>Margin</button>

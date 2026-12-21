@@ -20,6 +20,8 @@
 //                                                 the form; ?v=1: the other way a limit that cannot wait was drawn
 //                                                 (the button offers the take profit; where nothing is said Max
 //                                                 ends at the free part and a line names Take profit)
+//   ?flags=network                                the flags a network has (margin where the market's is open, nothing
+//                                                 of stage 2): the page as a network draws it, over the same figures
 //   ?tokens=long                                  the margin market's two tokens go by names at their limit (a short
 //                                                 name of 8 characters; a long label of the person's own, cut with
 //                                                 "…"): for the layout check
@@ -52,6 +54,7 @@ const failing = (kind: string | null): { refused: string; undecided?: Undecided 
 export const hooks = makeDummy({
     show,
     stage2: query.get("stage2") === "on",
+    network: query.get("flags") === "network",
     margin,
     tokens: query.get("tokens") === "long" ? "long" : undefined,
     markets: query.get("markets") === "none" ? "none" : query.get("markets") === "alike" ? "alike" : query.get("markets") === "twin" ? "twin" : undefined,

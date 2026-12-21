@@ -77,6 +77,8 @@ export function App() {
     const marginBalances = useLive(`mbal:${who}:${id}`, user && stage2 && id !== null ? () => hooks.margin_balances(id) : null) ?? [];
     const before = useLive(`pos:${who}`, user && stage2 && !features.margin ? () => hooks.open_positions : null) ?? [];
     const margin = useLive(`margin:${id}`, stage2 && id !== null ? () => hooks.lending_market(id) : null) ?? null;
+    // THE MARKET'S MARGIN IS OPEN: the plugin says so of the market (`MarginMarket.open`); in the mock-up's design before,
+    // the market has a lending side. Spot / Margin is offered by the form where this is so, and nowhere else.
     const marginOpen = features.margin ? !!marginSide?.open : !!margin;
     const mode: Mode = id !== null && marginOpen ? (modes[id] ?? (features.margin && asked.has("margin") ? "MARGIN" : "SPOT")) : "SPOT";
     const setMode = (m: Mode) => { if (id !== null) setModes((all) => ({ ...all, [id]: m })); }; // prettier-ignore
@@ -228,7 +230,7 @@ export function App() {
                 ) : (
                     <OrderForm
                         market={market} book={book} balances={balances} marginBalances={marginBalances} orderCount={orders.length} mode={mode} setMode={setMode}
-                        marginOpen={!features.margin || marginOpen} picked={picked} onPending={onPending} onLendPreview={setLendPreview}
+                        marginOpen={marginOpen} picked={picked} onPending={onPending} onLendPreview={setLendPreview}
                         onPlaced={(rested) => { if (rested) setAtab("orders"); }}
                     />
                 )}

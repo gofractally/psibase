@@ -16,6 +16,8 @@
 //     tallest refusal, an expiry set, Advanced open, ...): its bottom edge is within the window and nothing lies on
 //     top of it at its centre; and in Spot too.
 //   - the strip is the same one row in Margin as in Spot;
+//   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
+//     is open, each form leads to the other, and a market whose margin is not open offers no switch;
 //   - the History table is no wider than its pane, with long token names; and History, the selected tab of the
 //     account pane, is whole within its row of tabs (narrow: the row has moved to bring it there);
 //   - two markets of the same two tokens: the Positions row names its market with its fee, within the window;
@@ -386,6 +388,26 @@ for (const engine of ENGINES) {
             const spot = await tall();
             ok(margin === spot && (await page.locator("#marginbox, #ratebox").count()) === 0, "the strip is not the same row in Margin as in Spot", { margin, spot });
             await page.close();
+        }
+
+        // ---- THE WAY INTO MARGIN, with the flags a network has (`flags=network`: nothing of stage 2). Where the market's
+        // margin is open the Spot form offers Spot / Margin, in view, and each form leads to the other; where it is not
+        // open, no switch is offered at all.
+        {
+            const mode = (page) => page.evaluate(() => document.querySelector("#form").getAttribute("data-mode"));
+            const page = await open("margin=long&flags=network");
+            ok((await mode(page)) === "margin" && (await page.getAttribute("#app", "data-stage2")) === "off", "with a network's flags the form does not open in Margin, or stage 2 is on the page");
+            await press(page, "#modes button:first-child");
+            await page.waitForFunction(() => document.querySelector("#form").getAttribute("data-mode") !== "margin");
+            const offered = await page.evaluate(() => [...document.querySelectorAll("#form #modes button")].map((b) => [b.textContent, b.getAttribute("aria-pressed"), b.disabled]));
+            ok(JSON.stringify(offered) === JSON.stringify([["Spot", "true", false], ["Margin", "false", false]]), "the Spot form of a market whose margin is open does not offer Spot / Margin", offered);
+            await press(page, "#modes button:nth-child(2)");
+            ok((await mode(page)) === "margin", "Margin was pressed in the Spot form and the margin form is not there", await mode(page));
+            await page.close();
+            const other = await open("margin=long&flags=network&market=2");
+            const side = await other.evaluate(() => new Promise((done) => globalThis.exMock.margin_market(2)((v) => done(v ? v.open : null))));
+            ok(side === false && (await mode(other)) !== "margin" && (await other.locator("#modes").count()) === 0, "a market whose margin is not open offers Spot / Margin", { open: side, switches: await other.locator("#modes").count() });
+            await other.close();
         }
 
         // ---- the History table is no wider than its pane, with long token names

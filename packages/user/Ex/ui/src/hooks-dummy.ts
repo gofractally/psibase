@@ -61,6 +61,12 @@ export type DummyOptions = {
      */
     markets?: "none" | "alike" | "twin";
     stage2?: boolean;
+    /**
+     * THE FLAGS A NETWORK HAS: `features` answers what the live hooks answer (hooks-live.ts: `margin` and its level,
+     * nothing of stage 2), whatever else is asked for here. The page is then drawn as a network draws it, over the
+     * mock-up's figures: with `margin`, the first market's margin is open and no other's.
+     */
+    network?: boolean;
     scheme?: Scheme;
     /** Milliseconds between an intent and its being applied; 0: the next microtask. */
     delay?: number;
@@ -1309,11 +1315,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // ------------------------------------------------------- the page's own
         session: open<Session>(["SESSION"], () => ({ user })),
         settings: open<Settings>([], () => ({ scheme: options.scheme ?? "auto", default_expiry: null, tolerance: 5000 })),
-        // (the mock-up shows what no network has yet: every flag of what it draws is on)
-        features: open<Features>([], () => ({
+        // (the mock-up shows what no network has yet: every flag of what it draws is on; `network`: a network's flags alone)
+        features: open<Features>([], () => (options.network ? { stage2: false, margin: true, margin_level: true } : {
             stage2, lending: stage2, pay_back: stage2,
             ...(marginShow ? { margin: true, order_loan: true, margin_stops: true, profit: true, order_most: true, margin_level: true } : null),
-        })),
+        })), // prettier-ignore
         now,
         sign_in() {
             // Home signs somebody in; here, the sample person.
