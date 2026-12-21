@@ -3991,3 +3991,11 @@ dependencies = [
  "log",
  "simd-adler32",
 ]
+
+[[patch.unused]]
+name = "psibase_client_plugin"
+version = "0.29.0"
+
+[[patch.unused]]
+name = "psibase_service"
+version = "0.29.0"

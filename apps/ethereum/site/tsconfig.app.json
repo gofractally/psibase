@@ -1,0 +1,16 @@
+{
+    "extends": "../../../packages/tsconfig.app.json",
+    "compilerOptions": {
+        "tsBuildInfoFile": ".tmp/tsconfig.app.tsbuildinfo",
+        "lib": ["ESNext", "DOM", "DOM.Iterable"],
+        "baseUrl": "./",
+        // The shared page library is under packages/, so the paths the
+        // pages there inherit are restated from here.
+        "paths": {
+            "@/*": ["./src/*"],
+            "@psibase/common-lib": ["../../../packages/user/CommonApi/common/packages/common-lib/src"],
+            "@psibase/common-lib/*": ["../../../packages/user/CommonApi/common/packages/common-lib/src/*"]
+        }
+    },
+    "include": ["src"]
+}

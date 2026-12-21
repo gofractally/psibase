@@ -20,3 +20,8 @@ required-features = ["bls"]
 [[example]]
 name = "dev_beacon"
 required-features = ["bls"]
+
+# The checked-in fixture against its generator (examples/make_fixture.rs).
+[[test]]
+name = "fixture"
+required-features = ["bls"]

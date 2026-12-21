@@ -35,15 +35,15 @@ path = "apps/eth-relay"
 account = "ethrelay"
 tier = "optional"
 state = "live"
-owner = "unassigned"
+owner = "btc-eth session"
 
-[eth-bridge]
-path = "apps/eth-bridge"
-account = "ethbridge"
+[ethereum]
+path = "apps/ethereum"
+account = "eth"
 tier = "optional"
 state = "needs work"
-reason = "no browser walk: the session model is changing (one signed-in user for all hosts, apps framed by the home page), so the page's walk waits for it; the money flow is walked from the command line"
-owner = "unassigned"
+reason = "the bridge and the relay are followed live, and the page is walked in a browser inside Home with the terminal view beside it; moving in still needs an Ethereum wallet outside the app and a proof somebody else publishes: the wallet, the person's own proofs, the servers' settings and ERC20 coins are the stages to come"
+owner = "btc-eth session"
 needs = ["signing", "eth-relay"]
 
 [btc-relay]
