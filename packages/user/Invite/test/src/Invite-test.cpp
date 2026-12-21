@@ -694,3 +694,34 @@ TEST_CASE("The most a gift invite gives is the most favor records, in the 4 plac
       CHECK(record->favor == Invite::favorMax);
    }
 }
+
+// THE BOUND ON EACH OF THE TWO AMOUNTS, before they are added (`makeGift`):
+// it is what keeps their sum from wrapping, and for a host's invite, which
+// records no favor and so is never scaled, it is the only bound there is.
+//
+// (The faults: only the gift held to the bound, so that the largest fuel and
+// a gift of 2 add up to 1 and an invite of one step is made; no bound.)
+TEST_CASE("A fuel and a gift whose sum would wrap make no gift invite")
+{
+   for (auto name : inviters)
+   {
+      INFO("the inviter is " << name);
+      GiftChain c{name, 4, 1000 * psi};
+
+      // The largest 64-bit amount and 2 more: the sum wraps to 1.
+      CHECK(c.gift(invPub, ~std::uint64_t{0}, 2).failed(giftTooLarge));
+   }
+}
+
+// (The faults: the bound one step too wide; no bound: the invite is made,
+// since the deposit holds it.)
+TEST_CASE("A host's invite of one step more than favor records is refused")
+{
+   for (auto name : inviters)
+   {
+      INFO("the inviter is " << name);
+      GiftChain c{name, 4, Invite::favorMax + 1};
+
+      CHECK(c.host(invPub, Invite::favorMax + 1, 0).failed(giftTooLarge));
+   }
+}
