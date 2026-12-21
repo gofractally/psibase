@@ -5,13 +5,56 @@ import { Link } from "react-router-dom";
 
 import { addressText, hexText } from "@/lib/address";
 import { amountText, etherText } from "@/lib/amount";
+import { coinText } from "@/lib/coin-amount";
 import type { EthCall } from "@/lib/plugin";
+import { quoted } from "@/lib/words";
 
 /** An account, by its name with `@`: whole, never shortened. THE ONE PLACE a name is drawn. */
 export const Account = ({ name }: { name: string }) => <span className="acct">@{name}</span>;
 
 /** An amount of the bridge's token: the figure. */
 export const Amount = ({ units }: { units: bigint }) => <span className="figure">{amountText(units)}</span>;
+
+/** An amount of a coin on Ethereum: the whole number of its smallest part, written with the coin's decimal places (none said: as it is). */
+export const CoinAmount = ({ units, places }: { units: bigint; places: number | null }) => <span className="figure">{coinText(units, places)}</span>;
+
+/** A coin of the wallet's list, as the plugin says it. */
+export type Coin = { contract: string; symbol: string; name: string; decimals: number | null };
+
+/** A coin in a line of words: ETH by this app's word; an ERC20 by what its contract calls itself, in quotes. */
+export const coinLabel = (coin: Coin | undefined): string => (!coin ? "of a coin not on your list" : coin.contract === "" ? coin.symbol : quoted(coin.symbol));
+
+/**
+ * A coin's name where it is listed. ETH is this app's word. AN ERC20'S
+ * SYMBOL AND NAME ARE WHAT ITS CONTRACT SAYS OF ITSELF: a stranger's
+ * words, shown as data, in quotes, beside the contract's address, which
+ * is what the coin IS. Any contract may say "USDT".
+ */
+export const CoinName = ({ coin }: { coin: Coin }) =>
+    coin.contract === "" ? (
+        <div className="nm">
+            <b data-testid="coin-symbol">{coin.symbol}</b>
+            <small>{coin.name}</small>
+        </div>
+    ) : (
+        <div className="nm">
+            <b data-testid="coin-symbol">{quoted(coin.symbol)}</b>
+            <small data-testid="coin-name">
+                calls itself {quoted(coin.name)}
+                {coin.decimals === null ? ", and says no decimals" : ""}
+            </small>
+            <small>
+                <Address digits={coin.contract} />
+            </small>
+        </div>
+    );
+
+/** A link that opens a tab of its own: in Home's frame the page opens no window, and Home opens it on the press. */
+export const OwnTab = ({ href, quiet, testId, children }: { href: string; quiet?: boolean; testId?: string; children: ReactNode }) => (
+    <a className={quiet ? "b q" : "b"} href={href} target="_blank" rel="noopener noreferrer" data-testid={testId}>
+        {children}
+    </a>
+);
 
 /** An Ethereum address: whole, with `0x`, in the checksum form. It wraps; it is never cut. */
 export const Address = ({ digits }: { digits: string }) => <code className="hex">{addressText(digits)}</code>;

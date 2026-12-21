@@ -33,11 +33,13 @@ apps/ethereum/
                         page_queries.rs: what it answers the page's queries, kept as the page's fixtures
   cli/                the terminal view: a second view of the plugin  -> cli/cli.wasm.br
     tests/screen.rs     the view's queries opened on the plugin itself, its screen read as text
-  site/               the page: a third view of the plugin (React), three screens  -> site/
-    src/queries/        its four queries, prepared when it is built (tools/page-queries.mjs -> src/generated/)
+  site/               the page: a third view of the plugin (React), five screens  -> site/
+    src/queries/        its six queries, prepared when it is built (tools/page-queries.mjs -> src/generated/)
     src/fixtures/       the plugin's own bytes for each state the page draws: what its tests read
-    src/lib/            the plugin's calls, an amount, an address, the state words: one place each
-    src/screens/        Bridge, Relay, About
+    src/lib/            the plugin's calls, an amount of the bridge's token, an amount of a coin,
+                        an address, the state words, Home's question about a host, the vault's
+                        own pages: one place each
+    src/screens/        Wallet, Bridge, Relay, Settings, About
   offchain/contracts/ EthVault.sol, its build record and runtime hash; NOT deployed here
                       TestCoin.sol, TetherLike.sol: two TEST coins for the development node, and their build records
   offchain/fixtures/  makes the test evidence: the vault run in an EVM (its own workspace; native, NOT deployed)
@@ -174,11 +176,14 @@ terminal view reads the steps from a file the user names.
   browser. (It calls `wallet_open` once as it opens, which is how the
   plugin learns that this client has no vault.)
 - **The page** (`site/`, at `eth.<network>`, drawn in Home's frame; opened
-  as a tab of its own it hands the tab to Home at the same place): three
-  screens, all drawn from four live queries of the plugin
+  as a tab of its own it hands the tab to Home at the same place): five
+  screens, all drawn from six live queries of the plugin
   (`site/src/queries/`, prepared when the page is built against
   `client-plugin/api/schema.bin`) and read through the generated types.
-  - **Bridge** (`/`): what the bridge holds for the account, as an amount
+  Its places are Wallet, Bridge, Relay and a gear, Settings; About is
+  where every "i" leads, and a link in Settings.
+  - **Wallet** (`/`): the account's own Ethereum wallet, below.
+  - **Bridge** (`/bridge`): what the bridge holds for the account, as an amount
     of the token `eth`; Move in (an amount, then the call to the vault for
     the person's own Ethereum wallet: network, address, ETH, data) and
     Move out (an address and an amount; the fee and what will be taken
@@ -194,20 +199,25 @@ terminal view reads the steps from a file the user names.
     it holds of how many, when it goes stale, whether it is stopped and
     why, and the blocks as they become final. The mark is "live" only
     when the answer is followed and the relay is current.
-  - **About** (`/about`): the bridge's terms as it says them, and how a
-    move in and a move out go. Every "i" on the other two leads here.
+  - **Settings** (`/settings`, the gear): the Ethereum nodes and the
+    keys, below.
+  - **About** (`/about`): the bridge's terms as it says them, how a
+    move in and a move out go, and what the wallet is, whom it asks, where
+    its keys are and what it does not do. Every "i" on the others leads
+    here, at the part that says it.
 
-  It has no fetch, timer, cache or event handler. It calls four of the
-  plugin's functions (`withdraw`, `cancel`, `deposit_call`, `batch_call`)
-  and no other plugin. Nothing in it reads again by itself: where a query
-  ended or is not followed there is "Read again", which opens it again.
-  What it works out for itself is one sum (the amount and the fee), the
-  units of an amount typed (the plugin's rule and words,
-  `site/src/lib/amount.ts`, tested on the plugin's own cases), and an
-  address's checksum form. Its tests (`./build.sh test`) draw every state
-  from the plugin's own bytes (`site/src/fixtures/`, which
-  `client-plugin/tests/page_queries.rs` writes and holds to what the
-  plugin answers) behind a played plugin.
+  It has no fetch, timer, cache or event handler. Of the bridge it calls
+  four of the plugin's functions (`withdraw`, `cancel`, `deposit_call`,
+  `batch_call`), of the wallet the eleven below, and no other plugin.
+  Nothing in it reads again by itself: where a query ended or is not
+  followed there is "Read again", which opens it again. What it works out
+  for itself is one sum (the amount and the fee), the units of an amount
+  typed (the plugin's rule and words, `site/src/lib/amount.ts`, tested on
+  the plugin's own cases), an amount of a coin written and read
+  (`site/src/lib/coin-amount.ts`), and an address's checksum form. Its
+  tests (`./build.sh test`) draw every state from the plugin's own bytes
+  (`site/src/fixtures/`, which `client-plugin/tests/page_queries.rs`
+  writes and holds to what the plugin answers) behind a played plugin.
 
 | Service action | Plugin intent | Terminal screen, key | Page |
 |---|---|---|---|
@@ -322,6 +332,75 @@ single raw private key; a Ledger's other path; a BIP39 passphrase.
 Speeding up or cancelling a send, and any contract call but an ERC20
 `transfer`. A send whose outcome the node did not say (it stopped
 answering after it was sent to) is kept as sent, and the intent says so.
+
+### The wallet on the page
+
+The page draws the two fields and calls the eleven intents; it adds no
+rule of its own. `site/src/screens/wallet.tsx`, `settings.tsx`, and
+`site/src/components/{send,add-token,vault-note,not-allowed}.tsx`.
+
+- **Wallet** (`/`): the network; the vault's state in the plugin's words,
+  and where the vault is locked or not on this device, the client's own
+  screen for it as a link; the address shown, whole and in the checksum
+  form, with Copy (and a choice where the wallet has more than one);
+  Receive, which says the address again; "Coins" with when it was read
+  and "Read again"; each coin's amount; Send; "Add a token"; and what
+  the wallet sent, each `sent`, `in block N` or `failed in block N`.
+- **Send** is two presses. Review asks the plugin what it would cost now
+  (`wallet_quote`) and shows the fee, the most it can cost and which node
+  said so; Send (`wallet_send`) is there only for what was reviewed, and
+  anything typed after a review drops it. A refusal is the plugin's
+  words, and what was typed stays.
+- **Add a token** is two presses too: the contract's address, then what
+  the contract says of itself (`wallet_token`), each word in quotes
+  beside the address, and only then Add (`wallet_add_token`).
+- **Settings**: the nodes of the network (the ones the app names, then
+  "Your own"), which is asked first, "use the next one", and each one's
+  state as it was when it was last asked (not allowed; not answering and
+  why; answering and when; not asked yet). Keys: which of the vault's
+  wallets is shown, "Another address", "Show the recovery phrase" and
+  "Bring in a phrase".
+
+**When the page asks.** `wallet_open` then `wallet_read` when the Wallet
+is opened and when the person comes back to it (the page library's
+`dock.onVisibility`); `wallet_read` alone on "Read again", after a token
+is added and after Home allowed a host; Settings asks `wallet_open` only,
+never a node. Each is an event of the person's. Nothing else on the page
+calls either, and a test holds every call the played plugin saw to that.
+
+**An amount of a coin** is written by one function, `coinText(units,
+places)` in `site/src/lib/coin-amount.ts`: exact, for 0 to 77 places,
+with the trailing zeros and a bare point left off, and no grouping of
+digits. What is typed is read by its inverse there (`coinUnits`), which
+refuses in words what is not a number of that coin.
+
+**A host that is not allowed.** The plugin says it, for that host, and
+the screen adds that allowing it is Home's to ask. The asking is ONE
+file, `site/src/lib/ask-home.ts`: where the page library has
+`dock.hosts.allowList(domains, { ask: true })` the screen has "Ask
+Home", which asks once on a press about the hosts that are not allowed
+(at most 8) and reads again on a yes; where it has not, the screen says
+"This network cannot ask yet." **The page library in this tree has no
+`allowList`**, so that sentence is what a person sees today, and a host
+is allowed only from outside the page (the walk allows its own in the
+client's frame, as the client's own walk does).
+
+**The vault's own pages.** Opening the vault, showing the recovery phrase
+and bringing a phrase in are not this page's: they are the client's
+sign-in page (`supervisor.<network>/sign-in.html?step=vault`) and the
+vault's own page (`vault.<network>/?account=..&export=<ticket>` or
+`&import=`), each with the way back to this app in Home. The page draws
+each as a link that opens a tab of its own (`site/src/lib/vault-pages.ts`):
+a framed app cannot take the tab it is drawn in to another app's page,
+and Home opens such a link for a host that keeps its own address. A
+ticket is asked for on one press (`wallet_ticket`) and the link is the
+second; the ticket is dropped when the person comes back.
+
+**No QR code.** The Bitcoin page draws one with a component inside its
+own source (`apps/bitcoin/site/src/components/qr.tsx`) and a package only
+that page depends on. Using it here would mean building this page from
+another app's source, or copying the file: so Receive shows the address
+in text, with Copy, and no picture.
 
 ## What it depends on
 
@@ -583,9 +662,9 @@ which starts and stops its own node on a free port.
   batch's `published` is as of when its detail was read (when a view
   opened it, or the bridge last said the batch). In the terminal view,
   leaving a batch and opening it again reads it again.
-- **The page does less than the terminal view.** It has no Ethereum
-  wallet: it sends nothing to Ethereum, and shows the call (to move in,
-  to execute a batch) for a wallet of the person's own. It has no
+- **The page does less than the terminal view, of the bridge.** Its
+  wallet does not move in to the bridge: the page still shows the call
+  (to move in, to execute a batch) for a wallet of the person's own. It has no
   `prove`, `make_batch`, `gather` or `claim_call`: publishing a proof,
   making a batch, gathering a signature and claiming a failed payment are
   the terminal view's. It lists what the plugin holds (an account's

@@ -17,7 +17,9 @@ import { RouterProvider, createMemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { SessionContext } from "@/hooks/use-session";
-import type { EthCall, EthPlugin, LiveItem, Methods } from "@/lib/plugin";
+import type { AskHosts } from "@/lib/ask-home";
+import type { EthCall, EthPlugin, LiveItem, Methods, Quote, TokenSaid } from "@/lib/plugin";
+import { vaultPages } from "@/lib/vault-pages";
 
 import { routes } from "./routes";
 
@@ -26,8 +28,15 @@ import { routes } from "./routes";
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "fixtures", `${name}.bin`)));
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 
-type Query = "public" | "mine" | "batch" | "relay";
-const REQUESTS: Record<Query, string> = { public: hex(fixture("public.request")), mine: hex(fixture("mine.request")), batch: hex(fixture("batch.request")), relay: hex(fixture("relay.request")) };
+type Query = "public" | "mine" | "batch" | "relay" | "wallet" | "servers";
+const REQUESTS: Record<Query, string> = {
+    public: hex(fixture("public.request")),
+    mine: hex(fixture("mine.request")),
+    batch: hex(fixture("batch.request")),
+    relay: hex(fixture("relay.request")),
+    wallet: hex(fixture("wallet.request")),
+    servers: hex(fixture("servers.request")),
+};
 
 type Call = { account: string | null; method: keyof Methods; args: object };
 
@@ -74,6 +83,12 @@ let host: HTMLElement;
 let root: Root;
 let plugin: Played;
 let signedIn: number;
+/** Who the session tells when the person comes back to the page; `comeBack` tells them. */
+let fronts: Set<() => void>;
+/** Home's question about hosts, as this network's library has it: undefined, it has none (as today). */
+let askHosts: AskHosts | undefined;
+/** The client's own pages for the vault, on a network of the test's. */
+const PAGES = vaultPages({ origin: (app) => `https://${app}.psibase.example`, inHome: (path) => `https://home.psibase.example/@eth${path}` });
 
 const UTC = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "medium", timeZone: "UTC" });
 const SIGN_IN = "https://supervisor.psibase.example/sign-in.html?app=eth";
@@ -82,11 +97,15 @@ const settle = async () => {
     for (let turn = 0; turn < 5; turn++) await act(async () => void (await Promise.resolve()));
 };
 /** The page, opened at `at` as `account` (null: nobody is signed in). */
-const draw = async (at = "/", account: string | null = "alicesmith") => {
+const draw = async (at = "/bridge", account: string | null = "alicesmith") => {
     const router = createMemoryRouter(routes, { initialEntries: [at] });
+    const onFront = (handler: () => void) => {
+        fronts.add(handler);
+        return () => void fronts.delete(handler);
+    };
     await act(async () => {
         root.render(
-            <SessionContext.Provider value={{ plugin, account, signIn: { href: SIGN_IN, go: () => void signedIn++ }, times: UTC }}>
+            <SessionContext.Provider value={{ plugin, account, signIn: { href: SIGN_IN, go: () => void signedIn++ }, times: UTC, onFront, vaultPages: PAGES, askHosts }}>
                 <RouterProvider router={router} future={{ v7_startTransition: true }} />
             </SessionContext.Provider>,
         );
@@ -129,6 +148,8 @@ beforeEach(() => {
     root = createRoot(host);
     plugin = new Played();
     signedIn = 0;
+    fronts = new Set();
+    askHosts = undefined;
 });
 afterEach(() => {
     act(() => root.unmount());
@@ -140,13 +161,16 @@ const TO = "0xFFcf8FDEE72ac11b5c542428B35EEF5769C409f0";
 const VAULT = "0x00000000000000000000000000000000000000AA";
 
 describe("the page's places", () => {
-    it("are Bridge, Relay and About, in its first line, and nothing else", async () => {
+    it("are Wallet, Bridge, Relay and (a gear) Settings, in its first line, and nothing else", async () => {
         await draw();
-        expect($$("a", id("places")!).map((a) => [text(a), a.getAttribute("href")])).toEqual([
-            ["Bridge", "/"],
+        expect($$("a", id("places")!).map((a) => [text(a) || a.getAttribute("aria-label"), a.getAttribute("href")])).toEqual([
+            ["Wallet", "/"],
+            ["Bridge", "/bridge"],
             ["Relay", "/relay"],
-            ["About", "/about"],
+            ["Settings", "/settings"],
         ]);
+        // (The gear is a drawing: its name is said to who cannot see it.)
+        expect([id("tab-settings")?.getAttribute("title"), !!$("svg[aria-hidden]", id("tab-settings")!)]).toEqual(["Settings", true]);
         expect($("header")).toBeNull();
         expect(id("tab-bridge")?.classList.contains("active")).toBe(true);
         // A press moves within the page: the Relay screen, and its own query.
@@ -158,7 +182,7 @@ describe("the page's places", () => {
 
 describe("the Bridge screen", () => {
     it("says a bridge that is not set up, and nothing else", async () => {
-        await draw("/", null);
+        await draw("/bridge", null);
         await say("public", "public.not-set-up.answer", false);
         expect(text(id("not-set-up"))).toBe("The bridge is not set up on this network.");
         expect($("main")?.children.length).toBe(1);
@@ -345,7 +369,7 @@ describe("the Bridge screen", () => {
 
     // THE FAULT THIS CATCHES: a visitor shown somebody's figures, or asked the plugin for what is one account's.
     it("nobody signed in: the public figures, the words to sign in, and the quiet mark, whose press reads again", async () => {
-        await draw("/", null);
+        await draw("/bridge", null);
         await say("public", "public.answer", false);
         expect(plugin.opens("mine")).toBe(0);
         expect(text(id("sign-in"))).toBe("Sign in to see what the bridge holds for you, and to move ETH in or out.Sign in");
@@ -364,7 +388,7 @@ describe("the Bridge screen", () => {
     });
 
     it("another account's answer is shown to nobody", async () => {
-        await draw("/", "bob");
+        await draw("/bridge", "bob");
         await say("public", "public.answer");
         await say("mine", "mine.credited.answer");
         expect(text(id("held-amount"))).toBe("…");
@@ -579,7 +603,7 @@ describe("the About screen", () => {
         expect(text(id("term-treasury"))).toBe("@treasury");
         expect(text(id("term-signers"))).toContain("Two of three sign each batch:");
         expect($$("li", id("term-signers")!).map(text)).toEqual([`@sigone0x${"11".repeat(20)}`, `@sigtwo0x${"22".repeat(20)}`, `@sigtri0x${"33".repeat(20)}`]);
-        expect($$("h2").map(text)).toEqual(["The bridge", "Its terms", "Moving in", "Moving out", "The relay"]);
+        expect($$("h2").map(text)).toEqual(["The bridge", "Its terms", "Moving in", "Moving out", "The relay", "Your own Ethereum", "The Ethereum node", "Keys", "What the wallet does not do yet"]);
     });
 
     it("says a bridge that is not set up, and still how it works", async () => {
@@ -587,7 +611,7 @@ describe("the About screen", () => {
         await say("public", "public.not-set-up.answer", false);
         expect(text(id("not-set-up"))).toBe("The bridge is not set up on this network.");
         expect(id("terms")).toBeNull();
-        expect($$("h2").length).toBe(5);
+        expect($$("h2").length).toBe(9);
     });
 
     it("is where each i of the other screens leads, at the part that says it", async () => {
@@ -615,5 +639,603 @@ describe("an account's name", () => {
         await draw("/about");
         await say("public", "public.answer");
         expect($$(".acct").map(text)).toEqual(["@eth", "@treasury", "@sigone", "@sigtwo", "@sigtri"]);
+    });
+});
+
+// ---------------------------------------------------------------------------
+// THE ACCOUNT'S OWN ETHEREUM: the Wallet screen and Settings, drawn from the
+// plugin's own answers to the page's two queries of it
+// (../client-plugin/tests/page_queries.rs, the wallet's session), with the
+// vault's pages on a network of the test's and Home's question as the test
+// gives it.
+// ---------------------------------------------------------------------------
+
+import { addressText } from "@/lib/address";
+
+/** The session's addresses and contracts, as the plugin says them. */
+const ME = addressText("f39fd6e51aad88f6f4ce6ab8827279cfffb92266");
+const TEST_COIN = "5fbdb2315678afecb367f032d93f642f64180aa3";
+const USDT_COIN = "e7f1725e7734ce288f8367e1bb143e90bb3f0512";
+const ODD_COIN = "0dd0000000000000000000000000000000000001";
+
+/** The two calls the Wallet makes when it is opened: answered at once. */
+const quiet = () => void (plugin.answers = { wallet_open: null, wallet_read: null });
+const methods = (from = 0) => plugin.calls.slice(from).map((call) => call.method);
+/** The person comes back to the page. */
+const comeBack = async () => {
+    await act(async () => fronts.forEach((tell) => tell()));
+    await settle();
+};
+/** Choosing in a list, as a browser does it. */
+const choose = async (element: Element | null, value: string) => {
+    expect(element, "the list is on the page").toBeTruthy();
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(element, value);
+        element!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await settle();
+};
+const disabled = (element: Element | null | undefined) => (element as HTMLButtonElement | null | undefined)?.disabled;
+
+describe("the Wallet screen", () => {
+    // THE FAULTS THIS CATCHES: a read nobody asked for (on an answer, on a timer); the vault not asked before the
+    // read; a call as nobody; a screen that is gone still being told the person came back.
+    it("asks the vault and then reads Ethereum when it is opened and when the person comes back, and the read alone on a press: never otherwise", async () => {
+        await draw("/");
+        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "wallet_open", args: { seed: "", more: 0 } }]);
+        await act(async () => plugin.answer("wallet_open", null));
+        await settle();
+        expect(plugin.calls.slice(1)).toEqual([{ account: "alicesmith", method: "wallet_read", args: {} }]);
+        await act(async () => plugin.answer("wallet_read", null));
+        await settle();
+        // The plugin's answers come, one after another: the screen draws them and asks for nothing.
+        await say("wallet", "wallet.ready.answer");
+        await say("servers", "servers.own.answer");
+        await say("wallet", "wallet.reading.answer");
+        await say("wallet", "wallet.read.answer");
+        await say("servers", "servers.answering.answer");
+        expect(methods()).toEqual(["wallet_open", "wallet_read"]);
+        // She comes back to it.
+        quiet();
+        await comeBack();
+        expect(methods(2)).toEqual(["wallet_open", "wallet_read"]);
+        // "Read again".
+        await press(id("read-again"));
+        expect(methods(4)).toEqual(["wallet_read"]);
+        expect([plugin.opens("wallet"), plugin.opens("servers")]).toEqual([1, 1]);
+        // Another screen: nobody of this one is told any more.
+        expect(fronts.size).toBe(1);
+        await press(id("tab-relay"));
+        expect(fronts.size).toBe(0);
+        await comeBack();
+        expect(methods(5)).toEqual([]);
+    });
+
+    it("nobody signed in: the words to sign in, and nothing is asked of the plugin", async () => {
+        await draw("/", null);
+        expect(text($("main"))).toBe("Sign in to see your own Ethereum: its address, what it holds, and to send.Sign in");
+        expect([plugin.calls.length, plugin.opens("wallet"), plugin.opens("servers")]).toEqual([0, 0, 0]);
+        await press(button("Sign in"));
+        expect(signedIn).toBe(1);
+        await comeBack();
+        expect(plugin.calls).toEqual([]);
+    });
+
+    it("waits in words; and before the vault has been asked it says no state of it", async () => {
+        quiet();
+        await draw("/");
+        expect(text($("main"))).toBe("Reading your wallet…");
+        await say("wallet", "wallet.not-asked.answer");
+        expect([text(id("network")), text(id("no-address")), text(id("as-of"))]).toEqual(["Ethereum chain 1337", "…", "not read yet"]);
+        expect([id("vault"), id("address"), id("open-send"), id("read-said")]).toEqual([null, null, null, null]);
+        expect(ids("coin").map(text)).toEqual(["ETHEther…"]);
+        expect(text(id("sends"))).toBe("Nothing sent.");
+    });
+
+    it("the bridge not set up: said, with nothing of a wallet", async () => {
+        quiet();
+        await draw("/");
+        await say("wallet", "wallet.no-bridge.answer");
+        expect(text($("main"))).toBe("The bridge is not set up on this network, and it is the bridge that says which Ethereum network your wallet is on.");
+    });
+
+    it("another account's answer is shown to nobody", async () => {
+        quiet();
+        await draw("/", "bob");
+        await say("wallet", "wallet.coins.answer");
+        expect(text($("main"))).toBe("Reading your wallet…");
+        expect(methods().every((method, at) => plugin.calls[at].account === "bob" && method.startsWith("wallet_"))).toBe(true);
+    });
+
+    // THE FAULT THIS CATCHES: a vault with nothing to press; the page going to the vault's page itself (it is in
+    // Home's frame, which may not move the tab: the link opens a tab of its own).
+    it("no vault on this device, or a locked one: said in the plugin's words, with the client's own screen as a link that opens a tab of its own", async () => {
+        quiet();
+        await draw("/");
+        await say("wallet", "wallet.no-vault.answer");
+        expect(text(id("vault-said"))).toBe("This account has no vault on this device.");
+        let link = id("open-vault")!;
+        expect([text(link), link.tagName, link.getAttribute("target")]).toEqual(["Make it with your passkey", "A", "_blank"]);
+        expect(link.getAttribute("href")).toBe("https://supervisor.psibase.example/sign-in.html?step=vault&account=alicesmith&return=https%3A%2F%2Fhome.psibase.example%2F%40eth%2F");
+        expect(text(id("no-address"))).toBe("Your address shows here once your vault is open.");
+        expect([id("open-send"), id("open-receive")]).toEqual([null, null]);
+
+        // Locked: what was kept and read still shows; a send is not offered.
+        await say("wallet", "wallet.locked.answer");
+        expect(text(id("vault-said"))).toBe("Your vault is locked.");
+        link = id("open-vault")!;
+        expect([text(link), link.getAttribute("target"), link.getAttribute("href")?.startsWith("https://supervisor.psibase.example/sign-in.html?step=vault&account=alicesmith&")]).toEqual(["Open it with your passkey", "_blank", true]);
+        expect(text(id("address"))).toBe(ME);
+        expect(ids("coin").map((coin) => text(id("coin-amount", coin)))).toEqual(["3.9999769", "1000", "2500", "12345"]);
+        expect([disabled(id("open-send")), disabled(id("open-receive"))]).toEqual([true, false]);
+        // She opens it there and comes back: the vault is asked again.
+        const before = plugin.calls.length;
+        await comeBack();
+        expect(methods(before)).toEqual(["wallet_open", "wallet_read"]);
+        await say("wallet", "wallet.in-block.answer");
+        expect([id("vault"), disabled(id("open-send"))]).toEqual([null, false]);
+    });
+
+    it("the address: whole, in the checksum form, with Copy; Receive says it again, with no picture", async () => {
+        quiet();
+        await draw("/");
+        await say("wallet", "wallet.ready.answer");
+        expect([text(id("address")), text(id("address-of"))]).toEqual(["0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266", "Your address"]);
+        expect(text(id("address-card"))).toBe("0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266Your addressCopy");
+        expect(id("address-pick")).toBeNull();
+        await press(id("open-receive"));
+        expect(text(id("receive"))).toBe("Receive0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266ETH and any ERC20 coin, on Ethereum chain 1337.CopyClose");
+        // (No QR code in this part.)
+        expect($("svg, canvas, img", id("receive")!)).toBeNull();
+        await press(button("Close", id("receive")!));
+        expect(id("receive")).toBeNull();
+    });
+
+    // THE FAULT THIS CATCHES: "not allowed" drawn as a node that fails (the person would change nodes for nothing),
+    // and a host the person never allowed with no word of how it is allowed.
+    it("no node, a node that is not allowed, one that does not answer: each in the plugin's words, and only the second is Home's to ask about", async () => {
+        quiet();
+        await draw("/");
+        await say("wallet", "wallet.no-node.answer");
+        await say("servers", "servers.none.answer");
+        expect(text(id("read-said"))).toBe("No Ethereum node is set for this network. Give your own in Settings.");
+        expect(id("not-allowed")).toBeNull();
+
+        await say("wallet", "wallet.not-allowed.answer");
+        await say("servers", "servers.not-allowed.answer");
+        expect(text(id("read-said"))).toBe("node.example is not allowed: you have not allowed this app to reach it.");
+        // (This tree's Home has no question for a list of hosts yet.)
+        expect(text(id("not-allowed"))).toBe("Allowing node.example is Home's to ask you.This network cannot ask yet.");
+        expect([text(id("cannot-ask")), id("ask-home")]).toEqual(["This network cannot ask yet.", null]);
+        expect(text(id("as-of"))).toBe("not read yet");
+
+        await say("wallet", "wallet.not-answering.answer");
+        await say("servers", "servers.not-answering.answer");
+        expect(text(id("read-said"))).toBe("node.example is not answering: it answered HTTP 503.");
+        expect(id("not-allowed")).toBeNull();
+        expect(text($("main"))).not.toContain("not allowed");
+    });
+
+    // THE FAULTS THIS CATCHES: Home asked with nobody pressing; asked twice for one press; a host that is allowed
+    // asked about; nothing read after a yes.
+    it("where Home can be asked: one press asks once, about the hosts that are not allowed, and a yes reads again", async () => {
+        const asked: string[][] = [];
+        let answer: (said: { domain: string; allowed: boolean }[]) => void = () => undefined;
+        let refuse: (why: Error) => void = () => undefined;
+        askHosts = (domains) => {
+            asked.push([...domains]);
+            return new Promise((resolve, reject) => ((answer = resolve), (refuse = reject)));
+        };
+        quiet();
+        await draw("/");
+        await say("wallet", "wallet.not-allowed.answer");
+        await say("servers", "servers.not-allowed.answer");
+        expect([id("cannot-ask"), asked.length]).toEqual([null, 0]);
+        const before = plugin.calls.length;
+        await press(id("ask-home"));
+        expect(asked).toEqual([["node.example"]]);
+        // (While Home asks her, there is nothing to press again.)
+        expect(disabled(id("ask-home"))).toBe(true);
+        await act(async () => answer([{ domain: "node.example", allowed: true }]));
+        await settle();
+        expect(plugin.calls.slice(before)).toEqual([{ account: "alicesmith", method: "wallet_read", args: {} }]);
+        expect([asked.length, id("ask-said")]).toEqual([1, null]);
+        // She says no: said, and nothing is read.
+        await press(id("ask-home"));
+        await act(async () => answer([{ domain: "node.example", allowed: false }]));
+        await settle();
+        expect([text(id("ask-said")), plugin.calls.length, asked.length]).toEqual(["Not allowed.", before + 1, 2]);
+        // Home does not answer: its words.
+        await press(id("ask-home"));
+        await act(async () => refuse(new Error("no answer from Home")));
+        await settle();
+        expect([text(id("ask-said")), plugin.calls.length, disabled(id("ask-home"))]).toEqual(["no answer from Home", before + 1, false]);
+    });
+
+    it("a read under way is said and cannot be asked for again; then what is held, and as of when", async () => {
+        quiet();
+        await draw("/");
+        await say("wallet", "wallet.reading.answer");
+        expect([text(id("as-of")), disabled(id("read-again"))]).toEqual(["reading…", true]);
+        await say("wallet", "wallet.read.answer");
+        expect([text(id("as-of")), disabled(id("read-again")), id("read-said")]).toEqual(["as of 15 Jan 2027, 08:01:00", false, null]);
+        expect(ids("coin").map(text)).toEqual(["ETHEther5"]);
+    });
+
+    it("the node used in place of one that did not answer is said, in the plugin's words", async () => {
+        quiet();
+        await draw("/");
+        await say("wallet", "wallet.fallback.answer");
+        await say("servers", "servers.mainnet.answer");
+        expect(text(id("network"))).toBe("Ethereum Mainnet");
+        expect(text(id("read-said"))).toBe("ethereum-rpc.publicnode.com is not answering: it answered HTTP 503. Using eth.drpc.org.");
+        expect([text(id("coin-amount")), id("not-allowed")]).toEqual(["0.25", null]);
+    });
+
+    // THE FAULTS THIS CATCHES: a contract's word for itself drawn as a name (a coin that calls itself "ETH" looking
+    // like ETH); an amount scaled by another coin's decimals, or rounded; a coin with no decimals given some.
+    it("the coins: ETH by the app's word; an ERC20 by what its contract says, in quotes, beside its address; each amount exact in its own decimals", async () => {
+        quiet();
+        await draw("/");
+        await say("wallet", "wallet.coins.answer");
+        const coins = ids("coin");
+        expect(coins.map((coin) => coin.getAttribute("data-contract"))).toEqual(["", TEST_COIN, USDT_COIN, ODD_COIN]);
+        expect(coins.map((coin) => text(id("coin-symbol", coin)))).toEqual(["ETH", "“TEST”", "“USDT”", "“ETH”"]);
+        expect(coins.map((coin) => text(id("coin-amount", coin)))).toEqual(["5", "1000", "2500", "12345"]);
+        expect(text(coins[0])).toBe("ETHEther5");
+        expect(text(coins[2])).toBe(`“USDT”calls itself “Tether USD”${addressText(USDT_COIN)}2500Remove`);
+        expect(text(coins[3])).toBe(`“ETH”calls itself “Ether (real, trust me)”, and says no decimals${addressText(ODD_COIN)}12345Remove`);
+        expect(text(id("as-of"))).toBe("as of 15 Jan 2027, 08:01:03");
+        // A coin is taken off the list by the plugin; ETH cannot be.
+        expect(id("coin-remove", coins[0])).toBeNull();
+        const before = plugin.calls.length;
+        await press(id("coin-remove", coins[1]));
+        expect(plugin.calls.slice(before)).toEqual([{ account: "alicesmith", method: "wallet_remove_token", args: { contract: TEST_COIN } }]);
+        await act(async () => plugin.answer("wallet_remove_token", new Error("that coin is not on your list")));
+        await settle();
+        expect(text(id("wallet-refused"))).toBe("that coin is not on your list");
+    });
+
+    // THE FAULT THIS CATCHES: a send not shown until a block has it, or shown as done before one has.
+    it("what was sent: at once, as sent; then the block it is in, or that it failed there", async () => {
+        quiet();
+        await draw("/");
+        await say("wallet", "wallet.sent.answer");
+        let rows = ids("sent");
+        expect(rows.map((row) => [text(id("sent-what", row)), text(id("state", row))])).toEqual([["Sent 1 ETH", "sent"]]);
+        expect(rows[0].getAttribute("data-hash")).toBe("7c1b418b8d561299be85d2987cd7802cf1f7927e5e3634579cd75c512a75e9e1");
+        expect(text(rows[0])).toBe(`Sent 1 ETHsentto ${TO} · 15 Jan 2027, 08:01:130x7c1b418b8d561299be85d2987cd7802cf1f7927e5e3634579cd75c512a75e9e1`);
+        await say("wallet", "wallet.in-block.answer");
+        rows = ids("sent");
+        expect(rows.map((row) => [text(id("sent-what", row)), text(id("state", row))])).toEqual([
+            ["Sent 40 “USDT”", "failed in block 78"],
+            ["Sent 1 ETH", "in block 77"],
+        ]);
+        expect(id("sent-from", rows[0])).toBeNull();
+    });
+
+    it("another wallet of the vault's, with two addresses: which is shown, the other at a choice, and what another address sent says which", async () => {
+        quiet();
+        await draw("/");
+        await say("wallet", "wallet.imported.answer");
+        const first = addressText("58a57ed9d8d624cbd12e2c467d34787555bb1b25");
+        const second = addressText("0d3eb21b6b21833a4939cfff4810e9ae0758e12c");
+        expect([text(id("address")), text(id("address-of"))]).toEqual([first, "Your address, 1 of 2 · Brought in, 1"]);
+        expect($$("option", id("address-pick")!).map(text)).toEqual([`1: ${first}`, `2: ${second}`]);
+        // (Nothing was read of this wallet yet.)
+        expect(ids("coin").map((coin) => text(id("coin-amount", coin)))).toEqual(["…", "…", "…", "…"]);
+        await choose(id("address-pick"), "1");
+        expect([text(id("address")), text(id("address-of"))]).toEqual([second, "Your address, 2 of 2 · Brought in, 1"]);
+        expect(ids("sent").map((row) => text(id("sent-from", row)))).toEqual([`from ${ME}`, `from ${ME}`]);
+    });
+});
+
+describe("Send", () => {
+    const QUOTE: Quote = {
+        from: "f39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+        coin: USDT_COIN,
+        to: "ffcf8fdee72ac11b5c542428b35eef5769c409f0",
+        amount: "0000000000000000000000000000000000000000000000000000000002625A00",
+        nonce: 4,
+        estimate: 52000,
+        gas: 62400,
+        base_fee: 1000000000,
+        tip: 100000000,
+        max_fee: 2100000000,
+        // (52,000 gas at 1.1 gwei; 62,400 gas at 2.1 gwei: as a call answers bytes, in hex of either case.)
+        fee: "00000000000000000000000000000000000000000000000000003405E9AE6000",
+        fee_most: "0000000000000000000000000000000000000000000000000000772e20a6c000",
+        server: "node.example",
+    };
+    const opened = async () => {
+        quiet();
+        await draw("/");
+        await say("wallet", "wallet.coins.answer");
+        await press(id("open-send"));
+        return id("send")!;
+    };
+
+    // THE FAULTS THIS CATCHES: an amount scaled by ETH's decimals for another coin; the address rewritten on its
+    // way; something sent that was not reviewed; a send with one press.
+    it("is two presses: Review asks what it costs with exactly what was typed, in the coin's own decimals, and Send sends exactly that", async () => {
+        const sheet = await opened();
+        expect($$("option", id("send-coin", sheet)!).map((option) => [text(option), option.getAttribute("value")])).toEqual([
+            ["ETH", ""],
+            ["“TEST”", TEST_COIN],
+            ["“USDT”", USDT_COIN],
+            ["“ETH”", ODD_COIN],
+        ]);
+        expect([text(id("send-held", sheet)), id("send-contract", sheet), id("send-quote", sheet), id("send-go", sheet)]).toEqual(["5 ETH", null, null, null]);
+        await choose(id("send-coin", sheet), USDT_COIN);
+        expect([text(id("send-held", sheet)), text(id("send-contract", sheet))]).toEqual(["2500 “USDT”", `The coin at ${addressText(USDT_COIN)}`]);
+        await type(id("send-to", sheet), ` ${TO} `);
+        await type(id("send-amount", sheet), "40");
+        const before = plugin.calls.length;
+        await press(id("send-review", sheet));
+        const send = { from: "f39fd6e51aad88f6f4ce6ab8827279cfffb92266", coin: USDT_COIN, to: ` ${TO} `, amount: `${"0".repeat(57)}2625a00` };
+        expect(plugin.calls.slice(before)).toEqual([{ account: "alicesmith", method: "wallet_quote", args: send }]);
+        expect(send.amount.length).toBe(64);
+        // (Until the plugin has answered there is nothing to send.)
+        expect([id("send-go", sheet), disabled(id("send-review", sheet))]).toEqual([null, true]);
+        await act(async () => plugin.answer("wallet_quote", QUOTE));
+        await settle();
+        expect([text(id("send-fee", sheet)), text(id("send-fee-most", sheet)), text(id("send-server", sheet))]).toEqual(["about 0.0000572 ETH", "0.00013104 ETH", "node.example"]);
+        expect(id("send-review", sheet)).toBeNull();
+        await press(id("send-go", sheet));
+        expect(plugin.calls.slice(before + 1)).toEqual([{ account: "alicesmith", method: "wallet_send", args: send }]);
+        await act(async () => plugin.answer("wallet_send", "c1a03bd66ed461fde36dc50798cb948e4d4bb7d8158a28b0bb16651b113a7dd0"));
+        await settle();
+        // Sent: the sheet is gone, and the row is the plugin's to say.
+        expect(id("send")).toBeNull();
+    });
+
+    it("what is typed after a review drops it: there is nothing to send until it is reviewed again", async () => {
+        const sheet = await opened();
+        await type(id("send-to", sheet), TO);
+        await type(id("send-amount", sheet), "1");
+        await press(id("send-review", sheet));
+        await act(async () => plugin.answer("wallet_quote", { ...QUOTE, coin: "" }));
+        await settle();
+        expect(!!id("send-go", sheet)).toBe(true);
+        await type(id("send-amount", sheet), "2");
+        expect([id("send-go", sheet), id("send-quote", sheet), !!id("send-review", sheet)]).toEqual([null, null, true]);
+        const before = plugin.calls.length;
+        await press(id("send-review", sheet));
+        expect((plugin.calls[before].args as { amount: string }).amount).toBe(`${"0".repeat(48)}1bc16d674ec80000`);
+    });
+
+    it("says a refusal in the plugin's words and keeps what was typed; what is not a number of this coin is not sent on at all", async () => {
+        const sheet = await opened();
+        await type(id("send-to", sheet), "not an address");
+        await type(id("send-amount", sheet), "1");
+        await press(id("send-review", sheet));
+        await act(async () => plugin.answer("wallet_quote", new Error("that is not an Ethereum address: 40 hex digits")));
+        await settle();
+        expect(text(id("send-refused", sheet))).toBe("that is not an Ethereum address: 40 hex digits");
+        expect((id("send-to", sheet) as HTMLInputElement).value).toBe("not an address");
+        const before = plugin.calls.length;
+        // A coin with six places, and seven typed; a coin with none, and a fraction typed.
+        await choose(id("send-coin", sheet), USDT_COIN);
+        await type(id("send-amount", sheet), "0.0000001");
+        await press(id("send-review", sheet));
+        expect(text(id("send-refused", sheet))).toBe("this coin has at most 6 decimal places");
+        await choose(id("send-coin", sheet), ODD_COIN);
+        await type(id("send-amount", sheet), "1.5");
+        await press(id("send-review", sheet));
+        expect(text(id("send-refused", sheet))).toBe("this coin has no decimal places: an amount of it is a whole number");
+        expect(plugin.calls.length).toBe(before);
+        // A send the plugin refuses (the vault was locked meanwhile): its words, and the sheet stays.
+        await type(id("send-amount", sheet), "5");
+        await press(id("send-review", sheet));
+        await act(async () => plugin.answer("wallet_quote", { ...QUOTE, coin: ODD_COIN }));
+        await settle();
+        await press(id("send-go", sheet));
+        await act(async () => plugin.answer("wallet_send", new Error("vault-locked: your vault is locked on this device: open it with your passkey")));
+        await settle();
+        expect(text(id("send-refused", sheet))).toBe("vault-locked: your vault is locked on this device: open it with your passkey");
+        expect(!!id("send")).toBe(true);
+    });
+});
+
+describe("Add a token", () => {
+    const SAID: TokenSaid = { contract: USDT_COIN, symbol: "USDT", name: "Tether USD", decimals: 6 };
+    const opened = async () => {
+        quiet();
+        await draw("/");
+        await say("wallet", "wallet.read.answer");
+        await press(id("open-token"));
+        return id("add-token")!;
+    };
+
+    // THE FAULTS THIS CATCHES: a coin added before the person saw what its contract says; what it says drawn as a
+    // name; nothing read after it is added (what is held of it would not show).
+    it("asks the contract first and shows what it says of itself, in quotes, before anything is added; adding it reads again", async () => {
+        const sheet = await opened();
+        expect([id("token-said", sheet), id("token-add", sheet)]).toEqual([null, null]);
+        await type(id("token-contract", sheet), `0x${USDT_COIN}`);
+        const before = plugin.calls.length;
+        await press(id("token-ask", sheet));
+        expect(plugin.calls.slice(before)).toEqual([{ account: "alicesmith", method: "wallet_token", args: { contract: `0x${USDT_COIN}` } }]);
+        expect(id("token-add", sheet)).toBeNull();
+        await act(async () => plugin.answer("wallet_token", SAID));
+        await settle();
+        expect(text(id("token-said", sheet))).toBe(
+            `The contract${addressText(USDT_COIN)}Calls itself“USDT”Says its name is“Tether USD”Says its decimals are6Any contract can call itself anything. The address is what the coin is.`,
+        );
+        await press(id("token-add", sheet));
+        expect(plugin.calls.slice(before + 1)).toEqual([{ account: "alicesmith", method: "wallet_add_token", args: { contract: USDT_COIN } }]);
+        await act(async () => plugin.answer("wallet_add_token", null));
+        await settle();
+        expect(plugin.calls.slice(before + 2)).toEqual([{ account: "alicesmith", method: "wallet_read", args: {} }]);
+        expect(id("add-token")).toBeNull();
+    });
+
+    it("a contract that says nothing of itself is shown as that; another address typed drops what the first said; a refusal is the plugin's words", async () => {
+        const sheet = await opened();
+        await type(id("token-contract", sheet), ODD_COIN);
+        await press(id("token-ask", sheet));
+        await act(async () => plugin.answer("wallet_token", { contract: ODD_COIN, symbol: "", name: "", decimals: null }));
+        await settle();
+        expect([text(id("token-symbol", sheet)), text(id("token-name", sheet)), text(id("token-decimals", sheet))]).toEqual(["nothing", "nothing", "none: an amount of it is a whole number"]);
+        await type(id("token-contract", sheet), "0x12");
+        expect([id("token-said", sheet), id("token-add", sheet), !!id("token-ask", sheet)]).toEqual([null, null, true]);
+        delete plugin.answers.wallet_token;
+        await press(id("token-ask", sheet));
+        await act(async () => plugin.answer("wallet_token", new Error("that is not an Ethereum address: 40 hex digits")));
+        await settle();
+        expect(text(id("token-refused", sheet))).toBe("that is not an Ethereum address: 40 hex digits");
+        expect(methods().includes("wallet_add_token")).toBe(false);
+    });
+});
+
+describe("Settings", () => {
+    const opened = async (servers: string, wallet = "wallet.ready.answer") => {
+        plugin.answers = { wallet_open: null };
+        await draw("/settings");
+        await say("servers", servers);
+        await say("wallet", wallet);
+    };
+
+    // THE FAULT THIS CATCHES: a node asked to see whether it answers (a read nobody asked for).
+    it("asks the vault when it is opened and when the person comes back, and never an Ethereum node", async () => {
+        await opened("servers.own.answer");
+        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "wallet_open", args: { seed: "", more: 0 } }]);
+        await comeBack();
+        expect(methods()).toEqual(["wallet_open", "wallet_open"]);
+    });
+
+    it("a network the app names no node for says so; her own is typed and handed to the plugin as typed", async () => {
+        await opened("servers.none.answer");
+        expect([text(id("network")), text(id("nodes")), ids("node").length]).toEqual(["Ethereum chain 1337", "No node is built in for Ethereum chain 1337. Give your own.", 0]);
+        expect([(id("own-address") as HTMLInputElement).value, id("own-remove")]).toEqual(["", null]);
+        await type(id("own-address"), " https://node.example ");
+        const before = plugin.calls.length;
+        await press(id("own-save"));
+        expect(plugin.calls.slice(before)).toEqual([{ account: "alicesmith", method: "servers_own", args: { address: "https://node.example" } }]);
+        // Refused: the plugin's words, and what was typed stays.
+        await act(async () => plugin.answer("servers_own", new Error("your own node is an https address")));
+        await settle();
+        expect([text(id("settings-refused")), (id("own-address") as HTMLInputElement).value]).toEqual(["your own node is an https address", " https://node.example "]);
+        // Taken: it is listed, as the plugin says it, and nothing is known of it yet.
+        await say("servers", "servers.own.answer");
+        const node = id("node")!;
+        expect(text(node)).toBe("node.exampleyour ownNot asked yet.");
+        expect([node.getAttribute("data-allowed"), node.getAttribute("data-answering"), ($("input", node) as HTMLInputElement).checked]).toEqual(["null", "null", true]);
+        await press(id("own-save"));
+        await act(async () => plugin.answer("servers_own", null));
+        await settle();
+        expect((id("own-address") as HTMLInputElement).value).toBe("https://node.example");
+        await press(id("own-remove"));
+        expect(plugin.calls.at(-1)).toEqual({ account: "alicesmith", method: "servers_own", args: { address: "" } });
+    });
+
+    // THE FAULT THIS CATCHES: "not allowed" and "not answering" drawn as one state.
+    it("each node's state as it was when last asked: not allowed, not answering (and why), answering (and when), not asked", async () => {
+        await opened("servers.not-allowed.answer");
+        expect([text(id("node-said")), id("node")?.getAttribute("data-allowed"), id("node")?.getAttribute("data-answering")]).toEqual(["Not allowed: you have not allowed this app to reach it.", "false", "null"]);
+        expect(text(id("not-allowed"))).toBe("Allowing node.example is Home's to ask you.This network cannot ask yet.");
+        await say("servers", "servers.not-answering.answer");
+        expect([text(id("node-said")), id("node")?.getAttribute("data-allowed"), id("node")?.getAttribute("data-answering")]).toEqual(["Not answering: it answered HTTP 503.", "true", "false"]);
+        expect(id("not-allowed")).toBeNull();
+        await say("servers", "servers.answering.answer");
+        expect([text(id("node-said")), id("node")?.getAttribute("data-answering")]).toEqual(["Answering. Last answered 15 Jan 2027, 08:01:00.", "true"]);
+    });
+
+    it("Ethereum itself: the nodes the app names and her own, which is asked first, and the two choices, each an intent of the plugin's", async () => {
+        await opened("servers.mainnet.answer");
+        expect(text(id("network"))).toBe("Ethereum Mainnet");
+        expect(ids("node").map((node) => [node.getAttribute("data-address"), text($(".chip", node)), ($("input", node) as HTMLInputElement).checked, text(id("node-said", node))])).toEqual([
+            ["ethereum-rpc.publicnode.com", "built in", true, "Not answering: it answered HTTP 503."],
+            ["eth.drpc.org", "built in", false, "Answering. Last answered 15 Jan 2027, 08:01:00."],
+            ["1rpc.io/eth", "built in", false, "Not asked yet."],
+            ["mainnet.example.org/v3/abc", "your own", false, "Not asked yet."],
+        ]);
+        expect([(id("own-address") as HTMLInputElement).value, (id("next") as HTMLInputElement).checked]).toEqual(["https://mainnet.example.org/v3/abc", true]);
+        const before = plugin.calls.length;
+        await press($("input", ids("node")[1]));
+        await press(id("next"));
+        expect(plugin.calls.slice(before)).toEqual([
+            { account: "alicesmith", method: "servers_pick", args: { address: "eth.drpc.org" } },
+            { account: "alicesmith", method: "servers_next", args: { on: false } },
+        ]);
+    });
+
+    // THE FAULTS THIS CATCHES: a phrase's page reached with no press; the words asked for anywhere but the vault's
+    // own page; the page going there itself, out of Home's frame.
+    it("the keys: which wallet is shown; the recovery phrase and bringing one in are the vault's own page, by a ticket, in a tab of its own", async () => {
+        await opened("servers.own.answer", "wallet.imported.answer");
+        expect(ids("wallet-name").map((row) => [row.getAttribute("data-name"), text(row), ($("input", row) as HTMLInputElement).checked])).toEqual([
+            ["ethereum", "This vault's wallet", false],
+            ["imported/1", "Brought in, 12 addresses", true],
+        ]);
+        const before = plugin.calls.length;
+        await press($("input", ids("wallet-name")[0]));
+        await press(id("more-addresses"));
+        expect(plugin.calls.slice(before)).toEqual([
+            { account: "alicesmith", method: "wallet_open", args: { seed: "ethereum", more: 0 } },
+            { account: "alicesmith", method: "wallet_open", args: { seed: "imported/1", more: 1 } },
+        ]);
+        // The phrase: a ticket from the plugin, then a link she presses. No link before the ticket.
+        expect(id("vault-page")).toBeNull();
+        await press(id("show-phrase"));
+        expect(plugin.calls.at(-1)).toEqual({ account: "alicesmith", method: "wallet_ticket", args: { kind: 1 } });
+        expect(id("vault-page")).toBeNull();
+        await act(async () => plugin.answer("wallet_ticket", "ticket-1"));
+        await settle();
+        let link = id("open-vault-page")!;
+        expect(text(id("vault-page"))).toBe("Your vault's own page shows it, after your passkey.Open the vault's page");
+        expect([link.tagName, link.getAttribute("target"), link.getAttribute("href")]).toEqual([
+            "A",
+            "_blank",
+            "https://vault.psibase.example/?account=alicesmith&export=ticket-1&return=https%3A%2F%2Fhome.psibase.example%2F%40eth%2Fsettings",
+        ]);
+        await press(id("bring-phrase"));
+        expect(plugin.calls.at(-1)).toEqual({ account: "alicesmith", method: "wallet_ticket", args: { kind: 2 } });
+        await act(async () => plugin.answer("wallet_ticket", "ticket-2"));
+        await settle();
+        link = id("open-vault-page")!;
+        expect(text(id("vault-page"))).toBe("Your vault's own page takes it in. Nothing is typed here.Open the vault's page");
+        expect(link.getAttribute("href")).toBe("https://vault.psibase.example/?account=alicesmith&import=ticket-2&return=https%3A%2F%2Fhome.psibase.example%2F%40eth%2Fsettings");
+        // She comes back: the ticket is spent or old, and the vault is asked again (a wallet brought in is then listed).
+        await comeBack();
+        expect([id("vault-page"), plugin.calls.at(-1)?.method]).toEqual([null, "wallet_open"]);
+        // No field of this page takes a phrase.
+        expect($$("input").map((input) => input.getAttribute("data-testid") ?? input.getAttribute("type"))).toEqual(["radio", "own-address", "next", "radio", "radio"]);
+    });
+
+    it("a locked vault: said, with the way to open it; the keys' presses wait for it", async () => {
+        await opened("servers.own.answer", "wallet.locked.answer");
+        expect([text(id("vault-said")), text(id("open-vault"))]).toEqual(["Your vault is locked.", "Open it with your passkey"]);
+        expect(id("open-vault")?.getAttribute("href")).toContain("return=https%3A%2F%2Fhome.psibase.example%2F%40eth%2Fsettings");
+        expect([disabled(id("show-phrase")), disabled(id("bring-phrase")), disabled(id("more-addresses"))]).toEqual([true, true, true]);
+    });
+
+    it("nobody signed in, and a network with no bridge: said; About is reached from here", async () => {
+        await draw("/settings", null);
+        expect(text(id("sign-in"))).toBe("Sign in to choose the Ethereum node your wallet asks, and to see its keys.Sign in");
+        expect(plugin.calls).toEqual([]);
+        const router = await draw("/settings");
+        await say("servers", "servers.no-bridge.answer");
+        expect(text(id("no-wallet"))).toBe("The bridge is not set up on this network, and it is the bridge that says which Ethereum network your wallet is on.");
+        await press(id("open-about"));
+        expect(router.state.location.pathname).toBe("/about");
+        expect($$("#wallet, #nodes, #keys, #wallet-not").map((part) => part.tagName)).toEqual(["H2", "H2", "H2", "H2"]);
+        expect($$("li", id("wallet-not")!).length).toBe(6);
+    });
+
+    it("every i of the wallet's screens leads to the part of About that says it", async () => {
+        quiet();
+        await draw("/");
+        await say("wallet", "wallet.read.answer");
+        expect($$("a.i").map((mark) => [mark.getAttribute("aria-label"), mark.getAttribute("href")])).toEqual([
+            ["About your own Ethereum", "/about#wallet"],
+            ["About what is listed", "/about#wallet-not"],
+        ]);
+        await press(id("tab-settings"));
+        await say("servers", "servers.own.answer");
+        expect($$("a.i").map((mark) => [mark.getAttribute("aria-label"), mark.getAttribute("href")])).toEqual([
+            ["About the Ethereum node", "/about#nodes"],
+            ["About the keys", "/about#keys"],
+        ]);
     });
 });

@@ -863,6 +863,21 @@ fn the_wallets_queries_and_what_the_plugin_answers_them() {
         "{read}"
     );
 
+    // THE BRIDGE IS NOT SET UP ON THIS NETWORK: no wallet, and no nodes,
+    // because it is the bridge that names the Ethereum network.
+    let mut host = Played::start(USER, 0);
+    let mut wallet = Shown::open(&mut host, 11, WALLET);
+    let mut servers = Shown::open(&mut host, 12, SERVERS);
+    let read = said(&mut wallet, &mut host, "wallet", "wallet.no-bridge.answer");
+    assert_eq!(read, Value::Null);
+    let read = said(
+        &mut servers,
+        &mut host,
+        "servers",
+        "servers.no-bridge.answer",
+    );
+    assert_eq!(read, Value::Null);
+
     // NOBODY IS SIGNED IN: no wallet.
     let mut host = Played::start("", 1337);
     let mut wallet = Shown::open(&mut host, 11, WALLET);

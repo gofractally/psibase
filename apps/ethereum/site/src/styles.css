@@ -56,7 +56,7 @@ p {
     margin: 8px 0;
 }
 
-/* The first line: the page's three places. */
+/* The first line: the page's four places; the last is a gear, at the end of the line. */
 .places {
     display: flex;
     gap: 4px;
@@ -74,6 +74,12 @@ p {
     color: var(--text);
     background: var(--panel);
     font-weight: 600;
+}
+.places a.gear {
+    min-width: 44px;
+    margin-left: auto;
+    padding: 0;
+    justify-content: center;
 }
 
 /* A heading of a part, its "i", and (where nobody says a change) the quiet mark. */
@@ -150,6 +156,13 @@ h4 {
     align-items: center;
     gap: 8px;
     margin-left: auto;
+    font-size: 12px;
+}
+/* What stands at the end of a heading's line (the network; "Read again"), and when the coins were read. */
+h2 .aside {
+    margin-left: auto;
+}
+.asof {
     font-size: 12px;
 }
 
@@ -248,6 +261,7 @@ h4 {
 .b:focus-visible,
 .i:focus-visible,
 .places a:focus-visible,
+select:focus-visible,
 input:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
@@ -299,7 +313,8 @@ label {
     color: var(--dim);
     font-size: 12px;
 }
-input {
+input,
+select {
     width: 100%;
     min-height: 44px;
     padding: 0 12px;
@@ -308,6 +323,49 @@ input {
     background: var(--bg);
     color: var(--text);
     font: inherit;
+}
+/* A choice of one (a node, a wallet) and a switch: the whole line is what is pressed. */
+input[type="radio"],
+input[type="checkbox"] {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    accent-color: var(--accent);
+}
+.pick,
+.tog {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    margin: 0;
+    color: var(--text);
+    font-size: inherit;
+    cursor: pointer;
+}
+.pick {
+    flex-wrap: nowrap;
+    border-bottom: 1px solid var(--line);
+}
+.pick:last-child {
+    border-bottom: 0;
+}
+.tog {
+    margin: 8px 0;
+}
+.row label {
+    margin: 0;
+}
+.row select {
+    flex: 1 1 200px;
+    min-width: 0;
+}
+.sheet .quiet {
+    display: block;
+    margin-top: 6px;
 }
 .kv {
     display: flex;
