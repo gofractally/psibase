@@ -26,7 +26,8 @@
 // The browser HOLDS A COOKIE for the server's name, so "no cookie was sent" says something.
 //
 // WHAT IT HOLDS, each on a line of its own ("ok" / "FAIL"). S is the server at its first port, S2 the same name at
-// its second, S0 the name with no port, W a name under it at the first port, P a name under it that is never allowed:
+// its second, S0 the name with no port, W a name under it at the first port, P another name under it, which the
+// person refuses first and allows in the end (no request is ever made to it):
 //    1  the person signs up by passkey from the front page and is in Home
 //    2  they add the app in the App Store's list ("Add": one transaction, no passkey prompt) and open it by its icon.
 //       NEVER ASKED: the plugin's request to S is refused (`not-allowed`) and the server hears nothing
@@ -45,26 +46,36 @@
 //       tab it can name, is answered by none, and the plugin's request to S2 is refused as before
 //    8  SETTINGS, section Apps: S is listed in the note's words, alone; "Remove" takes it away; back in the app the
 //       plugin's request to S is refused again and the server hears nothing
-//    9  "DON'T ALLOW" for S2: the app is answered no, no line is written (the plugin's request is refused, the
-//       second port has heard nothing at all), and it is kept: asked again on a press, after the dock's hold, no
-//       question is put ("refused-before")
+//    9  "DON'T ALLOW" for S2: the app is answered no. THE REFUSAL IS A LINE OF THE SUPERVISOR'S OWN LIST, ON THIS
+//       DEVICE: read in the supervisor's frame, the person's list has that line, refused, and another account's has
+//       nothing. It allows nothing (the plugin's request is refused in the words of a host with no line, the second
+//       port has heard nothing at all), and it is kept: asked again on a press, after the dock's hold, no question
+//       is put ("refused-before"). NO TRANSACTION: none by the answer, and none by the end of the step, seconds later
 //   10  A LIST (S, W, S0): ONE sheet, a row and a tick for each (S is asked about although S2 was refused: a refusal
-//       is for exactly its host and port). S0 unticked, "Allow": yes, yes, no. In the moment after that answer a
-//       press on "Ask Home" for P puts no question and is answered no, and for S is answered yes. The plugin reaches
-//       S and W; S0 is refused. After the hold the same press for P puts the question ("Don't allow")
-//   11  Settings again, as the tab is: the two lines, and the three hosts asked and not allowed
-//   12  the same after the tab is loaded anew
-//   13  NOBODY SIGNED IN: a visitor, at the app's address in Home: "Ask Home" is refused in Home's words, no
+//       is for exactly its host and port). S0 unticked, "Allow": yes, yes, no, and the supervisor's list has S and W
+//       allowed, S0 and S2 refused. In the moment after that answer a press on "Ask Home" for P puts no question and
+//       is answered no, and for S is answered yes. The plugin reaches S and W; S0 is refused. After the hold the same
+//       press for P puts the question ("Don't allow"). No transaction by the end of the step
+//   11  Settings again, as the tab is (it was drawn in step 8, before any of these was written): the two lines, and
+//       the three hosts asked and not allowed, each in its row's words
+//   12  A REFUSAL IS TAKEN BACK AS A LINE IS: "Remove" on P's row under "Asked and not allowed": the row is gone at
+//       once and the supervisor's list has no line for P. Back in the app, "Ask Home" for P on a press PUTS THE
+//       QUESTION AGAIN. "Allow" in the bar, this time: answered yes, and Settings, opened again with no load between,
+//       lists P under "May contact these hosts". No transaction in all of it
+//   13  the same after the tab is loaded anew: three lines and two refusals, read from the supervisor's list
+//   14  NOBODY SIGNED IN: a visitor, at the app's address in Home: "Ask Home" is refused in Home's words, no
 //       question; the plugin's request is refused by the host ("not-signed-in"), and the server hears nothing
-//   14  every passkey prompt and every question of Home the person met, counted: the sign-up's prompts and no other;
-//       the three questions in the bar and the one sheet and no other; every press where the thing is drawn; no
-//       request for a name that is neither the chain's nor an allowed host's
+//   15  every passkey prompt, every transaction and every question of Home the person met, counted: the sign-up's
+//       prompts and no other; AFTER THE SIGN-UP ONE TRANSACTION, the App Store's "Add", and no other (no answer to a
+//       question about a host is one, "Don't allow" and the taking back of it no more than "Allow"); the four
+//       questions in the bar and the one sheet and no other; every press where the thing is drawn; no request for a
+//       name that is neither the chain's nor an allowed host's
 //
 // NOTHING IS PRESSED FOR ASSURANCE, and nothing waits a fixed time: every wait is for something a page shows, with a
 // bound. Two waits are for the clock itself, because the rule walked is one of time: the browser's own word that no
 // press is in force any more (step 3; the app's page waits, and says so on the console, and the walk asks no page
 // anything meanwhile: a question of the walk's to a page counts as a press there), and the dock's hold after an
-// answer (steps 9 and 10).
+// answer (steps 9, 10 and 12).
 //
 // A CHECK STANDS HERE ONLY IF A PLANTED FAULT WAS SEEN TO TURN IT RED. The faults, each planted in a copy of the
 // built pages (never in a file of the tree) and installed for one run, or in this walk's text in memory, and the
@@ -83,20 +94,37 @@
 //                                                                              still refused, "not-this-app", by a
 //                                                                              third check, and no line was written)
 //     "Remove" in Settings leaves the line                                     8
-//     "Don't allow" is not kept                                                9 (the question came again) and 14
-//     the hold after an answer is not kept                                     10 (the question came) and 14
+//     the hold after an answer is not kept                                     10 (the question came) and 15
 //     the sheet's "Allow" writes a line for every row, ticked or not           10 (answered yes, yes, yes)
-//     Home keeps nothing of a line it had written: Settings shows what it      11 (no line of the two: "may contact"
-//     read before                                                              is not there)
-//     an ask is taken with nobody signed in                                    13 (answered no, not refused)
-//     the app's own page policy lets it frame nothing (walk's text)            13 (the plugin's request: no answer)
+//     an ask is taken with nobody signed in                                    14 (answered no, not refused)
+//     the app's own page policy lets it frame nothing (walk's text)            14 (the plugin's request: no answer)
 // and one that only Playwright's WebKit shows (1280 by 800; Chromium walks it green):
 //     the supervisor's frame for outside requests answers its parent from      5 and 10 (the server heard the request;
 //     window to window, not on a port of its own                               the page: "did not answer in time")
+// "DON'T ALLOW" IS A LINE OF THE SUPERVISOR'S LIST. The faults of that, each seen as the walk stands now (the lines
+// above were seen at the steps' numbers of before, which are these but for 13 to 15, then 12 to 14):
+//     AS IT WAS: "Don't allow" is kept in the account's settings (the          9 (no refused line at the supervisor),
+//     pages of the commit before, the whole walk)                              10, 11, 12, 13 and 15 (three after the
+//                                                                              sign-up, not one)
+//     the bar's "Don't allow" is ALSO written to the account's settings        9 (one transaction) and 15 (two)
+//     the sheet's unticked row is ALSO written to the account's settings       10 (one transaction) and 15 (two)
+//     the bar's "Don't allow" is not sent to the supervisor                    9 (no refused line at the supervisor)
+//     the supervisor answers ok to a refusal and writes nothing                9 (the same)
+//     the supervisor lets a request through by a refused line                  9 (the server heard the request) and 15
+//     the supervisor lists a refusal for every account of the browser          9 (another account's list has it)
+//     a refused line is not read: the host is asked about again                9 (Home put its question again) and 15
+//     the sheet's unticked row is not written refused                          10 (the supervisor's list) and 11
+//     Home keeps nothing of a line it had written, allowed or refused:         11 (no line of the two and no refusal:
+//     Settings shows what it read before                                       neither head is there) and 12
+//     Home keeps nothing of a line the bar's "Allow" had written               12 (Settings does not list it)
+//     after "Remove" on a refused row Home goes on showing the row             12 (still listed) and, after it, 13
+//     the supervisor takes an allowed line away and leaves a refused one       12 (the supervisor's list has it)
+//     Home ALSO keeps a refusal in a place of its own and answers by it        12 (asked again: no question,
+//                                                                              "refused-before"), and after it 13, 15
 // NOT TURNED RED BY A PLANT OF ITS OWN: step 5's "no Authorization" (no page of the network's sets one; held with
 // the cookie's check), and the ORIGIN the server reads, which is said in step 5's line and held to the
-// supervisor's: it is the browser's own writing, and no fault of a page can change it. Step 12 holds what 8, 9 and
-// 10 wrote, read again after a load: no plant of its own.
+// supervisor's: it is the browser's own writing, and no fault of a page can change it. Step 13 holds what 8 to 12
+// wrote, read again after a load: no plant of its own.
 //
 // THE CHAIN MUST HAVE THE HOSTS PACKAGE: Home reads the registry of hosts through that app's plugin before any
 // question, and refuses every ask where it cannot ("failed: the list of hosts could not be read").
@@ -106,10 +134,13 @@
 //     host for files, a list of more than eight, a list with a host twice: hosts-list-mock.mjs and approvals-mock.mjs
 //     show what Home draws for each on sample data
 //   - a POST with a body, a redirect, an answer too large, a request that takes too long: the host's own tests
-//   - a second device: the list is this device's and this browser's
+//   - a second device: the list is this device's and this browser's, what was refused as much as what was allowed
+//   - TWO PEOPLE IN ONE BROWSER: that one person's refusal is not another's is read here from the supervisor's
+//     list under another account's NAME (step 9); nobody else signs in to this browser profile
 //   - a line written or taken back in ANOTHER TAB of the same person: the supervisor's store tells no other tab of
 //     it, and Settings shows it at its next read (../src/hosts-lines.ts)
-//   - the sixteen-line limit; the sheet closed by its × or by Escape; two apps asking at once
+//   - the sixteen-line limit, and the sixteen refusals kept; the sheet closed by its × or by Escape; two apps
+//     asking at once; a list the supervisor cannot give (nobody is asked then: ../src/hosts-core.test.ts)
 //   - a real finger, real Safari (Playwright's WebKit is not Safari), the terminal's side (clpsi)
 //
 //   [ENGINE=webkit] [VIEW=390x844] [NAME_KIND=hashed] [STOP=<step>] [ONLY=<step>,<step>] [GO_ON=1] [APP_INSTALL=0] node outside-hosts-node.mjs
@@ -117,11 +148,11 @@
 //
 // ENGINE: chromium unless webkit (run the press probe first there). VIEW: 1280x800 unless given. NAME_KIND: the
 // person's name is readable, or one that is stored hashed (Tokens ui/e2e/names.mjs). ONLY: those steps and step 1
-// (for a fault's run: 2 opens the app, 8 needs 5, 10 needs 8, 11 and 12 need 9 and 10). It makes one account on the
-// chain and installs the app; it changes nothing else there. ITS RUN FOLDER (the server's key and certificate, the
-// packed app) is made under the system's temporary folder, or WALK_RUN, and REMOVED WHEN THE WALK ENDS, however it
-// ends; its server and its proxy are this process's and end with it. A failure's pictures go to the keeper's run
-// folder, as every walk's of that library do.
+// (for a fault's run: 2 opens the app, 8 needs 5, 10 needs 8 and 9, 11 and 12 need 10, 13 needs 12). It makes
+// one account on the chain and installs the app; it changes nothing else there. ITS RUN FOLDER (the server's key and
+// certificate, the packed app) is made under the system's temporary folder, or WALK_RUN, and REMOVED WHEN THE WALK
+// ENDS, however it ends; its server and its proxy are this process's and end with it. A failure's pictures go to the
+// keeper's run folder, as every walk's of that library do.
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -130,7 +161,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { HOST, PORT, ROOT, handOff } from "../../../../system/MultiAuth/ui/e2e/chain-lib.mjs";
-import { ENGINE, HOME, T, WWW, accountMenu, check, closeBrowser, costs, counted, counts, frameOf, homeState, inView, note, notes, person, press, red, reds, signUp, since, step, tally, until } from "../../../../system/MultiAuth/ui/e2e/walk-lib.mjs"; // prettier-ignore
+import { ENGINE, HOME, T, WWW, accountMenu, check, closeBrowser, costs, counted, counts, frameOf, homeState, inView, note, notes, outcomeOf, person, press, red, reds, signUp, since, step, tally, until } from "../../../../system/MultiAuth/ui/e2e/walk-lib.mjs"; // prettier-ignore
 import { hashedName, kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 import { icon, screensOf } from "./launcher-steps.mjs";
 import { startConnectProxy, startOutside } from "./outside-hosts-server.mjs";
@@ -306,7 +337,7 @@ const intoSight = async (page, scope, selector) => {
 let server, proxy, one, visitor;
 /** Every question of Home's a person met, in the order met (said by Home's own page as it draws one), and the ones the walk expected. */
 const expected = [];
-let promptsOfSignUp;
+let promptsOfSignUp, pushesOfSignUp;
 try {
     const USER = HASHED ? hashedName("ow7") : readableName("ow7");
     console.log(`the walk: ${ENGINE} ${WIDE}x${HIGH}; ${kindOf(USER)}; at ${HOME}; the app is ${APP}; the server outside is ${S} and ${S2}`);
@@ -514,20 +545,44 @@ try {
         await appReady(p);
         return backs;
     };
-    /** Settings says what it should: the lines (each in the note's words) and the hosts asked and not allowed, each as a set. */
+    /** Settings says what it should: the lines (each in the note's words) and the hosts asked and not allowed (each in its row's words), each as a set. */
     const settingsHolds = (now, lines, refused) =>
         !!now &&
         sameSet(now.lines.map((line) => line.host), lines) &&
         now.lines.every((line) => line.app === APP && line.shown === line.host && line.under === `${LISTED} may contact it` && line.press === "Remove" && line.called === `Stop ${LISTED} contacting ${line.host}`) &&
         now.heads.includes("May contact these hosts") === lines.length > 0 &&
         sameSet(now.refused.map((row) => row.host), refused) &&
-        now.refused.every((row) => row.app === APP && row.shown === row.host && row.press === "Remove") &&
+        now.refused.every((row) => row.app === APP && row.shown === row.host && row.under === `You said no. ${LISTED} is not heard on it until you remove this` && row.press === "Remove" && row.called === `Let ${LISTED} ask about ${row.host} again`) &&
         now.heads.includes("Asked and not allowed") === refused.length > 0;
     const settingsSaid = (now) => (now ? `heads ${JSON.stringify(now.heads)}; may contact: ${JSON.stringify(now.lines.map((line) => [line.shown, line.under, line.press]))}; asked and not allowed: ${JSON.stringify(now.refused.map((row) => [row.shown, row.under, row.press]))}` : "Settings is not shown");
+
+    /**
+     * THE SUPERVISOR'S OWN LIST ON THIS DEVICE, read in the supervisor's frame under Home's page by the door that frame
+     * leaves a developer and a test (Supervisor ui/src/host-entry.ts `outsideHosts`): the lines kept for the account
+     * NAMED `user` and this app, each as [plugin, host, "allowed" | "refused"]. (It is no page's to call: only code run
+     * in that frame's own context reaches it.)
+     */
+    const listAt = async (p, user) => {
+        const frame = p.page.frames().find((f) => f.parentFrame() === p.page.mainFrame() && f.url().startsWith(`${SUPERVISOR}/host.html`));
+        check(frame, "Home's page has no frame of the supervisor's to read its list in");
+        const lines = await frame.evaluate((user) => globalThis.outsideHosts.list(user), user);
+        return lines.filter((line) => line.app === APP).map((line) => [line.via, line.host, line.refused === true ? "refused" : line.refused === undefined ? "allowed" : `refused: ${JSON.stringify(line.refused)}`]);
+    };
+    /** The same as a set of [host, kind], where every line is of the app's own plugin. */
+    const listHolds = (lines, allowed, refused) => lines.every((line) => line[0] === APP) && sameSet(lines.map((line) => `${line[1]} ${line[2]}`), [...allowed.map((host) => `${host} allowed`), ...refused.map((host) => `${host} refused`)]);
+    /** A name of an account that is not the person's: what the supervisor keeps under it is another person's list. */
+    const SOMEBODY_ELSE = "ow7nobody1";
+    /** NO TRANSACTION SINCE `before`: every one the browser pushed since, as it was answered. */
+    const pushedSince = async (p, before) => {
+        const pushed = since(p, before).pushes;
+        await Promise.all(pushed.map((x) => x.read));
+        return pushed;
+    };
 
     await step(one, `1. ${USER} signs up by passkey from the front page and is in Home`, async () => {
         const said = await signUp(one, USER);
         promptsOfSignUp = counted(one).prompts;
+        pushesOfSignUp = counted(one).pushes;
         return said;
     });
 
@@ -665,7 +720,7 @@ try {
         });
 
     if (runs(9))
-        await step(one, `9. "DON'T ALLOW" for ${S2}: the app is answered no, no line is written, and it is kept: asked again on a press, no question`, async () => {
+        await step(one, `9. "DON'T ALLOW" for ${S2}: the app is answered no; the supervisor's list has the line, REFUSED, for this account only; it allows nothing, and it is kept: asked again on a press, no question; NO TRANSACTION`, async () => {
             await holdOver();
             expected.push(`bar ${S2}`);
             const asked = await ask(one, S2);
@@ -678,15 +733,23 @@ try {
             const no = await answered(one, n);
             check(no.what === "ask" && no.state === "no", `after "Don't allow" the app should be answered no: the page says ${JSON.stringify([no.state, no.text, no.words])}`);
             const cost = await costs(one, before, { pushes: 0, prompts: 0 }, '"Don\'t allow"');
+            // WHERE THE REFUSAL IS: a line of the supervisor's own list, refused, under this account's name and no other's.
+            const [mine, theirs] = [await listAt(one, USER), await listAt(one, SOMEBODY_ELSE)];
+            check(listHolds(mine, [], [S2]), `after "Don't allow" the supervisor's list should have ONE line for ${USER} and the app, ${S2}, REFUSED: it has ${JSON.stringify(mine)}`);
+            check(theirs.length === 0, `ONE PERSON'S REFUSAL IS NOT ANOTHER'S: the supervisor's list for another account's name (${SOMEBODY_ELSE}) should have nothing: it has ${JSON.stringify(theirs)}`);
             const after = await contact(one, S2);
             const second = server.record.filter((r) => r.port === PORTS[1]);
-            check(noLine(after, S2) && second.length === 0, `after "Don't allow" no line should be written: the plugin's request to ${S2} says ${JSON.stringify([after.state, after.kind ?? after.status, after.words])}; the server heard at its second port ${heardSaid(second)}`);
+            check(noLine(after, S2) && second.length === 0, `A REFUSED LINE ALLOWS NOTHING: after "Don't allow" the plugin's request to ${S2} should be refused in the words of a host with no line, and the server hear nothing at its second port: the page says ${JSON.stringify([after.state, after.kind ?? after.status, after.words])}; the server heard there ${heardSaid(second)}`);
             await holdOver();
             const met = one.met.length;
             const again = await ask(one, S2);
             const why = again.bar ? {} : lastSaid(again);
             check(!again.bar && again.state === "no" && why.why === "refused-before" && one.met.length === met, again.bar ? `asked again after "Don't allow" (and after the dock's hold), HOME PUT ITS QUESTION AGAIN: the refusal was not kept` : `asked again after "Don't allow", the page says ${JSON.stringify([again.state, again.words])} and the dock told it ${JSON.stringify(why)}`);
-            return `Home asked "${question.sentence}"; "Don't allow": no, ${cost}; the plugin's request: ${after.kind}; the second port has heard nothing at all; asked again on a press ${((Date.now() - refusedAt) / 1000).toFixed(1)} s after the answer: no question, answered no (the dock: ${JSON.stringify(why)}); transactions the browser pushed since "Don't allow", by then: ${since(one, before).pushes.length}`;
+            // "DON'T ALLOW" COSTS THE PERSON NO TRANSACTION, not at the answer and not later (seconds have gone by: the dock's hold).
+            const pushed = await pushedSince(one, before);
+            const waited = ((Date.now() - refusedAt) / 1000).toFixed(1);
+            check(pushed.length === 0, `"Don't allow" should cost NO TRANSACTION: ${waited} s after the answer the browser has pushed ${pushed.length} since the question was answered (${pushed.map((x) => `answered ${outcomeOf(x)}`).join(" | ")})`);
+            return `Home asked "${question.sentence}"; "Don't allow": no, ${cost}; the supervisor's list for ${USER}: ${JSON.stringify(mine)}, for ${SOMEBODY_ELSE}: nothing; the plugin's request: ${after.kind}, "${after.words}"; the second port has heard nothing at all; asked again on a press ${waited} s after the answer: no question, answered no (the dock: ${JSON.stringify(why)}); transactions the browser pushed since "Don't allow", by then: 0`;
         });
 
     if (runs(10))
@@ -733,6 +796,9 @@ try {
                 first.state === "answered" && under.state === "answered" && noLine(bare, S0) && same(got.map((r) => [r.host, r.url, r.port]), [[S, first.path, PORTS[0]], [W, under.path, PORTS[0]]]) && heard(mark).every((r) => r.headers.cookie === undefined),
                 `the plugin should reach ${S} and ${W} (a line each) and be refused for ${S0}: the page says ${requestSaid(first)}; ${requestSaid(under)}; ${JSON.stringify([bare.state, bare.kind ?? bare.status, bare.words])}; the server heard ${heardSaid(heard(mark))}`,
             ); // prettier-ignore
+            // EACH ROW IS KEPT IN THE ONE LIST: the ticked two allowed, the unticked one refused, beside what step 9 refused.
+            const lines = await listAt(one, USER);
+            check(listHolds(lines, [S, W], [S0, S2]), `after the sheet's "Allow" the supervisor's list should have ${S} and ${W} allowed, and ${S0} (not ticked) and ${S2} (step 9) refused: it has ${JSON.stringify(lines)}`);
             await holdOver();
             expected.push(`bar ${P}`);
             const later = await ask(one, P);
@@ -742,14 +808,17 @@ try {
             await answerBar(one, "host-no", '"Don\'t allow"');
             const no = await answered(one, m);
             check(no.state === "no", `"Don't allow" for ${P}: the page says ${JSON.stringify([no.state, no.words])}`);
-            return `one sheet: "${up.title}" "${up.outside}" rows ${JSON.stringify(up.rows.map((row) => [row.host, row.known]))}; answered ${said.state} ("${said.words}"), ${cost}; ${took} ms after the answer a press for ${P}: no question, no (the dock: ${JSON.stringify(lastSaid(inHold))}), and for ${S}: yes; the server heard ${heardSaid(got)}; ${S0}: ${bare.kind}; after the hold the same press for ${P} put the question ("Don't allow"); transactions the browser pushed since the sheet's "Allow", by then: ${since(one, before).pushes.length}`;
+            // (The row that was not ticked was refused seconds ago, before the hold: no transaction came of it.)
+            const pushed = await pushedSince(one, before);
+            check(pushed.length === 0, `the sheet's answer, its unticked row with it, should cost NO TRANSACTION: ${((Date.now() - at) / 1000).toFixed(1)} s after it the browser has pushed ${pushed.length} (${pushed.map((x) => `answered ${outcomeOf(x)}`).join(" | ")})`);
+            return `one sheet: "${up.title}" "${up.outside}" rows ${JSON.stringify(up.rows.map((row) => [row.host, row.known]))}; answered ${said.state} ("${said.words}"), ${cost}; the supervisor's list: ${JSON.stringify(lines.map((line) => line.slice(1)))}; ${took} ms after the answer a press for ${P}: no question, no (the dock: ${JSON.stringify(lastSaid(inHold))}), and for ${S}: yes; the server heard ${heardSaid(got)}; ${S0}: ${bare.kind}; after the hold the same press for ${P} put the question ("Don't allow"); transactions the browser pushed since the sheet's "Allow", by then: 0`;
         });
 
-    const kept = [[S, W], [S2, S0, P]]; // prettier-ignore
+    let kept = [[S, W], [S2, S0, P]]; // prettier-ignore
     if (runs(11))
         await step(
             one,
-            `11. Settings again, as the tab is: the lines of ${S} and ${W}, and the three hosts asked and not allowed`,
+            `11. Settings again, as the tab is (drawn before any of these was written): the lines of ${S} and ${W}, and the three hosts asked and not allowed`,
             async () => {
                 await toSettings(one);
                 const now = await until("Settings with its two lines and three refusals", async () => {
@@ -765,27 +834,72 @@ try {
     if (runs(12))
         await step(
             one,
-            "12. the same after the tab is loaded anew",
+            `12. A REFUSAL IS TAKEN BACK AS A LINE IS: "Remove" on ${P} under "Asked and not allowed": gone at once; asked on a press, the question comes again; "Allow" in the bar: Settings lists ${P} at once; NO TRANSACTION`,
+            async () => {
+                const { page } = one;
+                const before = counted(one);
+                await toSettings(one);
+                const row = `#settings button[data-do="host-forget"][data-app="${APP}"][data-host="${P}"]`;
+                await until(`Settings, section Apps: ${P} under "Asked and not allowed"`, () => page.locator(row).count(), SOON).catch(() => undefined);
+                await intoSight(page, page, row);
+                await press(one, page, page, row, `Settings: "Remove" on ${P}, asked and not allowed`);
+                const left = [[S, W], [S2, S0]]; // prettier-ignore
+                const gone = await until("the refusal gone from Settings", async () => {
+                    const now = await settingsNow(page);
+                    return settingsHolds(now, ...left) ? now : undefined;
+                }, SOON).catch(async () => settingsNow(page)); // prettier-ignore
+                check(settingsHolds(gone, ...left), `after "Remove" on ${P} Settings should list ${left[0].join(" and ")}, and only ${left[1].join(" and ")} as asked and not allowed: it has ${settingsSaid(gone)}`);
+                const without = await listAt(one, USER);
+                check(listHolds(without, left[0], left[1]), `after "Remove" on ${P} the supervisor's list should have no line for it: it has ${JSON.stringify(without)}`);
+                const backs = await backToApp(one);
+                // TAKEN BACK, IT IS ASKED ABOUT AS A HOST NEVER ASKED ABOUT: on a press, after the dock's hold.
+                await holdOver();
+                expected.push(`bar ${P}`);
+                const asked = await ask(one, P);
+                check(asked.bar, asked.bar ? "" : `the refusal of ${P} was taken back in Settings: a press on "Ask Home" should bring Home's question again: the page says ${JSON.stringify([asked.state, asked.words])}, the dock told it ${JSON.stringify(lastSaid(asked))}`);
+                await questionFor(one, P);
+                const n = (await outNow(appFrame(one))).n;
+                await answerBar(one, "host-yes", '"Allow"');
+                const yes = await answered(one, n);
+                check(yes.what === "ask" && yes.state === "yes", `after "Allow" for ${P} the app should be answered yes: the page says ${JSON.stringify([yes.state, yes.text, yes.words])}, the dock told it ${JSON.stringify(lastSaid(yes))}`);
+                // THE BAR'S "ALLOW", AFTER SETTINGS WAS DRAWN: Settings, opened again with no load between, has the line.
+                kept = [[S, W, P], [S2, S0]]; // prettier-ignore
+                await toSettings(one);
+                const now = await until(`Settings with ${P} among its lines`, async () => {
+                    const now = await settingsNow(page);
+                    return settingsHolds(now, ...kept) ? now : undefined;
+                }, SOON).catch(async () => settingsNow(page)); // prettier-ignore
+                check(settingsHolds(now, ...kept), `after "Allow" in the bar, Settings (no load between) should list ${kept[0].join(", ")} as "${LISTED} may contact it" and ${kept[1].join(" and ")} as asked and not allowed: after ${SOON / 1000} s it has ${settingsSaid(now)}`);
+                const cost = await costs(one, before, { pushes: 0, prompts: 0 }, 'the refusal taken back, and "Allow"');
+                return `"Remove" on ${P}: ${settingsSaid(gone)}; the supervisor's list then: ${JSON.stringify(without.map((line) => line.slice(1)))}; back in the app (${backs}), asked on a press: the question came again; "Allow": yes; Settings, no load between: ${settingsSaid(now)}; ${cost}`;
+            },
+            { fatal: false },
+        );
+
+    if (runs(13))
+        await step(
+            one,
+            "13. the same after the tab is loaded anew: read from the supervisor's list",
             async () => {
                 const { page } = one;
                 await page.reload({ waitUntil: "domcontentloaded" });
                 await until("Home again, as the person", async () => (await homeState(page)).account === USER);
                 await toSettings(one);
-                const now = await until("Settings with its two lines and three refusals", async () => {
+                const now = await until("Settings with its lines and refusals", async () => {
                     const now = await settingsNow(page);
                     return settingsHolds(now, ...kept) ? now : undefined;
                 }, SOON).catch(async () => settingsNow(page)); // prettier-ignore
-                check(settingsHolds(now, ...kept), `loaded anew, Settings should list ${kept[0].join(" and ")} as "${LISTED} may contact it", and ${kept[1].join(", ")} as asked and not allowed: after ${SOON / 1000} s it has ${settingsSaid(now)}`);
+                check(settingsHolds(now, ...kept), `loaded anew, Settings should list ${kept[0].join(", ")} as "${LISTED} may contact it", and ${kept[1].join(", ")} as asked and not allowed: after ${SOON / 1000} s it has ${settingsSaid(now)}`);
                 return settingsSaid(now);
             },
             { fatal: false },
         );
 
-    if (runs(13)) {
+    if (runs(14)) {
         visitor = await someone("visitor");
         await step(
             visitor,
-            `13. NOBODY SIGNED IN: a visitor at the app's address in Home: "Ask Home" for ${S} is refused in Home's words, no question; the plugin's request is refused by the host; the server hears nothing`,
+            `14. NOBODY SIGNED IN: a visitor at the app's address in Home: "Ask Home" for ${S} is refused in Home's words, no question; the plugin's request is refused by the host; the server hears nothing`,
             async () => {
                 const { page } = visitor;
                 await page.goto(`${WWW}/`, { waitUntil: "domcontentloaded" });
@@ -814,7 +928,7 @@ try {
 } finally {
     const people = [one, visitor].filter(Boolean);
     const tag = `[${ENGINE} ${WIDE}x${HIGH}]`;
-    // ---- 14. what the person met, counted
+    // ---- 15. what the person met, counted
     const names = [S, W];
     for (const p of people) {
         const strange = [...new Set(p.outside)].filter((url) => !names.some((host) => url.startsWith(`https://${host}/`)));
@@ -827,6 +941,14 @@ try {
     const others = met.filter((what) => !what.startsWith("bar ") && !what.startsWith("sheet "));
     const asks = met.filter((what) => !others.includes(what));
     if (one && promptsOfSignUp !== undefined && prompts.length !== promptsOfSignUp) red(tag, `THE PASSKEY WAS ASKED FOR AFTER THE SIGN-UP: ${prompts.slice(promptsOfSignUp).join(", ")}`);
+    // AFTER THE SIGN-UP THE PERSON PAID FOR ONE TRANSACTION, the App Store's "Add" (step 2), and for no other: no answer
+    // to a question about a host is one, "Don't allow" and the taking back of it no more than "Allow".
+    const afterSignUp = one && pushesOfSignUp !== undefined ? one.pushes.slice(pushesOfSignUp) : [];
+    const adds = runs(2) ? 1 : 0;
+    if (one && pushesOfSignUp !== undefined && afterSignUp.length !== adds) {
+        await Promise.all(afterSignUp.map((x) => x.read)).catch(() => {});
+        red(tag, `TRANSACTIONS THE BROWSER PUSHED AFTER THE SIGN-UP: ${afterSignUp.length}, NOT ${adds} (${adds ? 'the App Store\'s "Add" and no other' : "none: the app was not added in this run"}): ${afterSignUp.map((x) => `answered ${outcomeOf(x)}`).join(" | ")}`);
+    }
     if (one && !same(asks, expected)) red(tag, `HOME'S QUESTIONS ABOUT HOSTS, AS MET: ${JSON.stringify(asks)}; AS THE WALK'S STEPS EXPECTED THEM: ${JSON.stringify(expected)}`);
     if (visitor?.met.length) red(tag, `HOME PUT A QUESTION TO A VISITOR: ${JSON.stringify(visitor.met)}`);
     await closeBrowser();
@@ -834,7 +956,7 @@ try {
     await proxy?.close().catch(() => {});
     const heardAll = server ? server.record.map((r) => `${r.method} ${r.host}${r.url}`) : [];
     await server?.close().catch(() => {});
-    console.log(`${reds.length ? "FAIL" : "ok  "} ${tag} 14. counted: passkey prompts ${prompts.length} (${prompts.join(", ") || "none"}), ${promptsOfSignUp ?? "?"} of them the sign-up's; Home's questions about hosts the person met: ${asks.length} (${asks.join(" | ") || "none"}); other questions of Home's: ${others.length ? others.join(" | ") : "none"}; the server heard in all: ${heardAll.length} (${heardAll.join(", ") || "nothing"})${reds.length ? ` — ${reds.length} red` : ""}`);
+    console.log(`${reds.length ? "FAIL" : "ok  "} ${tag} 15. counted: passkey prompts ${prompts.length} (${prompts.join(", ") || "none"}), ${promptsOfSignUp ?? "?"} of them the sign-up's; transactions the person's browser pushed: ${one?.pushes.length ?? "?"}, ${pushesOfSignUp ?? "?"} of them the sign-up's and ${afterSignUp.length} after it (the App Store's "Add": ${adds}); Home's questions about hosts the person met: ${asks.length} (${asks.join(" | ") || "none"}); other questions of Home's: ${others.length ? others.join(" | ") : "none"}; the server heard in all: ${heardAll.length} (${heardAll.join(", ") || "nothing"})${reds.length ? ` — ${reds.length} red` : ""}`);
     for (const n of notes) console.log(`note ${n}`);
     for (const r of reds) console.log(`red  ${r}`);
     for (const line of cost) console.log(`cost ${tag} ${line}`);
