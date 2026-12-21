@@ -52,16 +52,18 @@ describe("a list of servers: the dock's look-up, from the app's ask to the sheet
         [OTHERS]: { kind: "contact", host: OTHERS, claimants: ["otherhost"] },
         [OWN]: { kind: "files", host: OWN, claimants: ["nordhost"] },
     };
-    type State = { who: string | undefined; front: string | undefined; asking: boolean; looking: boolean; refused: Record<string, string[]> | undefined; answered: number | undefined; lines: { app: string; via: string; host: string; at: number }[] | undefined; registry: Record<string, string[]> | undefined; unread: string[]; mine: string[] | undefined };
+    type State = { who: string | undefined; front: string | undefined; asking: boolean; looking: boolean; answered: number | undefined; lines: { app: string; via: string; host: string; at: number; refused?: true }[] | undefined; registry: Record<string, string[]> | undefined; unread: string[]; mine: string[] | undefined };
     const line = (host: string) => ({ app: "wallet", via: "wallet", host, at: 5 });
+    /** The line the person said "Don't allow" to, as the supervisor's list has it. */
+    const refused = (host: string) => ({ ...line(host), refused: true as const });
     /**
-     * A dock as the look-up sees it: alice signed in, the wallet in front, no question up, nothing refused, two hosts
-     * that have their line, and a registry in which the account's own host registered one domain and somebody else's
+     * A dock as the look-up sees it: alice signed in, the wallet in front, no question up, two hosts that have their
+     * line at the supervisor and none refused, and a registry in which the account's own host registered one domain and somebody else's
      * host another. `meanwhile`: what happens while the registry is being read. `unread`: names the registry cannot
      * be read for.
      */
     const dock = (over: Partial<State> = {}, meanwhile: (state: State) => void = () => undefined) => {
-        const state: State = { who: "alice", front: "wallet", asking: false, looking: false, refused: undefined, answered: undefined, lines: [line(HAS), line(HAS_TOO)], registry: { "nordhost.example": ["nordhost"], "kumo.example": ["otherhost"] }, unread: [], mine: ["nordhost"], ...over };
+        const state: State = { who: "alice", front: "wallet", asking: false, looking: false, answered: undefined, lines: [line(HAS), line(HAS_TOO)], registry: { "nordhost.example": ["nordhost"], "kumo.example": ["otherhost"] }, unread: [], mine: ["nordhost"], ...over };
         const read: string[] = [];
         const asked: ListQuestion[] = [];
         const whileRead: boolean[] = [];
@@ -80,7 +82,7 @@ describe("a list of servers: the dock's look-up, from the app's ask to the sheet
                 if (!state.mine) throw new Error("no answer");
                 return state.mine;
             },
-            now: () => ({ who: state.who, front: state.front, asking: state.asking, looking: state.looking, refused: state.refused, answered: state.answered }),
+            now: () => ({ who: state.who, front: state.front, asking: state.asking, looking: state.looking, answered: state.answered }),
             looking: (on) => void (state.looking = on),
             asks: (question) => void (asked.push(question), (state.asking = true)),
             where: here,
@@ -114,18 +116,23 @@ describe("a list of servers: the dock's look-up, from the app's ask to the sheet
         const t = dock({ lines: [line("node.localhost:8545")] });
         expect([await t.ask(["node.localhost:8545", "10.0.0.1:8545"]), t.read, t.asked]).toEqual([stands(false, false), [], []]);
     });
-    it("A HOST KEPT AS \"Don't allow\" is answered no, has no row, and is not read about", async () => {
-        const t = dock({ refused: { wallet: [OTHERS] } });
+    it("A HOST KEPT AS \"Don't allow\" (its line is on the supervisor's list, refused) is answered no, has no row, and is not read about", async () => {
+        const t = dock({ lines: [refused(OTHERS)] });
         await t.ask([OTHERS, PORTED]);
         expect([t.asked, t.read]).toEqual([[{ hosts: [OTHERS, PORTED], before: [false, undefined], rows: [rowOf[PORTED]] }], ["claimants btc.example.org"]]);
     });
-    it("(a refusal is for the host as written: another port of it, and another app's refusal, are asked about)", async () => {
-        const t = dock({ refused: { wallet: ["btc.example.org"], chat: [PORTED] } });
+    it("so is the person's own host after \"Don't allow\": that line is `x-files.<domain>`, refused", async () => {
+        const t = dock({ lines: [refused("x-files.nordhost.example")] });
+        await t.ask([OWN, PORTED]);
+        expect([t.asked, t.read]).toEqual([[{ hosts: [OWN, PORTED], before: [false, undefined], rows: [rowOf[PORTED]] }], ["claimants btc.example.org"]]);
+    });
+    it("(a refusal is for the host as written: another port of it, another plugin's refused line, and another app's, are asked about)", async () => {
+        const t = dock({ lines: [refused("btc.example.org"), { ...refused(PORTED), via: "bridge" }, { ...refused(PORTED), app: "chat", via: "chat" }] });
         await t.ask([PORTED]);
         expect(t.asked[0]?.rows).toEqual([rowOf[PORTED]]);
     });
     it("NO ROW IS LEFT: no sheet, and each host's answer stands, in the order asked", async () => {
-        const t = dock({ refused: { wallet: [OTHERS] } });
+        const t = dock({ lines: [line(HAS), line(HAS_TOO), refused(OTHERS)] });
         expect([await t.ask([OTHERS, HAS, "10.0.0.1:8545", HAS_TOO]), t.asked, t.read]).toEqual([stands(false, true, false, true), [], []]);
     });
 
@@ -154,8 +161,14 @@ describe("a list of servers: the dock's look-up, from the app's ask to the sheet
     it("not while the registry is being read for another question", async () => {
         expect(await guarded({ looking: true })).toEqual(NOBODY_ASKED);
     });
-    it("a list the supervisor does not give is one with no line", async () => {
+    it("a list the supervisor does not give allows nothing: where the guards ask nobody, every host is answered no", async () => {
         expect(await guarded({ lines: undefined }, { pressed: false })).toEqual([stands(false, false, false), [], []]);
+        const t = dock({ lines: undefined });
+        expect([await t.ask(["10.0.0.1:8545"]), t.asked, t.read]).toEqual([stands(false), [], []]);
+    });
+    it("AND NOBODY IS ASKED BY IT: whether the person said \"Don't allow\" is not known, so where the sheet would have come the list fails, with nothing read of the registry", async () => {
+        const t = dock({ lines: undefined });
+        expect([await t.ask([PORTED, HAS, OTHERS]), t.asked, t.read, t.state.looking]).toEqual([{ answer: "failed" }, [], [], false]);
     });
 
     // THE HOLD AFTER AN ANSWER (hosts-core.ts `ANSWER_HOLD_MS`): a press on the dock's own answer is no press for the
@@ -250,7 +263,13 @@ describe("a list of servers: what an answer on the sheet keeps", () => {
                     writing--;
                     return !unwritten.includes(host);
                 },
-                refuse: (hosts: string[]) => void did.push(`refuse ${hosts.join(" ")}`),
+                refuse: async (host: string) => {
+                    did.push(`refuse ${host}`);
+                    most = Math.max(most, ++writing);
+                    await Promise.resolve();
+                    writing--;
+                    return !unwritten.includes(host);
+                },
                 down: () => void did.push("down"),
             },
         };
@@ -264,13 +283,13 @@ describe("a list of servers: what an answer on the sheet keeps", () => {
         expect(listKept(question, { allow: [B, E] }).write).toEqual([rows[0], rows[2]]);
     });
     it("ALLOW: every host that was NOT ticked is kept as \"Don't allow\", for exactly that host; no ticked one is", () => {
-        expect(listKept(question, { allow: [B, E] }).refuse).toEqual([D]);
+        expect(listKept(question, { allow: [B, E] }).refuse).toEqual([rows[1]]);
     });
     it("ALLOW with every row ticked refuses nothing", () => {
         expect(listKept(question, { allow: [B, D, E] })).toEqual({ write: rows, refuse: [] });
     });
     it("DON'T ALLOW: every row is kept as \"Don't allow\", and nothing is written", () => {
-        expect(listKept(question, "deny")).toEqual({ write: [], refuse: [B, D, E] });
+        expect(listKept(question, "deny")).toEqual({ write: [], refuse: rows });
     });
     it("CLOSED (Escape, the x): NOTHING IS KEPT, of any row", () => {
         expect(listKept(question, "close")).toEqual({ write: [], refuse: [] });
@@ -279,10 +298,22 @@ describe("a list of servers: what an answer on the sheet keeps", () => {
     it("each ticked host is its OWN line: for a server the host as shown, its port with it; for the person's own host `x-files.<domain>`", async () => {
         expect((await settle({ allow: [B, D] }))[1]).toEqual(["refuse kumo.example", "add btc.example.org:8332", "add x-files.nordhost.example"]);
     });
+    it("each host NOT ticked is its OWN line too, written REFUSED in the same place: a server as shown, the person's own host `x-files.<domain>`", async () => {
+        expect((await settle({ allow: [E] }))[1]).toEqual(["refuse btc.example.org:8332", "refuse x-files.nordhost.example", "add kumo.example"]);
+    });
     it("the lines are written one after the other", async () => {
         const k = keeps();
         await hostListSettle(question, { allow: [B, D, E] }, k.deps);
         expect(k.most()).toBe(1);
+    });
+    it("the refused ones too, and a refused and an allowed one never at one time", async () => {
+        const [all, mixed] = [keeps(), keeps()];
+        await hostListSettle(question, "deny", all.deps);
+        await hostListSettle(question, { allow: [B] }, mixed.deps);
+        expect([all.most(), mixed.most()]).toEqual([1, 1]);
+    });
+    it("a refusal the supervisor did not write changes no answer, and the rest is written all the same", async () => {
+        expect(await settle({ allow: [B] }, ["x-files.nordhost.example"])).toEqual([[true, true, false, false, false], ["refuse x-files.nordhost.example", "refuse kumo.example", "add btc.example.org:8332"]]);
     });
     it("ONE ANSWER FOR EACH HOST, IN THE ORDER ASKED: what needed nobody keeps its answer, a ticked row is allowed, one not ticked is not", async () => {
         expect((await settle({ allow: [B, E] }))[0]).toEqual([true, true, false, false, true]);
@@ -292,7 +323,7 @@ describe("a list of servers: what an answer on the sheet keeps", () => {
     });
     it("don't allow, and closed: every row is answered no, and what needed nobody keeps its answer", async () => {
         expect([await settle("deny"), await settle("close")]).toEqual([
-            [[true, false, false, false, false], ["refuse btc.example.org:8332 nordhost.example kumo.example"]],
+            [[true, false, false, false, false], ["refuse btc.example.org:8332", "refuse x-files.nordhost.example", "refuse kumo.example"]],
             [[true, false, false, false, false], []],
         ]);
     });
@@ -314,10 +345,10 @@ describe("a list of servers: what an answer on the sheet keeps", () => {
         expect(await press("deny", { now: 10_000 + 1_199 })).toEqual(["the sheet stays", []]);
     });
     it("after that moment \"Allow\" is taken: the sheet goes BEFORE anything is kept, then the refusals and the lines", async () => {
-        expect(await press({ allow: [B] })).toEqual([[true, true, false, false, false], ["down", "refuse nordhost.example kumo.example", "add btc.example.org:8332"]]);
+        expect(await press({ allow: [B] })).toEqual([[true, true, false, false, false], ["down", "refuse x-files.nordhost.example", "refuse kumo.example", "add btc.example.org:8332"]]);
     });
     it("and \"Don't allow\" is", async () => {
-        expect(await press("deny")).toEqual([[true, false, false, false, false], ["down", "refuse btc.example.org:8332 nordhost.example kumo.example"]]);
+        expect(await press("deny")).toEqual([[true, false, false, false, false], ["down", "refuse btc.example.org:8332", "refuse x-files.nordhost.example", "refuse kumo.example"]]);
     });
     it("CLOSING IT is taken at any moment, also while the answers are held: the sheet goes and NOTHING IS KEPT", async () => {
         expect(await press("close", { now: 10_000 + 1 })).toEqual([[true, false, false, false, false], ["down"]]);

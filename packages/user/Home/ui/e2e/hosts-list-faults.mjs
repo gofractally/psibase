@@ -15,11 +15,11 @@ const MOCK = "src/hosts-list-mock.ts";
 const MOCK_CSS = "src/launcher-mock.css";
 
 // ---- lines of the implementation, as they stand ----
-const STEP = `!mayBeAsked(host) ? "never" : allowStep({ allowed: !!lines && hasLine(lines, asked.app, host), refused: before.refused, app: asked.app, domain: host, ask: asked.ask, inFront: asked.app === before.front, busy: before.asking || before.looking, pressed }),`;
+const STEP = `!mayBeAsked(host) ? "never" : allowStep({ allowed: !!lines && hasLine(lines, asked.app, host), refused: !!lines && refusedLine(lines, asked.app, host), ask: asked.ask, inFront: asked.app === before.front, busy: before.asking || before.looking, pressed }),`;
 const stepWith = (find, put) => ({ find: STEP, put: STEP.replace(find, () => put) });
-const KEPT = "    return { write: question.rows.filter((row) => ticked.has(row.host)), refuse: question.rows.filter((row) => !ticked.has(row.host)).map((row) => row.host) };";
+const KEPT = "    return { write: question.rows.filter((row) => ticked.has(row.host)), refuse: question.rows.filter((row) => !ticked.has(row.host)) };";
 const WRITE = "write: question.rows.filter((row) => ticked.has(row.host)),";
-const REFUSE = "refuse: question.rows.filter((row) => !ticked.has(row.host)).map((row) => row.host) };";
+const REFUSE = "refuse: question.rows.filter((row) => !ticked.has(row.host)) };";
 const CLOSED = `    if (said === "close") return { write: [], refuse: [] };`;
 const ADDS = "    for (const row of write) wrote.set(row.host, await deps.add(lineHost(row)));";
 const ANSWERS = "    return question.hosts.map((host, n) => question.before[n] ?? wrote.get(host) === true);";
@@ -80,9 +80,9 @@ const FAULTS = [
     { name: "the sheet's answers take a press at once", file: LIST, find: PRESS_STEP, put: PRESS_STEP.replace("holdMs: at.holdMs", "holdMs: 0") },
     { name: "A TICKED HOST IS NOT WRITTEN", file: LIST, find: KEPT, put: KEPT.replace(WRITE, "write: question.rows.filter((row) => ticked.has(row.host)).slice(1),") },
     { name: "AN UNTICKED HOST IS WRITTEN AS ALLOWED", file: LIST, find: KEPT, put: KEPT.replace(WRITE, `write: said === "deny" ? [] : question.rows,`) },
-    { name: "a host that was not ticked is not kept as \"Don't allow\"", file: LIST, find: KEPT, put: KEPT.replace(REFUSE, `refuse: said === "deny" ? question.rows.map((row) => row.host) : [] };`) },
+    { name: "a host that was not ticked is not kept as \"Don't allow\"", file: LIST, find: KEPT, put: KEPT.replace(REFUSE, `refuse: said === "deny" ? question.rows : [] };`) },
     { name: "\"Don't allow\" keeps nothing", file: LIST, find: CLOSED, put: `    if (said === "close" || said === "deny") return { write: [], refuse: [] };` },
-    { name: "ESCAPE KEEPS SOMETHING: closing keeps every row as \"Don't allow\"", file: LIST, find: CLOSED, put: `    if (said === "close") return { write: [], refuse: question.rows.map((row) => row.host) };` },
+    { name: "ESCAPE KEEPS SOMETHING: closing keeps every row as \"Don't allow\"", file: LIST, find: CLOSED, put: `    if (said === "close") return { write: [], refuse: question.rows };` },
     { name: "ESCAPE KEEPS SOMETHING: closing writes the lines", file: LIST, find: CLOSED, put: `    if (said === "close") return { write: question.rows, refuse: [] };` },
     { name: "closing is held as an answer is", file: LIST, find: PRESS_STEP, put: PRESS_STEP.replace(`said === "close" ? "go" : `, "") },
     { name: "the line of the person's own host is written as the bare domain", file: LIST, find: ADDS, put: ADDS.replace("lineHost(row)", "row.host") },
@@ -90,7 +90,7 @@ const FAULTS = [
     { name: "a host that needed nobody is answered by the sheet", file: LIST, find: ANSWERS, put: ANSWERS.replace("question.before[n] ?? wrote.get(host) === true", "wrote.get(host) === true") },
     // ---- which hosts are rows ----
     { name: "AN ALREADY-ALLOWED HOST IS ASKED AGAIN", file: LIST, ...stepWith("allowed: !!lines && hasLine(lines, asked.app, host)", "allowed: false") },
-    { name: "A HOST KEPT AS \"Don't allow\" IS ASKED ABOUT AGAIN", file: LIST, ...stepWith("refused: before.refused", "refused: undefined") },
+    { name: "A HOST KEPT AS \"Don't allow\" IS ASKED ABOUT AGAIN", file: LIST, ...stepWith("refused: !!lines && refusedLine(lines, asked.app, host)", "refused: false") },
     { name: "A HOST THAT MAY NEVER BE ASKED ABOUT IS A ROW: a numbered host", file: RULE, find: `    if (name.length > 253 || /^[0-9]+$/.test(name.slice(name.lastIndexOf(".") + 1))) return false;`, put: "    if (name.length > 253) return false;" },
     // ---- the hold after an answer, and the press ----
     { name: "A HOLD OF NOTHING: the question comes back on the press that answered it", file: RULE, find: HOLD, put: "export const ANSWER_HOLD_MS = 0;" },

@@ -6,12 +6,17 @@ import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // Supervisor OUTSIDE-HOSTS.md). ONLY THE PERSON'S PRESS ON THE DOCK'S OWN
 // QUESTION WRITES A LINE: an app cannot approve a host for itself. The
 // question is drawn in the dock's bar, and "Allow" is sent to the
-// supervisor on the dock's own channel. A refusal is kept by the dock, in
-// the account's settings. Lines are listed and taken back in Settings.
+// supervisor on the dock's own channel. "DON'T ALLOW" GOES THE SAME WAY: it
+// is a line of the same list, written REFUSED. Such a line allows nothing
+// (the supervisor answers a request to that host as to one with no line),
+// and while it is there the dock does not put its question again. Lines of
+// both kinds are listed and taken back in Settings.
 //
-// THE DOCK MAKES NO REQUEST TO A HOST, and keeps no list of approvals of
-// its own: the supervisor's list is the only one. This file is the rule of
-// the question, with nothing of the page in it.
+// THE DOCK MAKES NO REQUEST TO A HOST, and keeps no list of its own, of
+// what was allowed or of what was refused: the supervisor's list, on this
+// device, is the only one. NOTHING OF IT IS IN THE ACCOUNT'S SETTINGS, so
+// no answer to the question costs the person a transaction. This file is
+// the rule of the question, with nothing of the page in it.
 //
 // ANY https SERVER (the owner, 20 Dec 2026, relayed: "allow https to any
 // host (Home must still approve)"). A person may be asked about any host the
@@ -30,9 +35,6 @@ import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // which only the question about files writes), and an unregistered name of
 // this network itself. A REGISTRY THAT CANNOT BE READ REFUSES: nobody is told
 // "nobody vouches" of a server the dock could not ask about.
-
-/** The most domains of one app kept among the account's refusals. */
-export const MAX_HOSTS = 16;
 
 /** A domain as the Hosts registry keeps one: lower case, at least two labels of letters, digits and `-`; no port, no dot at the end. */
 export const isHostDomain = (name: unknown): name is string =>
@@ -93,28 +95,12 @@ export const underRoot = (domain: string, where: { host: string }): boolean => {
     return isHostDomain(domain) && (domain === root || domain.endsWith(`.${root}`));
 };
 
-/** The account's approvals, app by app. */
-export type Approved = Record<string, string[]>;
-
-export const mayContact = (approved: Approved | undefined, app: string, domain: string): boolean => !!approved?.[app]?.includes(domain);
-
-export const withApproval = (approved: Approved | undefined, app: string, domain: string): Approved => {
-    const now = approved?.[app] ?? [];
-    return { ...approved, [app]: now.includes(domain) ? now : [...now, domain].slice(-MAX_HOSTS) };
-};
-
-export const withoutApproval = (approved: Approved | undefined, app: string, domain: string): Approved => {
-    const left = (approved?.[app] ?? []).filter((d) => d !== domain);
-    const rest = Object.fromEntries(Object.entries(approved ?? {}).filter(([name]) => name !== app));
-    return left.length ? { ...rest, [app]: left } : rest;
-};
-
 /**
  * WHAT THE DOCK DOES WITH AN APP'S "may I contact this host" (main.ts `askHost`), before anybody is asked anything:
  *
  *   - `allowed`: the supervisor's list has the line for (app, the host of the domain) already (`hasLine`);
- *   - `refused-before`: the person pressed "Don't allow" for (app, domain). IT IS NOT ASKED AGAIN, however often
- *     the app asks: only the person, in Settings, takes a refusal back;
+ *   - `refused-before`: the person pressed "Don't allow" for it: the list has that line REFUSED (`refusedLine`).
+ *     IT IS NOT ASKED AGAIN, however often the app asks: only the person, in Settings, takes a refusal back;
  *   - `not-asked`: the app did not ask for a question, is not the app in front, or another question is up;
  *   - `no-press`: the browser does not say that the person pressed something a moment ago. A page's script cannot
  *     bring the question up on its own, on a timer or again and again. (`pressed` is the DOCK's reading of its own
@@ -122,12 +108,12 @@ export const withoutApproval = (approved: Approved | undefined, app: string, dom
  *     which no script can set. A browser that does not say is taken as no press.);
  *   - `look-up`: none of these. The dock now reads the Hosts registry for the host's name (`hostLookUp`), and what
  *     it says decides whether the person is asked, and in which words (`hostVerdict`).
- * `domain` is the host as the app asked about it, its port with it: a refusal is kept, and looked for, as written.
+ * `allowed` and `refused` are what the supervisor's list says of the host as the app asked about it, its port with it.
  */
 export type AllowStep = "allowed" | "refused-before" | "not-asked" | "no-press" | "look-up";
-export const allowStep = (asked: { allowed: boolean; refused: Approved | undefined; app: string; domain: string; ask: boolean; inFront: boolean; busy: boolean; pressed: boolean }): AllowStep => {
+export const allowStep = (asked: { allowed: boolean; refused: boolean; ask: boolean; inFront: boolean; busy: boolean; pressed: boolean }): AllowStep => {
     if (asked.allowed) return "allowed";
-    if (mayContact(asked.refused, asked.app, asked.domain)) return "refused-before";
+    if (asked.refused) return "refused-before";
     if (!asked.ask || !asked.inFront || asked.busy) return "not-asked";
     if (!asked.pressed) return "no-press";
     return "look-up";
@@ -188,8 +174,12 @@ export const claimantsOf = (answer: unknown): string[] | undefined => {
     return [...new Set(answer as string[])];
 };
 
-/** A LINE of the supervisor's list of outside hosts: `app`'s page, through `via`'s plugin, may contact `host`; added at `at` (ms). */
-export type OutsideLine = { app: string; via: string; host: string; at: number };
+/**
+ * A LINE of the supervisor's list of outside hosts: `app`'s page, through `via`'s plugin, may contact `host`; written
+ * at `at` (ms). `refused`: THE PERSON SAID NO to it ("Don't allow"). Such a line allows nothing; it is why the dock
+ * does not ask again.
+ */
+export type OutsideLine = { app: string; via: string; host: string; at: number; refused?: true };
 /** The host a line names for a host of files at `domain`: `x-files.<domain>`, with no port, path or scheme. The dock writes no other form. */
 export const hostOf = (domain: string): string => `x-files.${domain}`;
 /** The domain of a line's host where it is a host of files; else undefined. */
@@ -197,21 +187,26 @@ export const domainOf = (host: string): string | undefined => (host.startsWith("
 const ACCOUNT = accountNamePattern;
 /**
  * What is taken of the supervisor's answer to `outside-list` for `app`: lines of that app and nothing else, each
- * of the form of one. An answer that is not a list is no lines.
+ * of the form of one. An answer that is not a list is no lines. A line is REFUSED only where the supervisor's own
+ * `true` says so, and ALLOWED only where it says nothing of a refusal: one that says anything else is no line.
  */
 export const linesOf = (answer: unknown, app: string): OutsideLine[] => {
     if (!Array.isArray(answer)) return [];
     return answer
-        .filter((l): l is OutsideLine => !!l && typeof l === "object" && l.app === app && typeof l.via === "string" && ACCOUNT.test(l.via) && typeof l.host === "string" && /^[a-z0-9.-]{3,253}(:\d{1,5})?$/.test(l.host) && typeof l.at === "number")
-        .map((l) => ({ app: l.app, via: l.via, host: l.host, at: l.at }))
+        .filter((l): l is OutsideLine => !!l && typeof l === "object" && l.app === app && typeof l.via === "string" && ACCOUNT.test(l.via) && typeof l.host === "string" && /^[a-z0-9.-]{3,253}(:\d{1,5})?$/.test(l.host) && typeof l.at === "number" && (l.refused === undefined || l.refused === true))
+        .map((l) => ({ app: l.app, via: l.via, host: l.host, at: l.at, ...(l.refused ? { refused: true as const } : {}) }))
         .slice(0, 256);
 };
 /**
- * Whether the list has a line the dock's question writes for `host`, as the app asked about it: `app`'s own plugin,
- * and either the host of files at that domain (`x-files.<domain>`; a domain has no port) or the host exactly as
- * written, its port with it. (What an app asks does not say which of the two it means.)
+ * The line the dock's question writes for `host`, as the app asked about it, is one of `app`'s own plugin, and names
+ * either the host of files at that domain (`x-files.<domain>`; a domain has no port) or the host exactly as written,
+ * its port with it. (What an app asks does not say which of the two it means.)
  */
-export const hasLine = (lines: OutsideLine[], app: string, host: string): boolean => lines.some((l) => l.app === app && l.via === app && (l.host === host || (isHostDomain(host) && l.host === hostOf(host))));
+const isLineFor = (l: OutsideLine, app: string, host: string): boolean => l.app === app && l.via === app && (l.host === host || (isHostDomain(host) && l.host === hostOf(host)));
+/** Whether the list has that line ALLOWED. A refused line is no allowance. */
+export const hasLine = (lines: OutsideLine[], app: string, host: string): boolean => lines.some((l) => !l.refused && isLineFor(l, app, host));
+/** Whether the list has that line REFUSED: the person said "Don't allow" to it, and has not taken that back. */
+export const refusedLine = (lines: OutsideLine[], app: string, host: string): boolean => lines.some((l) => l.refused === true && isLineFor(l, app, host));
 
 /** The most of an account's own list of hosts the dock reads. */
 export const MAX_OWN_HOSTS = 16;
@@ -255,19 +250,19 @@ export const hostVerdict = (host: string, where: { host: string }, read: { regis
     if (registered.length) return { ask: { kind: "contact", host, claimants: registered } };
     return underRoot(nameOf(host), where) ? { no: "not-registered" } : { ask: { kind: "contact", host, claimants: [] } };
 };
-/** THE HOST OF THE LINE "ALLOW" WRITES: for the person's files `x-files.<domain>`; for a server THE HOST THE PERSON WAS SHOWN, its port with it. */
+/** THE HOST OF THE LINE AN ANSWER WRITES, allowed ("Allow") or refused ("Don't allow"): for the person's files `x-files.<domain>`; for a server THE HOST THE PERSON WAS SHOWN, its port with it. */
 export const lineHost = (question: { kind: HostKind; host: string }): string => (question.kind === "files" ? hostOf(question.host) : question.host);
 
 /** What the look-up needs of the dock. */
 export type HostDeps = {
-    /** The supervisor's lines for the app; undefined where it gives no list. */
+    /** The supervisor's lines for the app, allowed and refused; undefined where it gives no list. */
     lines(app: string): Promise<OutsideLine[] | undefined>;
     /** Who registered a name, by the Hosts registry; it rejects where that cannot be read. */
     claimants(name: string): Promise<string[]>;
     /** The account's own list of hosts; it rejects where that cannot be read. */
     myHosts(): Promise<string[]>;
-    /** THE DOCK AS IT IS NOW, asked again after every wait: who is signed in, the app in front, whether a question is up, whether the registry is being read for another, the account's refusals, and when the person last answered a question about hosts (`ANSWER_HOLD_MS`). */
-    now(): { who: string | undefined; front: string | undefined; asking: boolean; looking: boolean; refused: Approved | undefined; answered: number | undefined };
+    /** THE DOCK AS IT IS NOW, asked again after every wait: who is signed in, the app in front, whether a question is up, whether the registry is being read for another, and when the person last answered a question about hosts (`ANSWER_HOLD_MS`). */
+    now(): { who: string | undefined; front: string | undefined; asking: boolean; looking: boolean; answered: number | undefined };
     /** The registry is being read (no other question is begun meanwhile), or no longer. */
     looking(on: boolean): void;
     /** The question is put to the person, now. */
@@ -275,16 +270,18 @@ export type HostDeps = {
     /** Where the dock is served from. */
     where: { host: string };
 };
-/** What a look-up came to. `silent`: the account changed while the list was read, and the app is told nothing. */
+/** What a look-up came to. `failed`: the registry, or the supervisor's list, could not be read. `silent`: the account changed while the list was read, and the app is told nothing. */
 export type HostOutcome = { answer: "allowed" | "asked" | "failed" | "silent" } | { answer: "no"; why: Exclude<AllowStep, "allowed" | "look-up"> | "not-registered" | "not-your-host" };
 /**
  * FROM AN APP'S "may I contact this host" TO THE QUESTION (main.ts `askHost`). `asked.pressed`: whether the person
  * pressed something a moment ago, read when the app asked (the answers awaited here come after the browser forgot);
  * `asked.at`: when that was; `asked.as`: who was signed in then.
- *   1. The supervisor's list: a host that has its line is allowed, with no press and whichever app is in front.
+ *   1. The supervisor's list: a host that has its line is allowed, with no press and whichever app is in front; one
+ *      whose line is refused is answered no.
  *   2. The guards (`allowStep`): only the app in front, one question at a time, only after a press, never again after
  *      "Don't allow"; and a press does not count in the hold after an answer (`ANSWER_HOLD_MS`). Nothing of the
- *      registry is read for what they stop.
+ *      registry is read for what they stop. A LIST THE SUPERVISOR DID NOT GIVE: nothing is allowed by it, and NOBODY
+ *      IS ASKED, for whether the person said "Don't allow" is not known; where a question would have come, it fails.
  *   3. The registry, for the host's NAME, and the account's own list where it is needed; meanwhile the dock is busy.
  *   4. As things are THEN: the same account, the same app in front, no other question up. Then `hostVerdict`.
  */
@@ -292,9 +289,10 @@ export const hostLookUp = async (asked: { app: string; host: string; ask: boolea
     const lines = await deps.lines(asked.app);
     const before = deps.now();
     if (before.who !== asked.as) return { answer: "silent" };
-    const step = allowStep({ allowed: !!lines && hasLine(lines, asked.app, asked.host), refused: before.refused, app: asked.app, domain: asked.host, ask: asked.ask, inFront: asked.app === before.front, busy: before.asking || before.looking, pressed: pressCounts(asked.pressed, before.answered, asked.at) });
+    const step = allowStep({ allowed: !!lines && hasLine(lines, asked.app, asked.host), refused: !!lines && refusedLine(lines, asked.app, asked.host), ask: asked.ask, inFront: asked.app === before.front, busy: before.asking || before.looking, pressed: pressCounts(asked.pressed, before.answered, asked.at) });
     if (step === "allowed") return { answer: "allowed" };
     if (step !== "look-up") return { answer: "no", why: step };
+    if (!lines) return { answer: "failed" };
     deps.looking(true);
     const registered = await deps.claimants(nameOf(asked.host)).catch(() => undefined);
     const mine = readsOwnHosts(asked.host, registered) ? await deps.myHosts().catch(() => undefined) : [];
@@ -306,16 +304,4 @@ export const hostLookUp = async (asked: { app: string; host: string; ask: boolea
     if ("no" in verdict) return { answer: "no", why: verdict.no };
     deps.asks(verdict.ask);
     return { answer: "asked" };
-};
-
-/** What is taken of refusals read from anywhere: apps that are apps, and hosts an app may ask about (`mayBeAsked`), each as it was written. */
-export const cleanApproved = (value: unknown, isApp: (name: string) => boolean): Approved | undefined => {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-    return Object.fromEntries(
-        Object.entries(value as Record<string, unknown>)
-            .filter((entry): entry is [string, unknown[]] => isApp(entry[0]) && Array.isArray(entry[1]))
-            .map(([app, domains]) => [app, [...new Set(domains.filter(mayBeAsked))].slice(0, MAX_HOSTS)] as const)
-            .filter(([, domains]) => domains.length > 0)
-            .slice(0, 64),
-    );
 };

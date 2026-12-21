@@ -1,6 +1,6 @@
 // Plants faults, one at a time, in the rule that makes Settings show the supervisor's list of outside hosts as it is
-// (hosts-lines.ts: when the list is read, and that a line the dock itself wrote or took back is in it at once), and
-// says which tests each turns red.
+// (hosts-lines.ts: when the list is read, and that a line the dock itself wrote or took back, allowed or refused, is
+// in it at once), and says which tests each turns red.
 //
 //   node src/hosts-lines.faults.mjs      (from packages/user/Home/ui; Node 22, offline)
 //
@@ -27,7 +27,8 @@ const WANTED = "kept.as !== who || kept.apps !== apps;";
 const ASKED = "(kept.as === who ? { ...kept, apps } : { as: who, apps, lines: [], wrote: 0 });";
 const OTHERS = "    if (kept.as !== asked.as) return { kept, again: false };\n";
 const BEFORE = "    if (kept.wrote !== asked.wrote) return { kept, again: true };\n";
-const ADDED = "const lines = kept.lines.some((l) => same(l, line)) ? kept.lines : [...kept.lines, line];";
+const ADDED = "const lines = was && !was.refused === !line.refused ? kept.lines : [...kept.lines.filter((l) => !same(l, line)), line];";
+const PAST = "const past = !!line.refused && kept.lines.filter((l) => l.refused && l.app === line.app && l.via === line.via && !same(l, line)).length >= REFUSED_KEPT;";
 const ORDER = "at(a.app) - at(b.app) || byText(a.app, b.app) || byText(a.via, b.via) || byText(a.host, b.host)";
 const TAKEN = "kept.as === who ? { ...kept, lines: kept.lines.filter((l) => !same(l, line)), wrote: kept.wrote + 1 } : kept;";
 
@@ -44,13 +45,26 @@ const RULE_FAULTS = [
     ["a read that began before the dock wrote a line is dropped, and not made again", BEFORE, "    if (kept.wrote !== asked.wrote) return { kept, again: false };\n"],
     ["a read's answer is not kept", "return { kept: { ...kept, lines }, again: false };", "return { kept, again: false };"],
     ["AS IT WAS: a line the dock wrote is not kept", ADDED, "const lines = kept.lines;"],
-    ["a line written again stands twice", ADDED, "const lines = [...kept.lines, line];"],
+    ["a line written again stands twice", ADDED, "const lines = was && !was.refused === !line.refused ? [...kept.lines, line] : [...kept.lines.filter((l) => !same(l, line)), line];"],
     ["a line written again loses the time it was first given", ADDED, "const lines = [...kept.lines.filter((l) => !same(l, line)), line];"],
+    ["a line written the other way stands as it stood (a refusal of an allowed host is not shown, nor an allowance of a refused one)", ADDED, "const lines = was ? kept.lines : [...kept.lines, line];"],
+    ["a line written the other way stands twice, allowed and refused", ADDED, "const lines = was && !was.refused === !line.refused ? kept.lines : [...kept.lines, line];"],
+    ["a refusal that is written is shown as an allowance", ADDED, "const lines = was && !was.refused === !line.refused ? kept.lines : [...kept.lines.filter((l) => !same(l, line)), { app: line.app, via: line.via, host: line.host, at: line.at }];"],
+    ["a refusal takes the place of every line of that app and plugin", ADDED, "const lines = was && !was.refused === !line.refused ? kept.lines : [...kept.lines.filter((l) => !(line.refused ? l.app === line.app && l.via === line.via : same(l, line))), line];"],
+    ["past the refusals the supervisor keeps, the list is not read again", PAST, "const past = false;"],
+    ["the list is read again after every refusal", PAST, "const past = !!line.refused;"],
+    ["the list is read again after every line written past sixteen, allowed ones too", PAST, "const past = kept.lines.filter((l) => l.app === line.app && l.via === line.via && !same(l, line)).length >= REFUSED_KEPT;"],
+    ["a refusal said again counts as one more", PAST, "const past = !!line.refused && kept.lines.filter((l) => l.refused && l.app === line.app && l.via === line.via).length >= REFUSED_KEPT;"],
+    ["the refusals of every plugin of an app are counted together", PAST, "const past = !!line.refused && kept.lines.filter((l) => l.refused && l.app === line.app && !same(l, line)).length >= REFUSED_KEPT;"],
+    ["the refusals of every app are counted together", PAST, "const past = !!line.refused && kept.lines.filter((l) => l.refused && !same(l, line)).length >= REFUSED_KEPT;"],
+    ["allowed lines are counted among the refusals kept", PAST, "const past = !!line.refused && kept.lines.filter((l) => l.app === line.app && l.via === line.via && !same(l, line)).length >= REFUSED_KEPT;"],
+    ["the list is wanted again only past seventeen refusals", "export const REFUSED_KEPT = 16;", "export const REFUSED_KEPT = 17;"],
+    ["a read brings every line as allowed", "return { kept: { ...kept, lines }, again: false };", "return { kept: { ...kept, lines: lines.map((l) => ({ app: l.app, via: l.via, host: l.host, at: l.at })) }, again: false };"],
     ["a written line goes to the end of the list", ORDER, "0"],
     ["the apps are in the alphabet's order, not the dock's", ORDER, "byText(a.app, b.app) || byText(a.via, b.via) || byText(a.host, b.host)"],
     ["the plugin is not looked at in the order", ORDER, "at(a.app) - at(b.app) || byText(a.app, b.app) || byText(a.host, b.host)"],
     ["the hosts of one app and plugin are not in order", ORDER, "at(a.app) - at(b.app) || byText(a.app, b.app) || byText(a.via, b.via)"],
-    ["a line written for another account is put into this one's list", "    if (kept.as !== who) return kept;\n    const lines", "    const lines"],
+    ["a line written for another account is put into this one's list", "    if (kept.as !== who) return kept;\n    const was", "    const was"],
     ["a line counts as there when the app has any line through that plugin", "a.app === b.app && a.via === b.via && a.host === b.host;", "a.app === b.app && a.via === b.via;"],
     ["a line the dock wrote is not counted: a read from before it is taken", "byText(a.host, b.host)), wrote: kept.wrote + 1 };", "byText(a.host, b.host)), wrote: kept.wrote };"],
     ["AS IT WAS: a line taken back stays in the list", TAKEN, "kept;"],

@@ -2,17 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import { accountName, accountNumber } from "../../../../shared-ui/lib/account-codec";
 import { hostFault } from "../../../Supervisor/ui/src/host/outside";
-import { isApp } from "./desk";
 import {
     ANSWER_HOLD_MS,
     type HostDeps,
     type HostOutcome,
     type HostQuestion,
-    MAX_HOSTS,
     MAX_OWN_HOSTS,
     allowStep,
     claimantsOf,
-    cleanApproved,
     domainOf,
     hasHostForm,
     hasLine,
@@ -26,16 +23,14 @@ import {
     lineHost,
     linesOf,
     mayBeAsked,
-    mayContact,
     nameOf,
     ownHosts,
     pressCounts,
     pressedNow,
     questionStep,
     readsOwnHosts,
+    refusedLine,
     underRoot,
-    withApproval,
-    withoutApproval,
 } from "./hosts-core";
 
 const here = { protocol: "https:", host: "home.psinet.example" };
@@ -59,24 +54,42 @@ describe("a host, for an app in the dock", () => {
         expect(underRoot("hostb.localhost", { host: "home.psihosts.localhost:8840" })).toBe(false);
     });
 
-    it("is refused per app and per domain, by exact name, and the refusal taken back the same way", () => {
-        let approved = withApproval(undefined, "ipfs", "nordhost.example");
-        expect(mayContact(approved, "ipfs", "nordhost.example")).toBe(true);
+    it("is refused per app and per host, by exact name: a REFUSED line of the supervisor's list, and nothing near it", () => {
+        const no = { app: "ipfs", via: "ipfs", host: "nordhost.example", at: 5, refused: true as const };
+        const lines = linesOf([no], "ipfs");
+        expect(lines).toEqual([no]);
+        expect(refusedLine(lines, "ipfs", "nordhost.example")).toBe(true);
         // Another app has no share in it; nor has a parent, a child or a look-alike of the domain.
-        expect(mayContact(approved, "chat", "nordhost.example")).toBe(false);
-        for (const other of ["example", "a.nordhost.example", "nordhost.example.evil.com", "xnordhost.example"]) expect(mayContact(approved, "ipfs", other), other).toBe(false);
-        approved = withApproval(approved, "ipfs", "nordhost.example");
-        expect(approved.ipfs).toEqual(["nordhost.example"]);
-        approved = withApproval(approved, "chat", "kumo.example");
-        approved = withoutApproval(approved, "ipfs", "nordhost.example");
-        expect(approved).toEqual({ chat: ["kumo.example"] });
-        expect(mayContact(approved, "ipfs", "nordhost.example")).toBe(false);
-        for (let i = 0; i < MAX_HOSTS + 4; i++) approved = withApproval(approved, "ipfs", `h${i}.example`);
-        expect(approved.ipfs.length).toBe(MAX_HOSTS);
+        expect(refusedLine(lines, "chat", "nordhost.example")).toBe(false);
+        for (const other of ["example", "a.nordhost.example", "nordhost.example.evil.com", "xnordhost.example"]) expect(refusedLine(lines, "ipfs", other), other).toBe(false);
+        // Nor is another plugin's refused line the answer to the dock's question, which is about the app's own plugin.
+        expect(refusedLine(linesOf([{ ...no, via: "bridge" }], "ipfs"), "ipfs", "nordhost.example")).toBe(false);
+        // TAKEN BACK in Settings, the line is gone from the list: not refused.
+        expect(refusedLine([], "ipfs", "nordhost.example")).toBe(false);
+    });
+
+    it("A REFUSED LINE IS NO ALLOWANCE, and an allowed one is no refusal", () => {
+        const line = { app: "ipfs", via: "ipfs", host: "nordhost.example", at: 5 };
+        const [refused, allowed] = [linesOf([{ ...line, refused: true }], "ipfs"), linesOf([line], "ipfs")];
+        expect([hasLine(refused, "ipfs", "nordhost.example"), refusedLine(refused, "ipfs", "nordhost.example")]).toEqual([false, true]);
+        expect([hasLine(allowed, "ipfs", "nordhost.example"), refusedLine(allowed, "ipfs", "nordhost.example")]).toEqual([true, false]);
+    });
+
+    it("\"Don't allow\" to the question about the person's FILES is the line that question writes, refused: `x-files.<domain>`", () => {
+        const lines = linesOf([{ app: "ipfs", via: "ipfs", host: "x-files.nordhost.example", at: 5, refused: true }], "ipfs");
+        expect([refusedLine(lines, "ipfs", "nordhost.example"), hasLine(lines, "ipfs", "nordhost.example")]).toEqual([true, false]);
+        // (As for an allowance, a host of files has no port: it is no refusal of `<name>:<port>`.)
+        expect(refusedLine(linesOf([{ app: "ipfs", via: "ipfs", host: "x-files.d.example:8443", at: 5, refused: true }], "ipfs"), "ipfs", "d.example:8443")).toBe(false);
+    });
+
+    it("a line is refused only where the supervisor's own `true` says so, and allowed only where it says nothing of it: anything else is no line", () => {
+        const line = { app: "ipfs", via: "ipfs", host: "nordhost.example", at: 5 };
+        expect(linesOf([{ ...line, refused: true }, { ...line, host: "a.example" }, { ...line, host: "b.example", refused: undefined }], "ipfs")).toEqual([{ ...line, refused: true }, { ...line, host: "a.example" }, { ...line, host: "b.example" }]);
+        for (const not of [false, "true", 1, null, {}, "refused"]) expect(linesOf([{ ...line, refused: not }], "ipfs"), JSON.stringify(not)).toEqual([]);
     });
 
     it("is put to the person only after their press, for the app in front, and never again after a refusal", () => {
-        const base = { allowed: false, refused: undefined, app: "ipfs", domain: "nordh0st.example", ask: true, inFront: true, busy: false, pressed: true };
+        const base = { allowed: false, refused: false, ask: true, inFront: true, busy: false, pressed: true };
         // Everything in order: the registry is read next (what it says decides the words of the question: `hostVerdict`).
         expect(allowStep(base)).toBe("look-up");
         // A PAGE'S SCRIPT WITH NO PRESS OF THE PERSON brings up nothing, however often it asks.
@@ -85,14 +98,10 @@ describe("a host, for an app in the dock", () => {
         expect(allowStep({ ...base, inFront: false })).toBe("not-asked");
         expect(allowStep({ ...base, ask: false })).toBe("not-asked");
         expect(allowStep({ ...base, busy: true })).toBe("not-asked");
-        // "DON'T ALLOW" IS REMEMBERED, per app and per domain by exact name: the same app is not heard on it again,
-        // with a press or without; another app, or another domain, is its own question.
-        const refused = withApproval(undefined, "ipfs", "nordh0st.example");
-        for (let i = 0; i < 50; i++) expect(allowStep({ ...base, refused })).toBe("refused-before");
-        expect(allowStep({ ...base, refused, app: "chat" })).toBe("look-up");
-        expect(allowStep({ ...base, refused, domain: "nordhost.example" })).toBe("look-up");
-        // Taken back in Settings: asked like the first time.
-        expect(allowStep({ ...base, refused: withoutApproval(refused, "ipfs", "nordh0st.example") })).toBe("look-up");
+        // "DON'T ALLOW" IS REMEMBERED (`refused`: the list has that line refused, `refusedLine`): the app is not heard
+        // on it again, however often it asks, with a press or without, in front or not.
+        for (let i = 0; i < 50; i++) expect(allowStep({ ...base, refused: true })).toBe("refused-before");
+        expect([allowStep({ ...base, refused: true, pressed: false }), allowStep({ ...base, refused: true, inFront: false }), allowStep({ ...base, refused: true, ask: false }), allowStep({ ...base, refused: true, busy: true })]).toEqual(["refused-before", "refused-before", "refused-before", "refused-before"]);
         // What has its line on the supervisor's list needs neither a press nor the app in front.
         expect(allowStep({ ...base, allowed: true, pressed: false, inFront: false, ask: false, busy: true })).toBe("allowed");
     });
@@ -132,7 +141,7 @@ describe("a host, for an app in the dock", () => {
             expect(pressedNow(nav as never), JSON.stringify(nav)).toBe(false);
         // And with no press nothing is asked, so nothing can be allowed: the registry is not even read. (No browser
         // is known by its name anywhere: what decides is what `navigator.userActivation` says, and only `true`.)
-        const asked = (nav: unknown) => allowStep({ allowed: false, refused: undefined, app: "ipfs", domain: "nordhost.example", ask: true, inFront: true, busy: false, pressed: pressedNow(nav as never) });
+        const asked = (nav: unknown) => allowStep({ allowed: false, refused: false, ask: true, inFront: true, busy: false, pressed: pressedNow(nav as never) });
         expect(asked({ userActivation: undefined })).toBe("no-press");
         expect(asked({})).toBe("no-press");
         expect(asked({ userActivation: { isActive: 1 } })).toBe("no-press");
@@ -151,14 +160,6 @@ describe("a host, for an app in the dock", () => {
         // number, which is not taken as a name here. The registrants that ARE names are not shown as if they were all.)
         // (`tkbznonku` is such an account: the text of its number begins with `#`.)
         expect(claimantsOf(["nordhost", accountName(accountNumber("tkbznonku"))])).toBeUndefined();
-    });
-
-    it("keeps of stored approvals only apps that are apps and domains that are domains", () => {
-        expect(cleanApproved({ ipfs: ["nordhost.example", "NOT.example", 7, "nordhost.example"], "Not An App": ["a.example"], chat: "x", mail: [] }, isApp)).toEqual({ ipfs: ["nordhost.example"] });
-        // A refusal of a server with a port is kept as it was written; what the dock asks nobody about is not.
-        expect(cleanApproved({ wallet: ["btc.example.org:8332", "btc.example.org", "node.localhost:8332", "x-files.d.example:8443", "10.0.0.1:8332"] }, isApp)).toEqual({ wallet: ["btc.example.org:8332", "btc.example.org"] });
-        expect(cleanApproved(["a.example"], isApp)).toBeUndefined();
-        expect(cleanApproved(null, isApp)).toBeUndefined();
     });
 
     it("is the person's own, for their files, only where a host the account itself lists registered it", () => {
@@ -261,9 +262,9 @@ describe("a server an app wants to contact: which hosts a person may be asked ab
     });
 
     it("\"Don't allow\" is kept for the host as it was written: the name alone, or another port, is its own question", () => {
-        const base = { allowed: false, refused: withApproval(undefined, "wallet", "btc.example.org:8332"), app: "wallet", ask: true, inFront: true, busy: false, pressed: true };
-        expect(["btc.example.org:8332", "btc.example.org", "btc.example.org:8333"].map((domain) => allowStep({ ...base, domain }))).toEqual(["refused-before", "look-up", "look-up"]);
-        expect(allowStep({ ...base, refused: withApproval(undefined, "wallet", "btc.example.org"), domain: "btc.example.org:8332" })).toBe("look-up");
+        const refused = (host: string) => linesOf([{ app: "wallet", via: "wallet", host, at: 5, refused: true }], "wallet");
+        expect(["btc.example.org:8332", "btc.example.org", "btc.example.org:8333"].map((host) => refusedLine(refused("btc.example.org:8332"), "wallet", host))).toEqual([true, false, false]);
+        expect(refusedLine(refused("btc.example.org"), "wallet", "btc.example.org:8332")).toBe(false);
     });
 });
 
@@ -325,10 +326,10 @@ describe("a server an app wants to contact: what the registry's answer makes of 
         expect(hostVerdict("nordhost.example", here, { registered: ["nordhost"], mine: undefined })).toEqual({ failed: true });
     });
 
-    it("THE LINE \"ALLOW\" WRITES: for the person's own host of files `x-files.<domain>`, as before", () => {
+    it("THE LINE AN ANSWER WRITES, \"Allow\" or \"Don't allow\": for the person's own host of files `x-files.<domain>`, as before", () => {
         expect(lineHost({ kind: "files", host: "nordhost.example" })).toBe("x-files.nordhost.example");
     });
-    it("THE LINE \"ALLOW\" WRITES: for a server, the host exactly as the person was shown it, its port with it", () => {
+    it("THE LINE AN ANSWER WRITES: for a server, the host exactly as the person was shown it, its port with it", () => {
         expect([lineHost({ kind: "contact", host: "btc.example.org:8332" }), lineHost({ kind: "contact", host: "kumo.example" })]).toEqual(["btc.example.org:8332", "kumo.example"]);
     });
 });
@@ -336,20 +337,23 @@ describe("a server an app wants to contact: what the registry's answer makes of 
 describe("a server an app wants to contact: the dock's look-up, from the app's ask to the question", () => {
     const here = { host: "home.psinet.example" };
     const [NO_PORT, PORTED] = ["kumo.example", "btc.example.org:8332"];
-    type State = { who: string | undefined; front: string | undefined; asking: boolean; looking: boolean; refused: Record<string, string[]> | undefined; answered: number | undefined; lines: { app: string; via: string; host: string; at: number }[] | undefined; registry: Record<string, string[]> | undefined; mine: string[] | undefined };
+    type State = { who: string | undefined; front: string | undefined; asking: boolean; looking: boolean; answered: number | undefined; lines: { app: string; via: string; host: string; at: number; refused?: true }[] | undefined; registry: Record<string, string[]> | undefined; mine: string[] | undefined };
     /**
-     * A dock as the look-up sees it: alice signed in, the wallet in front, no question up, nothing refused, an empty
-     * list, and a registry in which the account's own host registered one domain and somebody else's host another.
+     * A dock as the look-up sees it: alice signed in, the wallet in front, no question up, an empty list at the
+     * supervisor, and a registry in which the account's own host registered one domain and somebody else's host another.
      * `meanwhile`: what happens while the registry is being read. The registry is the Hosts plugin's: it answers for
      * a domain, and refuses what is none (a port).
      */
     const dock = (over: Partial<State> = {}, meanwhile: (state: State) => void = () => undefined) => {
-        const state: State = { who: "alice", front: "wallet", asking: false, looking: false, refused: undefined, answered: undefined, lines: [], registry: { "nordhost.example": ["nordhost"], "kumo.example": ["otherhost"] }, mine: ["nordhost"], ...over };
+        const state: State = { who: "alice", front: "wallet", asking: false, looking: false, answered: undefined, lines: [], registry: { "nordhost.example": ["nordhost"], "kumo.example": ["otherhost"] }, mine: ["nordhost"], ...over };
         const read: string[] = [];
         const asked: HostQuestion[] = [];
         const whileRead: boolean[] = [];
         const deps: HostDeps = {
-            lines: async () => state.lines,
+            lines: async (app) => {
+                read.push(`lines ${app}`);
+                return state.lines;
+            },
             claimants: async (name) => {
                 read.push(`claimants ${name}`);
                 whileRead.push(state.looking);
@@ -362,7 +366,7 @@ describe("a server an app wants to contact: the dock's look-up, from the app's a
                 if (!state.mine) throw new Error("no answer");
                 return state.mine;
             },
-            now: () => ({ who: state.who, front: state.front, asking: state.asking, looking: state.looking, refused: state.refused, answered: state.answered }),
+            now: () => ({ who: state.who, front: state.front, asking: state.asking, looking: state.looking, answered: state.answered }),
             looking: (on) => void (state.looking = on),
             asks: (question) => void (asked.push(question), (state.asking = true)),
             where: here,
@@ -371,8 +375,13 @@ describe("a server an app wants to contact: the dock's look-up, from the app's a
         return { state, read, asked, whileRead, ask };
     };
     const line = (host: string) => ({ app: "wallet", via: "wallet", host, at: 5 });
-    /** What a look-up came to: its answer, what was read of the registry for it, and what was put to the person. */
-    const came = async (t: ReturnType<typeof dock>, host: string, how?: Parameters<ReturnType<typeof dock>["ask"]>[1]) => [await t.ask(host, how), t.read, t.asked];
+    const refused = (host: string) => ({ ...line(host), refused: true as const });
+    /** What a look-up came to: its answer, what was read of the registry for it (after the supervisor's list for the app, which every look-up reads, once), and what was put to the person. */
+    const came = async (t: ReturnType<typeof dock>, host: string, how?: Parameters<ReturnType<typeof dock>["ask"]>[1]) => {
+        const answer = await t.ask(host, how);
+        expect(t.read[0]).toBe("lines wallet");
+        return [answer, t.read.slice(1), t.asked];
+    };
 
     it("the person's own host: the registry and the account's own list are read, and the question about their files is put", async () => {
         expect(await came(dock(), "nordhost.example")).toEqual([{ answer: "asked" }, ["claimants nordhost.example", "myHosts"], [{ kind: "files", host: "nordhost.example", claimants: ["nordhost"] }]]);
@@ -397,8 +406,31 @@ describe("a server an app wants to contact: the dock's look-up, from the app's a
     it.each([NO_PORT, PORTED])("not where the app only asks what is allowed now: %s", async (host) => {
         expect(await came(dock(), host, { ask: false })).toEqual([{ answer: "no", why: "not-asked" }, [], []]);
     });
-    it.each([NO_PORT, PORTED])("never again after \"Don't allow\" for that host: %s", async (host) => {
-        expect(await came(dock({ refused: { wallet: [host] } }), host)).toEqual([{ answer: "no", why: "refused-before" }, [], []]);
+    it.each([NO_PORT, PORTED])("never again after \"Don't allow\" for that host (its line is on the supervisor's list, refused): %s", async (host) => {
+        expect(await came(dock({ lines: [refused(host)] }), host)).toEqual([{ answer: "no", why: "refused-before" }, [], []]);
+    });
+    it("nor after \"Don't allow\" to the question about the person's own host: that line is `x-files.<domain>`, refused", async () => {
+        expect(await came(dock({ lines: [refused("x-files.nordhost.example")] }), "nordhost.example")).toEqual([{ answer: "no", why: "refused-before" }, [], []]);
+    });
+    it("a refused host is answered so with no press and not in front too: the app hears why it is not asked", async () => {
+        expect(await came(dock({ lines: [refused(PORTED)], front: "chat" }), PORTED, { pressed: false, ask: false })).toEqual([{ answer: "no", why: "refused-before" }, [], []]);
+    });
+    it("THE REFUSAL IS OF THAT HOST AND THAT PLUGIN: the refused name alone is no refusal of its port, nor is another plugin's refused line. Those are asked about", async () => {
+        expect((await came(dock({ lines: [refused("btc.example.org")] }), PORTED))[0]).toEqual({ answer: "asked" });
+        expect((await came(dock({ lines: [{ ...refused(PORTED), via: "bridge" }] }), PORTED))[0]).toEqual({ answer: "asked" });
+    });
+    it("TAKEN BACK in Settings (the line is off the list), the host is asked about as one never asked about", async () => {
+        const t = dock({ lines: [refused(PORTED)] });
+        expect((await t.ask(PORTED)).answer).toBe("no");
+        t.state.lines = [];
+        expect([await t.ask(PORTED), t.asked]).toEqual([{ answer: "asked" }, [{ kind: "contact", host: PORTED, claimants: [] }]]);
+    });
+    it("THE LIST IS READ AT EACH ASK, for the app that asked: what was refused is never answered from what the dock kept", async () => {
+        const t = dock();
+        await t.ask(PORTED, { pressed: false });
+        t.state.lines = [refused(PORTED)];
+        expect(await t.ask(PORTED)).toEqual({ answer: "no", why: "refused-before" });
+        expect(t.read.filter((what) => what.startsWith("lines"))).toEqual(["lines wallet", "lines wallet"]);
     });
     it.each([NO_PORT, PORTED])("not while another question is up: %s", async (host) => {
         expect(await came(dock({ asking: true }), host)).toEqual([{ answer: "no", why: "not-asked" }, [], []]);
@@ -413,8 +445,13 @@ describe("a server an app wants to contact: the dock's look-up, from the app's a
     it("the line of the name alone is not the line of its port: that is asked about", async () => {
         expect((await came(dock({ lines: [line("btc.example.org")] }), PORTED))[0]).toEqual({ answer: "asked" });
     });
-    it("a list the supervisor does not give is one with no line", async () => {
+    it("a list the supervisor does not give allows nothing: the guards answer as for a host with no line", async () => {
         expect((await came(dock({ lines: undefined }), PORTED, { pressed: false }))[0]).toEqual({ answer: "no", why: "no-press" });
+        expect((await came(dock({ lines: undefined, front: "chat" }), PORTED))[0]).toEqual({ answer: "no", why: "not-asked" });
+    });
+    it.each([NO_PORT, PORTED])("AND NOBODY IS ASKED BY IT: whether the person said \"Don't allow\" is not known, so where the question would have come the look-up fails, with nothing read of the registry: %s", async (host) => {
+        const t = dock({ lines: undefined });
+        expect([...(await came(t, host)), t.state.looking]).toEqual([{ answer: "failed" }, [], [], false]);
     });
 
     it("the account changed while the list was read: the app that asked is told nothing, and nothing is read", async () => {

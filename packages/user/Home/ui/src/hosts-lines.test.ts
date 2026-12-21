@@ -1,13 +1,15 @@
 // THE SUPERVISOR'S LIST OF OUTSIDE HOSTS AS SETTINGS SHOWS IT (hosts-lines.ts): when it is read, and that a line the
-// dock itself wrote or took back is in what Settings draws AT ONCE, with no read between. HOW THE DOCK'S PAGE USES
+// dock itself wrote or took back, ALLOWED OR REFUSED, is in what Settings draws AT ONCE, with no read between. HOW THE DOCK'S PAGE USES
 // THE RULE (main.ts) no test loads: it is held in a browser, on a node, by e2e/outside-hosts-node.mjs (its header
 // says which steps, and which planted fault of the built page turned each red).
 // (This file imports the rule and nothing else of the dock's: hosts-lines.faults.mjs runs it beside copies of the rule.)
 import { describe, expect, it } from "vitest";
 
-import { type Lines, NO_LINES, linesAsked, linesRead, linesWanted, linesWith, linesWithout } from "./hosts-lines";
+import { type Lines, NO_LINES, REFUSED_KEPT, linesAsked, linesRead, linesWanted, linesWith, linesWithout } from "./hosts-lines";
 
 const line = (app: string, host: string, via = app, at = 1) => ({ app, via, host, at });
+/** The same, as the person refused it ("Don't allow"). */
+const no = (app: string, host: string, via = app, at = 1) => ({ ...line(app, host, via, at), refused: true as const });
 /** The dock's apps, in the dock's order (not the alphabet's). */
 const APPS = ["tokens", "chat", "bridge"];
 /** The list as a read for alice left it. */
@@ -15,7 +17,7 @@ const read = (lines: ReturnType<typeof line>[], apps = APPS.length): Lines => {
     const asked = linesAsked(NO_LINES, "alice", apps);
     return linesRead(asked, asked, lines).kept;
 };
-const hosts = (kept: Lines) => kept.lines.map((l) => `${l.app}${l.via === l.app ? "" : `/${l.via}`} ${l.host}`);
+const hosts = (kept: Lines) => kept.lines.map((l) => `${l.app}${l.via === l.app ? "" : `/${l.via}`} ${l.host}${l.refused ? " (refused)" : ""}`);
 
 describe("when the supervisor's list is read for Settings", () => {
     it("before any read; for another account than it was read for; for another number of apps: it is wanted. Read for this account and these apps: it is not", () => {
@@ -100,5 +102,74 @@ describe("a line the dock itself wrote or took back", () => {
         kept = linesWith(kept, "alice", line("chat", "www.s.example:8653"), APPS);
         expect(hosts(kept)).toEqual(["chat s.example:8653", "chat www.s.example:8653"]);
         expect(linesWanted(kept, "alice", 3)).toBe(false);
+    });
+});
+
+describe("a refused line (\"Don't allow\") is a line of the same list", () => {
+    it("a read brings refused lines as it brings allowed ones, each as the supervisor said it", () => {
+        const asked = linesAsked(NO_LINES, "alice", 3);
+        expect(linesRead(asked, asked, [line("chat", "a.example"), no("chat", "b.example")]).kept.lines).toEqual([line("chat", "a.example"), no("chat", "b.example")]);
+    });
+
+    it("WRITTEN REFUSED (\"Don't allow\", in the bar or on the sheet): it is in what Settings draws at once, refused, where a read would have put it", () => {
+        const kept = linesWith(read([line("chat", "b.example"), line("bridge", "a.example")]), "alice", no("chat", "a.example", "chat", 7), APPS);
+        expect(kept.lines).toEqual([no("chat", "a.example", "chat", 7), line("chat", "b.example"), line("bridge", "a.example")]);
+        expect(linesWanted(kept, "alice", 3)).toBe(false);
+    });
+
+    it("A LINE IS THERE ONCE, AS IT WAS LAST ANSWERED: refused after allowed takes the allowed one's place, and allowed after refused the refused one's", () => {
+        let kept = linesWith(read([line("chat", "a.example", "chat", 3)]), "alice", no("chat", "a.example", "chat", 9), APPS);
+        expect(kept.lines).toEqual([no("chat", "a.example", "chat", 9)]);
+        kept = linesWith(kept, "alice", line("chat", "a.example", "chat", 12), APPS);
+        expect(kept.lines).toEqual([line("chat", "a.example", "chat", 12)]);
+    });
+
+    it("refused again, the list is as it was: the line stands once and keeps its time", () => {
+        const kept = read([no("chat", "a.example", "chat", 3)]);
+        expect(linesWith(kept, "alice", no("chat", "a.example", "chat", 9), APPS).lines).toEqual([no("chat", "a.example", "chat", 3)]);
+    });
+
+    it("a refusal takes the place of exactly that app's, plugin's and host's line: every other line stands, allowed", () => {
+        const kept = read([line("tokens", "a.example"), line("chat", "a.example"), line("chat", "a.example:8443"), line("chat", "a.example", "relay")]);
+        expect(hosts(linesWith(kept, "alice", no("chat", "a.example"), APPS))).toEqual(["tokens a.example", "chat a.example (refused)", "chat a.example:8443", "chat/relay a.example"]);
+    });
+
+    it("TAKEN BACK (\"Remove\" under \"Asked and not allowed\"): the refused line is gone at once, and no other", () => {
+        const kept = read([no("chat", "a.example"), line("chat", "a.example:8443"), no("chat", "b.example"), no("tokens", "a.example")]);
+        const after = linesWithout(kept, "alice", { app: "chat", via: "chat", host: "a.example" });
+        expect(hosts(after)).toEqual(["chat a.example:8443", "chat b.example (refused)", "tokens a.example (refused)"]);
+        expect(linesWanted(after, "alice", 3)).toBe(false);
+    });
+
+    it("A READ THAT BEGAN BEFORE a refusal was written is not taken, and is made again", () => {
+        const asked = linesAsked(read([]), "alice", 4);
+        const wrote = linesWith(asked, "alice", no("chat", "a.example"), APPS);
+        expect(linesRead(wrote, asked, [])).toEqual({ kept: wrote, again: true });
+    });
+
+    it("PAST THE REFUSED HOSTS THE SUPERVISOR KEEPS for one app and plugin (sixteen), the list is wanted again: which one it let go is its to say", () => {
+        expect(REFUSED_KEPT).toBe(16);
+        let kept = read([line("chat", "first.example")]);
+        for (let n = 0; n < 16; n++) kept = linesWith(kept, "alice", no("chat", `n${n}.example`), APPS);
+        // Sixteen refused, beside one that is allowed: none was let go.
+        expect(linesWanted(kept, "alice", 3)).toBe(false);
+        // Nor by one of them said again, nor by what is counted by itself: another app's refusal, another
+        // plugin's, and one more line that is allowed.
+        for (const more of [no("chat", "n3.example"), no("tokens", "x.example"), no("chat", "x.example", "relay"), line("chat", "ok.example")]) kept = linesWith(kept, "alice", more, APPS);
+        expect(linesWanted(kept, "alice", 3)).toBe(false);
+        // The seventeenth: it is shown at once, like any, and the list is to be read again.
+        const past = linesWith(kept, "alice", no("chat", "n16.example"), APPS);
+        expect(hosts(past)).toContain("chat n16.example (refused)");
+        expect(linesWanted(past, "alice", 3)).toBe(true);
+        // That read is asked for once, and its answer is the list.
+        const asked = linesAsked(past, "alice", 3);
+        expect(linesWanted(asked, "alice", 3)).toBe(false);
+        expect(linesRead(asked, asked, [no("chat", "n16.example")])).toEqual({ kept: { ...asked, lines: [no("chat", "n16.example")] }, again: false });
+    });
+
+    it("(an allowed line that is refused, with sixteen refused there, is one more: the list is wanted again)", () => {
+        let kept = read([line("chat", "ok.example")]);
+        for (let n = 0; n < 16; n++) kept = linesWith(kept, "alice", no("chat", `n${n}.example`), APPS);
+        expect(linesWanted(linesWith(kept, "alice", no("chat", "ok.example"), APPS), "alice", 3)).toBe(true);
     });
 });

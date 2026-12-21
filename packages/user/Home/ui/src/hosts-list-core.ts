@@ -3,7 +3,8 @@
 // person's list at the supervisor. An app that needs several servers at once (a wallet's first use) would otherwise
 // put as many questions in a row. So the question can be asked ONCE FOR A LIST (`dock.hosts.allowList`), on a sheet of
 // the dock's own with a row and a tick for each host (hosts-list.tsx), and EACH HOST IS KEPT AND TAKEN BACK ON ITS
-// OWN: a line of the supervisor's list for each host that was ticked, a kept "Don't allow" for each that was not.
+// OWN, as a line of the supervisor's list: written allowed for each host that was ticked, and written refused
+// ("Don't allow") for each that was not.
 //
 // ONE RULE WITH THE QUESTION ABOUT ONE HOST. Which hosts may be asked about (`mayBeAsked`), the guards (`allowStep`:
 // only the app in front, one question at a time, only after a press, never again after "Don't allow", the hold after
@@ -12,7 +13,7 @@
 // What is the list's own: its form (`listOf`), one look-up for all of it, and what an answer keeps (`listKept`).
 //
 // Nothing here touches the page.
-import { type HostDeps, type HostQuestion, allowStep, hasHostForm, hasLine, hostVerdict, lineHost, mayBeAsked, nameOf, pressCounts, questionStep, readsOwnHosts } from "./hosts-core";
+import { type HostDeps, type HostQuestion, allowStep, hasHostForm, hasLine, hostVerdict, lineHost, mayBeAsked, nameOf, pressCounts, questionStep, readsOwnHosts, refusedLine } from "./hosts-core";
 
 /** The most hosts one list names. */
 export const MAX_LIST = 8;
@@ -42,8 +43,8 @@ export type ListQuestion = { hosts: string[]; before: (boolean | undefined)[]; r
 export type ListDeps = Omit<HostDeps, "asks"> & { asks(question: ListQuestion): void };
 /**
  * What a look-up came to. `answered`: nobody is asked, and each host's answer stands, in the order asked. `asked`: the
- * sheet is up. `failed`: the registry could not be read. `silent`: the account changed while the supervisor's list was
- * read, and the app is told nothing.
+ * sheet is up. `failed`: the registry, or the supervisor's list, could not be read. `silent`: the account changed
+ * while the supervisor's list was read, and the app is told nothing.
  */
 export type ListOutcome = { answer: "answered"; allowed: boolean[] } | { answer: "asked" | "failed" | "silent" };
 
@@ -51,9 +52,11 @@ export type ListOutcome = { answer: "answered"; allowed: boolean[] } | { answer:
  * FROM AN APP'S "may I contact these hosts" TO THE SHEET (main.ts `askHostList`), as `hostLookUp` goes for one host.
  *   1. The supervisor's list: a host that has its line is allowed, with no press and whichever app is in front.
  *   2. For each other host, the guards of the question about one (`allowStep`): a host that may never be asked about
- *      and one the person refused before are answered no; the rest wait for the registry only where the app asked for
- *      a question, is the app in front, no other question is up and the person's press counts (not in the hold after
- *      an answer). THE GUARDS HOLD FOR THE LIST AS A WHOLE: what stops one host that needs the person stops them all.
+ *      and one the person refused before (its line is there, refused) are answered no; the rest wait for the registry
+ *      only where the app asked for a question, is the app in front, no other question is up and the person's press
+ *      counts (not in the hold after an answer). THE GUARDS HOLD FOR THE LIST AS A WHOLE: what stops one host that
+ *      needs the person stops them all. A LIST THE SUPERVISOR DID NOT GIVE allows nothing, and nobody is asked by
+ *      it (whether the person said "Don't allow" is not known): where the sheet would have come, the list fails.
  *   3. THE REGISTRY, ONCE FOR THE LIST: each NAME is read once, however many of the hosts have it (two ports of one
  *      name), one after the other, and the account's own list of hosts once at most. (The Hosts plugin's `claimants`
  *      takes one domain, answered from the registry's index by domain: one such read for each name, eight at most.)
@@ -67,12 +70,13 @@ export const hostListLookUp = async (asked: { app: string; hosts: string[]; ask:
     if (before.who !== asked.as) return { answer: "silent" };
     const pressed = pressCounts(asked.pressed, before.answered, asked.at);
     const steps = asked.hosts.map((host) =>
-        !mayBeAsked(host) ? "never" : allowStep({ allowed: !!lines && hasLine(lines, asked.app, host), refused: before.refused, app: asked.app, domain: host, ask: asked.ask, inFront: asked.app === before.front, busy: before.asking || before.looking, pressed }),
+        !mayBeAsked(host) ? "never" : allowStep({ allowed: !!lines && hasLine(lines, asked.app, host), refused: !!lines && refusedLine(lines, asked.app, host), ask: asked.ask, inFront: asked.app === before.front, busy: before.asking || before.looking, pressed }),
     );
     const known: (boolean | undefined)[] = steps.map((step) => (step === "allowed" ? true : step === "look-up" ? undefined : false));
     const stands = (): ListOutcome => ({ answer: "answered", allowed: known.map((yes) => yes === true) });
     const open = asked.hosts.filter((_, n) => steps[n] === "look-up");
     if (!open.length) return stands();
+    if (!lines) return { answer: "failed" };
     deps.looking(true);
     const registered = new Map<string, string[] | undefined>();
     let read = true;
@@ -109,33 +113,34 @@ export const hostListLookUp = async (asked: { app: string; hosts: string[]; ask:
 export type ListSaid = { allow: string[] } | "deny" | "close";
 /**
  * WHAT AN ANSWER KEEPS, row by row. "ALLOW": the line of every ticked host is written, each its own (`write`), and
- * every host that was NOT ticked is kept as "Don't allow" for exactly that host (`refuse`). "DON'T ALLOW": every row
- * is kept as "Don't allow". CLOSED: NOTHING IS KEPT, of any row.
+ * the line of every host that was NOT ticked is written REFUSED, "Don't allow" for exactly that host (`refuse`).
+ * "DON'T ALLOW": every row's line is written refused. CLOSED: NOTHING IS KEPT, of any row.
  */
-export const listKept = (question: ListQuestion, said: ListSaid): { write: HostQuestion[]; refuse: string[] } => {
+export const listKept = (question: ListQuestion, said: ListSaid): { write: HostQuestion[]; refuse: HostQuestion[] } => {
     if (said === "close") return { write: [], refuse: [] };
     const ticked = new Set(said === "deny" ? [] : said.allow);
-    return { write: question.rows.filter((row) => ticked.has(row.host)), refuse: question.rows.filter((row) => !ticked.has(row.host)).map((row) => row.host) };
+    return { write: question.rows.filter((row) => ticked.has(row.host)), refuse: question.rows.filter((row) => !ticked.has(row.host)) };
 };
 
 /** THE ANSWERS WHERE NOBODY ANSWERED (the question went with its account, or with its app): every row is a no, and nothing is kept. */
 export const listUnanswered = (question: ListQuestion): boolean[] => question.before.map((yes) => yes === true);
 
-/** What keeping an answer needs of the dock. */
+/** What keeping an answer needs of the dock: the two answers go to ONE place, the supervisor's list. Neither rejects. */
 export type ListKeeps = {
-    /** The supervisor writes ONE line, for this host (`lineHost` of a row); whether it said that it did. */
+    /** The supervisor writes ONE line ALLOWED, for this host (`lineHost` of a row); whether it said that it did. */
     add(host: string): Promise<boolean>;
-    /** These hosts are kept as "Don't allow", each for exactly itself. */
-    refuse(hosts: string[]): void;
+    /** The supervisor writes ONE line REFUSED ("Don't allow"), for this host (`lineHost` of a row); whether it said that it did. */
+    refuse(host: string): Promise<boolean>;
 };
 /**
  * AN ANSWER IS KEPT, and the app's answer comes of it: ONE ANSWER FOR EACH HOST, IN THE ORDER ASKED. A host that
  * needed nobody keeps the answer it had (`before`); a row is allowed where its line was written, and only there.
- * The lines are written one after the other (the supervisor takes one host in a message, and one add at a time).
+ * The lines are written one after the other, the refused ones first (the supervisor takes one host in a message, and
+ * one at a time). A refusal that could not be written changes no answer: its row was not ticked, and is a no.
  */
 export const hostListSettle = async (question: ListQuestion, said: ListSaid, deps: ListKeeps): Promise<boolean[]> => {
     const { write, refuse } = listKept(question, said);
-    if (refuse.length) deps.refuse(refuse);
+    for (const row of refuse) await deps.refuse(lineHost(row));
     const wrote = new Map<string, boolean>();
     for (const row of write) wrote.set(row.host, await deps.add(lineHost(row)));
     return question.hosts.map((host, n) => question.before[n] ?? wrote.get(host) === true);

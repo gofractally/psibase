@@ -1,9 +1,9 @@
 // HOME · THE MOCK'S QUESTION ABOUT A LIST OF SERVERS (launcher-mock.tsx; the rule: hosts-list-core.ts; the sheet:
 // hosts-list.tsx). A made-up app is in front and asks, as an app's page would with `dock.hosts.allowList`; what the
-// Hosts registry answers is the dummy hooks' (hooks-dummy.ts `claimants`, `myHosts`), and the supervisor's list and
-// the account's refusals are kept here, in memory. THE SHEET IS HOME'S OWN, ON HOME'S OWN RULE: its ticks, its keys and
-// its answers do here what they do in Home's page, and what the supervisor would be told to write is noted on the
-// page for whoever reads it (`data-hosts` on the document's element).
+// Hosts registry answers is the dummy hooks' (hooks-dummy.ts `claimants`, `myHosts`), and the supervisor's list, its
+// allowed lines and its refused ones, is kept here, in memory. THE SHEET IS HOME'S OWN, ON HOME'S OWN RULE: its ticks,
+// its keys and its answers do here what they do in Home's page, and what the supervisor would be told to write, allowed
+// (`lines`) and refused (`refused`), is noted on the page for whoever reads it (`data-hosts` on the document's element).
 //
 // THE STATES (a fragment of the address; each also with `-390`: the same state in a frame 390 wide, as on a phone):
 //   #host-list         five servers nobody here registered: a wallet's first use
@@ -20,7 +20,7 @@
 // page (the mock's stand-in) has a press, "Connect", that asks again: a real press, read from the browser as Home reads it.
 import { hostListAsked } from "./approvals";
 import type { HomeHooks } from "./hooks";
-import { ANSWER_HOLD_MS, type Approved, type OutsideLine, pressedNow, withApproval } from "./hosts-core";
+import { ANSWER_HOLD_MS, type OutsideLine, pressedNow } from "./hosts-core";
 import { mountHostsSheet } from "./hosts-list";
 import { type ListSaid, type ListUp, hostListLookUp, hostListPress, listOf } from "./hosts-list-core";
 
@@ -58,8 +58,9 @@ export const hostListMock = (page: { el: El; root: HTMLElement; hooks: Pick<Home
     const sheet = mountHostsSheet(page.root);
     let sample: Sample | undefined;
     let again = false;
+    /** The supervisor's list, as it would stand: a line is there once, allowed or refused, as it was last written. */
     let lines: OutsideLine[] = [];
-    let refused: Approved | undefined;
+    const written = (host: string, refused: boolean) => void (lines = [...lines.filter((line) => line.host !== host), { app: HOSTS_ASKER.app, via: HOSTS_ASKER.app, host, at: Date.now(), ...(refused ? { refused: true as const } : {}) }]);
     let up: ListUp | undefined;
     let looking = false;
     let answered: number | undefined;
@@ -67,7 +68,7 @@ export const hostListMock = (page: { el: El; root: HTMLElement; hooks: Pick<Home
     let activeFor: number | undefined;
     let asks: Asked[] = [];
     let turn = 0;
-    const note = () => void (document.documentElement.dataset.hosts = JSON.stringify({ lines: lines.map((line) => line.host), refused: refused?.[HOSTS_ASKER.app] ?? [], asks, activeFor: activeFor ?? null, up: !!up, since: up?.since ?? null }));
+    const note = () => void (document.documentElement.dataset.hosts = JSON.stringify({ lines: lines.filter((line) => !line.refused).map((line) => line.host), refused: lines.filter((line) => line.refused).map((line) => line.host), asks, activeFor: activeFor ?? null, up: !!up, since: up?.since ?? null }));
 
     /** The app asks, as its page would: `pressed` is what the browser says of a press, read now. */
     const ask = (how: Asked["how"], pressed: boolean) => {
@@ -91,7 +92,7 @@ export const hostListMock = (page: { el: El; root: HTMLElement; hooks: Pick<Home
                 lines: async () => lines,
                 claimants: (name) => page.hooks.claimants(name),
                 myHosts: () => page.hooks.myHosts(),
-                now: () => ({ who: page.data.account, front: page.front(), asking: !!up, looking, refused, answered }),
+                now: () => ({ who: page.data.account, front: page.front(), asking: !!up, looking, answered }),
                 looking: (on) => void (looking = on),
                 asks: (question) => {
                     up = { ...question, app: HOSTS_ASKER.app, id: asked.n, since: Date.now(), as: page.data.account };
@@ -108,10 +109,13 @@ export const hostListMock = (page: { el: El; root: HTMLElement; hooks: Pick<Home
         const [was, mine] = [up, turn];
         const settled = hostListPress(up, said, { who: page.data.account, now: Date.now(), holdMs: HOLD_MS }, {
             add: async (host) => {
-                lines = [...lines, { app: HOSTS_ASKER.app, via: HOSTS_ASKER.app, host, at: Date.now() }];
+                written(host, false);
                 return true;
             },
-            refuse: (hosts) => void (refused = hosts.reduce((kept, host) => withApproval(kept, HOSTS_ASKER.app, host), refused)),
+            refuse: async (host) => {
+                written(host, true);
+                return true;
+            },
             down: () => {
                 up = undefined;
                 answered = Date.now();
@@ -177,7 +181,6 @@ export const hostListMock = (page: { el: El; root: HTMLElement; hooks: Pick<Home
             answered = undefined;
             activeFor = undefined;
             asks = [];
-            refused = undefined;
             lines = [];
             if (!named) {
                 // (No state of these: the sheet goes, and nothing of it is noted on the page.)
@@ -192,8 +195,7 @@ export const hostListMock = (page: { el: El; root: HTMLElement; hooks: Pick<Home
             }
             sample = SAMPLES[word];
             again = word === "-again";
-            lines = sample.lines.map((host) => ({ app: HOSTS_ASKER.app, via: HOSTS_ASKER.app, host, at: 1 }));
-            refused = sample.refused.reduce<Approved | undefined>((kept, host) => withApproval(kept, HOSTS_ASKER.app, host), undefined);
+            lines = [...sample.lines.map((host) => ({ app: HOSTS_ASKER.app, via: HOSTS_ASKER.app, host, at: 1 })), ...sample.refused.map((host) => ({ app: HOSTS_ASKER.app, via: HOSTS_ASKER.app, host, at: 1, refused: true as const }))];
             page.data.claimants = sample.registry;
             page.data.myHosts = sample.mine;
             page.show(HOSTS_ASKER.app);
