@@ -56,6 +56,7 @@ pub mod index {
     pub const SURCHARGE_CHANGED: u8 = 9;
     pub const POSITION_CHANGED: u8 = 10;
     pub const DEBT_CHANGED: u8 = 11;
+    pub const COVER_MADE: u8 = 13;
     pub const COVERED: u8 = 15;
     pub const PARAMS_CHANGED: u8 = 16;
     pub const OPEN_CHANGED: u8 = 17;
@@ -187,6 +188,29 @@ pub struct ChaseChanged {
     pub top: i64,
     pub low: i64,
     pub since: u32,
+}
+/// 13, to everybody (margin part 3): one purchase a forced cover made, the
+/// model's `coverMade` whole. `token`: the token owed, which was BOUGHT;
+/// `bought`, `sold`: atoms of it and of the market's other token, the fee
+/// in `sold` and the charge not; `time`: the cover's own second; `seq`: its
+/// number on the tape, in the sequence trades and covers share (event 3's
+/// `seq`). The tape's row is made from `token`, `time`, `bought`, `sold`
+/// and `seq`; nothing else of it is read.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct CoverMade {
+    pub market: u32,
+    pub token: u32,
+    pub cause: u8,
+    pub time: u32,
+    pub bought: u64,
+    pub sold: u64,
+    pub fee: u64,
+    pub charge: u64,
+    pub from_pool: u64,
+    pub crossed: u64,
+    pub part_ppm: u32,
+    pub accounts: u32,
+    pub seq: u64,
 }
 /// 15, sent to its account alone (margin part 3): a forced cover touched
 /// that account's loan in `market`. `sold`: atoms of the other token that
@@ -458,6 +482,17 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
                 ratio: wide(e.ratio),
             }
         }
+        index::COVER_MADE => {
+            let e = psio::from_pssz::<CoverMade>(data).ok()?;
+            Ev::CoverMade {
+                market: e.market,
+                token: e.token,
+                time: e.time,
+                bought: e.bought,
+                sold: e.sold,
+                seq: e.seq,
+            }
+        }
         index::COVERED => {
             let e = psio::from_pssz::<Covered>(data).ok()?;
             Ev::Covered {
@@ -507,7 +542,7 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
 const MARKET: &str = "id base quote basePrecision feePpm shareToken sidePoolOf baseName quoteName pool { base quote feeBase feeQuote shares product } last { m x } prevClose { m x } day { start open { m x } high { m x } low { m x } close { m x } base quote } bestBid { m x } bestAsk { m x }";
 const LEVEL: &str =
     "edges { node { price { m x } generation remaining shares acc } } pageInfo { hasNextPage }";
-const TRADE: &str = "seq side base quote px { m x } time";
+const TRADE: &str = "seq side base quote px { m x } time cover";
 const ORDER: &str =
     "id market side kind mode price { m x } generation shares acc0 remaining claimable open";
 /// What the person owes in a market (`me.margin`).
@@ -1096,6 +1131,9 @@ struct JTrade {
     quote: u64,
     px: JPx,
     time: u32,
+    /// The mark: true, a forced cover's row. REQUIRED: a row without it is
+    /// no answer the plugin takes.
+    cover: bool,
 }
 impl JTrade {
     fn trade(&self) -> Trade {
@@ -1106,6 +1144,7 @@ impl JTrade {
             quote: self.quote,
             px: self.px.pair(),
             time: self.time,
+            cover: self.cover,
         }
     }
 }

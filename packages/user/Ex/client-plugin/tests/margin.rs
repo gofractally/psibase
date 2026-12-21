@@ -9,12 +9,14 @@ use common::*;
 use ex_client_plugin::api::{refusal, state, OrderInput as Order, RatioInput, Receipt};
 use ex_client_plugin::picture::{Base, Ev, Mine, Open, Picture};
 use ex_client_plugin::wire;
+use ex_mock_backends::ex::Sent;
 use ex_model::cover::{forced_cover, CoverEvent, LineOf};
 use ex_model::margin;
+use ex_model::math::Px;
 use ex_model::params::bit;
 use ex_model::scenarios2::{play_streams, StreamOp, BTC, PLAY_WORLD, USD};
 use ex_model::stage2::{Action2, Event2};
-use ex_model::Outcome;
+use ex_model::{Event, Outcome};
 use serde_json::{json, Value};
 
 /// Every part open: margin, the protections, the queue.
@@ -2457,4 +2459,371 @@ fn a_forced_cover_whose_record_the_index_has_not_taken_leaves_the_history_behind
         now(&mut host),
         json!({ "history": lines, "historyState": current })
     );
+}
+
+// ------------------------------------------------------------- the tape
+
+const TAPE: &str = "{ trades(market: 1, last: 100) { seq side base quote px { m x } time cover } }";
+
+/// What a forced cover feeds nothing of: the market's last price, the
+/// close before today and the day's figures, and the hour's candles.
+const FIGURES: &str = "{ market(id: 1) { last { m x } prevClose { m x } day { start open { m x } high { m x } low { m x } close { m x } base quote } } candles(market: 1, interval: 3600, last: 3) { start open { m x } high { m x } low { m x } close { m x } base quote } }";
+
+/// A row of the tape as a view is told it: its number, the side, the base
+/// and the quote, the price's two figures, the time, the mark.
+type TapeRow = (u64, String, u64, u64, u64, i64, u64, bool);
+
+fn tape_said(answer: &Value) -> Vec<TapeRow> {
+    answer["trades"]
+        .as_array()
+        .expect("the tape's rows")
+        .iter()
+        .map(|v| {
+            (
+                n(&v["seq"]),
+                v["side"].as_str().expect("a side").to_string(),
+                n(&v["base"]),
+                n(&v["quote"]),
+                n(&v["px"]["m"]),
+                v["px"]["x"].as_i64().expect("x"),
+                n(&v["time"]),
+                v["cover"].as_bool().expect("the mark"),
+            )
+        })
+        .collect()
+}
+
+/// THE TAPE AS THE EXCHANGE'S OWN EVENTS SAY IT, newest first: every event
+/// 3 and every event 13 of market 1 the chain sent, by their numbers.
+/// Event 3 is a trade's row as it stands. Event 13 is read here by the
+/// rule itself (not by the plugin, not by the mock's ring): where the
+/// QUOTE was owed, base was SOLD for it (`sold` the base, `bought` the
+/// quote); where the BASE was owed, it was BOUGHT back (`bought` the
+/// base, `sold` the quote); the price is the quote over the base; the time
+/// is the event's own; the row is marked. NO ROW where either amount is 0.
+fn chains_tape(chain: &MockEx) -> Vec<TapeRow> {
+    let word = |side: u8| if side == BUY { "BUY" } else { "SELL" }.to_string();
+    let mut rows: Vec<TapeRow> = Vec::new();
+    for sent in chain.blocks.iter().flat_map(|b| &b.sent) {
+        match sent {
+            Sent::One(Event::Traded {
+                market: 1,
+                side,
+                base,
+                quote,
+                px,
+                time,
+                seq,
+                ..
+            }) => rows.push((
+                *seq,
+                word(*side),
+                *base,
+                *quote,
+                px.m as u64,
+                px.x as i64,
+                *time as u64,
+                false,
+            )),
+            Sent::Two(Event2::Cover(CoverEvent::CoverMade {
+                market: 1,
+                token,
+                time,
+                bought,
+                sold,
+                seq,
+                ..
+            })) => {
+                let (side, base, quote) = if *token == QUOTE {
+                    (SELL, *sold, *bought)
+                } else {
+                    (BUY, *bought, *sold)
+                };
+                if let Some(px) = Px::floor(quote, base) {
+                    rows.push((
+                        *seq,
+                        word(side),
+                        base,
+                        quote,
+                        px.m as u64,
+                        px.x as i64,
+                        *time as u64,
+                        true,
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    rows.sort();
+    rows.reverse();
+    rows
+}
+
+/// The events 13 of one action, in their order: the token owed, what was
+/// bought of it, what was sold for it, the cover's own time, its number.
+fn covers_made(out: &Outcome) -> Vec<(u32, u64, u64, u32, u64)> {
+    out.more
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event2::Cover(CoverEvent::CoverMade {
+                token,
+                bought,
+                sold,
+                time,
+                seq,
+                ..
+            }) => Some((*token, *bought, *sold, *time, *seq)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The number of the action's own trade (its event 3), if it traded.
+fn trade_made(out: &Outcome) -> Option<u64> {
+    out.events.iter().find_map(|e| match e {
+        Event::Traded { seq, .. } => Some(*seq),
+        _ => None,
+    })
+}
+
+/// A FORCED COVER IS A ROW OF THE MARKET'S TAPE: marked, under its own
+/// number, said from the exchange's event 13 as it is heard and read the
+/// same from the node. Play (a), long.
+///
+/// Another's trade covers her: the tape has the cover's row (base SOLD for
+/// the quote owed, at the cover's own price) and, under the number after,
+/// that action's own trade, not marked. Five minutes on another's poke
+/// covers her again, in a block with no trade at all: the cover is the
+/// tape's newest row AND NOTHING ELSE MOVED (the last price, the day's
+/// figures and the hour's candles are what they were). Then two covers
+/// one of whose amounts is nothing (no play makes one; the mock is told
+/// them) and a trade, in one block: each took a number, neither has a
+/// row, and the trade's number is the one after. At every step the tape a
+/// view is told is the exchange's events (a cover's row marked, a trade's
+/// not), and the picture kept by events is the picture a reload reads.
+#[test]
+fn a_forced_cover_is_a_marked_row_of_the_tape_and_feeds_nothing_else() {
+    let mut host = play_world();
+    let _view = host.open(POSITION);
+    let tape = host.open(TAPE);
+    let figures = host.open(FIGURES);
+    opens(&mut host, "long");
+    let mut shown = [host.latest(&tape), host.latest(&figures)];
+    // (The newest answer of a view; the one before while no other came.)
+    let mut now = |host: &mut Host, of: &Query| {
+        let at = if of.request == tape.request { 0 } else { 1 };
+        if let Some((_, _, answer)) = host.answers(of).pop() {
+            shown[at] = answer["data"].clone();
+        }
+        shown[at].clone()
+    };
+
+    // ANOTHER'S TRADE COVERS HER: the cover's row, and that action's own trade under the number after.
+    let (_, out) = to_her_first_cover(&mut host, "long");
+    host.block();
+    // (The play: the action made a cover of the quote owed and then its own trade, which carries the
+    // number after the cover's.)
+    let (made, traded) = (covers_made(&out), trade_made(&out).expect("carol traded"));
+    let &(token, _, _, _, seq) = made.last().expect("the trade covered her");
+    assert_eq!((token, traded), (QUOTE, seq + 1));
+    let said = tape_said(&now(&mut host, &tape));
+    assert_eq!(said, chains_tape(&host.chain));
+    block_and_compare(&mut host, 1, "after the first forced cover");
+
+    // ANOTHER'S POKE COVERS HER AGAIN, in a block with no trade: nothing but the tape moved.
+    host.block_after(300);
+    let before = now(&mut host, &figures);
+    assert!(
+        !before["market"]["last"].is_null() && !before["candles"][0].is_null(),
+        "{before}"
+    );
+    let out = host
+        .act("carol", Action::Two(Action2::Poke { market: 1 }))
+        .unwrap();
+    host.block();
+    assert!(
+        !covers_made(&out).is_empty() && trade_made(&out).is_none(),
+        "the poke covered her and traded nothing"
+    );
+    assert_eq!(
+        now(&mut host, &figures),
+        before,
+        "a cover feeds no last price, no day figure and no candle"
+    );
+
+    // TWO COVERS OF NOTHING, THEN A TRADE, in one block: each has its number and no row.
+    let none_sold = host.chain.cover_made(1, QUOTE, 5, 0);
+    let none_bought = host.chain.cover_made(1, QUOTE, 0, 5);
+    let out = host.act("bob", take(1, BUY, 1_000, 1_000, 1)).unwrap();
+    host.block();
+    let after = covers_made(&out)
+        .iter()
+        .map(|c| c.4)
+        .chain(trade_made(&out))
+        .min()
+        .expect("bob traded");
+    assert_eq!(
+        (none_bought, after),
+        (none_sold + 1, none_sold + 2),
+        "each took the block's next number, and what was made next carries the one after"
+    );
+    // (Neither number has a row: the exchange's events, read by the rule, give none.)
+    let said = tape_said(&now(&mut host, &tape));
+    assert_eq!(said, chains_tape(&host.chain));
+    block_and_compare(&mut host, 1, "after two covers of nothing");
+}
+
+/// A SHORT'S FORCED COVER ON THE TAPE IS A PURCHASE. Play (a), short: she
+/// owes BTC, and another's purchase makes the exchange buy BTC back with
+/// her USD. The tape a view is told is the exchange's events: the cover's
+/// row is BUY, the base what was bought, the quote what was sold for it,
+/// at the cover's own price and time, marked, under that action's own
+/// trade; and the picture kept by events is the picture a reload reads.
+#[test]
+fn a_shorts_forced_cover_is_a_purchase_on_the_tape() {
+    let mut host = play_world();
+    let _view = host.open(POSITION);
+    let tape = host.open(TAPE);
+    opens(&mut host, "short");
+    let (_, out) = to_her_first_cover(&mut host, "short");
+    host.block();
+    // (The play: the action made a cover of the base owed.)
+    let made = covers_made(&out);
+    assert_eq!(made.last().map(|c| c.0), Some(BASE), "{made:?}");
+    let said = tape_said(&host.latest(&tape));
+    assert_eq!(said, chains_tape(&host.chain));
+    block_and_compare(&mut host, 1, "after a short's forced cover");
+}
+
+/// THE PAGES OF THE TAPE ACROSS A FORCED COVER AND ACROSS A NUMBER THAT HAS
+/// NO ROW. The chain has more rows than a page before the device opens the
+/// market: play (a), long, to her first cover; a poke's cover five minutes
+/// on; she pays the loan off, so nothing covers any more; then, in one
+/// block, a cover of nothing (its number has no row) and a trade; and 99
+/// trades after it. So the market's read gives the newest 100, whose
+/// oldest is that trade: the number under it has no row and the row under
+/// that is a cover's.
+///
+/// The view's first page is the newest 100. The page under it is read from
+/// the node ONCE, asked with the oldest number held, and begins with the
+/// cover's row, marked; the two pages together are the exchange's events,
+/// each row once. From the picture then: a page asked with the number
+/// that has no row begins with the row under it, and one asked with a
+/// cover's number begins with the row under the cover. A row of the read
+/// without the mark is no answer the plugin takes.
+#[test]
+fn the_pages_of_the_tape_cross_a_forced_cover_and_a_number_without_a_row() {
+    let mut host = play_world();
+    let steps = play("long");
+    let StreamOp::Put(_, 1, own) = steps[0] else {
+        panic!("the play begins with her own USD: {:?}", steps[0])
+    };
+    let StreamOp::Buy(_, base) = steps[1] else {
+        panic!("then her purchase on loan: {:?}", steps[1])
+    };
+    let put = |amount: u64| Action::ToMargin {
+        market: 1,
+        token: QUOTE,
+        amount,
+    };
+    host.act("alice", put(own)).unwrap();
+    host.block();
+    host.act("alice", margin_take(BUY, base)).unwrap();
+    host.block();
+    let (_, out) = to_her_first_cover(&mut host, "long");
+    let first = *covers_made(&out).last().expect("the trade covered her");
+    host.block_after(300);
+    let out = host
+        .act("carol", Action::Two(Action2::Poke { market: 1 }))
+        .unwrap();
+    let poked = *covers_made(&out).last().expect("the poke covered her");
+    host.block();
+    // She pays the loan off: nothing covers any more, and each trade is one row. (The newest cover is the
+    // poke's, or one her own payment's action made before it paid.)
+    let owes = owed(&host, "alice");
+    let out = host.act("alice", put(owes + owes / 100)).unwrap();
+    assert!(position(&host, "alice").is_none(), "nothing is owed");
+    let newest_cover = covers_made(&out).last().map_or(poked.4, |c| c.4);
+    host.block();
+    let nothing = host.chain.cover_made(1, QUOTE, 0, 5);
+    let out = host.act("bob", take(1, BUY, 1_000, 1_000, 1)).unwrap();
+    assert!(covers_made(&out).is_empty(), "{out:?}");
+    let boundary = trade_made(&out).expect("bob traded");
+    assert_eq!(boundary, nothing + 1);
+    host.block();
+    for i in 0..99 {
+        let action = if i % 2 == 0 {
+            take(1, SELL, 1_000, 1, 1_000)
+        } else {
+            take(1, BUY, 1_000, 1_000, 1)
+        };
+        let out = host.act("bob", action).unwrap();
+        assert!(covers_made(&out).is_empty() && trade_made(&out).is_some());
+        if i % 3 == 2 {
+            host.block();
+        }
+    }
+    host.block();
+    let chains = chains_tape(&host.chain);
+    assert!(chains.len() > 100 && chains.len() < 200, "{}", chains.len());
+    assert_eq!(chains[99].0, boundary, "the newest 100 end at that trade");
+    assert_eq!(
+        (chains[100].0, chains[100].7),
+        (newest_cover, true),
+        "under it, past the number without a row, a cover"
+    );
+
+    // THE DEVICE OPENS THE MARKET: the newest 100.
+    host.reads_taken();
+    let tape = host.open(TAPE);
+    assert_eq!(tape_said(&host.latest(&tape)), chains[..100]);
+    // THE PAGE UNDER IT: read from the node once, asked with the oldest number held. It begins past the number
+    // without a row, with a cover's row.
+    let page = |before: u64| {
+        format!("{{ trades(market: 1, last: 100, before: \"{before}\") {{ seq side base quote px {{ m x }} time cover }} }}")
+    };
+    let from = |host: &mut Host, before: u64| tape_said(&host.now(&page(before)));
+    host.reads_taken();
+    assert_eq!(
+        from(&mut host, boundary),
+        chains[100..],
+        "the older rows, the covers marked"
+    );
+    // (One read, and no other: the node has none older, and is not asked again.)
+    let asked: Vec<String> = host
+        .reads_taken()
+        .into_iter()
+        .filter(|r| r.contains("trades("))
+        .collect();
+    assert_eq!(
+        asked,
+        [format!(
+            "query {{ public {{ trades(market: 1, last: 100, before: {boundary}) {{ seq side base quote px {{ m x }} time cover }} }} }}"
+        )]
+    );
+    // FROM THE PICTURE NOW. A page asked with the number that has no row begins with the row under it; one
+    // asked with a cover's own number begins with the row under the cover.
+    assert_eq!(from(&mut host, nothing), chains[100..]);
+    let at = chains
+        .iter()
+        .position(|r| r.0 == first.4)
+        .expect("the first cover's row");
+    assert!(chains[at].7 && at + 1 < chains.len(), "{at}");
+    assert_eq!(from(&mut host, first.4), chains[at + 1..]);
+
+    // (The mark is the exchange's to say on every row: a row without it is no answer the plugin takes.)
+    let answer = host.chain.answer(None, &wire::trades_query(1, boundary));
+    assert_eq!(
+        wire::trades(answer.as_bytes()).map(|rows| rows.len()),
+        Ok(chains.len() - 100)
+    );
+    let mut without: Value = serde_json::from_str(&answer).unwrap();
+    let row = without["data"]["public"]["trades"][0]
+        .as_object_mut()
+        .expect("a row");
+    assert_eq!(row.remove("cover"), Some(json!(true)));
+    let failed = wire::trades(without.to_string().as_bytes()).unwrap_err();
+    assert!(failed.contains("cover"), "{failed}");
 }

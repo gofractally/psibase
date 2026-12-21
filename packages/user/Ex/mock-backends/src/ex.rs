@@ -8,10 +8,12 @@ use crate::gql::{self, Arg, Field};
 use crate::tokens::MockTokens;
 use event_wire::Audience;
 use ex_model::cover::CoverEvent;
+use ex_model::fault::Faults;
 use ex_model::margin::{MarginEvent, KIND_MARGIN};
 use ex_model::math::{min_base, Px, ASK, BID};
 use ex_model::params::{bit, MarginParams};
 use ex_model::stage2::{event_place, Event2};
+use ex_model::tape::Row;
 use ex_model::{Action, Address, Event, Ledger, Model, Outcome, Price};
 use psibase::AccountNumber;
 use psio::PsszPack;
@@ -19,9 +21,10 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 
 pub const SERVICE: &str = "ex";
-/// The trades of a market the index keeps: its ring, one row of at most
-/// 8,192 bytes (`ex_index::tape::TAPE`; actions.md list (16)).
-pub const TAPE_KEPT: usize = 240;
+/// The rows of a market's tape the index keeps (trades and forced covers):
+/// its ring, one row of at most 8,192 bytes (`ex_index::tape::TAPE`;
+/// actions.md list (16)); the model's own figure.
+pub const TAPE_KEPT: usize = ex_model::tape::TAPE;
 /// Candles and pool points kept per interval.
 pub const SERIES_KEPT: usize = 1440;
 /// The lines of one account the index keeps (`ex_index::person::LINES`).
@@ -243,6 +246,8 @@ struct CoverMade {
     crossed: u64,
     part_ppm: u32,
     accounts: u32,
+    /// Its number on the tape, in the sequence trades and covers share.
+    seq: u64,
 }
 /// 15, to the account alone: what a cover took of its position.
 #[derive(PsszPack)]
@@ -436,6 +441,7 @@ fn record2(e: &Event2) -> Option<(u8, Option<String>, Vec<u8>)> {
             crossed,
             part_ppm,
             accounts,
+            seq,
         }) => (
             13,
             None,
@@ -452,6 +458,7 @@ fn record2(e: &Event2) -> Option<(u8, Option<String>, Vec<u8>)> {
                 crossed: *crossed,
                 part_ppm: *part_ppm,
                 accounts: *accounts,
+                seq: *seq,
             }),
         ),
         Event2::Cover(CoverEvent::Covered {
@@ -702,19 +709,6 @@ pub fn body_of(s: &Sent, reader: Option<&str>) -> Option<Vec<u8>> {
     Some(body.to_vec())
 }
 
-/// A record of the ring: event 3 without its fee (and without `poolBase`
-/// and `levels`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TradeRow {
-    pub seq: u64,
-    pub market: u32,
-    pub side: u8,
-    pub base: u64,
-    pub quote: u64,
-    pub px: Px,
-    pub time: u32,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CandleRow {
     pub start: u32,
@@ -740,7 +734,10 @@ pub struct PointRow {
 /// What `ex+2` keeps of one market.
 #[derive(Debug, Clone, Default)]
 pub struct MarketIndex {
-    pub tape: VecDeque<TradeRow>,
+    /// THE TAPE: the ring, oldest first, at most [`TAPE_KEPT`]: the model's
+    /// row (`ex_model::tape::Row`) of each trade (event 3) and of each
+    /// forced cover that has one (event 13), in the order of their numbers.
+    pub tape: VecDeque<Row>,
     pub candles: BTreeMap<u32, BTreeMap<u32, CandleRow>>,
     pub points: BTreeMap<u32, BTreeMap<u32, PointRow>>,
     /// The price the newest trade reached (list 13).
@@ -748,12 +745,10 @@ pub struct MarketIndex {
 }
 
 impl MarketIndex {
-    /// A trade, and the fee it took (the fee is in the open points' sums and in no record of the ring).
-    fn trade(&mut self, t: TradeRow, fee: u64) {
-        self.tape.push_back(t);
-        while self.tape.len() > TAPE_KEPT {
-            self.tape.pop_front();
-        }
+    /// A trade (event 3), and the fee it took (the fee is in the open points' sums and in no record of
+    /// the ring): the last price, the candles and the points' fees. (Its row of the ring is written with the
+    /// block's rows, a forced cover's among them: `index_through`. A COVER FEEDS NOTHING HERE.)
+    fn trade(&mut self, t: &Row, fee: u64) {
         self.last = Some(t.px);
         let p = t.px;
         for (_, interval) in INTERVALS {
@@ -913,6 +908,10 @@ pub struct Block {
     pub sent: Vec<Sent>,
     /// The records its actions handed the index, in order.
     pub handed: Vec<Handed>,
+    /// THE ROWS ITS ACTIONS WROTE ON THE TAPE, each with its market, in the order of their numbers: one for
+    /// each event 13 that has a row and one for each event 3, as the model's own functions make them
+    /// (`ex_model::tape::rows_of`).
+    pub rows: Vec<(u32, Row)>,
 }
 
 /// The mock service. Blocks are opened by the test (`next_block`), actions
@@ -1070,6 +1069,7 @@ impl MockEx {
             events: Vec::new(),
             sent: Vec::new(),
             handed: Vec::new(),
+            rows: Vec::new(),
         });
         self.block
     }
@@ -1094,18 +1094,10 @@ impl MockEx {
                         seq,
                         ..
                     } => {
-                        self.index.entry(market).or_default().trade(
-                            TradeRow {
-                                seq,
-                                market,
-                                side,
-                                base,
-                                quote,
-                                px,
-                                time,
-                            },
-                            fee,
-                        );
+                        self.index
+                            .entry(market)
+                            .or_default()
+                            .trade(&Row::of_trade(seq, side, base, quote, px, time), fee);
                     }
                     Event::PoolChanged {
                         market,
@@ -1121,6 +1113,14 @@ impl MockEx {
                         .or_default()
                         .pool(time, x, y, t, fx, fy),
                     _ => {}
+                }
+            }
+            // The tape: the block's rows, a trade's and a forced cover's, by their numbers.
+            for (market, row) in &b.rows {
+                let tape = &mut self.index.entry(*market).or_default().tape;
+                tape.push_back(*row);
+                while tape.len() > TAPE_KEPT {
+                    tape.pop_front();
                 }
             }
             // Each record is counted, and the sender's own line is added to
@@ -1203,11 +1203,54 @@ impl MockEx {
                 covered,
             }),
         };
+        let rows = ex_model::tape::rows_of(&self.model, &out, Faults::NONE);
         let open = self.blocks.last_mut().expect("an open block");
         open.events.extend(out.events.iter().cloned());
         open.sent.extend(in_order(&out));
         open.handed.extend(handed);
+        open.rows.extend(rows);
         Ok(out)
+    }
+
+    /// TEST ONLY: A FORCED COVER NO PLAY OF THE MODEL MAKES, said as the exchange would say it: event 13
+    /// to everybody, with the block's next number on the tape TAKEN (the trade made next in the block
+    /// carries the one after), and its row handed to the index as the model's own function makes it: NONE
+    /// where either amount is 0. Nothing else of the chain changes: no balance, no loan, no other event.
+    /// What it is for: a cover one of whose amounts is nothing has its number and no row, and no play
+    /// reaches one. Answers the number it took.
+    pub fn cover_made(&mut self, market: u32, token: u32, bought: u64, sold: u64) -> u64 {
+        assert!(self.block > 0, "no block is open");
+        let seq = (self.model.block as u64) << 32 | self.model.trades_in_block as u64;
+        self.model.trades_in_block += 1;
+        let base_token = self.model.markets[&market].base;
+        let row = Row::of_cover(
+            base_token,
+            token,
+            self.time,
+            bought,
+            sold,
+            seq,
+            Faults::NONE,
+        );
+        let open = self.blocks.last_mut().expect("an open block");
+        open.sent
+            .push(Sent::Two(Event2::Cover(CoverEvent::CoverMade {
+                market,
+                token,
+                cause: 0,
+                time: self.time,
+                bought,
+                sold,
+                fee: 0,
+                charge: 0,
+                from_pool: 0,
+                crossed: 0,
+                part_ppm: 0,
+                accounts: 0,
+                seq,
+            })));
+        open.rows.extend(row.map(|row| (market, row)));
+        seq
     }
 
     /// What the action hands the index, as `ex` does (`ex::rules`,
@@ -1728,15 +1771,17 @@ impl MockEx {
             "markets" => self.markets(field, index)?,
             "book" => self.book(field)?,
             "trades" => {
-                let size = page_size(field, "last", 100);
-                let before = field.number("before").unwrap_or(u64::MAX);
-                let rows = index.get(&market_of(field)?).map(|k| {
+                // (Newest first, the rows under `before`, a page at the most: the model's read of its ring.)
+                let size = page_size(field, "last", ex_model::tape::PAGE);
+                let before = field.number("before");
+                let market = market_of(field)?;
+                let rows = index.get(&market).map(|k| {
                     k.tape
                         .iter()
                         .rev()
-                        .filter(|t| t.seq < before)
+                        .filter(|t| before.is_none_or(|b| t.seq < b))
                         .take(size)
-                        .map(trade)
+                        .map(|row| trade(market, row))
                         .collect::<Vec<_>>()
                 });
                 json!(rows.unwrap_or_default())
@@ -1955,8 +2000,9 @@ impl MockEx {
     }
 }
 
-fn trade(t: &TradeRow) -> Value {
-    json!({ "seq": t.seq, "market": t.market, "side": side_word(t.side), "base": t.base, "quote": t.quote, "px": px(t.px), "time": t.time })
+/// A row of the tape as the read answers it. `cover`: true, a forced cover's (event 13); false, a trade's.
+fn trade(market: u32, t: &Row) -> Value {
+    json!({ "seq": t.seq, "market": market, "side": side_word(t.side), "base": t.base, "quote": t.quote, "px": px(t.px), "time": t.time, "cover": t.cover })
 }
 
 /// A printed price: two JSON numbers.

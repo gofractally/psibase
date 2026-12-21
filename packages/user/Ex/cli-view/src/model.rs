@@ -344,8 +344,9 @@ pub struct OpenMarket {
     pub low: Option<String>,
     /// Side word, price, remaining (in the token the side offers); best first.
     pub book: Vec<(String, P, u64)>,
-    /// Side word, base, the price reached (the plugin's text), time; newest first.
-    pub trades: Vec<(String, u64, String, u32)>,
+    /// The tape, newest first: side word, base, the price (the plugin's text: the price a trade reached, a
+    /// forced cover's own), time, and whether the row is a forced cover.
+    pub trades: Vec<(String, u64, String, u32, bool)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1047,7 +1048,7 @@ impl Model {
                         .trades
                         .unwrap_or_default()
                         .into_iter()
-                        .map(|t| (t.side, t.base, t.px.text, t.time))
+                        .map(|t| (t.side, t.base, t.px.text, t.time, t.cover))
                         .collect(),
                 });
             }),
@@ -2215,14 +2216,20 @@ fn market_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     if m.trades.is_empty() {
         out.push("  No trades yet".into());
     }
-    for (side, b, at, time) in &m.trades {
-        out.push(format!(
+    for (side, b, at, time, cover) in &m.trades {
+        let row = format!(
             "    {}  {:<4} {:>14} {:>18}",
             clock(*time),
             side_word(side),
             places(at, px.decimals),
             amount(*b, px.bp, px.bp)
-        ));
+        );
+        // (A forced cover is a row of the tape, said in the history's own words for it.)
+        out.push(if *cover {
+            format!("{row}  {FORCED_COVER}")
+        } else {
+            row
+        });
     }
     out.push(String::new());
     out.push("  b   Buy".into());

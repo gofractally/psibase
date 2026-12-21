@@ -14,12 +14,14 @@
 //!
 //! Every event carries new absolute values (R-A): applying one twice, or
 //! without the one before it, leaves the fields it names right. The one
-//! append, `traded`, is keyed by `seq`.
+//! append, the tape (`traded` and `coverMade`), is keyed by `seq`.
 
 use ex_model::cover::Chase;
+use ex_model::fault::Faults;
 use ex_model::margin::{Debt, Position, KIND_MARGIN};
 use ex_model::math::{ASK, BID};
 use ex_model::params::MarginParams;
+use ex_model::tape::Row;
 use ex_model::wide::w;
 use ex_model::wide::W;
 use ex_model::Price;
@@ -118,6 +120,18 @@ pub enum Ev {
     },
     /// 11: a token's debt in a market, the row whole.
     DebtChanged { market: u32, token: u32, debt: Debt },
+    /// 13 (part 3), to everybody: one purchase a forced cover made. What its
+    /// row of the tape is made from, and nothing else of the event: the
+    /// token owed (which was bought), the cover's own time, the two
+    /// amounts, and its number on the tape.
+    CoverMade {
+        market: u32,
+        token: u32,
+        time: u32,
+        bought: u64,
+        sold: u64,
+        seq: u64,
+    },
     /// 15, sent to its account alone: a forced cover touched that
     /// account's loan in `market`, in an action of anybody's. Its figures
     /// are the history line's to say (the exchange's index keeps it): what
@@ -225,18 +239,53 @@ impl Candle {
     }
 }
 
-/// A trade of the tape, as the node's ring and event 3 both say it. (Event
-/// 3's `fee` is no part of it: no view shows a public trade's fee, and the
-/// open pool point takes it from the event as it is heard.)
+/// A row of the tape, as the node's ring and the event that made it both
+/// say it: a trade (event 3) or a forced cover (event 13). (Event 3's `fee`
+/// is no part of it: no view shows a public trade's fee, and the open pool
+/// point takes it from the event as it is heard.)
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Trade {
     pub seq: u64,
     pub side: u8,
     pub base: u64,
     pub quote: u64,
-    /// The price reached.
+    /// A trade's: the price reached. A cover's: its own average, what was
+    /// sold over what was bought as quote a base.
     pub px: Px,
+    /// A trade's: its block's. A cover's: the cover's own second.
     pub time: u32,
+    /// THE MARK: true, a forced cover's row; false, a trade's.
+    pub cover: bool,
+}
+
+impl Trade {
+    /// EVENT 13'S ROW, by the model's one function for it
+    /// (`ex_model::tape::Row::of_cover`: the side and the two amounts by the
+    /// token owed, the price, the cover's own time). None: one of the two
+    /// amounts is 0, and the cover has its number and no row.
+    fn of_cover(base_token: u32, e: &Ev) -> Option<Trade> {
+        let Ev::CoverMade {
+            token,
+            time,
+            bought,
+            sold,
+            seq,
+            ..
+        } = *e
+        else {
+            return None;
+        };
+        let row = Row::of_cover(base_token, token, time, bought, sold, seq, Faults::NONE)?;
+        Some(Trade {
+            seq: row.seq,
+            side: row.side,
+            base: row.base,
+            quote: row.quote,
+            px: (row.px.m, row.px.x),
+            time: row.time,
+            cover: row.cover,
+        })
+    }
 }
 
 /// One interval of a pool: the closing reserves WITH their fee pots and the
@@ -380,6 +429,7 @@ fn trade_of(e: &Ev) -> Option<(u32, Trade, u64)> {
                 quote,
                 px,
                 time,
+                cover: false,
             },
             fee,
         )),
@@ -714,6 +764,17 @@ impl Open {
                 for (interval, series) in &mut self.points {
                     if news(&self.points_at, *interval, block) {
                         onto_points(series, *interval, e);
+                    }
+                }
+            }
+            // A FORCED COVER IS A ROW OF THE TAPE, under its own number, and feeds nothing else: not the last
+            // price, not the day's figures, not a candle, not a pool point (the pool's own event says what the
+            // cover did to the pool).
+            Ev::CoverMade { market, .. } if *market == self.market.id => {
+                if let Some(row) = Trade::of_cover(self.market.base, e) {
+                    self.tape.insert(row.seq, row);
+                    while self.tape.len() > TAPE_KEPT {
+                        self.tape.pop_first();
                     }
                 }
             }

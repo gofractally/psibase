@@ -159,7 +159,15 @@ shape! {
 }
 
 shape! {
-    /// A public trade. `px`: the price it reached.
+    /// A row of a market's tape: a public trade, or a forced cover.
+    /// `px`: the price a trade reached. `cover` (the last field): true,
+    /// the row is a FORCED COVER, the exchange's own sale (`side` SELL)
+    /// or purchase (BUY) of `base` to pay a loan down; its `px` is then
+    /// the cover's own average price, the fee in it (`quote` over
+    /// `base`), not a price the market reached, and its `time` the
+    /// cover's own second. false: a trade. A cover's `seq` is its own
+    /// number in the one sequence trades and covers share; it is in no
+    /// candle, no volume, no last price and no day figure.
     pub struct Trade {
         pub seq: u64,
         pub side: String,
@@ -167,6 +175,7 @@ shape! {
         pub quote: u64,
         pub px: Px,
         pub time: u32,
+        pub cover: bool,
     }
 }
 

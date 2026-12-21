@@ -543,8 +543,11 @@ impl Root {
         Ok(levels.unwrap_or_default())
     }
 
-    /// The open market's trades, newest first, at most 100; `before`: a
-    /// trade's seq, for the page of older ones.
+    /// The open market's tape, newest first, at most 100; `before`: a
+    /// row's seq, for the page of older ones. A row is a trade or a FORCED
+    /// COVER (`cover` true): the exchange sold or bought to pay a loan
+    /// down. A cover's `px` is its own average price and its `time` its
+    /// own second; it is in no candle, no volume and no last price.
     fn trades(
         &self,
         market: u32,
@@ -565,6 +568,7 @@ impl Root {
                     quote: t.quote,
                     px: self.px(w, &open.market, t.px),
                     time: t.time,
+                    cover: t.cover,
                 })
                 .collect();
             let oldest = open.tape.keys().next().copied();
