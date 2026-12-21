@@ -770,6 +770,33 @@ describe("the page", () => {
         await come();
         expect(says()).toEqual(["Sell BTC", "", false]);
     });
+    it("between two keys, what failed a reading that could not be had stays under the button behind Details, open if it was opened; it goes when a reading is had", async () => {
+        const doc = await page(""), mock = mockOf(); // prettier-ignore
+        const readings = lateReadings(mock as unknown as Readings);
+        const { field, press, says } = orderForm(doc);
+        /** Under the button: whether Details are open (null: there are none), and the text shown. */
+        const under = () => [doc.querySelector("#msg .det")?.getAttribute("aria-expanded") ?? null, doc.querySelector("#msg .raw")?.textContent ?? null];
+        const UNREAD = "quote 41 of alice42 could not be read at node-7";
+        mock.unreadable(UNREAD);
+        await type(field("price"), "60000");
+        await readings.come();
+        await type(field("amount"), "1");
+        await readings.come();
+        expect([...says(), ...under()]).toEqual(["Not available now", "Details", true, "false", null]);
+        await press("#msg .det");
+        expect(under()).toEqual(["true", UNREAD]);
+        // THE NEXT DIGIT asks anew: in the moment with no reading, and when the same failure has come again, they stand as they stood
+        await type(field("amount"), "12");
+        expect([readings.waiting > 0, says()[0], says()[2], ...under()]).toEqual([true, "Not available now", true, "true", UNREAD]);
+        await readings.come();
+        expect([says()[0], says()[2], ...under()]).toEqual(["Not available now", true, "true", UNREAD]);
+        // A READING IS HAD: until it has come nothing changes; with it the button is to press and nothing stands under it
+        mock.unreadable(null);
+        await type(field("amount"), "0.01");
+        expect([readings.waiting > 0, says()[0], ...under()]).toEqual([true, "Not available now", "true", UNREAD]);
+        await readings.come();
+        expect([...says(), ...under()]).toEqual(["Buy BTC", "", false, null, null]);
+    });
     // ---- THE ADVANCED FOLD of the order form
     /** [what the fold's line says, open or closed as a screen reader is told (null: no fold), which of the fold's controls are on the page] */
     const foldShows = (doc: Document) => [doc.querySelector("#adv")?.textContent ?? null, doc.querySelector("#adv")?.getAttribute("aria-expanded") ?? null, ["kind", "kindinfo", "expires", "worst", "whole"].filter((id) => doc.querySelector("#" + id)).join(" ")];
@@ -1942,16 +1969,68 @@ describe("a press that did not do its work is said in the page's own words, by w
         expect(doc.querySelector("#dlg #dmsg .raw")?.textContent).toBe("x is undefined at node-7");
     });
 
-    it("what an order would do could not be read: the button is off and says Not available now, and nothing of what failed the read", async () => {
+    it("what an order would do could not be read: the button is off and says so by the kind of what failed the read; that text is under the button behind Details, and nowhere else; when the reading is had again both are gone", async () => {
         const doc = await page(""), mock = mockOf(); // prettier-ignore
-        const real = mock.quote.bind(mock);
-        // (as the live hooks answer a quote whose read failed, `hooks-live.ts`: every figure nought, and the refusal that says so)
-        mock.quote = (order, least) => (handler) => real(order, least)((q) => handler({ ...q, base: 0n, quote: 0n, rests: 0n, rests_at: null, refused: "not read" }));
+        const go = () => doc.querySelector("#go") as HTMLButtonElement;
+        const UNREAD = "quote 41 of alice42 could not be read at node-7";
+        mock.unreadable(UNREAD);
         await type(field(doc, "#price"), "60000");
         await type(field(doc, "#amount"), "0.01");
-        const go = () => doc.querySelector("#go") as HTMLButtonElement;
         await until(() => go().textContent !== "Enter an amount" && go().disabled);
-        expect([go().textContent, go().disabled, doc.querySelector("#msg")?.textContent]).toEqual(["Not available now", true, ""]);
+        // the button says it; under it Details alone, closed: the words are not said twice
+        expect([go().textContent, go().disabled, line(doc, "#msg")]).toEqual(["Not available now", true, ["Details", "", ["Details", "false", null]]]);
+        expect([doc.querySelector("#msg .said"), CAME.test(doc.querySelector("#form")!.textContent!), doc.querySelector("#toast")]).toEqual([null, false, null]);
+        await press(doc, "#msg .det");
+        expect(line(doc, "#msg")[2]).toEqual(["Details", "true", UNREAD]);
+        // what failed the read names a kind that has its own words: the button says those
+        mock.unreadable("lost: request 41 of alice42 at node-7");
+        await type(field(doc, "#amount"), "0.02");
+        await until(() => go().textContent === "Connection lost");
+        expect([go().disabled, line(doc, "#msg")[2]]).toEqual([true, ["Details", "false", null]]);
+        // another reason of the button's has no Details under it
+        await type(field(doc, "#amount"), "");
+        expect([go().textContent, doc.querySelector("#msg")?.textContent]).toEqual(["Enter an amount", ""]);
+        // had again: the button is to press and nothing stands under it
+        mock.unreadable(null);
+        await type(field(doc, "#amount"), "0.01");
+        await until(() => !go().disabled);
+        expect([go().textContent, doc.querySelector("#msg")?.textContent]).toEqual(["Buy BTC", ""]);
+    });
+
+    it("in a sheet (selling pool shares) a reading that could not be had is the reason the button is off, with what failed the read behind Details; a press that waited for that reading sends nothing and is answered with no more; between two keys the line stands as it stood", async () => {
+        const doc = await page("atab=pool"), mock = mockOf(), take = vi.spyOn(mock, "take"); // prettier-ignore
+        const UNREAD = "quote 41 of alice42 could not be read at node-7";
+        const ok = () => doc.querySelector("#dlg #ok") as HTMLButtonElement;
+        // (The readings are held back until the test lets them come: what the sheet shows between two keys is seen.)
+        const real = mock.quote.bind(mock), held: (() => void)[] = []; // prettier-ignore
+        mock.quote = (order, least) => (handler) => {
+            let stop: (() => void) | null = null, stopped = false; // prettier-ignore
+            held.push(() => void (stopped || (stop = real(order, least)(handler))));
+            return () => (stopped = true, stop?.());
+        }; // prettier-ignore
+        const come = () => act(async () => held.splice(0).forEach((open) => open()));
+        await press(doc, '[data-pool="sell"]');
+        mock.unreadable(UNREAD);
+        // A PRESS BEFORE THE READING waits for it. It could not be had: nothing is sent, the foot says so, and the sheet's line is that reason
+        await type(field(doc, "#s-amt"), "1");
+        expect([held.length > 0, ...sheetSays(doc)]).toEqual([true, "Sell", "", false]);
+        await press(doc, "#dlg #ok");
+        await come();
+        await until(() => !!doc.querySelector("#toast"));
+        expect([take.mock.calls.length, foot(doc), ok().disabled, CAME.test(doc.querySelector("#dlg")!.textContent!)]).toEqual([0, "Not available now", true, false]);
+        expect(line(doc)).toEqual(["Not available now", "why", ["Details", "false", null]]);
+        await press(doc, "#dlg #dmsg .det");
+        expect(line(doc)[2]).toEqual(["Details", "true", UNREAD]);
+        // THE NEXT KEY: in the moment with no reading, and when the same failure has come again, the line stands as it stood
+        await type(field(doc, "#s-amt"), "3");
+        expect([held.length > 0, ok().disabled, ...line(doc)]).toEqual([true, true, "Not available now", "why", ["Details", "true", UNREAD]]);
+        await come();
+        expect(line(doc)).toEqual(["Not available now", "why", ["Details", "true", UNREAD]]);
+        // HAD AGAIN: nothing against the sale
+        mock.unreadable(null);
+        await type(field(doc, "#s-amt"), "2");
+        await come();
+        expect(sheetSays(doc)).toEqual(["Sell", "", false]);
     });
 
     it("the mock's address plays a failure of every press: ?fail=closed is the wallet's question closed, ?fail=host a failure of the sending", async () => {
@@ -1968,5 +2047,14 @@ describe("a press that did not do its work is said in the page's own words, by w
         await press(doc, "#dlg #ok");
         await until(() => doc.querySelector("#dlg #dmsg")?.textContent !== "");
         expect(line(doc)).toEqual(["Could not be sent", "", ["Details", "false", null]]);
+        // (and of every reading of what an order would do: ?unread=plain names no kind, ?unread=lost that one)
+        for (const [unread, says] of [["plain", "Not available now"], ["lost", "Connection lost"]]) {
+            await act(async () => root?.unmount());
+            doc = await page("unread=" + unread);
+            await type(field(doc, "#price"), "60000");
+            await type(field(doc, "#amount"), "0.01");
+            await until(() => doc.querySelector("#go")?.textContent === says);
+            expect([doc.querySelector("#go")?.textContent, !!doc.querySelector("#msg .det")]).toEqual([says, true]);
+        }
     });
 });

@@ -11,7 +11,7 @@ import { pairFill, sharesWorth } from "../lib/pool";
 import { baseFloor, fit, rank } from "../lib/price";
 import { useKept, useLive } from "../lib/use";
 import { type Sheet, WHILE_ANY_DEVICE, type Within, prices, tokenLabel, tokenShown, usePage, words } from "../view";
-import { Answer, type Answered, calmly } from "./answer";
+import { Answer, type Answered, calmly, useUnread } from "./answer";
 import { EXPIRIES, dateTyped, expiryTime } from "./form";
 import { Coin, Of, Pair, Tok } from "./token";
 
@@ -48,10 +48,13 @@ const SheetSend = createContext<(answer: Promise<Answered | null>) => void>(() =
  * the same line, before the reason, until something in the sheet is changed: in the page's own words for it, with
  * the text as it came behind "Details" (`answer.tsx`). THE SHEET STAYS OPEN with what was typed, and its button can
  * be pressed again.
+ * A reason that is a reading that could not be had is the page's words for what failed the read, with that text
+ * behind "Details" as a failed press has it. It stands before what a press was answered with: a press that waited
+ * for that reading was answered with no more than it.
  * `escape`: something inside the sheet is open that Escape closes first (true: it did, and the sheet stays).
  */
 function Frame(props: {
-    title: ReactNode; ok: ReactNode; done: string; why?: string | null; disabled?: boolean; stay?: boolean; wide?: boolean; close: () => void;
+    title: ReactNode; ok: ReactNode; done: string; why?: Answered | null; disabled?: boolean; stay?: boolean; wide?: boolean; close: () => void;
     send: () => Promise<Receipt> | string | null; children: ReactNode; after?: () => void; escape?: () => boolean;
 }) {
     const page = usePage();
@@ -63,6 +66,8 @@ function Frame(props: {
         if (d && !d.open) d.showModal?.();
     }, []);
     const why = props.why ?? null;
+    /** What a press was answered with, where it is what the line says. */
+    const answer = msg && (why === null || typeof why === "string") ? msg : null;
     const go = async () => {
         if (why !== null) return;
         const intent = props.send();
@@ -83,7 +88,7 @@ function Frame(props: {
             <form method="dialog" onSubmit={(e) => { e.preventDefault(); void go(); }} onChange={() => setMsg("")}>
                 <h3>{props.title}</h3>
                 <div className="body">{props.children}</div>
-                <div id="dmsg" role="status" className={msg ? (calmly(msg) ? "calm" : undefined) : why !== null ? "why" : undefined}>{msg ? <Answer answer={msg} /> : why}</div>
+                <div id="dmsg" role="status" className={answer ? (calmly(answer) ? "calm" : undefined) : why !== null ? "why" : undefined}>{answer ? <Answer answer={answer} /> : why !== null && <Answer answer={why} />}</div>
                 <div className="foot">
                     <button type="button" className="ghost" value="no" onClick={props.close}>Cancel</button>
                     <button type="submit" className="primary" id="ok" disabled={busy || props.disabled || why !== null}>{props.ok}</button>
@@ -241,11 +246,13 @@ function SellShares({ id, close, balances }: Common & { id: number }) {
     const amt = m ? parseAmount(text, m.base.precision) : 0n;
     const worst: Ratio | null = m ? fit({ quote: m.pool.quote * BigInt(1_000_000 - 4 * settings.tolerance), base: m.pool.base * 1_000_000n }, "SELL") : null;
     const q = useLive(`sq:${id}:${amt}`, m && worst && amt > 0n ? () => hooks.quote({ market: id, mode: "SPOT", side: "SELL", amount: amt, limit: worst, kind: "STANDARD", expires: null, auto: false }, 0n) : null);
+    // (what the reading refuses, in a person's words; a reading that could not be had, as a failure is said, with what failed it behind Details)
+    const unread = useUnread(`sq:${id}:${amt === 0n}`, q);
     const verdict = useKept(`sq:${id}:${amt === 0n}`, q ? (q.refused ? words(q.refused) : "") : undefined);
     if (!m || !worst) return null;
     const px = prices(m), b = <Tok t={m.base} m={m} />, qn = <Tok t={m.quote} m={m} />; // prettier-ignore
     const mine = balances.find((x) => x.token.id === m.base.id)?.spot ?? 0n;
-    const why = !amt ? "Enter an amount" : amt > mine ? "More than your shares" : verdict || null;
+    const why = !amt ? "Enter an amount" : amt > mine ? "More than your shares" : (unread ?? (verdict || null));
     // (A press between two keys waits for the reading of what is typed.)
     const sell = (r: { refused: string | null }): Promise<Receipt> => (r.refused ? Promise.resolve({ state: "REFUSED", id: null, refused: r.refused }) : hooks.take(id, "SELL", amt, worst, 0n));
     const send = () => (q ? sell(q) : first(hooks.quote({ market: id, mode: "SPOT", side: "SELL", amount: amt, limit: worst, kind: "STANDARD", expires: null, auto: false }, 0n)).then(sell));

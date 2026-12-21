@@ -3,7 +3,7 @@
 import { createContext, useContext } from "react";
 
 import type { AutoState, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
-import { type Said, failureSaid } from "./lib/failure";
+import { NOT_READ, type Said, failureSaid, unreadSaid } from "./lib/failure";
 import { amount, gridNumber, marketPrice, priceText, ratioNumber } from "./lib/num";
 
 /** A limit order sent and not yet answered: shown in Open orders as pending. */
@@ -148,8 +148,8 @@ const WORDS: Record<string, string> = {
     "too many orders": "Order limit reached",
     "over the margin limit": "Over the margin limit",
     "would breach maintenance margin": "Over the margin limit",
-    // (the page's own: what an order would do could not be read, `hooks-live.ts`)
-    "not read": "Not available now",
+    // (the page's own: what an order would do could not be read, where no more is known of it than that; `lib/failure.ts`)
+    [NOT_READ]: unreadSaid("").text,
 };
 // What this app does later with no press, in the contract's words (plugin.schema, LIMIT (i)).
 export const WHILE_ANY_DEVICE = "while this app is open on one of your devices";

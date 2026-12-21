@@ -19,6 +19,9 @@
 //                                                 plugin library (declined, needs-user, host, unknown-outcome, lost,
 //                                                 out-of-fuel, ...), or how the wallet's question ended with no answer
 //                                                 (closed | busy | blocked | cannot-show)
+//   ?unread=<kind>                                what an order would do cannot be read: what fails the read names that
+//                                                 kind of the plugin library (lost, too-slow, ...; any other word, as
+//                                                 "plain", is no kind)
 //   ?market=1..  ?tab=chart|book|trades|order|account  ?view=price|depth|pool|rate
 import type { Scheme, Undecided } from "./hooks";
 import { type Show, makeDummy, pace } from "./hooks-dummy";
@@ -43,6 +46,7 @@ export const hooks = makeDummy({
     index: query.get("index") === "behind" ? "behind" : query.get("index") === "failed" ? "failed" : undefined,
     ...(/^\d+$/.test(query.get("candles") ?? "") ? { candles: Number(query.get("candles")) } : {}),
     fail: failing(query.get("fail")),
+    ...(query.get("unread") ? { unread: `${query.get("unread")}: request 41 of alice42 at node-7` } : {}),
 });
 // (For the walk: how often an older page of history was asked for.)
 (globalThis as { exMock?: unknown }).exMock = hooks;

@@ -246,6 +246,12 @@ export type Quote = {
      * order filled as far as it goes for how much there is.)
      */
     refused: string | null;
+    /**
+     * THE READING COULD NOT BE HAD (then `refused` is `not read` and every figure is nought): what failed the read, as
+     * it came. The page says such a reading by its kind and writes this text nowhere but behind "Details"
+     * (`lib/failure.ts`, `unreadSaid`). Absent: the reading was had.
+     */
+    unread?: string;
 };
 export type PoolEntry = {
     shares: Quantity;

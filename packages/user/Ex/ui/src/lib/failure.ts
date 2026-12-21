@@ -25,7 +25,7 @@ export function kindOf(refused: string): { kind: Kind; text: string } {
     return kind ? { kind, text: refused.slice(at + 2) } : { kind: "plugin", text: refused };
 }
 
-import type { Undecided } from "../hooks";
+import type { Quote, Undecided } from "../hooks";
 
 /**
  * HOW THE WALLET'S QUESTION ENDED WITHOUT AN ANSWER, where Home says it (`hooks.ts`, a receipt's `undecided`): the
@@ -75,5 +75,22 @@ export function failureSaid(refused: string, how: Undecided | null | undefined, 
     if (kind === "needs-user") return { text: undecidedWords(how), calm: true, raw: refused };
     return { text: FIXED[kind], calm: kind === "declined", raw: text ? refused : null };
 }
+/**
+ * A READING THAT COULD NOT BE HAD (what an order would do, `Quote.unread`): said as a press that failed is, by the
+ * kind of what failed the read, where it names one of the kinds that have their own few words. NOBODY PRESSED, AND
+ * NOTHING WAS SENT: what names no kind, a kind whose text is a sentence for a press (`chain`, the wallet's question
+ * and its no) and a kind whose words speak of what a press sent (`host`: "Could not be sent"; `unknown-outcome`:
+ * "Check before trying again") say only that the reading is not to be had.
+ * NEVER THE TEXT AS IT CAME, which is the words of a query's failure: that is behind "Details", as a press's is.
+ */
+export const NOT_READ = "not read";
+const OF_A_PRESS: readonly Kind[] = ["declined", "host", "unknown-outcome"];
+export function unreadSaid(why: string): Said {
+    const { kind } = kindOf(why);
+    const own = kind !== "plugin" && kind !== "chain" && kind !== "needs-user" && !OF_A_PRESS.includes(kind);
+    return { text: own ? FIXED[kind] : "Not available now", calm: false, raw: why || null };
+}
+/** What an order would do, where that could not be read: every figure nought, the refusal that says so, and what failed the read as it came. */
+export const unreadQuote = (why: string): Quote => ({ base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, least_take: 0n, reach: null, refused: NOT_READ, unread: why });
 /** A press that broke off in the page itself (no receipt came): no text of it is shown but behind "Details". */
 export const brokeOff = (error: unknown): Said => ({ text: "Something went wrong", calm: false, raw: error instanceof Error ? error.message : String(error) });

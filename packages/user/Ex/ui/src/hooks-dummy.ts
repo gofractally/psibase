@@ -16,6 +16,7 @@ import type {
     Session, Settings, ShortNames, Side, Stamp, Stop, Time, TokenId, TokenInfo, Trade, What,
     Undecided, Unread,
 } from "./hooks"; // prettier-ignore
+import { unreadQuote } from "./lib/failure";
 import { isShortName } from "./lib/names";
 import { priceDecimals } from "./lib/num";
 import { buyRoom, enter, fee as feeOf, poolEntry, sellRoom } from "./lib/pool";
@@ -51,6 +52,8 @@ export type DummyOptions = {
     index?: "behind" | "failed";
     /** Every intent fails so (`Dummy.fail`, with no end). */
     fail?: { refused: string; undecided?: Undecided };
+    /** What an order would do cannot be read (`Dummy.unreadable`): what fails the read, as it would come. */
+    unread?: string;
 };
 export type Dummy = ExHooks & {
     /**
@@ -59,6 +62,12 @@ export type Dummy = ExHooks & {
      * (absent: one; 0: none any more).
      */
     fail(refused: string, undecided?: Undecided, times?: number): void;
+    /**
+     * WHAT AN ORDER WOULD DO CANNOT BE READ from now on: every reading asked for is answered as the live hooks answer
+     * one whose read failed, with this as what failed it (`kind: text`, or a text that names no kind). Null: readings
+     * are had again.
+     */
+    unreadable(why: string | null): void;
     /** How often a page of history older than the newest was asked for (tests and the walk). */
     asked: { history: string[] };
     /** One trade by somebody else, now. */
@@ -541,6 +550,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     };
     /** An intent: applied a moment later. `apply` returns the service's words of refusal, or nothing, or what its receipt says beside. */
     let failing: { refused: string; undecided?: Undecided; left: number } | null = options.fail ? { ...options.fail, left: Infinity } : null;
+    let unread: string | null = options.unread ?? null;
     const send = (wait: number, apply: () => string | void | { more: boolean }, ...parts: Part[]): Promise<Receipt> =>
         new Promise((done) =>
             later(wait, () => {
@@ -902,7 +912,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             return { behind: unsaidNow && options.index === "behind", failed: user && (show === "unread" || (unsaidNow && options.index === "failed")) ? UNREAD_WORDS : null };
         }),
         has_permission: () => open<Permission>(["SESSION"], () => ({ read: !!user, deposit: false })),
-        quote: (order, atLeast) => open<Quote>(["POOL", "BOOK", "BALANCES", "ORDERS"], () => plan(order, atLeast).q),
+        quote: (order, atLeast) => open<Quote>(["POOL", "BOOK", "BALANCES", "ORDERS"], () => (unread !== null ? unreadQuote(unread) : plan(order, atLeast).q)),
         pool_entry: (market, base, quote) => open<PoolEntry>(["POOL", "BALANCES"], () => {
             const m = markets.get(market), e = poolEntry(m ? poolOf_(m) : { base: 0n, quote: 0n, fee_base: 0n, fee_quote: 0n, shares: 0n }, base, quote, m?.fee ?? 0, m?.K ?? 0n); // prettier-ignore
             const refused = !m ? "no market" : base <= 0n && quote <= 0n ? "zero amount" : user && (get(spot, m.base) < base || get(spot, m.quote) < quote) ? "insufficient funds" : e.shares <= 0n ? "too few shares" : null;
@@ -921,6 +931,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // ---------------------------------------------- plugin.schema: intents
         // (`show=nowallet`: the wallet has not let this app read yet. No wallet to ask here: what is asked is taken as allowed.)
         fail: (refused, undecided, times = 1) => void (failing = times > 0 ? { refused, undecided, left: times } : null),
+        unreadable: (why) => void (unread = why),
         request_read: () => send(0, () => void (reads = true), "SESSION", "BALANCES"),
         deposit,
         withdraw: (token, amount) => send(delay, () => {

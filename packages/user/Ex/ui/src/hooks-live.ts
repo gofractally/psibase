@@ -11,6 +11,7 @@
 import { account, preferences } from "@psibase/common-lib";
 
 import type * as H from "./hooks";
+import { unreadQuote } from "./lib/failure";
 import { type Methods, flag, intent, plugin, shape, watch } from "./plugin-live";
 import autoPermissionQuery from "./queries/auto-permission.graphql";
 import balancesQuery from "./queries/balances.graphql";
@@ -57,7 +58,6 @@ const orderArg = (o: H.OrderInput): Methods["place_limit"]["args"]["order"] => (
 }); // prettier-ignore
 
 const NOT_OPEN = "margin not open";
-const NO_QUOTE: H.Quote = { base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, least_take: 0n, reach: null, refused: null };
 const notOpen = (): Promise<H.Receipt> => Promise.resolve({ state: "REFUSED", id: null, refused: NOT_OPEN });
 /** A stage 2 query on a network without stage 2: answered once, with what an account without margin has. */
 const fixed =
@@ -115,8 +115,9 @@ export const hooks: H.ExHooks = {
     has_permission: (token) => live<H.Permission>(hasPermissionQuery, { token }, "hasPermission", { read: false, deposit: false }),
     // ---- previews
     // (A press of the form's button waits for these two, so each ALWAYS answers: where the plugin could not, the
-    // quote is a refusal that says only that it was not read, and the price is not one. The words of whoever failed
-    // the read are written for a log and are not the page's to show: the form would print them on its button.)
+    // quote is a refusal that says only that it was not read, with what failed the read beside it (`unread`), and the
+    // price is not one. The words of whoever failed the read are written for a log: the page says such a reading by
+    // its kind and keeps them behind "Details".)
     quote: (order, at_least) => (handler) =>
         watch<object, { quote?: unknown }, H.Quote>(
             quoteQuery,
@@ -127,7 +128,7 @@ export const hooks: H.ExHooks = {
             (data) => (data.quote === undefined || data.quote === null ? undefined : (shape(data.quote) as H.Quote)),
             handler,
             undefined,
-            () => ({ ...NO_QUOTE, refused: "not read" }),
+            unreadQuote,
         ),
     pool_entry: (market, base, quote) => live<H.PoolEntry>(poolEntryQuery, { market, base: u64(base), quote: u64(quote) }, "poolEntry"),
     parse_price: (market, side, text) => (handler) =>
