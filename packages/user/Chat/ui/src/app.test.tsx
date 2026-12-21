@@ -1648,7 +1648,8 @@ describe("a huddle", () => {
         expect(text(find("huddle-said"))).toBe("Connecting…");
         expect(seats()).toEqual([["bob", "connecting"], ["alice", "on"]]);
         expect([control("join"), control("decline")]).toEqual([null, null]);
-        expect(find("huddle-verified") ?? find("huddle-unverified")).toBeNull();
+        // Nothing is said of verified while the connection is made: not of the huddle, and not on a seat.
+        expect(find("huddle-verified") ?? find("huddle-unverified") ?? find("seat-unverified")).toBeNull();
         await say(() => plugin.connected(call));
         expect(panel()!.dataset.state).toBe("active");
         expect(seats()).toEqual([["bob", "on"], ["alice", "on"]]);
@@ -1779,7 +1780,7 @@ describe("a huddle", () => {
 
     it("says how a connection travels inside Details, closed, and nowhere else", async () => {
         const plugin = talking();
-        const { rtc } = await two(plugin);
+        const { rtc, call } = await two(plugin);
         const details = find("huddle-details")!;
         expect([details.tagName, details.hasAttribute("open")]).toEqual(["DETAILS", false]);
         expect(text(details.querySelector("summary"))).toBe("Details");
@@ -1791,6 +1792,10 @@ describe("a huddle", () => {
         expect(text(outside)).not.toMatch(/relay|direct/i);
         await say(() => rtc.routed("bob", "direct"));
         expect(text(find("details-route", details))).toBe("Direct");
+        // A line for each other person, none for the person themselves; and of each what the plugin says.
+        expect(Array.from(find("huddle-details")!.querySelectorAll<HTMLElement>("li"), (li) => li.dataset.account)).toEqual(["bob"]);
+        await say(() => plugin.verifies(call, "bob", false));
+        expect(text(find("details-verified", find("huddle-details")!))).toBe("Not verified");
     });
 
     it("draws everybody's tile once anybody sends a picture: the camera where it is on, the face where it is off, the person's own", async () => {
@@ -1828,10 +1833,12 @@ describe("a huddle", () => {
     it("draws a shared screen first and by itself, with everybody's tile after it, and the person's own as theirs", async () => {
         const plugin = talking();
         const { rtc, pressed, call } = await three(plugin);
-        await say(() => rtc.person(call, "carol", { screen: true }));
+        await say(() => rtc.person(call, "carol", { screen: true, speaking: true }));
         const stage = find("huddle-stage")!;
         expect(stage.dataset.layout).toBe("screen");
         const screen = find("huddle-shared")!;
+        // (Who speaks is marked on their own tile, not on the screen they share.)
+        expect([screen.dataset.speaking, tile("carol")!.dataset.speaking]).toEqual(["0", "1"]);
         expect([screen.dataset.account, !!screen.querySelector('[data-made-up="screen"]'), text(screen.querySelector("figcaption"))]).toEqual(["carol", true, "Carol Jones’s screen"]);
         expect(pressed).toContain(`attach ${call} screen carol`);
         expect(stage.firstElementChild).toBe(screen);
@@ -1959,6 +1966,7 @@ describe("a huddle", () => {
         await say(() => rtc.mine(call, { offline: true }));
         expect([panel()!.dataset.offline, text(find("huddle-said"))]).toEqual(["1", "No connection"]);
         expect(seats()).toEqual([["bob", "lost"], ["carol", "lost"], ["alice", "lost"]]);
+        expect(all("seat-lost").map((it) => it.closest<HTMLElement>("[data-account]")!.dataset.account)).toEqual(["bob", "carol"]);
         expect(control("leave")!.disabled).toBe(false);
         await say(() => rtc.mine(call, { offline: false }));
         expect([panel()!.dataset.offline, find("huddle-said")]).toEqual(["0", null]);
@@ -2021,6 +2029,54 @@ describe("a huddle", () => {
         await say(() => rtc.devices({ microphone: "refused" }));
         const mute = control("mute", mini()!)!;
         expect([mute.disabled, reasonOf(mute), text(find("huddle-mini-said"))]).toEqual([true, "This browser blocked the microphone", "This browser blocked the microphone"]);
+        // (Said once: the bar has no list of reasons beside that.)
+        expect(all("huddle-why")).toEqual([]);
+    });
+
+    it("is declined from the small bar; and the bar says that it rings, and an end that has a reason until it is dismissed", async () => {
+        const plugin = talking();
+        await show(plugin);
+        let call = "";
+        await say(() => void (call = plugin.rings(1)));
+        await press(control("decline", mini()!));
+        expect([plugin.made("call_decline"), plugin.made("call_hangup"), mini()]).toEqual([[{ call }], [], null]);
+        // The person rings Bob and reads another conversation meanwhile.
+        await press(row(1));
+        await press(find("huddle-start"));
+        await press(row(2));
+        expect([mini()!.dataset.state, text(find("huddle-mini-said"))]).toEqual(["ringing-out", "Ringing…"]);
+        await say(() => plugin.declined(callOf(plugin)));
+        expect([mini()!.dataset.state, text(mini()!.querySelector(".huddle-mini-words")), text(find("huddle-mini-said"))]).toEqual(["ended", "Huddle ended Bobby", "declined"]);
+        await press(find("huddle-dismiss", mini()!));
+        expect(mini()).toBeNull();
+    });
+
+    it("draws nothing of an end the person pressed themselves, whatever the plugin says is why", async () => {
+        const plugin = talking();
+        plugin.ownEnd = "hung up";
+        await show(plugin, `/c/${BOB}`);
+        await press(find("huddle-start"));
+        const call = callOf(plugin);
+        await press(control("leave"));
+        expect([plugin.made("call_hangup"), panel(), mini()]).toEqual([[{ call }], null, null]);
+        let rung = "";
+        await say(() => void (rung = plugin.rings(1)));
+        await press(control("decline"));
+        expect([plugin.made("call_decline"), panel(), mini()]).toEqual([[{ call: rung }], null, null]);
+    });
+
+    it("lets an end that is said go by itself, six seconds later", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${BOB}`);
+        await press(find("huddle-start"));
+        const timers = vi.spyOn(globalThis, "setTimeout");
+        await say(() => plugin.declined(callOf(plugin)));
+        expect(panel()!.dataset.state).toBe("ended");
+        const later = timers.mock.calls.filter(([, ms]) => ms === 6000).map(([run]) => run as () => void);
+        timers.mockRestore();
+        expect(later).toHaveLength(1);
+        await say(() => later[0]());
+        expect(panel()).toBeNull();
     });
 });
 
@@ -2765,6 +2821,11 @@ describe("what somebody else wrote and cannot be drawn", () => {
             await say(() => plugin.emit("call", ring(state)));
             expect([state, all("huddle").length, all("huddle-mini").length, all("unshown").length, find("broken"), !!find("conversation")]).toEqual([state, 0, 0, 0, null, true]);
         }
+        // And on another screen, where a call is drawn small: the same.
+        await go("/");
+        await say(() => plugin.emit("call", ring("on-hold")));
+        expect([all("huddle-mini").length, all("unshown").length, find("broken")]).toEqual([0, 0, null]);
+        await go(`/c/${hex16(1)}`);
         await say(() => plugin.emit("call", ring("active")));
         expect(find("huddle")!.dataset.state).toBe("active");
     });

@@ -132,6 +132,8 @@ export class FakePlugin implements ChatPlugin, ChatReads {
     private nextCall = 1;
     /** The calls this device is rung for or in, each as the plugin last said it (one that ended is here no more). */
     huddles = new Map<Hex, CallLine>();
+    /** What the plugin says is why a call ended that the person left or declined themselves; "": nothing (the declared plugin's words for it are not written down). */
+    ownEnd = "";
     now = NOON;
 
     /** `user`: who is signed in, as it was typed (the plugin's state says it so). */
@@ -825,7 +827,7 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                     return null;
                 }
                 case "call_decline": {
-                    if (this.huddles.get(a.call)?.state === "ringing-in") this.says(a.call, { state: "ended", reason: "" });
+                    if (this.huddles.get(a.call)?.state === "ringing-in") this.says(a.call, { state: "ended", reason: this.ownEnd });
                     return null;
                 }
                 case "call_hangup": {
@@ -837,7 +839,7 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                         c.huddle.people = c.huddle.people.filter((m) => m !== this.me);
                         if (!c.huddle.people.length) c.huddle = null;
                     }
-                    this.says(line.call, { state: "ended", reason: "" });
+                    this.says(line.call, { state: "ended", reason: this.ownEnd });
                     return null;
                 }
                 default:
