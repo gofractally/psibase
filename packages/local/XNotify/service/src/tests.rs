@@ -306,14 +306,32 @@ fn ask_apps(chain: &Chain) -> usize {
 }
 
 /// A block's marked events handed over, AND WHAT THE NODE'S TIMER DOES
-/// AT ONCE AFTER: the apps are asked, and the look that the hand-over
-/// arranged for now looks at the devices that are due.
+/// AT ONCE AFTER: the apps are asked, and the looks that the hand-over
+/// arranged for now look at the devices that are due.
 fn hand(chain: &Chain, number: u32, events: Vec<MarkedEvent>) {
     let trace = hand_as(chain, AccountNumber::new(0), number, now(chain), events);
     assert!(trace.error.is_none(), "{:?}", trace.error);
     ask_apps(chain);
-    let look = look_once(chain);
-    assert!(look.error.is_none(), "{:?}", look.error);
+    looks_now(chain);
+}
+
+/// THE LOOKS THAT ARE ARRANGED FOR NOW, each made as the node's timer
+/// makes it (a simulated node fires no timer): one, and as many as the
+/// rows say (a device no push service has answered for yet is sent to
+/// last and one a look, so each such device that is due has a look).
+fn looks_now(chain: &Chain) {
+    let state = test(chain);
+    let at = state["now"].as_u64().unwrap();
+    let arranged = state["looks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|look| look.as_u64().unwrap() <= at + 8)
+        .count();
+    for _ in 0..arranged.max(1) {
+        let look = look_once(chain);
+        assert!(look.error.is_none(), "{:?}", look.error);
+    }
 }
 
 fn pending(chain: &Chain, device: &str, secret: &[u8; 32]) -> Value {
@@ -3712,5 +3730,130 @@ fn a_wake_up_that_never_left_gives_no_device_up_and_charges_no_app(
     assert_eq!(app["hour"], 1, "{app}");
     assert_eq!(app["sent"], 1, "{app}");
     assert_eq!(notices(&pending(&chain, &device, &secret)).len(), 1);
+    Ok(())
+}
+
+/// A DEVICE NO PUSH SERVICE EVER ANSWERED FOR IS SENT TO LAST, AND ONE A
+/// LOOK: a send must not be able to end the look for the others. Three
+/// accounts' devices that a push service answered for, and a new device
+/// of a fourth account whose address passes for a push service's and
+/// opens no socket (here its wake-up ends the look). Its event comes
+/// first, so it is the device that waits longest: the three are sent to
+/// in that look all the same. Removed and registered again, twice: the
+/// three are never kept waiting. And two such devices at once are sent to
+/// one a look, with a look arranged for each.
+#[psibase::test_case(packages("Tokens"))]
+fn a_new_device_whose_wake_up_ends_the_look_keeps_no_other_waiting(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    const DEAD: &str = "nobody.notify.windows.com";
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    // (An app nobody answers for: nothing waits for its words.)
+    let ghost = account!("ghost");
+    let carol = account!("carol");
+    let mallory = account!("mallory");
+    for who in [carol, mallory] {
+        chain.new_account(who).unwrap();
+    }
+    chain.start_block();
+    let carol_s = chain.login(carol, Wrapper::SERVICE).unwrap();
+    let mallory_s = chain.login(mallory, Wrapper::SERVICE).unwrap();
+    operator(
+        &chain,
+        "POST",
+        "/config",
+        Some(json!({ "limits": { "nowHour": 100 } })),
+    );
+    let three = [ALICE, BOB, carol];
+    for (token, name) in [
+        (&people.alice, "alice-1"),
+        (&people.bob, "bob-1"),
+        (&carol_s, "carol-1"),
+    ] {
+        register(&chain, token, &format!("{FCM}{name}"), &secret, ghost);
+    }
+    // A push service answers for each of the three.
+    hand(&chain, 100, vec![event(ghost, 0, &three, b"first")]);
+    assert_eq!(sent(&chain).len(), 3);
+    assert_eq!(figures(&chain)["delivered"], 3);
+
+    operator(&chain, "POST", "/test", Some(json!({ "closed": DEAD })));
+    let hand_now = |chain: &Chain, block: u32, readers: &[AccountNumber]| {
+        let trace = hand_as(
+            chain,
+            AccountNumber::new(0),
+            block,
+            now(chain),
+            vec![event(ghost, 0, readers, &block.to_le_bytes())],
+        );
+        assert!(trace.error.is_none(), "{:?}", trace.error);
+    };
+    for round in 0..3u32 {
+        let hers = register(
+            &chain,
+            &mallory_s,
+            &format!("https://{DEAD}/w/1"),
+            &secret,
+            ghost,
+        );
+        // Hers first: her device is the one that is due longest.
+        hand_now(&chain, 110 + 2 * round, &[mallory]);
+        wait_ms(2);
+        hand_now(&chain, 111 + 2 * round, &three);
+        let before = sent(&chain).len();
+        assert!(look_ends(&chain), "round {round}");
+        assert_eq!(
+            sent(&chain).len() - before,
+            3,
+            "round {round}: of the three devices a push service answered for, so many were \
+             sent to in the look that a new device's wake-up ended"
+        );
+        // She removes it, and registers it again.
+        ok(ask(
+            &chain,
+            "DELETE",
+            &format!("/devices/{hers}"),
+            None,
+            &[bearer(&mallory_s)],
+        ));
+    }
+    assert_eq!(figures(&chain)["delivered"], 12);
+
+    // TWO SUCH DEVICES AT ONCE: one a look, and a look is arranged for
+    // each. THE NODE'S TIMER makes the looks here, not the test.
+    let mut hers: Vec<String> = Vec::new();
+    for n in 1..=2 {
+        hers.push(register(
+            &chain,
+            &mallory_s,
+            &format!("https://{DEAD}/w/{n}"),
+            &secret,
+            ghost,
+        ));
+    }
+    let before = sent(&chain).len();
+    hand_now(&chain, 120, &[mallory, ALICE, BOB, carol]);
+    let state = test(&chain);
+    let at = state["now"].as_u64().unwrap();
+    let soon = state["looks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|look| look.as_u64().unwrap() <= at + 1_000)
+        .count();
+    assert!(soon >= 2, "{}", state["looks"]);
+    let mut ended = 0;
+    for _ in 0..8 {
+        ended += usize::from(timer_turn(&chain).error.is_some());
+        wait_ms(5);
+    }
+    assert_eq!(ended, 2);
+    assert_eq!(sent(&chain).len() - before, 3);
+    let state = test(&chain);
+    for row in state["devices"].as_array().unwrap() {
+        let new = hers.iter().any(|id| row["device"] == id.as_str());
+        assert_eq!(row["sending"].as_u64().unwrap() != 0, new, "{row}");
+    }
     Ok(())
 }

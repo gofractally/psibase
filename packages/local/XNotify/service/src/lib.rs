@@ -150,6 +150,11 @@ pub mod tables {
         /// What the wake-up that is on its way was charged to, so that
         /// it is given back if the wake-up never left.
         pub charged: Vec<Charged>,
+        /// 1: no push service has ever answered a wake-up for it,
+        /// whatever it said, and nothing is known of whether a socket
+        /// opens to its address. 0: one has. (A number: it is the first
+        /// part of the order the devices are looked at in.)
+        pub never: u8,
     }
     impl Device {
         #[secondary_key(1)]
@@ -160,9 +165,11 @@ pub mod tables {
         pub fn by_endpoint(&self) -> Checksum256 {
             self.endpoint_id.clone()
         }
+        /// The devices a push service has answered for (0), and those
+        /// none ever has (1), each by when they are to be looked at.
         #[secondary_key(3)]
-        pub fn by_look(&self) -> (u64, u64) {
-            (self.look, self.id)
+        pub fn by_look(&self) -> (u8, u64, u64) {
+            (self.never, self.look, self.id)
         }
     }
 
@@ -741,6 +748,11 @@ pub mod service {
     const X_TIMER: AccountNumber = account!("x-timer");
     /// Devices looked at in one go; the rest at once after, by the timer.
     const LOOK_AT_ONCE: usize = 32;
+    /// The two halves of the devices' order by when they are looked at
+    /// (`Device::by_look`): those a push service has answered for, and
+    /// those none ever has.
+    const ANSWERED_FOR: u8 = 0;
+    const NEVER_ANSWERED: u8 = 1;
     /// "I have it" kept for a device, and for how long.
     const HAVE_KEPT: usize = 256;
     const HAVE_MS: u64 = wire::HOUR_MS;
@@ -1718,6 +1730,7 @@ pub mod service {
         device.sending = 0;
         if status != 0 {
             device.unanswered = 0;
+            device.never = ANSWERED_FOR;
         }
         // Not woken after all: what it has waits again.
         let again = |device: &mut Device, at: u64| {
@@ -2017,34 +2030,45 @@ pub mod service {
         let by_look = devices.get_index_by_look();
         let mut times: Vec<u64> = Vec::new();
         // The devices that are due now: a look takes `LOOK_AT_ONCE` of
-        // them and cannot arrange the next, so as many looks as they
-        // need are arranged, one after the other.
-        let due = by_look
-            .range((0u64, 0u64)..=(now, u64::MAX))
-            .take(LOOK_AT_ONCE * DUE_LOOKS)
-            .count();
+        // those a push service has answered for, and ONE of those none
+        // ever has (`tick`), and cannot arrange the next: so as many
+        // looks as they need are arranged, one after the other.
+        let due_of = |half: u8, most: usize| {
+            by_look
+                .range((half, 0u64, 0u64)..=(half, now, u64::MAX))
+                .take(most)
+                .count()
+        };
+        let due = due_of(ANSWERED_FOR, LOOK_AT_ONCE * DUE_LOOKS);
+        let new = due_of(NEVER_ANSWERED, DUE_LOOKS);
         let mut from = now.saturating_add(1);
-        if due > 0 {
+        if due + new > 0 {
             times.push(now);
             from = now.saturating_add(LOOK_SLACK_MS + 1);
         }
         // Those to be looked at later, each time once: the index is
         // entered again past every time that was taken (however many
-        // devices share a time, one row is read for it).
+        // devices share a time, one row of each half is read for it).
         while times.len() < LOOKS_AT_ONCE {
-            let Some(next) = by_look.range((from, 0u64)..).next() else {
+            let next = [ANSWERED_FOR, NEVER_ANSWERED]
+                .into_iter()
+                .filter_map(|half| {
+                    by_look
+                        .range((half, from, 0u64)..(half, u64::MAX, 0u64))
+                        .next()
+                        .map(|device| device.look)
+                })
+                .min();
+            let Some(next) = next else {
                 break;
             };
-            if next.look == u64::MAX {
-                break;
-            }
-            times.push(next.look);
-            from = next.look.saturating_add(LOOK_SLACK_MS + 1);
+            times.push(next);
+            from = next.saturating_add(LOOK_SLACK_MS + 1);
         }
         for at in times {
             arrange_after(now, at, &limits);
         }
-        let turns = due.div_ceil(LOOK_AT_ONCE);
+        let turns = due.div_ceil(LOOK_AT_ONCE).max(new);
         if turns > 1 {
             let near = LookTable::read()
                 .get_index_pk()
@@ -2058,7 +2082,7 @@ pub mod service {
         }
     }
 
-    /// Looks at every device that is to be looked at now, and wakes those
+    /// Looks at the devices that are to be looked at now, and wakes those
     /// whose time has come. IN A TIMER'S CALL (and the test node's door):
     /// it sets no timer, and the call may end where a wake-up is sent.
     fn tick(now: u64) {
@@ -2066,26 +2090,45 @@ pub mod service {
         if config.off {
             return;
         }
-        let mut due: Vec<(u32, u64)> = DeviceTable::read()
-            .get_index_by_look()
-            .range((0u64, 0u64)..=(now, u64::MAX))
-            .take(LOOK_AT_ONCE)
-            .map(|device| (device.failed, device.id))
-            .collect();
-        if due.is_empty() {
+        // THE DEVICES A PUSH SERVICE HAS ANSWERED FOR FIRST (those whose
+        // last wake-ups were not answered, or not taken, last among
+        // them); THEN ONE THAT NONE HAS EVER ANSWERED FOR, and no more
+        // of those in this call. The node's HTTP service may end the
+        // call that asks it to send where no socket opens, and whether
+        // a socket opens to a new device's address nobody knows: any
+        // account can register one that passes for a push service's
+        // and opens none, as often as it likes. So such a send is the
+        // last of its call, and ends it for nobody else.
+        let (mut due, new) = {
+            let devices = DeviceTable::read();
+            let by_look = devices.get_index_by_look();
+            let due: Vec<(u32, u32, u64)> = by_look
+                .range((ANSWERED_FOR, 0u64, 0u64)..=(ANSWERED_FOR, now, u64::MAX))
+                .take(LOOK_AT_ONCE)
+                .map(|device| (device.unanswered, device.failed, device.id))
+                .collect();
+            // (Those that are due longest first. Looked at one after the
+            // other until one is to be sent to: a device that is only to
+            // wait is not the call's one.)
+            let new: Vec<u64> = by_look
+                .range((NEVER_ANSWERED, 0u64, 0u64)..=(NEVER_ANSWERED, now, u64::MAX))
+                .take(LOOK_AT_ONCE)
+                .map(|device| device.id)
+                .collect();
+            (due, new)
+        };
+        if due.is_empty() && new.is_empty() {
             return;
         }
-        // A DEVICE WHOSE WAKE-UP FAILED BEFORE IS LOOKED AT LAST: if the
-        // call ends where it is sent to, the others were sent to already.
-        due.sort_by_key(|(failed, _)| *failed);
-        let due: Vec<u64> = due.into_iter().map(|(_, id)| id).collect();
+        due.sort_by_key(|(unanswered, failed, _)| (*unanswered, *failed));
+        let due: Vec<u64> = due.into_iter().map(|(_, _, id)| id).collect();
         // The key that signs, read once for all of them. With the vault
         // locked nothing can be signed: they are looked at again later.
         let key = wire::vault::key(&mut Node);
         let Ok(key) = key else {
             subjective_tx! {
                 let devices = DeviceTable::new();
-                for id in &due {
+                for id in due.iter().chain(&new) {
                     if let Some(mut device) = devices.get_index_pk().get(id) {
                         device.look = now + RETRY_MS;
                         devices.put(&device).unwrap();
@@ -2112,6 +2155,14 @@ pub mod service {
             let wake = tx(|| consider(id, now, &config));
             if let Some(wake) = wake {
                 send(&wake, key, &contact, now, &config);
+            }
+        }
+        for id in new {
+            let wake = tx(|| consider(id, now, &config));
+            if let Some(wake) = wake {
+                send(&wake, key, &contact, now, &config);
+                // (The others like it stay due: each has a look.)
+                break;
             }
         }
     }
@@ -2247,6 +2298,7 @@ pub mod service {
                             hold: 0,
                             unanswered: 0,
                             charged: Vec::new(),
+                            never: NEVER_ANSWERED,
                         })
                         .unwrap();
                     state(|state| state.devices += 1);
@@ -2810,8 +2862,9 @@ pub mod service {
     /// ONLY ON A TEST NODE: what its wake-ups are answered with instead
     /// of being sent, how far ahead its clock runs, the host no socket
     /// opens to, and what it did not send. A POST looks at the devices
-    /// after, as a timer's call does, unless it says `"look": false`
-    /// (where that look would end in a wake-up that cannot leave).
+    /// after, as the timer's calls do (as many as are arranged for the
+    /// devices due at one time), unless it says `"look": false` (where
+    /// a look would end in a wake-up that cannot leave).
     fn serve_test(request: &HttpRequest) -> Option<HttpReply> {
         if !test_node() {
             return refused(request, 404, "bad", "not a test node");
@@ -2837,8 +2890,13 @@ pub mod service {
                 }
                 table.put(&row).unwrap();
             }
+            // (As many looks as are arranged for the devices that are
+            // due at one time: a simulated node fires no timer.)
             if set.look != Some(false) {
-                tick(now_ms());
+                let now = now_ms();
+                for _ in 0..DUE_LOOKS {
+                    tick(now);
+                }
             }
         }
         let sent: Vec<serde_json::Value> = SentTable::read()
@@ -2874,7 +2932,7 @@ pub mod service {
                     "device": wire::device_text(device.id),
                     "look": device.look, "tokens": device.bucket.tokens, "failed": device.failed,
                     "sending": device.sending, "hold": device.hold,
-                    "unanswered": device.unanswered,
+                    "unanswered": device.unanswered, "never": device.never == NEVER_ANSWERED,
                 })
             })
             .collect();
