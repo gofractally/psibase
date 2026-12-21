@@ -1428,6 +1428,19 @@ byte what it was).
   payment in the steps' own order. There is no third way: a list is
   never asked a payment at a time, and nothing falls back from the list
   to single questions.
+- A STANDING PERMISSION IS ASKED BESIDE ONE PAYMENT ALONE
+  (`standing_asked`). The wallet's list cannot ask for one, and one that
+  was asked for is not dropped unsaid: a transaction of more than one
+  payment in which a payment asks for a standing permission is refused
+  whole, before the wallet is asked anything and before a transaction is
+  opened, in words that name that payment's token ("the payment of token
+  2 cannot ask for a standing permission: it is one of 2 payments asked
+  of the wallet together, and a standing permission is asked beside one
+  payment alone"). Refused, not made impossible by type: the word is the
+  payment step's own (`Step::Pay`), which stays as it is. `through_wallet`
+  takes its one answer from that function and reads no step's word
+  again. No intent makes such a transaction today: a deposit is one
+  payment, and a market's payments ask for none.
 - THE TRANSACTION'S ORDER. The plugin's actions that stand before a
   transfer (each token's `ex.open`: the row the transfer pays into; the
   chain refuses a transfer into a row that is not open, `NotOpen`) are
@@ -1512,6 +1525,12 @@ byte what it was).
     (The wallet's own bound is read from its declared `Payment` through
     the library in both: a line of that many bytes unpacks, one more
     does not.)
+  - `a_standing_permission_asked_among_several_payments_is_refused_naming_its_token`
+    (on `standing_asked`; no person is in it): red when the check is
+    taken out; when a list is refused whether or not a payment of it
+    asks; when one payment's standing permission is not asked; when the
+    refusal names another payment's token. That `through_wallet` uses
+    the answer: `a_deposit_is_one_transaction_...`, red when it does not.
 - NOT TESTED, NOT RUN: a node and a browser. The wallet's own page for a
   list, and whether Home still offers to block after one question, are
   not seen here. `ui/e2e/ex-walk.mjs` still expects the two pages of
@@ -1520,7 +1539,9 @@ byte what it was).
   The chain tests under psitest (`tests/src/join`), which play the same
   wallet, were not run with this. The memo's bound is held on
   `payment_line` alone: no intent of this plugin can give a memo of its
-  own. What the played wallet does not reproduce of a line: the real
+  own. The standing rule's refusal is held on `standing_asked` alone: no
+  intent can make a transaction that meets it, so no test sees
+  `through_wallet` give that refusal as a receipt. What the played wallet does not reproduce of a line: the real
   one's refusals, in its words, of an amount that is not one of the
   token's (`units_of`) and of a memo (`memo`). The played one takes any
   memo that unpacks, and stops the test at an amount that is not written

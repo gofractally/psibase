@@ -1058,6 +1058,32 @@ fn a_payments_amount_text_over_the_wallets_bound_is_the_exchanges_own_refusal_na
     }
 }
 
+/// A STANDING PERMISSION IS ASKED BESIDE ONE PAYMENT ALONE. The wallet's list cannot ask for one, and one that
+/// was asked for is not dropped unsaid: a transaction of several payments in which one asks is refused in the
+/// plugin's own words, which name that payment's token. (No intent makes such a transaction today: a deposit
+/// is one payment, and a market's payments ask for none. So the rule is held on the function the plugin
+/// takes its one answer from before it asks the wallet anything or opens a transaction; that the answer is
+/// the one used is the deposit's test above, whose third deposit asks.)
+#[test]
+fn a_standing_permission_asked_among_several_payments_is_refused_naming_its_token() {
+    use ex_client_plugin::standing_asked;
+    // One payment: asked beside it where the payment says so, and not otherwise.
+    assert_eq!(
+        (
+            standing_asked(&[(BASE, true)]),
+            standing_asked(&[(BASE, false)])
+        ),
+        (Ok(true), Ok(false))
+    );
+    // Several, of which none asks: none is asked.
+    assert_eq!(standing_asked(&[(BASE, false), (QUOTE, false)]), Ok(false));
+    // Several, of which one asks: refused whole, naming the token of the payment that asks.
+    assert_eq!(
+        standing_asked(&[(BASE, false), (QUOTE, true)]),
+        Err("the payment of token 2 cannot ask for a standing permission: it is one of 2 payments asked of the wallet together, and a standing permission is asked beside one payment alone".to_string())
+    );
+}
+
 /// THE LIST IS READ WHEN A VIEW OPENS IT (a navigation), once for each: a token the person got since an earlier
 /// view read it is in the next view's list. It is not read at a block, nor by anything that is not the person's.
 #[test]

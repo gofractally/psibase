@@ -2513,9 +2513,9 @@ enum Step {
         from: wallet::Address,
         to: wallet::Address,
         memo: &'static str,
-        /// Asked beside the payment where it is its transaction's ONE
-        /// payment. A list cannot ask for one (the wallet's rule), and no
-        /// list of this plugin's does.
+        /// A standing permission is asked beside the payment. Only where
+        /// it is its transaction's ONE payment: one of several that asks
+        /// has the whole transaction refused ([`standing_asked`]).
         standing: bool,
     },
 }
@@ -2568,6 +2568,29 @@ pub fn payment_line(
     })
 }
 
+/// WHETHER A STANDING PERMISSION IS ASKED BESIDE A TRANSACTION'S PAYMENT.
+/// `payments`: each payment's token and whether it asks for one, in the
+/// steps' order.
+///
+/// A STANDING PERMISSION IS ASKED BESIDE ONE PAYMENT ALONE. The wallet's
+/// list of payments cannot ask for one (its rule), and a permission that
+/// was asked for is not dropped unsaid: where one of several payments
+/// asks, the whole is refused, in words that name that payment's token.
+/// This is settled before the wallet is asked anything and before a
+/// transaction is opened.
+pub fn standing_asked(payments: &[(u32, bool)]) -> std::result::Result<bool, String> {
+    match payments {
+        [(_, standing)] => Ok(*standing),
+        several => match several.iter().find(|(_, standing)| *standing) {
+            Some((token, _)) => Err(format!(
+                "the payment of token {token} cannot ask for a standing permission: it is one of {} payments asked of the wallet together, and a standing permission is asked beside one payment alone",
+                several.len()
+            )),
+            None => Ok(false),
+        },
+    }
+}
+
 /// A deposit into the person's exchange balance: `ex.open(token)`, then
 /// their own transfer from their balance (a suggestion; the wallet's page
 /// has the person choose).
@@ -2595,7 +2618,8 @@ fn pays_in(token: u32, amount: u64, user: &str, standing: bool) -> [Step; 2] {
 /// the steps' own order, with `request_payments`: one question to the
 /// person for all of them, one answer, and the wallet adds every transfer
 /// in one call or none. There is no other way: a list is never asked a
-/// payment at a time.
+/// payment at a time, and one whose payment asks for a standing
+/// permission is refused ([`standing_asked`]), never asked without it.
 ///
 /// So the transaction is, in this order: the plugin's actions that stand
 /// before a transfer (each token's `open`: the row a transfer pays into),
@@ -2605,12 +2629,25 @@ fn pays_in(token: u32, amount: u64, user: &str, standing: bool) -> [Step; 2] {
 /// A payment the person declines, or the wallet refuses, ends it: nothing
 /// was sent, and nothing of it is.
 async fn through_wallet(steps: Vec<Step>) -> Result<Receipt> {
+    // Whether a standing permission is asked beside the payment: settled first, before the wallet is asked
+    // anything. (This is the ONE place the answer comes from: a step's own word is not read again.)
+    let asks: Vec<(u32, bool)> = steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Pay {
+                token, standing, ..
+            } => Some((*token, *standing)),
+            Step::Act(_) => None,
+        })
+        .collect();
+    let standing = match standing_asked(&asks) {
+        Ok(standing) => standing,
+        Err(why) => return Ok(Receipt::refused(why)),
+    };
     // (How each token writes an amount is asked before anything is opened.)
     let mut places = BTreeMap::new();
-    for step in &steps {
-        if let Step::Pay { token, .. } = step {
-            places.insert(*token, token_meta(*token).await?.precision);
-        }
+    for (token, _) in &asks {
+        places.insert(*token, token_meta(*token).await?.precision);
     }
     // The lines the wallet is asked with, each held to a line's bounds before anything is opened; and the
     // plugin's own actions before the last of them, and after it.
@@ -2626,9 +2663,9 @@ async fn through_wallet(steps: Vec<Step>) -> Result<Receipt> {
                 from,
                 to,
                 memo,
-                standing,
+                standing: _,
             } => match payment_line(token, amount, places[&token], from, to, memo) {
-                Ok(line) => lines.push((line, standing)),
+                Ok(line) => lines.push(line),
                 Err(why) => return Ok(Receipt::refused(why)),
             },
         }
@@ -2639,8 +2676,8 @@ async fn through_wallet(steps: Vec<Step>) -> Result<Receipt> {
         tx.add(method, data).await?;
     }
     let back = "/".to_string();
-    let allowed = match <[(wallet::Payment, bool); 1]>::try_from(lines) {
-        Ok([(line, standing)]) => {
+    let allowed = match <[wallet::Payment; 1]>::try_from(lines) {
+        Ok([line]) => {
             let limits = standing.then(|| wallet::Limits {
                 each: line.amount.clone(),
                 total: line.amount.clone(),
@@ -2660,7 +2697,6 @@ async fn through_wallet(steps: Vec<Step>) -> Result<Receipt> {
                 .await
         }
         Err(lines) => {
-            let lines = lines.into_iter().map(|(line, _)| line).collect();
             tokens_plugin()
                 .request_payments(tx.handle(), lines, back)
                 .await
