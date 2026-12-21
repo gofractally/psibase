@@ -3,20 +3,26 @@
 //! The app's whole client side, the same bytes under any client.
 //!
 //! - [`answers`]: the one module of query text and answer parsing.
+//! - [`badge`]: what waits for the person, for the app's icon: the count and the notices.
 //! - [`store`]: the sealed tables on the device.
 //! - [`engine`]: memory, the receive and send pipelines, the work owed the chain.
 //! - [`carrier`]: which carrier takes a sealed message: the direct channels, or the chain's mailbox.
 //! - [`direct`]: the direct carrier: introductions, the verified data channels, what goes over them.
 //! - [`own`]: what two devices of one account hold, so that each asks the other for what it lacks.
+//! - [`query`]: the live schema, answered from what the engine holds in memory.
+//! - [`live`]: when an open live query is answered again.
 //! - Here: the interface's methods. Only this app's own view is answered, but for `card`.
 
 pub use chat_client_api as api;
 
 pub mod answers;
+pub mod badge;
 pub mod carrier;
 pub mod direct;
 pub mod engine;
+pub mod live;
 pub mod own;
+pub mod query;
 pub mod rand;
 pub mod store;
 
@@ -119,10 +125,12 @@ fn not_built<T>() -> Result<T> {
     Err(Error::new(api::NOT_BUILT))
 }
 
-async fn status_now() -> Result<api::Status> {
-    let user = host::user();
-    let mut status = with(|core| api::Status {
-        user: user.clone(),
+/// The status as memory has it (the device's id only where the seed is
+/// open). An account that signed in over another's seed is as on a device
+/// where none was opened: that seed was dropped at its sign-in.
+pub(crate) fn status_of(core: &engine::Core, user: &str) -> api::Status {
+    api::Status {
+        user: user.to_string(),
         unlocked: core.identity.is_some(),
         published: core.published(),
         mismatch: core.mismatch(),
@@ -134,7 +142,12 @@ async fn status_now() -> Result<api::Status> {
         },
         introducer: direct::introducer().to_string(),
         pending: core.pending(),
-    });
+    }
+}
+
+async fn status_now() -> Result<api::Status> {
+    let user = host::user();
+    let mut status = with(|core| status_of(core, &user));
     if !status.unlocked && !user.is_empty() {
         // The device's id is kept from the first unlock on.
         status.device = pcp::Table::<store::Device>::new()
@@ -168,10 +181,24 @@ fn kind_word(kind: u8) -> &'static str {
     }
 }
 
-fn message_line(msg: Msg, at_ms: u64, me: Account, request: bool) -> api::MessageLine {
+/// HOW AN ANSWER SAYS AN ACCOUNT. A LIVE ANSWER says it by its NAME, from
+/// the names every plugin keeps
+/// (`psibase_client_plugin::names::kept::written`): its bytes go to the
+/// view as they are, and nobody after the plugin spells an account. THE
+/// ANSWER OF A CALL says it as it always did, by the text of its number
+/// ([`engine::name`]): the host spells those.
+pub(crate) type Words = fn(Account) -> String;
+
+pub(crate) fn message_line(
+    msg: Msg,
+    at_ms: u64,
+    me: Account,
+    request: bool,
+    say: Words,
+) -> api::MessageLine {
     api::MessageLine {
         id: hex(&msg.id),
-        from: name(msg.from),
+        from: say(msg.from),
         mine: msg.from == me,
         // (The time it stands at: never one that has not come yet.)
         sent_ms: at_ms,
@@ -184,7 +211,7 @@ fn message_line(msg: Msg, at_ms: u64, me: Account, request: bool) -> api::Messag
             .into_iter()
             .map(|r| api::Reaction {
                 emoji: r.emoji,
-                by: r.by.into_iter().map(name).collect(),
+                by: r.by.into_iter().map(say).collect(),
             })
             .collect(),
         // Nothing of a request's attachments is shown before it is accepted.
@@ -207,25 +234,31 @@ fn message_line(msg: Msg, at_ms: u64, me: Account, request: bool) -> api::Messag
     }
 }
 
-/// A conversation's title: a group's name, the other account's name, or,
-/// for the conversation of the user with itself, "Notes to self".
-fn title_of(me: Account, row: &ConvRow) -> String {
-    if !row.group && row.peer == me {
+/// A conversation's title: a group's name, which somebody GAVE it and
+/// its row holds; for the conversation of the user with itself, "Notes to
+/// self"; and for any other conversation of two THE OTHER ACCOUNT, said
+/// when the answer is made (`say`) and never from the row: a row's `title`
+/// is a group's. (A row an earlier plugin wrote holds the text of the
+/// other account's number there. It is not read.)
+pub(crate) fn title_of(me: Account, row: &ConvRow, say: Words) -> String {
+    if row.group {
+        row.title.clone()
+    } else if row.peer == me {
         api::NOTES_TITLE.to_string()
     } else {
-        row.title.clone()
+        say(row.peer)
     }
 }
 
-fn conv_line(core: &engine::Core, row: &ConvRow) -> api::ConvLine {
+pub(crate) fn conv_line(core: &engine::Core, row: &ConvRow, say: Words) -> api::ConvLine {
     api::ConvLine {
         conv: hex(&row.id),
         group: row.group,
-        peer: (!row.group).then(|| name(row.peer)),
-        title: title_of(core.me, row),
+        peer: (!row.group).then(|| say(row.peer)),
+        title: title_of(core.me, row, say),
         last_text: row.last_text.clone(),
         last_at_ms: row.last_at_ms,
-        last_from: (row.last_from != 0).then(|| name(row.last_from)),
+        last_from: (row.last_from != 0).then(|| say(row.last_from)),
         unread: row.unread,
         request: row.request,
         safety_changed: row.safety,
@@ -346,6 +379,113 @@ fn recipients(id: &Id, row: &ConvRow) -> Result<Vec<Account>> {
     })
 }
 
+/// The accounts a conversation shows as its members: a group's members,
+/// or the other account of a conversation of two.
+fn members_of(core: &engine::Core, id: &Id, row: &ConvRow) -> Vec<Account> {
+    match core.groups.get(id).filter(|_| row.group) {
+        Some(group) => group.members().iter().copied().collect(),
+        None => vec![row.peer],
+    }
+}
+
+/// Who a conversation's messages go to, for a direct channel: nobody for a request.
+fn others_of(id: &Id, row: &ConvRow) -> Vec<Account> {
+    if row.request {
+        Vec::new()
+    } else {
+        recipients(id, row).unwrap_or_default()
+    }
+}
+
+/// A CONVERSATION IS OPENED (the call `conversation`, and the intent
+/// `opened`): the work that starts, and what Profiles says of its members.
+async fn open_conv(id: &Id, row: &ConvRow) -> BTreeMap<String, (String, String)> {
+    // What waits in it for the other account's first chat key is looked at again.
+    if engine::holds(id) {
+        if let Err(error) = engine::recheck_held().await {
+            pcp::log(&format!(
+                "chat: what is held was not looked at again: {error}"
+            ));
+        }
+    }
+    // A direct channel to the people in it is wanted (through the dock's introducer only: opening a
+    // conversation never costs a transaction).
+    if let Err(error) = direct::want(&others_of(id, row), false).await {
+        pcp::log(&format!("chat: no introduction was sent: {error}"));
+    }
+    // (Profiles is asked about an account by the text of its number, and what it says is held by that text.)
+    let members: Vec<String> = with(|core| members_of(core, id, row))
+        .into_iter()
+        .map(name)
+        .collect();
+    // (Opening a conversation raises no question of Profiles: the members have their names once it answered the list's read.)
+    profiles(&members, false).await
+}
+
+/// WHAT `conversation` ANSWERS, from what is held and from nothing else.
+/// `said`: an account's name and picture as Profiles says them, asked by
+/// the text of the account's number. `say`: how the answer says an account.
+pub(crate) fn conv_info(
+    conv: String,
+    id: &Id,
+    row: &ConvRow,
+    said: impl Fn(&str) -> (String, String),
+    say: Words,
+) -> api::ConvInfo {
+    let is_direct = direct::routable(&others_of(id, row));
+    let (user, picture, members, admin, draft, title) = with(|core| {
+        let draft = core
+            .state
+            .as_ref()
+            .and_then(|state| state.get(&state_key("draft", id)))
+            .map(|text| String::from_utf8_lossy(text).into_owned());
+        (
+            core.me,
+            picture_of(core, row),
+            members_of(core, id, row),
+            core.groups
+                .get(id)
+                .filter(|_| row.group)
+                .and_then(|group| group.admin())
+                .map(say),
+            draft.unwrap_or_default(),
+            title_of(core.me, row, say),
+        )
+    });
+    api::ConvInfo {
+        conv,
+        group: row.group,
+        title,
+        admin,
+        members: members
+            .into_iter()
+            .map(|account| {
+                let (name, avatar) = said(&engine::name(account));
+                let online = account != user && direct::online(account);
+                api::Member {
+                    account: say(account),
+                    name,
+                    nickname: String::new(),
+                    avatar,
+                    online,
+                }
+            })
+            .collect(),
+        request: row.request,
+        safety_changed: row.safety,
+        draft,
+        left: row.left,
+        picture,
+        direct: is_direct,
+    }
+}
+
+/// The conversation a text names, where there is one: by its key.
+pub(crate) fn held_conv(conv: &str) -> Option<(Id, ConvRow)> {
+    let id = id_of(conv).ok()?;
+    with(|core| core.convs.get(&id).cloned()).map(|row| (id, row))
+}
+
 fn accounts(names: &[String]) -> Result<Vec<Account>> {
     names.iter().map(|name| account(name)).collect()
 }
@@ -394,16 +534,25 @@ async fn profiles(accounts: &[String], first: bool) -> BTreeMap<String, (String,
         .profiles(ask)
         .await
     {
-        Ok(read) => with(|core| {
-            PROFILES_ANSWERED.set(true);
-            for profile in read {
-                core.names.insert(
-                    profile.account.clone(),
-                    (profile.display_name.clone(), profile.avatar.clone(), now),
-                );
-                known.insert(profile.account, (profile.display_name, profile.avatar));
+        Ok(read) => {
+            let mut another = false;
+            with(|core| {
+                PROFILES_ANSWERED.set(true);
+                for profile in read {
+                    let said = (profile.display_name, profile.avatar);
+                    let held = core.names.insert(
+                        profile.account.clone(),
+                        (said.0.clone(), said.1.clone(), now),
+                    );
+                    another |= held.is_none_or(|held| (held.0, held.1) != said);
+                    known.insert(profile.account, said);
+                }
+            });
+            // (What an open query shows of a member may be another now.)
+            if another {
+                live::say();
             }
-        }),
+        }
         Err(_) => with(|core| core.profiles_refused_at = pcp::now_ms().max(1)),
     }
     known
@@ -548,6 +697,10 @@ impl ApiHandler for Chat {
         if first {
             pcp::spawn(engine::follow());
         }
+        // (The account may be another now: what the plugin knows of this one is its badge.)
+        badge::look();
+        // (And what an open query says of it.)
+        live::say();
         Ok(())
     }
 
@@ -592,11 +745,40 @@ impl ApiHandler for Chat {
         Ok(card)
     }
 
+    async fn badge(&self) -> Result<pcp::badge::Badge> {
+        let _guard = lock().await;
+        let (of, value) = badge::now().await?;
+        // (To this app's own view, and only while `of` is the account signed in: the library refuses the rest.)
+        pcp::badge::answer(&of, value)
+    }
+
     // ---- identity ----
 
     async fn status(&self) -> Result<api::Status> {
         me()?;
         status_now().await
+    }
+
+    async fn live(&self, query: Vec<u8>) -> Result<pcp::live::Live> {
+        me()?;
+        live::serve(query).await
+    }
+
+    async fn opened(&self, conv: String) -> Result<()> {
+        me()?;
+        mine()?;
+        identity()?;
+        let (id, row) = conv_row(&conv)?;
+        open_conv(&id, &row).await;
+        // (And where the node sends no events, what came meanwhile is read now: the person acted.)
+        engine::refresh().await
+    }
+
+    async fn refresh(&self) -> Result<()> {
+        me()?;
+        mine()?;
+        identity()?;
+        engine::refresh().await
     }
 
     async fn make_seed_needed(&self) -> Result<bool> {
@@ -687,7 +869,7 @@ impl ApiHandler for Chat {
             let mut rows: Vec<&ConvRow> = core.convs.values().collect();
             rows.sort_by(|a, b| b.last_at_ms.cmp(&a.last_at_ms).then(a.id.cmp(&b.id)));
             rows.into_iter()
-                .map(|row| (hex(&row.id), conv_line(core, row)))
+                .map(|row| (hex(&row.id), conv_line(core, row, name)))
                 .collect::<Vec<_>>()
         });
         page_of(all, &page)
@@ -698,78 +880,14 @@ impl ApiHandler for Chat {
         mine()?;
         identity()?;
         let (id, row) = conv_row(&conv)?;
-        // THE CONVERSATION IS OPENED: what waits in it for the other account's first chat key is looked at again.
-        if engine::holds(&id) {
-            if let Err(error) = engine::recheck_held().await {
-                pcp::log(&format!(
-                    "chat: what is held was not looked at again: {error}"
-                ));
-            }
-        }
-        let picture = with(|core| picture_of(core, &row));
-        let user = with(|core| core.me);
-        // THE CONVERSATION IS OPENED: a direct channel to the people in it is wanted (through the dock's
-        // introducer only: opening a conversation never costs a transaction).
-        let others = if row.request {
-            Vec::new()
-        } else {
-            recipients(&id, &row).unwrap_or_default()
-        };
-        if let Err(error) = direct::want(&others, false).await {
-            pcp::log(&format!("chat: no introduction was sent: {error}"));
-        }
-        let is_direct = direct::routable(&others);
-        let (members, admin, draft, title) = with(|core| {
-            let group = core.groups.get(&id).filter(|_| row.group);
-            let members: Vec<String> = match group {
-                Some(group) => group
-                    .members()
-                    .iter()
-                    .map(|account| name(*account))
-                    .collect(),
-                None => vec![name(row.peer)],
-            };
-            let draft = core
-                .state
-                .as_ref()
-                .and_then(|state| state.get(&state_key("draft", &id)))
-                .map(|text| String::from_utf8_lossy(text).into_owned());
-            (
-                members,
-                group.and_then(|group| group.admin()).map(name),
-                draft.unwrap_or_default(),
-                title_of(core.me, &row),
-            )
-        });
-        // (Opening a conversation raises no question of Profiles: the members have their names once it answered the list's read.)
-        let said = profiles(&members, false).await;
-        Ok(api::ConvInfo {
+        let said = open_conv(&id, &row).await;
+        Ok(conv_info(
             conv,
-            group: row.group,
-            title,
-            admin,
-            members: members
-                .into_iter()
-                .map(|account| {
-                    let (name, avatar) = said.get(&account).cloned().unwrap_or_default();
-                    let online = engine::account(&account)
-                        .is_ok_and(|number| number != user && direct::online(number));
-                    api::Member {
-                        account,
-                        name,
-                        nickname: String::new(),
-                        avatar,
-                        online,
-                    }
-                })
-                .collect(),
-            request: row.request,
-            safety_changed: row.safety,
-            draft,
-            left: row.left,
-            picture,
-            direct: is_direct,
-        })
+            &id,
+            &row,
+            |account| said.get(account).cloned().unwrap_or_default(),
+            name,
+        ))
     }
 
     async fn messages(&self, conv: String, page: Page) -> Result<Connection<api::MessageLine>> {
@@ -817,7 +935,13 @@ impl ApiHandler for Chat {
                 .filter(|msg| !msg.deleted)
             {
                 edges.push(Edge {
-                    node: message_line(msg.clone(), engine::time_of(&id, msg), user, row.request),
+                    node: message_line(
+                        msg.clone(),
+                        engine::time_of(&id, msg),
+                        user,
+                        row.request,
+                        name,
+                    ),
                     cursor: seq.to_string(),
                 });
             }
@@ -1117,13 +1241,17 @@ impl ApiHandler for Chat {
         if text.is_empty() && !with(|core| core.flag(&key)) {
             return Ok(());
         }
-        engine::set_state(
+        let another = engine::set_state(
             &identity,
             &key,
             (!text.is_empty()).then_some(text.as_bytes()),
         )
-        .await
-        .map(|_| ())
+        .await?;
+        // (An open query that shows the conversation says its draft.)
+        if another {
+            live::say();
+        }
+        Ok(())
     }
 
     async fn retry(&self, conv: String, id: String) -> Result<()> {
@@ -1485,7 +1613,7 @@ impl ApiHandler for Chat {
     }
     async fn knocks(&self) -> Result<Vec<String>> {
         me()?;
-        Ok(engine::knocks_of_me())
+        Ok(engine::knocks_of_me(name))
     }
     async fn knocks_out(&self) -> Result<Vec<api::PeerOut>> {
         me()?;
@@ -1580,6 +1708,7 @@ async fn group_op(conv: String, what: What) -> Result<()> {
 }
 
 psibase_client_plugin::export! {
+    contract: 2,
     interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [store::Device, store::Pin, store::Conv, store::Ops, store::Chunk, store::Loc, store::Env, store::Attach, store::State, store::Held, store::Outbox, store::Meta, store::Pic],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
