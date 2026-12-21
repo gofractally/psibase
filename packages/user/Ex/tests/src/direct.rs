@@ -1092,6 +1092,132 @@ fn the_pool_does_not_pay_out_what_it_has_lent(chain: Chain) -> Result<(), Error>
 /// `ex`'s own words and not the token service's (the row is looked at
 /// where the loan is handed over, before the opening test). One of
 /// 100,000,000 is lent as before, and the row holds the 300,000,000 left.
+/// THE QUOTE OF A LIMIT ORDER THAT TRADES AT ONCE SAYS THE SURCHARGE THE
+/// ORDER THEN PAYS. The band is open; a bid 5% above the pool's price
+/// buys from the pool up to its limit and rests the remainder. The query
+/// service's quote is asked first, then the same order is sent, with
+/// nothing between (the quote answers from what the last block left, at
+/// the open block's time; the order is that block's first action). What
+/// the quote says is what the order's result, the market's surcharge pot
+/// (its row) and the order's `surchargeChanged` say was taken.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_quote_of_a_limit_order_says_the_surcharge_the_order_then_pays(
+    chain: Chain,
+) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    b.set_open(EX, 2).ok();
+    let (amount, limit) = (40_000_000u64, (840u64, 8u64));
+    let said = super::queries::ask(
+        &b.chain,
+        None,
+        &format!(
+            "{{ public {{ quote(order: {{ market: {market}, side: BUY, amount: {amount}, limit: {{ quote: {}, base: {} }}, kind: STANDARD }}) {{ base quote fee surcharge rests refused }} }} }}",
+            limit.0, limit.1
+        ),
+    )
+    .unwrap();
+    let q = &said["public"]["quote"];
+    assert!(q["refused"].is_null(), "{q}");
+    let quoted = ["base", "quote", "fee", "surcharge", "rests"].map(|f| q[f].as_u64().unwrap());
+    assert!(
+        quoted[0] > 0 && quoted[3] > 0 && quoted[4] > 0,
+        "it trades at once, with a surcharge, and the remainder rests: {q}"
+    );
+    let pots = b.pots(market);
+    let done = b.place_limit(
+        bob,
+        OrderInput {
+            market,
+            mode: 0,
+            side: 0,
+            amount,
+            limit: ratio(limit.0, limit.1),
+            kind: 0,
+        },
+    );
+    assert_eq!(done.refused, None);
+    // The trade, its fee and what rests: the order's own result.
+    assert_eq!(
+        [quoted[0], quoted[1], quoted[2], quoted[4]],
+        ["base", "quote", "fee", "rested"].map(|f| done.u64(f)),
+        "the quote and the order's result (base, quote, fee, what rests): {q}"
+    );
+    // The surcharge: what the pot's row of the token paid grew by (a bid pays quote).
+    let after = b.pots(market);
+    assert_eq!(
+        (after.0 - pots.0, after.1 - pots.1),
+        (0, quoted[3]),
+        "the surcharge the quote says is not what the market's pot took: {q}"
+    );
+    // And the order's own event says the pots as they lie.
+    let event = done
+        .more
+        .iter()
+        .find(|e| e["name"] == "surchargeChanged")
+        .expect("the order's surchargeChanged");
+    assert_eq!(
+        event["fields"],
+        serde_json::json!([market, after.0.to_string(), after.1.to_string()]),
+        "the event's pots are not the row's"
+    );
+    Ok(())
+}
+
+/// THE QUOTE OF A MARGIN-MODE ORDER (issue 3011). The query service's
+/// quote has no person: of an order in margin mode it says the trade
+/// itself, the figures it says of the same order in spot mode, and it is
+/// not refused where margin is open. Where margin is not open it is
+/// refused "margin not open", as the action is.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_quote_of_a_margin_mode_order_is_the_trade_itself_where_margin_is_open(
+    chain: Chain,
+) -> Result<(), Error> {
+    let (mut b, alice, _bob, base, quote) = world(chain);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    // (a market order; a limit order that trades at once and rests the remainder)
+    let orders = [
+        "side: BUY, amount: 40000000, limit: { quote: 1000, base: 1 }, kind: STANDARD }, atLeast: 0",
+        "side: SELL, amount: 40000000, limit: { quote: 1, base: 1000 }, kind: STANDARD }, atLeast: 0",
+        "side: BUY, amount: 40000000, limit: { quote: 840, base: 8 }, kind: STANDARD }",
+    ];
+    let ask = |b: &Bench, mode: &str, order: &str| {
+        let said = super::queries::ask(
+            &b.chain,
+            None,
+            &format!(
+                "{{ public {{ quote(order: {{ market: {market}, mode: {mode}, {order}) {{ base quote fee surcharge atMost levels rests returned restsAt {{ m x }} refused }} }} }}"
+            ),
+        )
+        .unwrap();
+        said["public"]["quote"].clone()
+    };
+    // MARGIN NOT OPEN: refused in the action's words.
+    for order in orders {
+        let q = ask(&b, "MARGIN", order);
+        assert_eq!(q["refused"], "margin not open", "{order}: {q}");
+    }
+    // MARGIN OPEN (and the band, so a surcharge is in the figures).
+    assert_eq!(b.set_open(EX, 3).refused, None);
+    for order in orders {
+        let (margin, spot) = (ask(&b, "MARGIN", order), ask(&b, "SPOT", order));
+        assert!(margin["refused"].is_null(), "{order}: {margin}");
+        assert!(
+            spot["refused"].is_null() && spot["base"].as_u64().unwrap() > 0,
+            "the spot quote trades: {order}: {spot}"
+        );
+        assert_eq!(
+            margin, spot,
+            "{order}: the margin-mode quote is not the trade the spot quote says"
+        );
+    }
+    Ok(())
+}
+
 #[psibase::test_case(packages("Tokens", "Ex"))]
 fn the_pool_does_not_lend_what_its_row_does_not_hold(chain: Chain) -> Result<(), Error> {
     let (mut b, alice, bob, base, quote) = world(chain);
