@@ -83,21 +83,27 @@ const PANEL = id("huddle"), ON = id("huddle-on"), MINI = id("huddle-mini"); // p
 const PLUMBING = /\b(webrtc|peers?|mesh|relay(ed|s|ing)?|ice|sdp|fingerprints?|plug-?ins?|nodes?)\b/i;
 
 // ------------------------------------------------------------------ in the page
-/** Stands where the browser would be asked for a device, a permission or a connection: each asking is written down, and none is answered. */
+/**
+ * Stands where the browser would be asked for a device, a permission or a connection: each asking is written down,
+ * and none is answered. (Put on the PROTOTYPES: what is put on the browser's own objects themselves does not stay
+ * in every engine, and a stand-in that is gone would see nothing. `__stands` says that it is still there.)
+ */
 const NOTHING_REAL = () => {
-    window.__asked = [];
-    const refused = (what) => () => (window.__asked.push(what), Promise.reject(new DOMException("the walk has nothing real", "NotAllowedError")));
-    const devices = navigator.mediaDevices ?? {};
-    for (const name of ["getUserMedia", "getDisplayMedia", "enumerateDevices"]) Object.defineProperty(devices, name, { configurable: true, value: refused(name) });
-    if (!navigator.mediaDevices) Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: devices });
+    const asked = (window.__asked = []);
+    const refused = (what) => () => (asked.push(what), Promise.reject(new DOMException("the walk has nothing real", "NotAllowedError")));
+    const devices = { getUserMedia: refused("getUserMedia"), getDisplayMedia: refused("getDisplayMedia"), enumerateDevices: refused("enumerateDevices"), addEventListener() {}, removeEventListener() {} };
+    Object.defineProperty(Navigator.prototype, "mediaDevices", { configurable: true, get: () => devices });
     for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection"]) {
         const Real = window[name];
-        if (Real) window[name] = new Proxy(Real, { construct: (target, args) => (window.__asked.push(name), new target(...args)) });
+        if (Real) window[name] = new Proxy(Real, { construct: (target, args) => (asked.push(name), new target(...args)) });
     }
-    if (navigator.permissions?.query) {
-        const query = navigator.permissions.query.bind(navigator.permissions);
-        navigator.permissions.query = (of) => (window.__asked.push(`permissions.query ${of?.name}`), query(of));
-    }
+    const query = window.Permissions?.prototype.query;
+    if (query)
+        window.Permissions.prototype.query = function (of) {
+            asked.push(`permissions.query ${of?.name}`);
+            return query.call(this, of);
+        };
+    window.__stands = () => navigator.mediaDevices === devices;
 };
 
 /** WHAT IS DRAWN OF A HUDDLE, read in one go. */
@@ -203,7 +209,7 @@ const FACTS = () => {
         rows,
         // (A line ends with its time of day.)
         last: last ? { kind: last.dataset.kind ?? "", words: said(last).replace(/ \d\d:\d\d$/, "") } : null,
-        asked: window.__asked ?? ["(the walk's own script did not run in this page)"],
+        asked: window.__stands?.() ? window.__asked : ["(the walk's own script does not stand where the browser would be asked)"],
     };
 };
 
@@ -288,7 +294,8 @@ const SURVEY = ({ plumbing, narrow, dark }) => {
     const WHOLE = [".ctl-word", id("huddle-said"), `${id("huddle")} .badge`, `${id("huddle-on")} .badge`, id("huddle-count"), `${id("huddle-why")} > span`, id("huddle-mini-said"), ".huddle-head", id("huddle-join"), id("huddle-decline"), id("huddle-leave"), id("huddle-settings"), id("row-huddle-count"), `${id("huddle-details")} > summary`, ".huddle-mini-title"]; // prettier-ignore
     for (const el of all(WHOLE.join(", ")).filter(drawn)) {
         const b = rect(el);
-        if (getComputedStyle(el).overflowX !== "visible" && el.scrollWidth > el.clientWidth + 1) faults.cut.push(`${name(el)} holds more than it shows`);
+        // (Wider than its own box: cut where the box hides what is over, and lying over its neighbour where it does not.)
+        if (el.scrollWidth > el.clientWidth + 1) faults.cut.push(`${name(el)} holds more than its box shows (${el.scrollWidth} px in ${el.clientWidth})`);
         for (let e = el.parentElement; e && e !== document.body; e = e.parentElement) {
             const style = getComputedStyle(e);
             if ((style.overflowX !== "visible" || style.overflowY !== "visible") && !inside(b, rect(e))) {
