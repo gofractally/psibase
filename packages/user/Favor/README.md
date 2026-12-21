@@ -609,8 +609,14 @@ secret is therefore erased by two things only:
 - this account's own `revoke_request` of it, when that is applied;
 - a chain answer's own time being past the kept expiry, whether or not the
   chain lists the request: after that time it can be neither made nor used.
-  `requests` asks for `settings`' `serverTime` in the same query as the
-  list, and looks at every kept secret, not only the listed ones.
+  Whatever reads the requests from the node asks for `settings`'
+  `serverTime` in the same query as the list, and looks at every kept
+  secret, not only the listed ones: the call `requests`, and the plugin's
+  picture each time it reads its requests (which is what a live query's
+  `requests` is answered from: when a query first selects them, and when
+  they may have missed a change). While the chain's events are followed
+  the picture does not read again as time passes, so a secret that ran out
+  meanwhile goes at the next such read.
 
 NEVER THE DEVICE'S CLOCK, and never that the request is not listed. A used
 request's secret opens nothing and stays on the device until its expiry.

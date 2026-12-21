@@ -77,8 +77,11 @@ struct Plugin;
 /// - this account's own withdrawal of the request, when it is applied
 ///   (`revoke_request`);
 /// - a chain answer's own time being past `expires_at`, whether or not the
-///   chain lists the request ([`run_out`], in `requests`): after that time
-///   the request can be neither made nor used.
+///   chain lists the request ([`run_out`]): after that time the request
+///   can be neither made nor used. The time is that of the answer the
+///   requests are read from, asked for in the same query: by the call
+///   `requests`, and by the picture wherever it reads its requests from
+///   the node (`picture`), which is what a live query is answered from.
 ///
 /// Never the device's clock, and never that the request is not listed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]

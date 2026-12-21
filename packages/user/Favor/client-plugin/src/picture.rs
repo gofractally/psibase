@@ -9,7 +9,10 @@
 //! newest part of its history. An account is held by its NUMBER, a unit
 //! by its code, an amount as a whole number, a request by its 32 bytes.
 //! The chain's time is not held: it changes with every block and no event
-//! says it.
+//! says it. It is ASKED FOR WITH THE REQUESTS, in the same query, each
+//! time they are read from the node, and used once: the secrets this
+//! device keeps of requests that have run out by it are erased
+//! (`crate::Kept`). The device's clock is never asked.
 //!
 //! HOW IT LEARNS OF A CHANGE.
 //! - A part is READ from the node when a query first selects it, whole
@@ -361,17 +364,30 @@ async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result
     let page = |first: usize| pcp::Page::first(first as u32);
     if !parts.is_empty() {
         // The first page of every part, in one request: of one block.
+        // The requests are asked for WITH THE CHAIN'S OWN TIME at that
+        // block (`settings`' `serverTime`, in the one `settings` field
+        // the query has).
+        let with_time = parts.contains(&Part::Requests);
         let mut fields = Vec::new();
         for part in parts {
-            fields.push(match part {
-                Part::Ties => answers::people(&page(ROWS)),
-                Part::Settings => "settings { requestOnly routingReady }".to_string(),
-                Part::Requests => answers::requests(&page(ROWS)),
-                Part::History => answers::history(&page(ROWS)),
-            });
+            match part {
+                Part::Ties => fields.push(answers::people(&page(ROWS))),
+                Part::Settings if with_time => {}
+                Part::Settings => fields.push("settings { requestOnly routingReady }".to_string()),
+                Part::Requests => fields.push(answers::requests_at_the_chains_time(&page(ROWS))),
+                Part::History => fields.push(answers::history(&page(ROWS))),
+            }
         }
         let (data, block) = ask(fields.join(" ")).await?;
         note(block);
+        if with_time {
+            // A secret that opens nothing any more is not kept: by the
+            // time of the answer the requests are read from, whether or
+            // not the chain lists the request, and by nothing else (see
+            // `crate::Kept`). Before anything of this answer is held: a
+            // read whose erasing failed is made again.
+            crate::forget_run_out(answers::the_settings(&data)?.server_time).await?;
+        }
         for part in parts {
             match part {
                 Part::Ties => {
