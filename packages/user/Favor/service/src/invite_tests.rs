@@ -1905,11 +1905,11 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
     );
     assert_eq!(
         ask(&as_newcomer, history)["history"]["nodes"],
-        json!([{"kind": "INVITE_SHOWN_TO_YOU", "unit": 1002, "peer": "dantheman", "amount": FAVOR_200, "from": null, "to": "dantheman", "received": 0, "sent": FAVOR_200, "earned": 0, "memo": INVITE_MEMO}])
+        json!([{"kind": 6, "unit": 1002, "peer": "dantheman", "amount": FAVOR_200, "from": null, "to": "dantheman", "received": 0, "sent": FAVOR_200, "earned": 0, "memo": ""}])
     );
     assert_eq!(
         ask(&as_inviter, history)["history"]["nodes"],
-        json!([{"kind": "INVITE_SHOWN_BY_YOU", "unit": 1002, "peer": "newcomer", "amount": FAVOR_200, "from": "newcomer", "to": null, "received": FAVOR_200, "sent": 0, "earned": 0, "memo": INVITE_MEMO}])
+        json!([{"kind": 7, "unit": 1002, "peer": "newcomer", "amount": FAVOR_200, "from": "newcomer", "to": null, "received": FAVOR_200, "sent": 0, "earned": 0, "memo": ""}])
     );
     // Nobody, and a third account, are told nothing of it.
     let nobody = ask_as(&w.chain, "", &[], &people);
@@ -1980,13 +1980,9 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
             psio::pssz::BoundedString(memo.to_string()),
         )
     };
-    // (d) The invite's own note is reserved.
-    w.refused(
-        vec![pay(INVITE_MEMO)],
-        &[],
-        "This note is reserved for an invite's favor",
-    );
-    let trace = w.push(vec![pay("thank you for dinner")], &[]);
+    // (d) No note is reserved: the words an invite's favor once carried
+    // as its note are an ordinary note, and make an ordinary entry.
+    let trace = w.push(vec![pay("Invite: fuel and welcome gift")], &[]);
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
     assert_eq!(
         w.favor(newcomer, INVITER),
@@ -2002,33 +1998,17 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
         json!([tie("dantheman", [0, 200, 200, 200, 400, 0])])
     );
     // Both histories: the invite's entry, then the favor that flowed back.
-    let kinds = |login: &str| -> Vec<(String, u64)> {
+    // (A kind is its number: 6 and 7 the invite's two, 1 and 2 a favor's.)
+    let kinds = |login: &str| -> Vec<(u64, u64)> {
         ask(login, history)["history"]["nodes"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|n| {
-                (
-                    n["kind"].as_str().unwrap().to_string(),
-                    n["amount"].as_u64().unwrap(),
-                )
-            })
+            .map(|n| (n["kind"].as_u64().unwrap(), n["amount"].as_u64().unwrap()))
             .collect()
     };
-    assert_eq!(
-        kinds(&as_inviter),
-        [
-            ("INVITE_SHOWN_BY_YOU".to_string(), FAVOR_200),
-            ("SHOWN_TO_YOU".to_string(), 2 * FAVOR_200)
-        ]
-    );
-    assert_eq!(
-        kinds(&as_newcomer),
-        [
-            ("INVITE_SHOWN_TO_YOU".to_string(), FAVOR_200),
-            ("SHOWN_BY_YOU".to_string(), 2 * FAVOR_200)
-        ]
-    );
+    assert_eq!(kinds(&as_inviter), [(7, FAVOR_200), (1, 2 * FAVOR_200)]);
+    assert_eq!(kinds(&as_newcomer), [(6, FAVOR_200), (2, 2 * FAVOR_200)]);
     Ok(())
 }
 

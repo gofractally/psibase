@@ -102,24 +102,26 @@ pub struct Tie {
     pub their_forwarding: bool,
 }
 
-/// The kinds of a history entry (`Entry::kind`).
+/// The kinds of a history entry (`Entry::kind`): the numbers of
+/// `favor_core::entry::Kind`, which the service stores.
 pub mod kind {
-    /// You recorded a favor `peer` showed you.
-    pub const SHOWN_TO_YOU: &str = "SHOWN_TO_YOU";
-    /// `peer` recorded a favor you showed them.
-    pub const SHOWN_BY_YOU: &str = "SHOWN_BY_YOU";
-    /// A favor between two others went by way of you (`from`, `to`).
-    pub const PASSED_ON: &str = "PASSED_ON";
-    /// You recorded that `peer` returned a favor.
-    pub const RETURN_RECORDED: &str = "RETURN_RECORDED";
-    /// `peer` recorded that you returned a favor.
-    pub const RETURNED: &str = "RETURNED";
-    /// Your inviter's favor: the fuel and the welcome gift your account began with.
-    pub const INVITE_SHOWN_TO_YOU: &str = "INVITE_SHOWN_TO_YOU";
-    /// The favor you showed an account you invited.
-    pub const INVITE_SHOWN_BY_YOU: &str = "INVITE_SHOWN_BY_YOU";
+    use favor_core::entry::Kind;
     /// A kind this plugin's service does not name.
-    pub const OTHER: &str = "OTHER";
+    pub const OTHER: u8 = Kind::Other.number();
+    /// You recorded a favor `peer` showed you.
+    pub const SHOWN_TO_YOU: u8 = Kind::ShownToYou.number();
+    /// `peer` recorded a favor you showed them.
+    pub const SHOWN_BY_YOU: u8 = Kind::ShownByYou.number();
+    /// A favor between two others went by way of you (`from`, `to`).
+    pub const PASSED_ON: u8 = Kind::PassedOn.number();
+    /// You recorded that `peer` returned a favor.
+    pub const RETURN_RECORDED: u8 = Kind::ReturnRecorded.number();
+    /// `peer` recorded that you returned a favor.
+    pub const RETURNED: u8 = Kind::Returned.number();
+    /// Your inviter's favor: the fuel and the welcome gift your account began with.
+    pub const INVITE_SHOWN_TO_YOU: u8 = Kind::InviteShownToYou.number();
+    /// The favor you showed an account you invited.
+    pub const INVITE_SHOWN_BY_YOU: u8 = Kind::InviteShownByYou.number();
 }
 
 /// Something that was recorded for you.
@@ -127,17 +129,22 @@ pub mod kind {
 pub struct Entry {
     /// Its number, as digits: the same for everybody one record is about.
     pub id: String,
-    /// One of [`kind`].
-    pub kind: String,
+    /// One of [`kind`], a number: 1 you recorded a favor `peer` showed
+    /// you, 2 `peer` recorded a favor you showed them, 3 a favor between
+    /// two others went by way of you, 4 you recorded that `peer` returned
+    /// a favor, 5 `peer` recorded that you returned one, 6 your inviter's
+    /// favor, 7 the favor you showed an account you invited, 0 a kind
+    /// this plugin's service does not name.
+    pub kind: u8,
     /// The unit's code.
     pub unit: u16,
-    /// The one other person it is about; empty for `PASSED_ON`.
+    /// The one other person it is about; empty for a favor passed on.
     pub peer: String,
     /// The favor's size: what was shown, passed on or returned. In the
     /// unit's smallest steps, as every amount of the record is.
     pub amount: u64,
     /// Who it reached you from, and who it went on to from you; empty
-    /// where there is none. Both are set for `PASSED_ON`.
+    /// where there is none. Both are set for a favor passed on.
     pub from: String,
     pub to: String,
     /// What reached you, and what went on from you.
@@ -145,7 +152,7 @@ pub struct Entry {
     pub sent: u64,
     /// What you kept of a favor you passed on; 0 otherwise.
     pub earned: u64,
-    /// The note; a favor passed on has none.
+    /// The note; a favor passed on has none, and neither has an invite's.
     pub memo: String,
     /// When: seconds since 1970.
     pub time: u32,

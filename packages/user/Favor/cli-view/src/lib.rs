@@ -301,7 +301,7 @@ pub fn standing(tie: &api::Tie, units: &Units) -> String {
 /// A history entry, in a sentence.
 pub fn told(entry: &api::Entry, units: &Units) -> String {
     let (favor, peer) = (units.say(entry.amount, entry.unit), &entry.peer);
-    match entry.kind.as_str() {
+    match entry.kind {
         api::kind::SHOWN_TO_YOU => format!("@{peer} showed you a favor of {favor}"),
         api::kind::SHOWN_BY_YOU => format!("You showed @{peer} a favor of {favor}"),
         api::kind::PASSED_ON => format!("A favor of {favor} went by way of you, from @{} to @{}; you kept {}", entry.from, entry.to, units.figure(entry.earned, entry.unit)),
@@ -434,7 +434,7 @@ fn redraw() {
                     lines.push(Line::from(""));
                     lines.push(Line::styled(format!("  {:<6} {:<21} {}", "No.", "When", "What"), dim));
                     for entry in ui.entries.iter().skip(ui.scroll.min(ui.entries.len().saturating_sub(1))).take(room) {
-                        let note = if entry.memo.is_empty() || entry.kind.starts_with("INVITE_") { String::new() } else { format!("  “{}”", entry.memo) };
+                        let note = if entry.memo.is_empty() { String::new() } else { format!("  “{}”", entry.memo) };
                         lines.push(Line::from(format!("  {:<6} {:<21} {}{note}", entry.id, when(entry.time), told(entry, &ui.units))));
                     }
                     if ui.entries.is_empty() && ui.loaded {

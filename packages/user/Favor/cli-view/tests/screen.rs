@@ -404,10 +404,10 @@ fn tie(peer: &str, unit: u16, shown_to_you: u64, shown_by_you: u64) -> api::Tie 
     }
 }
 
-fn entry(id: u32, kind: &str, peer: &str, amount: u64, memo: &str) -> api::Entry {
+fn entry(id: u32, kind: u8, peer: &str, amount: u64, memo: &str) -> api::Entry {
     api::Entry {
         id: id.to_string(),
-        kind: kind.into(),
+        kind,
         unit: PSI,
         peer: peer.into(),
         amount,
@@ -456,13 +456,7 @@ fn world() -> World {
                 earned: P / 4,
                 ..entry(5, api::kind::PASSED_ON, "", 10 * P, "")
             },
-            entry(
-                1,
-                api::kind::INVITE_SHOWN_TO_YOU,
-                "dan",
-                200 * P,
-                "Invite: fuel and welcome gift",
-            ),
+            entry(1, api::kind::INVITE_SHOWN_TO_YOU, "dan", 200 * P, ""),
         ],
         settings: api::Settings {
             request_only: false,

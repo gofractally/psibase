@@ -3,11 +3,13 @@
 //!
 //! A favor is a non-binding accounting of good will or favors done; favors
 //! should balance out. The rows keep the names they were first written
-//! under (`Line`, its two limits and its signed balance; a receipt's
-//! `kind`); they are told in these words and in no others. Nothing here
-//! reads a table.
+//! under (`Line`, its two limits and its signed balance); a receipt's
+//! `kind` is the number of a `favor_core::entry::Kind`, written by the
+//! action that made it. They are told in these words and in no others.
+//! Nothing here reads a table, and nothing here reads a note.
 
-use favor::{capacity, Line, Receipt, INVITE_MEMO};
+use favor::{capacity, Line, Receipt};
+use favor_core::entry::Kind;
 use psibase::AccountNumber;
 
 /// A tie between you and a peer in one unit, in the unit's smallest steps.
@@ -71,46 +73,10 @@ pub fn figures(line: &Line, you: AccountNumber) -> Figures {
     }
 }
 
-/// The kinds of a history entry.
-pub mod kind {
-    /// You recorded a favor somebody showed you.
-    pub const SHOWN_TO_YOU: &str = "SHOWN_TO_YOU";
-    /// Somebody recorded a favor you showed them.
-    pub const SHOWN_BY_YOU: &str = "SHOWN_BY_YOU";
-    /// A favor between two others went by way of you.
-    pub const PASSED_ON: &str = "PASSED_ON";
-    /// You recorded that the peer returned a favor.
-    pub const RETURN_RECORDED: &str = "RETURN_RECORDED";
-    /// The peer recorded that you returned a favor.
-    pub const RETURNED: &str = "RETURNED";
-    /// Your inviter's favor: the fuel and the welcome gift your account began with.
-    pub const INVITE_SHOWN_TO_YOU: &str = "INVITE_SHOWN_TO_YOU";
-    /// The favor you showed an account you invited.
-    pub const INVITE_SHOWN_BY_YOU: &str = "INVITE_SHOWN_BY_YOU";
-    /// A row of a kind this code does not know (written by a later service).
-    pub const OTHER: &str = "OTHER";
-}
-
-/// The kind of a history entry, from what the receipt stores. An invite's
-/// favor is told apart by its note, which `pay` refuses: no other receipt
-/// of the kinds "sent" and "received" can carry it.
-pub fn entry_kind(stored: &str, memo: &str) -> &'static str {
-    match (stored, memo == INVITE_MEMO) {
-        ("sent", true) => kind::INVITE_SHOWN_TO_YOU,
-        ("received", true) => kind::INVITE_SHOWN_BY_YOU,
-        ("sent", false) => kind::SHOWN_TO_YOU,
-        ("received", false) => kind::SHOWN_BY_YOU,
-        ("routed", _) => kind::PASSED_ON,
-        ("repayment-recorded", _) => kind::RETURN_RECORDED,
-        ("repaid", _) => kind::RETURNED,
-        _ => kind::OTHER,
-    }
-}
-
 /// A history entry, in its unit's smallest steps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Told {
-    pub kind: &'static str,
+    pub kind: Kind,
     /// The one other person the entry is about; none for a favor passed
     /// on (it has two: `from` and `to`).
     pub peer: Option<AccountNumber>,
@@ -121,12 +87,14 @@ pub struct Told {
     pub earned: u64,
 }
 
+/// What the receipt says to its owner. Its kind is the one stored: the
+/// note has no part in it.
 pub fn told(receipt: &Receipt) -> Told {
-    let kind = entry_kind(&receipt.kind, &receipt.memo);
+    let kind = Kind::of_number(receipt.kind);
     let (peer, amount) = match kind {
-        kind::SHOWN_TO_YOU | kind::INVITE_SHOWN_TO_YOU => (receipt.outgoing, receipt.sent),
-        kind::PASSED_ON => (None, receipt.sent),
-        kind::OTHER => (
+        Kind::ShownToYou | Kind::InviteShownToYou => (receipt.outgoing, receipt.sent),
+        Kind::PassedOn => (None, receipt.sent),
+        Kind::Other => (
             receipt.incoming.or(receipt.outgoing),
             receipt.received.max(receipt.sent),
         ),
@@ -260,26 +228,8 @@ mod tests {
         assert_eq!((seen.shown_to_you, seen.shown_by_you), (1 << 63, 0));
     }
 
-    #[test]
-    fn every_stored_kind_has_its_word() {
-        assert_eq!(entry_kind("sent", "lunch"), kind::SHOWN_TO_YOU);
-        assert_eq!(entry_kind("received", ""), kind::SHOWN_BY_YOU);
-        assert_eq!(entry_kind("routed", ""), kind::PASSED_ON);
-        assert_eq!(entry_kind("repayment-recorded", ""), kind::RETURN_RECORDED);
-        assert_eq!(entry_kind("repaid", ""), kind::RETURNED);
-        assert_eq!(entry_kind("sent", INVITE_MEMO), kind::INVITE_SHOWN_TO_YOU);
-        assert_eq!(
-            entry_kind("received", INVITE_MEMO),
-            kind::INVITE_SHOWN_BY_YOU
-        );
-        // The note makes an invite's entry of nothing but the two kinds it is written with.
-        assert_eq!(entry_kind("routed", INVITE_MEMO), kind::PASSED_ON);
-        assert_eq!(entry_kind("repaid", INVITE_MEMO), kind::RETURNED);
-        assert_eq!(entry_kind("something-new", ""), kind::OTHER);
-    }
-
     fn receipt(
-        kind: &str,
+        kind: Kind,
         incoming: Option<&str>,
         outgoing: Option<&str>,
         received: u64,
@@ -290,7 +240,7 @@ mod tests {
         Receipt {
             owner: account!("me"),
             id: 1,
-            kind: kind.into(),
+            kind: kind.number(),
             unit: favor_core::USD,
             incoming: name(incoming),
             outgoing: name(outgoing),
@@ -306,18 +256,32 @@ mod tests {
         let bob = Some(account!("bob"));
         // As `pay` writes them: the one who records, the one shown to, one in between.
         assert_eq!(
-            told(&receipt("sent", None, Some("bob"), 0, 103, "lunch")),
+            told(&receipt(
+                Kind::ShownToYou,
+                None,
+                Some("bob"),
+                0,
+                103,
+                "lunch"
+            )),
             Told {
-                kind: kind::SHOWN_TO_YOU,
+                kind: Kind::ShownToYou,
                 peer: bob,
                 amount: 103,
                 earned: 0
             }
         );
         assert_eq!(
-            told(&receipt("received", Some("bob"), None, 100, 0, "lunch")),
+            told(&receipt(
+                Kind::ShownByYou,
+                Some("bob"),
+                None,
+                100,
+                0,
+                "lunch"
+            )),
             Told {
-                kind: kind::SHOWN_BY_YOU,
+                kind: Kind::ShownByYou,
                 peer: bob,
                 amount: 100,
                 earned: 0
@@ -325,7 +289,7 @@ mod tests {
         );
         assert_eq!(
             told(&receipt(
-                "routed",
+                Kind::PassedOn,
                 Some("alice"),
                 Some("carol"),
                 103,
@@ -333,7 +297,7 @@ mod tests {
                 ""
             )),
             Told {
-                kind: kind::PASSED_ON,
+                kind: Kind::PassedOn,
                 peer: None,
                 amount: 101,
                 earned: 2
@@ -341,39 +305,82 @@ mod tests {
         );
         // As `settle` writes them: both have the other as `incoming`.
         assert_eq!(
-            told(&receipt("repayment-recorded", Some("bob"), None, 5, 0, "")),
+            told(&receipt(Kind::ReturnRecorded, Some("bob"), None, 5, 0, "")),
             Told {
-                kind: kind::RETURN_RECORDED,
+                kind: Kind::ReturnRecorded,
                 peer: bob,
                 amount: 5,
                 earned: 0
             }
         );
         assert_eq!(
-            told(&receipt("repaid", Some("bob"), None, 5, 0, "")),
+            told(&receipt(Kind::Returned, Some("bob"), None, 5, 0, "")),
             Told {
-                kind: kind::RETURNED,
+                kind: Kind::Returned,
                 peer: bob,
                 amount: 5,
                 earned: 0
             }
         );
-        // As `invite_favor` writes them.
+        // As `invite_favor` writes them: kinds of their own, and no note.
         assert_eq!(
-            told(&receipt("sent", None, Some("bob"), 0, 200, INVITE_MEMO)),
+            told(&receipt(
+                Kind::InviteShownToYou,
+                None,
+                Some("bob"),
+                0,
+                200,
+                ""
+            )),
             Told {
-                kind: kind::INVITE_SHOWN_TO_YOU,
+                kind: Kind::InviteShownToYou,
                 peer: bob,
                 amount: 200,
                 earned: 0
             }
         );
         assert_eq!(
-            told(&receipt("received", Some("bob"), None, 200, 0, INVITE_MEMO)),
+            told(&receipt(
+                Kind::InviteShownByYou,
+                Some("bob"),
+                None,
+                200,
+                0,
+                ""
+            )),
             Told {
-                kind: kind::INVITE_SHOWN_BY_YOU,
+                kind: Kind::InviteShownByYou,
                 peer: bob,
                 amount: 200,
+                earned: 0
+            }
+        );
+    }
+
+    #[test]
+    fn a_kind_is_the_stored_number_and_no_note_changes_it() {
+        // The words an invite's favor once carried as its note are an
+        // ordinary note: on a favor that `pay` recorded they make no
+        // invite's entry, on either side.
+        let words = "Invite: fuel and welcome gift";
+        assert_eq!(
+            told(&receipt(Kind::ShownToYou, None, Some("bob"), 0, 7, words)).kind,
+            Kind::ShownToYou
+        );
+        assert_eq!(
+            told(&receipt(Kind::ShownByYou, Some("bob"), None, 7, 0, words)).kind,
+            Kind::ShownByYou
+        );
+        // A number no kind has (a later service's) is told as `Other`,
+        // about whoever the receipt names.
+        let mut later = receipt(Kind::Other, Some("bob"), None, 9, 0, "");
+        later.kind = 200;
+        assert_eq!(
+            told(&later),
+            Told {
+                kind: Kind::Other,
+                peer: Some(account!("bob")),
+                amount: 9,
                 earned: 0
             }
         );

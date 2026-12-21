@@ -2,6 +2,7 @@ pub mod crypto;
 pub mod routing;
 pub mod tables;
 use crypto::{Context, Envelope, Hop, INVALID};
+use favor_core::entry::Kind;
 pub use favor_core::Unit;
 use psibase::{AccountNumber, ServiceWrapper, Table};
 pub use tables::tables::*;
@@ -19,11 +20,6 @@ pub const INVITE_SERVICE: AccountNumber = psibase::account!("invite");
 /// an invite's favor is recorded 10,000 times too large. That is the
 /// invite service's to change, and nothing here makes up for it.)
 pub const INVITE_UNIT: Unit = favor_core::PSI;
-/// The note on the two receipts of an invite's favor. RESERVED: `pay`
-/// refuses it, so a receipt that carries it (kind "sent" for the newcomer,
-/// "received" for the inviter) is an invite's and nothing else's. That is
-/// how a reader tells an invite's favor apart, with no state of its own.
-pub const INVITE_MEMO: &str = "Invite: fuel and welcome gift";
 
 pub fn pair_key(
     unit: Unit,
@@ -494,10 +490,6 @@ pub mod service {
         memo: Note,
     ) -> u64 {
         let (reference, memo) = (reference.into_inner(), memo.into_inner());
-        assert!(
-            memo != INVITE_MEMO,
-            "This note is reserved for an invite's favor: choose another"
-        );
         check_unit(unit);
         check_nonce(&reference);
         let e = Envelope::parse(encoded_route.inner()).unwrap_or_else(|e| abort_message(e));
@@ -543,13 +535,13 @@ pub mod service {
                     owner,
                     id,
                     kind: if owner == sender {
-                        "sent"
+                        Kind::ShownToYou
                     } else if owner == payee {
-                        "received"
+                        Kind::ShownByYou
                     } else {
-                        "routed"
+                        Kind::PassedOn
                     }
-                    .into(),
+                    .number(),
                     unit,
                     incoming: if owner == payee {
                         Some(sender)
@@ -595,7 +587,11 @@ pub mod service {
     /// amount, 0, true)` followed by `newcomer` drawing all of it (paying
     /// `inviter` `amount`) would store: an ordinary line in `PSI` with
     /// `inviter`'s limit `amount` and the balance `amount` in `inviter`'s
-    /// favor, and the two receipts of a payment. Nothing else: `newcomer`'s
+    /// favor, and the two receipts of a payment, which are of kinds of their
+    /// own ([`Kind::InviteShownToYou`] for `newcomer`,
+    /// [`Kind::InviteShownByYou`] for `inviter`) and carry no note: an
+    /// invite's favor is told by its kind and by nothing else. Nothing
+    /// more: `newcomer`'s
     /// own limit stays 0 (what good will it extends `inviter` in return is
     /// its own `set_line`, when it chooses), and no route, quote or
     /// signature of `newcomer` is involved.
@@ -670,18 +666,21 @@ pub mod service {
             .unwrap();
         let id = next_id(0);
         let time = now();
-        for (owner, kind) in [(newcomer, "sent"), (inviter, "received")] {
+        for (owner, kind) in [
+            (newcomer, Kind::InviteShownToYou),
+            (inviter, Kind::InviteShownByYou),
+        ] {
             Receipts::read_write()
                 .put(&Receipt {
                     owner,
                     id,
-                    kind: kind.into(),
+                    kind: kind.number(),
                     unit,
                     incoming: (owner == inviter).then_some(newcomer),
                     outgoing: (owner == newcomer).then_some(inviter),
                     received: if owner == inviter { amount } else { 0 },
                     sent: if owner == newcomer { amount } else { 0 },
-                    memo: INVITE_MEMO.into(),
+                    memo: String::new(),
                     time,
                 })
                 .unwrap();
@@ -722,14 +721,14 @@ pub mod service {
         let id = next_id(0);
         let time = now();
         for (owner, other, kind) in [
-            (sender, peer, "repayment-recorded"),
-            (peer, sender, "repaid"),
+            (sender, peer, Kind::ReturnRecorded),
+            (peer, sender, Kind::Returned),
         ] {
             Receipts::read_write()
                 .put(&Receipt {
                     owner,
                     id,
-                    kind: kind.into(),
+                    kind: kind.number(),
                     unit,
                     incoming: Some(other),
                     outgoing: None,

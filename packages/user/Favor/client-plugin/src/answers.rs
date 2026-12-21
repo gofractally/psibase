@@ -311,7 +311,8 @@ pub fn tie_of(row: TieRow) -> api::Tie {
 #[derive(Deserialize)]
 pub struct EntryRow {
     id: String,
-    kind: String,
+    /// The kind's number.
+    kind: u8,
     unit: u16,
     peer: Option<String>,
     #[serde(deserialize_with = "whole")]
@@ -488,7 +489,7 @@ mod tests {
 
         let entry = |id: u32| {
             format!(
-                r#"{{"cursor":"c{id}","node":{{"id":"{id}","kind":"SHOWN_TO_YOU","unit":1002,"peer":"bob","amount":100000000,"from":null,"to":"bob","received":0,"sent":100000000,"earned":0,"memo":"","time":7}}}}"#
+                r#"{{"cursor":"c{id}","node":{{"id":"{id}","kind":1,"unit":1002,"peer":"bob","amount":100000000,"from":null,"to":"bob","received":0,"sent":100000000,"earned":0,"memo":"","time":7}}}}"#
             )
         };
         let answer = format!(
@@ -504,6 +505,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["5", "4"]
         );
+        assert_eq!(page.edges[0].node.kind, api::kind::SHOWN_TO_YOU);
         assert_eq!(page.edges[0].node.from, "");
         assert_eq!(page.edges[0].node.to, "bob");
         assert_eq!(

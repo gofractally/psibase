@@ -53,8 +53,6 @@ pub mod words {
     pub const SIGN_IN: &str = "Sign in to see the favors you have given and been shown.";
     pub const OWN_VIEW: &str = "this is for the Favor app's own view";
     pub const NOT_READY: &str = "This network has not set Favor up for recording favors yet. Ties, favors returned and requests work.";
-    pub const RESERVED_NOTE: &str =
-        "That note is the one an invite's favor carries. Choose another.";
     pub const LONG_NOTE: &str = "A note is at most 256 bytes.";
     pub const REQUEST_ONLY_ON: &str =
         "From now on a favor you showed somebody is recorded only against a request of yours.";
@@ -416,9 +414,6 @@ impl ApiHandler for Plugin {
         mine()?;
         if memo.len() > 256 {
             return Err(Error::new(words::LONG_NOTE));
-        }
-        if memo == favor::INVITE_MEMO {
-            return Err(Error::new(words::RESERVED_NOTE));
         }
         let payee = account(&quote.payee)?;
         let unit = self::unit(quote.unit)?;

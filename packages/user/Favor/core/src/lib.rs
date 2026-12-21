@@ -32,6 +32,11 @@
 //! beside it). The service takes the codes from it; the query service and
 //! the client plugin the letters, names and places ([`UNITS`]); a view is
 //! given them by the plugin.
+//!
+//! It also names the kinds of a history entry ([`entry::Kind`]), each a
+//! number: what a receipt stores and every answer gives.
+
+pub mod entry;
 
 /// A unit's code: a row of [`UNITS`].
 ///

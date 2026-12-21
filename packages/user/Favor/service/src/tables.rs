@@ -67,8 +67,9 @@ pub mod tables {
     pub struct Receipt {
         pub owner: AccountNumber,
         pub id: u64,
-        #[psio(max = 32)]
-        pub kind: String,
+        /// What the record is to `owner`: the number of a
+        /// `favor_core::entry::Kind`.
+        pub kind: u8,
         pub unit: Unit,
         pub incoming: Option<AccountNumber>,
         pub outgoing: Option<AccountNumber>,

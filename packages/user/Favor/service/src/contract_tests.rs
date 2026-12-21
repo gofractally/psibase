@@ -26,6 +26,16 @@ use favor_core::{BTC, HOUR, PSI, USD};
 const S: u64 = 100_000_000;
 /// A code that is no unit's.
 const NO_UNIT: Unit = Unit(999);
+/// The kinds of a history entry, BY NUMBER: what a receipt stores and what
+/// every answer gives. (The numbers themselves, so that a test here fails
+/// if one ever changes.)
+const SHOWN_TO_YOU: u8 = 1;
+const SHOWN_BY_YOU: u8 = 2;
+const PASSED_ON: u8 = 3;
+const RETURN_RECORDED: u8 = 4;
+const RETURNED: u8 = 5;
+const INVITE_SHOWN_TO_YOU: u8 = 6;
+const INVITE_SHOWN_BY_YOU: u8 = 7;
 /// What an action is refused with when a string (`BoundedString`) or a
 /// list (`BoundedList`) of its arguments is longer than its bound: it is
 /// refused where the arguments are read, before the action runs.
@@ -646,13 +656,13 @@ fn multihop_fees_receipts_and_shared_reference_replay_checks() {
     let r = rows.iter().find(|r| r.owner == B).unwrap();
     assert_eq!(
         (
-            r.kind.as_str(),
+            r.kind,
             r.incoming,
             r.outgoing,
             r.received - r.sent,
             r.memo.as_str()
         ),
-        ("routed", Some(A), Some(C), 20_000_000, "")
+        (PASSED_ON, Some(A), Some(C), 20_000_000, "")
     );
     for user in [A, C] {
         assert_eq!(
@@ -1141,11 +1151,11 @@ fn a_favor_returned_is_recorded_only_by_the_one_it_was_returned_to() {
     assert_eq!(receipts.len(), 2);
     assert_eq!(
         receipts.iter().find(|r| r.owner == B).unwrap().kind,
-        "repayment-recorded"
+        RETURN_RECORDED
     );
     assert_eq!(
         receipts.iter().find(|r| r.owner == A).unwrap().kind,
-        "repaid"
+        RETURNED
     );
     assert!(receipts
         .iter()
@@ -1679,16 +1689,11 @@ fn an_invites_favor_is_an_ordinary_line_drawn_in_full() {
     assert_eq!(lines.len(), 1);
     assert_eq!((lines[0].unit, INVITE_UNIT), (Unit(1002), PSI));
 
-    // Each of the two has the receipt of a payment of 200 from D to A.
+    // Each of the two has the receipt of a payment of 200 from D to A,
+    // but for its kind: an invite's two receipts are of kinds of their own.
     let receipts = |x: &Fixture,
                     owner: AccountNumber|
-     -> Vec<(
-        String,
-        Option<AccountNumber>,
-        Option<AccountNumber>,
-        u64,
-        u64,
-    )> {
+     -> Vec<(u8, Option<AccountNumber>, Option<AccountNumber>, u64, u64)> {
         x.chain
             .open::<Receipt, Receipts>()
             .get_index_pk()
@@ -1697,9 +1702,22 @@ fn an_invites_favor_is_an_ordinary_line_drawn_in_full() {
             .map(|r| (r.kind, r.incoming, r.outgoing, r.received, r.sent))
             .collect()
     };
-    for owner in [A, D] {
-        assert_eq!(receipts(&f, owner), receipts(&g, owner), "{owner}");
-        assert_eq!(receipts(&f, owner).len(), 1);
+    for (owner, invites, payments) in [
+        (D, INVITE_SHOWN_TO_YOU, SHOWN_TO_YOU),
+        (A, INVITE_SHOWN_BY_YOU, SHOWN_BY_YOU),
+    ] {
+        let (invited, ordinary) = (receipts(&f, owner), receipts(&g, owner));
+        assert_eq!((invited.len(), ordinary.len()), (1, 1), "{owner}");
+        assert_eq!(
+            (invited[0].0, ordinary[0].0),
+            (invites, payments),
+            "{owner}"
+        );
+        assert_eq!(
+            (invited[0].1, invited[0].2, invited[0].3, invited[0].4),
+            (ordinary[0].1, ordinary[0].2, ordinary[0].3, ordinary[0].4),
+            "{owner}"
+        );
     }
 
     // The line is drawn in full: nothing more can be paid from the newcomer to the inviter.
@@ -1850,7 +1868,7 @@ impl Fixture {
         )
     }
     /// What `user`'s history says, oldest first: (kind, peer, amount).
-    fn told(&self, user: AccountNumber) -> Vec<(String, String, u64)> {
+    fn told(&self, user: AccountNumber) -> Vec<(u8, String, u64)> {
         let nodes = self.field(
             user,
             "{ history(first: 50) { nodes { kind peer amount } } }",
@@ -1864,7 +1882,7 @@ impl Fixture {
             .iter()
             .map(|node| {
                 (
-                    text(&node["kind"]),
+                    u8::try_from(node["kind"].as_u64().expect("a kind is a number")).unwrap(),
                     text(&node["peer"]),
                     node["amount"].as_u64().expect("an amount is a number"),
                 )
@@ -1995,7 +2013,7 @@ fn only_the_signed_in_account_is_answered_and_only_about_itself() {
     assert_eq!(peers, ["bob", "dan"]);
     assert_eq!(
         mine["data"]["history"]["nodes"],
-        json!([{"id": "1", "kind": "SHOWN_TO_YOU", "peer": "bob"}])
+        json!([{"id": "1", "kind": SHOWN_TO_YOU, "peer": "bob"}])
     );
     assert_eq!(
         mine["data"]["requests"]["nodes"],
@@ -2293,11 +2311,11 @@ fn history_and_requests_are_paged_both_ways_across_page_boundaries() {
     // What an entry says, for each of the two.
     assert_eq!(
         f.field(A, "{ history(last: 1) { nodes { id kind unit peer amount from to received sent earned memo } } }", "history")["nodes"],
-        json!([{"id": "57", "kind": "SHOWN_TO_YOU", "unit": 840, "peer": "bob", "amount": S, "from": null, "to": "bob", "received": 0, "sent": S, "earned": 0, "memo": "private coffee note"}])
+        json!([{"id": "57", "kind": SHOWN_TO_YOU, "unit": 840, "peer": "bob", "amount": S, "from": null, "to": "bob", "received": 0, "sent": S, "earned": 0, "memo": "private coffee note"}])
     );
     assert_eq!(
         f.field(B, "{ history(last: 1) { nodes { id kind unit peer amount from to received sent earned memo } } }", "history")["nodes"],
-        json!([{"id": "57", "kind": "SHOWN_BY_YOU", "unit": 840, "peer": "alice", "amount": S, "from": "alice", "to": null, "received": S, "sent": 0, "earned": 0, "memo": "private coffee note"}])
+        json!([{"id": "57", "kind": SHOWN_BY_YOU, "unit": 840, "peer": "alice", "amount": S, "from": "alice", "to": null, "received": S, "sent": 0, "earned": 0, "memo": "private coffee note"}])
     );
 
     // Requests, by hash.
@@ -2362,27 +2380,24 @@ fn every_kind_of_entry_is_told_in_favor_words() {
         text("return-five-1"),
     )]);
 
-    assert_eq!(
-        f.told(A),
-        [("SHOWN_TO_YOU".into(), "carol".into(), 202 * S / 10)]
-    );
+    assert_eq!(f.told(A), [(SHOWN_TO_YOU, "carol".into(), 202 * S / 10)]);
     assert_eq!(
         f.told(C),
         [
-            ("SHOWN_BY_YOU".into(), "alice".into(), 20 * S),
-            ("RETURN_RECORDED".into(), "bob".into(), 5 * S)
+            (SHOWN_BY_YOU, "alice".into(), 20 * S),
+            (RETURN_RECORDED, "bob".into(), 5 * S)
         ]
     );
     assert_eq!(
         f.told(B),
         [
-            ("PASSED_ON".into(), "".into(), 20 * S),
-            ("RETURNED".into(), "carol".into(), 5 * S)
+            (PASSED_ON, "".into(), 20 * S),
+            (RETURNED, "carol".into(), 5 * S)
         ]
     );
     assert_eq!(
         f.field(B, "{ history(first: 1) { nodes { kind peer from to received sent earned amount memo } } }", "history")["nodes"],
-        json!([{"kind": "PASSED_ON", "peer": null, "from": "alice", "to": "carol", "received": 202 * S / 10, "sent": 20 * S, "earned": 2 * S / 10, "amount": 20 * S, "memo": ""}])
+        json!([{"kind": PASSED_ON, "peer": null, "from": "alice", "to": "carol", "received": 202 * S / 10, "sent": 20 * S, "earned": 2 * S / 10, "amount": 20 * S, "memo": ""}])
     );
 
     // The ties, as each sees them. B extends A 100 and C extends B 100.
@@ -2434,7 +2449,7 @@ fn every_kind_of_entry_is_told_in_favor_words() {
 /// (a)(b)(c)(d) with an account that sends what the invite service sends
 /// (the whole flow with the real invite service is in `invite_tests.rs`).
 #[test]
-fn an_invites_favor_is_told_to_both_and_its_note_is_reserved() {
+fn an_invites_favor_is_told_to_both_by_its_kind_and_no_note_is_reserved() {
     let f = Fixture::with_invite();
     f.ok(vec![f.invite_favor(D, A, INVITED)]);
 
@@ -2467,18 +2482,24 @@ fn an_invites_favor_is_told_to_both_and_its_note_is_reserved() {
             [true, true]
         )])
     );
-    assert_eq!(
-        f.told(D),
-        [("INVITE_SHOWN_TO_YOU".into(), "alice".into(), 200 * S)]
-    );
-    assert_eq!(
-        f.told(A),
-        [("INVITE_SHOWN_BY_YOU".into(), "dan".into(), 200 * S)]
-    );
+    assert_eq!(f.told(D), [(INVITE_SHOWN_TO_YOU, "alice".into(), 200 * S)]);
+    assert_eq!(f.told(A), [(INVITE_SHOWN_BY_YOU, "dan".into(), 200 * S)]);
     assert_eq!(
         f.field(D, "{ history { nodes { memo unit } } }", "history")["nodes"],
-        json!([{"memo": INVITE_MEMO, "unit": 1002}])
+        json!([{"memo": "", "unit": 1002}]),
+        "an invite's favor is told by its kind: it carries no note"
     );
+    // The two receipts, as they are stored: kinds of their own, no note.
+    let stored: Vec<(AccountNumber, u8, String)> = f
+        .chain
+        .open::<Receipt, Receipts>()
+        .get_index_pk()
+        .iter()
+        .map(|r| (r.owner, r.kind, r.memo))
+        .collect();
+    assert_eq!(stored.len(), 2);
+    assert!(stored.contains(&(D, INVITE_SHOWN_TO_YOU, String::new())));
+    assert!(stored.contains(&(A, INVITE_SHOWN_BY_YOU, String::new())));
 
     // (b) The newcomer extends the same good will back: both see it at once.
     f.ok(vec![Wrapper::pack_from(D).set_line(
@@ -2509,27 +2530,32 @@ fn an_invites_favor_is_told_to_both_and_its_note_is_reserved() {
         )
     );
 
-    // (d) The invite's note is reserved: `pay` refuses it, whoever sends it.
+    // (d) No note is reserved. The words an invite's favor once carried
+    // as its note are an ordinary note now: `pay` takes them, from
+    // whoever sends them, and what is recorded is an ordinary entry.
+    let words = "Invite: fuel and welcome gift";
     let q = f.preview_psi(A, D, S, "reserved-note-1");
-    let with_note = |q: &Preview, memo: &str| q.with_note(A, memo);
-    f.reject(
-        vec![with_note(&q, INVITE_MEMO)],
-        "This note is reserved for an invite's favor",
+    f.ok(vec![q.with_note(A, words)]);
+    assert_eq!(
+        f.field(A, "{ history(last: 1) { nodes { kind memo } } }", "history")["nodes"],
+        json!([{"kind": SHOWN_TO_YOU, "memo": words}])
     );
-    // The same quote with any other note is good, a letter apart or longer.
-    f.ok(vec![with_note(&q, &format!("{INVITE_MEMO}."))]);
+    assert_eq!(
+        f.field(D, "{ history(last: 1) { nodes { kind memo } } }", "history")["nodes"],
+        json!([{"kind": SHOWN_BY_YOU, "memo": words}])
+    );
     assert_eq!(
         f.told(A),
         [
-            ("INVITE_SHOWN_BY_YOU".into(), "dan".into(), 200 * S),
-            ("SHOWN_TO_YOU".into(), "dan".into(), S)
+            (INVITE_SHOWN_BY_YOU, "dan".into(), 200 * S),
+            (SHOWN_TO_YOU, "dan".into(), S)
         ]
     );
     assert_eq!(
         f.told(D),
         [
-            ("INVITE_SHOWN_TO_YOU".into(), "alice".into(), 200 * S),
-            ("SHOWN_BY_YOU".into(), "alice".into(), S)
+            (INVITE_SHOWN_TO_YOU, "alice".into(), 200 * S),
+            (SHOWN_BY_YOU, "alice".into(), S)
         ]
     );
 
@@ -2648,7 +2674,7 @@ fn the_client_plugins_queries_are_answered_and_read() {
     assert_eq!(
         (
             entry.id.as_str(),
-            entry.kind.as_str(),
+            entry.kind,
             entry.peer.as_str(),
             (entry.unit, entry.amount),
             entry.to.as_str(),
@@ -2682,7 +2708,7 @@ fn the_client_plugins_queries_are_answered_and_read() {
             .iter()
             .map(|edge| (
                 edge.node.id.as_str(),
-                edge.node.kind.as_str(),
+                edge.node.kind,
                 edge.node.peer.as_str()
             ))
             .collect::<Vec<_>>(),
@@ -2952,9 +2978,9 @@ fn the_smallest_step_of_a_unit_goes_in_and_comes_out_as_it_is() {
         assert_eq!(
             told[told.len() - 3..],
             [
-                ("SHOWN_TO_YOU".to_string(), "bob".to_string(), 1),
-                ("SHOWN_TO_YOU".to_string(), "bob".to_string(), rest),
-                ("RETURNED".to_string(), "bob".to_string(), 1)
+                (SHOWN_TO_YOU, "bob".to_string(), 1),
+                (SHOWN_TO_YOU, "bob".to_string(), rest),
+                (RETURNED, "bob".to_string(), 1)
             ]
         );
         // And the client plugin's reading of the same answer is the same number.
@@ -3110,8 +3136,8 @@ fn a_favor_in_hours_is_recorded_and_returned_like_any_other() {
             "history"
         )["nodes"],
         json!([
-            {"kind": "SHOWN_TO_YOU", "unit": 1003, "peer": "bob", "amount": 150},
-            {"kind": "RETURNED", "unit": 1003, "peer": "bob", "amount": 50}
+            {"kind": SHOWN_TO_YOU, "unit": 1003, "peer": "bob", "amount": 150},
+            {"kind": RETURNED, "unit": 1003, "peer": "bob", "amount": 50}
         ])
     );
     // A request in hours, used by the one it is for.

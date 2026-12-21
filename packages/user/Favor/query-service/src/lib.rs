@@ -121,22 +121,21 @@ mod service {
         }
     }
 
-    /// Something that was recorded for you. `kind`: `SHOWN_TO_YOU` (you
-    /// recorded a favor somebody showed you), `SHOWN_BY_YOU` (somebody
-    /// recorded a favor you showed them), `PASSED_ON` (a favor between two
-    /// others went by way of you), `RETURN_RECORDED` (you recorded that
-    /// `peer` returned a favor), `RETURNED` (`peer` recorded that you
-    /// returned one), `INVITE_SHOWN_TO_YOU` (your inviter's favor: what
-    /// your account began with), `INVITE_SHOWN_BY_YOU` (the favor you
-    /// showed an account you invited), `OTHER`.
+    /// Something that was recorded for you. `kind` is a number
+    /// (`favor_core::entry::Kind`): 1 you recorded a favor somebody showed
+    /// you, 2 somebody recorded a favor you showed them, 3 a favor between
+    /// two others went by way of you, 4 you recorded that `peer` returned
+    /// a favor, 5 `peer` recorded that you returned one, 6 your inviter's
+    /// favor (what your account began with), 7 the favor you showed an
+    /// account you invited, 0 a kind this service does not name.
     #[derive(psio::GraphqlObject)]
     pub struct Entry {
         /// Its number: the same for everybody one record is about.
         pub id: String,
-        pub kind: String,
+        pub kind: u8,
         /// The unit's code.
         pub unit: u16,
-        /// The one other person it is about; none for `PASSED_ON`.
+        /// The one other person it is about; none for a favor passed on.
         pub peer: Option<String>,
         /// The favor's size: what was shown, passed on or returned. In
         /// the unit's smallest steps, as every amount here is.
@@ -164,7 +163,7 @@ mod service {
         let said = told(&receipt);
         Entry {
             id: receipt.id.to_string(),
-            kind: said.kind.to_string(),
+            kind: said.kind.number(),
             unit: receipt.unit.0,
             peer: said.peer.map(account_name),
             amount: said.amount,
