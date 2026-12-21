@@ -162,7 +162,7 @@ checked after every action; the generator also reports the attacker's best resul
 ## Files
 
 `pool-leg-pinned.vec.json` in this folder is the format's example. Its numbers are Trade's pinned
-pool leg (`c++/notes/trade-spec-stage1.md` section 3 and A1) restated as a
+pool leg (the stage 1 trade specification, section 3 and A1) restated as a
 `take`; the starting share count and the events are filled in by package A.
 
 ## In this folder (package A, 2026-12-18, contract list (8))
