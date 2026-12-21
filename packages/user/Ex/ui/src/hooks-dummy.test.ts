@@ -42,6 +42,16 @@ describe("the mock-up's margin account", () => {
         expect([long.refusal!.kind, long.refusal!.most! >= long.minimum, long.refusal!.most_borrow! > 0n, long.refusal!.least_order]).toEqual(["UNDER_OPENING", true, true, null]);
     });
 
+    it("the mock-up's Max is an amount whose order would be accepted, or there is none: none under the smallest order, none whose loan is under the least loan; where there is one its order passes", async () => {
+        const most = (d: Dummy, taking: boolean, at = "60000") => now(d.order_most!(1, "BUY", price(at, "BUY"), taking));
+        const order = (amount: bigint, taking: boolean, at = "60000"): [OrderInput, bigint | null] => [{ market: 1, mode: "MARGIN", side: "BUY", amount, limit: price(at, "BUY"), kind: "STANDARD", expires: null, auto: false }, taking ? 0n : null];
+        expect([await most(dummy({ margin: "waiting" }), false), await most(dummy({ margin: "small" }), false), await most(dummy({ margin: "small" }), true, "70000")]).toEqual([0n, 0n, 0n]);
+        for (const taking of [false, true]) {
+            const d = dummy({ margin: "long" }), max = await most(d, taking, taking ? "70000" : "60000");
+            expect([taking, max > 0n, (await now(d.quote(...order(max, taking, taking ? "70000" : "60000")))).refused]).toEqual([taking, true, null]);
+        }
+    });
+
     it("a move into margin, back to the exchange balance and out to the wallet each leave the history line the plugin leaves: a MOVE that says where to", async () => {
         const d = dummy({ margin: "empty" });
         expect([(await d.to_margin(1, 2, 5_000n)).state, (await d.to_spot(1, 2, 3_000n)).state, (await d.withdraw_margin(1, 2, 1_000n)).state]).toEqual(["APPLIED", "APPLIED", "APPLIED"]);

@@ -1,6 +1,6 @@
 // THE PERSON'S OWN PANEL: open orders (and stops), positions, balances,
 // lending, history, and their part of the pool.
-import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { Balance, Entry, HistoryState, LendingMarket, MarginBalance, Market, Mode, Order, OrderExtra, OrderId, Position, Seq, Stage2Position, Stop } from "../hooks";
 import type { HistoryPage, HistoryPages } from "../lib/history";
@@ -59,10 +59,21 @@ export function Account(props: {
     // how far back the person has asked to see: so many pages older than `anchor`
     const [back, setBack] = useState<Back>({ depth: 0, anchor: null });
     const pool = !!page.user && tab === "pool";
+    // THE SELECTED TAB IS IN VIEW: where the row of tabs is wider than its pane (a narrow screen) the row is moved along
+    // itself, and nothing else moves, until the selected tab is whole within it: at a load, at a change of tab, when a
+    // count widens a tab before it, when the pane is another width.
+    const row = useRef<HTMLDivElement>(null), rowWide = useSize(row).w; // prettier-ignore
+    useLayoutEffect(() => {
+        const at = row.current, on = at?.querySelector<HTMLElement>('[aria-pressed="true"]'); // prettier-ignore
+        if (!at || !on) return;
+        const a = at.getBoundingClientRect(), b = on.getBoundingClientRect(); // prettier-ignore
+        if (b.left < a.left) at.scrollLeft -= a.left - b.left;
+        else if (b.right > a.right) at.scrollLeft += b.right - a.right;
+    }, [tab, tabs.length, n, props.positions.length, rowWide]);
     return (
         <section className="panel" id="account">
             <div className="phead" style={{ padding: "0 4px" }}>
-                <div className="tabs" id="atabs">
+                <div className="tabs" id="atabs" ref={row}>
                     {tabs.map(([t, text]) => (
                         <button key={t} data-atab={t} aria-pressed={t === tab} onClick={() => props.setTab(t)}>
                             {text}

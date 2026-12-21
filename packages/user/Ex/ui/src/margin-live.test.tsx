@@ -199,6 +199,29 @@ describe("the margin order form, on a network", () => {
         await press("#go");
         expect(calls).toEqual([]);
     });
+    it("where a Max is shown (the mock-up's) and the plugin's refusal says that no amount passes, Max and the parts of it are off and no Max is written; where an amount passes they are on and fill the amount; where there is no most they are off", async () => {
+        const WITH_MAX: Features = { ...LIVE, order_most: true };
+        const most = (atoms: bigint) => ({ order_most: () => (h: (v: bigint) => void) => (h(atoms), () => undefined) }) as unknown as Partial<ExHooks>;
+        const parts = () => [...document.querySelectorAll<HTMLButtonElement>(".pct button")].map((b) => [b.textContent, b.disabled]);
+        const off = [["25%", true], ["50%", true], ["75%", true], ["Max", true]], on = off.map(([word]) => [word, false]); // prettier-ignore
+        // NO AMOUNT PASSES: the smallest order is too large; collateral is missing and the plugin offers no most
+        for (const name of ["quote-least-order", "quote-small-collateral"]) {
+            await mount("type=limit&side=sell&price=225&amount=100", WITH_MAX, { ...quoting(name), ...most(40_000n) }, form);
+            expect([name, (document.querySelector("#go") as HTMLButtonElement).disabled, parts(), text("#mmax")]).toEqual([name, true, off, "—"]);
+            await press('.pct [data-pct="100"]');
+            expect([name, (document.querySelector("#amount") as HTMLInputElement).value]).toEqual([name, "100"]);
+        }
+        // AN AMOUNT PASSES (the refusal offers its most; an order that would go): on, and a part of the Max fills the amount
+        for (const name of ["quote-under-opening", "quote-margin-rests"]) {
+            await mount("type=limit&side=sell&price=225&amount=3000", WITH_MAX, { ...quoting(name), ...most(40_000n) }, form);
+            expect([name, parts(), text("#mmax")]).toEqual([name, on, coin(40_000n, 1)]);
+            await press('.pct [data-pct="50"]');
+            expect([name, (document.querySelector("#amount") as HTMLInputElement).value]).toEqual([name, "2"]);
+        }
+        // NO MOST: nothing to fill
+        await mount("type=limit&side=sell&price=225&amount=3000", WITH_MAX, { ...quoting("quote-margin-rests"), ...most(0n) }, form);
+        expect([parts(), text("#mmax")]).toEqual([off, "—"]);
+    });
 });
 
 describe("a refusal is a kind with figures: the one table", () => {
@@ -227,9 +250,11 @@ describe("a refusal is a kind with figures: the one table", () => {
         expect(refusalSays("x", { ...none, kind: "INSUFFICIENT", most: 7n }, amount, name)!.most).toBeNull();
         // NO AMOUNT PASSES, FOR THE SMALLEST ORDER IS TOO LARGE: that sentence whatever the kind, with the smallest order
         // in the token an order's amount is counted in (no token of the refusal's), and nothing offered
-        for (const kind of ["UNDER_OPENING", "DEBT_LIMIT", "RISK_GROUP_FULL"]) expect([kind, refusalSays("x", { ...none, kind, more: 3n, least_order: 18n }, amount, name)]).toEqual([kind, { says: "Too little collateral for the smallest order (18 of null)", most: null, borrows: null, below: null, above: null }]);
+        for (const kind of ["UNDER_OPENING", "DEBT_LIMIT", "RISK_GROUP_FULL"]) expect([kind, refusalSays("x", { ...none, kind, more: 3n, least_order: 18n }, amount, name)]).toEqual([kind, { says: "Too little collateral for the smallest order (18 of null)", most: null, borrows: null, below: null, above: null, none_passes: true }]);
         // (no most and no smallest order on a kind that says how much more: the kind's sentence, nothing offered)
-        expect(refusalSays("x", { ...none, kind: "UNDER_OPENING", more: 3n }, amount, name)).toEqual({ says: "3 of 2 more collateral needed", most: null, borrows: null, below: null, above: null });
+        expect(refusalSays("x", { ...none, kind: "UNDER_OPENING", more: 3n }, amount, name)).toEqual({ says: "3 of 2 more collateral needed", most: null, borrows: null, below: null, above: null, none_passes: true });
+        // (an amount passes, or the refusal is not of the amount: not said)
+        expect([refusalSays("x", { ...none, kind: "UNDER_OPENING", more: 3n, most: 4n, most_borrow: 2n }, amount, name)!.none_passes, refusalSays("x", { ...none, kind: "BORROW_TOO_SMALL", least: 5n }, amount, name)!.none_passes, refusalSays("x", { ...none, kind: "OWES_OTHER" }, amount, name)!.none_passes, refusalSays("a new rule", { ...none, kind: "NOT_A_KIND_YET", more: 3n }, amount, name)!.none_passes]).toEqual([false, false, false, false]);
         // A LEAST IS WRITTEN TO ITS LAST DIGIT (what is typed as it reads must pass): the least loan and the smallest order
         // are asked for whole; what is missing is an amount for reading
         const marks = (v: bigint, token: number | null, whole?: boolean) => `${v}${whole ? " whole" : ""} of ${token}`;

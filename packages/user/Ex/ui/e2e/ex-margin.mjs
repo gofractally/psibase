@@ -12,10 +12,14 @@
 //     tallest refusal, an expiry set, Advanced open, ...): its bottom edge is within the window and nothing lies on
 //     top of it at its centre; and in Spot too.
 //   - the strip is the same one row in Margin as in Spot;
-//   - the History table is no wider than its pane, with long token names;
+//   - the History table is no wider than its pane, with long token names; and History, the selected tab of the
+//     account pane, is whole within its row of tabs (narrow: the row has moved to bring it there);
+//   - two markets of the same two tokens: the Positions row names its market with its fee, within the window;
+//   - a quote that could not be read: the margin button says so by the kind of what failed the read, and that text
+//     is behind Details under it, the button still in view with them open;
 //   - a press-through, pressing only what is in view: an order placed from the margin account; a refused order with
-//     the button off, and the press it offers; where no amount passes, no press that would fail and the press that
-//     mends it (Move) in view; collateral moved in.
+//     the button off, and the press it offers; where no amount passes, no press that would fail (the refusal's, Max
+//     and its parts) and the press that mends it (Move) in view; collateral moved in.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -43,6 +47,7 @@ const STATES = [
     ["no amount passes: collateral is missing", "margin=small&type=market&amount=0.01"],
     ["near the forced-cover price", "margin=risk&type=limit&amount=0.01"],
     ["a short", "margin=short&type=limit&amount=0.01"],
+    ["a quote that could not be read", "margin=long&type=limit&amount=0.01&unread=lost"],
 ];
 
 const results = [];
@@ -84,6 +89,8 @@ for (const engine of ENGINES) {
         const press = async (page, selector) => {
             const it = await seen(page, selector);
             ok(it.there && it.under <= 0 && it.top >= 0 && it.onTop, `${selector} is pressed but is not in view`, it);
+            // (what is not there is not pressed: the walk says so above and goes on)
+            if (!it.there) return;
             await page.click(selector);
             await page.waitForTimeout(350);
         };
@@ -152,6 +159,39 @@ for (const engine of ENGINES) {
                 return { table: Math.ceil(table.getBoundingClientRect().width), pane: pane.clientWidth, scrolls: pane.scrollWidth - pane.clientWidth };
             });
             ok(wide.table <= wide.pane && wide.scrolls <= 0, "the History table is wider than its pane", wide);
+            // (History is the selected tab: whole within the row of tabs, which on a narrow screen had to move for it)
+            const tab = await page.evaluate(() => {
+                const row = document.querySelector("#atabs"), on = row.querySelector('[aria-pressed="true"]'), a = row.getBoundingClientRect(), b = on.getBoundingClientRect(); // prettier-ignore
+                return { tab: on.getAttribute("data-atab"), left: Math.round(b.left - a.left), right: Math.round(b.right - a.right), window: Math.round(b.right - window.innerWidth), moved: Math.round(row.scrollLeft) };
+            });
+            ok(tab.tab === "history" && tab.left >= 0 && tab.right <= 0 && tab.window <= 0, "the selected tab of the account pane is not whole within its row", tab);
+            if (narrow) ok(tab.moved > 0, "the row of tabs did not have to move: the walk did not measure a tab brought into view", tab);
+            await page.close();
+        }
+
+        // ---- two markets of the same two tokens: the Positions row names its market with its fee
+        {
+            const page = await context.newPage();
+            await page.goto(`file://${FILE}?tick=off&margin=long&markets=twin&tokens=long&atab=positions${narrow ? "&tab=account" : ""}`);
+            await page.waitForSelector("#positions .pm");
+            await page.waitForTimeout(500);
+            const fee = await page.evaluate(() => {
+                const at = document.querySelector("#positions .pm .pair-fee > .fee"), b = at?.getBoundingClientRect();
+                return { says: at?.textContent ?? null, within: !!b && b.left >= 0 && b.right <= window.innerWidth && b.width > 0, page: document.documentElement.scrollWidth - window.innerWidth };
+            });
+            ok(fee.says === " 0.10%" && fee.within && fee.page <= 0, "the Positions row does not name its market with its fee, or not within the window", fee);
+            await page.close();
+        }
+
+        // ---- a quote that could not be read: said on the button by its kind, the text behind Details under it
+        {
+            const page = await open("margin=long&type=limit&amount=0.01&unread=lost");
+            const says = (await page.textContent("#go")).trim();
+            ok((await page.isDisabled("#go")) && says === "Connection lost" && (await page.locator("#msg .said, #msg .raw").count()) === 0, "a quote that could not be read is not said on the margin button by its kind", [says, await page.textContent("#msg")]);
+            await press(page, "#msg .det");
+            const raw = (await page.locator("#msg .raw").count()) === 1 ? await page.textContent("#msg .raw") : null;
+            ok(!!raw && /^lost: /.test(raw), "what failed the read is not behind Details under the margin button", raw);
+            await inView(page, "a quote that could not be read, Details open");
             await page.close();
         }
 
@@ -177,12 +217,18 @@ for (const engine of ENGINES) {
             page = await open("margin=waiting&type=limit&amount=0.01");
             const little = (await page.textContent("#go")).trim();
             ok((await page.isDisabled("#go")) && /^Too little collateral for the smallest order \(.+\)$/.test(little) && (await page.locator("#o-most").count()) === 0, "a most under the smallest order is offered, or not said", little);
+            // (Max and its parts would each fail: all four are off, and no Max is written)
+            const parts = () => page.evaluate(() => ({ on: [...document.querySelectorAll("#form .pct button")].filter((b) => !b.disabled).map((b) => b.textContent), of: document.querySelectorAll("#form .pct button").length, max: document.querySelector("#mmax").textContent }));
+            let fills = await parts();
+            ok(fills.of === 4 && fills.on.length === 0 && fills.max === "—", "Max or a part of it can be pressed where no amount passes (the smallest order is too large)", fills);
             await page.close();
             // no amount passes, for collateral is missing (the smallest order's loan is under the least loan): the button
             // says what is missing, no press is offered that would fail, and the press that mends it is in view and opens
             page = await open("margin=small&type=market&amount=0.01");
             const lacks = (await page.textContent("#go")).trim();
             ok((await page.isDisabled("#go")) && /^[\d,.]+ \S+ more collateral needed$/.test(lacks) && (await page.locator("#o-most, #offers").count()) === 0, "where collateral is missing a press is offered, or what is missing is not said", lacks);
+            fills = await parts();
+            ok(fills.of === 4 && fills.on.length === 0 && fills.max === "—", "Max or a part of it can be pressed where no amount passes (collateral is missing)", fills);
             await press(page, "#mmove");
             ok((await page.locator("#dlg #mv-amt").count()) === 1, "Move did not open where collateral is missing");
             await page.close();

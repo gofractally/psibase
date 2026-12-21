@@ -215,20 +215,23 @@ export const REFUSALS: Record<string, (r: Refusal, coin: Coin, name: (token: Tok
 /**
  * What a refusal says, and the presses it offers: `most`, the largest amount that passes (it fills the amount), with
  * `borrows`, the most that can be borrowed, said beside it; `below`, `above`: the nearest prices that can be placed
- * (each fills the price). A kind the table does not have is said in the plugin's own text, never nothing.
+ * (each fills the price). `none_passes`: NO AMOUNT PASSES at this price (the plugin says the smallest order, which is
+ * too large; or it says how much more collateral is needed and offers no most): whatever fills an amount is off while
+ * that stands. A kind the table does not have is said in the plugin's own text, never nothing.
  */
-export type Refused = { says: string; most: Quantity | null; borrows: Quantity | null; below: Price | null; above: Price | null };
+export type Refused = { says: string; most: Quantity | null; borrows: Quantity | null; below: Price | null; above: Price | null; none_passes: boolean };
 export function refusalSays(refused: string | null, refusal: Refusal | null, coin: Coin, name: (token: TokenId | null) => string): Refused | null {
     if (refused === null) return null;
-    const none = { most: null, borrows: null, below: null, above: null };
+    const none = { most: null, borrows: null, below: null, above: null, none_passes: false };
     const sentence = refusal ? REFUSALS[refusal.kind] : undefined;
     if (!refusal || !sentence) return { says: words(refused), ...none };
     // NO AMOUNT PASSES, FOR THE SMALLEST ORDER IS TOO LARGE (the plugin's `least_order`, of whatever kind): the sentence
     // is that one, and nothing is offered. (`coin` of no token: the token the screen counts an order's amount in, the
     // market's base token.)
-    if (refusal.least_order !== null) return { says: `Too little collateral for the smallest order (${coin(refusal.least_order, null, true)})`, ...none };
+    if (refusal.least_order !== null) return { says: `Too little collateral for the smallest order (${coin(refusal.least_order, null, true)})`, ...none, none_passes: true };
     // (INSUFFICIENT says its `most` in the sentence: what there is)
-    return { says: sentence(refusal, coin, name), most: refusal.kind !== "INSUFFICIENT" && refusal.most !== null && refusal.most > 0n ? refusal.most : null, borrows: refusal.most_borrow, below: refusal.below, above: refusal.above };
+    const most = refusal.kind !== "INSUFFICIENT" && refusal.most !== null && refusal.most > 0n ? refusal.most : null;
+    return { says: sentence(refusal, coin, name), most, borrows: refusal.most_borrow, below: refusal.below, above: refusal.above, none_passes: refusal.more !== null && most === null };
 }
 
 // ------------------------------------------------------------------ the history's lines of the margin account

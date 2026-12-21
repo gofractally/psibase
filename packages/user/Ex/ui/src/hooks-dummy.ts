@@ -683,7 +683,10 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         const best = top ? priceOf(top.price, m) : 0;
         const crosses = !taking && price > 0 && (buy ? price >= Math.min(best || Infinity, P) : price <= Math.max(best, P));
         const most = taking ? maxMarket(a, side, price, fee, P, RULES) : crosses ? Math.min(maxWaiting(a, side, price, P, RULES), maxMarket(a, side, price, fee, P, RULES)) : maxWaiting(a, side, price, P, RULES);
-        return B(Math.floor(most * (1 - 2e-6) * unit(m.base)));
+        const atoms = B(Math.floor(most * (1 - 2e-6) * unit(m.base)));
+        // (AS A REFUSAL OFFERS ITS MOST: only an amount whose order would be accepted; under the smallest order, or with a
+        // loan under the least loan, there is none)
+        return atoms > 0n && !plan({ market, mode: "MARGIN", side, amount: atoms, limit, kind: "STANDARD", expires: null, auto: false }, taking ? 0n : null).q.refused ? atoms : 0n;
     };
 
     // -------------------------------------------------------- live queries

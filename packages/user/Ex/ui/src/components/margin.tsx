@@ -304,7 +304,7 @@ export function MarginForm(props: {
      * only waits, at a price that would trade now; a market order's worst price and its All or nothing.
      */
     const whyNot = (reads: NonNullable<typeof q>): [Refused | null, boolean] => {
-        const plain = (says: string): Refused => ({ says, most: null, borrows: null, below: null, above: null });
+        const plain = (says: string): Refused => ({ says, most: null, borrows: null, below: null, above: null, none_passes: false });
         // (a reading that could not be had says nothing of the order: the page's words for what failed the read, as the spot form says them)
         if (reads.unread !== undefined) return [plain(unreadSaid(reads.unread).text), false];
         if (type === "limit" && amount > 0n && reads.minimum > 0n && amount < reads.minimum) return [plain(`Minimum ${px.base(reads.minimum)} ${base} at this price`), false];
@@ -313,7 +313,7 @@ export function MarginForm(props: {
         return [refusal(reads.refused, reads.refusal), type === "market" ? reads.refused === "filled too little" || reads.refused === "nothing done" : reads.refused === "would cross"];
     };
     // (undefined: a reading has not come. A market order's price is its worst price, which is inside the fold; a stop has no fold.)
-    const asksPrice: [Refused, boolean] = [{ says: noPrice, most: null, borrows: null, below: null, above: null }, type === "market"];
+    const asksPrice: [Refused, boolean] = [{ says: noPrice, most: null, borrows: null, below: null, above: null, none_passes: false }, type === "market"];
     const says: [Refused | null, boolean] | undefined =
         readPrice === undefined ? undefined : readPrice === null ? asksPrice : type === "stop" ? [worstParsed === null ? { ...asksPrice[0], says: "Enter a worst price" } : null, false] : !q ? undefined : whyNot(q); // prettier-ignore
     const scope = `${page.user}:${market.id}:${side}:${type}:${kind}:${amount === 0n}`;
@@ -342,6 +342,9 @@ export function MarginForm(props: {
     const why: Refused | null = !trade || full || empty ? null : (verdict ?? null);
     const [off, offFolded]: [string | null, boolean] = !trade ? [null, false] : full ? ["Order limit reached", false] : amount === 0n ? ["Enter an amount", false] : !priceText ? [asksPrice[0].says, asksPrice[1]] : [why?.says ?? null, !!why && !!verdictFolded];
     if (off) [goText, goClass] = [off, goClass + " why"];
+    // WHAT FILLS AN AMOUNT (Max and the parts of it) IS OFF WHERE IT WOULD FILL NOTHING THAT PASSES: there is no most;
+    // or the plugin's refusal of the order as typed says that no amount passes at this price.
+    const canFill = !!page.user && most > 0n && !(off !== null && why?.none_passes);
 
     /**
      * THE ADVANCED FOLD, as the page's order form has it (form.tsx): a limit order's kind (no Lend here) and its
@@ -448,12 +451,12 @@ export function MarginForm(props: {
             )}
             <label className="fld">
                 {/* (the most of the tab stands by the field it is typed in: what Max fills in) */}
-                <span className="lrow"><span>Amount</span>{(features.order_most || type === "stop") && <span>{type === "stop" ? (buy ? "Position" : "To sell") : "Max"} <b id="mmax">{page.user && most > 0n ? coin(part(100), market.base) : "—"}</b></span>}</span>
+                <span className="lrow"><span>Amount</span>{(features.order_most || type === "stop") && <span>{type === "stop" ? (buy ? "Position" : "To sell") : "Max"} <b id="mmax">{canFill ? coin(part(100), market.base) : "—"}</b></span>}</span>
                 <div className="inp"><input id="amount" inputMode="decimal" autoComplete="off" placeholder="0" value={amountText} onChange={(e) => typeAmount(e.target.value)} /><em><Tok t={market.base} m={market} /></em></div>
             </label>
             {(features.order_most || type === "stop") && (
                 <div className="pct">
-                    {[25, 50, 75, 100].map((p) => <button key={p} data-pct={p} onClick={() => fill(p)}>{p === 100 ? "Max" : p + "%"}</button>)}
+                    {[25, 50, 75, 100].map((p) => <button key={p} data-pct={p} disabled={!canFill} onClick={() => fill(p)}>{p === 100 ? "Max" : p + "%"}</button>)}
                 </div>
             )}
             {moreAtAPrice && (

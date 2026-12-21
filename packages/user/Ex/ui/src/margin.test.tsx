@@ -159,6 +159,54 @@ describe("the margin screens name a token one way: the page's component", () => 
     });
 });
 
+describe("the account pane's row of tabs", () => {
+    it("moves along itself until the selected tab is whole within it: at a load on a tab past the right edge, at a press of one further on, back to the first; a tab that is in view moves nothing", async () => {
+        // (Nothing is laid out here: the row is given 390 across and each tab 120, one after the other, as on a narrow
+        // screen, and a tab's place follows how far the row is moved.)
+        const rect = (left: number, right: number) => ({ left, right, top: 0, bottom: 44, width: right - left, height: 44, x: left, y: 0, toJSON: () => ({}) }) as DOMRect;
+        const laid = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+            if (this.id === "atabs") return rect(0, 390);
+            const row = this.parentElement?.id === "atabs" ? this.parentElement : null;
+            if (!row) return rect(0, 0);
+            const i = [...row.children].indexOf(this);
+            return rect(i * 120 - row.scrollLeft, (i + 1) * 120 - row.scrollLeft);
+        });
+        try {
+            const doc = await page("margin=covered&atab=history");
+            const row = () => one(doc, "#atabs") as HTMLElement;
+            const pressed = () => one(doc, '#atabs [aria-pressed="true"]').getAttribute("data-atab");
+            const at = (tab: string) => [...row().children].findIndex((b) => b.getAttribute("data-atab") === tab);
+            await until("the History tab", () => pressed() === "history");
+            // History is the fifth of six: 480 to 600 across, 210 past the edge
+            expect([at("history"), row().scrollLeft]).toEqual([4, 210]);
+            await press(doc, '#atabs [data-atab="pool"]');
+            expect([pressed(), row().scrollLeft]).toEqual(["pool", 330]);
+            await press(doc, '#atabs [data-atab="orders"]');
+            expect([pressed(), row().scrollLeft]).toEqual(["orders", 0]);
+            // (Positions is whole within the row as it stands)
+            await press(doc, '#atabs [data-atab="positions"]');
+            expect([pressed(), row().scrollLeft]).toEqual(["positions", 0]);
+        } finally {
+            laid.mockRestore();
+        }
+    });
+});
+
+describe("Max and the parts of it, in the mock-up", () => {
+    it("are off, and no Max is written, where they would fill nothing that passes (too little collateral for the smallest order; a small collateral whose loan would be under the least loan), with an amount typed and with none; where an amount passes they are on", async () => {
+        const parts = (doc: Document) => [...doc.querySelectorAll<HTMLButtonElement>("#form .pct button")].map((b) => b.disabled);
+        for (const [query, says] of [["margin=waiting&type=limit&amount=0.01", "Too little collateral for the smallest order (0.00122101 BTC)"], ["margin=small&type=market&amount=0.01", "0.002125 BTC more collateral needed"], ["margin=waiting&type=limit", "Enter an amount"], ["margin=small&type=market", "Enter an amount"]]) {
+            const doc = await page(query);
+            await until("the button's reason: " + query, () => one(doc, "#go").textContent === says);
+            expect([query, parts(doc), one(doc, "#mmax").textContent]).toEqual([query, [true, true, true, true], "—"]);
+            await act(async () => root?.unmount());
+        }
+        const doc = await page("margin=long&type=limit&amount=0.01");
+        await until("the most", () => one(doc, "#mmax").textContent !== "—");
+        expect([parts(doc), toks(doc, "#mmax").length]).toEqual([[false, false, false, false], 1]);
+    });
+});
+
 describe("two markets of the same two tokens (`?markets=twin`): the margin tables tell them apart by the fee, as the page's own tables do", () => {
     const cell = (e: Element | null | undefined) => e?.textContent?.replace(/\s+/g, " ").trim() ?? null;
     /** A market's name in a place: its words, and the fee as the piece of its own after the two names (null: no fee is written). */
