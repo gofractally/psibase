@@ -1322,6 +1322,12 @@ fn one_account_that_files_refuses_is_that_accounts_failure_alone() {
                 format!("read {} t/T/0", cast.bobby)
             ]
         );
+
+        // FILES TAKES THE NAME FOR AN ACCOUNT'S AFTER ALL, one with no folder of the team: nobody is
+        // named, and THE LOOK FINDS NOTHING CHANGED (of whom nothing was held, nothing is found).
+        world.shared(|world| world.refused.remove(ZED));
+        assert!(!me.refresh(&team));
+        assert!(me.team(&team).unread_from.is_empty());
     });
 }
 
@@ -1355,7 +1361,8 @@ fn a_member_who_could_not_be_asked_about_keeps_what_is_held_of_them() {
 }
 
 #[test]
-fn what_is_kept_of_a_member_who_could_not_be_asked_about_at_a_start_is_found_once_files_answers() {
+fn what_is_kept_of_a_member_who_cannot_be_asked_about_at_a_start_is_shown_with_the_notice_until_files_answers(
+) {
     each(|cast| {
         let Scene {
             world, me, team, ..
@@ -1367,8 +1374,11 @@ fn what_is_kept_of_a_member_who_could_not_be_asked_about_at_a_start_is_found_onc
         // says so): he could not be asked about.
         world.shared(|world| world.refused.insert(cast.bobby.to_string()));
         let me = again(&world, me);
+        // WHAT THE DEVICE KEPT OF HIM IS SHOWN, AND HE IS NAMED: it is shown as what was kept, which may
+        // lack what he wrote since, and not as what Files said.
+        assert_eq!(said(&me, &team), filled(cast.bobby, 0..2));
         assert_eq!(me.team(&team).unread_from, [cast.bobby]);
-        // FILES ANSWERS AGAIN: what the device kept of him when the store was opened is still found
+        // FILES ANSWERS AGAIN: what the device kept of him when the store was opened is still held
         // (the one question says that nothing changed, nothing is listed and no part is read), and the
         // device is not asked again.
         world.shared(|world| world.refused.remove(cast.bobby));
@@ -2325,5 +2335,43 @@ fn a_conversation_whose_question_was_not_answered_when_the_person_wrote_in_it_ke
         // THE ANSWER IS OLDER THAN WHAT IS HELD and is not applied: it would say that the person's file is
         // not there, and take away what they wrote. Both are shown once the conversation is read.
         assert_eq!(said_alone(&me, &team, cast.bobby), ["Hello", "First"]);
+    });
+}
+
+#[test]
+fn what_a_member_wrote_while_they_could_not_be_asked_about_is_read_on_from_what_the_device_kept() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        fill(&world, cast.bobby, &team, 0..2);
+        me.refresh(&team);
+        // THE PLUGIN IS STARTED AGAIN WHILE FILES TAKES BOBBY'S NAME FOR NO ACCOUNT'S (the test's pen
+        // says so), and what the device kept of him is shown. He writes meanwhile (a third part).
+        world.shared(|world| world.refused.insert(cast.bobby.to_string()));
+        let me = again(&world, me);
+        assert_eq!(said(&me, &team), filled(cast.bobby, 0..2));
+        fill(&world, cast.bobby, &team, 2..3);
+        // A LOOK WHILE HE CANNOT BE ASKED ABOUT does not fail and finds nothing: what was kept is still
+        // shown, and he is still named.
+        assert!(!me.refresh(&team));
+        assert_eq!(said(&me, &team), filled(cast.bobby, 0..2));
+        assert_eq!(me.team(&team).unread_from, [cast.bobby]);
+        // FILES ANSWERS AGAIN. What was kept is what the look builds on: his folder is listed and THE ONE
+        // PART THAT IS NEW is read (the two that were kept are the listed ones). Nobody is named.
+        world.shared(|world| world.refused.remove(cast.bobby));
+        let asked = world.asked();
+        assert!(me.refresh(&team));
+        assert_eq!(
+            asked_of(&world, asked, &team, "t/"),
+            [
+                folders(&members),
+                format!("list {} t/T", cast.bobby),
+                format!("read {} t/T/2", cast.bobby)
+            ]
+        );
+        assert_eq!(said(&me, &team), filled(cast.bobby, 0..3));
+        assert!(me.team(&team).unread_from.is_empty());
     });
 }

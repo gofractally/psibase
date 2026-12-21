@@ -1960,3 +1960,87 @@ fn a_teammate_whose_conversation_cannot_be_asked_about_is_named_in_the_next_item
         assert_eq!(said(one(&me, &query, request)), (vec![], hello));
     });
 }
+
+#[test]
+fn a_member_shown_from_what_the_device_kept_is_named_in_the_first_item_and_no_more_once_files_answers(
+) {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+            ..
+        } = garden(cast);
+        bobby.write(minute(1), &team, "general", says("Morning"));
+        me.refresh(&team);
+        // THE PLUGIN IS STARTED AGAIN WHILE FILES TAKES BOBBY'S NAME FOR NO ACCOUNT'S (the test's pen
+        // says so): what the device kept of him is said, AND HE IS NAMED.
+        world.shared(|world| world.refused.insert(cast.bobby.to_string()));
+        drop(me);
+        let me = world.device(cast.me);
+        let query = Prepared::new(
+            "query($team: String!) { team(team: $team) { unreadFrom } \
+               lines(team: $team, conversation: \"general\") { text } }",
+        );
+        let request = me.open(query.request(&of_team(&team)));
+        let said = |answer: Answer| {
+            (
+                texts(member(&answer.data, "team"), "unreadFrom"),
+                each_text(&answer.data, "lines", "text"),
+            )
+        };
+        let morning = vec!["Morning".to_string()];
+        assert_eq!(
+            said(one(&me, &query, request)),
+            (vec![cast.bobby.to_string()], morning.clone())
+        );
+        // FILES ANSWERS AGAIN, and nothing of his changed: the next item names nobody.
+        world.shared(|world| world.refused.remove(cast.bobby));
+        me.refresh(&team);
+        assert_eq!(said(one(&me, &query, request)), (vec![], morning));
+    });
+}
+
+#[test]
+fn members_whose_files_cannot_be_asked_about_are_named_in_the_next_item_until_they_can_be() {
+    each(|cast| {
+        let Scene {
+            me, bobby, team, ..
+        } = garden(cast);
+        bobby.write(minute(1), &team, "general", says("Morning"));
+        // (The person looked: every file of the team and every conversation is held.)
+        me.refresh(&team);
+        let query = Prepared::new(
+            "query($team: String!) { team(team: $team) { unreadFrom } \
+               lines(team: $team, conversation: \"general\") { text } }",
+        );
+        let request = me.open(query.request(&of_team(&team)));
+        let said = |answer: Answer| {
+            (
+                texts(member(&answer.data, "team"), "unreadFrom"),
+                each_text(&answer.data, "lines", "text"),
+            )
+        };
+        let morning = vec!["Morning".to_string()];
+        assert_eq!(said(one(&me, &query, request)), (vec![], morning.clone()));
+        // NO FILE OF THE TEAM CAN BE ASKED ABOUT JUST NOW (the test's pen says so; every conversation
+        // can), and the person looks again: what is held is still said, AND EVERY MEMBER IS NAMED, in
+        // the order of their accounts' numbers. Nothing else changed: this item says only who is named.
+        me.on(|host| host.fail_under = Some("t/"));
+        assert!(!me.refresh(&team));
+        let mut all = [cast.me, cast.bobby, cast.carol];
+        all.sort_by_key(|account| number(account));
+        assert_eq!(
+            said(one(&me, &query, request)),
+            (all.map(str::to_string).to_vec(), morning.clone())
+        );
+        // (Looked at again while they cannot be asked about: nothing is another.)
+        assert!(!me.refresh(&team));
+        none(&me, request);
+        // FILES ANSWERS AGAIN, and nothing of theirs changed: the next item names nobody.
+        me.on(|host| host.fail_under = None);
+        assert!(!me.refresh(&team));
+        assert_eq!(said(one(&me, &query, request)), (vec![], morning));
+    });
+}

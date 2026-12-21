@@ -1079,17 +1079,27 @@ async fn read_team_now(team: &Joined) -> Result<bool> {
             }
         }
     }
+    // A MEMBER WHO COULD NOT BE ASKED ABOUT, OR READ, KEEPS WHAT IS HELD OF THEM: what was read before, or AT A
+    // START WHAT THE DEVICE KEPT OF THEM when its store was opened (`held_file`), with the id their folder
+    // had then. It is shown as what is held, never as what Files said: they are named in `unread_from` until
+    // a look reads them, and that look compares what is held with what their folder has then. (One of whom
+    // nothing is held is held with nothing: a folder with nothing in it, found later, is then no change.)
+    let behind: Vec<(String, (Vec<Part<Stored, Id>>, Option<Id>))> = failed
+        .iter()
+        .map(|account| (account.clone(), held_file(team, account)))
+        .collect();
+    // (Who is named is named in the order of the accounts' numbers, never of their texts.)
+    failed.sort_by_key(|account| fold::number(account));
     let changed = held_mut(&user, &team.id, |held| {
-        // A member who could not be read keeps what was read before.
-        for account in &failed {
-            if let Some(before) = held.parts.get(account) {
-                read.insert(account.clone(), before.clone());
-                if let Some(folder) = held.folders.get(account) {
-                    folders.insert(account.clone(), *folder);
-                }
+        for (account, (before, folder)) in behind {
+            read.insert(account.clone(), before);
+            if let Some(folder) = folder {
+                folders.insert(account, folder);
             }
         }
         let changed = held.parts != read || !held.read;
+        // (Whether who is named is another: an open query says who is.)
+        let noticed = held.unread_from != failed;
         held.files = read
             .iter()
             .map(|(account, parts)| (account.clone(), whole(parts)))
@@ -1100,6 +1110,7 @@ async fn read_team_now(team: &Joined) -> Result<bool> {
         held.read = true;
         (
             changed,
+            noticed,
             held.parts
                 .keys()
                 .filter_map(|a| fold::number(a))
@@ -1108,7 +1119,7 @@ async fn read_team_now(team: &Joined) -> Result<bool> {
     });
     // (What is held as it was read is found in memory from here on: what the device kept of it when the store
     // was opened is held no longer.)
-    if let Some((_, read)) = &changed {
+    if let Some((_, _, read)) = &changed {
         STATE.with(|s| {
             let mut state = s.borrow_mut();
             for account in read {
@@ -1120,8 +1131,9 @@ async fn read_team_now(team: &Joined) -> Result<bool> {
             }
         });
     }
-    let changed = changed.is_some_and(|(changed, _)| changed);
-    if changed {
+    let (changed, noticed) =
+        changed.map_or((false, false), |(changed, noticed, _)| (changed, noticed));
+    if changed || noticed {
         live::say();
     }
     // (What a teammate wrote may wait for the person.)
