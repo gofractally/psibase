@@ -6727,14 +6727,14 @@ replaced one), b (`payBack`'s bound and F2) is not started, no source is changed
 834bb12895 but for this section. Where a thing below was not read again, it says so.
 
 WHAT "THE DESIGN WE TESTED" IS, AS FAR AS I CAN FIND.
-- P: `/Users/dlarimer/agents/c++/exchange-check/model.py` (c-a6, Python, 11 Dec, 748 lines; its
+- P: `c++/exchange-check/model.py` (c-a6, Python, 11 Dec, 748 lines; its
   `REPORT.md` beside it). It models REVISION 3 of the design note
   (`c++/notes/exchange-margin-lending-design.md`), the one before r4: every resting order
   lends, ratio levels, displacement paid by whoever causes it, redemption on 24 hours' notice;
   no averages, no speed limit, no lender's notice.
-- R: psibase-ea's Rust host model, `/Users/dlarimer/agents/app/exchange-model/packages/user/
+- R: psibase-ea's Rust host model, the checkout `exchange-model`, `packages/user/
   Exchange/margin-model/` (`src/model.rs`, `src/model/r4.rs`; report
-  `/Users/dlarimer/agents/app/notes/exchange-r4-model-report.md`, 12 Dec). r4 was "built and
+  `app/notes/exchange-r4-model-report.md`, 12 Dec). r4 was "built and
   tested" in it; it is what this contract calls "the paper model". It was cross-checked against
   P at revision 3 (`app/notes/exchange-model-crosscheck.md`).
 - I FOUND NO PYTHON MODEL OF r4. If the owner means one, I do not know where it is.
@@ -6883,7 +6883,7 @@ model code).** The owner, first-hand: "I believe R4 is the design that was teste
 no need for a minimum reserve because the math should always balance out"; "One position per
 person"; the ratio is "implicitly ... total debt / total collatearl ... not a fixed multiple
 you pick once". The reference is r4 and the model that tested it. `T/` below is
-`/Users/dlarimer/agents/app/exchange-model/packages/user/Exchange/margin-model/src/` at
+`packages/user/Exchange/margin-model/src/` of the tested model's checkout `exchange-model`, at
 43d171db86 (read, never built or changed); plain names are this crate's `src/` at 5dc78b2d37.
 READ of T: `params.rs` 96-507; `model.rs` 70-102, 244-396, 583-612, 706-790, 1254-1485,
 1706-2262, 2300-2358, 2508-2539, 2797-2864; `model/r4.rs` 104-210, 356-654; `check.rs` 13-60
@@ -8461,3 +8461,75 @@ grid. What the judge still holds apart from agreements, each a test named `findi
 several makers at one price are paid the rounding differently; a newcomer pays for the fee
 pot here; a leaver holds one base atom more here after the last collect. And the departures
 pinned in the sections above.
+
+## 20 Dec, 18:17: (e) MARKET SHORT NAMES, THE DECLARED SHAPES (nothing built); (f) no local path
+
+THE OWNER (20 Dec, first-hand): "the market's creator gives short names"; the page shows a
+token by that name inside that market. THE SHAPES, DECLARED (proposed here, the
+coordinator's yes to every point, 20 Dec). The next run builds from this section.
+
+1. `createMarket(base, quote, baseAmount, quoteAmount, feePpm, baseName, quoteName)`: the
+   two names are its LAST two fields, each an OPTIONAL string. The older caller: the
+   network's packing lets a struct's trailing optional members be left out, and an action's
+   arguments are packed as such a struct; a reader built with the longer list reads what is
+   missing at the end as "none". So five packed arguments are read as (..., none, none). It
+   holds only while both are optional and last; whatever is added later goes after them,
+   optional too. NOT VERIFIED HERE: the service proves it with a test of its own (a
+   five-argument call packed the old way, read by the new service). In a vector's JSON the
+   two keys may be absent.
+2. A NAME is 0 to 8 characters, each a capital letter A to Z or a digit 0 to 9. Absent and
+   empty are the same: none given (the page then falls back to the issuer's name, then the
+   handle; the page itself asks for both, and converts what is typed). Anything else, a
+   lowercase letter too, is refused with ONE new text: `bad name`. Its place: with
+   `createMarket`'s checks of the arguments' form, before any fund is read; the exact place
+   is taken from the function's own order at the build and written here. No uniqueness
+   between markets: none was asked.
+3. KEPT AND SAID: the market's row gains `baseName` and `quoteName` as its last two fields
+   (strings, empty when none; optional in the packing, so rows already on a chain still
+   read). Event `marketCreated` gains the same two, APPENDED (optional in the packing), and
+   ALWAYS carries them, "" when none: a shape never depends on its content. The market's
+   query answers `baseName` and `quoteName`, "" when none.
+4. No action renames them. Pool-share tokens: nothing new; the page builds "BTC/USD Pool"
+   from the two names itself.
+
+WHAT FOLLOWS FROM "ALWAYS": `createMarket` is stage 1, and the stage 1 service's tests play
+every vector of the folder itself. Every vector with a `createMarket` moves in one
+regeneration (its event gains two fields), so the model's commit and the service's part
+land in ONE merge; the coordinator tells the service's builder beforehand.
+
+FOR THE BUILD (the next run):
+- where: `src/model.rs`: `Action::CreateMarket` and `Market` gain the two names; `create()`
+  refuses `bad name`. `src/vector.rs`: the action's arguments (an absent key is none), the
+  appended fields of `marketCreated`, the market's query, `bad name` in the list of stage 1
+  refusal texts. `src/scenarios.rs`: the vectors, in the folder itself.
+- vectors: names given and read back (event and query); the older caller (neither key);
+  one per way to be refused (nine characters; a lowercase letter; a character that is
+  neither a capital letter nor a digit).
+- faults to plant: nine characters accepted; a lowercase letter accepted; the two names
+  swapped in the row; the names missing from the event.
+- readers of `Market` and of `Action::CreateMarket` that must change at that commit:
+  `client-plugin/src/preview.rs`; `cli-view/tests/screen.rs` (two places); and the
+  service's chain tests, `tests/src/proportion.rs` (two), `tests/src/join/rig.rs`,
+  `tests/src/join/mod.rs` (two), `tests/src/join/fold.rs`, which are not built in this
+  tree's suites. Then the plugin, its mock, the terminal view and the stress suite built
+  and run against it.
+
+PART 1 (d)'s CONSEQUENCE, ANSWERED (the coordinator, 20 Dec): a limit order whose cap is off
+the grid far from the average needs no rule. The page moves a typed price onto the grid as
+it is typed (the network's rule: input is converted, never refused for its form); the
+tested refusal stays as it is.
+
+(f) NO LOCAL PATH IN THE MODEL'S TRACKED FILES. Seven lines named a folder of one machine;
+what each became:
+- `tools/paper_outputs.rs`, the two `#[path]` lines: paths relative to that file, which
+  expect the paper model's checkout, named `exchange-model`, beside this repository's
+  checkout; the file's head says so. Built again by its own `rustc` line from those paths,
+  the tool writes `vectors/clock-functions.txt` byte for byte as it is tracked.
+- this file, "WHAT THE DESIGN WE TESTED IS": P is `c++/exchange-check/model.py`; R is "the
+  checkout `exchange-model`, `packages/user/Exchange/margin-model/`"; its report is
+  `app/notes/exchange-r4-model-report.md`.
+- this file, where `T/` is defined: `packages/user/Exchange/margin-model/src/` of the
+  tested model's checkout `exchange-model`.
+- `vectors/README.md`, the pinned pool leg's source: `c++/notes/trade-spec-stage1.md`.
+A search of the model's folder and the vectors' for a home folder, a temporary folder or a
+machine's absolute path comes back empty.
