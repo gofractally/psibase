@@ -27,6 +27,7 @@ use ex_model::margin::{self, Position};
 use ex_model::math::{self, ASK, BID};
 use ex_model::model::{Action, Answer, Event, Gen, Level, Market, OrderInput, Outcome};
 use ex_model::params::bit;
+use ex_model::wide::W;
 use ex_model::{Address, Faults, Ledger, Model, Price, Ratio};
 
 /// The person's own, for a dry run in one market.
@@ -38,6 +39,9 @@ pub struct Me {
     pub margin: (u64, u64),
     /// What is owed in the market.
     pub owes: Option<Position>,
+    /// The collateral a unit a forced cover in part wrote on the group the
+    /// loan stands in; zero: none, the ladder's figure of its step stands.
+    pub ratio: W,
 }
 
 /// The chain's time a dry run is made at: the newest the picture heard of
@@ -86,8 +90,14 @@ pub fn model(open: &Open, me: &Me) -> Model {
             .as_ref()
             .filter(|p| book.debts.contains_key(&(m.id, p.token)))
         {
+            // (The group's collateral a unit: what a cover in part wrote, else the ladder's.)
+            let ratio = if me.ratio.is_zero() {
+                margin::rung(p.step, Faults::NONE)
+            } else {
+                me.ratio
+            };
             let locked = margin::rung_raw(p.step, Faults::NONE)
-                .and_then(|_| margin::counted(p.units, margin::rung(p.step, Faults::NONE)));
+                .and_then(|_| margin::counted(p.units, ratio));
             if let Some(locked) = locked {
                 book.steps.insert(
                     (m.id, p.token, p.step),
@@ -95,6 +105,7 @@ pub fn model(open: &Open, me: &Me) -> Model {
                         units: p.units,
                         locked,
                         members: 1,
+                        ratio: me.ratio,
                         ..margin::Step::default()
                     },
                 );
@@ -286,7 +297,6 @@ pub fn kind_of(text: &str) -> Option<&'static str> {
         (t::STEP_FULL, said::RISK_GROUP_FULL),
         (t::PAST_LINE, said::UNDER_MAINTENANCE),
         (t::LENT_OUT, said::POOL_LENT_OUT),
-        (t::COVER_DUE, said::COVER_DUE),
         (OFF_GRID, said::OFF_GRID),
         (BAD_NAME, said::BAD_NAME),
     ]

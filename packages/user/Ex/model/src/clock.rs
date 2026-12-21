@@ -367,6 +367,22 @@ impl Schedule {
         (self.bands[i].1, self.bands.get(i + 1).map(|b| b.0))
     }
 
+    /// The greater of two schedules at every reserve, and `self`'s stop (the tested
+    /// `max_with`, dirfee.rs:244-253).
+    pub fn max_with(&self, o: &Schedule) -> Schedule {
+        let mut points: Vec<u64> = self.bands.iter().chain(&o.bands).map(|b| b.0).collect();
+        points.sort();
+        points.dedup();
+        let mut out = Schedule {
+            bands: vec![(0, self.at(0).0.max(o.at(0).0))],
+            stop: self.stop,
+        };
+        for p in points.into_iter().skip(1) {
+            out.push(p, self.at(p).0.max(o.at(p).0));
+        }
+        out
+    }
+
     fn push(&mut self, start: u64, rate: u64) {
         let last = self.bands.last_mut().unwrap();
         if rate == last.1 {
@@ -416,6 +432,46 @@ pub fn schedule(
     }
     sc
 }
+
+/// NO CHASE as bands (the tested `nc_sched`, r4.rs:306-325). After a forced cover that
+/// bought from the pool, a trade back hands the pool the token the cover bought; `standing`
+/// is the price it is held to now (as [`lq`]), `reserve` the pool's reserve of that token.
+/// `ua` is the reserve the pool would hold at the standing price. Between `reserve` and `ua`
+/// there are [`CHASE_BANDS`] bands of equal width; a band that begins at `b` pays the fee and
+/// `1 - b^2 / ua^2` on top (what brings the pool's price at `b` to the standing one), at most
+/// `cap_ppm` in all (the tested 900,000: [`CHASE_CAP_PPM`]); from `ua` on, the fee. None: the
+/// pool stands within 16 atoms of `ua`, or beyond it.
+pub fn chase_schedule(
+    k: u128,
+    standing: i64,
+    reserve: u64,
+    (fee_ppm, cap_ppm): (u32, u64),
+    base_in: bool,
+) -> Option<Schedule> {
+    let (lk, a) = (log2_q32(k) as i128, standing as i128);
+    let e = if base_in { lk - a } else { lk + a };
+    let ua = exp2_int(e >> 1, u64::MAX as u128) as u64;
+    if ua <= reserve.saturating_add(16) {
+        return None;
+    }
+    let fee = fee_ppm as u64;
+    let mut sc = Schedule::flat(fee_ppm);
+    for i in 0..CHASE_BANDS {
+        let b = reserve + ((ua - reserve) as u128 * i as u128 / CHASE_BANDS as u128) as u64;
+        let keep = w(b as u128 * b as u128)
+            .mul(w(1_000_000u128))
+            .div_floor(w(ua as u128 * ua as u128))
+            .to_u128()
+            .unwrap_or(u128::MAX)
+            .min(1_000_000) as u64;
+        sc.push(b, (fee + (1_000_000 - keep)).min(cap_ppm));
+    }
+    sc.push(ua, fee);
+    Some(sc)
+}
+/// The bands of [`chase_schedule`], and the most one of them pays, ppm.
+pub const CHASE_BANDS: u64 = 16;
+pub const CHASE_CAP_PPM: u64 = 900_000;
 
 /// 9b: what bounds a pool leg beside rule 9's own bounds: `stop`, the two
 /// reserves of [`stops`] (none: the bit BAND is closed, or `speed_ppm` is 0).

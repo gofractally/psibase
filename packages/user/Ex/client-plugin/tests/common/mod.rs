@@ -2179,6 +2179,12 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
             hm.owes, fm.owes
         ));
     }
+    if hm.ratio != fm.ratio {
+        return Err(format!(
+            "what a cover wrote on the person's group: {:?} != {:?}",
+            hm.ratio, fm.ratio
+        ));
+    }
     // (The person's balances are no part of the picture: the wallet says them. A test holds them to the rows.)
     Ok(())
 }

@@ -2792,7 +2792,7 @@ penalty and the fee, not the walk.
 whose parameters keep the tie). `ex-vec coverage`: 0 not covered (rule 17 and 2g not looked
 for). `ex-vec faults`: 172 caught, 0 still passing, 15 with no family (held by the crate's
 tests; the five added here among them), 1 waits (`LossFromOwed`, needs a loss while lenders
-are owed interest). Suite, logged: `ex model stage2 on jubilee: 228.9 s, pass, 118 tests`
+are owed interest). Suite, logged: `ex model stage2: 228.9 s, pass, 118 tests`
 (the two stream runs under (D) and the walks add about 70 s: the model bisects the cover on a
 copy of the state).
 
@@ -3420,7 +3420,7 @@ every stream); the worlds of tests/adv.rs and tests/k2.rs plant them off there.
 
 ### 19 Dec: a cover made ahead pays the pool (K1b, the 00:10 decision (b)); C4b's rounding (the 01:20 decision, shape (a)); two checker gaps
 
-(A2c, run 5. This piece was cut short by the coordinator after abraham's long run at
+(A2c, run 5. This piece was cut short by the coordinator after another machine's long run at
 ba0d0c697b booked a loss: D to H of the 22:30 line, the clock covering the sender's own and
 the leaver's wait are NOT in it.)
 
@@ -3610,7 +3610,7 @@ the test at the pool as it stands.
 
 **Checks on this commit**:
 - Suite through the logger, every test binary run (`--no-fail-fast`), note "run 5: seed 155 (red on
-  purpose by seed_155_books_nothing)": `ex model stage2 on jubilee: 387.7 s, fail, 135 tests`:
+  purpose by seed_155_books_nothing)": `ex model stage2: 387.7 s, fail, 135 tests`:
   134 pass, 1 fails on purpose (`seed_155_books_nothing`), 2 ignored (the two long runs). It is
   also the first whole logged run since a42575367b: every other binary is green.
 - `ex-vec check`: 191 vectors, 0 failed.
@@ -3685,7 +3685,7 @@ rows read, and K1's covers still not foreseen); (c) `enterPool` takes one amount
 - `ex-vec faults`: 203 caught, 0 still passing, 15 held by the crate's tests, 1 waits
   (`LossFromOwed`).
 - Suite through the logger, every binary, note "run 5: merge of claude/exchange c8cd292167":
-  `ex model stage2 on jubilee: 384.8 s, fail, 140 tests`: 139 pass, 2 ignored, and the one red is
+  `ex model stage2: 384.8 s, fail, 140 tests`: 139 pass, 2 ignored, and the one red is
   `seed_155_books_nothing` in `tests/fuzz2.rs`, red on purpose (a finding that waits), untouched.
   Every other binary green: adv 21, adversarial 9, clock 3, fuzz 3, fuzz2 6 of 7, hand 18,
   hand2 40, k2 10, lend 2, live 7, live2 3, math 10, proportion 2, vectors 5.
@@ -3865,7 +3865,7 @@ checkout (not run here):
 - `ex-vec faults` (once): 207 caught, 0 still passing, 15 held by the crate's tests, 1 waits
   (`LossFromOwed`).
 - Suite through the logger, every binary, note "run 5: rule 15, a repayment never weakens":
-  `ex model stage2 on jubilee: 431.2 s, pass, 145 tests`: ALL GREEN, 2 ignored (the two long
+  `ex model stage2: 431.2 s, pass, 145 tests`: ALL GREEN, 2 ignored (the two long
   runs): adv 21, adversarial 9, clock 3, fuzz 3, fuzz2 8, hand 18, hand2 44, k2 10, lend 2,
   live 7, live2 3, math 10, proportion 2, vectors 5.
 
@@ -4096,7 +4096,7 @@ are over generation numbers, level keys and order ids.
 - Seeds 0 to 300 of the borrowing stream (301 streams of 1,500 steps, `EX_ALL=1`): PASSED. Its line:
   "RULE 15, seeds 0..301: failing seeds []; in the seeds that passed: payBacks that repaid 2499; of them the break-even bound cut short 0; payBacks it left with nothing sold (accepted, nothing sold: the readings at rule 15, 19 Dec) 16; left their sender weaker 0; weaker by the raw figures (the debt before the action began) 932, of which by the interest of the action's own clock step only 905, with his own position covered in the same action 0, and by what the action did before its sale began (a found deposit repaid, somebody else covered: an atom of rounding), not by the sale 27; borrows 9713; cover steps 5806; K6 losses 0; steps short 0 and of dust 0 (I16 at the average AND at the pool as it stands, asserted after every step: a step short is a failing seed)"
 - Suite through the logger, every binary, note "run 5: decided small things R1": 
-  `testlog: ex model stage2 on jubilee: 421.2 s, pass, 152 tests`: ALL GREEN, 152 tests, 4 ignored (the long runs and the two searches): adv 23, adversarial 9, clock 3, fuzz 3, fuzz2 9, hand 18, hand2 48, k2 10, lend 2, live 7, live2 3, math 10, proportion 2, vectors 5.
+  `testlog: ex model stage2: 421.2 s, pass, 152 tests`: ALL GREEN, 152 tests, 4 ignored (the long runs and the two searches): adv 23, adversarial 9, clock 3, fuzz 3, fuzz2 9, hand 18, hand2 48, k2 10, lend 2, live 7, live2 3, math 10, proportion 2, vectors 5.
 
 ### 19 Dec: the coordinator's 22:30 decisions D to H, and two leftovers (the fork after R1)
 
@@ -9049,6 +9049,324 @@ name is given where a cover is due stays held by `tests/margin.rs`,
 `a_cover_that_is_due_fails_the_stream`, with that planted fault. A stream that does come to a
 due cover still ends there by name.
 
+## 20 Dec, 18:14: MARGIN PART 3: THE DECLARED SHAPES (forced covers and no chase; only the shapes are built)
+
+Part 3 is the forced cover, and no chase after one (r4 section 6). `src/cover.rs` holds the
+types; this section the words. NOTHING OF IT RUNS YET: until the arithmetic lands, a state
+that needs a cover still answers part 2's `a cover is due and part 3 is not built`. The
+tested model ("T") is the same one, under `Params::r4()`.
+
+WHAT TRIGGERS A COVER, as T has it (`T/model/r4.rs` `apply_r4`, `r4_covers`; `T/model.rs`
+`step`, `catch_up_gap`). No keeper and no timer: a cover is made inside an action somebody
+sends anyway.
+1. WHICH ACTIONS: every action that names a market but an order's cancel (T: cancel and
+   move). First the market's clock step, at the first such action of a block: the average,
+   then interest second by second, and a step that comes to its line INSIDE the gap is
+   covered at that moment for the least that holds to the gap's end (cause 0); then the rate;
+   then the covers due at the new average, made before the exit queue's slice (cause 1).
+   Then the action is tried on a copy: the steps that would be past their line AFTER it are
+   covered FIRST, from the state as it stood, and then the action runs (cause 2). `poke` is
+   such an action and does nothing else.
+2. "DUE" is part 2's line (`margin::line_ok`, T `r4_failing_levels`): the step's collateral
+   against the pool's reserve of the token owed AT THE SLOW AVERAGE less all that is owed,
+   with the fee, the charge and the maintenance margin on top. Never the pool's own price,
+   never the limit. A cover that buys from the pool moves the average by the pool's own move
+   (T `TriggerRef::AverageWithCovers`), so one cover can make the next step due: hence rounds.
+3. THE SENDER is not stopped by a cover. A cover is never refused; all due covers are made
+   before the action's own effect, in at most `2 * stepsMax + 8` rounds (in part while more
+   than 4 rounds are left, then whole steps), and the action goes on. It is refused only for
+   itself: `under the maintenance margin` when it leaves a step of its own making past the
+   line.
+
+A COVER NEVER NEEDS A NEW STEP. T's cover in part puts what is left of a step back under the
+SAME step number with the exact ratio written on it; the whole cover removes the step. No
+cover is held to `stepsMax`, and the count of occupied steps never rises by one.
+
+HOW MUCH (the owner, 20 Dec: "it only has to sell enough to move the group into safety"):
+T's least cover. `n / 2^20` of every position on the due steps is covered, `n` the least for
+which the steps are back inside the line after the action (found by halving, 20 trials);
+raised so that at least `coverMin` atoms are bought. Where a cover in part cannot be made (T's
+six "partial:" refusals), the steps are covered whole.
+
+THE PARAMETERS, appended to `MarginParams` after part 2's fifteen (24th and 25th):
+| name | default | T |
+|---|---|---|
+| `coverMin` | 10,000 | `min_order` as `r4_least` reads it |
+| `chaseWindow` | 600 | `nochase_window`, seconds; 0: off |
+`penaltyPpm` (1,000) and `maintMarginPpm` (55,000) are part 2's. T's `min_cover` (on) and
+`trigger_ref` (the average, with covers) are not parameters here: they are how it is built.
+
+THE ROWS. One new row; no field is added to an old one.
+- `Chase` (T `NoChase`), keyed (market, token): `top`, `low` (the pool's price before and
+  after the cover, as the clock's `lq`: log2 of quote a base, Q32), `since`. `token` is the
+  token the cover bought from the pool, which is the token a trade back hands the pool.
+  Older than `chaseWindow` it says nothing.
+- `Step.ratio` (part 2 kept the field for this) is written by a cover in part.
+- `Position` is cut pro rata (`units`, `principal`, `cost`), as a payment cuts it.
+- `Debt.residual` of the token SOLD gains the cover's rounding (T's `residual` and
+  `surplus_dust` of that token), in whole atoms.
+- THE INDEX THE OWNER ASKED FOR ("an index that tracks debt/collatearl by account so we can
+  quickly find least collateralized"): the `Step` rows ARE that index. They are keyed
+  (market, token owed, step); a step is collateral a unit of debt, so the rows of a token
+  stand in the order of how well they are backed, and there are at most `stepsMax` (32) of
+  them. The cover tests each occupied step's own line: at most 64 rows read for a market,
+  no position scanned. (After a cover in part a step's written ratio stands above its
+  number's, so the lowest number is not always the least backed: the test reads the ratio,
+  not the number.) To find the people on a due step the service keeps `Position` under a
+  SECOND KEY (market, token owed, step, account): one range read. Its cost: one more index
+  entry written whenever a position is filed.
+
+FILING MEETS A WRITTEN RATIO (the coordinator's reading of point 4 of part 2's brief, 20 Dec;
+not the owner's words, not T's: there the borrower names the level and takes its ratio). A
+person is filed on the ladder's step for his collateral; where that step carries a written
+ratio above what he has, on the next one down that he reaches. His own action can so land on
+a new step and meet `too many steps`; a cover cannot. A vector shows it.
+
+THE EVENTS: 7, 13 and 15. The fixed order of one action becomes
+0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 3, 15, 10, 14, 5, 6, 17.
+- 7 `chaseChanged` (market, token, top, low, since), to everybody: the `Chase` row a cover
+  wrote. After 8, the clock it belongs to.
+- 13 `coverMade` (market, token, cause, time, bought, sold, fee, charge, fromPool, crossed,
+  partPpm, accounts), to everybody: one for each purchase a cover made (T `Batch`), in the
+  order made. `token` is the token owed, `bought` what was bought of it and paid back; `sold`
+  what it cost in the other token, the fee in it, the charge not; `charge` the 0.1%; `cause`
+  0, 1, 2 as above, `time` the moment (inside the gap for cause 0); `crossed` what the covers
+  of the other token paid of it in the same round (T crosses whole covers of both tokens at
+  the pool's price before them); `partPpm` 0 for whole steps. It names no step and no
+  account. A COVER IS NOT A `traded`: the tape shows it from this event (price `sold /
+  bought`), and the transfers of a cover name no trade.
+- 15 `covered` (account, market, token, sold, repaid, charge), TO THE ACCOUNT ONLY: one for
+  each position a cover touched. `sold`: atoms of the other token that left his margin row,
+  the charge in it; `repaid`: atoms of the token owed he owes less (what he owed before less
+  what he owes after, as the page shows both); `charge`: his part of the 0.1%, atoms of the
+  token sold. THE PAGE'S HISTORY ROW ("Forced cover: sold 0.021 BTC, repaid 1,328 USD, charge
+  ...") is this event; the charge is taken in the token sold, as T takes it, and the page may
+  say it in either token at the cover's own price `sold / repaid`.
+- 10 `positionChanged` FOLLOWS 15: its shape is part 2's, but it is now sent for every
+  account whose margin rows or position the action changed: each covered account once, in
+  the order of its first 15, then the sender if not among them. So the position left after a
+  cover is event 10's, absolute, and the picture keeps positions by 10 alone as before.
+- 8 `clockChanged` is sent when a cover moved the average; 11 `debtChanged`, 1, 2, 3, 4 as
+  ever for the rows a cover changed.
+ORDER AMONG ACCOUNTS: events 15 follow the covers as made; on one step, `Position`'s second
+key. The model's accounts are names and the service's are numbers: a vector with two people
+on one step is to be compared as the harness maps names, or as a set.
+
+THE ANSWERS: `take` and `placeLimit` gain `covers` (u32) AFTER `repaid`: how many events 13
+the action made before its own effect, in any mode. No other answer changes.
+
+THE READ FOR THE TRADER'S LINE: `coverLine(account, market)` answers, for one who owes,
+`token`, `at`, `inADay`, `dueAt`. `at` is the price at which some of his collateral is sold,
+given as the two reserves (base, quote) of a pool of the market's kept product standing at
+it; the reserve of the token owed is exact (the least at which his step passes `line_ok`,
+found by halving on that same test, interest up to the read's time counted), the other is
+the product over it. It is a price OF THE SLOW AVERAGE (event 8), not of the pool: the cover
+is due when the average passes it, falling for one who owes quote, rising for one who owes
+base. `inADay` is the same with a day's interest more at the stored rate: the per-day figure
+the page shows is the difference. `dueAt` is the chain time at which interest alone makes it
+due with the average, the pool and the rate standing (0: not within a year). No page works
+any of it out.
+
+NO CHASE (r4 section 6, the owner: "the market maker shouldn't follow a liquidation sell off
+immediately"). After a cover that bought from the pool, a trade back (one that hands the pool
+the token the cover bought) is held to the price before the cover, falling in a straight line
+to the pool's own over `chaseWindow`; the pool keeps the difference. T charges it as bands
+(`nc_sched`: 16 bands between the pool's reserve and its reserve at the standing price; a
+band pays the fee plus what brings its price to the standing one, at most 900,000 ppm), and a
+take pays the greater of it and the surcharge's band at every reserve; the part over the
+market's fee is booked as the surcharge is (part 1's pot, event 9, the take's `surcharge`).
+WHAT THE PAGE NEEDS FOR THE TRUE PRICE AFTER A COVER: the `Chase` row (event 7) and
+`chaseWindow`; the plugin's own copy of this arithmetic gives the quote. The take's answer
+says what was paid in `fee` and `surcharge` as it does today; nothing is added to it.
+
+THE TRANSFERS: one new `w`, `cover` ("Forced cover"), naming the market and nothing else:
+each covered account's margin row to the pool's row (what the cover took of its collateral);
+where the cover bought from resting orders, the pool's row to the market's PAID row (what the
+orders are paid) and each level's row to the pool's row (the token owed). A margin row is
+debited by an action not its owner's ONLY by a `cover` transfer.
+
+THE TEXTS. A cover gives no refusal to anybody. Part 2's `a cover is due and part 3 is not
+built` goes when the arithmetic lands. Two ALARMS (a failed test wherever met, never a
+figure): `fault: cover short` (T books a loss "a level's collateral did not pay its cover")
+and `fault: cover unsupplied` (T books a loss "the market could not supply the cover").
+
+NO DEFAULT is checked after every accepted action of every test, vector and stream (r4
+section 10, S2, as T's `s2_at_average` and `s2_liquidate_all` do it): with the pool set to
+the reserves the average gives it and no order left (nobody lends by order), and again with
+the pool and the orders as they stand, every step of both tokens covered whole at once is
+paid in full by its own collateral and supplied by the market.
+
+THE ORDER OF BUILDING: the covers with T's no chase off (the judge runs T with
+`nochase_window` 0 for those pieces: a parameter of T, T unchanged), then no chase as its own
+pieces, the judge then running T with its own window.
+
+## 20 Dec, 18:47: MARGIN PART 3: THE COVERS' ARITHMETIC (T's, line for line; T's no chase still at 0)
+
+What is built in `src/cover.rs` under the shapes above, and what it changed in them. NO CHASE
+IS NOT BUILT YET (its row, event 7 and `chaseWindow` are declared and unused): this piece is
+T with `nochase_window` 0, and the judge runs T so until no chase lands.
+
+WHEN (T `apply_r4`, `step`, `r4_covers`, `catch_up_gap`). With bit 1 open, every action that
+names a market makes the market's clock step first (a plain order's claim too, which made
+none before; an order's cancel makes no cover, as in T). In the clock step: the average
+moves; interest runs in virtual time over the gap since the last block, and where a group
+comes to its line INSIDE the gap it is covered at that second for the least that holds to
+the gap's end (`Run::gap`, `gap_cover`); then the rate, read from the pool as it then
+stands; then the groups past their line now, before the exit queue's slice (`Run::covers`
+with the slice as what follows). Then the action itself is tried on a copy; the groups that
+would be past their line AFTER it and that exist BEFORE it are covered first, from the state
+as it stood, and the action is tried again: at most `2 * stepsMax + 8` rounds, in part while
+more than 4 are left, then whole. An action that leaves a group of its own making past the
+line is refused `under the maintenance margin`; so is a cancel that leaves the sender's own
+group there. `a cover is due and part 3 is not built` is gone, with its planted fault.
+
+`cause` of event 13, said more exactly than the shapes did (the shape is unchanged): 0 is a
+cover made INSIDE THE GAP, at `time`: the gap's first second where the average, moved over
+the gap, already has the group past its line; a later second where interest brought it
+there. 1: at the clock step after the gap (a group the gap's own covers or the slice
+brought past its line). 2: before the sender's action, which would have brought it there (a
+loan that raises all that is owed, a pool exit, a change of parameters).
+
+HOW MUCH (T `r4_cover_part`, `r4_least`, `least_fraction`): `n / 2^20` of every position of
+the due groups, `n` the least that leaves them inside the line after what follows, found by
+halving; never less than `coverMin` atoms of debt, or all. The debt covered is rounded up to
+whole atoms; it is bought from the pool and the resting orders, the better price first, with
+no limit of levels, no speed limit and no surcharge (T `buy_exact`); the market's fee comes
+on top (T `fee_on`: `ceil(paid * fee / 10^6)`); each group pays its part of that cost
+(`ceil(its debt * cost / all debt)`) and on it the charge `ceil(cost * penaltyPpm / 10^6)`.
+What is left of the group's counted collateral is written as its exact collateral a unit,
+`floor((left - members) * 2^64 / units kept)` (T's figure; over 2^128 a unit under T's
+span), on the SAME step number; a group that cannot pay cost, charge and one atom a member,
+or whose ratio would fall, is covered whole instead. THE WHOLE COVER (T `cover`): the group
+is removed; where groups of both tokens are covered in one round the two covers pay each
+other first at the pool's price before them (T `cross`) and only the rest is bought, the
+quote owed first; a member gets back `floor(surplus * his units / the group's)`.
+
+THE SLOW AVERAGE GOES WITH A COVER (T `nc_note`, `TriggerRef::AverageWithCovers`): by the
+pool's own move in each purchase. The step check works C2 again with those moves
+(`More.cover_legs`), and event 8 is sent in an action whose cover moved it.
+
+CUSTODY (this exchange's own; T keeps collateral in the pool's cash). The collateral lies in
+each person's margin row, so each covered row pays the pool's row what its counted
+collateral falls by: `counted before - counted after` (transfer `cover`; the other way
+round where rounding makes a member's counted collateral rise by an atom). Of that the
+purchase goes to the reserve (or, for resting orders, on to PAID, the levels' rows handing
+the pool's row the token owed); the fee AND THE CHARGE go to the fee pot of the token sold
+(T: the pool's equity), so every pool share has them; what rounding leaves (T `residual` and
+`surplus_dust`) goes to that token's `Debt.residual`, whole atoms, as part 2's payments do.
+The token owed needs no transfer for the part bought from the pool: the reserve and what is
+lent fall together. A person's holdings are T's to the atom under the judge's custody
+allowance (wallet + counted there = margin row here).
+
+A MARGIN ORDER'S BORROWED FUNDS WHEN ITS OWNER IS COVERED: T's rule is that a cover takes a
+group's counted collateral and nothing else: no wallet, no order. Here the funds that rest
+in an order are out of the margin row and are no collateral (part 2); so a cover leaves the
+order resting as it is, whole cover or part. When it fills or is cancelled, what it brings
+pays back what is still owed, as before.
+
+FILING MEETS A WRITTEN RATIO is built as declared (`margin_end`): the ladder's step for the
+collateral; where that step carries a ratio a cover wrote above it, the next one down.
+
+THE SHAPES, WHAT CHANGED (agreed with the coordinator, 20 Dec, for the client's builder):
+- EVENT 10 `positionChanged` gains ONE trailing field `ratio` (256 bits, as `Step.ratio`):
+  the collateral a unit of the group the position stands in, where a cover in part wrote
+  it; 0: the ladder's own figure of `step`. With it a client's picture holds every input of
+  the model's `opening_ok` and of the line (11 the debt, 1 the pool, 8 the average). It is
+  sent to every member of a group a cover in part touched, and to nobody else.
+- THE READ `coverLineAfter(account, market, the action)` beside `coverLine`: the service
+  runs the model's own step for that account on a copy, at the read's time, and answers the
+  `coverLine` of the state after it, or the refusal's text (`too many steps`, `step full`,
+  `under the opening margin` are foreseen by it). It answers the caller's own line or a
+  text, and nothing of anyone else's position. ITS COST is one action's: the rows the action
+  itself would read, and its work is bounded by the same rounds (`2 * stepsMax + 8`) as the
+  action, so nobody can ask for an unbounded simulation. Not a function on a client's
+  picture: one person's order can first force covers of others, who are in no picture, and
+  `step full` reads a group's total. In the model: `Model::cover_line`,
+  `Model::cover_line_after`.
+- The answers of `take` and `placeLimit`: `covers` is left out of a vector's result where
+  it is 0.
+
+THE ALARMS, AND T'S ALLOWANCE (OPEN, WITH THE OWNER). By the owner's words any shortfall is
+a failed test: a whole cover whose group cannot pay its cost answers `fault: cover short`,
+one the market cannot supply `fault: cover unsupplied`, and the action that had to make the
+cover fails. T ITSELF LETS A FEW ATOMS PASS: its whole cover takes what the group has and
+books the rest against the pool as `dust_lost` where it is within `dust_allowance`,
+`(groups + fills + 3) * (1 + the price in collateral atoms a debt atom, rounded up)` a
+purchase. THE PLAY THAT REACHES IT (one person; `the_figures_of_the_covers`): at 150 quote
+atoms a base atom a person borrows 15,017 quote atoms, pays back all but 101, and takes out
+all collateral but 1 base atom (1.49 times: accepted). Covering her whole costs 0.6733 base
+atoms rounded up to 1 and the fee rounded up to 1: 2 against 1. Twelve blocks of falling
+price later her line is passed, no part can be covered, the whole cover is short by one
+atom, and from then on every action on the market (her own top-up too) fails with the
+alarm. The dust exists only where a payment or a withdrawal leaves a position far smaller
+than any loan may be made. Nothing is built for it until the owner answers.
+
+THE CHECKS (`cover::check_state`, in the state check after every accepted action of every
+test, vector and stream): no group is left past its line; and NO DEFAULT (T
+`s2_liquidate_all`, `s2_at_average`): every position of a market covered whole now, against
+the pool and the orders as they stand and against the pool alone at the average, pays its
+own cover in full and leaves no debt; any shortfall fails (stricter than T by its
+allowance).
+
+WHAT THE STEP CHECK AND RULE 4c'S REPLAY LEARNED (`src/check2.rs`, `Run::replay_entry`): the
+slice of the exit queue is taken from the pool as the action's covers left it (the check
+accepts the pool as the block found it or as one of the action's cover legs left it, the fee
+pots between what they were and that plus the covers' fees); a cover's fee and charge are
+counted to the fee pots of its own market only (`More.cover_market`); and the replay of an
+entry makes the covers the action itself made, before the fixed entry.
+
+PLANTED: `CvAlwaysWhole`, `CvRatioNotWritten`, `CvRatioNoHair`, `CvChargeDropped`,
+`CvChargeDoubled`, `CvDueSkipped`, `CvAfterAction`, `CvAtPoolPrice`, `CvNoDefaultSilent`,
+`CvAverageStays`, `CvGapIgnored`, `CvCollateralStays`, `CvLineOff`: each is seen red by a
+named check of `tests/margin.rs`. `CvFiledAtLadder` is planted and HAS NO TEST YET (the
+filing reading's play and vector are owed, below).
+
+THE STREAMS (`tests/fuzz2.rs`). The margin streams as they were (opening at 1.25) make NO
+cover at all: the price cannot move far enough between two actions for a position opened at
+1.25 to come to its line, which is the speed limit doing its work. So a sixth flavour runs
+the same actions with the opening margin at the line's own figure (`openMarginPpm`
+1,000,000): there covers are made inside a gap, at the clock step and before the sender's
+action, all IN PART; NO WHOLE COVER IS MADE BY ANY STREAM (the whole cover is run by the
+no-default check on a copy after every step, and by hand with `CvAlwaysWhole`; its own hand
+play with the crossing is owed). `the_cover_streams_find_each_planted_fault` holds the
+faults a stream finds by the state and step checks: `CvDueSkipped`, `CvAtPoolPrice`,
+`CvCollateralStays`, `CvAverageStays`, `CvAfterAction`, `CvGapIgnored`.
+
+THE COST OF ONE COVER (`the_cost_of_one_cover`, a printing play; what the model can count,
+and no time). A pool a thousand times the usual one; N people each put in 120,000 quote
+atoms and sell 10,000 borrowed base atoms, so all N stand in ONE group; the price rises 3%
+and the next block's clock step covers that group, inside whoever's action comes first.
+
+    N       `cover` transfers   events 15   events 10   position rows   token rows
+    1              1                1           1             1             2
+    10            10               10          10            10            11
+    100          100              100         100           100           101
+    1,000      1,000            1,000       1,000         1,000         1,001
+
+The same figures for a cover in part and a whole one (the whole one deletes each position
+row where the part writes it). Beside them, whatever N: 1 group row written, the two debt
+rows (the token owed; the rounding of the token sold), events 13, 8, the two events 11 and
+the pool's own event. So the work of a cover is a fixed part (the market, its clock, the
+pool's rows, the two debt rows, the group rows of both tokens, at most `stepsMax` each) and
+FOR EACH MEMBER of a due group: one read of the position by the group's index, one write of
+it, one transfer from the member's margin row to the pool's row (one balance row read and
+written; the pool's row is the same each time), and two events. The search for the least
+part works the cover 22 times in the model (one trial of all but a grain, 20 halvings, the
+cover itself): a service reads the N positions once and repeats only arithmetic, a few
+wide multiply-and-divides a member a time, and writes each row once. A WHOLE COVER SAVES THE
+SEARCH AND NOT ONE ROW OR EVENT: falling back to it is no cheaper in storage.
+WHAT BOUNDS N: no fixed figure. A group may owe up to its capacity (T `level_cap`: at 1.25 a
+tenth of the pool's reserve of the token owed, less nearer the line) and a loan is at least
+`minBorrow` (10,000 atoms): in the usual pool of 1,000,000,000 base atoms that is 10,000
+people on the same footing in one group, and it grows with the pool. All of it falls in one
+action, and its sender pays for it. T walks every member too (ruled: T's walk as it is, no
+cap and no lazy settlement here); whether that is to stand is the owner's question.
+
+NOT YET: no chase; the judge's cover streams against T and vectors from them; the play and
+the vector of the filing reading (`CvFiledAtLadder`); the other plays' figures; a hand play
+of a whole cover of both tokens with the crossing (the no-default check runs that code after
+every step wherever both are owed).
+
 ## 20 Dec, 18:17: (e) MARKET SHORT NAMES, THE DECLARED SHAPES (nothing built); (f) no local path
 
 THE OWNER (20 Dec, first-hand): "the market's creator gives short names"; the page shows a
@@ -9064,6 +9382,23 @@ coordinator's yes to every point, 20 Dec). The next run builds from this section
    optional too. NOT VERIFIED HERE: the service proves it with a test of its own (a
    five-argument call packed the old way, read by the new service). In a vector's JSON the
    two keys may be absent.
+   DECIDED (the coordinator, 20 Dec, 20 Dec, 19:44; measured by the plugin's builder, its notes
+   section 19): wherever a name is PACKED it is declared `Option<BoundedString<8>>`
+   (`psio::pssz`), as the repository declares every text a rule bounds: the action's two
+   last arguments, event 0's two names, the market's row, the query's answer. The reason is
+   the packing: with two optional strings of NO bound the action's header is four bytes
+   (32 bytes with both absent) where the five arguments alone have one (29 bytes), and a
+   reader built so REFUSES the older five-argument body ("record fixed region truncated");
+   with names bounded to 8 the header stays one byte and the older body is read as
+   (none, none), which is what this point promises. Writer and reader must declare the
+   same type: a body packed with unbounded names is refused by a bounded reader. What
+   follows: a ninth character cannot be packed at all, so at the service the length is
+   refused by the packing and `bad name` is for the alphabet; this model takes text and
+   keeps its own length test (the plugin's dry run and the page's typing meet it). The
+   service's vector driver runs `names-too-long` by showing that its over-long step
+   cannot be packed (not by skipping it), and the service proves the older caller with a
+   five-argument body packed the old way. Whatever is added to the action later is
+   optional, last, and BOUNDED too, or the header changes and every older body is refused.
 2. A NAME is 0 to 8 characters, each a capital letter A to Z or a digit 0 to 9. Absent and
    empty are the same: none given (the page then falls back to the issuer's name, then the
    handle; the page itself asks for both, and converts what is typed). Anything else, a
@@ -9184,3 +9519,778 @@ notes took both sides whole (ours, then part 1's two sections on the names). One
 `tests/margin.rs` gives the test market the two new fields, empty. The eight margin vectors
 were written again by the merged model and MOVE IN EVENT 0 ALONE (its two trailing fields,
 `""` and `""`); nothing else of them moves.
+
+## 20 Dec, 19:23: MARGIN PART 3: THE JUDGE'S COVER STREAMS (this model against T, cover by cover; T's no chase at 0)
+
+`judge/judge.rs`, `cover_streams_agree_with_the_tested_model`. T runs with `Params::r4()`
+and `nochase_window` 0, since no chase is not built here yet; this model runs with
+`openMarginPpm` 1,000,000, so that a loan is held to T's own bound for a new loan and a
+position can stand near its line (under this exchange's 1.25 no short stream comes to a
+cover). AFTER EVERY STEP: the covers each model made in it, figure for figure (the token
+owed, the cause, the second, atoms bought and sold, the fee, the charge, what the pool
+supplied, the part in parts per million, how many positions); the slow average; the debt,
+its rate and interest earned; every step with its units, counted collateral, members and the
+exact collateral a unit a cover wrote; who stands where; each person's holdings under the
+custody allowance; the pool, its product, the fee pots, the shares.
+
+THE MAPPING, what is new in it: T's cause "interest" is 0 here and its
+`VirtualLiquidation` names the second; "time" and "redemption" are 1; an action's own are
+2. The charge is T's `penalty`, kept apart there and in the fee pot here: the fee pots are
+compared with T's `fees + penalty`. What a cover's rounding leaves is `residual +
+surplus_dust` there and the debt row's `residual` here. A take that makes a cover in its
+own action: the pool the take found is the pool as the cover left it. A step of the price is
+a fifth of a percent a block with the average following before the next: a larger one
+meets T's surcharge, which the judge's comparison of a take does not read.
+
+THE STREAMS, and what each reaches (asserted as its premise):
+- rising: base owed, the price rising; the one group is covered IN PART TWENTY TIMES, block
+  after block, each at the gap's first second.
+- falling: quote owed, the price falling; the same of the other token.
+- interest: no price move; a month a step; the cover is made inside a gap at the second
+  interest brought the group to its line (second 30,904,029, not a gap's first).
+- loan: a cover in the same action as a plain take, and a cover made BEFORE another person's
+  loan that would have brought the group, left at its line, past it (cause 2; in T the loan
+  and its trade are two actions, and the two still agree to the atom).
+ALL FOUR AGREE WITH T AT EVERY STEP, with no allowance but custody's.
+
+SEEN RED (`cover_faults_are_seen`), a fault planted in this model each: the covers made
+(`CvAlwaysWhole`, `CvRatioNotWritten`, `CvChargeDropped`, `CvChargeDoubled`, `CvDueSkipped`,
+`CvAtPoolPrice`, `CvGapIgnored`), the exact collateral a unit (`CvRatioNoHair`), the slow
+average (`CvAverageStays`), a person's holdings (`CvCollateralStays`), a take's parts
+(`CvAfterAction`, in the loan stream alone).
+
+NOT COMPARED, said plainly:
+- NO WHOLE COVER is made in any of the four, so T's whole cover, the crossing of two tokens'
+  covers and a cover that buys from resting orders are not compared yet.
+- A COVER THE MARKET CANNOT WHOLLY SUPPLY: T books what is missing as a loss of the pool
+  (`written_off`); this model answers `fault: cover unsupplied`. No stream reaches it and I
+  have found no play of accepted actions that does; where one is found, the two differ by
+  the owner's rule (a booked loss is a failed test), and that is to be pinned, not allowed.
+- The two new sums (the fee pots with the charge, the rounding with `surplus_dust`) have no
+  planted fault that reaches them first; the streams agree only with them in place.
+- `CvFiledAtLadder` is seen by no stream: nobody files on a step a cover wrote.
+- No chase; vectors from these streams.
+
+## 20 Dec, 19:35: MARGIN PART 3: FILING MEETS A WRITTEN RATIO, the play and the vector
+
+THE COORDINATOR'S READING of the design's point 4 (filing), NOT THE OWNER'S WORDS: a position
+is filed on the ladder's step at or under its collateral a unit; where that step carries an
+exact ratio a cover in part wrote ABOVE the position's own collateral a unit, it is filed on
+the next step down that it reaches. Why: every member of a step is counted at the step's
+one ratio, and a member counted for more than its row holds would have collateral that is
+not there.
+
+THE PLAY (`tests/margin.rs`, `a_filing_under_a_written_ratio`; pool 1,000,000,000 base and
+150,000,000,000 quote, the opening margin at the line's figure). Ann sells 10,000,000
+borrowed base with the least collateral accepted: step 512. Bea's loan covers Ann in part
+first; step 512 then carries 2.4% more collateral a unit than the ladder's figure of 512
+(4.5% more than that of 510). Bea buys back all she owes; the price falls a little and the
+average follows. Dan puts in 1,954,200 quote and sells 100,000 borrowed base for
+14,375,626: 16,329,826 in his row. The ladder alone files that on 512 (it counts
+16,329,758 there). At what is written on 512 he would be counted for 16,725,247, more than
+he has. HE IS FILED ON 510, counted for 16,007,997, and Ann's group keeps its one member.
+Planted, `CvFiledAtLadder` (filed on 512 whatever is written): the play's named check is red.
+
+THE VECTOR, the first with a forced cover: `stage2/cover-filing-written-ratio` (pool at 100
+quote a base). Bob's least collateral for a sale of 10,000,000 is 121,000,000 quote (step
+472). Carol's loan covers him first: event 13 (cause 2: 1,419,909 base bought for
+139,528,468 quote, the fee 139,390 in it; the charge 139,529; 140,038 parts per million of
+his position; one position), event 15, and his event 10 with `ratio` written; her answer
+says `covers` 1. Dave's loan of 100,101 base is filed on 470 with `ratio` 0. The planted
+fault now has a family, `cover-filing`, and `ex-vec faults` holds that this vector catches
+it.
+
+RULE NAMES of part 3 in the vectors' `rules` (looked for by `ex-vec coverage` once a vector
+carries them): CV1 when a cover is made; CV2 how much (the least part; the exact collateral
+a unit written on the step); CV3 the charge; CV5 filing meets a written ratio. CV4, the
+whole cover and the crossing, is named when its vector exists.
+
+## 20 Dec, 19:47: MARGIN PART 3: THE WHOLE COVER AND THE CROSSING, BY HAND AND AGAINST T; A COVER THROUGH A RESTING ORDER; THE QUIET GAP
+
+WHEN A COVER IS WHOLE, at the defaults (T `r4_covers`, `r4_least`): where no part will do
+(the group cannot pay the cost, the charge and an atom a member, or the part would lower
+its collateral a unit); where all the due groups together owe `coverMin` (10,000 atoms) or
+less; and in the last four of an action's rounds. So with the defaults a whole cover is of a
+position a loan can no longer make (a loan is at least 10,000 atoms): what a payment in part
+left. WHEN BOTH TOKENS FALL DUE IN ONE ROUND: never by the price (it brings one side nearer
+and takes the other away), and not inside a gap (each token's group is covered there at its
+own second). Only by what moves both lines at once: a change of the maintenance margin, a
+slice of the exit queue.
+
+BY HAND (`tests/margin.rs`, `both_whole_with_the_crossing`; pool 1,000,000,000 base and
+150,000,000,000 quote). The least cover is set above both debts (said in the play: at the
+default neither would be covered whole). Ann owes 10,139,418 base against 1,654,148,514
+quote in her row; Bea owes 1,486,635,150 quote against 11,120,000 base. The maintenance
+margin is raised to 10%: that one action covers both, whole, first.
+- THE CROSSING (T `settle`): at the pool's price before them Bea's whole debt is worth
+  9,910,901 base. Bea's cover buys nothing: her 1,486,635,150 quote are paid by Ann's
+  collateral, and 9,910,901 of Bea's base pay that much of Ann's debt. No fee on it.
+- THE REST: Ann's other 228,517 base are bought from the pool for 34,285,385 quote and a
+  fee of 34,286.
+- WHAT EACH PAID: Ann 1,520,954,821 quote and the charge 1,520,955; her row keeps
+  131,672,738. Bea 9,910,901 base and the charge 9,911; her row keeps 1,199,188.
+Named checks, each seen red: `CvNoCross` (each buys all it owes), `CvFeeOnCrossed` (the fee
+on the crossed part too), `CvChargeDropped`, `CvChargeDoubled`, `CvSurplusTaken` (what is
+left is not left to the member), `CvCollateralStays`.
+
+AGAINST T (`judge/judge.rs`, three more streams; after every step all that the cover
+streams compare):
+- crossing: the least cover above both debts in both models; one owes 500,501 base, one
+  75,037,556 quote; the maintenance margin is raised in both (here `setParams`; there the
+  figure and a poke). One step, two whole covers: the quote all crossed against 500,250
+  base, 251 base bought from the pool (fee 38), charges 75,076 quote and 501 base. EQUAL TO
+  THE ATOM, each person's holdings with what was left to them.
+- orders: base owed, the price rising into a resting ask at 152; the take that reaches it
+  leaves the pool at the ask's price, and the next cover buys its 10,001 base FROM THE ASK
+  and nothing from the pool (1,520,152 quote, fee 1,521, charge 1,522); the maker is paid.
+  EQUAL TO THE ATOM.
+- quiet (the coordinator's play, the natural road): one owes base, one owes quote, and for
+  TWO YEARS nobody trades or pokes. The first action after it makes three covers, all
+  inside the gap: of the base owed at second 4,805,283 (day 56), of the quote owed at second
+  12,335,944 (day 143), of the base owed again at second 62,894,615 (day 728). EQUAL TO THE
+  ATOM. WHAT THE FIGURES SAY, and it is T's rule, kept: a cover inside a gap is the least
+  that holds TO THE GAP'S END, so the first takes 63.7% of the position and the second
+  60.4%, where the same market poked every month covers 2% at a time (the interest
+  stream); and interest over a gap is charged at the rate that stood at its start, so the
+  line is reached on day 56 here and on day 358 where a monthly poke let the rate fall. How
+  much of a position a quiet market covers depends on when somebody next acts.
+
+THE JUDGE'S TWO NEW SUMS NOW HAVE THEIR FAULTS: `CvChargeNotBooked` (the charge is taken
+and counted in no pot) turns the fee pots' comparison red, `CvDustNotBooked` (what rounding
+leaves is booked nowhere) the rounding's; both are red by this model's own invariants in the
+hand play of a cover in part too. More, each red in the judge: `CvNoCross`,
+`CvFeeOnCrossed` (the covers made), `CvSurplusTaken` (the rounding), `CvFillsUnpaid` (the
+orders a cover bought from are not paid: the maker's holdings), and with the gap ignored the
+quiet stream ends in this model's alarm `fault: cover short` where T goes on: interest for
+two years charged at once leaves the group short, and the alarm says so.
+
+NOT COMPARED YET: a whole cover of several groups or several members of a token (how the
+cost and what is left are shared); a whole cover that buys from orders; a cover of quote
+owed that buys from resting bids. A COVER THE MARKET CANNOT SUPPLY: no play fell out of
+this work (the pool supplies any amount under its reserve at a rising price, and a token's
+debt is at most half its reserve, so what fails first there is the group's collateral: the
+alarm `fault: cover short`, not this one).
+
+## 20 Dec, 19:59: MARGIN PART 3: THE COVER STREAMS AS VECTORS (one definition for the judge and for `ex-vec gen`)
+
+ONE DEFINITION. The seven streams the judge compares with T (rising, falling, interest, loan,
+crossing, orders, quiet) are written once, in the crate: `scenarios2::cover_streams()`, a list
+of `StreamOp` (wait, poke, put in or take out collateral, margin buy or sell, a spot take, a
+resting ask, the least cover, the maintenance margin). The judge runs them through both
+models; `ex-vec gen` writes each as `vectors/stage2/cover-stream-<name>.vec.json`, the usual
+stage 2 form and nothing added to it. The tested form (`vectors/tested`) is not extended.
+
+WHAT A FILE HOLDS. Tokens 1 and 2 of precision 4; five people (lp, maker, taker, lender,
+other) each with 2^38 atoms of both; the market made by lp with 1,000,000,000 base and
+150,000,000,000 quote at 0.1%; `setParams` with `openMarginPpm` 1,000,000 (the opening
+margin at the line's own figure, so that a loan can stand near its line: the judge's
+setting); a poke; all in second 1. Then the stream's own steps in the stream's own seconds
+(only a wait moves the clock; steps of one second are one block). The two settings a stream
+changes, both in crossing, are `setParams` by the exchange's own account with every field
+the stream has set so far: `coverMin` and `maintMarginPpm`. After every action each resting
+order's maker claims, as the judge does; a claim with nothing to collect is in the file as
+the refusal `nothing done` (16 of them in orders, no other refusal in the seven). Each
+step's `expect` is this model's whole answer: the transfers, the events (13 with its cause,
+15, 11, 10 with `ratio`, the pool's, 8), the result; `final` the rows and the queries.
+Sizes: crossing 9 steps in 1 second, quiet 8 in 2, interest 23 in 19, loan 42 in 19, orders
+43 in 10, rising and falling 53 in 25 each.
+Rule names: CV1, CV2, CV3 in all; CV4 (the whole cover and the crossing) in crossing, now
+in `RULES2` (`ex-vec coverage` asks for it).
+
+THE FILES ARE HELD TO THE FAULTS. Seventeen planted faults of the covers have the family
+`cover-stream` now, so `ex-vec faults` fails if no file of the family turns red under one:
+`CvAlwaysWhole`, `CvRatioNotWritten`, `CvRatioNoHair`, `CvChargeDropped`,
+`CvChargeDoubled`, `CvDueSkipped`, `CvAfterAction`, `CvAtPoolPrice`, `CvAverageStays`,
+`CvGapIgnored`, `CvCollateralStays`, `CvNoCross`, `CvFeeOnCrossed`, `CvSurplusTaken`,
+`CvFillsUnpaid`, `CvChargeNotBooked`, `CvDustNotBooked`. Two stay with the crate's tests
+(nothing a vector's steps can show): `CvNoDefaultSilent` (the check itself) and `CvLineOff`
+(a read no stream makes).
+
+THE FILES ARE THE JUDGE'S STREAMS (`judge/judge.rs`,
+`the_cover_vectors_are_the_streams_the_judge_compares`). This model, set up as the file says
+and driven by the file's own steps (each accepted or refused as the file expects), ends
+where the judge's run of the same stream against T left this model: the market, its clock
+and parameters, the whole margin book, every person's spot and margin rows. So what the
+service is built against is what was compared with T, step for step. Each of the six
+comparisons seen red, with a fault planted in the model the file drives: the steps
+(`CvFillsUnpaid`, orders: the maker's claim is `insufficient funds`), the market
+(`CvChargeNotBooked`, rising), the clock and parameters (`CvAverageStays`, interest), the
+margin book (`CvRatioNoHair`, rising), a margin row (`CvCollateralStays`, falling), a spot
+row (`CvAtPoolPrice`, rising).
+
+## 20 Dec, 20:11: MARGIN PART 3: THREE MORE COMPARISONS WITH T (a whole cover shared; a whole cover through an order; quote owed bought from a bid)
+
+Three more streams in `scenarios2::cover_streams()`, each run through both models by the
+judge and written as `stage2/cover-stream-<name>` (the tie test holds the files to the
+judge's runs like the seven). One more `StreamOp`: a resting bid. ALL THREE EQUAL TO T TO
+THE ATOM, after every step: the covers made, the debt, the exact collateral a unit, the
+pool, the pots, the rounding, each person's holdings.
+
+- groups: A WHOLE COVER OF TWO GROUPS, ONE OF TWO MEMBERS (one token). Three owe base: two
+  on one step with the same units (500,506 base each), one on another (300,303). The least
+  cover is above all they owe; the maintenance margin is raised to 10%. ONE purchase:
+  1,301,315 base from the pool for 195,139,025 quote, the fee 194,945 in it; the charge
+  195,141. HOW IT IS SHARED: each group pays its part of what was sold by what it owed;
+  each member his units' part of his group's. The two of one group pay the same,
+  75,128,560 with a charge of 75,054 in it; the third 45,077,047 with 45,033. What is left
+  stays in each one's own row: 5,759,071 and 5,833,958 for the two (their rows held that
+  much apart before: they had sold at different prices), 4,119,633 for the third.
+  Planted, each red in the judge and in the file: `CvCostEvenly` (equal shares a group:
+  the smaller group cannot pay, the alarm `fault: cover short`), `CvSurplusToFirst` (what a
+  group has left goes to its first member: the other's holdings).
+- whole-ask: A WHOLE COVER THAT AN ORDER AND THE POOL SUPPLY TOGETHER. Base owed; an ask of
+  1,200,000 base rests at 152; the price rises to it (takes buy 899,268 of it); the
+  maintenance margin is raised while the pool stands at the ask's price. The cover of
+  500,518 base buys the ask's last 300,732 and 199,786 from the pool beyond it: 76,160,930
+  quote with the fee 76,085, charge 76,161; the maker claims what the cover paid him.
+  (The tested model's least cover is its least order too, so the ask is placed before the
+  least cover is raised.) Planted, red: `CvFillsUnpaid` (the maker's quote).
+- bid: QUOTE OWED, BOUGHT FROM A RESTING BID. A bid for 8,000,000 base rests at 148; the
+  price falls to it; the maintenance margin is raised. The cover is in part (38.66% of the
+  position): 29,036,693 quote, all from the bid, for 196,391 base of collateral with the
+  fee 197 in it, charge 197; the bid's maker claims the base. Planted, red:
+  `CvFillsUnpaid` (the maker's base).
+
+WHY THE MARGIN IS RAISED IN THE LAST TWO: while an order stands the pool stays at its price
+and the average stops there, so a group whose line lies beyond the order does not fall due
+by the price until the order is used up; the raised margin makes it due while the order
+stands. (The `orders` stream is the natural road: a cover in part that falls due again
+once the pool has come to the ask.)
+
+FOUND BY THE NEW FILES: with `CvRatioNoHair` planted the bid stream's cover in part counted
+its member for more than was left, and the model stopped on a subtraction (the fault tool
+and the suite's fault test with it) where it must answer. The subtraction is checked now:
+with the fault the cover in part fails and the file turns red; without it nothing changes
+(the hair is what keeps every member's rounding inside what is left).
+
+## 20 Dec, 20:34: MARGIN PART 3, NO CHASE (1): THE ROW AND EVENT 7 (T `nc_note`, `nc_now`; the charge on a trade back is the next piece)
+
+WHAT IS BUILT. The `Chase` row is kept (`Book.chases`, by market and the token a cover
+bought from the pool) and written where both cover paths meet, `Run::cover_moved`, right
+after the average has gone with the purchase (`chase_note`, T `nc_note`, r4.rs:278-302):
+- only when `chaseWindow` is over 0 and the pool's price moved AWAY (up for base bought,
+  down for quote bought; T's test on the two logs, so a purchase too small to move the log
+  writes nothing, and a cover that orders or the other token's cover supplied whole writes
+  nothing);
+- `top`: the pool's price before the purchase; or, while an earlier row of the token still
+  stands, the price still standing where that is further from the pool's (the lower for
+  base, the higher for quote);
+- `low`: the pool's price after the purchase; `since`: the block time of the action (for a
+  cover inside a gap too: T's `now` is the block's time there).
+THE PRICE STILL STANDING (`Run::chase_now`, T `nc_now`, r4.rs:268-276): from `top` at `since`
+in a straight line to `low` at `since + chaseWindow`, the product divided toward zero as T
+divides it; nothing at window 0 and nothing from the window's last second on (`age >=
+window`). Several purchases of one action leave ONE row: the top of the first, the low of
+the last.
+EVENT 7 `chaseChanged` (market, token, top, low, since), as declared: one for each row an
+action changed, the row whole, after 8. The events' picture (`tests/common/picture2.rs`)
+keeps the rows by event 7 alone and must equal a read after every action.
+NOT IN A FILE'S `final`: a stage 2 file's `final` holds no row of the margin book at all
+(no position, no debt either: part 2's rows are in the files by events 10 and 11); the chase
+row is in the files by event 7, whole, in the step that wrote it. A page that loads inside
+a window needs a read of the row; none is declared yet (the coordinator's to say).
+NOTHING CHARGES YET: a trade back pays what any take pays until piece (2).
+
+BY HAND (`tests/margin.rs`, `the_chase_row`). Ann owes base with the least collateral; the
+maintenance margin is raised step by step, each raise covering her in part from the pool.
+The first row is the price before, the price after, the second. Half a window later the
+second cover's top is the price still standing, half way down the line, not the price
+before it. The margin is set back, a purchase lifts the price, and exactly a window after
+the second cover a third is made: its top is the price before it. With `chaseWindow` 0 the
+first cover writes no row. Planted, each on its named check: `ChaseNotWritten`,
+`ChaseEventNotSent` (the picture), `ChaseTopForgotten`, `ChaseFallNotStraight`,
+`ChaseWindowOff`, `ChaseZeroWrites`.
+
+AGAINST T AT ITS OWN WINDOW (600 s; `judge/judge.rs`, `the_chase_row_agrees_with_the_tested_model`).
+The ten cover streams and one new stream, `again`, run through both models with T's
+`nochase_window` as `Params::r4()` has it; after every step the row of each token is T's
+`nc` (top, low, and T's `t0`, whose clock begins a second before ours), with all a cover
+stream compares. EQUAL at every step compared. Rows written: of base in rising, interest,
+loan, crossing, orders, groups, whole-ask, again; of quote in falling; of both in quiet;
+none in bid (the bid supplied all of it) and none of quote in crossing (crossed whole).
+- `again` (file `stage2/chase-again`, rule name NC1; one definition for the judge and for
+  `ex-vec gen`, as the cover streams): three covers of one position, at seconds 1, 301 and
+  901. Rows (logs of the price, Q32): top 31,041,345,085, low 31,043,594,473; then top
+  31,042,469,779 (the middle of the first two, the price still standing) with low
+  31,044,890,263; then, the price lifted by a purchase and the second row just ended, top
+  31,057,286,467 (the price before the cover), low 31,057,965,071.
+- A TRADE BACK INSIDE A WINDOW, in the ten cover streams: ONE, `loan`'s last step (step 56
+  of 57). The cover made before the maker's loan buys base, and her own sale, in the same
+  action, hands the pool base: T charges it (T's answer to her sale of 1,000,000 base
+  says a surcharge of 16; this model's fee there is 1,002 and no more).
+  The reading sent before ("none trades back inside 600 s") was wrong by that one. Until the
+  charge is built the window run stops there, uncompared, and the test says so by name and
+  step; the cover streams' own tests still run T with its window at 0, as before.
+- Planted, each red in the judge: `ChaseNotWritten` (the row of base in rising, of quote in
+  falling), `ChaseTopForgotten` and `ChaseFallNotStraight` (again, the second cover),
+  `ChaseWindowOff` (again, the third). The file `chase-again` is held to the judge's run
+  like the cover files, and the five faults of the family `chase` must each turn a
+  `chase-*` file red (`ex-vec faults`).
+
+THE FILES THAT MOVED: nine cover stream files and `cover-filing-written-ratio` gained
+event 7 in the steps whose covers bought from the pool (62 events in all), and nothing else.
+
+## 20 Dec, 21:06: MARGIN PART 3, NO CHASE (2) AND (3): WHAT A TRADE BACK PAYS (T `nc_sched`, `r4_schedule`); THE READ `chase`; T's window in every cover stream
+
+WHAT IS BUILT. While a chase row of a token stands, a pool leg that hands the pool THAT
+token (the token a cover bought) pays the no chase bands (`clock::chase_schedule`, T
+`nc_sched`, r4.rs:306-325):
+- the reserve of that token at the price still standing, `ua` (from the kept product and the
+  line's log, as T takes it); none if `ua` is not more than 16 atoms past the pool's reserve;
+- SIXTEEN bands between the pool's reserve as the trade begins and `ua`, each from
+  `u0 + (ua - u0) * i / 16`; a band pays the market's fee and what brings the price at its
+  beginning to the price still standing: `fee + 1,000,000 - b * b * 1,000,000 / (ua * ua)`
+  ppm, at most 900,000; from `ua` on, the fee.
+- THE GREATER OF THE TWO at every reserve with the surcharge's own bands of part 1
+  (`Schedule::max_with`, T `Sched::max_with` through `r4_schedule`, r4.rs:350-352); the
+  limit's stop is part 1's.
+- LAID OUT ONCE A TRADE, from the pool's reserve as the take begins (`Run::chase2`; T's
+  `route_dir` takes its schedule once, model.rs:984). The surcharge's bands do not depend on
+  the reserve, the no chase bands do: laid out again as the take goes on they would be other
+  bands. An entry's conversion lays them out once for each token at its first pool leg.
+- BOOKED AS THE SURCHARGE: what a leg pays over the market's fee goes to the surcharge pot
+  of the token handed in, is told by event 9 and is the take's `surcharge`, part 1's shapes
+  unchanged. A cover's own purchase pays no band (T `buy_exact` buys on the curve; the
+  cover's fee and charge are its own).
+THE BANDS AS A READ of the model, for the tests and the judge: `Model::bands(market,
+base_in, time)`. The surcharge's part is that of the market's last clock step; the no chase
+line is read at `time`. Not a declared query: a page's quote is its own copy of the
+arithmetic.
+
+THE DECLARED READ (the coordinator's, 20 Dec; shape only here, the service and the plugin
+build from it). The market's read gains the chase rows, beside the clock, the parameters and
+the debts: `market(id) { chase { token top low since } }`: none, one or two entries, one a
+token that has a row, the base token first; `top` and `low` as strings (the clock's logs),
+`token` and `since` numbers. Answered from the row keyed (market, token): no scan.
+- A ROW WHOSE WINDOW HAS ENDED IS ANSWERED TOO (the model's read, `cover::chase_rows`): a
+  row is never removed, only written over, and event 7 tells only writes; a read that left
+  ended rows out would differ from the events' picture with no event between. Held by the
+  planted `ChaseReadDropsEnded`: red in the picture test (`the_chase_row`, a poke at the
+  window's end) and in the files (`chase-again` and `chase-back-after` end after the window).
+- IN A FILE'S `final`: the query is written only where the market has a row.
+- A PLUGIN THAT LOADS INSIDE A WINDOW stands where one that heard event 7 stands
+  (`tests/margin.rs`, `a_load_inside_a_window`: the file `chase-again` driven step by step,
+  one picture kept by the events from the start, one read right after the first cover and
+  kept by the events from there: the same rows after every later step; red with
+  `ChaseEventNotSent`).
+
+BY HAND, THE BANDS (`the_chase_bands`). A pool of 2^31 base at the price 2^18 and a row whose
+top is the price 2^16: the reserve at that price is 2^32, the bands begin every 2^27 atoms,
+and the first pays 1,000 + 750,000 ppm (a quarter of the pool's price is kept), then
+718,774, 684,594, 648,461, 610,375, 570,336, 528,344, 484,399, 438,500, 390,649, 340,844,
+289,086, 235,375, 179,711, 122,094 and 62,524; from 2^32 on the surcharge's own band, which
+is the greater there (30,000). Half the window later the bands end at 3,611,622,602, the
+reserve at the price half way down the line; at the window's end there are none. A pool of
+2^30 at the price 2^20 against the same top: the first two bands would pay 938,500 and
+912,866 and pay 900,000; the third its own 882,836.
+BY HAND, A TRADE BACK (`a_trade_back`). A short of 1,000,000 base that leaves the pool where
+the fee alone is paid; the margin is raised, the cover buys base from the pool, the margin
+goes back. A sale of 200,000 base in the same second pays, leg by leg, what the bands laid
+out before it say (the test walks them by hand), gets no more than all it hands over would
+fetch at the price BEFORE the cover less the market's fee, and what it pays over the fee is
+in the surcharge pot. A purchase then lifts the price; a sale of 600,000 a second before the
+window's end still pays, the same sale at the window's end pays the fee alone.
+Planted, each on its named check: `ChaseBandOffByOne`, `ChaseDropsSurcharge`,
+`ChaseFallNotStraight`, `ChaseWindowOff`, `ChaseCapOff` (the bands); `ChaseNotWritten`,
+`ChaseBandsEachRound`, `ChaseWindowOff` (the trade back).
+
+THE STREAMS (one definition, `scenarios2::chase_streams`, for the judge and for `ex-vec
+gen`; rule name NC2 on the three new files):
+- `chase-back-inside`: the cover buys 181,584 base; a sale of 50,000 base in the same second
+  pays 20 atoms over the fee, the same sale half the window later 16 (an atom a band: sums
+  this small are mostly rounding).
+- `chase-back-after`: a purchase of 1,000,000 base lifts the price first; 599 s after the
+  cover a sale of 50,000 pays 101 atoms over the fee (bands from 2,999 ppm down), one second
+  later, at the window's end, nothing over it.
+- `chase-back-far`: a short of 1,200,000 base, as far as the fee alone goes; its cover buys
+  442,354 and the average goes with the purchase, so the surcharge's bands begin INSIDE the
+  no chase bands. The bands a sale then pays: thirteen no chase bands from 1,884 ppm down to
+  1,221, then the surcharge's 1,189 where the fourteenth no chase band would pay less, then
+  the surcharge's own from 1,414 up. A sale of 4,000,000 base pays 11,873 atoms over the fee.
+- `chase-again` goes on: the margin is set back and 600 s pass, so that the file's last read
+  answers an ended row.
+
+AGAINST T, ONE REGIME (`judge/judge.rs`). The cover streams and the no chase streams all run
+with T's own figures, its window of 600 s with them; the regime with T's window at 0 is
+gone, and no stream stops at a trade back. After every step: the covers made, the chase row
+of each token, all the margin comparison reads, every holding, the pool, the fee pots, the
+SURCHARGE POTS; a take's SURCHARGE is T's (a take the limit stops is still declined); and
+after every action THE BANDS a pool leg pays for each token handed in are T's `schedule`,
+band for band. EQUAL at every step of the fourteen streams.
+- The trades back inside a window, by name and step: `loan` 56 (pays 16 atoms over the fee:
+  T's figure, sent before; her fee is 1,011 where it was 1,002, and the market's own part
+  995, floored a band); `back-inside` 4 and 6; `back-after` 6, and not 8; `back-far` 4.
+  Every take that paid over the fee is one of these.
+- A ROW FAR FROM THE POOL (a sixteenth of its price; no stream's cover leaves one) is put
+  into both models: the bands are T's, the first two capped at 900,000.
+- Planted, each red in the judge: `ChaseNotWritten`, `ChaseTopForgotten` (the row);
+  `ChaseFallNotStraight` (the bands of the first action half way, and the fee of the sale
+  half way: 64 against 58), `ChaseWindowOff` (the bands at the window's end; the sale at the
+  end pays), `ChaseBandOffByOne`, `ChaseDropsSurcharge` (the bands after the cover),
+  `ChaseBandsEachRound` (what `back-far`'s sale pays), `ChaseCapOff` (the far row).
+- The files `chase-*` are held to the judge's run like the cover files, and the faults of
+  the family `chase` must each turn a `chase-*` file red (`ex-vec faults`).
+
+NO DIFFERENCE FROM T FOUND in this piece, and no place where the owner's rule (no booked
+loss) keeps this model from following T. Said, as part 1 says it of its own bands: T bounds a
+reserve at 2^40 - 1 where it takes `ua`; this model bounds it at the largest number an amount
+can be; the two part only for reserves T's world does not hold.
+
+THE FUZZ STREAMS, ONE SEED MORE (`tests/fuzz2.rs`, `GAP_SEED`). The first whole run of this
+piece was RED in one test: with a trade back paying, every take after a cover moved, the six
+seeds' cover streams go elsewhere, and none of them any longer meets the planted
+`CvGapIgnored` where an invariant sees it. Seeds 21 to 59 tried: 44 meets it by rule 4c (as
+the test expects), five more by rule 18 (b), the rest not at all. Seed 44 is now run with the
+six, with no fault (green) and for the planted faults. The fault is held as before by its
+named check by hand, by the judge (`interest`, `quiet`) and by the cover stream files.
+
+THE FILES THAT MOVED: `cover-stream-loan` (its last sale pays the charge: fee 1,011,
+surcharge 16, event 9, the pots); the ten files with a row gained the `chase` read in
+`final`; `chase-again` gained its last three steps; three new files.
+
+## 20 Dec, 22:09: TWO TAKES NO FILE HELD (found by the service's builder): a file, a planted fault and a stream beside the tested model for each
+
+The service's builder played the stage 2 files through the service and planted faults of its
+own there; two of them every file passed. Each now has its file, its planted fault in THIS
+model's table (caught by the new file and by no other), its figures by hand, and a stream
+the judge runs beside `T/`. No declared shape changed and no rule was added: the model did
+both takes rightly already. No existing file moved: three new files in `stage2/`, two in
+`tested/`.
+
+1. AN ORDER RESTING PAST THE POOL'S STOP. `stage2/band-level-past-stop` (rules 9b, I14,
+9): the head of `band-level-beyond` (two markets of 1,000,000,000 and 100,000,000,000, fee
+1,000 and 1,001, the protections open), carol's ask of 5,000,000 at 110 and dave's bid for
+5,000,000 at 90. The pool's limit is at 105.127 and 95.123, and near it the pool charges up
+to 3% on top: an order within about 8% of the average is handed over BEFORE the pool stops
+(that is `band-level-beyond`, its orders at 106 and 94), one further out only after.
+- Bob's buy of 40,000,000 in market 1: the pool's part, to the atom the take
+  `band-beyond-toward` begins with (24,688,797 base for 2,531,376,354, fee 61,303,008 of
+  which 58,710,334 surcharge, the quote reserve at 102,531,376,354); then the ask whole with
+  the pool standing at its limit, 550,000,000 with 550,551 on top (ceil(550,000,000 * 1,000
+  / 999,000)). The take: 29,688,797 base for 3,081,376,354, fee 61,853,559, levels 1,
+  `stopped` 3, surcharge 58,710,334.
+- His sell of 40,000,000 in market 2: the pool takes 25,313,763 base (its base reserve at
+  1,025,313,763) for 2,468,879,665; then the bid whole, 5,000,000 for 450,000,000 with
+  5,011 base on top (ceil(5,000,000 * 1,001 / 998,999)). The take: 30,313,763 base for
+  2,918,879,665, fee 618,104, levels 1, `stopped` 3, surcharge 587,149.
+- PLANTED `LevelLegStopsAfterCut` (family `band`): once the limit has cut the pool leg the
+  take ends, though an order rests further out. `ex-vec faults`: 1 vector fails, 1 of its
+  family, `band-level-past-stop`. (`band-level-beyond` passes under it: there the order is
+  taken before the cut.)
+- THE JUDGE, stream `tested-order-past-the-stop` on the tested model's own pool
+  (1,000,000,000 and 150,000,000,000, average 150): an ask of 5,000,000 at 164, a buy of
+  40,000,000; ten minutes; a bid for 5,000,000 at 136, a sell of 60,000,000. EQUAL TO `T/`
+  AT EVERY STEP in every figure compared (the answer, the fee, the surcharge in it, every
+  balance, the pool, the fee pots, the surcharge pots, the average). The buy: 29,688,797
+  base for 4,617,064,531, fee 92,775,330, 24,688,797 of the base through the pool. The sell:
+  38,919,974 base for 5,849,075,802, fee 39,164, 33,919,974 through the pool. With the fault
+  planted the stream differs, first at its buy: here the pool's part alone (test
+  `an_order_past_the_pools_stop_is_taken_as_the_tested_model_takes_it`).
+
+2. A TAKE THE LEVEL LIMIT ENDS WITH BASE LEFT. `stage2/stopped-level-limit` (rule 9, the
+protections closed, `config.max_levels` 2): asks of 1,000,000 at 101 and at 102, a buy of
+13,000,000. The pool up to 101 (its base reserve at 995,037,191), the first ask, the pool up
+to 102 (990,147,543), the second ask, and the take ends: 11,852,457 base for 1,198,049,382
+(995,049,382 to the pool, 203,000,000 to the maker), fee 1,199,252, levels 2, `stopped` 1.
+`stage2/stopped-level-limit-enough`: the same steps with the 32 levels a configuration
+begins with: the pool goes on to 989,000,000 and the take is whole, 13,000,000 for
+1,315,234,581, fee 1,316,555, levels 2, `stopped` 0.
+- PLANTED `LevelLimitNotSaid` (family `stopped`, new): a take the level limit ended says
+  `stopped` 0. `ex-vec faults`: 1 vector fails, 1 of its family, `stopped-level-limit`.
+- THE JUDGE: `T/` HAS NO LEVEL LIMIT. Its take goes on while base is left, and nothing in
+  its configuration counts the orders passed. So the two-level ending cannot stand beside
+  it: it is stage 1's rule, this model's alone, and `stopped` 1 has no figure there to be
+  compared with. What stands beside `T/` is the same kind of take at 32 levels on its own
+  pool, stream `tested-two-orders-on-the-way` (asks of 1,000,000 at 151.5 and at 153, a buy
+  of 13,000,000): EQUAL AT EVERY STEP, the buy 13,000,000 base for 1,972,851,871, fee
+  26,422,842, 11,000,000 through the pool. Test `the_level_limit_is_this_models_alone`
+  holds both halves: with two levels a take this model ends at 7,298,133 base for
+  1,103,453,037 (no longer the tested answer), and with one level more planted
+  (`LevelLimitOffByOne`) it gives the tested answer again.
+
+BY HAND, `tests/hand2.rs`: `an_order_past_the_pools_stop_is_taken_with_the_pool_at_its_limit`
+(the pool's part taken from `band-beyond-toward`, the order's part and its fee computed;
+each plant's figures) and `a_take_the_level_limit_ends_says_so` (the two reserves from the
+kept product; `stopped` 1; the plant's 0; the whole take at 32 levels).
+
+THE JUDGE'S COUNTS after the two streams: twelve further streams, none differs at any step;
+the bands and the limit are each compared against the tested model's own at 41 steps (33
+before), the deviation at 13 of its clock steps (12).
+
+## 20 Dec, 22:16: THE PLAYS
+
+What a trader meets, play by play. One market throughout: BTC against USD, a pool of
+1,000 BTC and 54,000,000 USD (a price of 54,000), a fee of 0.1%, every setting as shipped.
+Every figure below is held by the file named under its play, and the same steps run through
+the tested model give the same figures to the last decimal. In the files Ann is `taker`,
+Bea `maker`, Cyd `lender`, and the trader who moves the price `other`.
+
+A FORCED SALE, in four lines. It is triggered by the ten-minute average price, not by the
+last trade. It sells a part: enough to bring the borrower back to safety at the average as
+it then stands. It costs the market's fee of 0.1% and a charge of 0.1% of what is sold.
+The loan is paid back with exactly what the sale brings: in every play below the lenders
+(the pool) get back in full what each forced sale covers, and nothing is written off.
+
+THREE THINGS THE PLAYS SHOW that a trader would not guess. (1) The more is owed in all,
+the more of his own a new loan needs: 1.25 is the least only while little is owed (plays
+c and d). (2) After a sharp fall it makes almost no difference whether the market is
+touched an hour later or a day later: the average follows a fall within ten minutes, and
+the first forced sale after that is nearly all of it (play c). (3) In the fastest fall
+the market allows, a borrower at the least margin keeps nothing (play e).
+
+(a) ONE LONG WITH A LOAN, the price falling 1% an hour. Ann buys 0.1 BTC for 5,400.54 USD
+and a fee of 5.41: 1,405.95 USD of her own and a loan of 4,000 USD. Another trader sells
+5 BTC every hour, about 1% in the price each time. For 26 hours nothing happens to her.
+In hour 27, at an average of 42,297, the first forced sale: 0.0119 BTC sold (12% of her
+BTC), 502.33 USD paid back. Then one every hour: 0.0141 BTC for 589.98 USD, 0.0118 for
+488.51, 0.0098 for 404.80, 0.0082 for 335.70, 0.0069 for 278.62. After the sixth, at a
+price of 40,133, she holds 0.0372 BTC (worth 1,495 USD) and owes 1,400.41 USD. In all
+0.0627 BTC were sold and 2,599.94 USD paid back; it cost her 0.000063 BTC in fees and
+0.000063 BTC in charges (2.60 USD each).
+The lenders: 4,000 USD lent; 2,599.94 back from the six sales; 1,400.41 owed, interest
+included.
+File: `vectors/stage2/play-long.vec.json`.
+
+THE SAME BORROWER SHORT, the price rising 1% an hour. Ann puts in 1,800 USD and sells
+0.1 BTC that she borrows, for 5,399.46 USD; the fee of 0.0001 BTC is borrowed too, so she
+owes 0.1001 BTC and holds 7,199.46 USD. Another trader buys 5 BTC every hour. In hour
+23, at an average of 68,157, the first forced purchase: 624.77 USD of hers buy back
+0.0092 BTC (9% of what she owes), and a charge of 0.62 USD. Then one every hour: 0.0195
+BTC for 1,347.71 USD, 0.0154 for 1,077.17, 0.0122 for 859.42, 0.0096 for 684.48, 0.0075
+for 544.23. After the sixth, at a price of 73,008, she holds 2,056.53 USD and owes
+0.0267 BTC (worth 1,949 USD). In all 5,137.79 USD bought back 0.0734 BTC; 5.13 USD of
+that were fees, and 5.14 USD of charges came on top.
+The lenders: 0.1001 BTC lent; 0.0734 back from the six purchases; 0.0267 owed.
+File: `vectors/stage2/play-short.vec.json`.
+
+(b) THREE BORROWERS, two with the same safety margin and one safer. Ann buys 0.2 BTC with
+2,800 USD of her own and a loan of 8,012.97. Bea buys 0.1 BTC with 1,400 USD of her own
+and a loan of 4,008.11: half of Ann in everything. Cyd buys 0.2 BTC with 2,968 USD of
+his own, 6% more than Ann, and a loan of 7,851.46. The price falls 1% an hour. Borrowers
+with about the same safety margin are covered together, each by what he owes:
+- hour 27 (average 42,326): Ann and Bea. 1,482.18 USD paid back: Ann 987.99 (0.0234 BTC
+  sold), Bea 494.19 (0.0117 BTC), 12% of each. Cyd is not touched.
+- hour 28: Ann and Bea again. Ann 1,172.88 USD (0.0280 BTC), Bea 586.68 (0.0140 BTC).
+- hour 29 (average 41,578): now Cyd too, and from here the three together, 17% of each:
+  Ann 974.34 USD, Bea 487.37, Cyd 1,307.18 (0.0315 BTC).
+- hour 30: Ann 810.03 USD, Bea 405.18, Cyd 1,086.74.
+Cyd's 6% more of his own bought him two hours, 2% in the price. At the end, at a price of
+40,853: Ann holds 0.1054 BTC against 4,068.07 USD borrowed and not yet paid back, Bea
+0.0527 BTC against 2,034.86, Cyd 0.1421 BTC against 5,457.75.
+The lenders: 19,872.55 USD lent; 8,312.59 back from the four sales; 11,561.72 owed,
+interest included.
+File: `vectors/stage2/play-three.vec.json`.
+
+(c) THE LARGE FORCED SALE. Three borrowers hold BTC bought on loans, each with the least
+of his own that the market accepted for it. The price falls 1% an hour until it stands
+just above their point. Then the worst one block can do: one sale of about 28 BTC, which
+the speed limit lets through at 4.87% under the price before it (the seller pays 0.92% of
+it on top of the fee). Then nobody touches the market for a day. The first person who
+does sets off the forced sale, all of it at once:
+
+| owed in all | their own, put in | they hold | sold at once (with the charge) | paid back | the sale moves the price | left |
+|---|---|---|---|---|---|---|
+| 809,983 USD, 1.5% of the pool's USD | 328,900 USD | 20.52 BTC | 12.06 BTC, 58.8% of it | 491,097 USD, 60.6% of the debt | 41,246 to 40,392, down 2.1% | 8.46 BTC, 318,900 USD owed |
+| 1,943,969 USD, 3.6% | 911,000 USD | 51.24 BTC | 18.61 BTC, 36.3% | 761,191 USD, 39.2% | 41,660 to 40,333, down 3.2% | 32.63 BTC, 1,182,830 USD owed |
+| 5,400,456 USD, 10% | 3,731,300 USD | 163.62 BTC | 29.05 BTC, 17.8% | 1,189,497 USD, 22.0% | 42,077 to 40,004, down 4.9% | 134.57 BTC, 4,211,529 USD owed |
+| 26,967,962 USD, the debt limit (half the pool's USD) | 2,220.4 BTC | 2,699.02 BTC | 22.06 BTC, all from the least safe of the three: 2.9% of his 770 BTC | 1,064,091 USD, 11.8% of his debt | 49,359 to 47,345, down 4.1% | 2,676.97 BTC, 25,908,399 USD owed |
+
+Every one of these was paid back in full with what the sale brought. An hour later a
+further touch finds only a remnant to do (3 USD, 7 USD, 84 USD, 751 USD).
+Why the larger loans lose the smaller share: the more is owed in all, the more of his own
+each loan needed (41% of the loan in the first row, 69% in the third), and the earlier
+the forced sale begins, while it is still small against what the pool can take. At the
+debt limit the three had to hold 2,699 BTC against 27 million USD, four times the loans,
+and still the first of them is touched after a fall of only 8.6% from 54,000: with half
+the pool's USD lent out, the market begins to take loans back early and in small parts.
+The fall before the sale, for the first row: 22 hours of 1% (54,000 to 43,360), then the
+one block (43,360 to 41,246) in hour 23, the touch in hour 47.
+The lenders, first row: 809,983 USD owed before; 491,100 back; 318,897 owed after. Last
+row: 26,967,962 owed before; 1,064,842 back; 25,908,257 owed after.
+Files: `vectors/stage2/play-sale-1p5.vec.json`, `play-sale-3p6.vec.json`,
+`play-sale-10.vec.json`, `play-sale-limit.vec.json`.
+
+THE SAME FALL WITH SOMEBODY TOUCHING THE MARKET EVERY HOUR. It changes almost nothing,
+because the average has followed the fall within the first ten minutes:
+
+| owed in all | first hour after the fall | each hour after | 25 hours, 25 sales | the quiet day, 2 sales |
+|---|---|---|---|---|
+| 809,983 USD | 12.02 BTC sold, 490,285 USD back | 618 USD in the second hour, less each hour | 491,014 USD back | 491,100 USD back |
+| 1,943,969 USD | 18.54 BTC, 759,153 USD | 1,523 USD, then less | 760,970 USD | 761,197 USD |
+| 5,400,456 USD | 28.88 BTC, 1,183,812 USD | 2,771 USD, then less | 1,189,013 USD | 1,189,582 USD |
+| 26,967,962 USD | 21.87 BTC, 1,056,164 USD | 2,831 USD, then less | 1,069,599 USD | 1,064,842 USD |
+
+To soften a forced sale the market has to be touched inside those ten minutes, while the
+average is still on its way down (play e shows what that looks like).
+Files: `vectors/stage2/play-sale-1p5-hourly.vec.json`, `play-sale-3p6-hourly.vec.json`,
+`play-sale-10-hourly.vec.json`, `play-sale-limit-hourly.vec.json`.
+
+(d) INTEREST ALONE AT THE TOP RATE, the price standing still. The rate climbs while more
+than about a tenth of the pool's USD is lent. A large borrower with 2,000 BTC of his own
+borrows 16,904,274 USD, 31% of the pool's USD, and buys 300 BTC with it. The rate begins
+at 5% a year; with the market touched once a day it is 16% after one day, 52% after two,
+and at its top of 500% a year on the fourth day. There it stays.
+A loan cannot open at 1.25 in this market: with so much owed, Ann, who buys 0.1 BTC on
+day 4 (5,406 USD with the fee), needs 3,503 USD of her own and can borrow 1,902.95.
+The price does not move. Interest at 500% a year adds 1.4% a day to what everybody owes.
+Her first forced sale comes 8 days and 11 hours after she opened: 0.000073 BTC sold,
+3.95 USD paid back, 0.2% of her debt. From then on about 4.20 USD every hour, as long as
+the market is touched every hour (play f shows the same when nobody touches it). After
+three more hours she holds 0.0997 BTC.
+The lenders: 17,017,896 USD owed when she opened; 19,137,869 owed 8 days and 15 hours
+later, all of the difference interest; her four sales paid back 16.57 USD.
+File: `vectors/stage2/play-interest.vec.json`.
+
+(e) THE FASTEST FALL. Ann buys 0.1 BTC with 1,379 USD of her own and a loan of 4,026.95.
+The price falls 1% an hour for 23 hours, to 42,938, just above her point. Then the
+fastest fall the market allows: one sale of 28.4 BTC takes the price to 40,845 in one
+block, and in every block after it (one every ten seconds, for twenty minutes) somebody
+sells all the speed limit lets through, about 0.48 BTC, 0.08% in the price each time.
+Her first forced sale comes 110 seconds into the fall: 0.0143 BTC sold, 576.51 USD paid
+back, 14% of her position. Ten seconds later 0.0161 BTC for 651.13 USD (19% of what was
+left), then 0.0132 for 531.26, 0.0107 for 432.38, and so on, every block about a fifth of
+what is left. After 36 forced sales, 8 minutes and 40 seconds after the first, the loan
+is paid back in full (4,027.27 USD with interest) and she is left with 0.00000381 BTC of
+her 0.1. Fees 0.0001 BTC, charges 0.0001 BTC. In the twenty minutes the price went from
+42,938 to 37,010.
+The lenders: 4,026.95 USD lent, 4,027.27 back, nothing owed. She lost what she put in.
+File: `vectors/stage2/play-fast.vec.json`.
+
+(f) THE QUIET MARKET. (The usual test market here, not BTC: a pool of 100,000 base and
+15,000,000 quote, a price of 150, and loans that open at their point's own figure.) Sam
+sold 50 borrowed base with 600 quote of his own beside the proceeds; Lee bought 50 base
+with borrowed quote and 4.05 base of his own. The price does not move at all.
+If somebody touches the market once a month: interest brings Sam to his point on day 358,
+and each forced purchase takes about 2% of his position.
+If nobody touches it for two years: the first person who acts settles everything that
+fell due meanwhile, each at its own moment. Sam is found to have reached his point on day
+56, not 358, because interest ran the whole time at the rate standing when the quiet
+began; his forced purchase is 63.7% of his position at once. Lee: day 143, 60.4% of his
+position. Sam again on day 728, for the least size (1.0001 base). Nobody lost: every one
+was paid in full. How much of a position a quiet market sells depends on when somebody
+next acts; the gentle 2% need the market to be touched.
+Files: `vectors/stage2/cover-stream-interest.vec.json` (monthly),
+`vectors/stage2/cover-stream-quiet.vec.json` (two years).
+
+## 20 Dec, 22:16: THE PLAYS: HOW THEY ARE HELD (for the builders; the section above is the trader's)
+
+EACH PLAY IS A STREAM, as the cover streams are: `scenarios2::play_streams()` (name, note,
+steps). ONE DEFINITION, TWO READERS: `ex-vec gen` writes each as
+`vectors/stage2/play-<name>.vec.json`; the judge runs each through this model and T and
+compares after every step (`the_plays_agree_with_the_tested_model`), and checks that each
+file ends where its run ends (`the_play_vectors_are_the_plays_the_judge_compares`).
+A play is BUILT with this model run beside it, no fault planted, because its next step
+needs a figure the model alone knows (the least of his own a loan needs; the sale that
+ends at the speed limit; the hour before a cover): `Driver`, `least_own`, `to_the_limit`,
+`fall_to_the_point`, `lend_out`, `lend_to_the_limit`. What comes out is a plain list of
+steps; nothing of the builder is in a file.
+
+THE PLAYS' WORLD (`PLAY_WORLD`): token 1 with 8 decimals for BTC, token 2 with 4 for USD;
+the pool 1,000 BTC and 54,000,000 USD; every parameter at its default, so a loan opens at
+the 1.25, which T does not have (the judge files T's loan on the step ours filed, as in
+every stream); each person holds 2^41 atoms of each token; THE MARKET IS MADE AT SECOND
+300.
+
+WHY SECOND 300, and what the first judge run showed. With the plays' market made at
+second 1, as the cover streams' is, play `long` DIFFERED from T at its second hourly sale:
+the surcharge in the take's fee, ours 71,323 atoms, T 70,417. The cause is neither model.
+The deviation's samples stand on whole multiples of 300 s of chain time in both. T's
+market is always made at second 0. A market made between two samples begins its running
+sum as the ruling of 20 Dec has it (`clock::Deviation::at`), a case T does not have: after
+the first clock step the stored variances were ours 48,822,682,680 and T 49,149,274,068
+(the first sample's change counted for 299 of its 300 seconds, and a second change of one
+300th). In the cover and no chase streams the deviation never leaves its floor, so the
+bands agree there; a play moves the price 1% an hour, the deviation leaves the floor, and
+the bands differ. So `StreamWorld` gained `start`; the plays' world is made at a whole
+sample, the tested case; the judge keeps T at 0 and ours `start` seconds ahead (the chase
+row's `since` and the rate's time add `start`, where they added one second).
+
+THE JUDGE NOW COMPARES THE DEVIATION in a world made at a whole sample: its three stored
+figures and one deviation, after every step. Seen red: `DeviationNotStepped` in `long`
+("the deviation (variance, sample, sum, one deviation)").
+
+WHAT EACH PLAY IS THERE TO SHOW (the judge's premise): `long`, `short` six covers in part
+of the one position; `three` the covers name 2, 2, 3, 3 positions; `sale-*` two covers,
+the first of a tenth and more of what the covered owe, the second under a ten-thousandth;
+`sale-*-hourly` twenty-five, the first as large; `interest` four covers under half a
+percent with the rate at its ceiling; `fast` thirty-six covers and nothing owed at the end.
+
+THE PLANTED FAULT THAT MAKES EACH FILE RED (one each is pinned; no new fault was planted
+for a figure): `play-long` CvChargeDropped; `play-short` CvChargeDoubled; `play-three`
+CvRatioNotWritten; `play-sale-1p5` CvAverageStays; `play-sale-1p5-hourly` CvRatioNoHair;
+`play-sale-3p6` CvAtPoolPrice; `play-sale-3p6-hourly` CvChargeNotBooked; `play-sale-10`
+CvCollateralStays (the borrowers' rows); `play-sale-10-hourly` CvDueSkipped;
+`play-sale-limit` CvAlwaysWhole; `play-sale-limit-hourly` CvDustNotBooked (the margin
+book); `play-interest` CvGapIgnored; `play-fast` CvSurplusTaken (her remnant after the
+last, whole cover). NOT REACHED: CvAfterAction leaves `play-fast` as it is (each block's
+cover is made due by the average, which moved before the block's own sale).
+
+THREE THINGS OF THE MODEL THE PLAYS MADE PLAIN, all as T has them:
+- A LOAN'S OPENING TEST COUNTS ALL THAT IS OWED. The least of his own grows with the debt
+  in the market: in `sale-10` the three end on step -120 where `sale-1p5` ends on -138; in
+  `interest`, with 31% of the reserve lent, 0.1 BTC needs 3,503 USD of her own. So play
+  (d) as asked ("a position opened at 1.25" under the top rate) does not exist: the rate
+  stays at its top only while the lent part is above the target, and then no loan opens
+  at 1.25. The play shows the least the model accepts there.
+- A STEP HOLDS ONLY SO MUCH (T `level_cap`): `step full` met the builder twice (one
+  borrower at 38% of the reserve; three on one step toward the limit). The debt limit is
+  reached by three borrowers a step each, with BTC of their own put in first.
+- THE AVERAGE'S TEN MINUTES decide a forced sale's size after a one-block fall; an hourly
+  touch finds what a daily one finds.
+
+NO EXISTING FILE MOVED with this commit (the cover and no chase world stays at second 1
+here; moving it to a whole sample is its own commit, owed).
+
+## 20 Dec, 22:44: THE FORCED-COVER PRICE AS ONE FUNCTION (`cover::forced_cover`)
+
+ONE PURE FUNCTION answers "at what price is this position first sold", for the read, the
+plays and any client that holds the rows:
+
+    pub fn forced_cover(of: &LineOf, time: u32, f: Faults) -> Option<ForcedCover>
+
+    pub struct LineOf { quote_owed: bool, ratio: W, shares: u128, sd: u128, rate: u128,
+                        since: u32, k: u128, fee_ppm: u32, params: PositionParams,
+                        average_reserve: u64 }
+    pub struct ForcedCover { at: Pair, in_a_day: Pair, due_at: Option<u32> }
+
+It is `Model::cover_line`'s body lifted out, nothing new: the cover rule's own test
+(`margin::line_ok`, T `r4_failing_levels`) turned round by a search for the least reserve
+of the token owed at which the step still holds. `Model::line_of(account, market)` gathers
+`LineOf` from the model's rows; the read `coverLine` answers with the same figures in its
+declared form, which did not move (`dueAt` 0 for "not within a year"; the function itself
+looks as far as a u32 of seconds holds and answers None beyond). None from the function:
+nothing is owed, or no price brings a cover.
+
+WHAT THE RULE READS, which is all `LineOf` holds, and it is NOT the position's own
+collateral or its own debt:
+- THE STEP's collateral a unit (`ratio`): what a cover in part wrote on the step the
+  position is filed on (event 10's `ratio`), else the ladder's figure of the step's number
+  (`margin::rung`). Shared by everybody on the step.
+- THE TOKEN'S WHOLE DEBT ROW (event 11): `shares`, `sd`, `rate`, and `since` (the row's
+  `time`, up to which interest is in `sd`). The test asks whether the step holds with the
+  pool as it would stand once ALL that is owed of the token had been bought back from it.
+- THE MARKET: the kept product `k`, the fee, the position parameters.
+- THE SLOW AVERAGE (event 8), as `margin::ref_reserve(k, slow, quote_owed)`: read by
+  `due_at` alone.
+
+WHAT THE TRADER'S FIGURE THEREFORE LEAVES OUT (said, not papered over):
+- It MOVES WHEN OTHERS BORROW OR REPAY the same token: more owed in all brings every
+  borrower's price nearer (plays c and d). It is the price for the market as it stands.
+- A cover in part of the step rewrites `ratio` for all on it; he is covered with them,
+  each by what he owes (play b), and his price is then the step's new one.
+- It is a price of the TEN-MINUTE AVERAGE, not of the last trade: a fall the average has
+  not yet followed has not reached it.
+- `in_a_day` and `due_at` hold the stored rate still; the rate itself moves each period.
+- What he holds in his row beyond what his step counts does not enter.
+
+TESTS (`tests/forced_cover.rs`), each seen red from a fault planted in the model:
+- play (a) long, right after the loan: the pool at 1,126.22973418 BTC and
+  47,947,588.6322 USD, a price of 42,573.54; the rule's test holds there and not an atom
+  under. Short: 892.21002106 BTC and 60,523,866.2706 USD, 67,835.89. Red: CvLineOff.
+- the run beside it: play (a)'s first forced sale is made by the first hourly action
+  after the pool came to stand under the function's price; the hour before, the pool
+  stood above it. Red: CvDueSkipped (no sale is made).
+OWED: a direct test of `in_a_day` against a run that lets a day pass, and of `due_at`
+against a run that reaches it. Today both are held only through the read, by the hand
+tests of margin part 3 (`interest_makes_a_cover_due_at_the_moment_it_does` and the test
+of the line beside it), which now run through this function.

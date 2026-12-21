@@ -7,6 +7,7 @@
 use crate::gql::{self, Arg, Field};
 use crate::tokens::MockTokens;
 use event_wire::Audience;
+use ex_model::cover::CoverEvent;
 use ex_model::margin::{MarginEvent, KIND_MARGIN};
 use ex_model::math::{min_base, Px, ASK, BID};
 use ex_model::params::{bit, MarginParams};
@@ -158,6 +159,9 @@ struct PositionChanged {
     step: i32,
     principal: u64,
     cost: u64,
+    /// Part 3: the collateral a unit a cover in part wrote on the group the position stands in (256 bits,
+    /// packed as the service packs its 256-bit figures); 0: the ladder's own figure of `step`.
+    ratio: psio::pssz::Uint256,
 }
 #[derive(PsszPack)]
 struct DebtChanged {
@@ -172,7 +176,7 @@ struct DebtChanged {
     residual: u128,
     steps: u32,
 }
-/// `MarginParams`: one record of 23 numbers, in the order of `MarginParams::fields`.
+/// `MarginParams`: one record of 25 numbers, in the order of `MarginParams::fields`.
 #[derive(PsszPack)]
 struct ParamsW {
     speed_ppm: u32,
@@ -198,6 +202,8 @@ struct ParamsW {
     rate_ceiling_ppm: u32,
     rate_initial_ppm: u32,
     rate_catchup_max: u32,
+    cover_min: u32,
+    chase_window: u32,
 }
 #[derive(PsszPack)]
 struct ParamsChanged {
@@ -208,6 +214,49 @@ struct ParamsChanged {
 struct OpenChanged {
     open: u32,
     built: u32,
+}
+// MARGIN, PART 3 (`ex_model::cover::CoverEvent`, fields in its order).
+/// 7, to everybody: the no chase row a cover wrote, whole.
+#[derive(PsszPack)]
+struct ChaseChanged {
+    market: u32,
+    token: u32,
+    top: i64,
+    low: i64,
+    since: u32,
+}
+/// 13, to everybody: one purchase a cover made.
+#[derive(PsszPack)]
+struct CoverMade {
+    market: u32,
+    token: u32,
+    cause: u8,
+    time: u32,
+    bought: u64,
+    sold: u64,
+    fee: u64,
+    charge: u64,
+    from_pool: u64,
+    crossed: u64,
+    part_ppm: u32,
+    accounts: u32,
+}
+/// 15, to the account alone: what a cover took of its position.
+#[derive(PsszPack)]
+struct Covered {
+    account: AccountNumber,
+    market: u32,
+    token: u32,
+    sold: u64,
+    repaid: u64,
+    charge: u64,
+}
+
+/// A 256-bit figure of the model as it is packed (limb 0 the least).
+fn wide(v: &ex_model::wide::W) -> psio::pssz::Uint256 {
+    psio::pssz::Uint256 {
+        limb: [v.0[0], v.0[1], v.0[2], v.0[3]],
+    }
 }
 
 fn params_w(p: &MarginParams) -> ParamsW {
@@ -235,11 +284,14 @@ fn params_w(p: &MarginParams) -> ParamsW {
         rate_ceiling_ppm: p.pos.rate_ceiling_ppm,
         rate_initial_ppm: p.pos.rate_initial_ppm,
         rate_catchup_max: p.pos.rate_catchup_max,
+        cover_min: p.cover.cover_min,
+        chase_window: p.cover.chase_window,
     }
 }
 
 /// WHAT A BLOCK SENDS: stage 1's events (0 to 6) and stage 2's, the events of each action in the FIXED
-/// order of one action (`ex_model::stage2::event_place`: 0, 16, 8, 12, 1, 9, 11, 2, 4, 3, 10, 14, 5, 6, 17).
+/// order of one action (`ex_model::stage2::event_place`: 0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 3, 15, 10, 14, 5, 6,
+/// 17).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sent {
     One(Event),
@@ -292,6 +344,7 @@ fn record2(e: &Event2) -> Option<(u8, Option<String>, Vec<u8>)> {
             step,
             principal,
             cost,
+            ratio,
         }) => (
             10,
             Some(of.clone()),
@@ -304,6 +357,7 @@ fn record2(e: &Event2) -> Option<(u8, Option<String>, Vec<u8>)> {
                 step: *step,
                 principal: *principal,
                 cost: *cost,
+                ratio: wide(ratio),
             }),
         ),
         Event2::Margin(MarginEvent::DebtChanged {
@@ -347,6 +401,73 @@ fn record2(e: &Event2) -> Option<(u8, Option<String>, Vec<u8>)> {
             psio::to_pssz(&OpenChanged {
                 open: *open,
                 built: *built,
+            }),
+        ),
+        Event2::Cover(CoverEvent::ChaseChanged {
+            market,
+            token,
+            top,
+            low,
+            since,
+        }) => (
+            7,
+            None,
+            psio::to_pssz(&ChaseChanged {
+                market: *market,
+                token: *token,
+                top: *top,
+                low: *low,
+                since: *since,
+            }),
+        ),
+        Event2::Cover(CoverEvent::CoverMade {
+            market,
+            token,
+            cause,
+            time,
+            bought,
+            sold,
+            fee,
+            charge,
+            from_pool,
+            crossed,
+            part_ppm,
+            accounts,
+        }) => (
+            13,
+            None,
+            psio::to_pssz(&CoverMade {
+                market: *market,
+                token: *token,
+                cause: *cause,
+                time: *time,
+                bought: *bought,
+                sold: *sold,
+                fee: *fee,
+                charge: *charge,
+                from_pool: *from_pool,
+                crossed: *crossed,
+                part_ppm: *part_ppm,
+                accounts: *accounts,
+            }),
+        ),
+        Event2::Cover(CoverEvent::Covered {
+            account: of,
+            market,
+            token,
+            sold,
+            repaid,
+            charge,
+        }) => (
+            15,
+            Some(of.clone()),
+            psio::to_pssz(&Covered {
+                account: account(of),
+                market: *market,
+                token: *token,
+                sold: *sold,
+                repaid: *repaid,
+                charge: *charge,
             }),
         ),
         Event2::QueueChanged { .. } | Event2::ExitChanged { .. } => return None,
@@ -1408,6 +1529,13 @@ impl MockEx {
                     .collect(),
             )
         });
+        // (The model's read of the no chase rows, a row whose window has ended too.)
+        let chase: Vec<Value> = ex_model::cover::chase_rows(&self.model, id)
+            .iter()
+            .map(|(token, c)| {
+                json!({ "token": token, "top": c.top.to_string(), "low": c.low.to_string(), "since": c.since })
+            })
+            .collect();
         let debts: Vec<Value> = [m.base, m.quote]
             .iter()
             .filter_map(|token| {
@@ -1446,6 +1574,7 @@ impl MockEx {
             "clock": clock,
             "params": params,
             "debts": debts,
+            "chase": chase,
         }))
     }
 
@@ -1677,6 +1806,9 @@ impl MockEx {
                             json!({
                                 "market": market, "token": p.token, "units": p.units.to_string(), "step": p.step,
                                 "principal": p.principal, "cost": p.cost,
+                                // (What a cover in part wrote on the group it stands in; "0": nothing.)
+                                "ratio": self.model.s2.margin.steps.get(&(*market, p.token, p.step))
+                                    .map_or(ex_model::wide::W::ZERO, |s| s.ratio).to_string(),
                             }),
                         )
                     })

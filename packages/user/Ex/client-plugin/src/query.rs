@@ -411,6 +411,7 @@ impl Root {
             spot: Some(spot),
             margin: (row(base), row(quote)),
             owes: mine.owes.get(&id).cloned(),
+            ratio: mine.ratio.get(&id).copied().unwrap_or_default(),
         })
     }
 

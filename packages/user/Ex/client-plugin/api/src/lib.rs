@@ -53,7 +53,6 @@ pub mod refusal {
     pub const RISK_GROUP_FULL: &str = "RISK_GROUP_FULL";
     pub const UNDER_MAINTENANCE: &str = "UNDER_MAINTENANCE";
     pub const POOL_LENT_OUT: &str = "POOL_LENT_OUT";
-    pub const COVER_DUE: &str = "COVER_DUE";
     pub const OFF_GRID: &str = "OFF_GRID";
     /// A market's short name that is no name (`create_market`).
     pub const BAD_NAME: &str = "BAD_NAME";

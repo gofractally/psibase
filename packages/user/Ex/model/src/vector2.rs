@@ -6,6 +6,7 @@
 //! 1 vector and reads exactly as stage 1 wrote it (a stage 2 build plays it
 //! with every part closed and ignores what stage 2 adds).
 
+use crate::cover::CoverEvent;
 use crate::ledger::EX;
 use crate::margin::MarginEvent;
 use crate::model::{Action, Event, Model, Outcome};
@@ -207,6 +208,7 @@ pub fn event2(e: &Event2) -> Value {
             step,
             principal,
             cost,
+            ratio,
         }) => (
             "positionChanged",
             json!([
@@ -217,8 +219,60 @@ pub fn event2(e: &Event2) -> Value {
                 s(units),
                 step,
                 s(principal),
-                s(cost)
+                s(cost),
+                s(ratio)
             ]),
+        ),
+        Event2::Cover(CoverEvent::ChaseChanged {
+            market,
+            token,
+            top,
+            low,
+            since,
+        }) => (
+            "chaseChanged",
+            json!([market, token, s(top), s(low), since]),
+        ),
+        Event2::Cover(CoverEvent::CoverMade {
+            market,
+            token,
+            cause,
+            time,
+            bought,
+            sold,
+            fee,
+            charge,
+            from_pool,
+            crossed,
+            part_ppm,
+            accounts,
+        }) => (
+            "coverMade",
+            json!([
+                market,
+                token,
+                cause,
+                time,
+                s(bought),
+                s(sold),
+                s(fee),
+                s(charge),
+                s(from_pool),
+                s(crossed),
+                part_ppm,
+                accounts
+            ]),
+        ),
+        Event2::Cover(CoverEvent::Covered {
+            account,
+            market,
+            token,
+            sold,
+            repaid,
+            charge,
+        }) => (
+            "covered",
+            json!([account, market, token, s(sold), s(repaid), s(charge)]),
         ),
         Event2::Margin(MarginEvent::DebtChanged {
             market,
@@ -288,6 +342,17 @@ pub fn lent_more(out: &Outcome, result: &mut Value) {
         o.insert("borrowed".into(), s(l.borrowed));
         o.insert("repaid".into(), s(l.repaid));
     }
+    // Margin, part 3: how many covers a `take` or a `placeLimit` made before its own
+    // effect, in any mode; left out where it made none.
+    let trade = matches!(
+        out.result,
+        crate::model::Answer::Take(_) | crate::model::Answer::Place(_)
+    );
+    if let (Some(c), Some(o), true) = (out.more.covers, result.as_object_mut(), trade) {
+        if c.covers > 0 {
+            o.insert("covers".into(), json!(c.covers));
+        }
+    }
 }
 
 /// The stage 2 answers a driver compares at the end.
@@ -314,6 +379,16 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
             "query": format!("public {{ market(id: {id}) {{ clock {{ time slow variance sample sum deviation sellLimit buyLimit }} }} }}"),
             "answer": { "public": { "market": { "clock": { "time": m2.time, "slow": s(m2.slow), "variance": s(m2.dev.variance), "sample": s(m2.dev.sample), "sum": s(m2.dev.sum), "deviation": s(m2.dev.one(m2.params.deviation_floor_ppm)), "sellLimit": s(limits[0]), "buyLimit": s(limits[1]) } } } }
         }));
+        let chase: Vec<Value> = crate::cover::chase_rows(m, *id)
+            .iter()
+            .map(|(token, c)| json!({ "token": token, "top": s(c.top), "low": s(c.low), "since": c.since }))
+            .collect();
+        if !chase.is_empty() {
+            queries.push(json!({
+                "query": format!("public {{ market(id: {id}) {{ chase {{ token top low since }} }} }}"),
+                "answer": { "public": { "market": { "chase": chase } } }
+            }));
+        }
         queries.push(json!({
             "query": format!("public {{ market(id: {id}) {{ surchargePot {{ base quote }} }} }}"),
             "answer": { "public": { "market": { "surchargePot": { "base": s(mk.sx), "quote": s(mk.sy) } } } }
@@ -350,6 +425,13 @@ pub const RULES2: &[&str] = &[
     // Margin, part 2: the seven points of the design (CONTRACT-NOTES.md, 20 Dec): custody,
     // one position, the implicit loan, filing, the 1.25, orders, interest and the rate.
     "MG1", "MG2", "MG3", "MG4", "MG5", "MG6", "MG7",
+    // Margin, part 3, forced covers: when a cover is made, how much (the least part and
+    // the exact collateral a unit written), the charge, the whole cover and the crossing,
+    // filing meets a written ratio.
+    "CV1", "CV2", "CV3", "CV4", "CV5",
+    // Margin, part 3, no chase: the row a cover writes; what a trade back pays while it
+    // stands.
+    "NC1", "NC2",
 ];
 
 /// Every refusal of an action of these sub-stages, as (action, text): each

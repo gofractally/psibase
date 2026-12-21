@@ -388,9 +388,10 @@ fn the_picture_folded_event_by_event_is_the_picture_a_reload_reads() {
     let _ = host.intent("cancel", psio::to_pssz(&(resting[0],)));
     block_and_compare(&mut host, 60, "it is cancelled");
 
-    // The parameters of the market change, and the open parts.
+    // The parameters of the market change (part 3's two among them), and the open parts.
     let mut params = host.chain.model.s2.markets[&1].params;
     params.pos.min_borrow = 20_000;
+    (params.cover.cover_min, params.cover.chase_window) = (20_001, 601);
     host.act("ex", Action::Two(Action2::SetParams { market: 1, params }))
         .unwrap();
     block_and_compare(&mut host, 60, "the market's parameters");

@@ -384,7 +384,6 @@ shape! {
     /// service's further limits on a loan: `most`, `mostBorrow` where an
     /// amount passes);
     /// POOL_LENT_OUT (the pool cannot pay this out now);
-    /// COVER_DUE (said by the service only);
     /// OFF_GRID (an order's price has more digits than a price this far
     /// from the average may have: `below`, `above`, the nearest prices
     /// either side at which an order may rest now).

@@ -20,6 +20,7 @@ use ex_model::margin::{Debt, Position, KIND_MARGIN};
 use ex_model::math::{ASK, BID};
 use ex_model::params::MarginParams;
 use ex_model::wide::w;
+use ex_model::wide::W;
 use ex_model::Price;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -103,6 +104,9 @@ pub enum Ev {
         market: u32,
         held: [u64; 2],
         owes: Option<Position>,
+        /// The collateral a unit a forced cover in part wrote on the group
+        /// the loan stands in; zero: none, the group's own figure stands.
+        ratio: W,
     },
     /// 11: a token's debt in a market, the row whole.
     DebtChanged { market: u32, token: u32, debt: Debt },
@@ -876,6 +880,10 @@ pub struct Mine {
     /// By market: what the person owes there (no row: nothing). One loan a
     /// market. As the load (`me.margin`) or the person's own event 10 said.
     pub owes: BTreeMap<u32, Position>,
+    /// By market: the collateral a unit that a forced cover in part wrote
+    /// on the group the person's loan stands in (no row: none was written,
+    /// the group's own figure stands). As the load or event 10 said.
+    pub ratio: BTreeMap<u32, W>,
     /// The `levelChanged` of the block being heard: an order placed in an
     /// action finds its generation's figures here (levels come before
     /// orders within an action).
@@ -1014,15 +1022,23 @@ impl Mine {
                 account,
                 market,
                 owes,
+                ratio,
                 ..
-            } if *account == self.user => match owes {
-                Some(position) => {
-                    self.owes.insert(*market, position.clone());
+            } if *account == self.user => {
+                match owes {
+                    Some(position) => {
+                        self.owes.insert(*market, position.clone());
+                    }
+                    None => {
+                        self.owes.remove(market);
+                    }
                 }
-                None => {
-                    self.owes.remove(market);
+                if owes.is_some() && !ratio.is_zero() {
+                    self.ratio.insert(*market, *ratio);
+                } else {
+                    self.ratio.remove(market);
                 }
-            },
+            }
             _ => {}
         }
     }
