@@ -2640,3 +2640,31 @@ fn what_is_at_the_place_of_a_conversations_reading_and_opens_no_more_holds_nothi
         assert_eq!(world.kept_on(cast.me, cast.me)["Marks"].len(), 1);
     });
 }
+
+#[test]
+fn whose_file_failed_and_whose_conversation_did_are_named_in_one_list_by_number() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        bobby.write(minute(1), &team, &alone(cast.me), says("Hello"));
+        // (The person looks: the conversation with each teammate is held from here on.)
+        me.refresh(&team);
+        assert!(me.team(&team).unread_from.is_empty());
+
+        // THE TEAMMATE WITH THE LARGER NUMBER CANNOT BE ASKED ABOUT AT ALL (Files takes that name for no
+        // account's: their file of the team fails), AND NOTHING UNDER d/ CAN BE ASKED ABOUT (so the
+        // other teammate's conversation fails too; the test's pen says both).
+        let mut both = [cast.bobby, cast.carol];
+        both.sort_by_key(|account| number(account));
+        world.shared(|world| world.refused.insert(both[1].to_string()));
+        me.on(|host| host.fail_under = Some("d/"));
+        me.refresh(&team);
+        // ONE LIST, IN THE ORDER OF THE NUMBERS, each once: whose file failed is not put before whose
+        // conversation did.
+        assert_eq!(me.team(&team).unread_from, both);
+    });
+}

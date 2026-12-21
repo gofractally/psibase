@@ -178,7 +178,7 @@ struct Held {
     /// ([`read_conversation_direct_now`]).
     direct_changes: BTreeMap<String, u64>,
     read: bool,
-    /// How far each conversation was read, as the device holds it ([`Read`]).
+    /// How far each conversation was read, as the device holds it ([`kept::Marks`]).
     /// A conversation that is not here was not asked for yet.
     marks: BTreeMap<String, fold::Marks>,
 }
@@ -2127,11 +2127,11 @@ async fn marks_of(of: &str, team: &str, conversation: &str) -> Result<fold::Mark
         return Ok(marks);
     }
     // (Nobody's conversation: nothing is kept of it, and the device is not asked.)
-    let Some(kept) = fold::number(of).and(kept_conversation(conversation)) else {
+    let Some(which) = fold::number(of).and(kept_conversation(conversation)) else {
         return Ok(fold::Marks::new());
     };
     let store = store_of(of).await?;
-    let (marks, _) = kept::marks(&store, team, kept).await?;
+    let (marks, _) = kept::marks(&store, team, which).await?;
     held_mut(of, team, |held| {
         held.marks.insert(conversation.to_string(), marks.clone())
     });
@@ -2152,12 +2152,12 @@ async fn keep_marks(
     if fold::number(of).is_none() {
         return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
     }
-    let Some(kept) = kept_conversation(conversation) else {
+    let Some(which) = kept_conversation(conversation) else {
         return Err(Error::new("there is no such conversation"));
     };
     let now = loop {
         let store = store_of(of).await?;
-        let (before, seen) = kept::marks(&store, team, kept).await?;
+        let (before, seen) = kept::marks(&store, team, which).await?;
         // (ANOTHER ACCOUNT WAS SIGNED IN while the device was asked: the device's tables are that
         // account's from here on, and nothing of this one's is written into them.)
         if held_of() != of {
@@ -2165,7 +2165,7 @@ async fn keep_marks(
         }
         let now = fold::both(&before, marks);
         // (What the device holds says it already: nothing is written.)
-        if now == before || kept::put_marks(&store, team, kept, &now, &seen).await? {
+        if now == before || kept::put_marks(&store, team, which, &now, &seen).await? {
             break now;
         }
     };
@@ -2310,8 +2310,8 @@ fn team_held(user: &str, joined: &Joined) -> Team {
     let named = held_names(&members);
     let (channels, unread_from): (Vec<Channel>, Vec<String>) = with_held(&joined.id, |held| {
         let files: Vec<(&str, &Stored)> = held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
-        // (Whoever's file of the team could not be read, then whoever's conversation with the person could
-        // not be asked about, in the order of their numbers: each account once, by its number.)
+        // (Whoever's file of the team could not be read and whoever's conversation with the person could
+        // not be asked about: each account once, by its number.)
         let named: BTreeSet<u64> = held
             .unread_from
             .iter()
@@ -2324,6 +2324,9 @@ fn team_held(user: &str, joined: &Joined) -> Team {
                 .filter(|(number, _)| !named.contains(number))
                 .map(|(_, peer)| peer.clone()),
         );
+        // (ONE LIST, in the order of the numbers: whose file failed is not put before whose
+        // conversation did.)
+        unread_from.sort_by_key(|account| fold::number(account));
         (fold::channels(&files), unread_from)
     });
     // Whoever the person has a direct file for, and whoever could have one for them: every other member. (Who
