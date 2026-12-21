@@ -141,7 +141,10 @@ test("a change is shown and kept on the device at once, and a burst of changes i
     assert.equal(w.writes, 0, "nothing is written while the changes keep coming");
     assert.equal(s.unwritten, true);
     assert.equal(JSON.parse(a.text).values.appearance, "light", "the device's copy has it at once");
-    await w.tick(1500);
+    // The wait is counted from the LAST change (200 ms ago): a moment before it ends nothing is written, whatever the timers of the changes before it were set for.
+    await w.tick(1500 - 200 - 1);
+    assert.equal(w.writes, 0, "a change of the burst that was followed by another writes nothing of its own");
+    await w.tick(1);
     assert.equal(w.writes, 1);
     assert.equal(s.unwritten, false);
     // The same value again is no change and no write.
