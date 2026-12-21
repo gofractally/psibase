@@ -26,25 +26,27 @@
 //! (`opened`, `refresh`: `engine::refresh`), and what that brings is said
 //! here as an event's would be.
 //!
-//! AN ACCOUNT IS SAID BY ITS NAME in every answer (`crate::names`). The
-//! bytes of an item go to the view as they are, so nobody after this
-//! plugin spells an account. A pass of the query writes each account by
-//! the spelling the host gave; the hashed accounts it had none for are
-//! asked of the host, all together, and the query is run again
+//! AN ACCOUNT IS SAID BY ITS NAME in every answer: the names every plugin
+//! keeps (`psibase_client_plugin::names::kept`, gofractally/psibase#2880),
+//! and no memory of this plugin's own. The bytes of an item go to the
+//! view as they are, so nobody after this plugin spells an account. The
+//! answer is worded with the names that are had; the accounts it had none
+//! for are asked of the host, all together, and it is worded again
 //! ([`evaluate`]): NO ITEM IS SENT BEFORE THE HOST HAS ANSWERED, so a view
 //! is never shown the text of a number and then the name. An account the
 //! host has no name for is said by the text of its number, and is asked
-//! again when the query is next evaluated.
+//! again when the query is next evaluated. A host that fails the asking
+//! fails the answer, in its own words.
 //!
 //! Nothing here reads a clock or starts a timer.
 
 use crate::api::live::TOO_MUCH;
 use crate::engine::{self, hex};
 use crate::query::Asked;
-use crate::{names, query, store};
-use chat_core::wire::Account;
+use crate::{query, store};
 use chat_core::Id;
 use psibase_client_plugin::live::{Live, MAX_ITEM_BYTES};
+use psibase_client_plugin::names::kept;
 use psibase_client_plugin::{self as pcp, host, Error, Result, Signal};
 use psio::graphql::Limits;
 use std::cell::{Cell, RefCell};
@@ -168,18 +170,48 @@ fn by_size(
     sized.into_iter().map(|(_, one)| one).collect()
 }
 
-/// One answer: the query run over what is held. A resolver cannot wait,
-/// so what the query shows and is not in memory (a locked device's id, the
-/// chunks of a conversation's lines, the spelling of a hashed account) is
-/// noted by the resolver, read or asked for here, and the query is run
-/// again, until a run lacks nothing.
+/// One answer: the query run over what is held, every account in it said
+/// by its name.
+///
+/// THE NAMES are the shared module's to have ([`kept::worded`]): the answer
+/// is worded with those that are had ([`worded_once`]), the host is asked
+/// for the accounts that had none, all of one wording together, and the
+/// answer is worded again. An account is asked for once in one
+/// evaluation: one the host has no name for is said by the text of its
+/// number. What was read of the store for one wording stands for the next.
+async fn evaluate(query: &[u8], reader: &Rc<RefCell<query::Reader>>) -> Result<Live> {
+    let user = host::user();
+    // What this evaluation read for the query: the device's row, once, and each chunk, once.
+    let device: RefCell<Option<String>> = RefCell::new(None);
+    let given: RefCell<BTreeSet<(Id, u32)>> = RefCell::new(BTreeSet::new());
+    // BEFORE ANYTHING IS READ: what was read of a conversation stands unless THAT conversation changed.
+    reader.borrow_mut().look();
+    kept::worded(|| worded_once(query, &user, reader, &device, &given))
+        .await?
+        // (No field was left to fail: what is always answered is too large alone. It is said only of
+        // the wording that is sent, never of one that still had names to ask for.)
+        .ok_or_else(|| Error::new(TOO_MUCH))
+}
+
+/// THE ANSWER WORDED ONCE, with the names that are had now. A resolver
+/// cannot wait, so what the query shows and is not in memory (a locked
+/// device's id, the chunks of a conversation's lines) is noted by the
+/// resolver, read here, and the query is run again, until a run lacks
+/// nothing.
 ///
 /// AN ANSWER THAT IS MORE THAN ONE ITEM CARRIES is never sent, and never
 /// cut: the field whose answer is the largest fails with [`TOO_MUCH`],
 /// then the next largest, until what is left fits. The other fields are
-/// answered whole.
-async fn evaluate(query: &[u8], reader: &Rc<RefCell<query::Reader>>) -> Result<Live> {
-    let user = host::user();
+/// answered whole. How large a field is depends on how its accounts are
+/// said, so it is measured anew by each wording. None: no field is left to
+/// fail, and what is always answered is too large alone.
+async fn worded_once(
+    query: &[u8],
+    user: &str,
+    reader: &Rc<RefCell<query::Reader>>,
+    device: &RefCell<Option<String>>,
+    given: &RefCell<BTreeSet<(Id, u32)>>,
+) -> Result<Option<Live>> {
     let limits = Limits {
         max_response_bytes: MAX_ITEM_BYTES,
         ..Limits::default()
@@ -188,86 +220,73 @@ async fn evaluate(query: &[u8], reader: &Rc<RefCell<query::Reader>>) -> Result<L
         max_response_bytes: usize::MAX,
         ..Limits::default()
     };
-    let mut device = None;
-    // What this evaluation read for the query: each chunk once.
-    let mut given: BTreeSet<(Id, u32)> = BTreeSet::new();
-    // The hashed accounts this evaluation asked the host to spell: each once.
-    let mut asked: BTreeSet<Account> = BTreeSet::new();
     // The fields that fail since the answer is too large with them, and those that can still be made
     // to (the largest last).
     let mut refused: BTreeSet<Asked> = BTreeSet::new();
     let mut largest: Option<Vec<Asked>> = None;
-    // BEFORE ANYTHING IS READ: what was read of a conversation stands unless THAT conversation changed.
-    reader.borrow_mut().look();
     loop {
-        names::begin();
+        let had = device.borrow().clone();
         let root = query::Root::new(
-            user.clone(),
-            device.clone(),
+            user.to_string(),
+            had.clone(),
             reader.clone(),
             refused.clone(),
         );
         let answer = psio::graphql::service::answer(&root, query, &limits);
         let mut wants_device = root.wants_device.get();
         let mut chunks = root.wanted.take();
-        let mut unnamed = names::wanted(&mut asked);
-        if !wants_device && chunks.is_empty() && unnamed.is_empty() {
+        if !wants_device && chunks.is_empty() {
             if !too_large(&answer) {
-                return Ok(Live {
+                return Ok(Some(Live {
                     block: 0,
                     pending: root.pending.get(),
                     followed: FOLLOWED.get(),
                     answer,
-                });
+                }));
             }
             if largest.is_none() {
                 // (Where the dispatcher stopped, the fields after that were not asked for: all of
                 // them once, and what they lack is read before anything is measured.)
-                names::begin();
                 let all = query::Root::new(
-                    user.clone(),
-                    device.clone(),
+                    user.to_string(),
+                    had.clone(),
                     reader.clone(),
                     BTreeSet::new(),
                 );
                 psio::graphql::service::answer(&all, query, &whole);
                 wants_device = all.wants_device.get();
                 chunks = all.wanted.take();
-                unnamed = names::wanted(&mut asked);
-                if !wants_device && chunks.is_empty() && unnamed.is_empty() {
-                    largest = Some(by_size(query, &user, &device, reader, all.asked.take()));
+                if !wants_device && chunks.is_empty() {
+                    largest = Some(by_size(query, user, &had, reader, all.asked.take()));
                 }
             }
             if let Some(largest) = largest.as_mut() {
                 match largest.pop() {
                     Some(field) => refused.insert(field),
-                    // (No field is left to fail: what is always answered is too large alone.)
-                    None => return Err(Error::new(TOO_MUCH)),
+                    None => return Ok(None),
                 };
                 continue;
             }
         }
-        // A PASS IS GIVEN WHAT IT LACKED AND WAS NOT GIVEN BEFORE: the device's row, once, each chunk, once,
-        // and what the host says of each account, once (one it has no name for is not asked for again here,
-        // and is no lack). A pass that lacks nothing but what an earlier one was given can be given nothing: the query
+        // A PASS IS GIVEN WHAT IT LACKED AND WAS NOT GIVEN BEFORE: the device's row, once, and each chunk,
+        // once. A pass that lacks nothing but what an earlier one was given can be given nothing: the query
         // would be run for ever to the same end, so the evaluation ENDS, failing with words a view can show
         // (`STUCK`). Nothing counts the passes: as long as each is given something new the query is run again.
         let mut progress = false;
-        if wants_device && device.is_none() {
+        if wants_device && had.is_none() {
             // (`status`, where the seed is not open: the device's id is kept from the first unlock on, in
             // one row of this device's own table.)
-            device = Some(
-                pcp::Table::<store::Device>::new()
-                    .get(&user)
-                    .await?
-                    .map(|row| hex(&row.id))
-                    .unwrap_or_default(),
-            );
+            let id = pcp::Table::<store::Device>::new()
+                .get(&user.to_string())
+                .await?
+                .map(|row| hex(&row.id))
+                .unwrap_or_default();
+            *device.borrow_mut() = Some(id);
             progress = true;
         }
         let chunks: Vec<(Id, u32)> = chunks
             .into_iter()
-            .filter(|chunk| given.insert(*chunk))
+            .filter(|chunk| given.borrow_mut().insert(*chunk))
             .collect();
         if !chunks.is_empty() {
             let identity = engine::identity()?;
@@ -279,11 +298,6 @@ async fn evaluate(query: &[u8], reader: &Rc<RefCell<query::Reader>>) -> Result<L
                 let chunk = engine::read_chunk(&identity, &conv, n).await?;
                 reader.borrow_mut().keep(conv, count, n, chunk);
             }
-            progress = true;
-        }
-        if !unnamed.is_empty() {
-            // (All of one pass together: one call of the host for every 64.)
-            names::learn(unnamed).await?;
             progress = true;
         }
         if !progress {

@@ -18,7 +18,7 @@ use psibase_client_plugin::live::{Live, MAX_ITEM_BYTES};
 use psibase_client_plugin::store::Store;
 use psibase_client_plugin::{Connection, Page};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const READABLE: &str = "alice-4821";
 const HASHED: &str = "alexandra-longname-4821";
@@ -1818,6 +1818,8 @@ fn somebody_who_knocks_is_said_by_name() {
     });
 }
 
+/// THE FAULT (gofractally/psibase#2880, 2): what the host says for a number believed whatever it is, so
+/// that an account is said by ANOTHER account's name.
 #[test]
 fn a_name_is_taken_only_if_it_gives_back_the_number_it_was_asked_for() {
     both(|user| {
@@ -1828,13 +1830,13 @@ fn a_name_is_taken_only_if_it_gives_back_the_number_it_was_asked_for() {
         let with_longer = me.open_dm(LONGER);
         me.send(&with_longer, "two");
         world.settle(&[&me]);
-        // THIS HOST answers ANOTHER account's name for the first, and for the second text that is no name.
-        me.on(|host| {
-            host.names_say = [
-                (account(LONG), BOBBY.to_string()),
-                (account(LONGER), "Not A Name".to_string()),
-            ]
-            .into()
+        // THIS HOST DOES NOT KEEP THE RULE: for the first account it answers the name of ANOTHER account,
+        // one that is registered and whose number does not read back either; for the second, text that
+        // is no name.
+        let (long, longer) = (account(LONG), account(LONGER));
+        me.on(move |host| {
+            host.names.host_says(long, Some(LONGER));
+            host.names.host_says(longer, Some("Not A Name"));
         });
         let all = open(&me, &list("conversations", "(first: 10)"));
         let page = all.said(&me)["data"]["conversations"].clone();
@@ -1847,18 +1849,44 @@ fn a_name_is_taken_only_if_it_gives_back_the_number_it_was_asked_for() {
             )
         );
 
-        // NOTHING OF IT WAS KEPT: the next answer asks again, and a host that gives each account's own name
-        // is taken at its word.
-        me.on(|host| host.names_say.clear());
+        // NOTHING OF IT WAS KEPT, whatever stood in the name's place: the name of an account whose number
+        // is its name, the account's own name as one of its sub-accounts has it, no text at all. Each
+        // answer asks for both again, and says each by the text of its number.
+        for lie in [BOBBY.to_string(), format!("{LONG}+3"), String::new()] {
+            let asked = names_asked(&me).len();
+            let said = lie.clone();
+            me.on(move |host| host.names.host_says(long, Some(&said)));
+            me.send(&with_long, "more");
+            world.settle(&[&me]);
+            let page = all.last(&me).1["data"]["conversations"].clone();
+            let calls = names_asked(&me);
+            assert_eq!(
+                (
+                    peers_of(&page),
+                    calls.len() > asked,
+                    calls.iter().all(|call| call == &numbers(&[LONG, LONGER]))
+                ),
+                (vec![json!(worded(LONG)), json!(worded(LONGER))], true, true),
+                "the host said {lie:?} for the account"
+            );
+        }
+
+        // A host that gives each account's own name is taken at its word, and that name is kept: the
+        // answer after it asks nothing.
+        me.on(move |host| {
+            host.names.host_says(long, None);
+            host.names.host_says(longer, None);
+        });
         me.send(&with_long, "three");
+        world.settle(&[&me]);
+        all.last(&me);
+        let asked = names_asked(&me).len();
+        me.send(&with_long, "four");
         world.settle(&[&me]);
         let page = all.last(&me).1["data"]["conversations"].clone();
         assert_eq!(
-            (peers_of(&page), names_asked(&me)),
-            (
-                vec![json!(LONG), json!(LONGER)],
-                vec![numbers(&[LONG, LONGER]), numbers(&[LONG, LONGER])]
-            )
+            (peers_of(&page), names_asked(&me).len()),
+            (vec![json!(LONG), json!(LONGER)], asked)
         );
     });
 }
@@ -2021,6 +2049,152 @@ fn an_answer_asks_only_for_the_accounts_it_says() {
                 names_asked(&me).len()
             ),
             (&json!(true), asked.len())
+        );
+    });
+}
+
+/// What the rows of a page say: (the conversation, the account it is with, its title) of each.
+fn rows_of(page: &Value) -> Vec<(String, String, String)> {
+    let text = |value: &Value| value.as_str().expect("a text").to_string();
+    page["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .map(|node| {
+            (
+                text(&node["conv"]),
+                text(&node["peer"]),
+                text(&node["title"]),
+            )
+        })
+        .collect()
+}
+
+/// A hundred rows of the list after the place `after` (none: from the beginning).
+fn hundred(after: Option<&str>) -> String {
+    let place = after.map_or(String::new(), |cursor| format!(", after: \"{cursor}\""));
+    format!(
+        "{{ conversations(first: 100{place}) {{ nodes {{ conv peer title }} \
+         pageInfo {{ hasNextPage endCursor }} }} }}"
+    )
+}
+
+/// How many names this device's plugin keeps.
+fn names_kept(peer: &Peer) -> usize {
+    peer.on(|_| psibase_client_plugin::names::kept::kept())
+}
+
+/// THE FAULT (gofractally/psibase#2880, 1): the bound on the names kept held inside the loop that asks
+/// 64 at a time, so that a page whose asking crosses the bound lets go of the names its own first call
+/// had just learned, and says `#...` for accounts the host had named. And its two neighbours: no bound
+/// at all (what is kept grows with every account ever said), and a bound that lets go of everything.
+#[test]
+fn a_list_of_more_accounts_than_are_kept_says_every_one_by_name_page_after_page() {
+    use psibase_client_plugin::names::kept::MOST_KEPT;
+    both(|user| {
+        let world = World::new();
+        let me = world.member(user);
+        // FOUR THOUSAND ONE HUNDRED ACCOUNTS whose numbers do not read back, and a conversation with
+        // each. An account is its NUMBER here: the name the chain has for the number, and the number of
+        // the account each conversation is with.
+        let mut names: BTreeMap<u64, String> = BTreeMap::new();
+        let mut with: BTreeMap<String, u64> = BTreeMap::new();
+        for n in 0..MOST_KEPT + 4 {
+            let who = format!("reader-longname-{}", 10_000 + n);
+            assert!(worded(&who).starts_with('#'), "{who}");
+            world.account(&who);
+            with.insert(me.open_dm(&who), account(&who));
+            names.insert(account(&who), who);
+        }
+        // What a page's rows must say: each account by the name the chain has for its number, as the
+        // account and as the title.
+        let said_by_name = |rows: &[(String, String, String)]| {
+            rows.iter()
+                .map(|(conv, _, _)| {
+                    let name = names[&with[conv]].clone();
+                    (conv.clone(), name.clone(), name)
+                })
+                .collect::<Vec<_>>()
+        };
+        let accounts = |rows: &[(String, String, String)]| {
+            let mut numbers: Vec<u64> = rows.iter().map(|(conv, _, _)| with[conv]).collect();
+            numbers.sort();
+            numbers
+        };
+
+        // READ BY PAGES OF A HUNDRED, each a query of its own that stays open, as a view that scrolls
+        // has them.
+        let mut pages = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut after: Option<String> = None;
+        loop {
+            let asked = names_asked(&me).len();
+            let query = open(&me, &hundred(after.as_deref()));
+            // ONE ITEM, and every row in it says its account by NAME: also the rows of the page whose
+            // asking crosses the bound in its second call.
+            let page = query.said(&me)["data"]["conversations"].clone();
+            let rows = rows_of(&page);
+            assert_eq!(rows, said_by_name(&rows), "page {}", pages.len() + 1);
+            // The host was asked for this page's accounts and no other, once each: the first sixty-four
+            // by their numbers, and the rest.
+            let numbers = accounts(&rows);
+            let calls: Vec<Vec<u64>> = numbers.chunks(64).map(<[u64]>::to_vec).collect();
+            assert_eq!(names_asked(&me)[asked..], calls, "page {}", pages.len() + 1);
+            // NO MORE NAMES ARE KEPT THAN THE BOUND, after any page.
+            let kept = names_kept(&me);
+            assert!(
+                kept <= MOST_KEPT,
+                "{kept} names are kept after page {}",
+                pages.len() + 1
+            );
+            seen.extend(rows.iter().map(|row| row.0.clone()));
+            pages.push((query, after.clone(), rows));
+            if page["pageInfo"]["hasNextPage"] != json!(true) {
+                break;
+            }
+            after = Some(
+                page["pageInfo"]["endCursor"]
+                    .as_str()
+                    .expect("a cursor")
+                    .to_string(),
+            );
+        }
+        // Every conversation was a row of one page, a hundred to a page, and what is kept now is the
+        // bound: the names of the accounts said last.
+        assert_eq!(
+            (
+                seen.len(),
+                pages.iter().map(|page| page.2.len()).collect::<Vec<_>>(),
+                names_kept(&me)
+            ),
+            (MOST_KEPT + 4, vec![100; 41], MOST_KEPT)
+        );
+
+        // THE LAST PAGE READ AGAIN asks the host nothing: what was let go of to make room was not
+        // everything, and not what was learned last.
+        let asked = names_asked(&me).len();
+        let (_, place, last) = &pages[40];
+        let again = open(&me, &hundred(place.as_deref()));
+        assert_eq!(
+            (
+                rows_of(&again.said(&me)["data"]["conversations"]),
+                names_asked(&me).len()
+            ),
+            (said_by_name(last), asked)
+        );
+
+        // THE FIRST PAGE READ AGAIN: names that were learned longest ago were let go of, and are asked
+        // for again. The one item says every row by name: also the rows whose names were let go of to
+        // make room for the first of them.
+        let first = &pages[0].2;
+        let again = open(&me, &hundred(None));
+        assert_eq!(
+            rows_of(&again.said(&me)["data"]["conversations"]),
+            said_by_name(first)
+        );
+        assert!(
+            names_asked(&me).len() > asked,
+            "the host was asked nothing: no name was let go of"
         );
     });
 }

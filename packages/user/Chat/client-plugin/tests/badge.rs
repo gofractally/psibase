@@ -816,6 +816,99 @@ fn a_notice_of_a_conversation_of_two_is_titled_with_the_other_accounts_name() {
     }
 }
 
+/// THE FAULT (gofractally/psibase#2880, 2): what the host says for a number believed whatever it is, so
+/// that a notice is titled with ANOTHER account's name.
+#[test]
+fn a_notice_is_titled_with_a_name_only_if_the_name_gives_back_the_accounts_number() {
+    for me in [ALICE, LONG_ALICE] {
+        let world = World::new();
+        let alice = world.member(me);
+        let _others: Vec<Peer> = [LONG, LONGER]
+            .iter()
+            .map(|name| world.member(name))
+            .collect();
+        for name in [LONG, LONGER] {
+            alice.open_dm(name);
+        }
+        world.settle(&[&alice]);
+        raised(&alice);
+        // THIS HOST DOES NOT KEEP THE RULE: for the first account it answers the name of ANOTHER account,
+        // one that is registered and whose number does not read back either; for the second, text that
+        // is no name.
+        let (long, longer) = (account(LONG), account(LONGER));
+        alice.on(move |host| {
+            host.names.host_says(long, Some(LONGER));
+            host.names.host_says(longer, Some("Not A Name"));
+        });
+        for (n, name) in [LONG, LONGER].iter().enumerate() {
+            mail(
+                &world,
+                name,
+                me,
+                id([0, 0, n as u8 + 1], n as u8 + 1),
+                THEN_MS + (n as u64 + 1) * 1_000,
+                text("Hello"),
+            );
+        }
+        let titles = |badge: &Badge| -> Vec<String> {
+            badge
+                .notices
+                .iter()
+                .map(|notice| notice.title.clone())
+                .collect()
+        };
+        let told = heard(&world, &alice);
+        let mut two = vec![long, longer];
+        two.sort();
+        // Neither is taken: each notice is titled with the text of its account's number, in what was
+        // raised and in what the call answers. And neither was kept: the call asked for both again.
+        let asked = names_asked(&alice).len();
+        assert_eq!(
+            (
+                titles(told.last().expect("a badge")),
+                titles(&badge(&alice)),
+                names_asked(&alice)[asked..].to_vec()
+            ),
+            (
+                vec![name(longer), name(long)],
+                vec![name(longer), name(long)],
+                vec![two.clone()]
+            )
+        );
+
+        // A host that gives each account's own name is taken at its word, and that name is kept: the
+        // badge after it asks nothing.
+        alice.on(move |host| {
+            host.names.host_says(long, None);
+            host.names.host_says(longer, None);
+        });
+        mail(
+            &world,
+            LONG,
+            me,
+            id([0, 0, 3], 3),
+            THEN_MS + 3_000,
+            text("Again"),
+        );
+        let told = heard(&world, &alice);
+        let asked = names_asked(&alice);
+        assert_eq!(
+            (
+                titles(told.last().expect("a badge")),
+                asked.last(),
+                titles(&badge(&alice)),
+                names_asked(&alice).len()
+            ),
+            (
+                vec![LONG.to_string(), LONGER.to_string()],
+                Some(&two),
+                vec![LONG.to_string(), LONGER.to_string()],
+                asked.len()
+            )
+        );
+    }
+}
+
 #[test]
 fn a_host_that_names_no_account_fails_the_badge_that_had_one_to_name_and_no_other() {
     for me in [ALICE, LONG_ALICE] {

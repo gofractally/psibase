@@ -6,9 +6,9 @@
 use crate::api::live::{Place, DEFAULT_PAGE, LOCKED, MAX_PAGE, TOO_MUCH};
 use crate::api::{self, ConvInfo, ConvLine, MessageLine, Status};
 use crate::engine::{self, with};
-use crate::names;
 use crate::store::{code, ChunkRow, ConvRow, CHUNK};
 use chat_core::Id;
+use psibase_client_plugin::names::kept;
 use psio::graphql::{Connection, Edge, PageInfo};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -245,7 +245,7 @@ impl Root {
                         .outbox
                         .values()
                         .any(|out| out.conv == row.id && out.state == code::SENDING);
-                    (cursor_of(spot), crate::conv_line(core, row, names::written))
+                    (cursor_of(spot), crate::conv_line(core, row, kept::written))
                 })
                 .collect();
             (rows, more, sending)
@@ -325,7 +325,7 @@ impl Root {
                     .map(|held| (held.0, held.1))
                     .unwrap_or_default()
             },
-            names::written,
+            kept::written,
         )))
     }
 
@@ -384,7 +384,7 @@ impl Root {
                     engine::time_of(&id, msg),
                     me,
                     row.request,
-                    names::written,
+                    kept::written,
                 );
                 Some(Edge { node, cursor: seq })
             })
@@ -402,6 +402,6 @@ impl Root {
     /// write to the person, who has no chat key yet. Answered also before
     /// the seed is open.
     fn knocks(&self) -> Vec<String> {
-        engine::knocks_of_me(names::written)
+        engine::knocks_of_me(kept::written)
     }
 }
