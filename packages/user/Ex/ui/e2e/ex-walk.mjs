@@ -34,9 +34,10 @@ import path from "node:path";
 import { act as walletAct, heldFor } from "../../../Tokens/ui/e2e/groups.mjs";
 import { HOST, OUT, PORT, ROOT, handOff, keeper, originOf, pushAsProducer, cli } from "./chain-lib.mjs";
 import {
-    ENGINE, HOME, T, ZONE, askNode, check, choose, closeBrowser, counts, frameOf, freeName, homeScreen, homeState, hostOf, inView, note, notes, openApp, person, press, red,
+    ENGINE, HOME, T, ZONE, askNode, check, choose, closeBrowser, counts, frameOf, freeName, homeAtRest, homeScreen, homeState, hostOf, inView, note, notes, openApp, person, press, red,
     reds, shot, signIn, signOut, signUp, step, storeList, type, until, words, scrolled,
 } from "./walk-lib.mjs"; // prettier-ignore
+import { comesBackTo, marksOf, shownOf } from "./walk-rules.mjs";
 
 const EX_VEC = process.env.EX_VEC;
 if (!EX_VEC || !fs.existsSync(EX_VEC)) throw new Error("EX_VEC: the model's tool, built from this tree (cargo build -p ex-model --bin ex-vec)");
@@ -1180,52 +1181,86 @@ try {
 
     // ---------------------------------------------------------------- B9: signed out; another person in the same browser; back
     let before = [];
-    await step(one, "B9 ONE signs out in Home; the exchange's own address in a tab then ends at the network's sign-in page, which names the exchange and the place asked for as where to come back to (or in Home, as nobody), and nothing of ONE's is shown anywhere on the way", async () => {
+    await step(one, "B9 ONE signs out in Home; the exchange's own address in a tab then comes to rest at the network's sign-in page, which names the exchange at the place asked for as where to come back to (or in Home, as nobody, at that place), and nothing of ONE's is shown in any document of the tab", async () => {
         before = [await exOne.available(GOLD), await exOne.available(SILVER)];
+        // ONE'S OWN FIGURES, as ONE's page writes them while ONE is signed in (walk-rules.mjs, `marksOf`): what no
+        // document of the tab may show once ONE has left.
+        const cells = (await exOne.rows()).flatMap((row) => row.cells);
+        const marks = marksOf(cells);
+        check(marks.length > 0, `ONE's Balances have no figure that is ONE's to a reader (eight digits or more), so nothing could be looked for after the sign-out: ${JSON.stringify(cells)}`);
         await one.page.bringToFront();
         await signOut(one);
         const tab = await one.context.newPage();
         const went = await ownAddress(one, tab, place(), null);
+        // IN HOME THE TAB IS LOOKED AT ONCE IT HAS COME TO REST (walk-lib.mjs, `homeAtRest`): Home has its own word
+        // before it draws a screen, frames the exchange or takes a visitor into the sign-in round; looked at in
+        // between, the tab has no frame of the exchange's and no figure, whatever comes.
+        const rest = went.ended === "Home" ? await homeAtRest(tab) : { at: went.ended, screen: "" };
         const where = tab.url().slice(0, 110);
-        // WHEREVER THE TAB ENDED, no figure of the person who left is on it, and no page of the exchange's is drawn for them.
+        const placeOf = (url) => {
+            try {
+                const u = new URL(url);
+                return `${u.host.split(".")[0]}${u.pathname}`;
+            } catch {
+                return "no address";
+            }
+        };
+        // WHEREVER THE TAB CAME TO REST, no page of the exchange's is drawn there for the person who left.
         const frame = frameOf(tab, "ex");
         let shown = "no page of the exchange's";
         if (frame) {
             const at = ex(one, tab, frame);
-            await until("the page under the dock", async () => (await at.count("#go")) > 0, 20000).catch(() => {});
+            const drew = await until("the page under the dock", async () => (await at.count("#go")) > 0, 20000).then(() => true, () => false); // prettier-ignore
             const form = { go: await at.text("#go"), avail: await at.text("#avail"), rows: await at.count("#acct tr[data-token], #acct tr[data-mark]") };
-            shown = `the exchange under the dock, for nobody: button "${form.go}", Available "${form.avail}", ${form.rows} rows of the account`;
+            shown = drew ? `the exchange under the dock, for nobody: button "${form.go}", Available "${form.avail}", ${form.rows} rows of the account` : `a frame at the exchange's address under the dock with no page of the exchange's in it (${placeOf(frame.url())}: "${words(await frame.locator("body").innerText().catch(() => "")).slice(0, 100)}")`;
             // WHO THE PERSON IS, the page is told by the supervisor (it asks its plugin, as always, and knows nobody else's
             // word). Where Home in this very tab knows nobody and the page is drawn for the person who left all the
             // same, the supervisor still names them: said in red as what it is, with both, and the walk goes on.
-            if (!(form.go === "Sign in" && zero(form.avail, PQ) && form.rows === 0)) {
+            if (drew && !(form.go === "Sign in" && zero(form.avail, PQ) && form.rows === 0)) {
                 const home = await homeState(tab);
                 const bar = words(await tab.locator("body").innerText().catch(() => "")).slice(0, 90);
                 red(one.tag, `${home.account === null ? "OUTSIDE EX: " : ""}SIGNED OUT IN HOME, THE EXCHANGE UNDER THE DOCK IS DRAWN FOR THE PERSON WHO LEFT: ${shown}. Home in that tab knows ${home.account ?? "nobody"} (its bar: "${bar}")${home.account === null ? "; the supervisor in the same tab still names the account that signed out to the exchange's plugin" : ""}`);
             }
         }
+        // NO FIGURE OF ONE'S IS IN THE TAB: EVERY document of it is read, its own page and each frame at any depth (an
+        // app's page is a frame under Home's dock, and a frame's words are not its page's).
+        const texts = [];
+        for (const f of tab.frames()) texts.push({ where: `${f === tab.mainFrame() ? "the tab's page" : "a frame"} (${placeOf(f.url())})`, text: await f.evaluate(() => document.body?.innerText ?? "").catch(() => "") });
+        const left = shownOf(texts, marks);
+        check(left.length === 0, `SIGNED OUT, THE TAB STILL SHOWS FIGURES OF THE PERSON WHO LEFT: ${left.join(", ")}`);
         const body = words(await tab.locator("body").innerText().catch(() => ""));
         check(!body.includes("prod.aurum") && !/\d{3},\d{3}/.test(body), `SIGNED OUT, THE TAB SHOWS FIGURES: "${body.slice(0, 200)}"`);
         check(!metThere(went), `AT THE EXCHANGE'S OWN ADDRESS: ${metThere(went)}`);
-        const st = went.ended === "Home" ? await homeState(tab) : {};
+        const st = rest.at === "Home" ? await homeState(tab) : {};
         // THE RULE (the owner's, 19 Dec 2026): somebody who is not signed in, at a place that needs an account, is taken
-        // to the network's sign-in page, with that place as where they come back to. So the tab ends THERE, naming the
-        // exchange and the place that was asked for; or in Home, as nobody. Where it ends anywhere else, or in Home as
-        // somebody, the exchange's page had no part in it (it draws nothing and hands the tab on when it is served; a
-        // load the node did not serve never reached it): OUTSIDE EX.
+        // to the network's sign-in page, with that place as where they come back to. So the tab rests THERE, naming the
+        // exchange at the place that was asked for (by the exchange's own address where the node sent the tab, by Home's
+        // address of it where Home did: walk-rules.mjs, `comesBackTo`); or in Home, as nobody, AT THAT PLACE (Home's
+        // sign-in comes back to the tab's own address). Where it rests anywhere else, or in Home as somebody, the
+        // exchange's page had no part in it (it draws nothing and hands the tab on when it is served; a load the node
+        // did not serve never reached it): OUTSIDE EX. A place lost between the exchange's own address and Home is
+        // the exchange's where the address it handed to Home did not carry it.
+        const carried = went.urls.some((url) => url.includes("//home.") && url.includes(`market=${M2}`));
+        const way = `${where}; the way: ${went.way.join(" → ")}${went.ended === "Home" && rest.at !== "Home" ? " → (Home took the tab on) supervisor/sign-in.html" : ""}`;
         let back = "";
-        if (went.ended === "the network's sign-in page") {
+        if (rest.at === "the network's sign-in page") {
             const at = new URL(tab.url());
-            back = `${at.searchParams.get("app") ?? ""}${at.searchParams.get("path") ?? ""}`;
-            if (back !== `ex${place()}`) red(one.tag, `OUTSIDE EX: SIGNED OUT IN HOME, THE NETWORK'S SIGN-IN PAGE DOES NOT NAME THE PLACE ASKED FOR AS WHERE TO COME BACK TO: it names "${back}", and the exchange's own address was asked for ${place()} (${where}; the way: ${went.way.join(" → ")})`);
-        } else if (went.ended !== "Home") red(one.tag, `OUTSIDE EX: SIGNED OUT IN HOME, THE EXCHANGE'S OWN ADDRESS ENDED NEITHER AT THE NETWORK'S SIGN-IN PAGE NOR IN HOME but at ${went.ended} (${where}; the way: ${went.way.join(" → ")})`);
-        else if (st.account !== null) red(one.tag, `OUTSIDE EX: SIGNED OUT IN HOME, HOME IN A NEW TAB IS STILL ${st.account}`);
+            const [app, path] = [at.searchParams.get("app") ?? "", at.searchParams.get("path") ?? ""];
+            back = `${app}${path}`;
+            if (!comesBackTo(app, path, place())) red(one.tag, `${app === "home" && !carried ? "" : "OUTSIDE EX: "}SIGNED OUT IN HOME, THE NETWORK'S SIGN-IN PAGE DOES NOT NAME THE EXCHANGE AT THE PLACE ASKED FOR AS WHERE TO COME BACK TO: it names "${back}", and the exchange's own address was asked for ${place()} (${way})`);
+        } else if (rest.at !== "Home") red(one.tag, `OUTSIDE EX: SIGNED OUT IN HOME, THE EXCHANGE'S OWN ADDRESS ENDED NEITHER AT THE NETWORK'S SIGN-IN PAGE NOR IN HOME but at ${rest.at} (${way})`);
+        else {
+            if (st.account !== null) red(one.tag, `OUTSIDE EX: SIGNED OUT IN HOME, HOME IN A NEW TAB IS STILL ${st.account}`);
+            const at = new URL(tab.url());
+            back = `home${at.pathname}${at.search}`;
+            if (!comesBackTo("home", `${at.pathname}${at.search}`, place())) red(one.tag, `${carried ? "OUTSIDE EX: " : ""}SIGNED OUT IN HOME, THE TAB RESTS IN HOME AWAY FROM THE PLACE ASKED FOR, and Home's sign-in comes back to where the tab is: the tab is at "${back}", and the exchange's own address was asked for ${place()} (${way})`);
+        }
         // (Said, and no red of this step: the exchange's own host answering the browser of somebody who signed out.)
         if (went.way.some((at) => at.startsWith("ex/") && !at.startsWith("ex/common/"))) note(one.tag, `after Home's sign-out the node still SERVED the exchange's page at its own address to that browser (a session of that host outlives the sign-out: outside Ex); the page drew nothing and handed the tab to Home, which knew nobody`);
         await shot(one, tab, "b9-signed-out");
         await tab.close();
         await one.page.bringToFront();
-        return `the way: ${went.way.join(" → ")}${enteredBy(went)}; ended: ${went.ended}${went.ended === "Home" ? `, as ${st.account ?? "nobody"}` : `, to come back to "${back}"`}, at ${where}; ${shown}; presses on the way: ${went.presses.length}`;
+        return `the way: ${went.way.join(" → ")}${enteredBy(went)}; came to rest: ${rest.at}${rest.at === "Home" ? `, as ${st.account ?? "nobody"}, with ${rest.screen} drawn` : went.ended === "Home" ? ", taken there by Home" : ""}, to come back to "${back}", at ${where}; ${shown}; ${texts.length} document(s) of the tab read for ${marks.length} figure(s) of ONE's: none there; presses on the way: ${went.presses.length}`;
     }, { fatal: false });
     const C = freeName("thr");
     await step(one, "B9 another person signs up in the browser ONE signed out of: under Home's dock the exchange shows them nothing of ONE's, and its own address in a tab is handed to Home as them, with their figures and never ONE's", async () => {

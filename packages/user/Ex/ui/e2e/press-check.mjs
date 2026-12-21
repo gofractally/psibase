@@ -1,6 +1,7 @@
 // THE RULES OF A PRESS (press.mjs), CHECKED IN A BROWSER WITH NO CHAIN AND NO SERVER: each case is a small page of
 // its own, written here, on which a person could or could not press the thing; the page counts what was really
-// pressed on it, and that count is what is compared.
+// pressed on it, and that count is what is compared. And what the dock's page has DRAWN, and where a tab in it comes
+// to rest (`homeDrawn`, `restInHome`): on a page in the shape of Home's own, answered here with no request leaving.
 //
 //   EX_PLAYWRIGHT=<folder> node e2e/press-check.mjs        EX_ENGINES=chromium,webkit
 //
@@ -8,7 +9,7 @@
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { choose, press, reds, scrolled, type, until } from "./press.mjs";
+import { choose, homeDrawn, press, reds, restInHome, scrolled, type, until } from "./press.mjs";
 
 const at = process.env.EX_PLAYWRIGHT;
 if (!at || !fs.existsSync(at)) {
@@ -47,6 +48,22 @@ const framed = async (page, inside, beside = "") => {
     await app.locator("#t").waitFor();
     return app;
 };
+
+// HOME'S OWN PAGE AS IT IS SERVED, in shape (the ids and the `hidden` marks of Home's index.html): every screen of
+// Home's is in it from the first byte, hidden, and so is a frame of its own that is never shown.
+const HOME = `<header id="top" style="height:40px">Network</header><main id="stage"><section id="welcome" hidden><button class="press" data-do="sign-in">Sign in</button></section><section id="desktop" hidden><div id="launcher-root"></div><section id="store-screen" hidden><div id="store">Apps of this network</div></section></section><div id="note" hidden></div></main><iframe id="opener" title="" hidden></iframe>`;
+const HOSTS = { home: "home.net.test", signIn: "supervisor.net.test" };
+const PLACE = "/@ex/?market=4&atab=balances";
+/** The tab at Home's address of an app's place, Home's page running `script`; every address of the network is answered here (no request leaves). */
+const atHome = async (page, script) => {
+    await page.route("https://*.net.test/**", (route) => {
+        const host = new URL(route.request().url()).host;
+        const body = host === HOSTS.home ? doc(`${HOME}<script>${script}</script>`) : host === HOSTS.signIn ? doc("<h1>Sign in</h1><p>Continue with your passkey</p>") : doc("<p>an app's page</p>");
+        return route.fulfill({ contentType: "text/html", body });
+    });
+    await page.goto(`https://${HOSTS.home}${PLACE}`);
+};
+const FRAME = `const f = document.createElement("iframe"); f.id = "app"; f.src = "https://ex.net.test/?market=4&atab=balances"; f.style.cssText = "position:absolute;left:0;top:40px;width:600px;height:400px;border:0"; document.body.append(f);`;
 
 const cases = [
     ["in the window and on top: pressed, once", async (page) => {
@@ -165,6 +182,47 @@ const cases = [
         const said = await refused(() => until("the thing pressed", async () => (await press(p, page, page, "#t", "the thing", { patience: 300 })) && true, 1200), "a wait around a covered thing");
         ok(/^the thing pressed: not in 1\.2 s \(the thing: "Go" WAS NOT PRESSED: on top of it: div#cover/.test(said), `it said: ${said}`);
         ok(same(await hits(page), {}), `pressed: ${JSON.stringify(await hits(page))}`);
+    }],
+    ["what Home has drawn is what is DRAWN: its screens are all in its page as served, hidden, and it has drawn none of them", async (page) => {
+        await atHome(page, "window.__home = { account: null, active: null };");
+        const drawn = async (change, want, what) => {
+            await page.evaluate(change);
+            const got = await homeDrawn(page);
+            ok(got === want, `${what}: it says ${got === undefined ? "nothing" : `"${got}"`}`);
+        };
+        await drawn(() => {}, undefined, "as served, with Home's own word that nobody is signed in");
+        await drawn(() => void (document.querySelector("#launcher-root").innerHTML = '<div id="track" style="height:300px"><div class="slot">Exchange</div></div>'), undefined, "icons in a desktop that is not shown");
+        await drawn(() => void (document.querySelector("#welcome").hidden = false), "its signed-out screen", "the welcome shown");
+        await drawn(() => void ((document.querySelector("#welcome").hidden = true), (document.querySelector("#desktop").hidden = false)), "its home screen", "the desktop shown, with an icon");
+        await drawn(() => document.querySelector(".slot").remove(), undefined, "the desktop shown before it has an icon");
+        await drawn(() => void ((document.querySelector("#launcher-root").hidden = true), (document.querySelector("#store-screen").hidden = false)), "the store's list", "the store's list shown");
+        await drawn(() => void ((document.querySelector("#desktop").hidden = true), (document.querySelector("#note").hidden = false)), undefined, "a note with no words");
+        await drawn(() => void (document.querySelector("#note").textContent = "  Taking you to\n sign in  "), 'its note over an app\'s place ("Taking you to sign in")', "a note with words");
+        await drawn(new Function(`document.querySelector("#note").hidden = true; ${FRAME} f.style.height = "60px";`), undefined, "a frame too low to be an app's page");
+        await drawn(() => void (document.querySelector("#app").style.height = "400px"), "the app ex in front", "an app's frame");
+        await drawn(() => void (document.querySelector("#app").style.visibility = "hidden"), undefined, "an app's frame that is not shown");
+    }],
+    ["Home says nobody is signed in, frames the app, and only then takes the tab to the sign-in page: the tab's rest is the sign-in page, not the Home it passed through", async (page) => {
+        await atHome(page, `window.__home = { account: null, active: "ex" }; setTimeout(() => { ${FRAME} }, 3000); setTimeout(() => location.assign("https://${HOSTS.signIn}/sign-in.html?app=home&path=" + encodeURIComponent(location.pathname + location.search)), 5500);`);
+        // (Its word from the first moment; the app's frame three seconds in; the tab taken on two and a half seconds after that.)
+        ok(await page.evaluate(() => window.__home?.account === null), "the page of the case did not say its word");
+        const rest = await restInHome(page, HOSTS, 20000);
+        ok(rest.at === "the network's sign-in page", `the rest is said to be ${rest.at}${rest.screen ? `, with ${rest.screen} drawn` : ""}, at ${page.url()}`);
+        const at = new URL(page.url());
+        ok(at.searchParams.get("app") === "home" && at.searchParams.get("path") === PLACE, `the sign-in page was told ${at.search}`);
+    }],
+    ["Home draws its signed-out screen and stays: the tab's rest is Home, with that screen, at the place", async (page) => {
+        await atHome(page, `window.__home = { account: null, active: null }; setTimeout(() => void (document.querySelector("#welcome").hidden = false), 400);`);
+        const from = Date.now();
+        const rest = await restInHome(page, HOSTS, 20000);
+        ok(rest.at === "Home" && rest.screen === "its signed-out screen", `the rest is said to be ${rest.at}, with ${rest.screen || "nothing"} drawn`);
+        ok(Date.now() - from >= 4000, `it was called a rest after ${Date.now() - from} ms`);
+        ok(new URL(page.url()).pathname + new URL(page.url()).search === PLACE, `the tab is at ${page.url()}`);
+    }],
+    ["Home says nobody is signed in and never draws a screen: no rest, and the wait's failure says nothing of Home's is drawn", async (page) => {
+        await atHome(page, "window.__home = { account: null, active: null };");
+        const said = await refused(() => restInHome(page, HOSTS, 1500), "a Home that draws nothing");
+        ok(/^the tab comes to rest: Home with a screen drawn, or the network's sign-in page: not in 1\.5 s \(nothing of Home's is drawn at https:\/\/home\.net\.test\/@ex\//.test(said), `it said: ${said}`);
     }],
 ]; // prettier-ignore
 

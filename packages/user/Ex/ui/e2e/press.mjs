@@ -17,6 +17,9 @@
 //
 // WHAT FOLLOWS A PRESS LEANS ON IT (`type`, `choose`): keys are typed, and a list is chosen from, only once the press
 // was TAKEN BY THE THING ITSELF: the pointer's own event reached it, and a field has the keys.
+//
+// WHAT THE DOCK'S PAGE HAS DRAWN, AND WHERE A TAB IN IT COMES TO REST (`homeDrawn`, `restInHome`, at the end): looked
+// at in the page as a person sees it, and never taken from Home's own word, which it has before it draws.
 export const T = 60000;
 /** How long a press waits for the thing to be on top, in its own frame, and on. */
 export const PATIENCE = 5000;
@@ -210,4 +213,64 @@ export const inView = async (page, loc, what) => {
     check(box && box.width > 0 && box.height > 0, `${what} has no size`);
     check(inWindow(box, page.viewportSize()), `${what} is not in the window: at x ${Math.round(box.x)}, y ${Math.round(box.y)}, ${Math.round(box.width)}x${Math.round(box.height)}`);
     return box;
+};
+
+// ------------------------------------------------------------------ what the dock's page has drawn
+/**
+ * WHAT HOME HAS DRAWN in `page`, in words, AND NOT WHAT IT SAYS OF ITSELF (its own word, `window.__home`, it has
+ * some tens of ms before it draws anything; and every screen of its is in its page from the first byte, hidden): its
+ * signed-out screen; its home screen; the store's list; its own note over an app's place; an app's frame in front.
+ * Nothing: none of them is drawn (yet).
+ */
+export const homeDrawn = (page) =>
+    page
+        .evaluate(() => {
+            const drawn = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
+            if (drawn(document.querySelector('#welcome:not([hidden]) [data-do="sign-in"]'))) return "its signed-out screen";
+            const track = document.querySelector("#launcher-root:not([hidden]) #track");
+            if (drawn(track) && track.querySelector(".slot")) return "its home screen";
+            if (drawn(document.querySelector("#store-screen:not([hidden]) #store"))) return "the store's list";
+            const note = document.querySelector("#note:not([hidden])");
+            if (drawn(note) && note.innerText.trim()) return `its note over an app's place ("${note.innerText.replace(/\s+/g, " ").trim().slice(0, 120)}")`;
+            const frame = [...document.querySelectorAll("iframe")].find((f) => drawn(f) && f.getBoundingClientRect().height > 100);
+            if (!frame) return undefined;
+            let app = "";
+            try {
+                app = new URL(frame.src).host.split(".")[0];
+            } catch {
+                /* a frame of no address */
+            }
+            return app ? `the app ${app} in front` : "an app in front";
+        })
+        .catch(() => undefined);
+/**
+ * WHERE A TAB THAT REACHED HOME COMES TO REST. Home's own word (`window.__home`) is no rest: Home has it before it
+ * draws a screen, before it frames the app its address names, and before it takes a visitor at an app's place into
+ * the sign-in round; a tab looked at then has no frame and no figure, whatever comes. At rest: the network's sign-in
+ * page, with words; or Home with a screen DRAWN (`homeDrawn`), the tab and every frame in it at the same address for
+ * four seconds. `hosts`: Home's and the sign-in page's, `{ home, signIn }`. Answers `{ at, screen }`, `at` being
+ * "Home" or "the network's sign-in page".
+ */
+export const restInHome = (page, hosts, ms = T) => {
+    let rest = { is: "", since: Date.now() };
+    const hostNow = () => {
+        try {
+            return new URL(page.url()).host;
+        } catch {
+            return "";
+        }
+    };
+    return until(
+        "the tab comes to rest: Home with a screen drawn, or the network's sign-in page",
+        async () => {
+            const host = hostNow();
+            if (host === hosts.signIn) return words(await page.locator("body").innerText().catch(() => "")) ? { at: "the network's sign-in page", screen: "" } : undefined;
+            const screen = host === hosts.home ? await homeDrawn(page) : undefined;
+            const is = `${screen ?? ""} ${page.frames().map((f) => f.url()).join(" ")}`;
+            if (is !== rest.is) rest = { is, since: Date.now() };
+            check(screen, `nothing of Home's is drawn at ${page.url().slice(0, 140)}`);
+            return Date.now() - rest.since > 4000 ? { at: "Home", screen } : undefined;
+        },
+        ms,
+    );
 };

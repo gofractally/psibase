@@ -24,9 +24,9 @@ import { isHashed } from "../../../Tokens/ui/e2e/names.mjs";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
 import { CA, HOST, ONLY_THIS_MACHINE, OUT, PORT, PROXY, PROXY_PORT, ROOT, handOff, originOf } from "./chain-lib.mjs";
-import { T, check, counts, keysInto, press, type, until, words } from "./press.mjs";
+import { T, check, counts, keysInto, press, restInHome, type, until, words } from "./press.mjs";
 
-export { PATIENCE, T, check, choose, counts, inView, keysInto, note, notes, press, red, reds, scrolled, type, until, words } from "./press.mjs";
+export { PATIENCE, T, check, choose, counts, homeDrawn, inView, keysInto, note, notes, press, red, reds, scrolled, type, until, words } from "./press.mjs";
 
 export const ENGINE = process.env.ENGINE === "webkit" ? "webkit" : "chromium";
 export const HOME = originOf("home");
@@ -151,6 +151,8 @@ const homeScreenUp = (page) =>
             return !!track && track.getClientRects().length > 0 && !!track.querySelector(".slot");
         })
         .catch(() => false);
+/** Where a tab that reached Home comes to rest, on this chain (press.mjs, `restInHome`): `{ at: "Home" | "the network's sign-in page", screen }`. */
+export const homeAtRest = (page, ms) => restInHome(page, { home: `home.${ROOT}`, signIn: `supervisor.${ROOT}` }, ms);
 /**
  * HOME'S HOME SCREEN IN FRONT, as a person gets there: from the store's list by its "‹ Home"; with an app in front
  * by the network's menu and its row "Home". Where it is in front already nothing is pressed.
