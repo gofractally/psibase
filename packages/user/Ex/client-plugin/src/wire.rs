@@ -68,6 +68,9 @@ pub struct MarketCreated {
     pub base_precision: u8,
     pub side_pool_of: u32,
     pub quote_precision: u8,
+    /// The two short names: always carried, empty when none.
+    pub base_name: String,
+    pub quote_name: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct PoolChanged {
@@ -298,6 +301,8 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
                 share_token: e.share_token,
                 base_precision: e.base_precision,
                 side_pool_of: e.side_pool_of,
+                base_name: e.base_name,
+                quote_name: e.quote_name,
             }
         }
         index::POOL_CHANGED => {
@@ -442,7 +447,7 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
 // literal (`after: 12884901888`); in quotes it is refused ("expected type
 // Int"). A connection's cursor is a string (`after: "7"`).
 
-const MARKET: &str = "id base quote basePrecision feePpm shareToken sidePoolOf pool { base quote feeBase feeQuote shares product } last { m x } prevClose { m x } day { start open { m x } high { m x } low { m x } close { m x } base quote } bestBid { m x } bestAsk { m x }";
+const MARKET: &str = "id base quote basePrecision feePpm shareToken sidePoolOf baseName quoteName pool { base quote feeBase feeQuote shares product } last { m x } prevClose { m x } day { start open { m x } high { m x } low { m x } close { m x } base quote } bestBid { m x } bestAsk { m x }";
 const LEVEL: &str =
     "edges { node { price { m x } generation remaining shares acc } } pageInfo { hasNextPage }";
 const TRADE: &str = "seq side base quote px { m x } time";
@@ -751,6 +756,9 @@ struct JMarket {
     fee_ppm: u32,
     share_token: u32,
     side_pool_of: Option<u32>,
+    /// The two short names: "" where none was given.
+    base_name: String,
+    quote_name: String,
     pool: JPool,
     last: Option<JPx>,
     prev_close: Option<JPx>,
@@ -827,6 +835,8 @@ impl JMarket {
             day: self.day.as_ref().map(JCandle::candle),
             best_bid: self.best_bid.map(JPrice::price),
             best_ask: self.best_ask.map(JPrice::price),
+            base_name: self.base_name.clone(),
+            quote_name: self.quote_name.clone(),
         }
     }
 }

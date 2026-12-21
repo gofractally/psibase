@@ -328,6 +328,8 @@ impl Root {
             last: m.last.map(|p| self.px(w, m, p)),
             prev_close: m.prev_close.map(|p| self.px(w, m, p)),
             day: m.day.as_ref().map(|c| self.candle(w, m, c)),
+            base_name: m.base_name.clone(),
+            quote_name: m.quote_name.clone(),
         }
     }
 

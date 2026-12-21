@@ -26,6 +26,7 @@ real tokens of step 3 and the wallet's live queries (H2, 2026-12-18).
 | 12 | `Entry`; `historyState` | A line is the exchange's own line of the person (`me.history`: a trade as the taker, a payout) or, of their transfers, a deposit or a withdrawal: nothing is put together from the legs of an action (lists 16, 17 are replaced: 4). `price` and `legs` are gone from `Entry`. NEW: `historyState { behind failed }`. |
 | 13 | `Receipt`: `NEEDS_USER`, `ask` | plugin.schema has the plugin ANSWER `NEEDS_USER` with the wallet's page in `ask`. The real hosts do not work so (8, point 3): the plugin's own call must END in the wallet's `needs-user` failure for a host to take the person to the wallet. So the plugin passes that failure up as the wallet said it (`lib.rs::wallet_said`), and `NEEDS_USER` and `ask` are GONE from the plugin's receipt (`state` is APPLIED or REFUSED). The page's hooks keep a `NEEDS_USER` of their own, made from the library's `needsUser` (the wallet's sentence, and the hop its ONE button hands to `plugin.proceed`); the terminal view says the wallet's sentence. No address is built and no id is read on the page. |
 | 14 | Margin (part 2) | Section 18: `marginMarket`, `positions`, `marginMove`; `Order.mode`, `cancelRepays`, `claimRepays`; `Quote.surcharge`, `refusal`, `margin`; `take` has a `mode` (14's remark that it has none is of before); `Receipt.kind`; `Entry.mode`, `borrowed`, `repaid`, `interest`, `to` and the lines BORROW and MOVE. `rateHistory` and `RatePoint` are GONE. The forced-cover price is null until a read of the service says it. |
+| 15 | A market's short names | Section 19: `create_market` has two more arguments, last and optional (`base_name`, `quote_name`); `Market.baseName`, `quoteName` ("" where none); the refusal kind BAD_NAME. |
 
 ## 2. How each part is kept live
 
@@ -1797,3 +1798,53 @@ file compared back after each.
 - NOT RUN: the join against the real service (`tests/`: its reads of
   the new fields fail until the service's part 2 answers them); a
   node; a browser; the terminal.
+
+## 19. The market's short names (2026-12-20)
+
+Ordered by the coordinator (20 Dec), on the model's point (e): the
+market's creator gives its two tokens short names, 0 to 8 characters,
+each a capital letter or a digit.
+
+- THE INTENT `create_market` has two more arguments, last and optional:
+  `base_name`, `quote_name` (none and "" are the same: no name). The
+  plugin sends them on as the last two fields of `createMarket`, as
+  given. It checks nothing of a name itself.
+- A TEXT THAT IS NO NAME is the service's refusal `bad name`; the
+  receipt says the kind BAD_NAME (`api::refusal`). Nothing says it
+  before the press, and where the exchange balance lacks the first
+  liquidity the wallet has asked for the payment first.
+- A MARKET SAYS `baseName` and `quoteName` ("" where none was given):
+  read with the market's row (the list's pages and an open market) and
+  folded from event 0, which always carries both. No action changes
+  them, and nothing else folds them.
+- THE PACKING, MEASURED, for the service's builder. The plugin packs
+  the action as `(u32, u32, u64, u64, u32, Option<String>,
+  Option<String>)`. The service must declare the SAME types, the
+  string's bound with them, because a bound changes the packing: the
+  five older arguments alone pack with a one-byte header (29 bytes);
+  with two optional strings of no bound after them the header is four
+  bytes (32 bytes with both names absent). So five arguments packed
+  the old way are REFUSED by a reader with two unbounded names ("record
+  fixed region truncated": met here, at the plugin's own intent), and
+  are read as (none, none) by a reader whose names are bounded to 8
+  bytes; and what a writer with unbounded names packs is refused by a
+  reader with bounded ones ("invalid record payload offset"). The
+  model's notes promise the older caller is still read: that holds
+  only with bounded names, and then the plugin must pack bounded names
+  too (one line here). The same goes for event 0, whose two names the
+  plugin reads as strings of no bound (`wire::MarketCreated`). NOT
+  DECIDED HERE: it is the service's declared shape.
+- THE MOCK passes the model's two names on in event 0 and answers them
+  in the market's read.
+- THE TEST (`tests/intents.rs`,
+  `a_markets_short_names_are_sent_kept_and_said_and_one_that_is_no_name_is_refused_by_kind`):
+  red under each of: the names not sent on; sent the wrong way round;
+  event 0's names the wrong way round; the read's the wrong way round;
+  a market heard of by its event keeping no name; the answer saying
+  them the wrong way round; `bad name` given another kind; the mock's
+  event 0 passing no base name on; the mock's read saying them the
+  wrong way round.
+- NOT BUILT: the terminal view shows no short name, and still shows
+  the history's BORROW and MOVE by their kind word (it needs `to`
+  selected, a field of its row, and the page's words: more than a few
+  lines).

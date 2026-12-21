@@ -1895,17 +1895,17 @@ pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
             token: args::<(u32,)>(data)?.0,
         },
         "createMarket" => {
-            let (base, quote, base_amount, quote_amount, fee_ppm) =
-                args::<(u32, u32, u64, u64, u32)>(data)?;
+            // (The two short names are the action's last two fields, each optional: absent is none.)
+            let (base, quote, base_amount, quote_amount, fee_ppm, base_name, quote_name) =
+                args::<(u32, u32, u64, u64, u32, Option<String>, Option<String>)>(data)?;
             Action::CreateMarket {
                 base,
                 quote,
                 base_amount,
                 quote_amount,
                 fee_ppm,
-                // The plugin sends the five arguments (the older caller): no short names.
-                base_name: String::new(),
-                quote_name: String::new(),
+                base_name: base_name.unwrap_or_default(),
+                quote_name: quote_name.unwrap_or_default(),
             }
         }
         "enterPool" => {

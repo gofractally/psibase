@@ -2779,12 +2779,23 @@ impl ApiHandler for Ex {
         base_amount: u64,
         quote_amount: u64,
         fee_ppm: u32,
+        base_name: Option<String>,
+        quote_name: Option<String>,
     ) -> Result<Receipt> {
         own_view_only()?;
         let user = signed_in()?;
+        // (The two short names are the action's last two fields, each optional.)
         let make: Act = (
             "createMarket",
-            psio::to_pssz(&(base, quote, base_amount, quote_amount, fee_ppm)),
+            psio::to_pssz(&(
+                base,
+                quote,
+                base_amount,
+                quote_amount,
+                fee_ppm,
+                base_name,
+                quote_name,
+            )),
         );
         // THE FIRST LIQUIDITY IS PAID FROM THE EXCHANGE BALANCE, AND WHAT THAT LACKS FROM THE WALLET, in the ONE
         // transaction that makes the market: so a market can be made of tokens no market lists yet (the first

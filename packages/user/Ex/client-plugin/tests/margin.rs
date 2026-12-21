@@ -71,6 +71,8 @@ fn world(bits: u32) -> Host {
             base_amount: 100_000_000,
             quote_amount: 200_000_000,
             fee_ppm: 1000,
+            base_name: String::new(),
+            quote_name: String::new(),
         },
     )
     .unwrap();

@@ -36,6 +36,9 @@ pub enum Ev {
         share_token: u32,
         base_precision: u8,
         side_pool_of: u32,
+        /// The short names the creator gave the two tokens; empty: none.
+        base_name: String,
+        quote_name: String,
     },
     PoolChanged {
         market: u32,
@@ -253,11 +256,15 @@ pub struct MarketP {
     /// The values of the load: live only through an open book.
     pub best_bid: Option<Price>,
     pub best_ask: Option<Price>,
+    /// The short names the market's creator gave its two tokens, for this
+    /// market; empty: none. No action changes them.
+    pub base_name: String,
+    pub quote_name: String,
 }
 
 impl MarketP {
     pub fn created(e: &Ev) -> Option<MarketP> {
-        match *e {
+        match e {
             Ev::MarketCreated {
                 market,
                 base,
@@ -266,14 +273,18 @@ impl MarketP {
                 share_token,
                 base_precision,
                 side_pool_of,
+                base_name,
+                quote_name,
             } => Some(MarketP {
-                id: market,
-                base,
-                quote,
-                bp: base_precision,
-                fee_ppm,
-                share_token,
-                side_pool_of,
+                id: *market,
+                base: *base,
+                quote: *quote,
+                bp: *base_precision,
+                fee_ppm: *fee_ppm,
+                share_token: *share_token,
+                side_pool_of: *side_pool_of,
+                base_name: base_name.clone(),
+                quote_name: quote_name.clone(),
                 ..MarketP::default()
             }),
             _ => None,

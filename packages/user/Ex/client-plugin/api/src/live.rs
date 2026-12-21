@@ -140,6 +140,11 @@ shape! {
         pub last: Option<Px>,
         pub prev_close: Option<Px>,
         pub day: Option<Candle>,
+        /// The short names the market's creator gave its base and its
+        /// quote token, for this market: 0 to 8 characters, each a
+        /// capital letter or a digit. "": none given.
+        pub base_name: String,
+        pub quote_name: String,
     }
 }
 

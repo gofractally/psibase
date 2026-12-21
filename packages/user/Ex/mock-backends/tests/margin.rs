@@ -69,6 +69,8 @@ fn chain() -> MockEx {
                 base_amount: 1_000_000_000,
                 quote_amount: 150_000_000_000,
                 fee_ppm: 1_000,
+                base_name: String::new(),
+                quote_name: String::new(),
             },
         )
         .unwrap();

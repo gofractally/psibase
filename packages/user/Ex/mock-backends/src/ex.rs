@@ -60,6 +60,8 @@ struct MarketCreated {
     base_precision: u8,
     side_pool_of: u32,
     quote_precision: u8,
+    base_name: String,
+    quote_name: String,
 }
 #[derive(PsszPack)]
 struct PoolChanged {
@@ -390,9 +392,8 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
             base_precision,
             side_pool_of,
             quote_precision,
-            // Point (e): the two short names are not sent on until the service's event
-            // has them.
-            ..
+            base_name,
+            quote_name,
         } => (
             0,
             None,
@@ -405,6 +406,8 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
                 base_precision: *base_precision,
                 side_pool_of: *side_pool_of,
                 quote_precision: *quote_precision,
+                base_name: base_name.clone(),
+                quote_name: quote_name.clone(),
             }),
         ),
         Event::PoolChanged {
@@ -1411,6 +1414,8 @@ impl MockEx {
             "feePpm": m.fee_ppm,
             "shareToken": m.share_token,
             "sidePoolOf": side_pool_of,
+            "baseName": m.base_name,
+            "quoteName": m.quote_name,
             "pool": {
                 "base": m.x, "quote": m.y, "feeBase": m.fx, "feeQuote": m.fy, "shares": m.t,
                 "product": m.k.to_string(),

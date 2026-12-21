@@ -208,9 +208,8 @@ pub fn model(open: &Open, me: &Me) -> Model {
             unclaimed: [0, 0],
             last: None,
             next_g,
-            // Point (e): the plugin's picture has no short names yet.
-            base_name: String::new(),
-            quote_name: String::new(),
+            base_name: m.base_name.clone(),
+            quote_name: m.quote_name.clone(),
         },
     );
     if let Some((c, params)) = staged {
@@ -263,6 +262,8 @@ pub fn mode_number(mode: &str) -> u8 {
 /// The text the service refuses a price off the grid with.
 const OFF_GRID: &str = "not on the grid at this distance from the average";
 const INSUFFICIENT: &str = "insufficient funds";
+/// The text the service refuses a market's short name with.
+const BAD_NAME: &str = "bad name";
 
 /// The kind of a refusal ([`ex_client_api::refusal`]) from the service's
 /// own text (alone, or at the end of what the host says it with). None:
@@ -284,6 +285,7 @@ pub fn kind_of(text: &str) -> Option<&'static str> {
         (t::LENT_OUT, said::POOL_LENT_OUT),
         (t::COVER_DUE, said::COVER_DUE),
         (OFF_GRID, said::OFF_GRID),
+        (BAD_NAME, said::BAD_NAME),
     ]
     .into_iter()
     .find_map(|(words, kind)| text.ends_with(words).then_some(kind))

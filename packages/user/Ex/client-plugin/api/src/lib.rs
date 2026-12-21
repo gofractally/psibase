@@ -55,6 +55,8 @@ pub mod refusal {
     pub const POOL_LENT_OUT: &str = "POOL_LENT_OUT";
     pub const COVER_DUE: &str = "COVER_DUE";
     pub const OFF_GRID: &str = "OFF_GRID";
+    /// A market's short name that is no name (`create_market`).
+    pub const BAD_NAME: &str = "BAD_NAME";
 }
 /// An expiration that is already past.
 pub const EXPIRED: &str = "expired";
@@ -171,7 +173,11 @@ interface! {
         /// person's balance into their exchange balance (each asked of the
         /// wallet's plugin: the person approves it there). A payment
         /// declined, or the market refused: nothing has moved.
-        fn create_market(base: u32, quote: u32, base_amount: u64, quote_amount: u64, fee_ppm: u32) -> Receipt;
+        /// `base_name`, `quote_name`: the short names the creator gives
+        /// the two tokens in this market (0 to 8 characters, each a capital
+        /// letter or a digit; none or "": no name). Another text is the
+        /// service's refusal `bad name`, kind BAD_NAME.
+        fn create_market(base: u32, quote: u32, base_amount: u64, quote_amount: u64, fee_ppm: u32, base_name: Option<String>, quote_name: Option<String>) -> Receipt;
         fn place_limit(order: OrderInput) -> Receipt;
         /// `mode`: none or SPOT; MARGIN: from the person's margin account
         /// of the market, borrowing what that lacks.
