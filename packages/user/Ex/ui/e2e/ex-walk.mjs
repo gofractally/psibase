@@ -14,7 +14,9 @@
 // the place asked for as where to come back to (the owner's rule of 19 Dec 2026 for a place that needs an account).
 //
 // A RUN ENDS "failed" WITH EVERY STEP TAKEN while a red line stands. A red that is not the exchange's to mend is
-// marked OUTSIDE EX and counted apart; it fails the run all the same.
+// marked OUTSIDE EX and counted apart; it fails the run all the same. A RUN THAT WAS STOPPED WHERE IT WAS ASKED TO
+// (STOP=tokens|open|read|figure|take) is not the whole walk: its last line says "stopped at", and its exit code is 3
+// where nothing failed, never 0. THE ENGINE IS NAMED: anything but chromium or webkit, and no name, is refused.
 //
 // THE CHAIN is the keeper's (chain.mjs: production mode, every visitor signs in, sign-up open). SET UP, as the
 // producer's account from the command line and said as set-up: two listable tokens of DIFFERENT PLACES (aurum 4,
@@ -27,17 +29,17 @@
 // (model/src/vector.rs) and run through `ex-vec write`: the balances the pages show, where an order rests, and the
 // tape are compared with what the model says, to the atom. Nothing here computes a trade.
 //
-//   EX_VEC=<ex-vec built from this tree>   ENGINE=chromium|webkit   node ex-walk.mjs
+//   EX_VEC=<ex-vec built from this tree>   ENGINE=chromium|webkit   [STOP=<place>]   node ex-walk.mjs
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { act as walletAct, heldFor } from "../../../Tokens/ui/e2e/groups.mjs";
 import { HOST, OUT, PORT, ROOT, handOff, keeper, originOf, pushAsProducer, cli } from "./chain-lib.mjs";
 import {
-    ENGINE, HOME, T, ZONE, askNode, check, choose, closeBrowser, counts, frameOf, freeName, homeAtRest, homeScreen, homeState, hostOf, inView, note, notes, openApp, person, press, red,
+    ENGINE, HOME, STOP, T, ZONE, askNode, check, choose, closeBrowser, counts, frameOf, freeName, homeAtRest, homeScreen, homeState, hostOf, inView, note, notes, openApp, person, press, red,
     reds, shot, signIn, signOut, signUp, step, storeList, type, until, words, scrolled,
 } from "./walk-lib.mjs"; // prettier-ignore
-import { atoms, comesBackTo, historyAgainst, marksOf, readHistory, restingAgainst, shownOf } from "./walk-rules.mjs";
+import { atoms, chainIdOf, comesBackTo, historyAgainst, marksOf, noteOf, readHistory, restingAgainst, shownOf, verdict, walletMoves } from "./walk-rules.mjs";
 
 const EX_VEC = process.env.EX_VEC;
 if (!EX_VEC || !fs.existsSync(EX_VEC)) throw new Error("EX_VEC: the model's tool, built from this tree (cargo build -p ex-model --bin ex-vec)");
@@ -74,9 +76,27 @@ const traced = async (actions) => {
     if (r.code !== 0) throw new Error(`the chain refused ${actions.map((a) => `${a.service}.${a.method}`).join(", ")}: ${words(r.said).slice(-600)}`);
     return r.said;
 };
-/** The walk's two tokens: made once a chain (names are the issuer's, once), with more than 2^53 atoms to be had. */
+/** WHICH CHAIN THIS IS, as the node says it to anybody (the id every transaction of the chain carries). */
+const chainId = async () => {
+    const said = [];
+    for (const app of ["supervisor", "transact"]) {
+        const reply = await askNode(app, "/common/chainid").catch((e) => ({ status: 0, text: String(e?.message ?? e) }));
+        try {
+            return chainIdOf(reply.status, reply.text);
+        } catch (e) {
+            said.push(`at ${app}: ${e.message}`);
+        }
+    }
+    throw new Error(`THE NODE DOES NOT SAY WHICH CHAIN IT IS, so the walk's note cannot be held to it: ${said.join("; ")}`);
+};
+/**
+ * The walk's two tokens: made once a chain (names are the issuer's, once), with more than 2^53 atoms to be had.
+ * THE NOTE OF THEM IS OF ONE CHAIN, and carries its id (walk-rules.mjs, `noteOf`): with another's chain the note lies
+ * in the walker's own folder and outlives the chain, and a note of another chain (its token numbers, its count of
+ * runs, its first market) is refused, said, and not used.
+ */
 const tokens = async () => {
-    const kept = fs.existsSync(SETUP) ? JSON.parse(fs.readFileSync(SETUP, "utf8")) : { runs: 0 };
+    const kept = noteOf(fs.existsSync(SETUP) ? fs.readFileSync(SETUP, "utf8") : undefined, await chainId(), `${SETUP} (EX_WALK_OUT names the folder)`);
     for (const [key, name, precision] of [["base", "aurum", PB], ["quote", "argent", PQ]]) {
         if (kept[key]) continue;
         const said = await traced([{ sender: "prod", service: "tokens", method: "createNamed", data: { precision, max_issued: { value: "9000000000000000000" }, settings: 7, may_proxy: 0, name } }]);
@@ -391,7 +411,11 @@ const rowOf = (vector, account, token) => BigInt(vector.final.rows.find((r) => r
 // ------------------------------------------------------------------ the walk
 const from = Date.now();
 let one, two;
-const stopHere = (name) => process.env.STOP === name;
+/** WHERE THE RUN WAS ASKED TO STOP (STOP=<place>), it stops; and it ends as a run that was stopped, never as the whole walk (walk-rules.mjs, `verdict`). */
+const stopHere = (name) => {
+    if (STOP === name) throw Object.assign(new Error("stopped where asked"), { stopped: true, asked: name });
+};
+let stoppedAt;
 try {
     const kept = await tokens();
     const { base: GOLD, quote: SILVER } = kept;
@@ -433,7 +457,7 @@ try {
             return `the wallet: ${have[0]} atoms of aurum (${PB} places) and ${have[1]} of argent (${PQ} places)`;
         });
     } // prettier-ignore
-    if (stopHere("tokens")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
+    stopHere("tokens");
 
     // ---------------------------------------------------------------- B1: added from Home, opened, the dock's bar
     let exOne;
@@ -532,10 +556,7 @@ try {
         return asked;
     };
     /** The amount the wallet's page says it moves to the exchange, as atoms. */
-    const moved = (said, name, places) => {
-        const m = new RegExp(`Move ([\\d.,]+) prod\\.${name} from your balance to your account at @ex`).exec(said ?? "");
-        return m ? atoms(m[1], places) : null;
-    };
+    const moved = (said, name, places) => walletMoves(said, "in", name, places);
     const sentence = (said) => `"${(said ?? "").slice(Math.max(0, (said ?? "").indexOf("Move")), Math.max(0, (said ?? "").indexOf("Move")) + 110)}"`;
     const tally = (p, pushes) => `passkey asked: ${p.prompts().join(", ") || "nothing"}; transactions: ${p.pushes.length - pushes}`;
     /** Home names who asks through whom, over the wallet's own page, which is a frame of Home's. */
@@ -650,7 +671,7 @@ try {
         await shot(one, one.page, "b2-market");
         return `"${await exOne.text("#strip")}"${price ? `; the first market's price as written: ${price}` : ""}`;
     });
-    if (stopHere("open")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
+    stopHere("open");
 
     // ---------------------------------------------------------------- B3 under Home's dock: the wallet's page shows over ours
     await step(one, "B3 Balances, Deposit: the sheet says what is in the wallet; where the wallet was not shown yet, the sheet's Show brings the wallet's own page over ours, named by Home, and allowed, the sheet is as it was", async () => {
@@ -684,7 +705,7 @@ try {
         check((await exOne.text("#dlg h3")) === "Deposit prod.argent", "the sheet is not as it was");
         return `${says ? `the wallet: "${says.slice(0, 120)}…"` : "the wallet was shown when the first market was made: no press here"}; the sheet: "${await exOne.text("#dlg .sum")}"; ${tally(one, pushes)}`;
     });
-    if (stopHere("read")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
+    stopHere("read");
     await step(one, "B3 a deposit of 2,000 argent: ONE press of Deposit, the wallet's page over ours, Approve, and it is in", async () => {
         one.markPrompts();
         const pushes = one.pushes.length;
@@ -741,7 +762,7 @@ try {
     // WHAT WAS MET ON A NODE: after a market paid in from the wallet the page kept the wallet's figure of before, until
     // the person's next action. The figure is the wallet's own live answer now: looked at here, and nothing pressed.
     await step(one, "B2 what the page says is in the wallet after the market that took 100 aurum from it: the wallet's own, with no press", async () => walletFigure(one, exOne, [[GOLD, PB, purse.one.gold], [SILVER, PQ, purse.one.silver]], "AFTER A MARKET PAID IN FROM IT"));
-    if (stopHere("figure")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
+    stopHere("figure");
 
     // C: A 64-BIT AMOUNT BEYOND 2^53, as decimal text from the page through the supervisor's check of the plugin's arguments, the wallet, and back.
     await step(one, "C a deposit of 1,000,000,000,000.0001 aurum (more than 2^53 atoms): the page's decimal text is taken, to the atom", async () => {
@@ -890,7 +911,7 @@ try {
         HIST.two.push(tookLine("Bought", tape.result, "quote"));
         return `the form: ${preview}; the page: "${toast}"; the model: ${JSON.stringify(tape.result)}; ${said}; ${tally(two, pushes)}`;
     });
-    if (stopHere("take")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
+    stopHere("take");
     await step(two, "B4 the tape shows the trade at the price reached, on both pages", async () => {
         const traded = tape.events.filter((e) => e.name === "traded");
         check(traded.length >= 1, `the model's take has ${traded.length} trades`);
@@ -1175,13 +1196,15 @@ try {
         await until("50 argent fewer", async () => (await exOne.available(SILVER)) === before - silver("50"));
         out.set("one 2", silver("50"));
         purse.one.silver += silver("50");
+        // THE WALLET'S PAGE WAS SHOWN, ONCE, AND SAID WHAT MOVES: 50 argent out of ONE's account at the exchange, to the atom.
+        check(asked.length === 1 && walletMoves(asked[0], "out", "argent", PQ) === silver("50"), `A WITHDRAWAL OF 50 ARGENT, AND THE WALLET'S PAGE ${asked.length ? `SAID: "${asked.map((said) => said.slice(0, 200)).join('" then "')}"` : "WAS NOT SHOWN"}`);
         const shown = (await exOne.balances()).find((r) => r.token === SILVER)?.cells[3];
         const wallet = await inWallet(one, SILVER);
         exOne.scope = await openApp(one, "ex");
         const again = (await exOne.balances()).find((r) => r.token === SILVER)?.cells[3];
         check(wallet === purse.one.silver, `the wallet has ${wallet} atoms of argent; with the 50 back it should hold ${purse.one.silver}`);
         if (shown === "—" || atoms(shown, PQ) !== wallet) red(one.tag, `AFTER THE WITHDRAWAL the page said "${shown}" argent in the wallet; the wallet has ${wallet} atoms (opened again, the page says "${again}")`);
-        return `the wallet's page: ${asked.length ? `"${asked[0].slice(0, 130)}"` : "NOT SHOWN"}; In wallet on the page right after: "${shown}", the wallet's own figure ${wallet} atoms, the page opened again: "${again}"; ${tally(one, pushes)}`;
+        return `the wallet's page, shown once, moves 50 argent out: "${asked[0].slice(0, 130)}"; In wallet on the page right after: "${shown}", the wallet's own figure ${wallet} atoms, the page opened again: "${again}"; ${tally(one, pushes)}`;
     });
 
     // ---------------------------------------------------------------- the exchange's own address, signed in
@@ -1359,7 +1382,8 @@ try {
         return `no refusal by the exchange's page's policy in ${one.all.length + two.all.length} lines the pages wrote${others.length ? ` (${others.length} by other pages' own)` : ""}; the exchange's page answers ${served.status} from the node to nobody`;
     });
 } catch (e) {
-    if (!e?.stopped) {
+    if (e?.asked) stoppedAt = e.asked;
+    else if (!e?.stopped) {
         counts.fail += 1;
         console.log(`FAIL the walk itself: ${e?.stack ?? e}`);
     }
@@ -1376,7 +1400,8 @@ try {
     if (scrolled.size) console.log(`note reached by scrolling the page, as a long page is: ${[...scrolled].join("; ")}`);
     for (const r of reds) console.log(`red  ${r}`);
     const outside = reds.filter((r) => r.includes("OUTSIDE EX:")).length;
-    console.log(`ex walk ${ENGINE}: ${counts.ok} passed, ${counts.fail + (reds.length ? 1 : 0)} failed (${reds.length} red${outside ? `, ${outside} of them outside Ex` : ""}), ${((Date.now() - from) / 1000).toFixed(0)} s`);
-    process.exitCode = counts.fail || reds.length ? 1 : 0;
+    const end = verdict({ engine: ENGINE, ok: counts.ok, fail: counts.fail, reds: reds.length, outside, seconds: ((Date.now() - from) / 1000).toFixed(0), stopped: stoppedAt });
+    console.log(end.line);
+    process.exitCode = end.code;
 }
 void [HOST, PORT, HOME, type];

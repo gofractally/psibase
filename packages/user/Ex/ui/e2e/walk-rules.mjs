@@ -128,3 +128,77 @@ export const restingAgainst = (rows, wanted, of) => {
     });
     return wrong;
 };
+
+// ------------------------------------------------------------------ a run: its engine, where it stops, how it ends
+/** THE ENGINE A RUN WALKS IS NAMED, and is one of the two: nothing else is taken for either, and none is guessed. */
+export const engineOf = (named) => {
+    if (named === "chromium" || named === "webkit") return named;
+    throw new Error(`ENGINE is ${named === undefined ? "not set" : `"${named}"`}: a run walks one engine and names it, ENGINE=chromium or ENGINE=webkit`);
+};
+/** The places a run can be stopped after (STOP=<place>): the walk's own, in their order. */
+export const STOPS = ["tokens", "open", "read", "figure", "take"];
+/** Where this run is asked to stop: one of the walk's places, or nowhere. A name that is no place is refused, not walked past. */
+export const stopOf = (named) => {
+    if (named === undefined || named === "") return undefined;
+    if (STOPS.includes(named)) return named;
+    throw new Error(`STOP is "${named}": the walk can be stopped after ${STOPS.join(", ")}, and nowhere else`);
+};
+/**
+ * HOW A RUN ENDS: its last line and its exit code. A run that was stopped where it was asked to IS NOT THE WHOLE
+ * WALK: its line says so first, and its code is not 0 (3 where nothing failed: not all of it was walked; 1 where
+ * something did, as always).
+ */
+export const verdict = ({ engine, ok, fail, reds, outside = 0, seconds, stopped }) => {
+    const failed = fail + (reds ? 1 : 0);
+    const counted = `${ok} passed, ${failed} failed (${reds} red${outside ? `, ${outside} of them outside Ex` : ""}), ${seconds} s`;
+    if (stopped) return { line: `ex walk ${engine}: stopped at "${stopped}" as asked (STOP), NOT THE WHOLE WALK: ${counted}`, code: failed ? 1 : 3 };
+    return { line: `ex walk ${engine}: ${counted}`, code: failed ? 1 : 0 };
+};
+
+// ------------------------------------------------------------------ the walk's note, and the chain it is of
+/** The chain's id as the node says it (`/common/chainid`: a JSON string of hex): lower case. Anything else is not an id. */
+export const chainIdOf = (status, text) => {
+    let said;
+    try {
+        said = JSON.parse(text);
+    } catch {
+        said = undefined;
+    }
+    if (status !== 200 || typeof said !== "string" || !/^[0-9a-f]{16,}$/i.test(said)) throw new Error(`the node did not say which chain it is: /common/chainid answered ${status}, "${String(text).slice(0, 120)}"`);
+    return said.toLowerCase();
+};
+/**
+ * THE WALK'S NOTE of what it made on a chain (its two tokens, its count of runs, the first market) IS OF ONE CHAIN,
+ * whose id it carries. `text`: the note as it lies in the walk's folder (undefined: there is none). With none, a new
+ * note of this chain. A note of another chain, or of none it names (an earlier walk's), IS REFUSED AND NOT USED: its
+ * tokens are numbers of that chain, and its count is what keeps the people's market's fee from one already there.
+ * The walk removes nothing: the walker looks, and removes it or names another folder. `where`: the note's place.
+ */
+export const noteOf = (text, chain, where) => {
+    if (typeof chain !== "string" || !chain) throw new Error("the walk's note is asked for with no chain named");
+    if (text === undefined) return { chain, runs: 0 };
+    let kept;
+    try {
+        kept = JSON.parse(text);
+    } catch {
+        kept = undefined;
+    }
+    if (!kept || typeof kept !== "object" || !Number.isInteger(kept.runs)) throw new Error(`THE WALK'S NOTE IS NOT A NOTE and is not used: ${where}. Look at it; remove it, or name another folder for what the walk writes`);
+    if (kept.chain !== chain)
+        throw new Error(
+            `THE WALK'S NOTE IS OF ANOTHER CHAIN and is not used: ${where} was written on ${kept.chain ? `chain ${String(kept.chain).slice(0, 16)}…` : "a chain it does not name (an earlier walk's note)"}, and this chain is ${chain.slice(0, 16)}…. Its tokens, its count of runs and its first market are that chain's. Look at it; remove it, or name another folder for what the walk writes`,
+        );
+    return kept;
+};
+
+// ------------------------------------------------------------------ what a page of the wallet's says it moves
+/**
+ * The amount a page of the wallet's says it moves for the exchange, as atoms: `way` "in", from the person's balance
+ * to their account at the exchange; "out", out of that account into their balance. Nothing: it does not say so of
+ * that token.
+ */
+export const walletMoves = (said, way, name, places) => {
+    const sentence = way === "in" ? `Move ([\\d.,]+) prod\\.${name} from your balance to your account at @ex` : `Take ([\\d.,]+) prod\\.${name} out of your account at @ex into your balance`;
+    const m = new RegExp(sentence).exec(said ?? "");
+    return m ? atoms(m[1], places) : null;
+};

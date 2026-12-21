@@ -1,6 +1,6 @@
 // The node walk's own rules (walk-rules.mjs): what it decides with no browser and no chain.
 import { describe, expect, test } from "vitest";
-import { atoms, comesBackTo, historyAgainst, marksOf, restingAgainst, shownOf } from "./walk-rules.mjs";
+import { STOPS, atoms, chainIdOf, comesBackTo, engineOf, historyAgainst, marksOf, noteOf, restingAgainst, shownOf, stopOf, verdict, walletMoves } from "./walk-rules.mjs";
 
 describe("signed out: what is left of a person, and the way back", () => {
     test("a person's marks are the long figures of their own cells: a short one, a dash and words are nobody's", () => {
@@ -182,5 +182,79 @@ describe("the person's orders that rest, in the history", () => {
         expect(restingAgainst([], did, OF)).toEqual(["the page has 0 resting orders, and the person has 1 (Buy 100000)"]);
         expect(restingAgainst([...wide(), ...wide()], did, OF)).toHaveLength(1);
         expect(restingAgainst(wide(), [], OF)).toEqual(["the page has 1 resting orders, and the person has 0 (none)"]);
+    });
+});
+
+describe("a run: its engine, where it stops, how it ends", () => {
+    test("the engine is named, and is one of the two: any other name, and none, is refused with what to say", () => {
+        expect(engineOf("chromium")).toBe("chromium");
+        expect(engineOf("webkit")).toBe("webkit");
+        for (const named of ["firefox", "Chromium", "webkit ", "safari", "", "chromium,webkit"]) expect(() => engineOf(named), named).toThrow(`ENGINE is "${named}": a run walks one engine and names it, ENGINE=chromium or ENGINE=webkit`);
+        expect(() => engineOf(undefined)).toThrow("ENGINE is not set: a run walks one engine and names it, ENGINE=chromium or ENGINE=webkit");
+    });
+    test("a run is stopped only at one of the walk's own places: none asked is none, a name that is no place is refused", () => {
+        expect(stopOf(undefined)).toBeUndefined();
+        expect(stopOf("")).toBeUndefined();
+        for (const place of STOPS) expect(stopOf(place)).toBe(place);
+        expect(STOPS).toEqual(["tokens", "open", "read", "figure", "take"]);
+        expect(() => stopOf("taek")).toThrow('STOP is "taek": the walk can be stopped after tokens, open, read, figure, take, and nowhere else');
+        expect(() => stopOf("1")).toThrow(/nowhere else/);
+    });
+    test("a whole walk ends as it always did: 0 where nothing failed and nothing is red, 1 otherwise, a red counted as one failure", () => {
+        expect(verdict({ engine: "chromium", ok: 40, fail: 0, reds: 0, seconds: "612" })).toEqual({ line: "ex walk chromium: 40 passed, 0 failed (0 red), 612 s", code: 0 });
+        expect(verdict({ engine: "webkit", ok: 38, fail: 1, reds: 0, seconds: "600" })).toEqual({ line: "ex walk webkit: 38 passed, 1 failed (0 red), 600 s", code: 1 });
+        expect(verdict({ engine: "webkit", ok: 39, fail: 0, reds: 2, outside: 1, seconds: "600" })).toEqual({ line: "ex walk webkit: 39 passed, 1 failed (2 red, 1 of them outside Ex), 600 s", code: 1 });
+    });
+    test("a run stopped where it was asked to is NOT the whole walk: its line says so before its counts, and its code is never 0", () => {
+        const stopped = verdict({ engine: "chromium", ok: 9, fail: 0, reds: 0, seconds: "140", stopped: "read" });
+        expect(stopped).toEqual({ line: 'ex walk chromium: stopped at "read" as asked (STOP), NOT THE WHOLE WALK: 9 passed, 0 failed (0 red), 140 s', code: 3 });
+        expect(verdict({ engine: "chromium", ok: 9, fail: 1, reds: 0, seconds: "140", stopped: "read" }).code).toBe(1);
+        expect(verdict({ engine: "chromium", ok: 9, fail: 0, reds: 1, seconds: "140", stopped: "read" })).toEqual({ line: 'ex walk chromium: stopped at "read" as asked (STOP), NOT THE WHOLE WALK: 9 passed, 1 failed (1 red), 140 s', code: 1 });
+    });
+});
+
+describe("the walk's note, and the chain it is of", () => {
+    const A = "3f9a0c5d2e7b4816a0c5d2e7b48163f9a0c5d2e7b48163f9a0c5d2e7b4816aa01";
+    const B = "77aa0c5d2e7b4816a0c5d2e7b48163f9a0c5d2e7b48163f9a0c5d2e7b4816bb02";
+    test("the chain's id is the node's own word: a JSON string of hex from an answer of 200, lower case; anything else is no id", () => {
+        expect(chainIdOf(200, JSON.stringify(A.toUpperCase()))).toBe(A);
+        expect(chainIdOf(200, `"${A}"\n`)).toBe(A);
+        expect(() => chainIdOf(401, JSON.stringify(A))).toThrow("the node did not say which chain it is: /common/chainid answered 401");
+        expect(() => chainIdOf(200, "<!doctype html><title>Sign in</title>")).toThrow(/answered 200, "<!doctype html>/);
+        expect(() => chainIdOf(200, '"not hex at all, though a string"')).toThrow(/did not say which chain/);
+        expect(() => chainIdOf(200, '"c0ffee"')).toThrow(/did not say which chain/);
+        expect(() => chainIdOf(200, JSON.stringify({ chain: A }))).toThrow(/did not say which chain/);
+        expect(() => chainIdOf(200, "")).toThrow(/did not say which chain/);
+    });
+    test("with no note, a new one of this chain; a note of this chain is the one used, as it is", () => {
+        expect(noteOf(undefined, A, "the note")).toEqual({ chain: A, runs: 0 });
+        const kept = { chain: A, runs: 4, base: 2, quote: 3, market: 1 };
+        expect(noteOf(JSON.stringify(kept), A, "the note")).toEqual(kept);
+    });
+    test("a note of another chain is refused, loudly, and nothing of it is used", () => {
+        const other = JSON.stringify({ chain: B, runs: 4, base: 2, quote: 3, market: 1 });
+        expect(() => noteOf(other, A, "setup.json in the walk's folder")).toThrow(/^THE WALK'S NOTE IS OF ANOTHER CHAIN and is not used: setup\.json in the walk's folder was written on chain 77aa0c5d2e7b4816…, and this chain is 3f9a0c5d2e7b4816…\./);
+    });
+    test("a note that names no chain (an earlier walk's) is refused as another chain's, and so is one that is no note", () => {
+        expect(() => noteOf(JSON.stringify({ runs: 4, base: 2, quote: 3, market: 1 }), A, "the note")).toThrow(/^THE WALK'S NOTE IS OF ANOTHER CHAIN and is not used: the note was written on a chain it does not name \(an earlier walk's note\)/);
+        for (const text of ["", "{", "[]", "null", '"a note"', JSON.stringify({ chain: A }), JSON.stringify({ chain: A, runs: "4" })]) expect(() => noteOf(text, A, "the note"), text).toThrow(/^THE WALK'S NOTE IS NOT A NOTE and is not used: the note\./);
+        expect(() => noteOf(undefined, "", "the note")).toThrow("the walk's note is asked for with no chain named");
+    });
+});
+
+describe("what a page of the wallet's says it moves", () => {
+    const out = "Wallet @oneaetu52 This app asks to move your tokens @ex Take 50.00000000 prod.argent out of your account at @ex into your balance.";
+    const into = "Wallet @oneaetu52 This app asks to move your tokens @ex Move 2,000.00000000 prod.argent from your balance to your account at @ex.";
+    test("the amount, to the atom, of the token asked about, the way asked about", () => {
+        expect(walletMoves(out, "out", "argent", 8)).toBe(5000000000n);
+        expect(walletMoves(into, "in", "argent", 8)).toBe(200000000000n);
+    });
+    test("a page that says the other way, another token, or nothing of it, moves nothing of that; and no page moves nothing", () => {
+        expect(walletMoves(out, "in", "argent", 8)).toBeNull();
+        expect(walletMoves(into, "out", "argent", 8)).toBeNull();
+        expect(walletMoves(out, "out", "aurum", 4)).toBeNull();
+        expect(walletMoves("Wallet @oneaetu52 This app asks to read your balances @ex", "out", "argent", 8)).toBeNull();
+        expect(walletMoves(undefined, "out", "argent", 8)).toBeNull();
+        expect(walletMoves(out.replace("50.00000000", "5.00000000"), "out", "argent", 8)).toBe(500000000n);
     });
 });

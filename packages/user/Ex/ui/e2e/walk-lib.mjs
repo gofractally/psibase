@@ -25,10 +25,15 @@ import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
 import { CA, HOST, ONLY_THIS_MACHINE, OUT, PORT, PROXY, PROXY_PORT, ROOT, handOff, originOf } from "./chain-lib.mjs";
 import { T, check, counts, keysInto, press, restInHome, type, until, words } from "./press.mjs";
+import { engineOf, stopOf } from "./walk-rules.mjs";
 
 export { PATIENCE, T, check, choose, counts, homeDrawn, inView, keysInto, note, notes, press, red, reds, scrolled, type, until, words } from "./press.mjs";
 
-export const ENGINE = process.env.ENGINE === "webkit" ? "webkit" : "chromium";
+// A RUN NAMES ITS ENGINE, and where it is to stop if anywhere, AND BOTH ARE HELD TO THEIR NAMES BEFORE ANYTHING IS
+// ASKED OF A CHAIN (walk-rules.mjs): a name that is neither engine is not walked as Chromium, and a name that is no
+// place of the walk's is not walked past.
+export const ENGINE = engineOf(process.env.ENGINE);
+export const STOP = stopOf(process.env.STOP);
 export const HOME = originOf("home");
 export const WWW = originOf("www");
 export const SHOTS = path.join(OUT, "shots");
