@@ -1,0 +1,178 @@
+scalar UInt64
+
+type Query {
+  """
+  The people you have a tie with, by unit and then by account. It
+  fails with `not-signed-in` if nobody is signed in.
+  """
+  ties: Ties
+  """
+  Your tie with `peer` (an account name) in `unit` (its code); null
+  if there is none. It fails with `not-signed-in` if nobody is
+  signed in.
+  """
+  tie(peer: String!, unit: Int!): Tie
+  """
+  Your receiving setting, and whether the network is set up for
+  recording favors. It fails with `not-signed-in` if nobody is
+  signed in.
+  """
+  settings: Settings
+  """
+  What was recorded for you, the newest first: the newest `first`
+  entries (50 where it is not given; at most 200). It fails with
+  `not-signed-in` if nobody is signed in.
+  """
+  history(first: Int): History
+  """
+  The requests you made, by name. It fails with `not-signed-in` if
+  nobody is signed in.
+  """
+  requests: Requests
+}
+
+"The people you have a tie with."
+type Ties {
+  "By unit (its code) and then by account."
+  rows: [Tie!]!
+  "You have more ties than are given here."
+  more: Boolean!
+}
+
+"""
+You and one other person, in one unit. Every amount is a whole number
+of the unit's smallest steps.
+"""
+type Tie {
+  "The other person's account name."
+  peer: String!
+  "The unit's code."
+  unit: Int!
+  """
+  Favors they have shown you. 0 where the tie stands in your favor:
+  of this and `shownByYou` at most one is not zero.
+  """
+  shownToYou: UInt64!
+  "Favors you have shown them."
+  shownByYou: UInt64!
+  """
+  Good will you extend them: how much favor you are willing to show
+  them before any comes back. Yours alone to set.
+  """
+  youExtend: UInt64!
+  "Good will they extend you: theirs alone to set."
+  theyExtend: UInt64!
+  "How much more favor they can show you now."
+  canFlowToYou: UInt64!
+  "How much favor can flow back to them now."
+  canFlowToThem: UInt64!
+  "What you keep of a favor you pass on to them, in millionths."
+  yourFeePpm: Int!
+  "What they keep of a favor they pass on to you, in millionths."
+  theirFeePpm: Int!
+  "Whether favors between others may go by way of you toward them."
+  yourForwarding: Boolean!
+  "Whether favors between others may go by way of them toward you."
+  theirForwarding: Boolean!
+  "It includes something you did here that the chain has not yet said."
+  pending: Boolean!
+}
+
+"Your settings, and whether the network is set up."
+type Settings {
+  "A favor you showed somebody is recorded only against a request of yours."
+  requestOnly: Boolean!
+  """
+  The network has provisioned what a quote is sealed with. While it
+  has not, no favor can be recorded; ties, favors returned and
+  requests work.
+  """
+  routingReady: Boolean!
+  "You changed `requestOnly` here and the chain has not yet said so."
+  pending: Boolean!
+}
+
+"What was recorded for you, the newest first."
+type History {
+  "The newest first."
+  rows: [Entry!]!
+  "There are older entries than are given here."
+  more: Boolean!
+}
+
+"Something that was recorded for you."
+type Entry {
+  """
+  The record's number: the same for everybody one record is about.
+  0 while the chain has not yet said it (`pending`).
+  """
+  id: UInt64!
+  """
+  1: you recorded a favor `peer` showed you. 2: `peer` recorded a
+  favor you showed them. 3: a favor between two others went by way
+  of you (`from`, `to`). 4: you recorded that `peer` returned a
+  favor. 5: `peer` recorded that you returned a favor. 6: your
+  inviter's favor, what your account began with. 7: the favor you
+  showed an account you invited. 0: a kind this plugin does not name.
+  """
+  kind: Int!
+  "The unit's code."
+  unit: Int!
+  "The one other person it is about; empty for a favor passed on."
+  peer: String!
+  "The favor's size: what was shown, passed on or returned."
+  amount: UInt64!
+  "Who it reached you from; empty where it reached you from nobody."
+  from: String!
+  "Who it went on to from you; empty where it went on to nobody."
+  to: String!
+  "What reached you."
+  received: UInt64!
+  "What went on from you."
+  sent: UInt64!
+  "What you kept of a favor you passed on; 0 otherwise."
+  earned: UInt64!
+  "The note; a favor passed on has none."
+  memo: String!
+  "When: seconds since 1970. 0 while it is pending."
+  time: Int!
+  "You did this here and the chain has not yet said it."
+  pending: Boolean!
+}
+
+"The requests you made."
+type Requests {
+  "By name."
+  rows: [Request!]!
+  "You made more requests than are given here."
+  more: Boolean!
+}
+
+"""
+A request you made: whoever holds its secret may record a favor you
+showed them against it, once, until it runs out.
+"""
+type Request {
+  "Its name: the SHA-256 of its secret, 32 bytes."
+  name: [Int!]!
+  "The unit's code."
+  unit: Int!
+  "In the unit's smallest steps; 0: any amount."
+  amount: UInt64!
+  "When it runs out: seconds since 1970."
+  expiresAt: Int!
+  "The one account it is for; empty: whoever holds the secret."
+  from: String!
+  "A favor was recorded against it: it cannot be used again."
+  used: Boolean!
+  "You withdrew it."
+  revoked: Boolean!
+  """
+  Its secret (64 hex digits), if this device made the request and it
+  is neither used nor withdrawn; empty otherwise. What the other
+  person is given.
+  """
+  secret: String!
+  "You made or withdrew it here and the chain has not yet said so."
+  pending: Boolean!
+}

@@ -891,6 +891,17 @@ use favor_client_api as api;
 #[path = "../../client-plugin/src/answers.rs"]
 mod answers;
 
+// What the client plugin holds and how it folds this service's events,
+// compiled from its source too: a chain test holds what it makes of the
+// events the service really emits to what the query service answers.
+// (That file names this crate as the plugin does.)
+#[cfg(all(test, target_family = "wasm"))]
+extern crate self as favor;
+#[cfg(all(test, target_family = "wasm"))]
+#[allow(dead_code)]
+#[path = "../../client-plugin/src/held.rs"]
+mod held;
+
 // These tests execute the deployed WASM, not the Rust action implementations.
 // test/contract.sh builds the artifacts before compiling this test module.
 #[cfg(all(test, target_family = "wasm"))]

@@ -1,6 +1,6 @@
 [package]
 name = "favor-client-plugin"
-description = "Favor's client plugin (/client/client-plugin.wasm): the people you have a tie with, what was recorded, and recording a favor"
+description = "Favor's client plugin (/client/client-plugin.wasm): the account's picture of Favor, kept by the service's events and read live, and recording a favor"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
@@ -21,5 +21,7 @@ profiles-client-api = { path = "../../Profiles/client-plugin/api", version = "0.
 favor = { path = "../service", version = "0.29.0" }
 # The built-in units, which the plugin offers its views (`units`).
 favor-core = { path = "../core", version = "0.29.0" }
+# The body of an event as a subscriber is sent it.
+event-wire = { path = "../../EventWire", version = "0.29.0" }
 serde.workspace = true
 serde_json.workspace = true

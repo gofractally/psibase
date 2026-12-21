@@ -171,6 +171,44 @@ by a FRESH BOOT only: the tables changed in place and nothing is migrated.
 Action, table and field names are otherwise the stored ones; the vocabulary
 people see is the client plugin's.
 
+### The UI events (`FavorUi`)
+
+The service says every change of what an account's queries answer in a UI
+event, as it happens, to exactly the accounts whose answers changed. They
+are declared in `core/src/ui.rs` (`favor_core::ui::FavorUi`): the service
+emits a value of that type and the client plugin decodes the same value.
+The chain keeps none of them (no history event, nothing for SQL).
+
+| No. | Event | Emitted by | Sent to | What it says |
+| --- | --- | --- | --- | --- |
+| 0 | `Extended` | `set_line`, `invite_favor` | the two of the tie | The tie WHOLE as the action left it: the good will each extends, what each keeps, whether each passes favors on, and how it stands. |
+| 1 | `Recorded` | `pay`, once for each account on the way | that account alone | That account's own part: the record's number and time, the neighbour the favor reached it from and how much, the neighbour it went on to and how much. The one who recorded it is also told whom they named and their note; the one it was for, who recorded it, the note and the request of theirs it used up. |
+| 2 | `Returned` | `settle` | the two of the tie | Who recorded it, who returned the favor, how much, its number and time. |
+| 3 | `Invited` | `invite_favor`, after its `Extended` | the newcomer and the inviter | The entry of their two histories. It moves nothing: the `Extended` before it carries the tie. |
+| 4 | `Receiving` | `set_receiving` | the sender | The setting. |
+| 5 | `Asked` | `create_request` | the sender | The request: its name, unit, amount, when it runs out, whom it is for. |
+| 6 | `Withdrawn` | `revoke_request` | the sender | The request's name. |
+| 7 | `Ready` | the first `rotate_key`, and no later one | everybody | Nothing more: favors can be recorded on this network from now on. |
+
+WHO IS TOLD WHAT. An account is told only what its own next read of the
+query service would have shown it. A favor by way of others stays as private
+as its history is: one who passes it on is told the neighbour before, the
+neighbour after and the two amounts, and not who began it, who it was for,
+its note or the rest of the way. That is why `pay` emits one event for each
+account, to that account alone, and not one for each tie to its two ends.
+
+HOW MANY, HOW LARGE. One event an action; `invite_favor` two; `pay` one for
+each account on the way, at most 8. A refused action emits none. An account
+is its number, a unit its code, an amount a whole number, a request's name
+its 32 bytes; the one text is a favor's note. The largest event is a
+`Recorded` with everything in it: 386 bytes of data (the node's limit is
+2048), a number a test holds against the declared type.
+
+`service/src/ui_tests.rs` holds each line of the table on a chain (the
+exact accounts each event is sent to, and that no data names anybody else),
+and holds the client plugin's own fold of these events, action after action,
+to what the query service answers.
+
 ## The queries (`favor+1`)
 
 `favor+1` answers pql at `/pql` (schema at `/pql-schema`) and serves the site
@@ -242,6 +280,10 @@ are only ever ones an earlier answer handed out. A connection:
 ```
 
 ### Reading
+
+These are single reads of the query service, each asked when it is called.
+They are what the page calls until it reads through `live` (see "Live
+queries"), which answers the same from what the plugin holds.
 
 `people({"page": Page})` → a connection of `Tie`:
 
@@ -381,6 +423,52 @@ except for `record_return`).
 
 The `text` of a `Done` is a sentence to show; the examples above show its
 kind, not its exact words.
+
+### Live queries
+
+`live({"query": bytes})` is a stream (the plugin's contract is 2): a view
+sends a query prepared against the plugin's schema
+(`client-plugin/api/schema.bin`, as text `schema.graphql`; its types are
+`favor_client_api::live`) and is answered at once, and again whenever what
+that query selects changed. It is for the app's own views; with nobody
+signed in every field fails with `not-signed-in`.
+
+| Field | Answers |
+| --- | --- |
+| `ties` | The people the account has a tie with, by unit and then account: the rows (at most 500) and whether there are more. |
+| `tie(peer, unit)` | One of them, or null. |
+| `settings` | Requests only or not, and whether favors can be recorded on this network. |
+| `history(first)` | What was recorded, the newest first: the newest 50, or as many as `first` asks for (at most 200), and whether there are older ones. |
+| `requests` | The account's requests (at most 200), each with its secret where this device made it and it is still open. |
+
+A kind is a number (`favor_client_api::live::kind`), a unit its code, an
+amount a whole number and a request's name its bytes. An account is its
+name, because a view shows it: the plugin holds numbers and asks the host
+for a name only to word an answer.
+
+WHAT AN ANSWER IS MADE FROM. The plugin holds the signed-in account's
+picture of the service (`client-plugin/src/held.rs`, which asks nothing of
+anybody; `picture.rs` does the reading). A part (the ties, the settings, the
+requests, the history) is read from the query service when a query first
+selects it; from then on the service's UI events keep it current. An
+`Extended` replaces the tie or begins it; a `Recorded` or `Returned` adds
+what moved to a tie that is held and is dropped for one that is not; an
+event of a block a part was already read at is not added a second time; an
+event that arrives while a part is being read waits for that read. No event
+makes the plugin read again, it has no timer, it does not sleep and it
+never reads "to be sure". While the chain's events do not arrive
+(`followed` is false in the answer) a part is read again when it is asked
+about.
+
+WHAT THE PERSON JUST DID. `extend`, `set_receiving`, `create_request`,
+`revoke_request` and `record_return` change what a query is answered at
+once: the row or the setting has `pending` true (and so has the answer)
+until the chain's own word of it arrives, which is the service's event or a
+read made after the block it was applied in; a refused one is taken back.
+Good will extended to somebody the account has no tie with yet is not shown
+as a row before the chain's word (the other side of a tie is the service's
+to say). `record_favor` shows nothing early: what a favor moves along its
+way is the service's to say.
 
 ### Signing in and events
 

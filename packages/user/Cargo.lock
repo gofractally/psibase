@@ -1837,6 +1837,7 @@ dependencies = [
 name = "favor-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "event-wire",
  "favor",
  "favor-client-api",
  "favor-core",

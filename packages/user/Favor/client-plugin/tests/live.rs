@@ -1,0 +1,425 @@
+//! The plugin's live queries (`live(query)`): a prepared query answered
+//! from what the plugin holds, read from the node once and kept by what
+//! the service says as it happens; the person's own change at once
+//! (marked pending), then the chain's word. That nothing is read after an
+//! event, that what moved is added once, who may open one. No node and no
+//! broker: a host is played here.
+#![cfg(not(target_arch = "wasm32"))]
+
+mod common;
+
+use common::{entry_row, said, said_by, tie_row, whole, Host, Prepared};
+use favor_core::ui::FavorUi;
+use favor_core::Unit;
+use psibase::AccountNumber;
+use serde_json::{json, Value};
+
+const USD: u16 = 840;
+const TIES: &str = "{ ties { rows { peer unit shownToYou shownByYou youExtend theyExtend canFlowToYou canFlowToThem pending } more } }";
+const SETTINGS: &str = "{ settings { requestOnly routingReady pending } }";
+const REQUESTS: &str =
+    "{ requests { rows { name unit amount from used revoked secret pending } more } }";
+const HISTORY: &str = "query($first: Int) { history(first: $first) { rows { id kind peer amount from to earned memo pending } more } }";
+
+fn account(name: &str) -> AccountNumber {
+    AccountNumber::from_exact(name).unwrap()
+}
+
+fn extended(by: &str, to: &str, by_limit: u64, to_limit: u64, balance: i64) -> FavorUi {
+    FavorUi::Extended {
+        by: account(by),
+        to: account(to),
+        unit: Unit(USD),
+        by_limit,
+        by_fee_ppm: 0,
+        by_forwarding: true,
+        to_limit,
+        to_fee_ppm: 0,
+        to_forwarding: true,
+        balance,
+    }
+}
+
+/// `account`'s part of a favor: it reached it from `from`, who also
+/// recorded it.
+fn recorded(id: u64, from: &str, received: u64, request: Option<[u8; 32]>) -> FavorUi {
+    FavorUi::Recorded {
+        account: account("alice"),
+        id,
+        unit: Unit(USD),
+        time: 1_800_000_000,
+        from: Some(account(from)),
+        received,
+        to: None,
+        sent: 0,
+        payer: Some(account(from)),
+        payee: None,
+        note: psio::pssz::BoundedString("lunch".to_string()),
+        request,
+    }
+}
+
+fn rows(query: &Prepared, answer: &[u8], field: &str) -> Vec<Value> {
+    let read = query.read(answer);
+    read["data"][field]["rows"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{read}"))
+        .clone()
+}
+
+#[test]
+fn the_ties_are_read_once_and_then_follow_what_the_service_says() {
+    let mut host = Host::start();
+    // Alice has shown bob 30, extends him 500, and he extends her 200.
+    host.node.ties.push(tie_row("bob", USD, 30, 500, 200));
+    let ties = Prepared::new(TIES);
+    let page = host.open(ties.request("{}"));
+    let item = host.item(page);
+    assert_eq!((item.block, item.pending, item.followed), (40, false, true));
+    let row = &rows(&ties, &item.answer, "ties")[0];
+    assert_eq!(
+        (row["peer"].as_str(), row["unit"].as_u64()),
+        (Some("bob"), Some(840))
+    );
+    assert_eq!(
+        (whole(&row["shownByYou"]), whole(&row["shownToYou"])),
+        (30, 0)
+    );
+    assert_eq!(
+        (whole(&row["canFlowToYou"]), whole(&row["canFlowToThem"])),
+        (230, 470)
+    );
+    assert_eq!(host.reads.len(), 1, "{:?}", host.reads);
+
+    // Bob extends more: the tie whole, as the service says it. Nothing is read.
+    host.block(41, vec![said(extended("bob", "alice", 900, 500, -30))]);
+    let item = host.item(page);
+    assert_eq!(item.block, 41);
+    let row = &rows(&ties, &item.answer, "ties")[0];
+    assert_eq!(
+        (whole(&row["theyExtend"]), whole(&row["shownByYou"])),
+        (900, 30)
+    );
+    assert_eq!(whole(&row["canFlowToYou"]), 930);
+
+    // A favor bob recorded: what moved is added, once.
+    host.block(42, vec![said(recorded(7, "bob", 20, None))]);
+    let row = &rows(&ties, &host.item(page).answer, "ties")[0];
+    assert_eq!(whole(&row["shownByYou"]), 50);
+    // Two in one block are both added.
+    host.block(
+        43,
+        vec![
+            said(recorded(8, "bob", 1, None)),
+            said(recorded(9, "bob", 2, None)),
+        ],
+    );
+    let row = &rows(&ties, &host.item(page).answer, "ties")[0];
+    assert_eq!(whole(&row["shownByYou"]), 53);
+
+    // What moved across a tie that is not held is dropped; another
+    // service's event is not this one's; neither is answered or read for.
+    host.block(44, vec![said(recorded(10, "carol", 5, None))]);
+    host.block(
+        45,
+        vec![said_by("tokens", extended("bob", "alice", 1, 1, 0))],
+    );
+    assert!(host.items(page).is_empty());
+
+    // The same from a second page: from what is held.
+    let second = host.open(ties.request("{}"));
+    let row = &rows(&ties, &host.item(second).answer, "ties")[0];
+    assert_eq!(whole(&row["shownByYou"]), 53);
+    // A tie somebody begins: held from the event alone.
+    host.block(46, vec![said(extended("carol", "alice", 77, 0, 0))]);
+    let all = rows(&ties, &host.item(page).answer, "ties");
+    assert_eq!(all.len(), 2);
+    // (By unit and then by the account's number, as the service lists them.)
+    let carol = all
+        .iter()
+        .find(|row| row["peer"].as_str() == Some("carol"))
+        .unwrap();
+    assert_eq!(whole(&carol["theyExtend"]), 77);
+    // ONE read of the node in all of it, one subscription, no pause.
+    assert_eq!(host.reads.len(), 1, "{:?}", host.reads);
+    assert_eq!((host.subscriptions.len(), host.pauses), (1, 0));
+}
+
+#[test]
+fn what_the_person_does_shows_at_once_and_is_replaced_by_the_chains_word() {
+    let mut host = Host::start();
+    host.node.ties.push(tie_row("bob", USD, 30, 500, 200));
+    let ties = Prepared::new(TIES);
+    let page = host.open(ties.request("{}"));
+    host.item(page);
+    host.hold_transactions = true;
+    let extend = |host: &mut Host, amount: u64| {
+        host.view(
+            "extend",
+            psio::to_pssz(&("bob".to_string(), USD, amount, 0u32, true)),
+        )
+    };
+
+    // Refused: what was held shows again.
+    let call = extend(&mut host, 700);
+    let item = host.item(page);
+    let row = &rows(&ties, &item.answer, "ties")[0];
+    assert!(item.pending && row["pending"] == json!(true));
+    assert_eq!(
+        (whole(&row["youExtend"]), whole(&row["canFlowToThem"])),
+        (700, 670)
+    );
+    host.refused("favor: Amount too large");
+    let item = host.item(page);
+    let row = &rows(&ties, &item.answer, "ties")[0];
+    assert!(!item.pending && row["pending"] == json!(false));
+    assert_eq!(whole(&row["youExtend"]), 500);
+    assert!(host.reply(call).unwrap().is_err());
+
+    // Applied: it stays as it shows until the chain's own word of it, and
+    // nothing is read to be sure.
+    let call = extend(&mut host, 700);
+    assert!(host.item(page).pending);
+    host.applied();
+    assert!(host.reply(call).unwrap().is_ok());
+    assert!(host.items(page).is_empty());
+    host.block(42, vec![said(extended("alice", "bob", 700, 200, 30))]);
+    let item = host.item(page);
+    let row = &rows(&ties, &item.answer, "ties")[0];
+    assert!(!item.pending && row["pending"] == json!(false));
+    assert_eq!(
+        (whole(&row["youExtend"]), whole(&row["shownByYou"])),
+        (700, 30)
+    );
+
+    // A favor returned: the tie and a first entry of the history, pending.
+    let history = Prepared::new(HISTORY);
+    let entries = host.open(history.request("{}"));
+    host.item(entries);
+    host.view(
+        "record_return",
+        psio::to_pssz(&("bob".to_string(), USD, 10u64, String::new())),
+    );
+    let row = &rows(&ties, &host.item(page).answer, "ties")[0];
+    assert_eq!(
+        (whole(&row["shownByYou"]), &row["pending"]),
+        (20, &json!(true))
+    );
+    let entry = &rows(&history, &host.item(entries).answer, "history")[0];
+    assert_eq!(
+        (entry["kind"].as_u64(), entry["peer"].as_str()),
+        (Some(4), Some("bob"))
+    );
+    assert_eq!(
+        (
+            whole(&entry["id"]),
+            whole(&entry["amount"]),
+            &entry["pending"]
+        ),
+        (0, 10, &json!(true))
+    );
+    // Its event comes BEFORE the host says it was applied: added once.
+    host.block(
+        43,
+        vec![said(FavorUi::Returned {
+            id: 12,
+            unit: Unit(USD),
+            time: 1_800_000_000,
+            by: account("bob"),
+            to: account("alice"),
+            amount: 10,
+        })],
+    );
+    host.applied();
+    let row = &rows(&ties, &host.item(page).answer, "ties")[0];
+    assert_eq!(
+        (whole(&row["shownByYou"]), &row["pending"]),
+        (20, &json!(false))
+    );
+    let all = rows(&history, &host.item(entries).answer, "history");
+    assert_eq!(all.len(), 1);
+    assert_eq!(
+        (whole(&all[0]["id"]), &all[0]["pending"]),
+        (12, &json!(false))
+    );
+    // The node was read once for the ties and once for the history.
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+}
+
+#[test]
+fn not_followed_it_is_read_once_after_the_persons_own_change_and_says_so() {
+    let mut host = Host::start();
+    host.hold_subscriptions = true;
+    let settings = Prepared::new(SETTINGS);
+    let page = host.open(settings.request("{}"));
+    let item = host.item(page);
+    assert_eq!(
+        settings.read(&item.answer)["data"]["settings"],
+        json!({"requestOnly": false, "routingReady": false, "pending": false})
+    );
+    // The node has no place: the answer says it is not followed. The
+    // plugin subscribes again at once and pauses for nothing.
+    host.end_subscription("no-place");
+    let item = host.item(page);
+    assert!(!item.followed);
+    assert_eq!(
+        (host.subscriptions.len(), host.pauses, host.reads.len()),
+        (2, 0, 1)
+    );
+    // The person's own change: read once when the chain applied it.
+    host.node.request_only = true;
+    let call = host.view("set_receiving", psio::to_pssz(&(true,)));
+    assert!(host.reply(call).unwrap().is_ok());
+    let item = host.items(page).pop().unwrap();
+    assert_eq!(
+        settings.read(&item.answer)["data"]["settings"],
+        json!({"requestOnly": true, "routingReady": false, "pending": false})
+    );
+    assert!(!item.followed && !item.pending);
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+}
+
+#[test]
+fn a_request_made_here_shows_with_its_secret_and_follows_the_chain() {
+    let mut host = Host::start();
+    let requests = Prepared::new(REQUESTS);
+    let page = host.open(requests.request("{}"));
+    assert!(rows(&requests, &host.item(page).answer, "requests").is_empty());
+    host.hold_transactions = true;
+    let call = host.view(
+        "create_request",
+        psio::to_pssz(&(USD, 150u64, 3600u32, "bob".to_string())),
+    );
+    let item = host.item(page);
+    let row = rows(&requests, &item.answer, "requests").remove(0);
+    assert!(item.pending && row["pending"] == json!(true));
+    assert_eq!(
+        (whole(&row["amount"]), row["from"].as_str()),
+        (150, Some("bob"))
+    );
+    let secret = row["secret"].as_str().unwrap().to_string();
+    assert_eq!(secret.len(), 64);
+    let name: Vec<u8> = row["name"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|byte| byte.as_u64().unwrap() as u8)
+        .collect();
+    let name: [u8; 32] = name.try_into().unwrap();
+    host.applied();
+    assert!(host.reply(call).unwrap().is_ok());
+    host.block(
+        42,
+        vec![said(FavorUi::Asked {
+            account: account("alice"),
+            request: name,
+            unit: Unit(USD),
+            amount: 150,
+            expires_at: 1_800_003_600,
+            payer: Some(account("bob")),
+        })],
+    );
+    let item = host.item(page);
+    let row = rows(&requests, &item.answer, "requests").remove(0);
+    assert!(!item.pending && row["pending"] == json!(false));
+    assert_eq!(row["secret"].as_str(), Some(secret.as_str()));
+    // A favor recorded against it uses it up: its secret opens nothing.
+    host.block(43, vec![said(recorded(7, "bob", 150, Some(name)))]);
+    let row = rows(&requests, &host.item(page).answer, "requests").remove(0);
+    assert_eq!(
+        (&row["used"], row["secret"].as_str()),
+        (&json!(true), Some(""))
+    );
+    // Read once for the requests, and once for the chain's time when the
+    // request was made.
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+}
+
+#[test]
+fn the_history_is_the_newest_first_and_deeper_when_more_is_asked() {
+    let mut host = Host::start();
+    host.node.history = (1..=60).map(|id| entry_row(id, "bob", id)).collect();
+    let history = Prepared::new(HISTORY);
+    let page = host.open(history.request("{}"));
+    let read = history.read(&host.item(page).answer);
+    let all = read["data"]["history"]["rows"].as_array().unwrap();
+    assert_eq!(
+        (all.len(), &read["data"]["history"]["more"]),
+        (50, &json!(true))
+    );
+    assert_eq!((whole(&all[0]["id"]), whole(&all[49]["id"])), (60, 11));
+    assert_eq!(
+        (all[0]["kind"].as_u64(), all[0]["to"].as_str()),
+        (Some(1), Some("bob"))
+    );
+    assert_eq!(host.reads.len(), 1);
+    // A new one is put first, from its event.
+    host.block(41, vec![said(recorded(61, "carol", 5, None))]);
+    let read = history.read(&host.item(page).answer);
+    let newest = &read["data"]["history"]["rows"][0];
+    assert_eq!(
+        (whole(&newest["id"]), newest["kind"].as_u64()),
+        (61, Some(2))
+    );
+    assert_eq!(
+        (newest["peer"].as_str(), newest["memo"].as_str()),
+        (Some("carol"), Some("lunch"))
+    );
+    // More is asked for: the older page is read, once.
+    let deep = host.open(history.request(r#"{"first": 100}"#));
+    let read = history.read(&host.item(deep).answer);
+    let all = read["data"]["history"]["rows"].as_array().unwrap();
+    assert_eq!(
+        (all.len(), &read["data"]["history"]["more"]),
+        (61, &json!(false))
+    );
+    assert_eq!(whole(&all[60]["id"]), 1);
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+}
+
+#[test]
+fn a_hashed_account_is_called_what_the_node_or_the_host_says() {
+    let (known, unknown) = ("abcdefghijklmnopqrstuvwx", "zyxwvutsrqponmlkjihgfedc");
+    assert!(account(known).is_hashed() && account(unknown).is_hashed());
+    let mut host = Host::start();
+    host.names
+        .insert(account(unknown).value, unknown.to_string());
+    host.node.ties.push(tie_row(known, USD, 0, 5, 5));
+    let ties = Prepared::new(TIES);
+    let page = host.open(ties.request("{}"));
+    // The node said the name with the tie: the host is not asked.
+    let all = rows(&ties, &host.item(page).answer, "ties");
+    assert_eq!(all[0]["peer"].as_str(), Some(known));
+    assert!(host.named.is_empty());
+    // An account an event names by its number: the host is asked, once.
+    host.block(41, vec![said(extended(unknown, "alice", 9, 0, 0))]);
+    let all = rows(&ties, &host.items(page).pop().unwrap().answer, "ties");
+    assert!(
+        all.iter().any(|row| row["peer"].as_str() == Some(unknown)),
+        "{all:?}"
+    );
+    host.block(42, vec![said(extended(unknown, "alice", 10, 0, 0))]);
+    host.items(page);
+    assert_eq!(host.named, vec![vec![account(unknown).value]]);
+}
+
+#[test]
+fn only_favors_own_view_is_answered_and_nobody_signed_in_is_told_so() {
+    let mut host = Host::start();
+    host.node.ties.push(tie_row("bob", USD, 30, 500, 200));
+    let ties = Prepared::new(TIES);
+    // Another app's view, and another app's plugin on Favor's page.
+    for (origin, from) in [("evil", "evil/view"), ("favor", "evil")] {
+        let asked = host.send(origin, from, "live", psio::to_pssz(&(ties.request("{}"),)));
+        assert!(host.reply(asked).unwrap().is_err());
+        assert!(host.items(asked).is_empty());
+    }
+    assert!(host.reads.is_empty() && host.subscriptions.is_empty());
+    // Nobody signed in: each field says so, and nothing is read.
+    let mut host = Host::start_as("");
+    let page = host.open(ties.request("{}"));
+    let read = ties.read(&host.item(page).answer);
+    assert!(read["data"]["ties"].is_null(), "{read}");
+    assert!(read.to_string().contains("not-signed-in"), "{read}");
+    assert!(host.reads.is_empty());
+}

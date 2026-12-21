@@ -726,3 +726,205 @@ fn an_action_emits_its_one_event_and_a_refused_one_none() {
     );
     assert!(f.said().is_empty());
 }
+
+/// THE CLIENT PLUGIN'S FOLD, HELD TO THE CHAIN. What the plugin holds for
+/// an account (`client-plugin/src/held.rs`, compiled here from its
+/// source) is read from the query service once; then, action after
+/// action, it is given the events the service really emitted to that
+/// account and nothing else. After every action, for every account, it
+/// is what a fresh read of the query service gives: the ties, the
+/// settings, the requests and the history. So a live query answered
+/// from what is held says what the same question asked of the node would.
+mod replay {
+    use super::*;
+    use crate::answers;
+    use crate::held::{self, Brought, State};
+
+    /// What the query service answers `user` now, as the plugin holds it
+    /// after reading every part whole.
+    fn read(f: &Fixture, user: AccountNumber, block: u32) -> State {
+        let page = psibase_client_plugin::Page::first(50);
+        let fields = [
+            answers::people(&page),
+            "settings { requestOnly routingReady }".to_string(),
+            answers::requests(&page),
+            answers::history(&page),
+        ]
+        .join(" ");
+        let data = answers::data(
+            &serde_json::to_vec(&f.query(Some(user), &answers::query(&fields))).unwrap(),
+        )
+        .unwrap();
+        let (ties, requests, history) = (
+            answers::people_of(&data, 0).unwrap(),
+            answers::requests_of(&data, 0).unwrap(),
+            answers::history_of(&data, 0).unwrap(),
+        );
+        let mut names = Vec::new();
+        let mut state = State {
+            user: Some(user),
+            ..State::default()
+        };
+        state.take(
+            vec![
+                Brought::Ties {
+                    rows: ties
+                        .edges
+                        .iter()
+                        .filter_map(|edge| held::tie_held(&edge.node, Some(block), &mut names))
+                        .collect(),
+                    more: ties.page_info.has_next_page,
+                },
+                Brought::Settings {
+                    request_only: data["settings"]["requestOnly"].as_bool().unwrap(),
+                    ready: data["settings"]["routingReady"].as_bool().unwrap(),
+                },
+                Brought::Requests {
+                    rows: requests
+                        .edges
+                        .iter()
+                        .filter_map(|edge| held::request_held(&edge.node, &mut names))
+                        .collect(),
+                    more: requests.page_info.has_next_page,
+                },
+                Brought::History {
+                    rows: history
+                        .edges
+                        .iter()
+                        .filter_map(|edge| held::entry_held(&edge.node, &mut names))
+                        .collect(),
+                    more: history.page_info.has_next_page,
+                    before: history.page_info.end_cursor.clone(),
+                },
+            ],
+            Some((block, block)),
+        );
+        state
+    }
+
+    /// What a query is answered from, without the blocks it is as of.
+    fn shown(state: &State) -> String {
+        let ties: Vec<_> = state
+            .ties
+            .iter()
+            .map(|(key, tie)| {
+                (
+                    *key,
+                    held::Tie {
+                        events_from: 0,
+                        ..*tie
+                    },
+                )
+            })
+            .collect();
+        format!(
+            "ties {ties:?} more {}\nsettings {} {}\nrequests {:?} more {}\nhistory {:?} more {}",
+            state.ties_more,
+            state.request_only,
+            state.ready,
+            state.requests,
+            state.requests_more,
+            state.history,
+            state.history_more
+        )
+    }
+
+    #[test]
+    fn what_the_plugin_makes_of_the_events_is_what_the_query_service_answers() {
+        let f = Fixture::with_invite();
+        let users = [A, B, C, D];
+        let mut block = 1;
+        let mut held: Vec<State> = users.iter().map(|user| read(&f, *user, block)).collect();
+        f.said();
+        let mut steps = 0;
+        let mut step = |what: &str, held: &mut Vec<State>| {
+            block += 1;
+            steps += 1;
+            let raw = f.raw();
+            assert!(!raw.is_empty(), "{what} emitted nothing");
+            for one in &raw {
+                for (user, state) in users.iter().zip(held.iter_mut()) {
+                    // Sent to this account, or to everybody.
+                    if one.readers.as_ref().is_none_or(|to| to.contains(user)) {
+                        state.hears(&one.event, block);
+                    }
+                }
+            }
+            for (user, state) in users.iter().zip(held.iter()) {
+                assert_eq!(
+                    shown(state),
+                    shown(&read(&f, *user, block)),
+                    "{user} after {what}"
+                );
+            }
+        };
+        // An invite's favor: a tie in PSI between a and d, and its entry.
+        f.ok(vec![f.invite_favor(D, A, INVITED)]);
+        step("an invite's favor", &mut held);
+        // Good will along a way from a to d; b and c keep a hundredth.
+        for (by, to, limit, fee) in [
+            (B, A, 100 * S, 0),
+            (C, B, 100 * S, 0),
+            (D, C, 100 * S, 0),
+            (B, C, 0, 10_000),
+            (C, D, 0, 10_000),
+        ] {
+            f.line(by, to, limit, fee, true);
+            step("good will extended", &mut held);
+        }
+        // A favor recorded directly, and one by way of two others.
+        let q = f.preview(A, B, S, "replay-direct-1", None);
+        f.ok(vec![q.action(A)]);
+        step("a favor recorded directly", &mut held);
+        let q = f.preview(A, D, 2 * S, "replay-by-way-1", None);
+        assert!(q.fee > 0);
+        f.ok(vec![q.action(A)]);
+        step("a favor by way of others", &mut held);
+        // The receiving setting, both ways.
+        for only in [true, false] {
+            f.ok(vec![Wrapper::pack_from(C).set_receiving(only)]);
+            step("the receiving setting", &mut held);
+        }
+        // A request, a favor recorded against it, and one withdrawn.
+        let secret = f.request(D, 7, S, Some(A), 3600);
+        step("a request made", &mut held);
+        let q = f.preview(A, D, S, "replay-request-1", Some(&secret));
+        f.ok(vec![q.action(A)]);
+        step("a favor recorded against a request", &mut held);
+        let secret = f.request(C, 8, S, None, 3600);
+        step("another request made", &mut held);
+        f.ok(vec![Wrapper::pack_from(C).revoke_request(text(
+            &crypto::hash_secret(&secret).unwrap(),
+        ))]);
+        step("a request withdrawn", &mut held);
+        // A favor returned.
+        f.ok(vec![Wrapper::pack_from(B).settle(
+            A,
+            USD,
+            S / 2,
+            text("replay-return-1"),
+        )]);
+        step("a favor returned", &mut held);
+        assert_eq!(steps, 15);
+        // All of it was there to compare: every account has a tie and an
+        // entry, and two have requests.
+        for state in &held {
+            assert!(!state.ties.is_empty() && !state.history.is_empty());
+        }
+        assert_eq!(held[3].requests.len(), 1);
+        assert!(held[3].requests.values().all(|request| request.used));
+        assert!(held[2].requests.values().all(|request| request.revoked));
+        // A fault in the fold is seen: one event left out, and the two differ.
+        let mut lame = read(&f, B, block);
+        f.ok(vec![Wrapper::pack_from(B).settle(
+            A,
+            USD,
+            S / 4,
+            text("replay-return-2"),
+        )]);
+        f.raw();
+        assert_ne!(shown(&lame), shown(&read(&f, B, block + 1)));
+        lame.hears(&FavorUi::Ready {}, block + 1);
+        assert_ne!(shown(&lame), shown(&read(&f, B, block + 1)));
+    }
+}
