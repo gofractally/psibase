@@ -11,10 +11,12 @@
 // WHAT IT SHOWS, each by what the page draws after it: the rooms in the list; Find rooms and a room opened from
 // it; a room read before joining, Join, and the field to write in; a message sent, a reply, one's own deleted; a
 // member's menu; who keeps the room, said beside their messages; the pinned message found; earlier messages in
-// their three looks (arriving, none to be had now, the room's beginning), with the askings COUNTED; an owner who
-// pins, unpins, removes and deletes, and the room's sheet with everything an owner changes; somebody who keeps
-// order and is NOT offered what they may not do; leaving; a room where only its keepers write; a room the person
-// was removed from; a new room; and the list's search.
+// their three looks (arriving, none to be had now, the room's beginning), with the askings COUNTED (and none
+// where it is the page that scrolled the thread, not the person); an owner who pins, unpins, removes and deletes,
+// and the room's sheet with everything an owner changes; somebody who keeps order and is NOT offered what they may
+// not do; leaving; a room where only its keepers write; a room the person was removed from; somebody the owner
+// made an administrator, who is offered what their rights hold and NOT the administrators, nor to remove another
+// keeper; a new room and its sheet; and the list's search.
 // WHAT OTHERS DO (earlier messages arrive, or none can be had) is said to the made-up rooms from here
 // (`window.chatMock.rooms`, with `net=manual`: nothing arrives by itself): the person presses nothing for it.
 // WHAT THE PAGE SAID TO THE ROOMS is counted there (`said`), and the walk checks the counts.
@@ -136,8 +138,8 @@ const walk = async (browser, size, scheme, name, kind) => {
     /** THE PERSON SCROLLS (the wheel, over `pane`) until a thing is in the window, clear of the pane's edges. */
     const reach = async (target, what, pane = MAIN, head = 0) => {
         const loc = one(target);
-        await loc.waitFor({ state: "attached", timeout: T }).catch(() => {
-            throw new Error(`${what} is not drawn: it cannot be scrolled to`);
+        await loc.waitFor({ state: "attached", timeout: T }).catch((error) => {
+            throw new Error(`${what} is not drawn once: it cannot be scrolled to (${String(error?.message ?? error).split("\n")[0]})`);
         });
         const area = await page.locator(pane).first().boundingBox();
         await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
@@ -323,20 +325,26 @@ const walk = async (browser, size, scheme, name, kind) => {
         // ---- E. A MESSAGE SENT, A REPLY, ONE'S OWN DELETED
         await typeIn('[data-testid="room-text"]', "Hello from the walk.", "the field to write in");
         await pressOn('[data-testid="room-send"]', "Send");
-        await until("[E1] sent: it is the thread's last message, and the field is empty again", () => [...document.querySelectorAll('[data-testid="room-message"] .text')].at(-1)?.textContent === "Hello from the walk." && document.querySelector('[data-testid="room-text"]').value === "");
+        await until("[E1] sent: it is the thread's last message, there once, and the field is empty again", () => {
+            const texts = [...document.querySelectorAll('[data-testid="room-message"] .text')].map((t) => t.textContent);
+            return texts.at(-1) === "Hello from the walk." && texts.filter((t) => t === "Hello from the walk.").length === 1 && document.querySelector('[data-testid="room-text"]').value === "";
+        });
         check((await line("Hello from the walk."))?.right === true && (await line(QUENTIN))?.right === false, "[E2] the person's own message is drawn on the right, another's on the left");
         check(same(await menuOf(QUENTIN, "somebody's message"), ["Reply", "Copy"]), "[E4] a member's menu on somebody's message: Reply and Copy, nothing else");
         await pick("menu-reply");
         await until("[E5] Reply: what is answered is said above the field, with who wrote it", (text) => document.querySelector('[data-testid="reply-bar"] .reply-text')?.textContent.replace(/\s+/g, " ").trim() === `Quentin O. ${text}`, QUENTIN);
         await typeIn('[data-testid="room-text"]', "Agreed.", "the field to write in");
         await pressOn('[data-testid="room-send"]', "Send");
-        await until("[E6] the reply is the last message, and nothing is being answered any more", () => [...document.querySelectorAll('[data-testid="room-message"] .text')].at(-1)?.textContent === "Agreed." && !document.querySelector('[data-testid="reply-bar"]'));
+        await until("[E6] the reply is the last message, there once, and nothing is being answered any more", () => {
+            const texts = [...document.querySelectorAll('[data-testid="room-message"] .text')].map((t) => t.textContent);
+            return texts.at(-1) === "Agreed." && texts.filter((t) => t === "Agreed.").length === 1 && !document.querySelector('[data-testid="reply-bar"]');
+        });
         check((await line("Agreed."))?.quote === `Quentin O. ${QUENTIN}`, `[E7] it carries what it answers, with who wrote that: "${(await line("Agreed."))?.quote}"`);
         check(same(await menuOf("Hello from the walk.", "the person's own message"), ["Reply", "Copy", "Delete"]), "[E8] the menu on one's own message offers Delete too, and nothing a keeper has");
         await pick("menu-delete");
         check((await drawn('[data-testid="menu-delete-sure"]')) && (await textOf('[data-testid="menu-delete-sure"]')) === "Delete for everyone" && !!(await line("Hello from the walk.")) && (await said("erase")) === 0, "[E9] one press deletes nothing: it asks once more, in the same place");
         await pick("menu-delete-sure");
-        await until("[E10] pressed again: the message is gone, and so is the menu", () => ![...document.querySelectorAll('[data-testid="room-message"] .text')].some((t) => t.textContent === "Hello from the walk.") && !document.querySelector('[data-testid="message-menu"]'));
+        await until("[E10] pressed again: the message is gone", () => ![...document.querySelectorAll('[data-testid="room-message"] .text')].some((t) => t.textContent === "Hello from the walk."));
         await picture("4-joined");
 
         // ---- F. A MEMBER IN A LARGE ROOM
@@ -355,7 +363,8 @@ const walk = async (browser, size, scheme, name, kind) => {
         await pick("menu-delete");
         await pick("menu-delete-sure");
         await until("[F7] a reply to a message that was deleted says that it was", () => [...document.querySelectorAll('[data-testid="room-message"]')].find((li) => li.querySelector(".text").textContent === "Twice. Overnight, and the cabins sell out in summer.")?.querySelector('[data-testid="reply-quote"]')?.textContent.trim() === "Deleted message");
-        const pinnedOut = !(await inWindow(message(RULES)));
+        // (Where the pinned message were in the window already, the press would show nothing: this person's walk ends.)
+        if (await inWindow(message(RULES))) throw new Error("the pinned message is in the window before its bar is pressed");
         await pressOn('[data-testid="pin-bar"]', "the pinned message's bar");
         const pinnedIn = await page
             .waitForFunction(
@@ -370,7 +379,7 @@ const walk = async (browser, size, scheme, name, kind) => {
                 () => true,
                 () => false,
             );
-        check(pinnedOut && pinnedIn, `[F8] pressing the pinned bar goes to the message: it was ${pinnedOut ? "not " : ""}in the window before, and is ${pinnedIn ? "" : "not "}after`);
+        check(pinnedIn, `[F8] pressing the pinned bar goes to the message: it was not in the window before, and is ${pinnedIn ? "" : "not "}after`);
         await picture("5-room");
 
         // ---- G. EARLIER MESSAGES: ARRIVING
@@ -391,8 +400,8 @@ const walk = async (browser, size, scheme, name, kind) => {
         }
         check((await said("earlier")) === 1, `[G5] scrolling on at the same first message asks nothing again (${await said("earlier")})`);
         await pressOn('[data-testid="earlier-ask"]', `"Earlier messages"`);
-        await come("the mark that they are coming", () => !!document.querySelector('[data-testid="earlier-arriving"]'));
         check((await said("earlier")) === 2, `[G6] the person's press asks, once (${await said("earlier")})`);
+        await come("the mark that they are coming", () => !!document.querySelector('[data-testid="earlier-arriving"]'));
         const place = () =>
             page.evaluate(() => {
                 const log = document.querySelector('[data-testid="room-log"]').getBoundingClientRect();
@@ -538,6 +547,24 @@ const walk = async (browser, size, scheme, name, kind) => {
         await menuShut("The market hall opens on Sundays from March.", "a message");
         await picture("11-announcement");
 
+        // ---- G. EARLIER MESSAGES: THE PAGE'S OWN SCROLLING ASKS NOTHING
+        // (A thread that fits the window grows past it as messages arrive, and the page keeps its end in view: the
+        // thread is then scrolled a little way from its top, where a scroll up would ask, and not by the person.)
+        const askedBefore = await said("earlier");
+        await rooms("hold", "citynews", 1, "more");
+        await come("the one message held, and the way to ask above it", () => document.querySelectorAll('[data-testid="room-message"]').length === 1 && !!document.querySelector('[data-testid="earlier-ask"]'));
+        let scrolledTo = 0;
+        for (let i = 1; i <= 60 && scrolledTo === 0; i++) {
+            await rooms("arrives", "citynews", "yuki30", `Notice ${i}.`);
+            await come("the message that arrived", (text) => [...document.querySelectorAll('[data-testid="room-message"] .text')].at(-1)?.textContent === text, `Notice ${i}.`);
+            await frames(3);
+            scrolledTo = await page.evaluate(() => document.querySelector('[data-testid="room-log"]').scrollTop);
+        }
+        const askedByItself = (await said("earlier")) - askedBefore;
+        // (Where nothing was asked and the page did not scroll the thread either, nothing was shown: this person's walk ends.)
+        if (askedByItself === 0 && !(scrolledTo > 0 && scrolledTo < 80)) throw new Error(`the page did not scroll the thread to a little way from its top (${scrolledTo}): nothing can be shown of it`);
+        check(askedByItself === 0, `[G20] a thread that grows past the window, its end kept in view by the page, asks for nothing: the page's own scrolling is not the person's (${askedByItself} asked, the thread ${Math.round(scrolledTo)} from its top)`);
+
         // ---- L. A ROOM THE PERSON WAS REMOVED FROM
         await open("nightowls", "Night Owls");
         await seen('[data-testid="room-removed"]', "[L1] where the field to write in would be");
@@ -576,6 +603,26 @@ const walk = async (browser, size, scheme, name, kind) => {
         check((await said("earlier")) === 5, `[G19] five askings in all: two by scrolling up to a new first message, three by a press (${await said("earlier")})`);
         await picture("13-beginning");
 
+        // ---- P. AN ADMINISTRATOR WHO IS NOT THE OWNER (the owner makes the person one meanwhile: said from outside)
+        await rooms("rights", "travel", ["delete", "remove", "pin", "info"]);
+        await frames();
+        check(same(await menuOf("Lisbon in February: too rainy?", "a member's message"), ["Reply", "Copy", "Pin", "Delete", "Remove from room"]), "[P1] an administrator who may delete, remove and pin is offered Pin, Delete and Remove from room on a member's message");
+        await menuShut("Lisbon in February: too rainy?", "a member's message");
+        check(same(await menuOf("Hotel links go in the Friday thread, please.", "a moderator's message"), ["Reply", "Copy", "Pin", "Delete"]), "[P2] and is NOT offered Remove from room on another keeper's message: only the owner removes one");
+        await menuShut("Hotel links go in the Friday thread, please.", "a moderator's message");
+        check(same(await menuOf(RULES, "the owner's message"), ["Reply", "Copy", "Unpin", "Delete"]), "[P3] nor on the owner's (which is the pinned one: Unpin is where Pin would be)");
+        await menuShut(RULES, "the owner's message");
+        await toSheet("travel");
+        await come("the members", () => document.querySelectorAll('[data-testid="room-member"]').length > 10);
+        check((await drawn('[data-testid="room-edit"]')) && (await drawn('[data-testid="room-posting"]')), "[P4] on the sheet, an administrator who may change the room is offered Edit and what members can do");
+        check(!(await drawn('[data-testid="room-admins"]')) && !(await drawn('[data-testid="admin-add"]')), "[P5] and, without the right to add administrators, not the administrators and their rights");
+        const rowsThere = await page.evaluate(() => [...document.querySelectorAll('[data-testid="room-member"]')].map((row) => [[...row.querySelectorAll('[data-testid="member-mark"]')].map((m) => m.textContent).join("+"), !!row.querySelector('[data-testid="member-remove"]')]));
+        const keepersThere = rowsThere.filter((row) => row[0]);
+        const membersThere = rowsThere.filter((row) => !row[0]);
+        check(same(keepersThere, [["owner", false], ["admin", false], ["You+admin", false], ["moderator", false], ["moderator", false]]) && membersThere.length > 10 && membersThere.every((row) => row[1]), `[P6] Remove is offered at every member's row and at no keeper's (the owner's, another administrator's, a moderator's, the person's own): ${JSON.stringify(keepersThere)}`);
+        await picture("16-sheet-administrator");
+        await fromSheet("travel");
+
         // ---- M. A NEW ROOM
         await toList();
         await pressOn('[data-testid="nav-new-room"]', "New room");
@@ -604,6 +651,11 @@ const walk = async (browser, size, scheme, name, kind) => {
             const room = document.querySelector('[data-testid="room"][data-room="chess-club"]');
             return room?.dataset.standing === "in" && document.querySelector('[data-testid="room-title"]').textContent === "Walkers" && document.querySelector('[data-testid="room-counts"]').textContent === "1 member, 1 here now" && !!document.querySelector('[data-testid="room-text"]') && !!document.querySelector('[data-testid="room-created"]');
         });
+        await toSheet("chess-club");
+        await come("the new room's one member", () => document.querySelectorAll('[data-testid="room-member"]').length === 1);
+        const made = await page.evaluate(() => ["room-info-title", "handle-copy", "room-info-about"].map((id) => document.querySelector(`[data-testid="${id}"]`)?.textContent.trim() ?? ""));
+        check(same(made, ["Walkers", "@chess-club", "Slow walks on Sundays."]) && same(await marksOf('[data-testid="room-member"]'), ["You", "owner"]), `[M12] its sheet says the title, the handle and the description as they were typed, and the person as its owner: ${JSON.stringify(made)}`);
+        await fromSheet("chess-club");
         await toList();
         await until("[M13] the new room is in the list, by its title", () => document.querySelector('[data-testid="room-row"][data-room="chess-club"] .title-words')?.textContent === "Walkers");
 

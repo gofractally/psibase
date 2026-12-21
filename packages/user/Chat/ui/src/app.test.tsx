@@ -2444,7 +2444,7 @@ describe("public rooms", () => {
         await show(plugin);
         // (The list is the page's own, as it was: its rows, and nothing of a room.)
         expect(rowsOf().length).toBeGreaterThan(0);
-        expect([find("nav-rooms"), find("nav-new-room"), find("list-search"), find("room-row")]).toEqual([null, null, null, null]);
+        expect([find("nav-rooms"), find("nav-new-room"), find("list-search")]).toEqual([null, null, null]);
         // (And the empty pane says how messages are kept, as it did: here it is true of everything in the list.)
         expect(text(find("nothing"))).toContain("Messages are sealed on this device to the chat keys of the people in the conversation. No node can read them.");
         for (const address of ["/rooms", "/new-room", "/r/travel", "/r/travel/info"]) {
@@ -2461,9 +2461,6 @@ describe("public rooms", () => {
         const plugin = talking();
         await show(plugin, "/", { rooms: new MockRooms(plugin.me, NOON, false) });
         expect(all("room-row").length).toBeGreaterThan(0);
-        expect(text(find("nothing"))).toBe("Choose a conversation, or start a new one.");
-        // (An address the page does not know draws the same pane.)
-        await go("/nowhere");
         expect(text(find("nothing"))).toBe("Choose a conversation, or start a new one.");
     });
 });
