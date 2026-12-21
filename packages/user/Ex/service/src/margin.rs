@@ -274,6 +274,10 @@ pub struct Notes {
     pos: Option<PositionRow>,
     /// The sender's margin rows as the action found them: base, quote.
     held: [u64; 2],
+    /// The token of the action's first loan or payment.
+    loan_token: Option<u32>,
+    /// A move: where to (`index::TO_MARGIN`, ...); 0: no move.
+    to: u8,
 }
 
 fn leg(w: &'static str, mk: u32) -> Leg {
@@ -396,6 +400,8 @@ impl<'a, W: World> Act<'a, W> {
             pos: before.clone(),
             before,
             held,
+            loan_token: None,
+            to: 0,
         });
         Ok(())
     }
@@ -431,6 +437,9 @@ impl<'a, W: World> Act<'a, W> {
             return Err(text::BORROW_SMALL);
         }
         self.pool_pays(token, b)?;
+        if let Some(g) = self.mg.as_mut() {
+            g.loan_token.get_or_insert(token);
+        }
         let (pool, to) = (pool_row(self.ex, self.m.id), self.margin_at());
         send(
             self.w,
@@ -527,7 +536,9 @@ impl<'a, W: World> Act<'a, W> {
             p.principal -= part(p.principal);
             p.cost -= part(p.cost);
             p.units -= n;
-            self.mg.as_mut().unwrap().lent.1 += pay;
+            let g = self.mg.as_mut().unwrap();
+            g.lent.1 += pay;
+            g.loan_token.get_or_insert(d);
         }
         let g = self.mg.as_ref().unwrap();
         let (loaned, took_out, off, pool0) = (g.loaned, g.took_out, g.off, g.pool0);
@@ -685,6 +696,23 @@ impl<'a, W: World> Act<'a, W> {
         self.margin_end()
     }
 
+    /// THE MARGIN PART OF THE SENDER'S LINE (`index::Loan`), where the
+    /// action was the sender's own margin action; read when it is done.
+    pub(crate) fn loan_line(&self) -> Option<crate::index::Loan> {
+        let g = self.mg.as_ref()?;
+        let principal = |p: &Option<PositionRow>| p.as_ref().map_or(0, |p| p.principal);
+        let (borrowed, repaid) = g.lent;
+        // What the principal fell by; never under 0.
+        let fell = (principal(&g.before) + borrowed).saturating_sub(principal(&g.pos));
+        Some(crate::index::Loan {
+            borrowed,
+            repaid,
+            interest: repaid.saturating_sub(fell),
+            token: g.loan_token.unwrap_or(0),
+            to: g.to,
+        })
+    }
+
     /// Event 11's part of the action's end: the debt rows that changed.
     pub(crate) fn debts_done(&mut self) {
         if let Some(mut d) = self.debts.take() {
@@ -743,6 +771,18 @@ pub fn moved<W: World>(w: &mut W, which: Move, market: u32, token: u32, amount: 
     let (ex, sender) = (act.ex, act.sender);
     let (mine, row) = (spot(ex, sender), act.margin_at());
     let data = leg(model::transfer::MOVE.0, market);
+    // The sender's line: what moved, under the token moved, and where to.
+    act.line = crate::index::LINE_MOVED;
+    act.paid = if token == act.m.base {
+        (amount, 0)
+    } else {
+        (0, amount)
+    };
+    act.mg.as_mut().ok_or(BOOKS)?.to = match which {
+        Move::ToMargin => crate::index::TO_MARGIN,
+        Move::ToSpot => crate::index::TO_SPOT,
+        Move::Withdraw => crate::index::TO_WALLET,
+    };
     match which {
         Move::ToMargin => {
             if act.w.look(token, &mine).amount < amount {

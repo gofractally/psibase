@@ -476,6 +476,7 @@ fn the_writer_takes_what_was_pooled_with_a_pool_line_and_with_no_other(
         line,
         order: 0,
         pooled,
+        loan: None,
     };
     let some = Some(Pooled { base: 7, quote: 9 });
     assert_eq!(psio::to_pssz(&record(LINE_TOOK, None)).len(), 91);
@@ -565,7 +566,7 @@ fn a_persons_first_line_adds_their_head_and_one_row(chain: Chain) -> Result<(), 
     );
     assert_eq!(
         (first.head_bytes, first.line_bytes.clone()),
-        (19 + 17, vec![(21, 66)])
+        (19 + 17, vec![(21, 96)])
     );
 
     at(&b, d + 200);
@@ -577,7 +578,7 @@ fn a_persons_first_line_adds_their_head_and_one_row(chain: Chain) -> Result<(), 
         vec![0, 1]
     );
     // The second line added one row and nothing else.
-    assert_eq!(second.bytes(), first.bytes() + 21 + 66);
+    assert_eq!(second.bytes(), first.bytes() + 21 + 96);
     Ok(())
 }
 
@@ -629,7 +630,7 @@ fn a_persons_newest_lines_are_held_and_read_across_the_wrap(chain: Chain) -> Res
             "after {i} lines"
         );
         assert_eq!(his.lines.len() as u64, has, "after {i} lines");
-        assert_eq!(his.bytes() as u64, 36 + 87 * has, "after {i} lines");
+        assert_eq!(his.bytes() as u64, 36 + 117 * has, "after {i} lines");
 
         // THE ANSWER, whole: pages of 100 by the cursor, until an empty one.
         let mut all: Vec<(u64, u64)> = Vec::new();

@@ -21,21 +21,21 @@
 //! | points | (market, interval, start) | the newest 1,440 of each of 6 intervals | 6 rows of 76 bytes: 456, likewise |
 //! | markets | market | 1 | 1 row, 111 bytes, in place |
 //! | people | account | (per account) 1 head row for an account that took, was paid, or entered or left a pool ([`person`]) | the SENDER's head where the record carries their line: 36 bytes (19 + 17) |
-//! | lines | (account, slot) | (per account) its newest 148 lines, a row a line | ONE row, the sender's line: 87 bytes (21 + 66); a new row only for an account's first 148 lines |
+//! | lines | (account, slot) | (per account) its newest 148 lines, a row a line | ONE row, the sender's line: 117 bytes (21 + 96); a new row only for an account's first 148 lines |
 //!
-//! A trade: 16 rows written, 9,383 bytes (the taker's head and line row
-//! among them: 123), none of them new after the market's first trade but
+//! A trade: 16 rows written, 9,413 bytes (the taker's head and line row
+//! among them: 153), none of them new after the market's first trade but
 //! for the candle and the point of an interval that starts (160 bytes each
 //! interval, until its 1,440 are full) and for the taker's line (their
 //! head once; a line row for each of their first 148 lines). A pool change
 //! without a trade: 7 rows, 567 bytes (the points, the market); 9 rows,
-//! 690 bytes where it is an entry or an exit (the sender's head and line
+//! 720 bytes where it is an entry or an exit (the sender's head and line
 //! row with them). A record
-//! handed for the sender's line alone (proceeds paid to them): 3 rows, 234
+//! handed for the sender's line alone (proceeds paid to them): 3 rows, 264
 //! bytes (the market, the sender's head and line row).
 //! A market at its bounds holds its ring, 8,640 candles and 8,640 points:
-//! 1.39 MB, whatever is traded. A person holds 123 bytes at one line and
-//! 12,912 at 148, and never more. The record `ex` hands over is 91 bytes
+//! 1.39 MB, whatever is traded. A person holds 153 bytes at one line and
+//! 17,352 at 148, and never more. The record `ex` hands over is 91 bytes
 //! in the block (74 before it named its sender, their line and the order),
 //! and 109 where it says what was pooled (an entry, an exit).
 //!
@@ -257,7 +257,9 @@ pub fn higher(a: ex::Px, b: ex::Px) -> bool {
 pub mod service {
     use crate::tables::*;
     use crate::{higher, person, tape, DAY, INTERVALS, KEPT};
-    use ex::index::{Record, LINE_ENTERED, LINE_EXITED, LINE_NONE, PAID, TRADED};
+    use ex::index::{
+        Record, LINE_BORROWED, LINE_ENTERED, LINE_EXITED, LINE_MOVED, LINE_NONE, PAID, TRADED,
+    };
     use psibase::*;
 
     /// One record of `ex`.
@@ -284,7 +286,14 @@ pub mod service {
         };
         // (What was pooled comes with a pool line, and with no other.)
         let pool_line = r.line == LINE_ENTERED || r.line == LINE_EXITED;
-        if r.kind > PAID || r.line > LINE_EXITED || r.pooled.is_some() != pool_line {
+        // (A line that only borrowed, and a move, come with their margin part.)
+        let loan_line = r.line == LINE_BORROWED || r.line == LINE_MOVED;
+        if r.kind > PAID
+            || r.line > LINE_MOVED
+            || r.pooled.is_some() != pool_line
+            || (loan_line && r.loan.is_none())
+            || (r.line == LINE_NONE && r.loan.is_some())
+        {
             abort_message("not a record");
         }
         // The time `ex` put in its events (list 11), not this thread's own.
@@ -428,7 +437,7 @@ pub mod service {
                 account: who,
                 written: 0,
             });
-            let line = match r.pooled {
+            let mut line = match r.pooled {
                 // An entry or an exit: what was pooled, and nothing of the
                 // trade an entry's conversion made (that is the tape's).
                 Some(pooled) => person::Line {
@@ -454,8 +463,16 @@ pub mod service {
                     quote: r.traded_quote,
                     fee: r.fee,
                     order: r.order,
+                    ..Default::default()
                 },
             };
+            // The line's margin part: there, its mode is MARGIN.
+            if let Some(loan) = r.loan {
+                line.mode = 1;
+                (line.borrowed, line.repaid, line.interest) =
+                    (loan.borrowed, loan.repaid, loan.interest);
+                (line.loan_token, line.to) = (loan.token, loan.to);
+            }
             LineTable::new()
                 .put(&LineRow {
                     account: who,

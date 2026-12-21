@@ -1275,6 +1275,45 @@ same name have the rule's reasons and how its one corner was found.
   in the suites); any walk in a browser; gas (a claim in an open generation now sends one
   event more: measured with the rest at the final tip).
 
+## Margin, part 2: what is read back (2026-12-21)
+
+What the margin plugin's list (client-plugin CONTRACT-NOTES 18.4) asks of the query service
+and of the index, as built. Part 3's (`ratio`, `chase`, COVERED, the 25 figures) is not here.
+
+- `market.debts { token sd shares rate rateTime time earned residual steps }`: the market's
+  debt rows, the base token's first, one for each token that has one. Two rows of `ex` read by
+  their keys (market, token), and only where the field is asked (a list of markets reads
+  none). The five 128-bit figures are decimal text.
+- `me.margin(first, after)`: a connection, one row for each market in which the person owes,
+  by market: `market token units step principal cost`. A range of the positions' OWN key
+  (account, market), the account that asks: no index was added and nothing is scanned. A
+  position row is there only while something is owed, so an account that only holds funds has
+  no row. The cursor is the market's id. (It replaces the list `margin(market)` that was
+  always empty.)
+- An order's `mode`: MARGIN where its row's kind is 2 or 3; `kind` stays the kind as placed.
+- `me.history` gains `mode borrowed repaid interest loanToken to` on every line and the kinds
+  BORROWED and MOVED. They ride the ONE record `ex` hands the index for an action: the record
+  gains a last optional part `loan { borrowed, repaid, interest, token, to }`, there when the
+  action was the sender's own margin action (then the line's mode is MARGIN). `borrowed` and
+  `repaid` are the sums of the action's transfers marked `borrow` and `repay`; `interest` is
+  `repaid` less what the position's principal fell by (the principal before, plus `borrowed`,
+  less the principal after; never under 0); `token` is the token of the first of those
+  transfers. A margin placing that traded nothing and borrowed leaves a BORROWED line (the
+  resting order and its side); a cancel or a claim that paid no proceeds out and paid a loan
+  back leaves a PAID line all the same; `toMargin`, `toSpot`, `withdrawMargin` leave a MOVED
+  line (the atoms under the token moved, and `to`). Such a record changes nothing the index
+  keeps of the market, so it is of the kind PAID and states `GAS_PAID`.
+- SIZES. A line grew from 55 to 85 bytes (three u64, a u32, two u8), a line row from 87 to
+  117. A person now holds 153 bytes at one line and 17,352 at 148, and never more (measured:
+  `a_persons_newest_lines_are_held_and_read_across_the_wrap`). The figures 87, 123 and 12,912
+  in the sections above are the earlier ones. A record without a margin part is 91 bytes in
+  the block as before; one with it was not measured.
+- A QUOTE WITH MODE 1 is not answered by the service: the dry run refuses `margin not open`.
+  The plugin quotes from its own picture with the model; 18.4 does not ask the service.
+- THE LOOK AT THE POOL'S ROW BEFORE IT LENDS comes where the loan is handed over, before the
+  opening test: a loan the row does not hold is refused `pool is lent out`
+  (`the_pool_does_not_lend_what_its_row_does_not_hold`).
+
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the
