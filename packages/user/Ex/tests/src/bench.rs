@@ -862,6 +862,14 @@ impl Bench {
             .get(&(market, token))
     }
 
+    /// An account's position in a market: its row, as it lies.
+    pub fn position(&self, account: AccountNumber, market: u32) -> Option<PositionRow> {
+        self.chain
+            .open::<PositionRow, PositionTable>()
+            .get_index_pk()
+            .get(&(account, market))
+    }
+
     /// A market's figures: its row, as it lies.
     pub fn params(&self, market: u32) -> Option<crate::MarginParams> {
         self.chain
