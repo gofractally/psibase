@@ -558,6 +558,8 @@ fn same_trade_by_both_quotes(chain: Chain, who: &str, mode: Option<&str>) {
     // the head's time and the plugin at the time its picture is of, a block earlier; while the average is
     // still moving the two stand on other figures. Here it rests, and a surcharge is what the order's own
     // move of the price brings.)
+    // (TO GO when the plugin makes its previews as of the block a press would land in: then the two quotes
+    // are asked straight after the trade, with no day between.)
     w.rig.roll_after(86_400);
     w.rig
         .act(CAROL, &model::Action::Two(Action2::Poke { market: 1 }))
@@ -618,4 +620,75 @@ fn same_trade_by_both_quotes(chain: Chain, who: &str, mode: Option<&str>) {
         takes > 0 && limits > 0,
         "a market order and a limit order with a surcharge above 0: {takes}, {limits}"
     );
+}
+
+/// What the wallet says in this world where it cannot say a person's rows.
+const ROWS_NOT_READ: &str = "the node could not be asked for what ex holds";
+
+/// WHERE THE WALLET CANNOT SAY HER ROWS (issue 3015). She has collateral
+/// and a loan. The wallet cannot say what the exchange holds for her: her
+/// positions and the quote of an order of hers FAIL, in the wallet's
+/// words, and say nothing (not an empty account, not nobody's trade). The
+/// wallet answers again with the next block: the same two queries, with
+/// nothing opened anew, say the service's rows.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn what_the_wallet_could_not_say_fails_in_its_words_and_is_the_services_rows_once_it_has(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut w = with_a_short(chain);
+    let (base, quote) = (w.base, w.quote);
+    w.rig.sign_in(ALICE);
+    her_long(&mut w, |_, _| {});
+    let rig = &mut w.rig;
+    rig.wallet.fail_held = Some(ROWS_NOT_READ.into());
+    rig.sign_in(ALICE);
+    let variables = r#"{"market":1,"mode":"MARGIN","side":"BUY","amount":"50000","limitQuote":"1000","limitBase":"1","atLeast":"0"}"#;
+    let positions = rig.open(POSITIONS, r#"{"market":1}"#);
+    let quoted = rig.open(QUOTE, variables);
+    for (query, field) in [(&positions, "positions"), (&quoted, "quote")] {
+        let unread = rig.latest(query);
+        assert_eq!(
+            (&unread["errors"][0]["message"], &unread["data"][field]),
+            (&Value::from(ROWS_NOT_READ), &Value::Null),
+            "`{field}` where the wallet could not say her rows: {unread}"
+        );
+    }
+    // THE WALLET ANSWERS AGAIN, with the next block.
+    rig.wallet.fail_held = None;
+    rig.roll();
+    let said = rig.latest(&positions);
+    assert!(said.get("errors").is_none_or(Value::is_null), "{said}");
+    let rows = said["data"]["positions"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1, "{said}");
+    let (position, debt) = her_rows(rig);
+    let account = her_account(rig, base, quote);
+    assert_eq!(
+        (
+            number(&rows[0]["owes"]["token"]),
+            number(&rows[0]["owes"]["amount"]),
+            pair(&rows[0]["held"]),
+        ),
+        (
+            position.token as u64,
+            model::margin::owed(position.units, debt.sd, debt.shares),
+            account,
+        ),
+        "her position once the wallet has said the rows is not the service's rows: {said}"
+    );
+    // AND THE QUOTE: what it says is borrowed is what the position's row then grows by.
+    let said = rig.latest(&quoted);
+    let m = &said["data"]["quote"]["margin"];
+    assert!(
+        said.get("errors").is_none_or(Value::is_null)
+            && said["data"]["quote"]["refused"].is_null()
+            && number(&m["borrows"]) > 0,
+        "{said}"
+    );
+    applied(rig, "take", margin_take("BUY", 50_000));
+    assert_eq!(
+        number(&m["borrows"]),
+        her_rows(rig).0.principal - position.principal,
+        "what the quote says is borrowed is not what the position's row grew by: {said}"
+    );
+    Ok(())
 }

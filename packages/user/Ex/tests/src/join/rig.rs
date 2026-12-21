@@ -741,7 +741,12 @@ impl Rig {
             .into_iter()
             .map(|token| (token, self.held_of(&user, token)))
             .collect();
-        played::wallet_live_answer(query, !user.is_empty(), Some(Ok(rows)))
+        // (Where the wallet cannot say the rows, `fail_held`, it says so in its words: issue 3015.)
+        let rows = match &self.wallet.fail_held {
+            Some(words) => Err(words.clone()),
+            None => Ok(rows),
+        };
+        played::wallet_live_answer(query, !user.is_empty(), Some(rows))
     }
 
     /// A live query on the wallet's plugin, as the real one serves it: its
