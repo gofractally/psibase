@@ -140,44 +140,11 @@ pub struct Hop {
     pub end: bool,
 }
 
-pub fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        out.push(DIGITS[(byte >> 4) as usize] as char);
-        out.push(DIGITS[(byte & 15) as usize] as char);
-    }
-    out
-}
-/// The bytes of at most 64 hex digits: a request's hash or its secret.
-pub fn unhex(value: &str) -> Result<Vec<u8>, &'static str> {
-    if value.len() % 2 != 0 || value.len() > 2 * HASH {
-        return Err(INVALID);
-    }
-    fn digit(b: u8) -> Result<u8, &'static str> {
-        match b {
-            b'0'..=b'9' => Ok(b - b'0'),
-            b'a'..=b'f' => Ok(b - b'a' + 10),
-            _ => Err(INVALID),
-        }
-    }
-    value
-        .as_bytes()
-        .chunks_exact(2)
-        .map(|c| Ok(digit(c[0])? * 16 + digit(c[1])?))
-        .collect()
-}
-/// The hash a request is named by, of its secret (64 hex digits).
-pub fn secret_hash(secret: &str) -> Result<[u8; HASH], &'static str> {
-    let bytes = unhex(secret)?;
-    if bytes.len() != HASH {
-        return Err(INVALID);
-    }
-    Ok(Sha256::digest(&bytes).into())
-}
-/// [`secret_hash`] as the 64 hex digits a request's row is kept under.
-pub fn hash_secret(secret: &str) -> Result<String, &'static str> {
-    Ok(hex(&secret_hash(secret)?))
+/// The name of a request, from its secret: the SHA-256 of the secret's
+/// 32 bytes. Both are bytes wherever this service has them: it reads
+/// neither from text.
+pub fn secret_hash(secret: &[u8; HASH]) -> [u8; HASH] {
+    Sha256::digest(secret).into()
 }
 fn key(
     secret: &[u8],
@@ -544,10 +511,14 @@ mod tests {
             };
             assert!(Envelope::seal(&[42; 32], bad, &[(ALICE, hop)], &[1; RANDOM]).is_err());
         }
-        assert!(unhex("0g").is_err());
-        assert!(unhex("a").is_err());
-        assert!(unhex(&"00".repeat(HASH + 1)).is_err());
-        assert_eq!(hash_secret(&"07".repeat(HASH)).unwrap().len(), 2 * HASH);
-        assert!(hash_secret("abc").is_err() && secret_hash(&"07".repeat(31)).is_err());
+    }
+    #[test]
+    fn a_request_is_named_by_the_sha256_of_its_secrets_bytes() {
+        // SHA-256 of thirty-two bytes of 7: the bytes themselves are
+        // hashed, not any text of them.
+        let name = secret_hash(&[7; HASH]);
+        assert_eq!(name[..4], [0x4b, 0xb0, 0x6f, 0x8e]);
+        assert_ne!(name, secret_hash(&[8; HASH]));
+        assert_ne!(name, [7; HASH]);
     }
 }

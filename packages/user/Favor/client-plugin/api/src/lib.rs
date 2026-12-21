@@ -155,8 +155,10 @@ pub struct Entry {
 /// showed them against it, once, until it runs out.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Request {
-    /// Its name: the SHA-256 of its secret, 64 hex digits.
-    pub hash: String,
+    /// Its name: the SHA-256 of its secret, as its 32 bytes. (A view
+    /// that shows one to a person writes it as hex digits; no call takes
+    /// or gives it as text.)
+    pub hash: [u8; 32],
     /// The unit's code.
     pub unit: u16,
     /// In the unit's smallest steps; 0: any amount.
@@ -167,9 +169,10 @@ pub struct Request {
     pub from: String,
     pub used: bool,
     pub revoked: bool,
-    /// Its secret, if THIS DEVICE made it and it can still be used; empty
-    /// otherwise. What the other person is given (`quote`'s `request_secret`).
-    pub secret: String,
+    /// Its secret (32 bytes), if THIS DEVICE made it and it can still be
+    /// used; none otherwise. What the other person is given (`quote`'s
+    /// `request_secret`).
+    pub secret: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -226,10 +229,12 @@ pub struct Done {
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Made {
     pub done: Done,
-    pub hash: String,
-    /// What to give the other person. This device keeps it while the
-    /// request can be used (`Request::secret`); the chain never has it.
-    pub secret: String,
+    /// The request's name: the SHA-256 of `secret`.
+    pub hash: [u8; 32],
+    /// What to give the other person: 32 bytes of the host's randomness.
+    /// This device keeps it while the request can be used
+    /// (`Request::secret`); the chain never has it.
+    pub secret: [u8; 32],
     pub expires_at: u32,
 }
 
@@ -297,9 +302,9 @@ interface! {
         /// directly where your tie has room, otherwise by way of
         /// people who pass favors on (who may keep a part: `fee`).
         /// `reference`: 8 to 64 letters, digits and `-`, or empty for the
-        /// plugin to make one. `request_secret`: the secret of a request
-        /// of the payee's, or empty.
-        fn quote(payee: String, unit: u16, amount: u64, reference: String, request_secret: String) -> Quote;
+        /// plugin to make one. `request_secret`: the secret (32 bytes) of
+        /// a request of the payee's, or none.
+        fn quote(payee: String, unit: u16, amount: u64, reference: String, request_secret: Option<[u8; 32]>) -> Quote;
         /// Records the favor of a quote, as quoted: one transaction.
         /// `memo`: a note for the two of you, at most 256 bytes.
         fn record_favor(quote: Quote, memo: String) -> Done;
@@ -320,7 +325,8 @@ interface! {
         /// good for `valid_seconds` (at most 30 days), for the account
         /// `from` or, where that is empty, for whoever holds the secret.
         fn create_request(unit: u16, amount: u64, valid_seconds: u32, from: String) -> Made;
-        fn revoke_request(hash: String) -> Done;
+        /// Revokes the request of this name (`Request::hash`).
+        fn revoke_request(hash: [u8; 32]) -> Done;
     }
 }
 

@@ -161,9 +161,9 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct Request {
+        /// Its name: the SHA-256 of its secret, as its 32 bytes.
         #[primary_key]
-        #[psio(max = 64)]
-        pub hash: String,
+        pub hash: [u8; 32],
         pub owner: AccountNumber,
         pub unit: Unit,
         /// Zero permits any positive amount; otherwise payment must match exactly.
@@ -175,8 +175,8 @@ pub mod tables {
     }
     impl Request {
         #[secondary_key(1)]
-        fn by_owner(&self) -> (AccountNumber, String) {
-            (self.owner, self.hash.clone())
+        fn by_owner(&self) -> (AccountNumber, [u8; 32]) {
+            (self.owner, self.hash)
         }
     }
 }

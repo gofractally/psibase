@@ -33,7 +33,7 @@ fn too_long(action: &str, kind: &str) -> String {
     format!("invalid argument encoding for {action}: pssz: {kind} overflow")
 }
 
-/// A string argument of an action (a reference, a note, a request's name).
+/// A string argument of an action (a reference, a note).
 fn text<const N: usize>(text: &str) -> psio::pssz::BoundedString<N> {
     psio::pssz::BoundedString(text.to_string())
 }
@@ -261,10 +261,10 @@ impl Fixture {
         unit: Unit,
         amount: u64,
         reference: &str,
-        secret: Option<&str>,
+        secret: Option<&[u8; 32]>,
     ) -> Value {
         let secret = secret
-            .map(|s| format!(",requestSecret:{}", json!(s)))
+            .map(|s| format!(",requestSecret:{}", answers::bytes(s)))
             .unwrap_or_default();
         // The unit and the amount are numbers in the query's text, as in its answer.
         self.query(Some(payer), &format!("{{quote(payee:{},unit:{},amount:{},reference:{}{}){{payee unit amount total fee reference encodedRoute}}}}", json!(payee), unit.0, amount, json!(reference), secret))
@@ -275,7 +275,7 @@ impl Fixture {
         payee: AccountNumber,
         amount: u64,
         reference: &str,
-        secret: Option<&str>,
+        secret: Option<&[u8; 32]>,
     ) -> Preview {
         let result = self.preview_result(payer, payee, USD, amount, reference, secret);
         assert!(result.get("errors").is_none(), "{result}");
@@ -394,10 +394,11 @@ impl Fixture {
         amount: u64,
         payer: Option<AccountNumber>,
         duration: i64,
-    ) -> String {
-        let secret = crypto::hex(&[n; 32]);
+    ) -> [u8; 32] {
+        // A request's secret is 32 bytes and its name the SHA-256 of them.
+        let secret = [n; 32];
         self.ok(vec![Wrapper::pack_from(owner).create_request(
-            text(&crypto::hash_secret(&secret).unwrap()),
+            crypto::secret_hash(&secret),
             USD,
             amount,
             self.time() + duration,
@@ -418,7 +419,7 @@ impl Fixture {
         unit: Unit,
         amount: u64,
         reference: &str,
-        secret: Option<&str>,
+        secret: Option<&[u8; 32]>,
     ) {
         let before = self.snapshot();
         let result = self.preview_result(payer, payee, unit, amount, reference, secret);
@@ -845,28 +846,28 @@ fn request_validation_owner_authorization_and_receiving_settings() {
     let f = Fixture::new();
     f.network();
     let expiry = f.time() + 3600;
-    let create = |h: &str, unit: Unit, amount: u64, time, payer| {
-        Wrapper::pack_from(C).create_request(text(h), unit, amount, time, payer)
+    let create = |h: [u8; 32], unit: Unit, amount: u64, time, payer| {
+        Wrapper::pack_from(C).create_request(h, unit, amount, time, payer)
     };
-    for hash in ["", "xyz", &"ab".repeat(31), &"AB".repeat(32)] {
-        f.reject(
-            vec![create(hash, USD, S, expiry, None)],
-            "Invalid payment request",
-        );
-    }
+    // A name is 32 bytes by its type: arguments that hold fewer are
+    // refused where they are read, before the action runs. (No text is a
+    // name any more, so no text is checked for being one.)
+    let mut short = create([0xab; 32], USD, S, expiry, None);
+    short.rawData = short.rawData[..short.rawData.len() - 1].to_vec().into();
+    f.reject(vec![short], "invalid argument encoding for create_request");
     for time in [0, f.time(), f.time() + 30 * 86400 + 10] {
         f.reject(
-            vec![create(&"ab".repeat(32), USD, S, time, None)],
+            vec![create([0xab; 32], USD, S, time, None)],
             "Choose an expiry within 30 days",
         );
     }
     f.reject(
-        vec![create(&"ab".repeat(32), NO_UNIT, S, expiry, None)],
+        vec![create([0xab; 32], NO_UNIT, S, expiry, None)],
         favor_core::UNKNOWN,
     );
     f.reject(
         vec![create(
-            &"ab".repeat(32),
+            [0xab; 32],
             USD,
             routing::MAX_AMOUNT + 1,
             expiry,
@@ -875,31 +876,25 @@ fn request_validation_owner_authorization_and_receiving_settings() {
         "Amount too large",
     );
     f.reject(
-        vec![create(&"ab".repeat(32), USD, S, expiry, Some(C))],
+        vec![create([0xab; 32], USD, S, expiry, Some(C))],
         "Choose someone other than yourself",
     );
     f.reject(
-        vec![create(
-            &"ab".repeat(32),
-            USD,
-            S,
-            expiry,
-            Some(account!("nobody")),
-        )],
+        vec![create([0xab; 32], USD, S, expiry, Some(account!("nobody")))],
         "Account does not exist",
     );
     let secret = f.request(C, 1, S, Some(A), 3600);
-    let hash = crypto::hash_secret(&secret).unwrap();
+    let hash = crypto::secret_hash(&secret);
     f.reject(
-        vec![create(&hash, USD, S, expiry, None)],
+        vec![create(hash, USD, S, expiry, None)],
         "Payment request already exists",
     );
     f.reject(
-        vec![Wrapper::pack_from(A).revoke_request(text(&hash))],
+        vec![Wrapper::pack_from(A).revoke_request(hash)],
         "This payment request belongs to someone else",
     );
     f.reject(
-        vec![Wrapper::pack_from(C).revoke_request(text(&"00".repeat(32)))],
+        vec![Wrapper::pack_from(C).revoke_request([0; 32])],
         "Payment request not found",
     );
     f.ok(vec![Wrapper::pack_from(C).set_receiving(true)]);
@@ -915,8 +910,8 @@ fn request_validation_owner_authorization_and_receiving_settings() {
     f.ok(vec![Wrapper::pack_from(C).set_receiving(false)]);
     f.preview(A, C, S, "open-receive", None);
     // Revocation is idempotent, owned by C, and does not erase the request.
-    f.ok(vec![Wrapper::pack_from(C).revoke_request(text(&hash))]);
-    f.ok(vec![Wrapper::pack_from(C).revoke_request(text(&hash))]);
+    f.ok(vec![Wrapper::pack_from(C).revoke_request(hash)]);
+    f.ok(vec![Wrapper::pack_from(C).revoke_request(hash)]);
     assert!(
         f.chain
             .open::<Request, Requests>()
@@ -951,15 +946,22 @@ fn fixed_flexible_and_restricted_requests_are_checked_in_query_and_payment() {
         true,
     )]);
     f.unavailable(A, C, BTC, 2 * S, "wrong-unit-1", Some(&secret));
-    for secret in ["bad", &"00".repeat(32)] {
-        f.unavailable(A, C, USD, 2 * S, "wrong-secret", Some(secret));
+    f.unavailable(A, C, USD, 2 * S, "wrong-secret", Some(&[0; 32]));
+    // A secret is 32 bytes: bytes of another length open nothing.
+    for bytes in [&[][..], &[2; 3], &[2; 31], &[2; 33]] {
+        let asked = f.query(
+            Some(A),
+            &format!(
+                "{{quote(payee:\"carol\",unit:840,amount:{},reference:\"wrong-secret\",requestSecret:{}){{total}}}}",
+                2 * S,
+                answers::bytes(bytes)
+            ),
+        );
+        assert_eq!(asked["errors"][0]["message"], INVALID, "{asked}");
     }
     let q = f.preview(A, C, 2 * S, "invoice-pay1", Some(&secret));
     // The sealed way names the request by its hash, never by its secret.
-    let (secret_bytes, hash_bytes) = (
-        crypto::unhex(&secret).unwrap(),
-        crypto::secret_hash(&secret).unwrap(),
-    );
+    let (secret_bytes, hash_bytes) = (secret, crypto::secret_hash(&secret));
     let holds = |what: &[u8]| {
         q.encoded_route
             .windows(what.len())
@@ -992,7 +994,7 @@ fn fixed_flexible_and_restricted_requests_are_checked_in_query_and_payment() {
         f.chain
             .open::<Request, Requests>()
             .get_index_pk()
-            .get(&crypto::hash_secret(&flexible).unwrap())
+            .get(&crypto::secret_hash(&flexible))
             .unwrap()
             .consumed
     );
@@ -1007,9 +1009,9 @@ fn policy_changes_revocation_and_request_expiry_invalidate_issued_routes() {
     f.reject(vec![q.action(A)], INVALID);
     let secret = f.request(C, 4, S, None, 3600);
     let q = f.preview(A, C, S, "revoke-old-1", Some(&secret));
-    f.ok(vec![Wrapper::pack_from(C).revoke_request(text(
-        &crypto::hash_secret(&secret).unwrap(),
-    ))]);
+    f.ok(vec![
+        Wrapper::pack_from(C).revoke_request(crypto::secret_hash(&secret))
+    ]);
     f.reject(vec![q.action(A)], INVALID);
     f.unavailable(A, C, USD, S, "revoked-query", Some(&secret));
     let secret = f.request(C, 5, S, None, 10);
@@ -1019,7 +1021,7 @@ fn policy_changes_revocation_and_request_expiry_invalidate_issued_routes() {
         .chain
         .open::<Request, Requests>()
         .get_index_pk()
-        .get(&crypto::hash_secret(&secret).unwrap())
+        .get(&crypto::secret_hash(&secret))
         .unwrap();
     assert_eq!(env.context.expires_at, request.expires_at);
     f.chain.start_block_after(Seconds::from_ticks(11).into());
@@ -1069,11 +1071,11 @@ fn whole_transaction_rollback_restores_every_table_and_allows_retry() {
     );
     f.ok(vec![settlement]);
     assert_eq!(f.in_favor(C, B), 0);
-    let hash = "cc".repeat(32);
+    let hash = [0xcc; 32];
     f.reject(
         vec![
-            Wrapper::pack_from(C).create_request(text(&hash), USD, 0, f.time() + 3600, None),
-            Wrapper::pack_from(C).revoke_request(text(&hash)),
+            Wrapper::pack_from(C).create_request(hash, USD, 0, f.time() + 3600, None),
+            Wrapper::pack_from(C).revoke_request(hash),
             fail,
         ],
         "Choose someone other than yourself",
@@ -1997,7 +1999,7 @@ fn only_the_signed_in_account_is_answered_and_only_about_itself() {
     );
     assert_eq!(
         mine["data"]["requests"]["nodes"],
-        json!([{"hash": crypto::hash_secret(&secret).unwrap(), "from": null, "used": false, "revoked": false}])
+        json!([{"hash": crypto::secret_hash(&secret), "from": null, "used": false, "revoked": false}])
     );
 
     // No field takes an account to answer about: the schema has no such argument.
@@ -2301,11 +2303,11 @@ fn history_and_requests_are_paged_both_ways_across_page_boundaries() {
     // Requests, by hash.
     let mut hashes = Vec::new();
     for n in 20..25 {
-        hashes.push(json!(
-            crypto::hash_secret(&f.request(C, n, 0, None, 3600)).unwrap()
-        ));
+        hashes.push(crypto::secret_hash(&f.request(C, n, 0, None, 3600)));
     }
-    hashes.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    // By name: the order of its bytes.
+    hashes.sort();
+    let hashes: Vec<Value> = hashes.iter().map(|hash| json!(hash)).collect();
     let login = f.login(C);
     let page = |args: &str| page_of(&f.chain, &login, "requests", args, "hash");
     let (first, info) = page("first: 2");
@@ -2697,22 +2699,22 @@ fn the_client_plugins_queries_are_answered_and_read() {
     let request = &requests.edges[0].node;
     assert_eq!(
         (
-            request.hash.clone(),
+            request.hash,
             request.unit,
             request.amount,
             request.from.as_str(),
             request.used,
             request.revoked,
-            request.secret.as_str()
+            request.secret
         ),
         (
-            crypto::hash_secret(&secret).unwrap(),
+            crypto::secret_hash(&secret),
             USD.0,
             25 * S / 10,
             "bob",
             false,
             false,
-            ""
+            None
         )
     );
     assert!(
@@ -2730,7 +2732,13 @@ fn the_client_plugins_queries_are_answered_and_read() {
     let quote = answers::the_quote(
         &as_the_plugin(
             Some(B),
-            answers::quote("alice", USD.0, 25 * S / 10, "plugin-quote-01", &secret),
+            answers::quote(
+                "alice",
+                USD.0,
+                25 * S / 10,
+                "plugin-quote-01",
+                Some(&secret),
+            ),
         )
         .unwrap(),
     )
@@ -2775,7 +2783,7 @@ fn the_client_plugins_queries_are_answered_and_read() {
     assert_eq!(
         as_the_plugin(
             Some(B),
-            answers::quote("alice", USD.0, 25 * S / 10, "plugin-quote-02", "")
+            answers::quote("alice", USD.0, 25 * S / 10, "plugin-quote-02", None)
         )
         .unwrap_err()
         .text(),
@@ -2838,7 +2846,7 @@ fn a_unit_that_is_not_built_in_is_refused_by_every_action_and_by_a_quote() {
     for unit in [Unit(0), Unit(841), NO_UNIT, Unit(1004), Unit(u16::MAX)] {
         for action in [
             Wrapper::pack_from(A).set_line(B, unit, S, 0, true),
-            Wrapper::pack_from(A).create_request(text(&"ab".repeat(32)), unit, S, expiry, None),
+            Wrapper::pack_from(A).create_request([0xab; 32], unit, S, expiry, None),
             Wrapper::pack_from(A).pay(
                 B,
                 unit,
@@ -3107,9 +3115,9 @@ fn a_favor_in_hours_is_recorded_and_returned_like_any_other() {
         ])
     );
     // A request in hours, used by the one it is for.
-    let secret = crypto::hex(&[77; 32]);
+    let secret = [77; 32];
     f.ok(vec![Wrapper::pack_from(B).create_request(
-        text(&crypto::hash_secret(&secret).unwrap()),
+        crypto::secret_hash(&secret),
         HOUR,
         25,
         f.time() + 3600,
@@ -3120,6 +3128,7 @@ fn a_favor_in_hours_is_recorded_and_returned_like_any_other() {
         json!([{"unit": 1003, "amount": 25, "from": "alice"}])
     );
     let result = f.preview_result(A, B, HOUR, 25, "a-quarter-hour-1", Some(&secret));
+    assert!(result.get("errors").is_none(), "{result}");
     let q: Preview = serde_json::from_value(result["data"]["quote"].clone()).unwrap();
     f.ok(vec![q.action(A)]);
     assert_eq!(f.row(A, B, HOUR).balance.unsigned_abs(), 125);
@@ -3135,7 +3144,6 @@ fn what_is_longer_than_its_bound_is_refused_where_the_arguments_are_read() {
     let f = Fixture::new();
     f.network();
     let q = f.preview(A, C, S, "bounded-args-1", None);
-    let expiry = f.time() + 3600;
     for (action, name, kind) in [
         // A note of 257 bytes.
         (
@@ -3166,17 +3174,6 @@ fn what_is_longer_than_its_bound_is_refused_where_the_arguments_are_read() {
         (
             Wrapper::pack_from(C).settle(B, USD, S, text(&"a".repeat(crypto::MAX_REFERENCE + 1))),
             "settle",
-            "BoundedString",
-        ),
-        // A request's name of 66 hex digits.
-        (
-            Wrapper::pack_from(C).create_request(text(&"ab".repeat(33)), USD, S, expiry, None),
-            "create_request",
-            "BoundedString",
-        ),
-        (
-            Wrapper::pack_from(C).revoke_request(text(&"ab".repeat(33))),
-            "revoke_request",
             "BoundedString",
         ),
         // A key of 33 bytes.

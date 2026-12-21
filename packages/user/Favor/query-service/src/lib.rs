@@ -182,8 +182,8 @@ mod service {
     /// favor you showed them, once, until it runs out.
     #[derive(psio::GraphqlObject)]
     pub struct Request {
-        /// The SHA-256 of its secret, as 64 hex digits: its name.
-        pub hash: String,
+        /// Its name: the SHA-256 of its secret, as its 32 bytes.
+        pub hash: Vec<u8>,
         /// The unit's code.
         pub unit: u16,
         /// In the unit's smallest steps; 0: any amount.
@@ -372,14 +372,13 @@ mod service {
         ) -> Page<Request> {
             let you = self.user()?;
             let asked = slice(first, last, &before, &after, pages::hash_key)?;
-            // (A hash is 64 hex digits: "g" is past them all.)
-            let Some(range) = asked.bounds((you, String::new()), (you, "g".to_string()), |hash| {
-                (you, hash.clone())
-            }) else {
+            // (A name is 32 bytes: from all zeros to all ones.)
+            let Some(range) = asked.bounds((you, [0; 32]), (you, [0xff; 32]), |hash| (you, *hash))
+            else {
                 return Ok(nothing(&asked));
             };
             let index = Requests::with_service(favor::SERVICE).get_index_by_owner();
-            let keyed = |request: favor::Request| (request.hash.clone(), request);
+            let keyed = |request: favor::Request| (request.hash, request);
             let rows = if asked.from_end {
                 taken(index.range(range).rev().map(keyed), asked.limit, true)
             } else {
@@ -387,7 +386,7 @@ mod service {
             };
             Ok(connection(rows, &asked, pages::hash_cursor, |request| {
                 Request {
-                    hash: request.hash,
+                    hash: request.hash.to_vec(),
                     unit: request.unit.0,
                     amount: request.amount,
                     expires_at: seconds(request.expires_at),
@@ -403,16 +402,23 @@ mod service {
         /// where your tie has room, otherwise by way of people who pass
         /// favors on. The search is made here and now; what it found is
         /// sealed into `encodedRoute`, which you sign into `pay` and which
-        /// is checked again when it is applied.
+        /// is checked again when it is applied. `requestSecret`: the 32
+        /// bytes of the secret of a request of `payee`'s, to record it
+        /// against that request.
         fn quote(
             &self,
             payee: AccountNumber,
             unit: u16,
             amount: u64,
             reference: String,
-            requestSecret: Option<String>,
+            requestSecret: Option<Vec<u8>>,
         ) -> Answer<Quote> {
             let you = self.user()?;
+            // A request's secret is its 32 bytes; anything else opens nothing.
+            let secret = requestSecret
+                .map(<[u8; favor::crypto::HASH]>::try_from)
+                .transpose()
+                .map_err(|_| favor::crypto::INVALID.to_string())?;
             let mut random = [0_u8; favor::crypto::RANDOM];
             unsafe {
                 psibase::native_raw::getRandom(random.as_mut_ptr(), random.len());
@@ -423,7 +429,7 @@ mod service {
                 Unit(unit),
                 amount,
                 &reference,
-                requestSecret.as_deref(),
+                secret.as_ref(),
                 &random,
             )?;
             Ok(Quote {

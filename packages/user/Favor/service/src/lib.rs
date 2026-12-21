@@ -81,7 +81,7 @@ pub fn check_request(
     };
     let r = Requests::with_service(Wrapper::SERVICE)
         .get_index_pk()
-        .get(&crypto::hex(hash))
+        .get(hash)
         .ok_or(INVALID)?;
     if r.owner != payee
         || r.unit != unit
@@ -106,7 +106,7 @@ pub fn quote(
     unit: Unit,
     amount: u64,
     reference: &str,
-    request_secret: Option<&str>,
+    request_secret: Option<&[u8; crypto::HASH]>,
     random: &[u8; crypto::RANDOM],
 ) -> Result<(Context, Vec<u8>), &'static str> {
     if !favor_core::known(unit) {
@@ -116,7 +116,7 @@ pub fn quote(
         return Err(INVALID);
     }
     let time = now();
-    let request = request_secret.map(crypto::secret_hash).transpose()?;
+    let request = request_secret.map(crypto::secret_hash);
     let invoice = check_request(request.as_ref(), payee, payer, unit, amount, time)?;
     let key = route_key()?;
     let mut lines = Vec::<Line>::new();
@@ -301,8 +301,9 @@ pub const MAX_MEMO: usize = 256;
 pub type Reference = psio::pssz::BoundedString<{ crypto::MAX_REFERENCE }>;
 /// A note for the two a favor is between.
 pub type Note = psio::pssz::BoundedString<MAX_MEMO>;
-/// A request's name: the SHA-256 of its secret, as 64 hex digits.
-pub type RequestName = psio::pssz::BoundedString<{ 2 * crypto::HASH }>;
+/// A request's name: the SHA-256 of its secret, as its 32 bytes. Any 32
+/// bytes are a name; nothing reads one from text.
+pub type RequestName = [u8; crypto::HASH];
 /// A sealed way: an envelope's bytes ([`crypto::ENVELOPE`] of them).
 pub type Sealed = psio::pssz::BoundedBytes<{ crypto::ENVELOPE }>;
 /// The key quotes are sealed with: 32 bytes.
@@ -425,7 +426,8 @@ pub mod service {
             })
             .unwrap();
     }
-    /// `amount` in the unit's smallest steps; 0: any amount.
+    /// `hash`: the request's name, the SHA-256 of a secret its maker
+    /// keeps (32 bytes). `amount` in the unit's smallest steps; 0: any amount.
     #[action]
     fn create_request(
         hash: RequestName,
@@ -436,11 +438,6 @@ pub mod service {
     ) {
         check_unit(unit);
         let amount = quantity(amount);
-        let hash = hash.into_inner();
-        assert!(
-            crypto::unhex(&hash).is_ok_and(|b| b.len() == crypto::HASH),
-            "Invalid payment request"
-        );
         assert!(
             expires_at > now() && expires_at <= now() + 30 * 86400,
             "Choose an expiry within 30 days"
@@ -471,7 +468,7 @@ pub mod service {
         let table = Requests::read_write();
         let mut r = table
             .get_index_pk()
-            .get(&hash.into_inner())
+            .get(&hash)
             .expect("Payment request not found");
         assert_eq!(
             r.owner,

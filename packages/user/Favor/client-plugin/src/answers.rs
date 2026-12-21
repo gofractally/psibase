@@ -125,12 +125,23 @@ pub fn requests(page: &Page) -> String {
     paged("requests", page, REQUEST)
 }
 
-pub fn quote(payee: &str, unit: u16, amount: u64, reference: &str, request_secret: &str) -> String {
-    let secret = if request_secret.is_empty() {
-        String::new()
-    } else {
-        format!(", requestSecret: {}", quoted(request_secret))
-    };
+/// Bytes as a query's TEXT takes them: psio's own text form of bytes (hex
+/// digits, in quotes), which whoever compiles the text turns into the
+/// bytes. What the service is sent, and what it answers with, is bytes.
+pub fn bytes(bytes: &[u8]) -> String {
+    format!("\"{}\"", psio::to_hex_lower(bytes))
+}
+
+pub fn quote(
+    payee: &str,
+    unit: u16,
+    amount: u64,
+    reference: &str,
+    request_secret: Option<&[u8; 32]>,
+) -> String {
+    let secret = request_secret.map_or_else(String::new, |secret| {
+        format!(", requestSecret: {}", bytes(secret))
+    });
     format!(
         "quote(payee: {}, unit: {unit}, amount: {amount}, reference: {}{secret}) {{ {QUOTE} }}",
         quoted(payee),
@@ -337,7 +348,8 @@ pub fn entry_of(row: EntryRow) -> api::Entry {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestRow {
-    hash: String,
+    /// The request's name: a list of 32 bytes.
+    hash: [u8; 32],
     unit: u16,
     #[serde(deserialize_with = "whole")]
     amount: u64,
@@ -357,7 +369,7 @@ pub fn request_of(row: RequestRow) -> api::Request {
         from: row.from.unwrap_or_default(),
         used: row.used,
         revoked: row.revoked,
-        secret: String::new(),
+        secret: None,
     }
 }
 
@@ -454,11 +466,15 @@ mod tests {
             format!("tie(peer: \"bob\", unit: 1002) {{ {TIE} }}")
         );
         // A unit and an amount are numbers in the text, never quoted.
-        assert!(quote("bob", 1002, 150_000_000, "ref-00000001", "").starts_with(
+        assert!(quote("bob", 1002, 150_000_000, "ref-00000001", None).starts_with(
             "quote(payee: \"bob\", unit: 1002, amount: 150000000, reference: \"ref-00000001\") {"
         ));
-        assert!(quote("bob", 840, 9_000_000_000_000_000, "ref-00000001", "ab")
-            .contains("unit: 840, amount: 9000000000000000, reference: \"ref-00000001\", requestSecret: \"ab\")"));
+        // A request's secret is its bytes: in a query's text, psio's
+        // text form of them.
+        let mut secret = [0u8; 32];
+        (secret[0], secret[1], secret[31]) = (1, 255, 7);
+        assert!(quote("bob", 840, 9_000_000_000_000_000, "ref-00000001", Some(&secret))
+            .contains(&format!("unit: 840, amount: 9000000000000000, reference: \"ref-00000001\", requestSecret: \"01ff{}07\")", "00".repeat(29))));
     }
 
     #[test]

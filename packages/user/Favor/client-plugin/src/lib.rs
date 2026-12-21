@@ -39,10 +39,12 @@ struct Plugin;
 /// has only its hash.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Kept {
-    pub hash: String,
-    pub secret: String,
+    /// The request's name (the SHA-256 of `secret`) and its secret: 32
+    /// bytes each.
+    pub hash: [u8; 32],
+    pub secret: [u8; 32],
 }
-table!(Kept, persistent, String, |row| row.hash.clone());
+table!(Kept, persistent, [u8; 32], |row| row.hash);
 
 /// The words every view shows: worked out here, once.
 pub mod words {
@@ -179,14 +181,6 @@ fn positive(steps: u64) -> Result<u64> {
         return Err(Error::new("The amount is more than zero."));
     }
     amount(steps)
-}
-
-/// A request's name, as the view gave it: 64 hex digits.
-fn request_name(hash: &str) -> Result<favor::RequestName> {
-    if !favor::crypto::unhex(hash).is_ok_and(|bytes| bytes.len() == favor::crypto::HASH) {
-        return Err(Error::new(words::NO_SUCH_REQUEST));
-    }
-    Ok(BoundedString(hash.to_string()))
 }
 
 /// `n` bytes of the host's randomness (WASI `random_get`, which every
@@ -368,7 +362,7 @@ impl ApiHandler for Plugin {
                 // A secret that opens nothing any more is not kept.
                 kept.erase(&request.hash).await?;
             } else {
-                request.secret = row.secret;
+                request.secret = Some(row.secret);
             }
         }
         Ok(page)
@@ -380,7 +374,7 @@ impl ApiHandler for Plugin {
         unit: u16,
         amount: u64,
         reference: String,
-        request_secret: String,
+        request_secret: Option<[u8; 32]>,
     ) -> Result<Quote> {
         let user = mine()?;
         let payee = spelling(&payee);
@@ -392,17 +386,12 @@ impl ApiHandler for Plugin {
             positive(amount)?,
             reference_of(&reference)?,
         );
-        if !request_secret.is_empty() && favor::crypto::hash_secret(&request_secret).is_err() {
-            return Err(Error::new(
-                "That is not a request's secret (64 hex digits).",
-            ));
-        }
         match ask(answers::quote(
             payee,
             unit,
             amount,
             &reference,
-            &request_secret,
+            request_secret.as_ref(),
         ))
         .await
         {
@@ -542,22 +531,13 @@ impl ApiHandler for Plugin {
         // The chain's own time: a device's clock may be off.
         let now = answers::the_settings(&ask(answers::settings()).await?.0)?.server_time;
         let expires_at = now.saturating_add(valid_seconds);
-        let secret = hex(&random_bytes::<32>()?);
-        let hash = favor::crypto::hash_secret(&secret).map_err(Error::new)?;
+        // The secret: 32 bytes of the host's randomness. Its name is what the chain is given.
+        let secret = random_bytes::<32>()?;
+        let hash = favor::crypto::secret_hash(&secret);
         // Kept BEFORE the transaction: a request whose secret was lost could not be used by anybody.
-        Table::<Kept>::new()
-            .put(&Kept {
-                hash: hash.clone(),
-                secret: secret.clone(),
-            })
-            .await?;
-        let action = Service::pack().create_request(
-            BoundedString(hash.clone()),
-            unit,
-            amount,
-            i64::from(expires_at),
-            from,
-        );
+        Table::<Kept>::new().put(&Kept { hash, secret }).await?;
+        let action =
+            Service::pack().create_request(hash, unit, amount, i64::from(expires_at), from);
         match push(action).await {
             Ok(applied) => Ok(Made {
                 done: done(words::REQUEST_MADE, applied, ""),
@@ -572,9 +552,9 @@ impl ApiHandler for Plugin {
         }
     }
 
-    async fn revoke_request(&self, hash: String) -> Result<Done> {
+    async fn revoke_request(&self, hash: [u8; 32]) -> Result<Done> {
         mine()?;
-        let applied = push(Service::pack().revoke_request(request_name(&hash)?)).await?;
+        let applied = push(Service::pack().revoke_request(hash)).await?;
         Table::<Kept>::new().erase(&hash).await?;
         Ok(done(words::REQUEST_REVOKED, applied, ""))
     }
@@ -609,9 +589,6 @@ mod tests {
         assert!(amount(api::MAX_AMOUNT + 1).is_err() && amount(u64::MAX).is_err());
         assert!(positive(0).is_err() && positive(api::MAX_AMOUNT + 1).is_err());
         assert_eq!(positive(200).unwrap(), 200);
-        assert!(request_name(&"ab".repeat(32)).is_ok());
-        assert!(request_name("ab").is_err() && request_name(&"ab".repeat(33)).is_err());
-        assert!(request_name(&"AB".repeat(32)).is_err());
         assert_eq!(reference_of("lunch-2026-12").unwrap(), "lunch-2026-12");
         assert!(reference_of("short").is_err() && reference_of("has space 1").is_err());
         let made = reference_of("").unwrap();
@@ -620,11 +597,20 @@ mod tests {
     }
 
     #[test]
-    fn a_requests_secret_is_what_the_service_hashes() {
-        let secret = hex(&[7u8; 32]);
-        let hash = favor::crypto::hash_secret(&secret).unwrap();
-        assert_eq!(hash.len(), 64);
-        assert!(favor::crypto::hash_secret("abc").is_err());
+    fn a_requests_secret_is_host_randomness_and_its_name_the_services_hash() {
+        // 32 bytes of the host's randomness: two are never the same.
+        let (secret, other) = (random_bytes::<32>().unwrap(), random_bytes::<32>().unwrap());
+        assert_ne!(secret, other);
+        // What is kept for a request is the pair the service would name it by.
+        let kept = Kept {
+            hash: favor::crypto::secret_hash(&secret),
+            secret,
+        };
+        assert_ne!(kept.hash, kept.secret);
+        assert_eq!(
+            psio::from_pssz::<Kept>(&psio::to_pssz(&kept)).unwrap(),
+            kept
+        );
     }
 
     /// The interface's own figures are the service's, and the units a

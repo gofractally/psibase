@@ -211,17 +211,17 @@ impl World {
             }
             "create_request" => {
                 let a = psio::from_pssz::<args::create_request>(b).unwrap();
-                let (hash, secret) = ("c0".repeat(32), "5e".repeat(32));
+                let (hash, secret) = ([0xc0; 32], [0x5e; 32]);
                 let expires_at = self.settings.server_time + a.valid_seconds;
                 self.requests.insert(
                     0,
                     api::Request {
-                        hash: hash.clone(),
+                        hash,
                         unit: a.unit,
                         amount: a.amount,
                         expires_at,
                         from: a.from,
-                        secret: secret.clone(),
+                        secret: Some(secret),
                         ..Default::default()
                     },
                 );
@@ -239,7 +239,7 @@ impl World {
                     .iter_mut()
                     .find(|request| request.hash == hash)
                     .expect("a request");
-                (request.revoked, request.secret) = (true, String::new());
+                (request.revoked, request.secret) = (true, None);
                 ok(&done("Request revoked: it cannot be used any more."))
             }
             other => panic!("the view asked its plugin for {other}"),
@@ -743,9 +743,9 @@ fn a_favor_is_quoted_first_and_recorded_on_a_yes() {
             q.unit,
             q.amount,
             q.reference.as_str(),
-            q.request_secret.as_str()
+            q.request_secret
         ),
-        ("dan", PSI, 12 * P, "", "")
+        ("dan", PSI, 12 * P, "", None)
     );
     let screen = w.flat();
     assert!(screen.contains("Record this favor? @dan showed you a favor of 12 PSI. It is recorded directly between the two of you. Note: “lunch”"), "{screen}");
@@ -800,7 +800,8 @@ fn a_favor_that_goes_by_way_of_others_says_what_they_keep() {
     let q = psio::from_pssz::<args::quote>(&w.last("quote").body).unwrap();
     assert_eq!(
         (q.payee.as_str(), q.request_secret),
-        ("erin", "5e".repeat(32))
+        ("erin", Some([0x5e; 32])),
+        "the secret a person pasted as hex digits is handed on as its 32 bytes"
     );
     assert!(
         w.flat().contains(
@@ -809,6 +810,28 @@ fn a_favor_that_goes_by_way_of_others_says_what_they_keep() {
         "{}",
         w.screen()
     );
+}
+
+#[test]
+fn a_secret_that_is_not_64_hex_digits_is_refused_before_anything_is_asked() {
+    let mut w = world().open();
+    w.key("f");
+    w.type_in("erin");
+    w.key("Tab");
+    w.key("Tab");
+    w.type_in("4");
+    w.key("Tab");
+    w.key("Tab");
+    // 62 digits and two letters that are no hex digits.
+    w.type_in(&format!("{}zz", "5e".repeat(31)));
+    w.key("Enter");
+    assert!(
+        w.flat()
+            .contains("That is not a request's secret (64 hex digits)."),
+        "{}",
+        w.screen()
+    );
+    assert!(w.commands().iter().all(|command| *command != "quote"));
 }
 
 #[test]
@@ -867,7 +890,8 @@ fn a_request_is_made_shown_with_its_secret_and_revoked() {
         psio::from_pssz::<args::revoke_request>(&w.last("revoke_request").body)
             .unwrap()
             .hash,
-        "c0".repeat(32)
+        [0xc0; 32],
+        "the request's name, as its bytes"
     );
     assert!(w.line("c0c0c0c0c0c0").contains("revoked"));
     assert!(w
