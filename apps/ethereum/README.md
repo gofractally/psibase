@@ -34,7 +34,10 @@ apps/ethereum/
     src/lib/            the plugin's calls, an amount, an address, the state words: one place each
     src/screens/        Bridge, Relay, About
   offchain/contracts/ EthVault.sol, its build record and runtime hash; NOT deployed here
+                      TestCoin.sol, TetherLike.sol: two TEST coins for the development node, and their build records
   offchain/fixtures/  makes the test evidence: the vault run in an EVM (its own workspace; native, NOT deployed)
+  offchain/devnode/   a TEST TOOL: a development Ethereum node in memory, for the wallet's tests and walk
+                      (a member of that workspace; native, NOT deployed, built only by ./build.sh devnode)
   tools/              page-queries.mjs (prepares the page's queries), app-folder.mjs (lays out ethereum.app/)
   tests/              the first-time walk on a real chain (the fourth of tools/check-app's checks)
     walk.sh             the set-up, from the command line; then the two below
@@ -56,6 +59,7 @@ the tool that prepares its queries).
 ./build.sh                        # everything, then ethereum.app/
 ./build.sh test                   # the rules (2), the test evidence (16), the plugin (24), the page (56), the terminal view (7), 5 tests on a simulated chain
 ./build.sh fixtures               # writes the Ethereum test evidence again (see below)
+./build.sh devnode                # builds the development Ethereum node, a TEST TOOL (see below)
 ../../tools/check-app ethereum    # the four checks; deploys signing and eth-relay first
 VIEW=390x844 ../../tools/check-app ethereum   # the same, its walk in a window of that size
 ```
@@ -359,6 +363,81 @@ prints the keccak-256 of that `runtime`. Write it into
 
 A change of the vault's code changes its code hash, which the service
 accepts by `runtime.keccak`: it is a change of the bridge, not of a test.
+
+### The two test coins
+
+`offchain/contracts/TestCoin.sol` and `TetherLike.sol` are TEST coins for
+the development node below, and nothing of the bridge depends on them.
+The first is an ERC20 as the standard says it, with 18 decimals. The
+second behaves as Tether does where Tether departs from the standard: 6
+decimals, and `transfer`, `transferFrom` and `approve` answer nothing. It
+also says of itself what Tether says ("Tether USD", "USDT"); it is not
+Tether, and that it can say so is why a wallet shows what a contract says
+in quotes beside its address.
+
+Their build records (`TestCoin.json`, `TetherLike.json`) are made and
+checked as the vault's is, by the same compiler with the same settings:
+
+```sh
+node offchain/contracts/compile.mjs <soljson.js> --check            # every contract of the folder against its record
+node offchain/contracts/compile.mjs <soljson.js> TestCoin           # prints one record anew
+```
+
+The check was run on 20 December 2026 for all three: the compiler makes
+each checked-in `bytecode` and `runtime` byte for byte. The development
+node's tests hold what is at each coin's address to its record's
+`runtime`.
+
+## The development Ethereum node: a test tool
+
+**`offchain/devnode` is a TEST TOOL. Never use it with anything of
+value.** It is not a node of any network. It keeps nothing when it stops.
+Anybody who can reach its port can do anything on it. The one funded key
+is a test key its caller made.
+
+It is the test chain of `offchain/fixtures`, used as a library (the EVM is
+`revm`; a block has true roots; a transaction is the signed EIP-1559 bytes
+a real node is sent, and its signer is recovered from them), with the two
+test coins created on it, behind Ethereum's JSON-RPC over plain HTTP on
+`127.0.0.1`. One request or a batch; any origin may ask. The methods:
+`eth_chainId`, `eth_blockNumber`, `eth_getBalance`,
+`eth_getTransactionCount`, `eth_call`, `eth_estimateGas`, `eth_gasPrice`,
+`eth_maxPriorityFeePerGas`, `eth_feeHistory`, `eth_sendRawTransaction`,
+`eth_getTransactionReceipt`, `eth_getTransactionByHash`,
+`eth_getBlockByNumber`, `eth_getLogs`.
+
+```sh
+./build.sh devnode      # builds it, and says where it is
+eth-devnode serve --key-file <file> [--port <port>] [--chain-id <id>]
+eth-devnode give-eth --port <port> --key-file <file> <address> <wei>
+eth-devnode give-coins --port <port> --key-file <file> <coin> <address> <units>
+```
+
+`serve` listens on the port given, or on a free one, and says one line of
+JSON: the port, the chain id (1337 unless another is given), the funded
+address and each coin's address. The account of the key in `<file>` (32
+bytes in hex, which the caller wrote; the program never says it) holds
+1,000,000 ETH and the whole supply of both coins, 1,000,000,000 of each.
+The two `give` commands are ordinary transactions of that account, signed
+where they run and sent with `eth_sendRawTransaction`: the node has no
+door that makes money from nothing.
+
+What it does not do. A transaction is in a block of its own at once, or
+refused: there is no pool, and nothing is ever pending. Only the latest
+state is kept: a balance, a nonce, a call or an estimate asked of an older
+block is refused in words. An estimate is what the call spends before any
+refund when run with a whole block's gas; a real node searches for the
+least limit that succeeds, and for a transfer of ETH or of a coin the two
+agree (a test sends with exactly the estimate, and with one gas less).
+Only type 2 transactions with an empty access list are taken. There are
+no filters but `eth_getLogs`, no accounts of its own, no consensus:
+nothing here is final in any sense.
+
+Nothing but `./build.sh devnode` builds the program, and it is no part of
+`ethereum.app/`. `./build.sh test` runs its tests (the chain's additions
+in `offchain/fixtures/tests/chain.rs`, one of them against a transaction
+of Ethereum's own transaction tests; `offchain/devnode/tests`), each of
+which starts and stops its own node on a free port.
 
 ## What changed in bringing it over
 
