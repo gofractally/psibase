@@ -86,16 +86,22 @@ export const guestFetchOptions = (url: string): RequestInit | undefined => {
     return token ? { headers: { Authorization: `Bearer ${token}` } } : undefined;
 };
 
-let signInRequested = false;
-
 /**
- * Called when the node refuses a supervisor request for lack of a session.
- * Embedded in an app, the supervisor cannot navigate; it asks the app's
- * page to send the visitor through sign-in.
+ * Called when this device cannot act for the account: the node refuses a
+ * supervisor request for lack of a session, the account's vault is locked,
+ * or it keeps no key the network takes. In a frame, the supervisor cannot
+ * navigate; it tells the page above, which takes the visitor through
+ * sign-in.
+ *
+ * SAID FOR EACH FAILURE, not once for the frame's life
+ * (gofractally/psibase#2905). The page above may not take the first (the
+ * dock leads nobody while no app is in front), and a visitor who came back
+ * to a page the browser had kept meets the same frame: either way the next
+ * failure has to be heard. That there is ONE round, however often it is
+ * said, is the hearer's to hold: each one that takes the tab does.
  */
 export const requestSignIn = (enter?: string) => {
-    if (signInRequested || window.parent === window) return;
-    signInRequested = true;
+    if (window.parent === window) return;
     // `enter`: a request of the vault's frame under this app's pages, where
     // it has to be given the account's keys by the vault's own page
     // (gofractally/psibase#2334). The vault's, passed on as it came.

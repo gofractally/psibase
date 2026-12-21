@@ -2052,7 +2052,13 @@ export class Supervisor implements AppInterface {
                                 // the vault's page to unlock it, and comes
                                 // back to where they were.
                                 noteVaultLocked(String(answer.detail?.account ?? user));
-                                requestSignIn();
+                                // (NOT FOR A TRANSACTION SENT IN THE
+                                // BACKGROUND: nobody pressed for it, and
+                                // the page above would take the tab from
+                                // under the person, gofractally/psibase#2905.
+                                // The note is left as ever; what failed is
+                                // said to the app that sent it.)
+                                if (!transaction.background) requestSignIn();
                                 // (A `needs-user` text never begins
                                 // "<app> <request>: ": the broker of client
                                 // plugins reads that shape as its own. The
@@ -2071,7 +2077,8 @@ export class Supervisor implements AppInterface {
                                 // in to it with its passkey, and comes
                                 // back to where they were.
                                 noteKeyMissing(user);
-                                requestSignIn(enterRequestOf(answer));
+                                // (Not for one sent in the background: as above.)
+                                if (!transaction.background) requestSignIn(enterRequestOf(answer));
                                 // (As above: never "<app> <request>: ".)
                                 throw new Error(
                                     `needs-user: no key for ${user} is kept in this browser. Use your passkey to sign in to ${user} again, then try again.`,

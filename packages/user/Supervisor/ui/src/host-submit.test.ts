@@ -1294,6 +1294,19 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         expect(pushed).toEqual([]);
     });
 
+    it("no key, in a browser that keeps the vault apart under these pages: the request of the vault's frame goes with what the page above is told, as it came; where the vault is not kept apart nothing goes with it (gofractally/psibase#2905)", async () => {
+        const apart = signingSupervisor("alice");
+        vault.request.mockResolvedValue({ ok: false, code: "no-key", detail: { publicKey: hex(PUBLIC_KEY), partition: true, request: "rq.A_b~c-9" } });
+        await expect(apart.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/^needs-user: no key for alice/);
+        expect(vault.signIn.mock.calls).toEqual([["rq.A_b~c-9"]]);
+        vault.signIn.mockClear();
+        // (A `request` that the vault's frame did not make for pages kept apart is not one to carry.)
+        const shared = signingSupervisor("alice");
+        vault.request.mockResolvedValue({ ok: false, code: "no-key", detail: { publicKey: hex(PUBLIC_KEY), request: "rq.A_b~c-9" } });
+        await expect(shared.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/^needs-user: no key for alice/);
+        expect(vault.signIn.mock.calls).toEqual([[undefined]]);
+    });
+
     it("QUEUE: the turns that ask who is signed in, the feed's turn and the turn before fetching ahead, issued while the vault is asked, run only after the submit", async () => {
         const { supervisor, calls } = signingSupervisor("alice");
         const first = deferred<typeof SIGNED>();
@@ -1644,6 +1657,21 @@ describe("Supervisor.hostSubmit: a transaction no page asked for (sent in the ba
         const plain = saidAtPush(asked.supervisor);
         await asked.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "transfer")]));
         expect(plain).toEqual([{ app: "tokens" }]);
+    });
+
+    it("THE VAULT IS LOCKED, OR KEEPS NO KEY THE NETWORK TAKES: the page above is NOT told to take the person to sign in, nobody having pressed for this transaction (gofractally/psibase#2905); it fails in the same words, the note is left as ever, and nothing was sent", async () => {
+        await switches.set("chain-id", "alice", "tokens", true);
+        for (const [answer, words] of [
+            [{ ok: false, code: "locked", detail: { account: "alice" } }, /^needs-user: alice's vault is locked/],
+            [{ ok: false, code: "no-key", detail: { publicKey: "", partition: true, request: "rq.A_b~c-9" } }, /^needs-user: no key for alice/],
+        ] as const) {
+            const { supervisor, pushed } = signingSupervisor("alice");
+            vault.request.mockResolvedValue(answer);
+            await expect(supervisor.hostSubmit(HOME, "alice", background())).rejects.toThrow(words);
+            expect(pushed).toEqual([]);
+        }
+        expect(vault.signIn).not.toHaveBeenCalled();
+        expect([vault.noteLocked.mock.calls, vault.noteMissing.mock.calls]).toEqual([[["alice"]], [["alice"]]]);
     });
 
     it("is refused from the app's page AT ITS OWN ADDRESS, though the switch is on there: no dock is above that page to tell the person, and nothing is signed", async () => {
