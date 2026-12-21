@@ -845,7 +845,7 @@ fn far(f: Faults, price: u64, owing_base: bool) -> Result<i32, String> {
     let (put, side, c) = if owing_base {
         (to_margin(QUOTE, 5_000 * per_atom), SELL, QUOTE)
     } else {
-        (to_margin(BASE, 4_000), BUY, BASE)
+        (to_margin(BASE, 4_500), BUY, BASE)
     };
     w.act("ann", put)?;
     // (Without the invariants, so that the filing's own check speaks.)
@@ -961,14 +961,12 @@ fn interest_is_in_a_shares_worth(f: Faults) -> Play {
         w.poke("interest is counted in a share's worth")?;
     }
     let earned = w.m.s2.margin.earned(MK, BASE) as u128;
-    // What the shares are worth in each token, the interest charged counted (none in quote).
+    // What the shares are worth in each token: the reserve, the fee pot and the surcharge
+    // pot (`totals`), and the interest charged counted once beside them (none in quote).
     let worth = |w: &World| {
         let m = &w.m.markets[&MK];
-        (
-            m.x as u128 + m.fx as u128 + earned,
-            m.y as u128 + m.fy as u128,
-            m.t as u128,
-        )
+        let (x, y) = m.totals();
+        (x + earned, y, m.t as u128)
     };
     let (base0, quote0, shares0) = worth(&w);
     // A newcomer enters with the two amounts in the proportion of what the

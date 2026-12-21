@@ -148,8 +148,9 @@ impl Picture2 {
             p.params.insert(*id, m2.params);
             p.clock.insert(*id, (m2.slow, m2.time, m2.dev));
             // A pot that never held anything was never said.
-            if m2.surcharge != [0, 0] {
-                p.surcharge.insert(*id, m2.surcharge);
+            let pot = [m.markets[id].sx, m.markets[id].sy];
+            if pot != [0, 0] {
+                p.surcharge.insert(*id, pot);
             }
             // A market nobody ever asked to leave has no queue to picture.
             if (m2.queue.qg, m2.queue.retired, m2.queue.paid_at) != (0, 0, 0) {

@@ -21,9 +21,10 @@ pub fn check_state(m: &Model) -> Result<(), String> {
         // I1, and what stage 2 makes of it (I1': plus what slices put aside
         // for leavers).
         let more = crate::check2::pool_more(m, *id);
-        if l.balance(&Address::pool(*id), mk.base) as i128 != mk.x as i128 + mk.fx as i128 + more[0]
+        if l.balance(&Address::pool(*id), mk.base) as i128
+            != mk.x as i128 + mk.fx as i128 + mk.sx as i128 + more[0]
             || l.balance(&Address::pool(*id), mk.quote) as i128
-                != mk.y as i128 + mk.fy as i128 + more[1]
+                != mk.y as i128 + mk.fy as i128 + mk.sy as i128 + more[1]
         {
             return fail(format!(
                 "I1: market {id}: pool rows differ from reserves plus pot"
@@ -265,6 +266,11 @@ pub fn check_step(
         }
         if w(a.fx).mul(t0) < w(b.fx).mul(t1) || w(a.fy).mul(t0) < w(b.fy).mul(t1) {
             return fail(format!("share value: market {id}: the pot per share fell"));
+        }
+        if w(a.sx).mul(t0) < w(b.sx).mul(t1) || w(a.sy).mul(t0) < w(b.sy).mul(t1) {
+            return fail(format!(
+                "share value: market {id}: the surcharge pot per share fell"
+            ));
         }
         // Stage 2 (4n): an entry that buys leavers out mints as many shares as its
         // slice retires. It is an entry and an exit: both set the product again.

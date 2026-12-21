@@ -456,6 +456,8 @@ fn queue_step(
         };
         // What the slices took out of the fee pots, and what generations that went left to them.
         let (mut pot_out, mut dust) = ([0u64; 2], [0u64; 2]);
+        // What the slices took out of the surcharge pots.
+        let mut surcharge_out = [0u64; 2];
         let legs: Vec<&crate::stage2::SliceLeg> =
             out.more.slices.iter().filter(|l| l.market == *id).collect();
         // The generations as the slices found them, one slice after another.
@@ -482,6 +484,10 @@ fn queue_step(
                 .collect();
             let waiting: u128 = live.iter().map(|(_, qr)| *qr as u128).sum();
             let (x, fx, y, fy, t) = first.pool;
+            let pots = first.surcharge;
+            if !first.net && pots != [before.markets[id].sx, before.markets[id].sy] {
+                return fail(format!("18s: market {id}: the slice of the clock step was not taken from the surcharge pot as the block found it"));
+            }
             if !first.net
                 && (x, fx, y, fy, t)
                     != (
@@ -523,9 +529,12 @@ fn queue_step(
                             return fail(format!("18s: market {id} generation {g}: the slice found QR {} and QS {}; they were {} and {}", leg.qr, leg.qs, gen.qr, gen.qs));
                         }
                         for (tk, (r, f)) in [(x, fx), (y, fy)].into_iter().enumerate() {
-                            // Every share a slice retires is paid for at the pool's figures.
-                            let pay =
-                                part(r, leg.shares, t) as u128 + part(f, leg.shares, t) as u128;
+                            // Every share a slice retires is paid for at the pool's figures,
+                            // the surcharge pot's part with the fee pot's.
+                            let pay = part(r, leg.shares, t) as u128
+                                + part(f, leg.shares, t) as u128
+                                + part(pots[tk], leg.shares, t) as u128;
+                            surcharge_out[tk] += part(pots[tk], leg.shares, t);
                             if leg.pay[tk] as u128 != pay {
                                 return fail(format!("18s: market {id} generation {g} token {tk}: {} shares were retired and {} put aside; the pool's figures give {pay}", leg.shares, leg.pay[tk]));
                             }
@@ -602,6 +611,15 @@ fn queue_step(
             for (t, (was, is)) in [(b.fx, a.fx), (b.fy, a.fy)].into_iter().enumerate() {
                 if is as u128 + pot_out[t] as u128 != was as u128 + dust[t] as u128 {
                     return fail(format!("I12: market {id} token {t}: the fee pot went from {was} to {is} in {action:?}; the slices took {} and the generations that went leave {}", pot_out[t], dust[t]));
+                }
+            }
+        }
+        // The same of the surcharge pot, to which no dust goes.
+        if leavers && before.s2.is_open(bit::QUEUE) {
+            let (b, a) = (&before.markets[id], &after.markets[id]);
+            for (t, (was, is)) in [(b.sx, a.sx), (b.sy, a.sy)].into_iter().enumerate() {
+                if is as u128 + surcharge_out[t] as u128 != was as u128 {
+                    return fail(format!("I12: market {id} token {t}: the surcharge pot went from {was} to {is} in {action:?}; the slices took {}", surcharge_out[t]));
                 }
             }
         }

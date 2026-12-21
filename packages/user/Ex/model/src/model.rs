@@ -26,6 +26,12 @@ pub struct Market {
     pub y: u64,
     pub fx: u64,
     pub fy: u64,
+    /// Stage 2 (shape G): THE SURCHARGE POT of each token: what pool legs far from the
+    /// average paid above the market's fee. Nothing in stage 1. It is counted in a share's
+    /// worth with the fee pots: every rule that reads or moves a fee pot for a share does the
+    /// same to it, each pot rounded by itself. Its atoms lie in the pool's token row.
+    pub sx: u64,
+    pub sy: u64,
     pub t: u64,
     /// THE KEPT PRODUCT (point 6, 2): `x * y` when the pool was made and
     /// after each entry and exit. A trade does not change it; every pool
@@ -47,8 +53,8 @@ impl Market {
     /// conversion and of rule 4b.
     pub fn totals(&self) -> (u128, u128) {
         (
-            self.x as u128 + self.fx as u128,
-            self.y as u128 + self.fy as u128,
+            self.x as u128 + self.fx as u128 + self.sx as u128,
+            self.y as u128 + self.fy as u128 + self.sy as u128,
         )
     }
 }
@@ -473,6 +479,8 @@ pub(crate) struct Legs {
     /// Without the fee.
     pub(crate) quote: u64,
     pub(crate) fee: u64,
+    /// Stage 2: the part of `fee` above the market's fee (the surcharge of the pool legs).
+    pub(crate) surcharge: u64,
     pub(crate) pool_base: u64,
     pub(crate) pool_quote: u64,
     pub(crate) level_base: u64,
@@ -1098,6 +1106,8 @@ impl Run {
                 y: y0,
                 fx: 0,
                 fy: 0,
+                sx: 0,
+                sy: 0,
                 t,
                 k: x0 as u128 * y0 as u128,
                 unclaimed: [0, 0],
@@ -1335,6 +1345,21 @@ impl Run {
                 fee(a, ppm, f)
             }
         };
+        // A pool leg's fee at its band's `rate`, and the part of it above the market's fee
+        // (the tested split: the market's part is `floor(fee * f / rate)`).
+        let pool_fee = move |a: u64, rate: u64| {
+            let fee = if f.has(Fault::TakeFeeRoundsDown) {
+                (a as u128 * rate as u128 / (PPM - rate as u128)) as u64
+            } else {
+                fee(a, rate as u32, f)
+            };
+            let own = if rate <= ppm as u64 {
+                fee
+            } else {
+                (fee as u128 * ppm as u128 / rate as u128) as u64
+            };
+            (fee, fee - own)
+        };
         while l.left > 0 && l.used < max {
             let found = if hidden { None } else { self.m.best(mk, book) };
             if let (false, Some((key, g))) = (buy, found) {
@@ -1374,26 +1399,42 @@ impl Run {
                 if let Some((key, _)) = level {
                     bounds.push(Bound::Price(Price::from_rank(key.2)));
                 }
+                // Stage 2, the surcharge's bands over the reserve of the token handed in: the
+                // rate of the band the pool stands in, and where that band ends.
+                let (rate, end) = self.schedule2(mk, !buy, ppm).at(if buy { y } else { x });
                 if buy {
-                    let mut dx = buy_pool_leg(x, y, k, l.left, &bounds, f, |_, dy| band.buy(y, dy));
-                    l.band_cut = band.bounds()
-                        && dx < buy_pool_leg(x, y, k, l.left, &bounds, f, |_, _| true);
-                    if dx > 0 {
-                        let dy = narrow(buy_cost(x, y, k, dx, f))?;
+                    // The leg as rule 9 and the limit bound it; `cut`: the limit did.
+                    let all = buy_pool_leg(x, y, k, l.left, &bounds, f, |_, dy| band.buy(y, dy));
+                    let cut = band.bounds()
+                        && all < buy_pool_leg(x, y, k, l.left, &bounds, f, |_, _| true);
+                    l.band_cut = cut;
+                    if all > 0 {
                         // 9b: a leg the limit cut ends with the quote reserve exactly at the
                         // limit (the tested model's leg is whole in the token handed in).
                         // PLANTED (LimitLegByBase): it pays for its base atoms alone.
-                        let dy = match band.stop {
-                            Some([_, stop]) if l.band_cut && !f.has(Fault::LimitLegByBase) => {
-                                stop - y
+                        let cost = narrow(buy_cost(x, y, k, all, f))?;
+                        let whole = match band.stop {
+                            Some([_, stop]) if cut && !f.has(Fault::LimitLegByBase) => stop - y,
+                            _ => cost,
+                        };
+                        // A leg that would pass its band's end stops there, the quote reserve
+                        // exactly at it (it may buy no whole base atom); the round after it
+                        // goes on in the next band, at that band's rate.
+                        let (mut dx, dy) = match end.filter(|e| whole > e - y) {
+                            Some(e) => {
+                                l.band_cut = false;
+                                let dx = buy_pool_leg(x, y, k, all, &bounds, f, |_, dy| {
+                                    y as u128 + dy <= e as u128
+                                });
+                                (dx, e - y)
                             }
-                            _ => dy,
+                            None => (all, whole),
                         };
                         if f.has(Fault::MinPoolIgnored) && dx == x - 1 && l.left > dx {
                             // PLANTED: the pool's last atom goes with the leg, for nothing more.
                             dx = x;
                         }
-                        let fee = leg_fee(dy);
+                        let (fee, sur) = pool_fee(dy, rate);
                         spent += dy as u128 + fee as u128;
                         if spent > funds {
                             return no("insufficient funds");
@@ -1404,11 +1445,19 @@ impl Run {
                         if f.has(Fault::FeeToReserve) {
                             m.y = add(m.y, fee)?;
                         } else if !f.has(Fault::FeeNotInPot) {
-                            m.fy = add(m.fy, fee)?;
+                            // PLANTED (SurchargeToFeePot): all of it to the fee pot.
+                            let pot = if f.has(Fault::SurchargeToFeePot) {
+                                0
+                            } else {
+                                sur
+                            };
+                            m.fy = add(m.fy, fee - pot)?;
+                            m.sy = add(m.sy, pot)?;
                         }
                         l.base += dx;
                         l.quote = add(l.quote, dy)?;
                         l.fee = add(l.fee, fee)?;
+                        l.surcharge = add(l.surcharge, sur)?;
                         l.pool_base += dx;
                         if dx > 0 {
                             l.last_level = None;
@@ -1420,15 +1469,25 @@ impl Run {
                         continue;
                     }
                 } else {
-                    let dx = sell_pool_leg(x, y, k, l.left, &bounds, f, |dx, dy| {
+                    let all = sell_pool_leg(x, y, k, l.left, &bounds, f, |dx, dy| {
                         band.sell(x, y, dx, dy)
                     });
-                    l.band_cut = band.bounds()
-                        && dx < sell_pool_leg(x, y, k, l.left, &bounds, f, |_, _| true);
-                    let dy = sell_proceeds(x, y, k, dx, f);
+                    let cut = band.bounds()
+                        && all < sell_pool_leg(x, y, k, l.left, &bounds, f, |_, _| true);
+                    l.band_cut = cut;
                     // A pool leg that would pay nothing is not made (H2, N1).
-                    if dx > 0 && dy > 0 {
-                        let fee = leg_fee(dx);
+                    if all > 0 && sell_proceeds(x, y, k, all, f) > 0 {
+                        // A leg that would pass its band's end stops there, the base reserve
+                        // exactly at it; the round after it goes on in the next band.
+                        let dx = match end.filter(|e| x as u128 + all as u128 > *e as u128) {
+                            Some(e) => {
+                                l.band_cut = false;
+                                e - x
+                            }
+                            None => all,
+                        };
+                        let dy = sell_proceeds(x, y, k, dx, f);
+                        let (fee, sur) = pool_fee(dx, rate);
                         spent += dx as u128 + fee as u128;
                         if spent > funds {
                             return no("insufficient funds");
@@ -1439,15 +1498,20 @@ impl Run {
                         if f.has(Fault::FeeToReserve) {
                             m.x = add(m.x, fee)?;
                         } else if !f.has(Fault::FeeNotInPot) {
-                            m.fx = add(m.fx, fee)?;
+                            let pot = if f.has(Fault::SurchargeToFeePot) {
+                                0
+                            } else {
+                                sur
+                            };
+                            m.fx = add(m.fx, fee - pot)?;
+                            m.sx = add(m.sx, pot)?;
                         }
                         l.base += dx;
                         l.quote = add(l.quote, dy)?;
                         l.fee = add(l.fee, fee)?;
+                        l.surcharge = add(l.surcharge, sur)?;
                         l.pool_base += dx;
-                        if dx > 0 {
-                            l.last_level = None;
-                        }
+                        l.last_level = None;
                         l.pool_quote += dy;
                         l.left -= dx;
                         l.used += f.has(Fault::CountPoolLegs) as u32;
@@ -2169,29 +2233,54 @@ impl Run {
                 .map(|(k, _)| Bound::Price(Price::from_rank(k.2)))
                 .collect();
             let mut made = false;
+            // Stage 2, the surcharge's bands: the conversion's pool leg pays the rate of the
+            // band the pool stands in and ends at that band's end (`edge`); the round after
+            // it goes on in the next band.
+            let (rate, end) = self
+                .schedule2(mk, sell, ppm)
+                .at(if sell { m.x } else { m.y });
+            let fee_at = |d: u64| fee(d, rate as u32, f);
+            let own = |fe: u64| {
+                if rate <= ppm as u64 {
+                    fe
+                } else {
+                    (fe as u128 * ppm as u128 / rate as u128) as u64
+                }
+            };
+            let mut edge = false;
             // The pool leg, and whether the proportion is what bound it.
             let stop;
             if sell {
                 let more = |dx: u64, dy: u64| {
-                    let s = dx as u128 + fee(dx, ppm, f) as u128;
+                    let s = dx as u128 + fee_at(dx) as u128;
                     s <= a as u128
                         && w(a as u128 - s).mul(w(ry - dy as u128))
                             >= w(b as u128 + dy as u128).mul(w(rx + s))
                 };
-                let dx = sell_pool_leg(m.x, m.y, m.k, a, &bounds, f, |dx, dy| {
+                let all = sell_pool_leg(m.x, m.y, m.k, a, &bounds, f, |dx, dy| {
                     more(dx, dy) && band.sell(m.x, m.y, dx, dy)
                 });
+                let dx = match end.filter(|e| m.x as u128 + all as u128 > *e as u128) {
+                    Some(e) => {
+                        edge = true;
+                        e - m.x
+                    }
+                    None => all,
+                };
                 let dy = sell_proceeds(m.x, m.y, m.k, dx, f);
-                stop =
-                    dx >= u64::MAX - m.x || !more(dx + 1, sell_proceeds(m.x, m.y, m.k, dx + 1, f));
+                stop = !edge
+                    && (dx >= u64::MAX - m.x
+                        || !more(dx + 1, sell_proceeds(m.x, m.y, m.k, dx + 1, f)));
+                edge &= dy > 0;
                 if dx > 0 && dy > 0 {
-                    let fe = fee(dx, ppm, f);
+                    let fe = fee_at(dx);
                     a -= dx + fe;
                     b = add(b, dy)?;
                     let m = self.mk(mk);
                     m.x = add(m.x, dx)?;
                     m.y -= dy;
-                    m.fx = add(m.fx, fe)?;
+                    m.fx = add(m.fx, own(fe))?;
+                    m.sx = add(m.sx, fe - own(fe))?;
                     out.sold.base += dx;
                     out.bought.quote += dy;
                     out.fee += fe;
@@ -2202,24 +2291,39 @@ impl Run {
                 }
             } else {
                 let more = |dx: u64, dy: u128| {
-                    let s = dy + fee(dy.min(u64::MAX as u128) as u64, ppm, f) as u128;
+                    let s = dy + fee_at(dy.min(u64::MAX as u128) as u64) as u128;
                     s <= b as u128
                         && w(b as u128 - s).mul(w(rx - dx as u128))
                             >= w(a as u128 + dx as u128).mul(w(ry + s))
                 };
-                let dx = buy_pool_leg(m.x, m.y, m.k, u64::MAX, &bounds, f, |dx, dy| {
+                let all = buy_pool_leg(m.x, m.y, m.k, u64::MAX, &bounds, f, |dx, dy| {
                     more(dx, dy) && band.buy(m.y, dy)
                 });
-                stop = dx + 1 >= m.x || !more(dx + 1, buy_cost(m.x, m.y, m.k, dx + 1, f));
-                if dx > 0 {
-                    let dy = narrow(buy_cost(m.x, m.y, m.k, dx, f))?;
-                    let fe = fee(dy, ppm, f);
+                let cost = buy_cost(m.x, m.y, m.k, all, f);
+                // A leg that would pass the band's end stops there, the quote reserve exactly
+                // at it, as a take's does.
+                let (dx, dy) = match end.filter(|e| all > 0 && cost > (*e - m.y) as u128) {
+                    Some(e) => {
+                        edge = true;
+                        let dx = buy_pool_leg(m.x, m.y, m.k, all, &bounds, f, |_, dy| {
+                            m.y as u128 + dy <= e as u128
+                        });
+                        (dx, (e - m.y) as u128)
+                    }
+                    None => (all, cost),
+                };
+                stop =
+                    !edge && (dx + 1 >= m.x || !more(dx + 1, buy_cost(m.x, m.y, m.k, dx + 1, f)));
+                if dx > 0 || edge {
+                    let dy = narrow(dy)?;
+                    let fe = fee_at(dy);
                     b -= dy + fe;
                     a = add(a, dx)?;
                     let m = self.mk(mk);
                     m.x -= dx;
                     m.y = add(m.y, dy)?;
-                    m.fy = add(m.fy, fe)?;
+                    m.fy = add(m.fy, own(fe))?;
+                    m.sy = add(m.sy, fe - own(fe))?;
                     out.sold.quote += dy;
                     out.bought.base += dx;
                     out.fee += fe;
@@ -2228,6 +2332,9 @@ impl Run {
                     made = true;
                     self.leg2(mk, !sell, was.0, was.1);
                 }
+            }
+            if edge {
+                continue;
             }
             if stop {
                 break;
@@ -2354,8 +2461,9 @@ impl Run {
             }
         };
         let fits = |sh: u64| {
-            part(m.x, sh) + part(fx, sh) + part(earned.0, sh) <= a as u128
-                && part(m.y, sh) + part(fy, sh) + part(earned.1, sh) <= b as u128
+            // The fee pot, the surcharge pot and the interest charged so far: each once.
+            part(m.x, sh) + part(fx, sh) + part(m.sx, sh) + part(earned.0, sh) <= a as u128
+                && part(m.y, sh) + part(fy, sh) + part(m.sy, sh) + part(earned.1, sh) <= b as u128
         };
         let sh = largest(u64::MAX - m.t, fits);
         if sh == 0 || (sh < at_least && !f.has(Fault::EnterAtLeastIgnored)) {
@@ -2367,10 +2475,12 @@ impl Run {
             part(m.y, sh) as u64,
             (part(fy, sh) + part(earned.1, sh)) as u64,
         );
+        // The surcharge pot is paid for as the fee pot is (stage 2, shape G).
+        let (psx, psy) = (part(m.sx, sh) as u64, part(m.sy, sh) as u64);
         out.shares = sh;
         out.paid_in = Pair {
-            base: px + pfx,
-            quote: py + pfy,
+            base: px + pfx + psx,
+            quote: py + pfy + psy,
         };
         out.returned = Pair {
             base: a - out.paid_in.base,
@@ -2382,6 +2492,8 @@ impl Run {
             m.fx = add(m.fx, pfx)?;
             m.y = add(m.y, py)?;
             m.fy = add(m.fy, pfy)?;
+            m.sx = add(m.sx, psx)?;
+            m.sy = add(m.sy, psy)?;
             m.t += sh;
             if !f.has(Fault::ProductNotSetAtEntry) {
                 // The kept product is set again from the reserves as they
@@ -2418,16 +2530,18 @@ impl Run {
         let nets = [
             (
                 m.base,
-                after.x as i128 + after.fx as i128
+                after.x as i128 + after.fx as i128 + after.sx as i128
                     - before.x as i128
                     - before.fx as i128
+                    - before.sx as i128
                     - delivered.base as i128,
             ),
             (
                 m.quote,
-                after.y as i128 + after.fy as i128
+                after.y as i128 + after.fy as i128 + after.sy as i128
                     - before.y as i128
                     - before.fy as i128
+                    - before.sy as i128
                     - delivered.quote as i128,
             ),
         ];
@@ -2589,7 +2703,14 @@ impl Run {
         if (m.x - ox < MIN_RESERVE || m.y - oy < MIN_RESERVE) && !f.has(Fault::ExitMinIgnored) {
             return no("pool too small");
         }
-        let (gx, gy) = (add(ox, ofx)?, add(oy, ofy)?);
+        // The surcharge pot's part, as the fee pot's (stage 2, shape G).
+        // PLANTED (SurchargePotLeftOut): a leaver gets nothing of it.
+        let (osx, osy) = if f.has(Fault::PotLeftOut) || f.has(Fault::SurchargePotLeftOut) {
+            (0, 0)
+        } else {
+            (part(m.sx), part(m.sy))
+        };
+        let (gx, gy) = (add(add(ox, ofx)?, osx)?, add(add(oy, ofy)?, osy)?);
         if gx < at_least.base || gy < at_least.quote {
             return no("too little");
         }
@@ -2599,6 +2720,8 @@ impl Run {
             m.y -= oy;
             m.fx -= ofx;
             m.fy -= ofy;
+            m.sx -= osx;
+            m.sy -= osy;
             m.t -= shares;
             if !f.has(Fault::ProductNotSetAtExit) {
                 m.k = m.x as u128 * m.y as u128;
