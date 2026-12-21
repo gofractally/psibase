@@ -19,6 +19,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { namesOf, pooled } from "./pooled.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 /** A place of this machine: told, there, or the walk ends saying which is missing. */
@@ -701,7 +702,11 @@ async function stage1(context, narrow, scheme, tag) {
     await w.type("#x-amt", "99999");
     await w.sheetOff("More than your shares");
     await w.type("#x-amt", "1");
-    ok(/BTC \+ .* USD/.test(await w.text("#x-out")), "the exit does not say what comes out");
+    // (what comes out of both tokens, each called what the strip calls it in this market: the reading the walk on a
+    // node makes of the same line, pooled.mjs)
+    const called = await page.locator("#pair .tok").evaluateAll(namesOf);
+    ok(called.join("/") === "BTC/USD", `the strip calls the market's two tokens "${called.join('" and "')}", not BTC and USD`);
+    ok(pooled(await w.text("#x-out"), called) !== null, `the exit does not say what comes out of both tokens, each by its name in this market: "${await w.text("#x-out")}"`);
     ok(await oneLineEach("#x-out"), "the exit: an amount and its token stand on two lines");
     await w.press("#ok");
     await w.toast("Exited pool");
@@ -713,7 +718,7 @@ async function stage1(context, narrow, scheme, tag) {
         // (What the cells say, whatever their lines: where the table is short of room a figure may stand over its token,
         // and the engines differ in what they call the space the line broke at.)
         const cells = (await page.locator(`#hlines tr[data-what="${what}"]`).first().locator("td").allTextContents()).map((t) => t.replace(/\s+/g, " ").trim());
-        ok(cells[1] === word && /^[\d,.]+ BTC \+ [\d,.]+ USD$/.test(cells[3]), `the history's ${word} line says "${cells[1]}", "${cells[3]}"`);
+        ok(cells[1] === word && pooled(cells[3], called) !== null, `the history's ${word} line says "${cells[1]}", "${cells[3]}"`);
     }
     await w.atab("pool");
     // BTC/USD's shares have a market: they can be sold now

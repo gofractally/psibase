@@ -24,7 +24,7 @@
 // level as a figure, profit and loss, Max, the Stop tab and stops of a position, "Borrowed for this order".
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
-import type { Balance, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Order, OrderExtra, OrderInput, OrderKind, Owes, Pair as Two, Position, Price, Quantity, Ratio, Receipt, Side, Stop, StopKind, TokenId, TokenInfo } from "../hooks";
+import type { Balance, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Order, OrderExtra, OrderInput, OrderKind, Owes, Pair as Two, Position, Price, Quantity, Ratio, Receipt, Side, Stop, StopKind, Time, TokenId, TokenInfo } from "../hooks";
 import { unreadSaid } from "../lib/failure";
 import { first } from "../lib/history";
 import { about, amount as exact, clean, fieldText, fixed, parseAmount, pct, shortStamp, stamp, typedStamp, units } from "../lib/num";
@@ -548,6 +548,13 @@ export function MarginForm(props: {
                         {does?.at_after && <div id="r-liq"><span>Liq. price</span><b id="mliq">≈ {px.text(px.ratio(does.at_after))}</b></div>}
                         {type === "limit" && q && q.base > 0n && <div id="r-fills"><span>Fills to</span><b id="fills">{px.text(typedPrice)}</b></div>}
                         {type === "limit" && parsed && (!q || q.rests > 0n || amount === 0n) && <div id="r-rests"><span>Rests at</span><b id="rests" className="rest">{px.rests(parsed.shown)}</b></div>}
+                        {/* (an order the market fills only in part, the rest neither waiting nor borrowed: how much of it trades and how much comes back, the quote's own two figures) */}
+                        {q && q.base > 0n && q.returned > 0n && (
+                            <>
+                                <div id="r-part"><span id="l-part">{buy ? "Buys" : "Sells"}</span><b id="part">{px.base(q.base)} <Tok t={market.base} m={market} /></b></div>
+                                <div id="r-returned"><span id="l-returned">Returned</span><b id="returned">{px.base(q.returned)} <Tok t={market.base} m={market} /></b></div>
+                            </>
+                        )}
                         {type === "market" && <div id="r-avg"><span>Avg. price</span><b id="avg">{q && q.base > 0n ? px.text(px.ratio(q)) : "—"}</b></div>}
                         <div id="r-est"><span id="l-est">{buy ? "You pay" : "You get"}</span><b id="est">{amount && q && sum > 0n ? <>{type === "market" ? "≈ " : ""}{px.quote(sum, px.qp)} <Tok t={market.quote} m={market} /></> : "—"}</b></div>
                         <FeeLines q={q} rate={market.fee_ppm} write={charged} />
@@ -574,9 +581,15 @@ export function MarginForm(props: {
 // ------------------------------------------------------------- positions
 const BoxIcon = () => <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2"><rect x="8" y="12" width="32" height="26" rx="3" /><path d="M8 20h32M19 27h10" /></svg>; // prettier-ignore
 
+/**
+ * THE OPEN POSITIONS: the markets in which the person owes. A margin account that holds collateral and owes nothing is
+ * no position: its collateral is shown where the page shows collateral (the margin form's head, the Balances tab).
+ * The Positions pane lists these, and the tab's count is of these: one list, asked here by both.
+ */
+export const openPositions = (positions: Position[]) => positions.filter((p) => p.owes);
 /** A row for each market in which the person owes: what the position is, how it stands, and what can be done about it. */
 export function MarginPositions(props: { positions: Position[]; orders: Order[]; extras: OrderExtra[]; stops: Stop[]; open: (sheet: MarginSheet) => void }) {
-    const owing = props.positions.filter((p) => p.owes);
+    const owing = openPositions(props.positions);
     if (!owing.length) return <div className="empty" id="nopos"><BoxIcon />No open position</div>;
     return <div id="positions">{owing.map((p) => <PositionRow key={p.market} {...props} position={p} />)}</div>; // prettier-ignore
 }
@@ -654,7 +667,7 @@ export function MarginSheets({ sheet, close, balances }: { sheet: MarginSheet | 
  * its button is off and the reason stands in the sheet's message line (`why`); what a press was answered with stands
  * there before it, until something in the sheet is changed.
  */
-function Frame(props: { title: ReactNode; ok: string; done: string; why?: Answered | null; disabled?: boolean; close: () => void; send: () => Promise<Receipt> | null; children: ReactNode }) {
+function Frame(props: { title: ReactNode; ok: string; /** What is said of a press that was applied (a function: worked out at the receipt). */ done: string | (() => string); why?: Answered | null; disabled?: boolean; close: () => void; send: () => Promise<Receipt> | null; children: ReactNode }) {
     const page = usePage();
     const ref = useRef<HTMLDialogElement>(null);
     const [msg, setMsg] = useState<Answered>("");
@@ -696,41 +709,121 @@ const Seg = <T extends string | number>({ id, items, value, set }: { id: string;
     </div>
 ); // prettier-ignore
 
-/** CLOSE: the position is sold (a long) or bought back (a short) at market; what of it repays the loan, and what is owed after, as the plugin quotes the order. */
+/** What an order is given to land in, seconds: its amount is fixed at the press, and the wallet may ask the person first. */
+const LANDS = 600;
+/**
+ * WHAT A SHORT'S CLOSE BUYS OVER WHAT THE READING SAYS IS OWED. What is owed is as of the reading (`as_of`), and
+ * interest runs on until the order lands; a loan is paid whole only by at least what is owed THEN. So the whole is
+ * bought with the interest that can be charged before it lands: by the plugin's own figure of a day's interest, for
+ * the reading's age (in whole spans of `LANDS`, so that the order stands still between a reading and a press) and
+ * one span more, and one atom. What that is over what is owed stays in the account, the person's own.
+ */
+const interestUntilLanded = (owes: Owes, now: Time): Quantity => {
+    const span = (Math.ceil(Math.max(0, now - owes.as_of) / LANDS) + 1) * LANDS;
+    return (owes.interest_day * BigInt(span) + 86_399n) / 86_400n + 1n;
+};
+/**
+ * "POSITION CLOSED" IS SAID OF A READING, never of what an order was expected to do: of the first reading of the
+ * account that comes after the press, where it says nothing is owed in the market. With the receipt where that
+ * reading has come by then; after it where it comes later (the sheet is gone by then, and this still hears that one
+ * reading). A reading that says a loan stands is the Positions pane's to show: nothing is said of it here.
+ */
+function useClosed(id: MarketId) {
+    const page = usePage();
+    const heard = useRef({ n: 0, clear: false, pressed: 0, waits: false });
+    useEffect(() => {
+        const h = heard.current;
+        if (!page.user) return;
+        let gone = false, stop: (() => void) | null = null; // prettier-ignore
+        stop = page.hooks.positions(id)((list) => {
+            const account = list.find((p) => p.market === id);
+            h.n++;
+            h.clear = !!account && !account.owes;
+            if (!h.waits) return;
+            h.waits = false;
+            if (h.clear) page.toast("Position closed");
+            if (gone) stop?.();
+        });
+        return () => {
+            gone = true;
+            if (!h.waits) stop?.();
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [id, page.user]);
+    return {
+        /** At the press: readings from here on are news of it. */
+        pressed: () => void (heard.current.pressed = heard.current.n),
+        /** At the receipt: "Position closed" where a reading since the press says so; else `did`, what the order did. */
+        said: (did: string) => {
+            const h = heard.current;
+            if (h.n > h.pressed) return h.clear ? "Position closed" : did;
+            h.waits = true;
+            return did;
+        },
+    };
+}
+
+/** CLOSE: the position is sold (a long) or bought back (a short) at market; what of it repays the loan, and what is left after, as the plugin quotes the order. */
 function CloseSheet({ market: id, close }: { market: MarketId; close: () => void }) {
     const page = usePage(), { hooks, settings, features } = page, { m, held, owes, needed } = useAccount(id); // prettier-ignore
     const book = useLive(`mg-cbook:${id}`, () => hooks.book(id)) ?? [];
     const [of, setOf] = useState(100);
+    const closed = useClosed(id);
     const px = m ? prices(m) : null;
     const long = !!m && owes?.token === m.quote.id, side: Side = long ? "SELL" : "BUY"; // prettier-ignore
-    // (the order's size: a long sells what the account holds of the base token, its fee paid in it too; a short buys back what it owes)
-    const all = long ? held.base : (owes?.amount ?? 0n);
-    const amount = !m ? 0n : long ? (all * BigInt(of) * 1_000_000n) / (100n * BigInt(1_000_000 + 2 * m.fee_ppm)) : (all * BigInt(of) + 99n) / 100n;
+    // THE ORDER'S SIZE.
+    // A LONG sells what the account holds of the base token. The sale's fee is handed over with it, out of the same
+    // account, and is the market's part of what is handed over (the service's rule): what is sold is the rest. A part
+    // is that part of what is held, the fee in it.
+    // A SHORT buys back what it owes: a part, that part of the reading; the whole, what is owed when the order lands.
+    const sized = (now: Time): Quantity =>
+        !m || !owes ? 0n
+        : long ? (held.base * BigInt(of) * BigInt(1_000_000 - m.fee_ppm)) / 100_000_000n
+        : of === 100 ? owes.amount + interestUntilLanded(owes, now)
+        : (owes.amount * BigInt(of) + 99n) / 100n; // prettier-ignore
+    const first = sized(hooks.now());
     const best = book.find((l) => l.side === (long ? "BUY" : "SELL"))?.price, ref = px ? (best ? px.num(best) : px.last) : 0; // prettier-ignore
     const worstText = px && ref ? String(+(ref * (long ? 1 - settings.tolerance / 1e6 : 1 + settings.tolerance / 1e6)).toFixed(Math.max(px.decimals, 2))) : "";
     const worst = useLive(`mg-cw:${id}:${side}:${worstText}`, worstText ? () => hooks.parse_price(id, side, worstText) : null);
-    const order: OrderInput | null = worst && amount > 0n ? { market: id, mode: "MARGIN", side, amount, limit: worst.limit, kind: "STANDARD", expires: null, auto: false } : null;
-    const q = useLive(`mg-cq:${key(order)}`, order ? () => hooks.quote(order, 0n) : null);
+    const orderOf = (amount: Quantity): OrderInput | null => (worst && amount > 0n ? { market: id, mode: "MARGIN", side, amount, limit: worst.limit, kind: "STANDARD", expires: null, auto: false } : null);
+    // THE PLUGIN'S QUOTE IS THE JUDGE of a sale: where it says the order would take more than the account holds (a fee
+    // rounded up at more than one price, a charge over the fee), the order is of that much less, and quoted again.
+    const asked = orderOf(first);
+    const q1 = useLive(`mg-cq:${key(asked)}`, asked ? () => hooks.quote(asked, 0n) : null);
+    const over = long && q1 && q1.at_most > held.base ? q1.at_most - held.base : 0n;
+    const order = over > 0n ? orderOf(first - over) : asked;
+    const q2 = useLive(`mg-cq:${key(order)}`, over > 0n && order ? () => hooks.quote(order, 0n) : null);
+    const q = over > 0n ? q2 : q1;
     // (a reading that could not be had, as a failure is said, with what failed it behind Details: the page's sheets' rule)
     const unread = useUnread(`mg-cq:${id}:${side}`, q);
     const refusal = useRefusal(m, m?.base);
+    const [, again] = useState(0);
     if (!m || !px || !owes) return null;
     const b = <Tok t={m.base} m={m} />, qn = <Tok t={m.quote} m={m} />, t = tokenOf(m, owes.token); // prettier-ignore
     const does = q && q.base > 0n ? q.margin : null;
     const clear = !!does && does.owes_after === 0n;
     const why = unread ?? (q && (q.refused || q.base === 0n) ? (refusal(q.refused ?? "nothing done", q.refusal)?.says ?? words("nothing done")) : null);
+    /** What the order did, as the forms say it; of a part, that the position is less. */
+    const did = of === 100 && q ? `${long ? "Sold" : "Bought"} ${px.base(q.base)} ${tokenLabel(m.base, page.markets, m)}` : "Position reduced";
+    const send = () => {
+        if (!order) return null;
+        // (the sheet stood open while the reading aged a span: the order is sized anew, and the sheet's figures with it, before anything is sent)
+        if (sized(hooks.now()) !== first) return again((n) => n + 1), null;
+        closed.pressed();
+        return hooks.take(id, side, order.amount, order.limit, 0n, "MARGIN");
+    };
     return (
-        <Frame title={<>Close <Pair m={m} /> {long ? "long" : "short"}</>} ok={of === 100 ? "Close position" : `Close ${of}%`} done={of === 100 ? "Position closed" : "Position reduced"} why={why} disabled={!does} close={close}
-            send={() => (order ? hooks.take(id, side, order.amount, order.limit, 0n, "MARGIN") : null)}>
+        <Frame title={<>Close <Pair m={m} /> {long ? "long" : "short"}</>} ok={of === 100 ? "Close position" : `Close ${of}%`} done={() => closed.said(did)} why={why} disabled={!does} close={close} send={send}>
             <Seg id="c-part" items={[[25, "25%"], [50, "50%"], [75, "75%"], [100, "All"]]} value={of} set={setOf} />
             <div className="sum">
-                <div><span>{long ? "Sells" : "Buys"}</span><b id="c-amount">{q && q.base > 0n ? px.base(q.base) : px.base(amount)} {b}</b></div>
+                <div><span>{long ? "Sells" : "Buys"}</span><b id="c-amount">{q && q.base > 0n ? px.base(q.base) : px.base(order?.amount ?? first)} {b}</b></div>
                 <div><span>{long ? "For" : "Pays"}</span><b id="c-for">{q && q.base > 0n ? <>≈ {px.quote(long ? q.quote : q.at_most, 2)} {qn}</> : "—"}</b></div>
                 <div><span>Avg. price</span><b id="c-avg">{q && q.base > 0n ? px.text(px.ratio(q)) : "—"}</b></div>
                 <FeeLines q={q} rate={m.fee_ppm} write={(atoms) => <>{long ? px.base(atoms) : px.quote(atoms)} {long ? b : qn}</>} at="c-" dash />
                 <div><span>Repays</span><b id="c-repays">{does ? <>≈ {read(does.repays, t, long ? 2 : 0)} <Tok t={t} m={m} /></> : "—"}</b></div>
+                {/* (what is left in the account once the loan is paid: the quote token, and what of the base token the order leaves there) */}
                 {does && (clear
-                    ? <div><span>Comes back</span><b id="c-back">≈ {read(does.held_after.quote, m.quote, 2)} {qn}</b></div>
+                    ? <div><span>Comes back</span><b id="c-back"><Of>≈ {read(does.held_after.quote, m.quote, 2)} {qn}</Of>{does.held_after.base > 0n && <> · <Of>{px.base(does.held_after.base)} {b}</Of></>}</b></div>
                     : <div><span>Owed after</span><b id="c-owed">≈ {read(does.owes_after, t)} <Tok t={t} m={m} /></b></div>)}
                 {does && !clear && features.margin_level && does.level_after != null && <div><span>Margin level after</span><LevelBar ppm={does.level_after} needed={needed} standing={does.holds_after ? "ok" : "under"} id="c-after" /></div>}
             </div>

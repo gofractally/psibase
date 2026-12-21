@@ -18,6 +18,10 @@
 //   - the strip is the same one row in Margin as in Spot;
 //   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
 //     is open, each form leads to the other, and a market whose margin is not open offers no switch;
+//   - the Positions tab's count is of what its pane lists (collateral with nothing owed is no position);
+//   - Close, All: a long's sale and its fee are all the account holds; a short buys what is owed with the interest
+//     until it lands; "Position closed" with nothing owed after, and what is left is what the sheet said;
+//   - a market order the market fills only in part says how much trades and how much comes back, before the press;
 //   - the History table is no wider than its pane, with long token names; and History, the selected tab of the
 //     account pane, is whole within its row of tabs (narrow: the row has moved to bring it there);
 //   - two markets of the same two tokens: the Positions row names its market with its fee, within the window;
@@ -408,6 +412,104 @@ for (const engine of ENGINES) {
             const side = await other.evaluate(() => new Promise((done) => globalThis.exMock.margin_market(2)((v) => done(v ? v.open : null))));
             ok(side === false && (await mode(other)) !== "margin" && (await other.locator("#modes").count()) === 0, "a market whose margin is not open offers Spot / Margin", { open: side, switches: await other.locator("#modes").count() });
             await other.close();
+        }
+
+        // ---- THE POSITIONS TAB'S COUNT IS OF WHAT ITS PANE LISTS: collateral held with nothing owed is no position (no
+        // count; the pane says there is none); a loan is one, and its row is there.
+        for (const [state, query, want] of [["collateral and nothing owed", "margin=none", { count: null, rows: 0, none: true }], ["a loan", "margin=long", { count: "1", rows: 1, none: false }]]) {
+            const page = await context.newPage();
+            await page.goto(`file://${FILE}?tick=off&${query}&atab=positions${narrow ? "&tab=account" : ""}`);
+            await page.waitForSelector("#nopos, #positions .pm");
+            const tab = await page.evaluate(() => ({ count: document.querySelector("#n-pos")?.textContent ?? null, rows: document.querySelectorAll("#positions .pm").length, none: !!document.querySelector("#nopos") }));
+            ok(JSON.stringify(tab) === JSON.stringify(want), `the Positions tab's count is not of what its pane lists: ${state}`, tab);
+            await page.close();
+        }
+
+        // ---- CLOSE. All, of a long: the sale and its fee are all the account holds of the base token (no more than a
+        // fee's rounding is left); the press is answered "Position closed", and the account then owes nothing, holds
+        // what the sheet said comes back, and the Positions pane has no row. All, of a short: what is bought is over
+        // what is owed by the interest until it lands and by no more; what is left over is what the sheet said. A
+        // part: "Position reduced", and the row stays. (The mock applies a press at once and charges no interest
+        // between: a close that leaves a loan is held by the page's tests, over a service that does.)
+        {
+            const account = (page) =>
+                page.evaluate(() => {
+                    let seen = null;
+                    globalThis.exMock.positions(1)((v) => (seen = v.find((p) => p.market === 1) ?? null))();
+                    return seen && { base: String(seen.held.base), quote: String(seen.held.quote), owes: seen.owes ? String(seen.owes.amount) : null, day: seen.owes ? String(seen.owes.interest_day) : null };
+                });
+            const places = (page) => page.evaluate(() => new Promise((done) => globalThis.exMock.markets(100, null)((v) => done(v.filter((m) => m.id === 1).map((m) => [m.base.precision, m.quote.precision])[0]))));
+            const atoms = (text, n) => { const [whole, part = ""] = (text ?? "").replace(/[^\d.]/g, "").split("."); return BigInt(whole + part.padEnd(n, "0").slice(0, n)); }; // prettier-ignore
+            /** A press of what a person can see (scrolled to first, as a person would), with no wait of a fixed time. */
+            const hit = async (page, selector) => {
+                await page.locator(selector).scrollIntoViewIfNeeded();
+                const it = await seen(page, selector);
+                ok(it.there && it.under <= 0 && it.top >= 0 && it.onTop, `${selector} is pressed but is not in view`, it);
+                await page.click(selector);
+            };
+            const sheet = async (query, part) => {
+                const page = await context.newPage();
+                page.on("pageerror", (e) => ok(false, `a page error at ${query}`, e.message));
+                await page.goto(`file://${FILE}?tick=off&${query}&atab=positions${narrow ? "&tab=account" : ""}`);
+                await page.waitForSelector("#positions [data-close]");
+                const before = await account(page);
+                await hit(page, "#positions [data-close]");
+                if (part) await hit(page, `#dlg #c-part [data-v="${part}"]`);
+                await page.waitForFunction(() => document.querySelector("#dlg #ok") && !document.querySelector("#dlg #ok").disabled && document.querySelector("#c-avg").textContent !== "—");
+                const [bp, qp] = await places(page);
+                const said = await page.evaluate(() => Object.fromEntries(["c-amount", "c-fee", "c-repays", "c-back"].map((id) => [id, [...(document.querySelector("#" + id)?.querySelectorAll(".of") ?? [])].map((o) => o.textContent)])));
+                const figure = await page.evaluate(() => Object.fromEntries(["c-amount", "c-fee"].map((id) => [id, document.querySelector("#" + id)?.firstChild?.textContent ?? ""])));
+                return { page, before, bp, qp, said, amount: atoms(figure["c-amount"], bp), fee: figure["c-fee"] };
+            };
+            const done = async (page) => {
+                await hit(page, "#dlg #ok");
+                await page.waitForSelector("#toast");
+                await page.waitForFunction(() => !document.querySelector("#dlg"));
+                return { toast: await page.textContent("#toast"), after: await account(page), rows: await page.locator("#positions .pm").count(), none: await page.locator("#nopos").count(), count: await page.locator("#n-pos").count() };
+            };
+            // A LONG, ALL
+            let at = await sheet("margin=long");
+            const held = BigInt(at.before.base), fee = atoms(at.fee, at.bp), left = held - at.amount - fee; // prettier-ignore
+            ok(at.amount > 0n && fee > 0n && left >= 0n && left <= 4n, "Close, All, of a long: the sale and its fee are not all the account holds of the base token", { held: String(held), sells: String(at.amount), fee: String(fee), left: String(left) });
+            let end = await done(at.page);
+            ok(end.toast === "Position closed" && end.after && end.after.owes === null && BigInt(end.after.base) === left && end.rows === 0 && end.none === 1 && end.count === 0, "Close, All, of a long: a loan or more of the base token than a fee's rounding stands after it, or the page does not say it is closed", { ...end, left: String(left) });
+            const back = atoms(at.said["c-back"][0], at.qp), got = BigInt(end.after?.quote ?? 0); // prettier-ignore
+            ok(at.said["c-back"].length === (left > 0n ? 2 : 1) && got - back <= 10n ** BigInt(at.qp - 2) && back - got <= 10n ** BigInt(at.qp - 2), "Close, All, of a long: what the sheet said comes back is not what the account then holds", { said: at.said["c-back"], holds: end.after });
+            await at.page.close();
+            // A SHORT, ALL
+            at = await sheet("margin=short");
+            const owed = BigInt(at.before.owes), day = BigInt(at.before.day), over = at.amount - owed; // prettier-ignore
+            ok(over >= 1n && over <= (day * 1200n) / 86400n + 2n, "Close, All, of a short: what is bought is not what is owed with the interest until it lands, or is more than that", { owed: String(owed), buys: String(at.amount), day: String(day) });
+            end = await done(at.page);
+            ok(end.toast === "Position closed" && end.after && end.after.owes === null && BigInt(end.after.base) === over && end.rows === 0 && end.none === 1, "Close, All, of a short: a loan stands after it, or what is left over is not what was bought over the loan, or the page does not say it is closed", { ...end, over: String(over) });
+            ok(at.said["c-back"].length === 2 && atoms(at.said["c-back"][1], at.bp) === over, "Close, All, of a short: the sheet does not say what is left over of the base token", at.said["c-back"]);
+            await at.page.close();
+            // A PART
+            at = await sheet("margin=long", 50);
+            end = await done(at.page);
+            ok(end.toast === "Position reduced" && end.after && end.after.owes !== null && end.rows === 1 && end.count === 1, "Close 50%: the page does not say the position is reduced, or its row is gone", end);
+            await at.page.close();
+        }
+
+        // ---- A MARKET ORDER THE MARKET FILLS ONLY IN PART says before the press how much of it trades and how much
+        // comes back: the two figures make the amount typed, and stand over the trade's price. An order filled whole
+        // has neither line.
+        for (const [side, word, query, typed] of [["BUY", "Buys", "margin=small&type=market&side=buy&amount=5", 5], ["SELL", "Sells", "margin=long&type=market&side=sell&amount=5", 5], ["BUY", null, "margin=small&type=market&side=buy&amount=0.5", 0.5]]) {
+            const page = await open(query);
+            await page.waitForFunction(() => document.querySelector("#est") && document.querySelector("#est").textContent !== "—");
+            const lines = await page.evaluate(() => {
+                const figure = (id) => { const e = document.querySelector(id); return e ? Number(e.firstChild.textContent.replaceAll(",", "")) : null; }; // prettier-ignore
+                return { ids: [...document.querySelectorAll("#mlines > div")].map((d) => d.id), word: document.querySelector("#l-part")?.textContent ?? null, back: document.querySelector("#l-returned")?.textContent ?? null, trades: figure("#part"), returned: figure("#returned"), tokens: [...document.querySelectorAll("#part .tok, #returned .tok")].map((t) => t.textContent) };
+            });
+            const at = (id) => lines.ids.indexOf(id);
+            const twice = await page.evaluate(() => [...document.querySelectorAll("[id]")].map((e) => e.id).filter((id, i, all) => all.indexOf(id) !== i));
+            ok(twice.length === 0, `a ${side}: an id stands twice on the page with the form's lines`, twice);
+            if (word) {
+                ok(lines.word === word && lines.back === "Returned" && lines.trades > 0 && lines.returned > 0 && Math.abs(lines.trades + lines.returned - typed) < 1e-9, `a ${side} the market fills in part does not say how much trades and how much comes back, the two making the amount typed`, lines);
+                ok(at("r-part") >= 0 && at("r-returned") === at("r-part") + 1 && at("r-avg") === at("r-returned") + 1, `a ${side} filled in part: the two lines do not stand together over the trade's price`, lines.ids);
+                ok(lines.tokens.length === 2 && lines.tokens.every((t) => t === "BTC"), `a ${side} filled in part: the two figures are not in the market's base token`, lines.tokens);
+            } else ok(at("r-part") < 0 && at("r-returned") < 0 && at("r-avg") >= 0, `a ${side} the market fills whole has a line of what comes back`, lines.ids);
+            await page.close();
         }
 
         // ---- the History table is no wider than its pane, with long token names
