@@ -81,6 +81,8 @@ export default defineConfig({
             { find: "#hooks", replacement: path.resolve(appDirectory, "src/hooks-mock.ts") },
             // (ONE FILE: what the page on a network fetches when it is first opened is in the one script here)
             { find: "#parts", replacement: path.resolve(appDirectory, "src/parts-mock.ts") },
+            // (the claims' sources, for `?review=1`: in the mock alone)
+            { find: "#sources", replacement: path.resolve(appDirectory, "src/docs/sources.ts") },
         ],
     },
     esbuild: { jsx: "automatic" },

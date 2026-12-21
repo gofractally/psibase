@@ -1,0 +1,110 @@
+/* THE DRAWINGS (docs/kit.tsx), on the landing page and in the docs. The exchange's own palette and type (ex.css).
+   WHOSE MONEY IT IS has three colours of its own, the page's where it has one: yours (the page's green), the pool's
+   (the page's violet), borrowed (amber, hatched). The three are told apart by every pair of them in both schemes,
+   also by people who do not see red or green (checked with the charts' validator); what the exchange holds and what
+   is another trader's are greys. No meaning is said by colour alone: the words are in the box. */
+:root{--d-you:#008f7a;--d-pool:#7a4fd0;--d-owed:#c08400}
+@media (prefers-color-scheme:dark){
+  :root:not([data-scheme=light]){--d-you:#1fa6a6;--d-pool:#9478f0;--d-owed:#c4932a}
+}
+:root[data-scheme=dark]{--d-you:#1fa6a6;--d-pool:#9478f0;--d-owed:#c4932a}
+
+.figdefs{position:absolute}
+#fig-hatch line{stroke:var(--d-owed);stroke-width:2}
+#fig-hatch-ink line{stroke:var(--ink);stroke-width:1.5}
+.fig{margin:18px 0;padding:0}
+.fig>svg{display:block;width:100%;max-width:460px;height:auto;margin:0 auto;overflow:visible}
+.fig.wide>svg{max-width:560px}
+.fig text{font:600 12px/1 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;fill:var(--ink)}
+.fig text.s{font-weight:400;font-size:11px;fill:var(--ink2)}
+.fig text.strong{font-size:12.5px;font-weight:650}
+.fig text.num{font-variant-numeric:tabular-nums}
+.fig figcaption{max-width:560px;margin:10px auto 0;color:var(--ink2);font-size:13px;line-height:1.45}
+.fig figcaption b{color:var(--ink);font-weight:650}
+/* whose it is */
+.fig .box{fill:var(--panel);stroke:var(--line);stroke-width:1}
+.fig .side{fill:var(--ink3)}
+.fig .who-you .box{fill:color-mix(in srgb,var(--d-you) 11%,var(--panel));stroke:color-mix(in srgb,var(--d-you) 45%,var(--panel))}
+.fig .who-you .side,.fig .chip.who-you{fill:var(--d-you)}
+.fig .who-pool .box{fill:color-mix(in srgb,var(--d-pool) 11%,var(--panel));stroke:color-mix(in srgb,var(--d-pool) 45%,var(--panel))}
+.fig .who-pool .side{fill:var(--d-pool)}
+.fig .who-owed .box{fill:color-mix(in srgb,var(--d-owed) 9%,var(--panel));stroke:color-mix(in srgb,var(--d-owed) 55%,var(--panel))}
+.fig .who-owed .side{fill:var(--d-owed)}
+.fig .who-owed .hatch{fill:url(#fig-hatch);opacity:.16;stroke:none}
+.fig .who-held .box{fill:var(--chip);stroke:var(--line)}
+.fig .who-held .side{fill:var(--ink2)}
+.fig .who-other .box{fill:var(--panel);stroke:var(--line)}
+.fig .who-other .side,.fig .chip.who-other{fill:var(--ink3)}
+.fig .chip.who-other{opacity:.45}
+.fig .can rect{fill:var(--panel);stroke:var(--line);stroke-width:1}
+.fig .can text{font-size:10px;font-weight:600;fill:var(--ink2)}
+.fig .frame{fill:none;stroke:var(--line);stroke-width:1}
+.fig .rulerow{stroke:var(--ink3);stroke-width:1.5;stroke-linecap:round;fill:none;opacity:.6}
+/* a movement */
+.fig .flow line,.fig .trunk{stroke:var(--ink2);stroke-width:1.5;fill:none;stroke-linecap:round}
+.fig .flow polygon{fill:var(--ink2)}
+.fig .flow.faint line{stroke:var(--ink3)} .fig .flow.faint polygon{fill:var(--ink3)}
+.fig .flow.who-you line{stroke:var(--d-you)} .fig .flow.who-you polygon{fill:var(--d-you)}
+.fig .flow.who-pool line{stroke:var(--d-pool)} .fig .flow.who-pool polygon{fill:var(--d-pool)}
+.fig .flow.who-owed line{stroke:var(--d-owed)} .fig .flow.who-owed polygon{fill:var(--d-owed)}
+.fig .step circle{fill:var(--ink);stroke:var(--panel);stroke-width:2}
+.fig .step text{fill:var(--panel);font-size:10.5px;font-weight:700}
+/* the key */
+.fig .figkey{display:flex;flex-wrap:wrap;justify-content:center;gap:6px 16px;max-width:560px;margin:10px auto 0;padding:0;list-style:none;font-size:12.5px;color:var(--ink2)}
+.fig .figkey li{display:inline-flex;align-items:center;gap:6px}
+.fig .figkey svg{width:18px;height:12px;flex:none}
+/* a chart */
+.fig .plot .hit{fill:transparent}
+.fig .tick line{stroke:var(--line2);stroke-width:1}
+.fig .tick text,.fig .xt{font-weight:400;font-size:10.5px;fill:var(--ink3);font-variant-numeric:tabular-nums}
+.fig .ln{fill:none;stroke:var(--ink);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.fig .who-pool .ln{stroke:var(--d-pool)} .fig .who-you .ln{stroke:var(--d-you)} .fig .who-owed .ln{stroke:var(--d-owed)}
+.fig .rule line{stroke:var(--ink3);stroke-width:1}
+.fig .rule text{font-weight:600;font-size:10.5px;fill:var(--ink2);paint-order:stroke;stroke:var(--panel);stroke-width:3px}
+.fig .zone rect{fill:url(#fig-hatch-ink);opacity:.16}
+.fig .zone text{font-size:10.5px;fill:var(--ink2);paint-order:stroke;stroke:var(--panel);stroke-width:3px}
+.fig .mark circle{fill:var(--ink);stroke:var(--panel);stroke-width:2}
+.fig .mark text{font-size:10.5px;paint-order:stroke;stroke:var(--panel);stroke-width:3px}
+/* stretches of a scale: where a part is sold (hatched in ink, and said in words), where nothing leaves, where all is free */
+.fig .zone-sale{fill:var(--chip);stroke:var(--ink2);stroke-width:1}
+.fig .hatched{fill:url(#fig-hatch-ink);opacity:.3;stroke:none}
+.fig .zone-lock{fill:var(--chip);stroke:var(--line);stroke-width:1}
+.fig .zone-free{fill:color-mix(in srgb,var(--d-you) 11%,var(--panel));stroke:color-mix(in srgb,var(--d-you) 45%,var(--panel));stroke-width:1}
+.fig .mk{stroke:var(--ink);stroke-width:1.5;fill:none;stroke-linecap:round}
+.fig .at line{stroke:var(--ink3);stroke-width:1}
+.fig .at circle{fill:var(--panel);stroke:var(--ink);stroke-width:2}
+.fig .reader{display:flex;flex-direction:column;gap:2px;max-width:560px;margin:6px auto 0}
+.fig .reader input{width:100%;height:44px;margin:0;accent-color:var(--accent)}
+.fig .reader output{display:block;min-height:2.9em;color:var(--ink);font-size:13px;line-height:1.45;font-variant-numeric:tabular-nums}
+.figtable{max-width:560px;margin:4px auto 0;font-size:13px}
+.figtable summary{display:inline-flex;align-items:center;min-height:44px;color:var(--accent);font-weight:600;cursor:pointer}
+.figtable .scroll,#review .scroll{max-width:100%;overflow-x:auto}
+.figtable table,table.plain{border-collapse:collapse;width:100%;font-size:13px}
+/* (the page's own tables keep their heads in view and their rows on one line: these are read, not scanned) */
+.figtable th,.figtable td,table.plain th,table.plain td,#review th,#review td{position:static;height:auto;padding:7px 10px;border-bottom:1px solid var(--line2);background:none;text-align:left;vertical-align:top;font-size:13px;font-weight:400;color:var(--ink);white-space:normal}
+.figtable td,.figtable th{text-align:right;white-space:nowrap}
+.figtable th:first-child,.figtable td:first-child{text-align:left}
+.figtable thead th,table.plain thead th,#review thead th{font-size:11px;font-weight:600;color:var(--ink3);white-space:nowrap}
+table.plain tbody th{font-weight:650;white-space:nowrap}
+table.plain{margin-bottom:14px}
+@media (max-width:700px){
+  /* each row a block, each cell under its column's head (the head itself is kept for a screen reader) */
+  table.plain thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  table.plain,table.plain tbody,table.plain tr,table.plain tbody th,table.plain td{display:block}
+  table.plain tr{padding:10px 0;border-bottom:1px solid var(--line2)}
+  table.plain tbody th,table.plain td{padding:0;border:0;white-space:normal}
+  table.plain tbody th{font-size:15px}
+  table.plain td{margin-top:6px;font-size:14px;line-height:1.45}
+  table.plain td::before{content:attr(data-h);display:block;font-size:11px;font-weight:600;color:var(--ink3)}
+}
+/* a part of the exchange that is not on this network (kit.tsx `NotHere`) */
+.nothere{display:flex;gap:10px;align-items:flex-start;margin:0 0 12px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--chip);font-size:14px;line-height:1.45}
+.nothere svg{flex:none;width:18px;height:18px;margin-top:2px;fill:none;stroke:var(--ink2);stroke-width:1.5;stroke-linecap:round}
+/* the claims table (review.tsx: the mock's ?review=1) */
+#review{padding:14px 16px;grid-column:1/-1}
+#review h2{margin:0 0 8px;font-size:15px}
+#review table{border-collapse:collapse;width:100%;font-size:12.5px}
+#review tbody th{font-family:ui-monospace,Menlo,monospace;white-space:nowrap}
+#review tr[data-source=none] td:last-child{color:var(--down-ink);font-weight:700}
+:root[data-review] [data-claim]{background:color-mix(in srgb,var(--accent) 9%,transparent);border-radius:3px}
+:root[data-review] [data-claim]::after{content:" [" attr(data-claim) "]";font:600 10px ui-monospace,Menlo,monospace;color:var(--accent)}

@@ -128,7 +128,10 @@ function Shelf({ group, cols, alike, favs, go, trade }: { group: Group; cols: nu
 /** The shelves of some markets, in as many columns as their box has room for (300 px a card, four at the most). */
 function Shelves({ rows, byVolume, favs, go, trade }: { rows: Row[]; byVolume: boolean; favs: Favs; go: Go; trade: Go }) {
     const { markets } = usePage(), alike = useMemo(() => marketsAlike(markets), [markets]); // prettier-ignore
-    const box = useRef<HTMLDivElement>(null), { w } = useSize(box), cols = Math.max(1, Math.min(4, Math.floor((w + 8) / 300))); // prettier-ignore
+    // (Before the box has been measured, the first time it is drawn, its width is taken to be the page's: the shelves
+    // are not drawn in one column for a moment and then moved.)
+    const box = useRef<HTMLDivElement>(null), { w } = useSize(box), room = w || (typeof innerWidth === "number" ? Math.min(innerWidth, 1600) - 16 : 0); // prettier-ignore
+    const cols = Math.max(1, Math.min(4, Math.floor((room + 8) / 300)));
     return (
         <div id="groups" ref={box} style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
             {groups(rows, byVolume).map((g) => <Shelf key={g.token.id} group={g} cols={cols} alike={alike} favs={favs} go={go} trade={trade} />)}
@@ -152,7 +155,11 @@ export function TopMarkets({ favs, go, most = 8 }: { favs: Favs; go: Go; most?: 
     const { markets } = usePage();
     const stats = useLive("stats", home.market_stats ? () => home.market_stats!(100, null) : null);
     const rows = useMemo(() => top(rowsOf(markets, stats), false).slice(0, most), [markets, stats, most]);
-    return <Shelves rows={rows} byVolume={false} favs={favs} go={go} trade={useTrade(go)} />;
+    const trade = useTrade(go);
+    // (Where the build counts the trades, the cards wait for the count that orders them: they are not drawn in one
+    // order and moved to another a moment later.)
+    if (home.market_stats && stats === undefined) return <div id="groups" aria-busy="true" />;
+    return <Shelves rows={rows} byVolume={false} favs={favs} go={go} trade={trade} />;
 }
 
 // ------------------------------------------------------------------- list

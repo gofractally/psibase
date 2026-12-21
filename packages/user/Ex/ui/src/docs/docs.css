@@ -1,17 +1,52 @@
-/* THE DOCS (docs/docs.tsx). The exchange's own palette and type (ex.css). */
-#docs{display:grid;grid-template-columns:260px minmax(0,1fr);gap:8px;align-items:start}
-#docs:not(:has(.doc)){grid-template-columns:minmax(0,1fr)}
-#doclist{padding:12px 14px}
-#doclist h2{margin:0 0 6px;font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ink2)}
+/* THE DOCS (docs/docs.tsx). The exchange's own palette and type (ex.css); every rule is inside #docs. */
+#docs{display:grid;grid-template-columns:250px minmax(0,1fr);gap:8px;align-items:start}
+#docs[data-doc=""]{grid-template-columns:minmax(0,1fr)}
+#doclist{padding:12px 10px;position:sticky;top:8px}
+#doclist h2{margin:0 6px 6px;font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ink2)}
 #doclist ol{margin:0;padding:0;list-style:none}
-#doclist a{display:flex;align-items:center;min-height:44px;padding:0 10px;border-radius:8px;color:var(--ink);text-decoration:none;font-weight:550}
+#doclist a{display:flex;align-items:center;min-height:44px;padding:4px 10px;border-radius:8px;color:var(--ink);text-decoration:none;font-weight:550}
 #doclist a:hover{background:var(--chip)}
 #doclist a[aria-current=page]{background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent);font-weight:650}
-#doclist small{display:block;padding:0 10px 8px;color:var(--ink2)}
-.doc{padding:20px 24px 28px}
-.doc h1{margin:0 0 12px;font-size:28px;line-height:1.15;letter-spacing:-.02em}
+#doclist small{display:block;padding:0 10px 8px;color:var(--ink2);font-size:13px}
+#docs[data-doc=""] #doclist{position:static;padding:16px 14px}
+#docs[data-doc=""] #doclist ol{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:4px 12px}
+#docs .doc{padding:22px 28px 30px;font-size:15px;line-height:1.55}
+#docs .doc>*{max-width:680px;margin-left:auto;margin-right:auto}
+#docs .kicker{margin-top:0;margin-bottom:4px;font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ink3)}
+#docs .doc h1{margin-top:0;margin-bottom:12px;font-size:30px;line-height:1.12;letter-spacing:-.02em}
+#docs .doc h2{margin-top:30px;margin-bottom:8px;font-size:19px;line-height:1.25;letter-spacing:-.01em;scroll-margin-top:12px}
+#docs .doc h3{margin-top:20px;margin-bottom:6px;font-size:15px}
+#docs .doc p{margin-top:0;margin-bottom:12px}
+#docs .doc p.lead{font-size:17px;line-height:1.5;color:var(--ink)}
+#docs .doc a{color:var(--accent);font-weight:600}
+#docs .doc ul,#docs .doc ol{padding-left:22px;margin-top:0;margin-bottom:12px}
+#docs .doc li{margin-bottom:6px}
+#docs .doc li>a,#docs .doc p>a{display:inline-block;padding:3px 0}
+#docs .doc .scroll{margin-bottom:14px}
+#docs .fine{margin-top:34px;padding:14px 18px 8px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+#docs .fine h2{margin-top:0;font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ink2)}
+#docs .fine li{font-size:14px;line-height:1.5}
+#docs .next{margin-top:22px}
+#docs .next a{display:grid;gap:2px;padding:14px 16px;border:1px solid var(--line);border-radius:10px;text-decoration:none;color:var(--ink)}
+#docs .next a:hover{border-color:var(--ink3)}
+#docs .next small{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ink3)}
+#docs .next b{font-size:16px;color:var(--accent)}
+#docs .next span{color:var(--ink2);font-size:14px;font-weight:400}
+#docs .worked{padding:12px 16px;border-left:3px solid var(--line);background:var(--bg);border-radius:0 10px 10px 0;margin-bottom:14px}
+#docs .worked>:last-child{margin-bottom:0}
+#docs .worked b.n{font-variant-numeric:tabular-nums}
+#docs .try{padding:14px 16px;border:1px solid var(--line);border-radius:10px;margin-bottom:14px}
+#docs .try label{display:block;font-weight:650;margin-bottom:2px}
+#docs .try input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--accent)}
+#docs .try dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:6px 0 0}
+#docs .try dt{color:var(--ink2)} #docs .try dd{margin:0;font-weight:650;font-variant-numeric:tabular-nums}
+#docs .try .state{margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--chip);font-size:14px}
+#docs .try .state[data-state=sale]{background:var(--warn-soft);color:var(--warn)}
 @media (max-width:700px){
   #docs{grid-template-columns:minmax(0,1fr)}
-  .doc{padding:16px 14px 24px}
-  .doc h1{font-size:24px}
+  #doclist{position:static;border-radius:0;border-width:0 0 1px}
+  #docs:not([data-doc=""]) #doclist{display:none}
+  #docs .doc{padding:16px 14px 24px;border-radius:0;border-width:0 0 1px}
+  #docs .doc h1{font-size:25px}
+  #docs .doc p.lead{font-size:16px}
 }

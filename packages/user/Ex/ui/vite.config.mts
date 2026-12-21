@@ -31,6 +31,7 @@ export default defineConfig((config) => ({
         alias: [
             { find: "#hooks", replacement: path.resolve(appDirectory, "src/hooks-live.ts") },
             { find: "#parts", replacement: path.resolve(appDirectory, "src/parts.ts") },
+            { find: "#sources", replacement: path.resolve(appDirectory, "src/sources-none.ts") },
         ],
     },
     build: {

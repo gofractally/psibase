@@ -12,6 +12,7 @@ export default defineConfig({
         alias: [
             { find: "#hooks", replacement: path.resolve(__dirname, "src/hooks-mock.ts") },
             { find: "#parts", replacement: path.resolve(__dirname, "src/parts-mock.ts") },
+            { find: "#sources", replacement: path.resolve(__dirname, "src/docs/sources.ts") },
         ],
     },
     esbuild: { jsx: "automatic" },
