@@ -795,7 +795,9 @@ await look("her row opens the batch, in place: it pays 0.008 eth to that address
     check(to.toLowerCase() === `0x${FIXTURE.vault}`, `the call is to ${to}`);
     check((await text(sheet.getByTestId("call-network"))) === "Ethereum chain 1337" && (await text(sheet.getByTestId("call-value"))) === "0", "the call's network or value is not the vault's");
     const data = await text(sheet.getByTestId("call-data"));
-    const service = answerOf("batch", "batch").batch.call;
+    // (Bytes of an answer: JSON has none, and a door writes a list of numbers or their hex digits.)
+    const said = answerOf("batch", "batch").batch.call;
+    const service = Array.isArray(said) ? Buffer.from(said).toString("hex") : String(said);
     check(data === `0x${service.replace(/^0x/i, "").toLowerCase()}`, `the call's data on the page is ${data.slice(0, 40)}… (${data.length - 2} digits); the query service says ${service.slice(0, 38)}… (${service.length} digits)`);
     // (And it is the very call the test evidence's vault executed in the block proven next: the fixture's.)
     check(data === `0x${FIXTURE.calldata}`, `the call's data on the page is not the call the fixture's vault executed (${data.length - 2} digits; the fixture's ${FIXTURE.calldata.length})`);
@@ -848,7 +850,7 @@ await look("ON THE PAGE she presses its Cancel: the row says cancelled at once, 
     await shows("the vault's totals", totals, "0.002 | 0 | none");
     check((await eth.getByTestId("not-cancelled").count()) === 0, `the page says: ${await said("not-cancelled")}`);
     const state = side("state");
-    check(Number(state.escrow) === 0 && Number(state.reserve) === 200000 && Number(state.liability) === 200000, `the bridge's state is ${JSON.stringify(state)}`);
+    check(Number(state.locked) === 0 && Number(state.reserve) === 200000 && Number(state.liability) === 200000, `the bridge's coin of ETH is ${JSON.stringify(state)}`);
     await shot("12-cancelled");
 });
 

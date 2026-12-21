@@ -47,6 +47,12 @@ fixture() { python3 -c 'import json,sys; v=json.load(open(sys.argv[1]))
 for k in sys.argv[2].split("."): v = v[int(k)] if isinstance(v, list) else v[k]
 print(v if isinstance(v, str) else json.dumps(v))' "$FIXTURE" "$1"; }
 
+# ETH'S COIN IN THE BRIDGE (its contract is all zeros): its token and its
+# counts, as the bridge holds them (coinOf). The bridge takes any ERC20
+# coin the vault registered; this walk moves ETH and registers no other.
+ETH_CONTRACT=0000000000000000000000000000000000000000
+eth_coin() { answer eth eth coinOf "{\"contract\":\"$ETH_CONTRACT\"}"; }
+
 # THE PROVIDERS: one pass of each daemon (its config is walk.sh's).
 daemons() { local i; for i in 1 2 3; do "$DAEMON" once "$W/daemon-$i.json" || true; done; }
 until_true() { # <tries> <test command...>: one pass of each daemon, then the test
@@ -125,7 +131,13 @@ public, batch = (json.load(open(f"{w}/read-{name}-{n}.json")) for n in ("public"
 print(json.dumps([public, batch]))
 for read in (public, batch):
     assert not read.get("errors"), read
-bridge, batches, detail = public["data"]["bridge"], public["data"]["batches"], batch["data"]["batch"]
+# Bytes of an answer (an address, a hash, a signature, a call), as their hex
+# digits: JSON has none, and a door writes a list of numbers or the digits.
+def hx(v):
+    return v.lower() if isinstance(v, str) else bytes(v).hex()
+bridge, coins, batches, detail = public["data"]["bridge"], public["data"]["coins"], public["data"]["batches"], batch["data"]["batch"]
+# ETH among the coins: the one whose contract is all zeros. (None before the bridge is set up.)
+eth = next((c for c in coins if set(hx(c["contract"])) == {"0"}), None)
 PY
       cat; } | python3 - "$W" "$name" "$FIXTURE" "$@"
 }
