@@ -15,6 +15,7 @@ use crate::api::{self, events, sync};
 use crate::logic::{self, WalletData};
 use crate::picture;
 use crate::plugin::{read_as_of, AsOf};
+use psibase_client_plugin::names::kept;
 use psibase_client_plugin::{self as pcp, host, table, Batch, Notify, Page, Result, Signal, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
@@ -29,7 +30,7 @@ use tokens_core::view::View;
 /// texts of one account); its KEY holds the account's number, so that a
 /// row is found whichever text names the account. 0: no account.
 pub fn key_account(account: &str) -> u64 {
-    crate::names::number_of(account).unwrap_or(0)
+    kept::number_of(account).unwrap_or(0)
 }
 
 /// A token something of the user's mentions, or that is watched.
@@ -386,7 +387,7 @@ thread_local! {
 #[doc(hidden)]
 pub fn as_new() {
     client_picture::as_new();
-    crate::names::as_new();
+    kept::as_new();
     crate::coins::as_new();
     STATE.with(|s| {
         *s.borrow_mut() = State {
@@ -682,7 +683,7 @@ pub fn balance_line(balance: &Balance, token: api::TokenInfo) -> api::BalanceLin
 
 /// The signed-in account as the chain numbers it; 0 for nobody.
 pub fn me() -> Result<u64> {
-    Ok(crate::names::me())
+    Ok(kept::me())
 }
 
 /// Rows of one kind by their key, to compare two states of the view.
@@ -742,10 +743,10 @@ async fn publish(block: u32) -> Result<()> {
     // asked of the host together and before any view is told of them: a
     // view calls a token by its issuer's spelling (`names::called`), and
     // so do the events below. (The rows keep the label as it is.)
-    crate::names::learn_of(
+    kept::learn_of(
         tokens_changed
             .iter()
-            .filter_map(|token| crate::names::number_of(&token.info.issuer)),
+            .filter_map(|token| kept::number_of(&token.info.issuer)),
     )
     .await?;
     let balances = |data: &WalletData| keyed(data.balances.iter().map(balance_row));
@@ -950,7 +951,7 @@ async fn follow(answered: &mut bool) -> Result<String> {
                 // a view forgets a token nothing mentions any more).
                 // (The accounts it names, by their spellings: asked of
                 // the host together, once.)
-                let told = crate::names::worded_now(|| {
+                let told = kept::worded_now(|| {
                     STATE.with(|s| match s.borrow().view.as_ref() {
                         Some(view) => logic::block_events(view, update.block, &update.events)
                             .map(|events| {
@@ -958,7 +959,7 @@ async fn follow(answered: &mut bool) -> Result<String> {
                                     me,
                                     &called_precisions(view),
                                     &events,
-                                    &crate::names::written_number,
+                                    &kept::written,
                                 )
                             })
                             .unwrap_or_default(),

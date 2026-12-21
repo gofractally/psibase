@@ -94,7 +94,6 @@ use crate::api::{self, ApiHandler};
 use crate::callers;
 use crate::coins;
 use crate::named::Named;
-use crate::names;
 use crate::own_list;
 use crate::plugin::{self, AsOf, Tokens};
 use crate::state;
@@ -1023,7 +1022,7 @@ impl Root<'_> {
         self.own()?;
         // (Both reads are noted before either is looked at.)
         let rows = self.get::<Connection<api::TokenFigures>>(Need::Figures(pcp::page::MAX_PAGE));
-        let own = self.get::<own_list::OwnList>(Need::OwnList(crate::names::me()));
+        let own = self.get::<own_list::OwnList>(Need::OwnList(pcp::names::kept::me()));
         let (Some(rows), Some(own)) = (rows?, own?) else {
             return Ok(None);
         };
@@ -1049,7 +1048,7 @@ impl Root<'_> {
             return Err(format!("at most {MAX_TOKENS} tokens are read in one query"));
         }
         Ok(self
-            .get::<own_list::OwnList>(Need::OwnList(crate::names::me()))?
+            .get::<own_list::OwnList>(Need::OwnList(pcp::names::kept::me()))?
             .map(|own| tokens.into_iter().map(|token| own.name_of(token)).collect()))
     }
 
@@ -1102,7 +1101,7 @@ impl Root<'_> {
         // (An issuer that does not read as an account, or whose spelling
         // the host does not have, has no plugin to ask.)
         let issuer = |line: &api::BalanceLine| {
-            names::number_of(&line.token.issuer)
+            pcp::names::kept::number_of(&line.token.issuer)
                 .filter(|n| *n != 0 && coins::addressed(&line.token.issuer))
         };
         let lines = || balances.edges.iter().map(|edge| &edge.node);
@@ -1124,7 +1123,7 @@ impl Root<'_> {
             })
             .collect();
         self.get::<Vec<api::ShownCoin>>(Need::Coins {
-            user: names::me(),
+            user: pcp::names::kept::me(),
             listed,
             tokens,
             side,
@@ -1217,7 +1216,7 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
         // rows and of reads; then the same values are named again. Where
         // the host fails that call, the reads fail with its words: an
         // answer is not given with accounts it could have named.
-        let named = names::worded_now(|| {
+        let named = pcp::names::kept::worded_now(|| {
             taken
                 .iter()
                 .map(|(_, _, worded)| worded())

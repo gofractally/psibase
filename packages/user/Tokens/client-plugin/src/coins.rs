@@ -63,9 +63,9 @@
 
 use crate::api;
 use crate::api::coins::MOST_KEPT;
-use crate::names;
 use psibase_client_plugin::account_kinds::{self, AccountKind};
 use psibase_client_plugin::coin::{self, Coin};
+use psibase_client_plugin::names::kept;
 use psibase_client_plugin::{self as pcp, table, Batch, Error, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
@@ -276,7 +276,7 @@ async fn asked(user: u64, want: Wanted, side: u8, detail: u8) -> Result<()> {
         return Ok(());
     };
     // (Nothing is kept for an account that is not the one signed in now.)
-    if names::me() != user {
+    if kept::me() != user {
         return Ok(());
     }
     let place = CoinPlace {
@@ -344,7 +344,7 @@ async fn keep(user: u64, place: &CoinPlace, coin: &Coin) -> Result<()> {
 /// device and in this plugin. The open queries are answered again, and
 /// the issuer's plugin is asked once more for what they select.
 pub async fn redraw(token: u32) -> Result<()> {
-    let user = names::me();
+    let user = kept::me();
     if user == 0 {
         return Err(crate::errors::ErrorType::NotSignedIn.into());
     }
@@ -415,7 +415,7 @@ pub async fn kinds_of(user: u64, app: u64, spelled: &str) -> Result<Vec<AccountK
             let Ok(kinds) = account_kinds::ask(&spelled).await else {
                 return Ok(());
             };
-            if names::me() != user {
+            if kept::me() != user {
                 return Ok(());
             }
             let _ = Table::<KeptKinds>::new()

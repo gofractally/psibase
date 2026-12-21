@@ -15,6 +15,7 @@ use crate::state::{
 use crate::ticket;
 use psibase::services::token_types::Quantity;
 use psibase::{AccountNumber, Memo, ServiceWrapper};
+use psibase_client_plugin::names::kept;
 use psibase_client_plugin::page::page_of;
 use psibase_client_plugin::Remote;
 use psibase_client_plugin::{host, Batch, Connection, Error, Page, Result, Row, Table};
@@ -168,7 +169,7 @@ fn infos(wallet: &logic::WalletData) -> BTreeMap<u32, api::TokenInfo> {
 }
 
 /// WHAT WAITS, IN THE ORDER A PERSON READS IT: by token, then by the
-/// SPELLINGS of the sender and of the receiver (`names::learn_of_held`),
+/// SPELLINGS of the sender and of the receiver (`kept::learn_of_held`),
 /// then by tag. The rows come in the order of the accounts' numbers (the
 /// table's key, the node's list). A page is put in order within itself:
 /// which rows a page holds, and its two ends' cursors, stay the key's.
@@ -176,7 +177,7 @@ async fn waiting_in_order<T>(
     rows: &mut [T],
     of: impl Fn(&T) -> (u32, &str, &str, u64),
 ) -> Result<()> {
-    crate::names::learn_of_held(rows.iter().flat_map(|row| {
+    kept::learn_of_held(rows.iter().flat_map(|row| {
         let (_, creditor, debitor, _) = of(row);
         [creditor, debitor]
     }))
@@ -185,8 +186,8 @@ async fn waiting_in_order<T>(
         let (token, creditor, debitor, tag) = of(row);
         (
             token,
-            crate::names::written(creditor),
-            crate::names::written(debitor),
+            kept::written_held(creditor),
+            kept::written_held(debitor),
             tag,
         )
     });
@@ -224,10 +225,10 @@ fn pending_transfer(
 /// then by the keeper's SPELLING, then by type and tag (as
 /// `waiting_in_order`, and a page within itself as there).
 async fn held_in_order<T>(rows: &mut [T], of: impl Fn(&T) -> (u32, &str, u8, u64)) -> Result<()> {
-    crate::names::learn_of_held(rows.iter().map(|row| of(row).1)).await?;
+    kept::learn_of_held(rows.iter().map(|row| of(row).1)).await?;
     rows.sort_by_cached_key(|row| {
         let (token, custodian, kind, tag) = of(row);
-        (token, crate::names::written(custodian), kind, tag)
+        (token, kept::written_held(custodian), kind, tag)
     });
     Ok(())
 }
@@ -500,7 +501,7 @@ fn accepted_a_token_of(issuer: u64) -> bool {
                 .iter()
                 .find(|token| token.id == balance.token_id)
         })
-        .any(|token| crate::names::number_of(&state::token_info(token).issuer) == Some(issuer))
+        .any(|token| kept::number_of(&state::token_info(token).issuer) == Some(issuer))
 }
 
 async fn known_token(id: u32) -> Result<api::TokenInfo> {
@@ -1727,7 +1728,7 @@ async fn claimable_now(token: u32) -> Result<ticket::Claimable> {
 /// The key of the signed-in user's `Reader` row for `app`: the two
 /// accounts' numbers, whichever text names the app.
 fn reader_key(app: &str) -> (u64, u64) {
-    (crate::names::me(), state::key_account(app))
+    (kept::me(), state::key_account(app))
 }
 
 /// The app whose plugin is calling, where the signed-in user has let it
@@ -2471,7 +2472,7 @@ async fn issued_list(page: Page) -> Result<AsOf<Connection<api::TokenInfo>>> {
             return Ok(AsOf::Behind);
         };
         // (What the user issues is called by the user's own spelling.)
-        crate::names::learn_of([crate::names::me()]).await?;
+        kept::learn_of([kept::me()]).await?;
         let token = |issued: Issued| crate::names::called(issued.info);
         // Past the table (the first page): from the node, after a token's
         // number, which is this connection's cursor.
@@ -2813,8 +2814,8 @@ impl ApiHandler for Tokens {
         address: Option<api::Address>,
         page: Page,
     ) -> Result<Connection<api::ActivityRow>> {
-        // (Its accounts by their spellings: `names::worded`.)
-        crate::names::worded(|| async {
+        // (Its accounts by their spellings: `kept::worded`.)
+        kept::worded(|| async {
             let page = page.clone();
             own_view_only()?;
             let user = host::user();
@@ -2848,8 +2849,8 @@ impl ApiHandler for Tokens {
     }
 
     async fn home(&self) -> Result<api::Home> {
-        // (Its accounts by their spellings: `names::worded`.)
-        crate::names::worded(|| async {
+        // (Its accounts by their spellings: `kept::worded`.)
+        kept::worded(|| async {
             own_view_only()?;
             let user = host::user();
             if user.is_empty() {
@@ -2905,8 +2906,8 @@ impl ApiHandler for Tokens {
     }
 
     async fn accounts(&self, token: u32, page: Page) -> Result<Connection<api::AccountRow>> {
-        // (Its accounts by their spellings: `names::worded`.)
-        crate::names::worded(|| async {
+        // (Its accounts by their spellings: `kept::worded`.)
+        kept::worded(|| async {
             own_view_only()?;
             let rows = self.account_rows(token).await?;
             Ok(page_of(&rows, &page, |_, row| row.clone())?.at_block(state::block()))
@@ -2923,7 +2924,7 @@ impl ApiHandler for Tokens {
         // READ ONCE, WORDED AGAIN. What is read of the node (the token's
         // two lists, what the senders of waiting payments wrote, whether
         // the token is accepted) is read here, once; the rows are then
-        // worded from it (`names::worded_now`: where they name a hashed
+        // worded from it (`kept::worded_now`: where they name a hashed
         // account the host was not asked about, the host is asked for all
         // of them together and THE SAME ROWS are worded again). The node
         // is not read a second time to word what it already answered.
@@ -3023,7 +3024,7 @@ impl ApiHandler for Tokens {
             // a row of this one for them (`coins`: who is asked, and
             // when). At once from what is had; the rows are worded again
             // when it answers.
-            let issuer = crate::names::number_of(&info.issuer).filter(|n| *n != 0);
+            let issuer = kept::number_of(&info.issuer).filter(|n| *n != 0);
             let held_by_issuer = group_lines.iter().any(|line| {
                 line.address.kind >= api::link::FIRST_KEEPER_KIND
                     && api::same_account(&line.address.beneficiary, &user)
@@ -3042,7 +3043,7 @@ impl ApiHandler for Tokens {
                 _ => Vec::new(),
             };
             // (Its accounts by their spellings.)
-            let mut groups = crate::names::worded_now(|| {
+            let mut groups = kept::worded_now(|| {
                 show::groups(show::GroupFacts {
                     me: &user,
                     token: &info,
@@ -3067,8 +3068,8 @@ impl ApiHandler for Tokens {
         fuel: Option<api::FuelSaid>,
         page: Page,
     ) -> Result<Connection<api::TokenFigures>> {
-        // (Its accounts by their spellings: `names::worded`.)
-        crate::names::worded(|| async {
+        // (Its accounts by their spellings: `kept::worded`.)
+        kept::worded(|| async {
             own_view_only()?;
             let me = host::user();
             // (Keyed by the token's number, in its order.)
@@ -3122,8 +3123,8 @@ impl ApiHandler for Tokens {
         page: Page,
         from_now_on: bool,
     ) -> Result<Connection<api::WaitingRow>> {
-        // (Its accounts by their spellings: `names::worded`.)
-        crate::names::worded(|| async {
+        // (Its accounts by their spellings: `kept::worded`.)
+        kept::worded(|| async {
             let page = page.clone();
             own_view_only()?;
             let rows = self.waiting(page).await?;
@@ -3156,8 +3157,8 @@ impl ApiHandler for Tokens {
     }
 
     async fn form(&self, draft: api::Draft) -> Result<api::Form> {
-        // (Its accounts by their spellings: `names::worded`.)
-        crate::names::worded(|| async {
+        // (Its accounts by their spellings: `kept::worded`.)
+        kept::worded(|| async {
             own_view_only()?;
             let ctx = context(&draft).await?;
             Ok(ticket::form(&draft, &ctx))
@@ -3290,8 +3291,8 @@ impl ApiHandler for Tokens {
     }
 
     async fn link(&self, route: String, query: String, root: String) -> Result<api::Linked> {
-        // (Its accounts by their spellings: `names::worded`.)
-        crate::names::worded(|| async {
+        // (Its accounts by their spellings: `kept::worded`.)
+        kept::worded(|| async {
             Ok(show::asked_as(
                 show::link(&route, &query, &root),
                 &host::user(),
@@ -4304,9 +4305,8 @@ impl ApiHandler for Tokens {
             psibase::services::token_types::TokenName::new(name.number()),
         );
         // (Called by the issuer's spelling, which is the user's own.)
-        crate::names::learn_of([me.value]).await?;
-        let called =
-            tokens_core::name::label(&crate::names::written(&me.to_string()), Some(&name), 0);
+        kept::learn_of([me.value]).await?;
+        let called = tokens_core::name::label(&kept::written_held(&me.to_string()), Some(&name), 0);
         let sees = if settings != 0 {
             "; you can see every balance and transfer of it"
         } else {
@@ -4335,9 +4335,9 @@ impl ApiHandler for Tokens {
         let me = signed_in()?;
         let info = known_token(token).await?;
         let name = show::issuer_token_name(&name).map_err(Error::new)?;
-        crate::names::learn_of([me.value]).await?;
+        kept::learn_of([me.value]).await?;
         let called =
-            tokens_core::name::label(&crate::names::written(&me.to_string()), Some(&name), token);
+            tokens_core::name::label(&kept::written_held(&me.to_string()), Some(&name), token);
         let did = done(format!("{} is now called {called}", info.label), &[]);
         command(
             did,
@@ -4758,7 +4758,7 @@ impl ApiHandler for Tokens {
         if !api::same_account(&info.issuer, user.to_string()) {
             return Err(Error::new(icon_not_issuers(
                 &name,
-                &crate::names::written(&info.issuer),
+                &kept::written_held(&info.issuer),
             )));
         }
         if info.cancelled != 0 {
@@ -5617,9 +5617,9 @@ impl ApiHandler for Tokens {
         // In the order a person reads them: by the apps' SPELLINGS, not
         // by their numbers (the table's key). A page within itself, as
         // `waiting_in_order`.
-        crate::names::learn_of_held(rows.nodes().map(|row| row.app.as_str())).await?;
+        kept::learn_of_held(rows.nodes().map(|row| row.app.as_str())).await?;
         rows.edges
-            .sort_by_cached_key(|edge| crate::names::written(&edge.node.app));
+            .sort_by_cached_key(|edge| kept::written_held(&edge.node.app));
         Ok(rows.map(|row| api::BalanceReader {
             app: row.app,
             allowed: row.allowed,
