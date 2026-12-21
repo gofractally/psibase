@@ -565,7 +565,7 @@ describe("the Token Bridge's front page", () => {
         await submit(section("send"));
         expect(one("no-relay")).toBeNull();
     });
-    it("NO RELAY, AS THE RELAY APP SAYS IT once the address's own window said which network it is (relay's `needs-user`): the question, and Create hands the need to the library, which goes to relay's own page and brings the person back to this form; nothing is sent", async () => {
+    it("NO RELAY, AS THE RELAY APP SAYS IT once the address's own window said which network it is (relay's `needs-user`): the question, and Create is a link to relay's own page for that network; nothing is handed to the library and nothing is sent", async () => {
         const plugin = new FakePlugin("alice");
         plugin.refuse.relay_to = "needs-user: relay r1: There is no connection to chain-b.example yet. Relay can make one: it will ask you.";
         await show(plugin);
@@ -1248,7 +1248,7 @@ describe("the token to send", () => {
         expect(one("send-token")).toBeTruthy();
         expect(one("balances-not-seen")).toBeNull();
     });
-    it("where the wallet asks the person: its sentence, and the one button to the wallet's own page, in this tab", async () => {
+    it("where the wallet asks the person: its sentence, and no button to the wallet's own page", async () => {
         const plugin = full("alice");
         plugin.tokens = TOKENS;
         plugin.granted = false;
