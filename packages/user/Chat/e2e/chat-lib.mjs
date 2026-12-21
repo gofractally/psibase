@@ -22,6 +22,7 @@
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the directory that holds ca.pem> [HASHED_USER=1] [WALK_BROWSER=webkit] [KEEP=1]
 //   [SHOTS=<dir>] [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's
 //   executable>]     node packages/user/Chat/e2e/<walk>.mjs <https-port>
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -46,6 +47,7 @@ const LIMIT_S = Number(process.env.WALK_LIMIT_S) || 1200;
 const host = process.env.PSIBASE_HOST;
 const caPem = fs.readFileSync(path.join(process.env.PSIBASE_CA, "ca.pem"));
 const root = `${host}:${port}`;
+const HERE = path.dirname(new URL(import.meta.url).pathname);
 const T = 60000;
 export const TAG = `[${ENGINE} ${HASHED ? "hashed" : "readable"}]`;
 export const originOf = (app) => `https://${app}.${root}`;
@@ -309,14 +311,67 @@ export const signUp = async (d, name) => {
     await press(page.locator('form button[type="submit"]').first());
     const home = await throughVault(d, () => homeAs(d, name), `the sign-up did not end in Home as ${name}`);
     if (page !== home) await page.close().catch(() => {});
+    await settledAs(d, home, name);
+};
+/** Home settles as the account: the store said its apps, and whether a welcome applies is decided. */
+const settledAs = async (d, home, name) => {
     d.page = home;
     d.account = name;
-    // Home settles as the account: the store said its apps, and whether a welcome applies is decided.
     await until(
         `Home to settle as ${name}`,
         () => home.evaluate((texts) => texts.includes(window.__home?.account) && window.__home?.store?.read === true && window.__home?.welcomeKnown === "decided", textsOf(name)),
         T,
     );
+};
+/**
+ * AN ACCOUNT THAT EXISTS, ON ANOTHER DEVICE OF THE SAME PERSON (a device made with `carries`: it has the first
+ * device's passkey, as a synced passkey is on a person's second device): Home's "Sign up / Sign in", the sign-in
+ * page's "Username", its "Log in". Ends in Home as `name`. What the page's button said is returned.
+ */
+export const signIn = async (d, name) => {
+    const page = d.page;
+    await page.goto(`${HOME}/`);
+    await press(page.getByText("Sign up / Sign in", { exact: true }).first());
+    await page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
+    await press(page.locator("#start-name"));
+    await page.keyboard.type(name, { delay: 15 });
+    const button = page.locator("#btn-create");
+    await until("the sign-in page to offer its button for the name", () => button.isEnabled(), T);
+    const said = words(await button.innerText());
+    await press(button);
+    const home = await throughVault(d, () => homeAs(d, name), `the sign-in did not end in Home as ${name}`);
+    if (page !== home) await page.close().catch(() => {});
+    await settledAs(d, home, name);
+    return said;
+};
+/**
+ * WHAT THE CHAIN SAYS TO THE ACCOUNT ITSELF: one query of an app's query service (pql only), asked BY THE DEVICE'S OWN
+ * PAGE of that app in Home (the node answers only somebody who is signed in, and the page is where this account is):
+ * the page fetches its service's schema and posts the request, pql-cli.mjs makes and reads the bytes. The answer's
+ * data; a refusal is thrown with the node's own line.
+ */
+export const chainSays = async (d, app, query) => {
+    const frame = appFrame(d, app);
+    if (!frame) throw new Error(`${d.account ?? d.label} has no page of ${app} open to ask from`);
+    const pql = (input) => execFileSync(process.execPath, ["--experimental-transform-types", "--no-warnings", path.join(HERE, "pql-cli.mjs")], { input: JSON.stringify(input), encoding: "utf8", maxBuffer: 1 << 26 });
+    const fetched = (address, request) =>
+        frame.evaluate(
+            async ([address, request]) => {
+                const answer = await fetch(address, request ? { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: Uint8Array.from(atob(request), (c) => c.charCodeAt(0)) } : {});
+                if (!answer.ok) return { refused: `${address}: ${answer.status} ${(await answer.text()).replace(/\s+/g, " ").slice(0, 200)}` };
+                let text = "";
+                for (const byte of new Uint8Array(await answer.arrayBuffer())) text += String.fromCharCode(byte);
+                return { bytes: btoa(text) };
+            },
+            [address, request],
+        );
+    const schema = await fetched("/pql-schema");
+    if (schema.refused) throw new Error(schema.refused);
+    const answer = await fetched("/pql", JSON.parse(pql({ schema: schema.bytes, query })).request);
+    if (answer.refused) throw new Error(answer.refused);
+    const said = JSON.parse(pql({ schema: schema.bytes, query, answer: answer.bytes }));
+    if (said.errors?.length) throw new Error(`${app}'s query service: ${said.errors[0].message}`);
+    return said.data;
 };
 const homeScreenUp = (page) =>
     page
