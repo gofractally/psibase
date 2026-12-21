@@ -1605,16 +1605,16 @@ describe("how a token is shown", () => {
     });
 });
 
-describe("the sheets: the button is off while the sheet knows the press would be refused, and its line says why", () => {
+describe("the sheets: the button is off while the sheet knows the press would be refused, and its line says why; while a field that must be filled is empty it is off and the line says nothing", () => {
     const row = async (doc: Document, token: number, what: string) => {
         await press(doc, '#atabs [data-atab="balances"]');
         await press(doc, `#acct tr[data-token="${token}"] ${what}`);
     };
-    it("deposit and withdraw: nothing typed is Enter an amount; more than the wallet has, or than the exchange holds, is said with no press and nothing is sent; what there is goes", async () => {
+    it("deposit and withdraw: with nothing typed the button is off and the line says nothing; more than the wallet has, or than the exchange holds, is said with no press and nothing is sent; what there is goes", async () => {
         const doc = await page(""), mock = mockOf(), deposit = vi.spyOn(mock, "deposit"), withdraw = vi.spyOn(mock, "withdraw"); // prettier-ignore
         await row(doc, 2, '[data-fund="deposit"]');
         // (Opened from her balances, the token is called as her balances call it.)
-        expect([doc.querySelector("#dlg h3")?.textContent, ...sheetSays(doc)]).toEqual(["Deposit US Dollar", "Deposit", "Enter an amount", true]);
+        expect([doc.querySelector("#dlg h3")?.textContent, ...sheetSays(doc)]).toEqual(["Deposit US Dollar", "Deposit", "", true]);
         await type(field(doc, "#d-amt"), "82000.0001");
         expect(sheetSays(doc)).toEqual(["Deposit", "More than in your wallet", true]);
         await press(doc, "#dlg #ok");
@@ -1648,7 +1648,7 @@ describe("the sheets: the button is off while the sheet knows the press would be
     it("a transfer to Margin and back: over what is at the exchange, or over what may leave Margin, is said with no press", async () => {
         const doc = await page("stage2=on"), mock = mockOf(), over = vi.spyOn(mock, "to_margin"), back = vi.spyOn(mock, "to_spot"); // prettier-ignore
         await row(doc, 2, "[data-transfer]");
-        expect(sheetSays(doc)).toEqual(["Transfer", "Enter an amount", true]);
+        expect(sheetSays(doc)).toEqual(["Transfer", "", true]);
         await type(field(doc, "#t-amt"), "25000.0001");
         expect(sheetSays(doc)).toEqual(["Transfer", "Not enough balance", true]);
         await press(doc, '#t-dir [data-v="out"]');
@@ -1662,7 +1662,7 @@ describe("the sheets: the button is off while the sheet knows the press would be
         await until(() => !doc.querySelector("#dlg"));
         expect([over.mock.calls.length, back.mock.calls]).toEqual([0, [[1, 2, 80_000_000n]]]);
     });
-    it("a lending order's move (stage 2): no price, a price that would trade now, no amount and more than there is are each said with no press; between two keys the button and its line stay as the last reading left them, and a press before the reading waits for it; where it would rest is written as every price of the page", async () => {
+    it("a lending order's move (stage 2): with no price, or no amount, the button is off and the line says nothing; a price that would trade now and more than there is are each said with no press; between two keys the button and its line stay as the last reading left them, and a press before the reading waits for it; where it would rest is written as every price of the page", async () => {
         const doc = await page("stage2=on&atab=lending"), mock = mockOf(), move = vi.spyOn(mock, "move_lending_order"); // prettier-ignore
         await until(() => !!doc.querySelector("#acct [data-edit]"));
         await press(doc, "#acct [data-edit]");
@@ -1670,7 +1670,11 @@ describe("the sheets: the button is off while the sheet knows the press would be
         // (A buy that lends 3,191.4063 USD at 63,828.125; 25,000 more are at the exchange. As it stands there is nothing to move.)
         expect([doc.querySelector("#dlg h3")?.textContent, field(doc, "#e-price").value, field(doc, "#e-amt").value, doc.querySelector("#e-rests")?.textContent, ...sheetSays(doc)]).toEqual(["Edit BTC/USD", "63,828.125", "3,191.4063", "63,828.125", "Move", "", true]);
         await type(field(doc, "#e-price"), "");
-        expect(sheetSays(doc)).toEqual(["Move", "Enter a price", true]);
+        expect(sheetSays(doc)).toEqual(["Move", "", true]);
+        // (a zero is no price: off as well once it is read, and nothing is said of it)
+        await type(field(doc, "#e-price"), "0");
+        await until(() => (doc.querySelector("#dlg #ok") as HTMLButtonElement).disabled);
+        expect(sheetSays(doc)).toEqual(["Move", "", true]);
         // (From here the readings of a price are held back until the test lets them come.)
         const real = mock.parse_price.bind(mock), held: (() => void)[] = []; // prettier-ignore
         vi.spyOn(mock, "parse_price").mockImplementation((m, side, text) => (handler) => {
@@ -1698,7 +1702,7 @@ describe("the sheets: the button is off while the sheet knows the press would be
         expect([doc.querySelector("#e-rests")?.textContent, ...sheetSays(doc)]).toEqual(["63,984.375", "Move", "", false]);
         // (Less than is lent would be taken back by notice: the button's name says so, and is off all the same.)
         await type(field(doc, "#e-amt"), "");
-        expect(sheetSays(doc)).toEqual(["Give notice", "Enter an amount", true]);
+        expect(sheetSays(doc)).toEqual(["Give notice", "", true]);
         await type(field(doc, "#e-amt"), "28191.4064");
         expect(sheetSays(doc)).toEqual(["Move", "Not enough balance", true]);
         await press(doc, "#dlg #ok");
@@ -1725,7 +1729,7 @@ describe("the sheets: the button is off while the sheet knows the press would be
         }); // prettier-ignore
         const come = () => act(async () => held.splice(0).forEach((open) => open()));
         await press(doc, '[data-pool="join"]');
-        expect(sheetSays(doc)).toEqual(["Enter", "Enter an amount", true]);
+        expect(sheetSays(doc)).toEqual(["Enter", "", true]);
         // 0.76 of a token she has 0.75 of.
         await type(field(doc, "#p-base"), "0.76");
         expect([held.length > 0, ...sheetSays(doc)]).toEqual([true, "Enter", "", false]);
@@ -1753,7 +1757,7 @@ describe("the sheets: the button is off while the sheet knows the press would be
     it("leaving the pool and selling its shares: more shares than she has is said with no press", async () => {
         const doc = await page("atab=pool"), mock = mockOf(), exit = vi.spyOn(mock, "exit_pool"), take = vi.spyOn(mock, "take"); // prettier-ignore
         await press(doc, '[data-pool="leave"]');
-        expect(sheetSays(doc)).toEqual(["Exit", "Enter an amount", true]);
+        expect(sheetSays(doc)).toEqual(["Exit", "", true]);
         await type(field(doc, "#x-amt"), "12.00000001");
         expect(sheetSays(doc)).toEqual(["Exit", "More than your shares", true]);
         await press(doc, "#dlg #ok");
@@ -1763,7 +1767,7 @@ describe("the sheets: the button is off while the sheet knows the press would be
         await press(doc, "#dlg button.ghost");
         await press(doc, '[data-pool="sell"]');
         // (the shares, by the name the maker of the market that trades them gave them)
-        expect([doc.querySelector("#dlg h3")?.textContent, ...sheetSays(doc)]).toEqual(["Sell BTCUSD", "Sell", "Enter an amount", true]);
+        expect([doc.querySelector("#dlg h3")?.textContent, ...sheetSays(doc)]).toEqual(["Sell BTCUSD", "Sell", "", true]);
         await type(field(doc, "#s-amt"), "12.00000001");
         expect(sheetSays(doc)).toEqual(["Sell", "More than your shares", true]);
         await press(doc, "#dlg #ok");
@@ -1772,10 +1776,10 @@ describe("the sheets: the button is off while the sheet knows the press would be
         await until(() => !(doc.querySelector("#dlg #ok") as HTMLButtonElement).disabled);
         expect(sheetSays(doc)).toEqual(["Sell", "", false]);
     });
-    it("a new market: the same token twice, an amount missing, and a market there is already are each said with no press; at another fee the same two tokens are a market of their own", async () => {
+    it("a new market: with an amount missing the button is off and the line says nothing; the same token twice and a market there is already are each said with no press; at another fee the same two tokens are a market of their own", async () => {
         const doc = await page("sheet=new"), make = vi.spyOn(mockOf(), "create_market"); // prettier-ignore
         await until(() => !!doc.querySelector("#dlg"));
-        expect(sheetSays(doc)).toEqual(["Create", "Enter both amounts", true]);
+        expect(sheetSays(doc)).toEqual(["Create", "", true]);
         await pickToken(doc, "m-quote", "2");
         expect(sheetSays(doc)).toEqual(["Create", "Pick two different tokens", true]);
         // mybank.usd against psi: the two tokens of the third sample market, whose fee is 0.30%.
@@ -1788,7 +1792,7 @@ describe("the sheets: the button is off while the sheet knows the press would be
         await type(field(doc, "#m-fee"), "0.31");
         expect(sheetSays(doc)).toEqual(["Create", "", false]);
     });
-    it("a new market's two short names: each is offered from its token's handle, what is typed is shaped as it is typed (capitals and digits, eight at most), the sheet's amounts are written with them, and Create is off with the reason while one is empty", async () => {
+    it("a new market's two short names: each is offered from its token's handle, what is typed is shaped as it is typed (capitals and digits, eight at most), the sheet's amounts are written with them, and Create is off, with no words, while one is empty", async () => {
         const doc = await page("sheet=new"), make = vi.spyOn(mockOf(), "create_market"); // prettier-ignore
         await until(() => !!doc.querySelector("#dlg"));
         // mybank.usd against bridge-a-custody-trust.btc-main-settled: the handles' own names, cut to eight.
@@ -1801,9 +1805,9 @@ describe("the sheets: the button is off while the sheet knows the press would be
         expect([shortNames(doc), doc.querySelector("#m-qmax")?.textContent, doc.querySelector("#m-price")?.textContent]).toEqual([["USD", "COLDBT"], "0.3 COLDBT", "1 USD = 0.0005000 COLDBT"]);
         await type(field(doc, "#m-quote-name"), "coldbtc2027x");
         expect(shortNames(doc)).toEqual(["USD", "COLDBTC2"]);
-        // EMPTY: the button is off, the line says why, and a press sends nothing; the amount is then written with the handle.
+        // EMPTY: the button is off, the line says nothing, and a press sends nothing; the amount is then written with the handle.
         await type(field(doc, "#m-base-name"), "");
-        expect([shortNames(doc), ...sheetSays(doc), named(doc.querySelector("#m-bmax .tok"))]).toEqual([["", "COLDBTC2"], "Create", "Enter a short name", true, "US Dollar"]);
+        expect([shortNames(doc), ...sheetSays(doc), named(doc.querySelector("#m-bmax .tok"))]).toEqual([["", "COLDBTC2"], "Create", "", true, "US Dollar"]);
         await press(doc, "#dlg #ok");
         expect(make.mock.calls.length).toBe(0);
         // ANOTHER TOKEN CHOSEN for a row: its box offers that token's name again.
@@ -1853,7 +1857,7 @@ describe("a new market of two tokens a pool already prices", () => {
         // (the pair is the pool's own arithmetic: no other price can be made, and no distance from one is said)
         expect(doc.querySelector("#m-off")).toBeNull();
         await type(field(doc, "#m-q"), "");
-        expect([...fields(doc), ...sheetSays(doc)]).toEqual(["", "", "Create", "Enter an amount", true]);
+        expect([...fields(doc), ...sheetSays(doc)]).toEqual(["", "", "Create", "", true]);
         // ALL OF ONE: 12 shares would want 24 of the token and she has 1, so as many shares as 1 covers; all of the other is the same pair.
         await press(doc, "#m-bmax");
         expect(fields(doc)).toEqual(["0.5", "1"]);
@@ -1882,7 +1886,7 @@ describe("a new market of two tokens a pool already prices", () => {
         // mybank.usd against a token it has no market with.
         expect([chosenToken(doc, "m-base"), chosenToken(doc, "m-quote")]).toEqual(["2", "11"]);
         await type(field(doc, "#m-b"), "500");
-        expect([...fields(doc), doc.querySelector("#m-now"), ...sheetSays(doc)]).toEqual(["500", "", null, "Create", "Enter both amounts", true]);
+        expect([...fields(doc), doc.querySelector("#m-now"), ...sheetSays(doc)]).toEqual(["500", "", null, "Create", "", true]);
         await type(field(doc, "#m-q"), "0.25");
         expect([...fields(doc), doc.querySelector("#m-price")?.textContent, doc.querySelector("#m-price2")?.textContent, doc.querySelector("#m-shares")?.textContent]).toEqual([
             "500", "0.25", "1 USD = 0.0005000 BTCMAINS", "1 BTCMAINS = 2,000.00 USD", "500 USD/BTCMAINS Pool",
@@ -1895,9 +1899,9 @@ describe("a new market of two tokens a pool already prices", () => {
         expect(sheetSays(doc)).toEqual(["Create", "This market exists already", true]);
         await type(field(doc, "#m-fee"), "0.25");
         expect([doc.querySelector("#m-now")?.textContent, ...fields(doc), off(), ...sheetSays(doc)]).toEqual(["1 USD = 0.00001562 BTCMAIN", "500", "0.25", "3,100% above BTC/USD", "Create", "", false]);
-        // EMPTIED, a field is the person's still, and nothing is put into it under their hand: the sheet asks for it.
+        // EMPTIED, a field is the person's still, and nothing is put into it under their hand: the button is off until it is filled.
         await type(field(doc, "#m-q"), "");
-        expect([...fields(doc), off(), ...sheetSays(doc)]).toEqual(["500", "", null, "Create", "Enter an amount", true]);
+        expect([...fields(doc), off(), ...sheetSays(doc)]).toEqual(["500", "", null, "Create", "", true]);
         // THE OTHER TYPED IN: the empty one is proposed at the market's price, and follows what is typed.
         await type(field(doc, "#m-b"), "600");
         expect([...fields(doc), off()]).toEqual(["600", "0.009375", "Same as BTC/USD"]);

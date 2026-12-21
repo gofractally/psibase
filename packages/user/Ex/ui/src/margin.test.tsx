@@ -127,6 +127,28 @@ describe("the margin screens name a token one way: the page's component", () => 
         expect(named(outside(doc, "#dlg"), names)).toEqual([]);
     });
 
+    it("Stop / take profit: a price typed that is none (a zero) turns the button off and the line says nothing; a price that is one turns it on", async () => {
+        const doc = await page("margin=long&atab=positions");
+        await until("the position", () => !!doc.querySelector(".pos [data-stops]"));
+        await press(doc, ".pos [data-stops]");
+        await until("the stops sheet", () => !!doc.querySelector("#dlg #st-sl"));
+        const button = () => one(doc, "#dlg .foot .primary") as HTMLButtonElement, says = () => [button().disabled, one(doc, "#dlg #dmsg").textContent];
+        const typed = (text: string) =>
+            act(async () => {
+                const field = one(doc, "#st-sl") as HTMLInputElement;
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text);
+                field.dispatchEvent(new Event("input", { bubbles: true }));
+            });
+        // (a stop loss under the price, read by the plugin: the sheet can be set)
+        await typed("50000");
+        await until("the price read", () => !button().disabled);
+        expect(says()).toEqual([false, ""]);
+        // (a zero is no price: nothing to set, and nothing to tell of)
+        await typed("0");
+        await until("the zero read", () => button().disabled);
+        expect(says()).toEqual([true, ""]);
+    });
+
     it("an order that carries a loan, and a forced cover: the loan and what cancel repays, what was sold and repaid and charged, each by the component; the notice of the cancel names the token in words by the same short name", async () => {
         let doc = await page("margin=waiting&atab=orders");
         await until("the order's loan line", () => !!doc.querySelector("tr.oloan[data-loan] [data-owed] .tok"));
