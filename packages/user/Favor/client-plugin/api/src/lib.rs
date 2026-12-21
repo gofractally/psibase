@@ -2,9 +2,25 @@
 //!
 //! A FAVOR is a non-binding accounting of good will or favors done; favors
 //! should balance out. Nothing here is a claim on anybody: it is a record
-//! two people keep of what they have done for each other, in a unit they
-//! name themselves (a SYMBOL: 2 to 12 upper-case letters, such as `PSI`,
-//! `HOURS` or `USD`; a word the two agree on, tied to no token).
+//! two people keep of what they have done for each other, counted in a
+//! UNIT the two choose from the built-in ones: a currency in circulation,
+//! gold or silver by the ounce, `BTC`, `ETH`, `PSI` or the hour
+//! ([`Api::units`]). A unit is what two people count in: it is tied to no
+//! token, and nothing here moves one.
+//!
+//! A UNIT IS A NUMBER, its code ([`Unit::code`]), in every record and
+//! every call; AN AMOUNT IS A WHOLE NUMBER of the unit's smallest steps
+//! (cents of `USD`, yen of `JPY`, satoshis of `BTC`). Neither is ever
+//! text here: the plugin reads no amount and no unit from words. How an
+//! amount is written for a person is the unit's places ([`shown`]); what a
+//! person types is turned into a unit and an amount by the view they type
+//! it in, before any call.
+//!
+//! An amount that is given or recorded is at most [`MAX_AMOUNT`], which a
+//! page's number holds exactly. Only what CAN FLOW across a tie both of
+//! whose sides extend very much can be more (at most twice that): psio
+//! writes a 64-bit number above 2^53 - 1 for a page as its digits, never
+//! rounded.
 //!
 //! The plugin's API is the UI: a view draws what these calls return and
 //! sends what the person does, and holds no logic of its own. All of it is
@@ -12,8 +28,7 @@
 //! as the signed-in account: no other app's plugin or page is answered.
 //!
 //! Every list is a connection, read a page at a time with the cursors the
-//! plugin gives; a view never builds a cursor. Amounts are decimals as
-//! text with at most 8 places (`"200"`, `"0.5"`); times are seconds since
+//! plugin gives; a view never builds a cursor. Times are seconds since
 //! 1970; account names are plain (`alice`).
 //!
 //! How the names are spelled for a page (psio's `JsonText`): a record's
@@ -27,30 +42,73 @@ use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 pub const SERVICE: &str = "favor";
 
-/// The symbol an invite's favor is recorded in: where a newcomer's first
-/// tie is, and what a view opens on.
-pub const INVITE_SYMBOL: &str = "PSI";
+/// The unit an invite's favor is recorded in (`PSI`, by its code): where
+/// a newcomer's first tie is, and what a view opens on.
+pub const INVITE_UNIT: u16 = 1002;
 
-/// You and one other person, in one symbol.
+/// The most an amount that is given or recorded may be, in a unit's
+/// smallest steps: the same for every unit, and below 2^53.
+pub const MAX_AMOUNT: u64 = 9_000_000_000_000_000;
+
+/// The most places a unit has.
+pub const MAX_PLACES: u8 = 9;
+
+/// One of the built-in units: what a tie is counted in.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Unit {
+    /// Its number: what every record and every call names it by. A
+    /// currency's is its ISO 4217 numeric code (`USD` is 840).
+    pub code: u16,
+    /// What it is written with after an amount: `USD`, `XAU`, `HOUR`.
+    #[psio(max = 4)]
+    pub letters: String,
+    /// Its name: `US Dollar`, `Gold`, `hour`.
+    #[psio(max = 64)]
+    pub name: String,
+    /// How many decimal places its smallest step is of it: 2 for `USD`
+    /// (an amount of 150 is 1.50), 0 for `JPY`, 8 for `BTC`. At most
+    /// [`MAX_PLACES`].
+    pub places: u8,
+}
+
+/// An amount as a person reads it: `amount` smallest steps of a unit that
+/// has `places` decimal places. A whole number of the unit is written
+/// without a fraction (`200`), anything else with all of the unit's
+/// places (`1.50`, `0.00100000`): exact, and never rounded. The unit's
+/// letters are not part of it.
+pub fn shown(amount: u64, places: u8) -> String {
+    let places = places.min(MAX_PLACES);
+    let step = 10u64.pow(u32::from(places));
+    let (whole, part) = (amount / step, amount % step);
+    if part == 0 {
+        whole.to_string()
+    } else {
+        format!("{whole}.{part:0width$}", width = usize::from(places))
+    }
+}
+
+/// You and one other person, in one unit.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Tie {
     pub peer: String,
-    pub symbol: String,
-    /// "Favors they have shown you". `"0"` where the balance is in your
+    /// The unit's code ([`Unit::code`]). Every amount of the record is a
+    /// whole number of its smallest steps.
+    pub unit: u16,
+    /// "Favors they have shown you". 0 where the balance is in your
     /// favor: of this and `shown_by_you` at most one is not zero.
-    pub shown_to_you: String,
+    pub shown_to_you: u64,
     /// "Favors you have shown them".
-    pub shown_by_you: String,
+    pub shown_by_you: u64,
     /// "Good will you extend": how much favor you are willing to show them
     /// before any comes back. Yours alone to set (`extend`).
-    pub you_extend: String,
+    pub you_extend: u64,
     /// "Good will they extend": theirs alone to set.
-    pub they_extend: String,
+    pub they_extend: u64,
     /// How much more favor they can show you now (what `record_favor` has
     /// room for with them directly).
-    pub can_flow_to_you: String,
+    pub can_flow_to_you: u64,
     /// "Can flow back to @peer": how much favor you can show them now.
-    pub can_flow_to_them: String,
+    pub can_flow_to_them: u64,
     /// What you keep of a favor you pass on to them, in millionths.
     pub your_fee_ppm: u32,
     pub their_fee_ppm: u32,
@@ -86,20 +144,22 @@ pub struct Entry {
     pub id: String,
     /// One of [`kind`].
     pub kind: String,
-    pub symbol: String,
+    /// The unit's code.
+    pub unit: u16,
     /// The one other person it is about; empty for `PASSED_ON`.
     pub peer: String,
-    /// The favor's size: what was shown, passed on or returned.
-    pub amount: String,
+    /// The favor's size: what was shown, passed on or returned. In the
+    /// unit's smallest steps, as every amount of the record is.
+    pub amount: u64,
     /// Who it reached you from, and who it went on to from you; empty
     /// where there is none. Both are set for `PASSED_ON`.
     pub from: String,
     pub to: String,
     /// What reached you, and what went on from you.
-    pub received: String,
-    pub sent: String,
-    /// What you kept of a favor you passed on; `"0"` otherwise.
-    pub earned: String,
+    pub received: u64,
+    pub sent: u64,
+    /// What you kept of a favor you passed on; 0 otherwise.
+    pub earned: u64,
     /// The note; a favor passed on has none.
     pub memo: String,
     /// When: seconds since 1970.
@@ -112,9 +172,10 @@ pub struct Entry {
 pub struct Request {
     /// Its name: the SHA-256 of its secret, 64 hex digits.
     pub hash: String,
-    pub symbol: String,
-    /// `"0"`: any amount.
-    pub amount: String,
+    /// The unit's code.
+    pub unit: u16,
+    /// In the unit's smallest steps; 0: any amount.
+    pub amount: u64,
     /// Seconds since 1970.
     pub expires_at: u32,
     /// The one account it is for; empty: whoever holds the secret.
@@ -144,18 +205,22 @@ pub struct Settings {
 pub struct Quote {
     /// Who showed you the favor.
     pub payee: String,
-    pub symbol: String,
-    pub amount: String,
-    /// What those who pass it on keep; `"0"` where it goes directly.
-    pub fee: String,
+    /// The unit's code.
+    pub unit: u16,
+    /// In the unit's smallest steps, as `fee` and `total` are.
+    pub amount: u64,
+    /// What those who pass it on keep; 0 where it goes directly.
+    pub fee: u64,
     /// `amount` and `fee`: what is put on your side of your first tie.
-    pub total: String,
+    pub total: u64,
     /// Until when it can be used: seconds since 1970.
     pub expires_at: u32,
     /// What makes this record one record: sending it twice records once.
     pub reference: String,
-    /// Opaque: the sealed way. A view only hands it back.
-    pub encoded_route: String,
+    /// Opaque: the sealed way, as its bytes (541 of them). A view only
+    /// hands it back.
+    #[psio(max = 541)]
+    pub encoded_route: Vec<u8>,
 }
 
 /// What a command answered.
@@ -209,11 +274,19 @@ interface! {
         /// argument. False for nobody signed in.
         fn made_by_invite(id: u32) -> bool;
 
+        // ---- the units ----
+        /// The built-in units, by code: the ISO 4217 currencies in
+        /// circulation, gold and silver, `BTC`, `ETH`, `PSI` and the hour.
+        /// The same for everybody, and the plugin's own (nothing is asked
+        /// of the node): what a view offers a person to choose from, and
+        /// what it writes an amount with ([`shown`], the unit's letters).
+        fn units() -> Vec<Unit>;
+
         // ---- what is now ----
-        /// The people you have a tie with, by symbol and then by account.
+        /// The people you have a tie with, by unit (its code) and then by account.
         fn people(page: Page) -> Connection<Tie>;
-        /// Your tie with `peer` in `symbol`; none if there is none.
-        fn tie(peer: String, symbol: String) -> Option<Tie>;
+        /// Your tie with `peer` in `unit` (its code); none if there is none.
+        fn tie(peer: String, unit: u16) -> Option<Tie>;
         fn settings() -> Settings;
         /// What Profiles says of these accounts (a display name, a
         /// picture), one entry for each in the order asked: ONE call for
@@ -235,32 +308,33 @@ interface! {
 
         // ---- recording a favor somebody showed you ----
         /// Finds a way to record that `payee` showed you a favor of
-        /// `amount`: directly where your tie has room, otherwise by way of
+        /// `amount` (more than 0, in the smallest steps of `unit`):
+        /// directly where your tie has room, otherwise by way of
         /// people who pass favors on (who may keep a part: `fee`).
         /// `reference`: 8 to 64 letters, digits and `-`, or empty for the
         /// plugin to make one. `request_secret`: the secret of a request
         /// of the payee's, or empty.
-        fn quote(payee: String, symbol: String, amount: String, reference: String, request_secret: String) -> Quote;
+        fn quote(payee: String, unit: u16, amount: u64, reference: String, request_secret: String) -> Quote;
         /// Records the favor of a quote, as quoted: one transaction.
         /// `memo`: a note for the two of you, at most 256 bytes.
         fn record_favor(quote: Quote, memo: String) -> Done;
 
         // ---- the other commands: one transaction each ----
-        /// Extends `peer` good will of `amount` in `symbol` (sets it:
-        /// `"0"` ends your good will; what stands on record stays), with
+        /// Extends `peer` good will of `amount` in `unit` (sets it:
+        /// 0 ends your good will; what stands on record stays), with
         /// what you keep of a favor you pass on to them (`fee_ppm`,
         /// millionths, at most 1000000) and whether favors between others
         /// may go by way of you toward them.
-        fn extend(peer: String, symbol: String, amount: String, fee_ppm: u32, forwarding: bool) -> Done;
+        fn extend(peer: String, unit: u16, amount: u64, fee_ppm: u32, forwarding: bool) -> Done;
         /// Records that `peer` returned `amount` of the favors you have
         /// shown them (at most `Tie::shown_by_you`). `reference`: as for
         /// `quote`; the same reference records once.
-        fn record_return(peer: String, symbol: String, amount: String, reference: String) -> Done;
+        fn record_return(peer: String, unit: u16, amount: u64, reference: String) -> Done;
         fn set_receiving(request_only: bool) -> Done;
-        /// Makes a request for `amount` of `symbol` (`"0"`: any amount),
+        /// Makes a request for `amount` of `unit` (0: any amount),
         /// good for `valid_seconds` (at most 30 days), for the account
         /// `from` or, where that is empty, for whoever holds the secret.
-        fn create_request(symbol: String, amount: String, valid_seconds: u32, from: String) -> Made;
+        fn create_request(unit: u16, amount: u64, valid_seconds: u32, from: String) -> Made;
         fn revoke_request(hash: String) -> Done;
     }
 }
@@ -273,5 +347,94 @@ pub mod events {
             /// made here: read again what is shown.
             fn changed();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_amount_is_shown_with_its_units_places_and_never_rounded() {
+        // No places (JPY), two (USD), three (KWD), four (an ounce of
+        // gold), eight (BTC), nine (ETH): the smallest step of each.
+        assert_eq!(shown(1, 0), "1");
+        assert_eq!(shown(1, 2), "0.01");
+        assert_eq!(shown(1, 3), "0.001");
+        assert_eq!(shown(1, 4), "0.0001");
+        assert_eq!(shown(1, 8), "0.00000001");
+        assert_eq!(shown(1, 9), "0.000000001");
+        // A whole number of the unit has no fraction; anything else has
+        // all of the unit's places.
+        assert_eq!(shown(0, 2), "0");
+        assert_eq!(shown(20_000, 2), "200");
+        assert_eq!(shown(150, 2), "1.50");
+        assert_eq!(shown(1_500, 3), "1.500");
+        assert_eq!(shown(20_000_000_000, 8), "200");
+        assert_eq!(shown(100_000, 8), "0.00100000");
+        assert_eq!(shown(12_345, 0), "12345");
+    }
+
+    #[test]
+    fn the_largest_amount_is_exact_in_a_page_and_shown_without_loss() {
+        // A page's number holds every whole number up to 2^53 - 1.
+        assert!(MAX_AMOUNT < (1 << 53));
+        for places in 0..=MAX_PLACES {
+            for amount in [MAX_AMOUNT, MAX_AMOUNT - 1, 2 * MAX_AMOUNT, u64::MAX] {
+                // The digits, with the point taken out, are the amount
+                // again (with the zeros a whole number leaves off).
+                let text = shown(amount, places);
+                let digits: String = text.chars().filter(|c| *c != '.').collect();
+                let steps: u64 = if text.contains('.') {
+                    digits.parse().unwrap()
+                } else {
+                    digits.parse::<u64>().unwrap() * 10u64.pow(u32::from(places))
+                };
+                assert_eq!(steps, amount, "{text} with {places} places");
+            }
+        }
+        assert_eq!(shown(MAX_AMOUNT, 2), "90000000000000");
+        assert_eq!(shown(MAX_AMOUNT, 8), "90000000");
+        assert_eq!(shown(MAX_AMOUNT - 1, 8), "89999999.99999999");
+        assert_eq!(shown(u64::MAX, 9), "18446744073.709551615");
+    }
+
+    #[test]
+    fn a_page_is_given_a_unit_as_a_number_and_an_amount_as_a_whole_number() {
+        let tie = Tie {
+            peer: "bob".into(),
+            unit: 840,
+            shown_to_you: 150,
+            can_flow_to_you: MAX_AMOUNT,
+            ..Default::default()
+        };
+        let text = psio::to_ijson(&tie);
+        assert!(text.contains(r#""unit":840"#), "{text}");
+        assert!(text.contains(r#""shown_to_you":150"#), "{text}");
+        assert!(
+            text.contains(r#""can_flow_to_you":9000000000000000"#),
+            "{text}"
+        );
+        assert_eq!(psio::from_ijson::<Tie>(&text).unwrap(), tie);
+        // What can flow across a tie may be more than a page's number
+        // holds exactly: then it is its digits, and still exact.
+        let wide = Tie {
+            can_flow_to_them: 2 * MAX_AMOUNT,
+            ..tie
+        };
+        let text = psio::to_ijson(&wide);
+        assert!(
+            text.contains(r#""can_flow_to_them":"18000000000000000""#),
+            "{text}"
+        );
+        assert_eq!(psio::from_ijson::<Tie>(&text).unwrap(), wide);
+        // A sealed way is bytes on the wire, never text.
+        let quote = Quote {
+            encoded_route: vec![7; 541],
+            ..Default::default()
+        };
+        let packed = psio::to_pssz(&quote);
+        assert_eq!(psio::from_pssz::<Quote>(&packed).unwrap(), quote);
+        assert!(packed.windows(541).any(|bytes| bytes == [7; 541]));
     }
 }

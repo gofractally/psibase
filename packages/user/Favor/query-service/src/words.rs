@@ -10,7 +10,7 @@
 use favor::{capacity, Line, Receipt, INVITE_MEMO};
 use psibase::AccountNumber;
 
-/// A tie between you and a peer in one symbol, in units (8 decimal places).
+/// A tie between you and a peer in one unit, in the unit's smallest steps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Figures {
     pub peer: AccountNumber,
@@ -107,7 +107,7 @@ pub fn entry_kind(stored: &str, memo: &str) -> &'static str {
     }
 }
 
-/// A history entry, in units.
+/// A history entry, in its unit's smallest steps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Told {
     pub kind: &'static str,
@@ -150,12 +150,13 @@ mod tests {
     use super::*;
     use psibase::account;
 
+    /// One `PSI` in its smallest steps (8 places).
     const UNIT: u64 = 100_000_000;
 
     fn line(low_limit: u64, high_limit: u64, balance: i64) -> Line {
         Line {
             id: 1,
-            symbol: "PSI".into(),
+            unit: favor::units::PSI,
             low: account!("alice"),
             high: account!("bob"),
             low_limit,
@@ -290,7 +291,7 @@ mod tests {
             owner: account!("me"),
             id: 1,
             kind: kind.into(),
-            symbol: "USD".into(),
+            unit: favor::units::USD,
             incoming: name(incoming),
             outgoing: name(outgoing),
             received,

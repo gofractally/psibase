@@ -5,13 +5,18 @@ pub mod units;
 use crypto::{Context, Envelope, Hop, INVALID};
 use psibase::{AccountNumber, ServiceWrapper, Table};
 pub use tables::tables::*;
+pub use units::Unit;
 
 /// The invite service: the one sender of `invite_favor`.
 pub const INVITE_SERVICE: AccountNumber = psibase::account!("invite");
-/// The denomination an invite's favor is recorded in: the network's token,
-/// by name. (A denomination here is a word two people agree on, tied to
-/// no token.)
-pub const INVITE_SYMBOL: &str = "PSI";
+/// The unit an invite's favor is recorded in: the network's token, by
+/// name. (A unit here is what two people count in, tied to no token.)
+///
+/// `invite_favor`'s amount is in this unit's smallest steps. `PSI` has 8
+/// places here because that is what the invite service sends (its
+/// `favorDecimals`: the token's own amount, which has 4 places, scaled up
+/// to 8): the number it sends means what it always meant.
+pub const INVITE_UNIT: Unit = units::PSI;
 /// The note on the two receipts of an invite's favor. RESERVED: `pay`
 /// refuses it, so a receipt that carries it (kind "sent" for the newcomer,
 /// "received" for the inviter) is an invite's and nothing else's. That is
@@ -19,14 +24,14 @@ pub const INVITE_SYMBOL: &str = "PSI";
 pub const INVITE_MEMO: &str = "Invite: fuel and welcome gift";
 
 pub fn pair_key(
-    symbol: &str,
+    unit: Unit,
     a: AccountNumber,
     b: AccountNumber,
-) -> (String, AccountNumber, AccountNumber) {
+) -> (Unit, AccountNumber, AccountNumber) {
     if a.value < b.value {
-        (symbol.into(), a, b)
+        (unit, a, b)
     } else {
-        (symbol.into(), b, a)
+        (unit, b, a)
     }
 }
 pub fn capacity(line: &Line, from: AccountNumber) -> u64 {
@@ -58,10 +63,10 @@ pub fn request_only(user: AccountNumber) -> bool {
         .is_some_and(|p| p.request_only)
 }
 pub fn check_request(
-    hash: Option<&str>,
+    hash: Option<&[u8; crypto::HASH]>,
     payee: AccountNumber,
     payer: AccountNumber,
-    symbol: &str,
+    unit: Unit,
     amount: u64,
     time: i64,
 ) -> Result<Option<Request>, &'static str> {
@@ -74,10 +79,10 @@ pub fn check_request(
     };
     let r = Requests::with_service(Wrapper::SERVICE)
         .get_index_pk()
-        .get(&hash.to_string())
+        .get(&crypto::hex(hash))
         .ok_or(INVALID)?;
     if r.owner != payee
-        || r.symbol != symbol
+        || r.unit != unit
         || r.consumed
         || r.revoked
         || r.expires_at < time
@@ -90,22 +95,27 @@ pub fn check_request(
 }
 /// Authenticated query entry point. All details remain local to the query;
 /// only the sealed route and public payment summary are returned to the signer.
+///
+/// `amount` is in the unit's smallest steps. What comes back is the public
+/// summary and the envelope's bytes ([`crypto::ENVELOPE`] of them).
 pub fn quote(
     payer: AccountNumber,
     payee: AccountNumber,
-    symbol: &str,
+    unit: Unit,
     amount: u64,
     reference: &str,
     request_secret: Option<&str>,
-    random: &[u8; 360],
-) -> Result<(Context, String), &'static str> {
-    routing::symbol(symbol).map_err(|_| INVALID)?;
+    random: &[u8; crypto::RANDOM],
+) -> Result<(Context, Vec<u8>), &'static str> {
+    if !units::known(unit) {
+        return Err(units::UNKNOWN);
+    }
     if !valid_reference(reference) {
         return Err(INVALID);
     }
     let time = now();
-    let request = request_secret.map(crypto::hash_secret).transpose()?;
-    let invoice = check_request(request.as_deref(), payee, payer, symbol, amount, time)?;
+    let request = request_secret.map(crypto::secret_hash).transpose()?;
+    let invoice = check_request(request.as_ref(), payee, payer, unit, amount, time)?;
     let key = route_key()?;
     let mut lines = Vec::<Line>::new();
     let mut indexes = std::collections::BTreeMap::<u64, usize>::new();
@@ -114,11 +124,11 @@ pub fn quote(
         let table = Lines::with_service(Wrapper::SERVICE);
         let low = table.get_index_by_low();
         let high = table.get_index_by_high();
-        let min = (account, symbol.to_string(), AccountNumber::MIN);
-        let max = (account, symbol.to_string(), AccountNumber::MAX);
+        let min = (account, unit, AccountNumber::MIN);
+        let max = (account, unit, AccountNumber::MAX);
         let mut incoming = vec![];
         for line in low
-            .range(min.clone()..=max.clone())
+            .range(min..=max)
             .chain(high.range(min..=max))
             .take(routing::MAX_EDGES + 1)
         {
@@ -161,11 +171,11 @@ pub fn quote(
     })
     .map_err(|_| INVALID)?;
     let context = Context {
-        version: 1,
+        version: crypto::VERSION,
         epoch: key.epoch,
-        payer: payer.to_string(),
-        payee: payee.to_string(),
-        symbol: symbol.into(),
+        payer: payer.value,
+        payee: payee.value,
+        unit: unit.0,
         amount,
         total: route.total,
         expires_at: invoice
@@ -181,7 +191,7 @@ pub fn quote(
         .map(|(position, &(index, value))| {
             let l = &lines[index / 2];
             (
-                (if index % 2 == 0 { l.low } else { l.high }).to_string(),
+                (if index % 2 == 0 { l.low } else { l.high }).value,
                 Hop {
                     line: l.id,
                     amount: value,
@@ -195,7 +205,7 @@ pub fn quote(
     Ok((context, encoded))
 }
 pub fn valid_reference(reference: &str) -> bool {
-    (8..=64).contains(&reference.len())
+    (crypto::MIN_REFERENCE..=crypto::MAX_REFERENCE).contains(&reference.len())
         && reference
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'-')
@@ -216,8 +226,7 @@ pub fn validate_route(
 ) -> Result<Vec<Transfer>, &'static str> {
     envelope.authenticate(secret)?;
     let c = &envelope.context;
-    let payer = AccountNumber::from_exact(&c.payer).map_err(|_| INVALID)?;
-    let payee = AccountNumber::from_exact(&c.payee).map_err(|_| INVALID)?;
+    let (payer, payee) = (AccountNumber::new(c.payer), AccountNumber::new(c.payee));
     if payer == payee || c.amount == 0 || c.total < c.amount || c.total > routing::MAX_AMOUNT {
         return Err(INVALID);
     }
@@ -226,9 +235,9 @@ pub fn validate_route(
     let mut seen = vec![payer];
     let mut result = Vec::new();
     for index in 0..crypto::SLOTS {
-        let hop = envelope.open(secret, &current.to_string(), index)?;
+        let hop = envelope.open(secret, current.value, index)?;
         let line = load(hop.line).ok_or(INVALID)?;
-        if line.symbol != c.symbol
+        if line.unit.0 != c.unit
             || line.revision != hop.revision
             || !(current == line.low || current == line.high)
             || hop.amount == 0
@@ -283,6 +292,21 @@ pub fn validate_route(
     }
     Err(INVALID)
 }
+/// The bounds of what an action is given, declared in its signature: a
+/// longer string or list is refused where the arguments are read, before
+/// the action runs.
+pub const MAX_MEMO: usize = 256;
+/// A reference: 8 to 64 letters, digits and hyphens ([`valid_reference`]).
+pub type Reference = psio::pssz::BoundedString<{ crypto::MAX_REFERENCE }>;
+/// A note for the two a favor is between.
+pub type Note = psio::pssz::BoundedString<MAX_MEMO>;
+/// A request's name: the SHA-256 of its secret, as 64 hex digits.
+pub type RequestName = psio::pssz::BoundedString<{ 2 * crypto::HASH }>;
+/// A sealed way: an envelope's bytes ([`crypto::ENVELOPE`] of them).
+pub type Sealed = psio::pssz::BoundedBytes<{ crypto::ENVELOPE }>;
+/// The key quotes are sealed with: 32 bytes.
+pub type RouteSecret = psio::pssz::BoundedBytes<32>;
+
 #[psibase::service(name = "favor", tables = "tables::tables")]
 pub mod service {
     use super::*;
@@ -294,11 +318,15 @@ pub mod service {
             "Account does not exist"
         );
     }
-    fn quantity(value: &str) -> u64 {
-        routing::units(value).unwrap_or_else(|e| abort_message(e))
+    /// An amount an action was given: a whole number of the unit's
+    /// smallest steps, at most `routing::MAX_AMOUNT`.
+    fn quantity(value: u64) -> u64 {
+        assert!(value <= routing::MAX_AMOUNT, "{}", routing::TOO_LARGE);
+        value
     }
-    fn check_symbol(symbol: &str) {
-        routing::symbol(symbol).unwrap_or_else(|e| abort_message(e));
+    /// A unit an action was given: one of the built-in units.
+    fn check_unit(unit: Unit) {
+        assert!(units::known(unit), "{}", units::UNKNOWN);
     }
     fn next_id(key: u8) -> u64 {
         let table = Counters::read_write();
@@ -324,7 +352,7 @@ pub mod service {
     /// Network administrator provisions a random 256-bit key in protected
     /// objective state. Rotation invalidates all previews; no keys are in WASM.
     #[action]
-    fn rotate_key(secret: Vec<u8>) {
+    fn rotate_key(secret: RouteSecret) {
         assert_eq!(
             get_sender(),
             Wrapper::SERVICE,
@@ -340,33 +368,30 @@ pub mod service {
             .put(&RouteKey {
                 key: 0,
                 epoch,
-                secret: secret,
+                secret: secret.into_inner(),
             })
             .unwrap();
     }
+    /// The sender's side of its tie with `peer` in `unit`: the good will it
+    /// extends (`limit`, in the unit's smallest steps), what it keeps of a
+    /// favor it passes on, and whether it passes favors on.
     #[action]
-    fn set_line(
-        peer: AccountNumber,
-        symbol: String,
-        limit: String,
-        fee_ppm: u32,
-        forwarding: bool,
-    ) {
+    fn set_line(peer: AccountNumber, unit: Unit, limit: u64, fee_ppm: u32, forwarding: bool) {
         self::peer(peer);
-        check_symbol(&symbol);
+        check_unit(unit);
         assert!(
             fee_ppm <= routing::PPM as u32,
             "Routing fee cannot exceed 100%"
         );
-        let limit = quantity(&limit);
+        let limit = quantity(limit);
         let sender = get_sender();
-        let key = pair_key(&symbol, sender, peer);
+        let key = pair_key(unit, sender, peer);
         let mut line = Lines::read()
             .get_index_by_pair()
             .get(&key)
             .unwrap_or_else(|| Line {
                 id: next_id(1),
-                symbol,
+                unit,
                 low: key.1,
                 high: key.2,
                 low_limit: 0,
@@ -399,18 +424,20 @@ pub mod service {
             })
             .unwrap();
     }
+    /// `amount` in the unit's smallest steps; 0: any amount.
     #[action]
     fn create_request(
-        hash: String,
-        symbol: String,
-        amount: String,
+        hash: RequestName,
+        unit: Unit,
+        amount: u64,
         expires_at: i64,
         payer: Option<AccountNumber>,
     ) {
-        check_symbol(&symbol);
-        let amount = quantity(&amount);
+        check_unit(unit);
+        let amount = quantity(amount);
+        let hash = hash.into_inner();
         assert!(
-            crypto::unhex(&hash).is_ok_and(|b| b.len() == 32),
+            crypto::unhex(&hash).is_ok_and(|b| b.len() == crypto::HASH),
             "Invalid payment request"
         );
         assert!(
@@ -429,7 +456,7 @@ pub mod service {
             .put(&Request {
                 hash,
                 owner: get_sender(),
-                symbol,
+                unit,
                 amount,
                 expires_at,
                 payer,
@@ -439,11 +466,11 @@ pub mod service {
             .unwrap();
     }
     #[action]
-    fn revoke_request(hash: String) {
+    fn revoke_request(hash: RequestName) {
         let table = Requests::read_write();
         let mut r = table
             .get_index_pk()
-            .get(&hash)
+            .get(&hash.into_inner())
             .expect("Payment request not found");
         assert_eq!(
             r.owner,
@@ -455,41 +482,45 @@ pub mod service {
     }
     /// The complete encoded route is an action argument. Objective execution
     /// authenticates and checks only its rows; search is subjective query work.
+    ///
+    /// `amount` and `max_total` are in the unit's smallest steps;
+    /// `encoded_route` is the envelope a quote gave, as its bytes.
     #[action]
     fn pay(
         payee: AccountNumber,
-        symbol: String,
-        amount: String,
-        max_total: String,
-        encoded_route: String,
-        reference: String,
-        memo: String,
+        unit: Unit,
+        amount: u64,
+        max_total: u64,
+        encoded_route: Sealed,
+        reference: Reference,
+        memo: Note,
     ) -> u64 {
-        assert!(memo.len() <= 256, "Payment note is too long");
+        let (reference, memo) = (reference.into_inner(), memo.into_inner());
         assert!(
             memo != INVITE_MEMO,
             "This note is reserved for an invite's favor: choose another"
         );
+        check_unit(unit);
         check_nonce(&reference);
-        let e = Envelope::parse(&encoded_route).unwrap_or_else(|e| abort_message(e));
+        let e = Envelope::parse(encoded_route.inner()).unwrap_or_else(|e| abort_message(e));
         let c = &e.context;
         let time = now();
         let sender = get_sender();
         let key = route_key().unwrap_or_else(|e| abort_message(e));
         assert!(
             c.epoch == key.epoch
-                && c.payer == sender.to_string()
-                && c.payee == payee.to_string()
-                && c.symbol == symbol
-                && c.amount == quantity(&amount)
-                && c.total <= quantity(&max_total)
+                && c.payer == sender.value
+                && c.payee == payee.value
+                && c.unit == unit.0
+                && c.amount == amount
+                && c.total <= max_total
                 && c.reference == reference
                 && c.expires_at >= time
                 && c.expires_at <= time + 300,
             "{}",
             INVALID
         );
-        let invoice = check_request(c.request.as_deref(), payee, sender, &symbol, c.amount, time)
+        let invoice = check_request(c.request.as_ref(), payee, sender, unit, c.amount, time)
             .unwrap_or_else(|e| abort_message(e));
         let mut transfers =
             validate_route(&e, &key.secret, |id| Lines::read().get_index_pk().get(&id))
@@ -521,7 +552,7 @@ pub mod service {
                         "routed"
                     }
                     .into(),
-                    symbol: symbol.clone(),
+                    unit,
                     incoming: if owner == payee {
                         Some(sender)
                     } else {
@@ -562,7 +593,7 @@ pub mod service {
     /// tokens, a favor shown, which is accounted for here and nowhere
     /// enforced.
     ///
-    /// What is stored is what `inviter`'s own `set_line(newcomer, "PSI",
+    /// What is stored is what `inviter`'s own `set_line(newcomer, PSI,
     /// amount, 0, true)` followed by `newcomer` drawing all of it (paying
     /// `inviter` `amount`) would store: an ordinary line in `PSI` with
     /// `inviter`'s limit `amount` and the balance `amount` in `inviter`'s
@@ -571,11 +602,12 @@ pub mod service {
     /// its own `set_line`, when it chooses), and no route, quote or
     /// signature of `newcomer` is involved.
     ///
-    /// `amount` is in this service's unit (8 decimal places).
+    /// `amount` is in the smallest steps of `PSI` as this service counts it
+    /// ([`INVITE_UNIT`]: 8 decimal places).
     ///
     /// It applies to a NEW account only. The sender is checked; and whatever
     /// the sender does, this refuses a `newcomer` that has any line here, in
-    /// any denomination, with anybody: nothing is ever put on the balance of
+    /// any unit, with anybody: nothing is ever put on the balance of
     /// an account that already has a relationship in this app. (A line is
     /// opened only with an account that exists, so a new account has none.)
     /// That `newcomer` was created in the same action is the invite
@@ -596,13 +628,14 @@ pub mod service {
         );
         assert!(
             amount > 0 && amount <= routing::MAX_AMOUNT,
-            "Amount too large"
+            "{}",
+            routing::TOO_LARGE
         );
         let table = Lines::read();
         let none = |index: bool| {
-            let min = (newcomer, String::new(), AccountNumber::MIN);
-            // (Above every symbol: a symbol is at most 12 upper-case letters.)
-            let max = (newcomer, "ZZZZZZZZZZZZZ".to_string(), AccountNumber::MAX);
+            // Every unit there could be: from the lowest code to the highest.
+            let min = (newcomer, Unit(0), AccountNumber::MIN);
+            let max = (newcomer, Unit(u16::MAX), AccountNumber::MAX);
             if index {
                 table.get_index_by_low().range(min..=max).next().is_none()
             } else {
@@ -613,13 +646,13 @@ pub mod service {
             none(true) && none(false),
             "An invite's favor is recorded for a new account only"
         );
-        let symbol = INVITE_SYMBOL.to_string();
-        let key = pair_key(&symbol, inviter, newcomer);
+        let unit = INVITE_UNIT;
+        let key = pair_key(unit, inviter, newcomer);
         let inviter_is_low = inviter == key.1;
         Lines::read_write()
             .put(&Line {
                 id: next_id(1),
-                symbol: symbol.clone(),
+                unit,
                 low: key.1,
                 high: key.2,
                 low_limit: if inviter_is_low { amount } else { 0 },
@@ -645,7 +678,7 @@ pub mod service {
                     owner,
                     id,
                     kind: kind.into(),
-                    symbol: symbol.clone(),
+                    unit,
                     incoming: (owner == inviter).then_some(newcomer),
                     outgoing: (owner == newcomer).then_some(inviter),
                     received: if owner == inviter { amount } else { 0 },
@@ -659,19 +692,20 @@ pub mod service {
     /// A FAVOR RETURNED, recorded by the one it was returned to: the sender
     /// says that `peer` returned `amount` of the favors the sender has shown
     /// it (outside this app: a meal, a ride, a hand). The balance in the
-    /// sender's favor goes down by `amount`; it cannot go below zero. No
-    /// route and no fee.
+    /// sender's favor goes down by `amount` (in the unit's smallest steps);
+    /// it cannot go below zero. No route and no fee.
     #[action]
-    fn settle(peer: AccountNumber, symbol: String, amount: String, nonce: String) -> u64 {
+    fn settle(peer: AccountNumber, unit: Unit, amount: u64, nonce: Reference) -> u64 {
+        let nonce = nonce.into_inner();
         self::peer(peer);
-        check_symbol(&symbol);
+        check_unit(unit);
         check_nonce(&nonce);
         let sender = get_sender();
         let mut line = Lines::read()
             .get_index_by_pair()
-            .get(&pair_key(&symbol, sender, peer))
+            .get(&pair_key(unit, sender, peer))
             .expect("No relationship with this person");
-        let amount = quantity(&amount);
+        let amount = quantity(amount);
         let shown = if sender == line.low {
             line.balance as i128
         } else {
@@ -698,7 +732,7 @@ pub mod service {
                     owner,
                     id,
                     kind: kind.into(),
-                    symbol: symbol.clone(),
+                    unit,
                     incoming: Some(other),
                     outgoing: None,
                     received: amount,

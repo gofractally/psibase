@@ -10,6 +10,15 @@
 //!
 //! It asks its own app's plugin and nothing else, holds no logic of its
 //! own, and says what a command answered in the plugin's sentence.
+//!
+//! A unit is a number and an amount a whole number of the unit's smallest
+//! steps in everything the plugin gives and takes. This view is where a
+//! person reads and types them, so it is the one place where the two are
+//! words: an amount is written with its unit's places and letters
+//! ([`Units::say`]), and what a person typed in a form's field becomes a
+//! unit ([`Units::named`]) and an amount ([`typed`]) before anything is
+//! asked, exactly and without a floating-point number. The units are the
+//! plugin's list ([`api::Api::units`]), read once.
 
 use favor_client_api as api;
 use psibase_client_plugin::term::{self, view::ApiHandler as ViewHandler, Key, Mouse, Screen};
@@ -60,21 +69,21 @@ impl Form {
         match self {
             Form::Extend => &[
                 "Person",
-                "Symbol",
+                "Unit",
                 "Good will (0 ends it)",
                 "You keep (millionths)",
                 "Pass favors on (y/n)",
             ],
             Form::Favor => &[
                 "Who showed you the favor",
-                "Symbol",
+                "Unit",
                 "Amount",
                 "Note",
                 "Request secret (if any)",
             ],
-            Form::Return => &["Who returned the favor", "Symbol", "Amount"],
+            Form::Return => &["Who returned the favor", "Unit", "Amount"],
             Form::Request => &[
-                "Symbol",
+                "Unit",
                 "Amount (0: any)",
                 "Good for (days)",
                 "For (account, or empty)",
@@ -94,8 +103,8 @@ impl Form {
 /// What waits for `y`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Confirm {
-    /// Ending the good will extended to a person in a symbol.
-    End(String, String),
+    /// Ending the good will extended to a person in a unit.
+    End(String, u16),
     Revoke(String),
 }
 
@@ -105,6 +114,8 @@ struct Ui {
     mode: Mode,
     /// The plugin answered once: an empty list is "none", not "not known".
     loaded: bool,
+    /// The built-in units, as the plugin listed them (once).
+    units: Units,
     ties: Vec<api::Tie>,
     /// Where the next page of each list begins; none: it has no more.
     more_ties: Option<String>,
@@ -183,36 +194,125 @@ pub fn when(seconds: u32) -> String {
     )
 }
 
+/// The built-in units, as the plugin listed them: what this view writes
+/// an amount with, and what it reads a typed unit from.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Units(pub Vec<api::Unit>);
+
+impl Units {
+    fn of(&self, code: u16) -> Option<&api::Unit> {
+        self.0.iter().find(|unit| unit.code == code)
+    }
+
+    /// What a unit is written with: `USD`. A code the plugin did not list
+    /// (there is none) is said as its number.
+    pub fn letters(&self, code: u16) -> String {
+        match self.of(code) {
+            Some(unit) => unit.letters.clone(),
+            None => format!("unit {code}"),
+        }
+    }
+
+    /// An amount of a unit as its figure alone: `1.50`, `200`.
+    pub fn figure(&self, amount: u64, code: u16) -> String {
+        api::shown(amount, self.of(code).map_or(0, |unit| unit.places))
+    }
+
+    /// An amount of a unit: `1.50 USD`, `200 PSI`.
+    pub fn say(&self, amount: u64, code: u16) -> String {
+        format!("{} {}", self.figure(amount, code), self.letters(code))
+    }
+
+    /// The unit a person typed the letters of (`USD`, `usd`): one of the
+    /// plugin's list, or none.
+    pub fn named(&self, text: &str) -> Option<&api::Unit> {
+        let text = text.trim();
+        self.0
+            .iter()
+            .find(|unit| unit.letters.eq_ignore_ascii_case(text))
+    }
+}
+
+/// The amount a person typed, as a whole number of the smallest steps of
+/// a unit that has `places` decimal places: digits, and after a point at
+/// most that many more (`1.5` of a unit of 2 places is 150; a unit of no
+/// places takes no point). Exact: no floating-point number is made, and
+/// nothing is rounded. None: it is not an amount of that unit, or it is
+/// more than a 64-bit number holds.
+pub fn typed(text: &str, places: u8) -> Option<u64> {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let (whole, part) = match text.trim().split_once('.') {
+        Some((whole, part)) => (whole.to_string(), part),
+        None => (text.trim().to_string(), ""),
+    };
+    let places = usize::from(places.min(api::MAX_PLACES));
+    let pointed = text.contains('.');
+    if !digits(&whole) || (pointed && !digits(part)) || part.len() > places {
+        return None;
+    }
+    // The fraction, filled with zeros to the unit's places: "5" of two is 50.
+    let fraction = format!("{part:0<places$}");
+    let steps = if places == 0 {
+        0
+    } else {
+        fraction.parse::<u64>().ok()?
+    };
+    whole
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(10u64.pow(places as u32))?
+        .checked_add(steps)
+}
+
+/// The amount typed in a form, of the unit typed there: the number the
+/// plugin takes, or the sentence that says what an amount of it is.
+fn amount_of(text: &str, unit: &api::Unit) -> std::result::Result<u64, String> {
+    match typed(text, unit.places) {
+        Some(amount) if amount <= api::MAX_AMOUNT => Ok(amount),
+        Some(_) => Err("That is more than Favor records as one amount.".to_string()),
+        None if unit.places == 0 => Err(format!(
+            "An amount of {} is a whole number: digits only.",
+            unit.letters
+        )),
+        None => Err(format!(
+            "An amount of {} is digits, with at most {} after a point: {}.",
+            unit.letters,
+            unit.places,
+            api::shown(10u64.pow(u32::from(unit.places)) + 1, unit.places)
+        )),
+    }
+}
+
 /// What stands between you and a person, in a sentence.
-pub fn standing(tie: &api::Tie) -> String {
-    let (peer, symbol) = (&tie.peer, &tie.symbol);
-    if tie.shown_to_you != "0" {
+pub fn standing(tie: &api::Tie, units: &Units) -> String {
+    let (peer, unit) = (&tie.peer, tie.unit);
+    if tie.shown_to_you != 0 {
         format!(
-            "Favor @{peer} showed you: {} {symbol}. Return the favor when you can.",
-            tie.shown_to_you
+            "Favor @{peer} showed you: {}. Return the favor when you can.",
+            units.say(tie.shown_to_you, unit)
         )
-    } else if tie.shown_by_you != "0" {
+    } else if tie.shown_by_you != 0 {
         format!(
-            "Favors you have shown @{peer}: {} {symbol}. @{peer} can return the favor.",
-            tie.shown_by_you
+            "Favors you have shown @{peer}: {}. @{peer} can return the favor.",
+            units.say(tie.shown_by_you, unit)
         )
     } else {
-        format!("You and @{peer} are even in {symbol}.")
+        format!("You and @{peer} are even in {}.", units.letters(unit))
     }
 }
 
 /// A history entry, in a sentence.
-pub fn told(entry: &api::Entry) -> String {
-    let (amount, symbol, peer) = (&entry.amount, &entry.symbol, &entry.peer);
+pub fn told(entry: &api::Entry, units: &Units) -> String {
+    let (favor, peer) = (units.say(entry.amount, entry.unit), &entry.peer);
     match entry.kind.as_str() {
-        api::kind::SHOWN_TO_YOU => format!("@{peer} showed you a favor of {amount} {symbol}"),
-        api::kind::SHOWN_BY_YOU => format!("You showed @{peer} a favor of {amount} {symbol}"),
-        api::kind::PASSED_ON => format!("A favor of {amount} {symbol} went by way of you, from @{} to @{}; you kept {}", entry.from, entry.to, entry.earned),
-        api::kind::RETURN_RECORDED => format!("You recorded that @{peer} returned a favor of {amount} {symbol}"),
-        api::kind::RETURNED => format!("@{peer} recorded that you returned a favor of {amount} {symbol}"),
-        api::kind::INVITE_SHOWN_TO_YOU => format!("@{peer} invited you: the fuel and the welcome gift your account began with, a favor of {amount} {symbol}"),
-        api::kind::INVITE_SHOWN_BY_YOU => format!("You invited @{peer}: the fuel and the welcome gift, a favor of {amount} {symbol}"),
-        _ => format!("{amount} {symbol} with @{peer}"),
+        api::kind::SHOWN_TO_YOU => format!("@{peer} showed you a favor of {favor}"),
+        api::kind::SHOWN_BY_YOU => format!("You showed @{peer} a favor of {favor}"),
+        api::kind::PASSED_ON => format!("A favor of {favor} went by way of you, from @{} to @{}; you kept {}", entry.from, entry.to, units.figure(entry.earned, entry.unit)),
+        api::kind::RETURN_RECORDED => format!("You recorded that @{peer} returned a favor of {favor}"),
+        api::kind::RETURNED => format!("@{peer} recorded that you returned a favor of {favor}"),
+        api::kind::INVITE_SHOWN_TO_YOU => format!("@{peer} invited you: the fuel and the welcome gift your account began with, a favor of {favor}"),
+        api::kind::INVITE_SHOWN_BY_YOU => format!("You invited @{peer}: the fuel and the welcome gift, a favor of {favor}"),
+        _ => format!("{favor} with @{peer}"),
     }
 }
 
@@ -275,7 +375,7 @@ fn redraw() {
                     lines.push(Line::styled(format!("  The people you have a tie with. {BALANCE}"), dim));
                     lines.push(Line::from(""));
                     lines.push(Line::styled(
-                        format!("  {:<14} {:<7} {:>13} {:>13} {:>11} {:>11} {:>13} {:>13}", "Person", "Symbol", "Showed you", "You showed", "You extend", "They extend", "Can flow to you", "Can flow back"),
+                        format!("  {:<14} {:<7} {:>13} {:>13} {:>11} {:>11} {:>13} {:>13}", "Person", "Unit", "Showed you", "You showed", "You extend", "They extend", "Can flow to you", "Can flow back"),
                         dim,
                     ));
                     let first = (ui.selected + 1).saturating_sub(room);
@@ -284,13 +384,13 @@ fn redraw() {
                             "{} {:<14} {:<7} {:>13} {:>13} {:>11} {:>11} {:>13} {:>13}",
                             if row == ui.selected { ">" } else { " " },
                             format!("@{}", tie.peer),
-                            tie.symbol,
-                            tie.shown_to_you,
-                            tie.shown_by_you,
-                            tie.you_extend,
-                            tie.they_extend,
-                            tie.can_flow_to_you,
-                            tie.can_flow_to_them,
+                            ui.units.letters(tie.unit),
+                            ui.units.figure(tie.shown_to_you, tie.unit),
+                            ui.units.figure(tie.shown_by_you, tie.unit),
+                            ui.units.figure(tie.you_extend, tie.unit),
+                            ui.units.figure(tie.they_extend, tie.unit),
+                            ui.units.figure(tie.can_flow_to_you, tie.unit),
+                            ui.units.figure(tie.can_flow_to_them, tie.unit),
                         );
                         let y = LIST_TOP + (row - first) as u16;
                         if y < area.height {
@@ -307,18 +407,18 @@ fn redraw() {
                 }
                 Mode::One(row) => match ui.ties.get(row) {
                     Some(tie) => {
-                        let (peer, symbol) = (&tie.peer, &tie.symbol);
-                        let figure = |name: String, amount: &str, about: &str| Line::from(format!("  {name:<30} {:>14} {symbol}   {about}", amount));
-                        lines.push(Line::styled(format!("@{peer} · {symbol}"), head));
+                        let (peer, letters) = (&tie.peer, ui.units.letters(tie.unit));
+                        let figure = |name: String, amount: u64, about: &str| Line::from(format!("  {name:<30} {:>14} {letters}   {about}", ui.units.figure(amount, tie.unit)));
+                        lines.push(Line::styled(format!("@{peer} · {letters}"), head));
                         lines.push(Line::from(""));
-                        lines.push(Line::styled(format!("  {}", standing(tie)), bold));
+                        lines.push(Line::styled(format!("  {}", standing(tie, &ui.units)), bold));
                         lines.push(Line::from(""));
-                        lines.push(figure("Favors they have shown you".into(), &tie.shown_to_you, ""));
-                        lines.push(figure("Favors you have shown them".into(), &tie.shown_by_you, ""));
-                        lines.push(figure("Good will you extend".into(), &tie.you_extend, "yours to set: e"));
-                        lines.push(figure("Good will they extend".into(), &tie.they_extend, "theirs to set"));
-                        lines.push(figure("Can flow to you".into(), &tie.can_flow_to_you, "how much more favor they can show you"));
-                        lines.push(figure(format!("Can flow back to @{peer}"), &tie.can_flow_to_them, "how much favor you can show them"));
+                        lines.push(figure("Favors they have shown you".into(), tie.shown_to_you, ""));
+                        lines.push(figure("Favors you have shown them".into(), tie.shown_by_you, ""));
+                        lines.push(figure("Good will you extend".into(), tie.you_extend, "yours to set: e"));
+                        lines.push(figure("Good will they extend".into(), tie.they_extend, "theirs to set"));
+                        lines.push(figure("Can flow to you".into(), tie.can_flow_to_you, "how much more favor they can show you"));
+                        lines.push(figure(format!("Can flow back to @{peer}"), tie.can_flow_to_them, "how much favor you can show them"));
                         lines.push(Line::from(""));
                         let passes = |on: bool| if on { "yes" } else { "no" };
                         lines.push(Line::styled(
@@ -338,7 +438,7 @@ fn redraw() {
                     lines.push(Line::styled(format!("  {:<6} {:<21} {}", "No.", "When", "What"), dim));
                     for entry in ui.entries.iter().skip(ui.scroll.min(ui.entries.len().saturating_sub(1))).take(room) {
                         let note = if entry.memo.is_empty() || entry.kind.starts_with("INVITE_") { String::new() } else { format!("  “{}”", entry.memo) };
-                        lines.push(Line::from(format!("  {:<6} {:<21} {}{note}", entry.id, when(entry.time), told(entry))));
+                        lines.push(Line::from(format!("  {:<6} {:<21} {}{note}", entry.id, when(entry.time), told(entry, &ui.units))));
                     }
                     if ui.entries.is_empty() && ui.loaded {
                         lines.push(Line::from("  Nothing was recorded yet."));
@@ -361,7 +461,7 @@ fn redraw() {
                             if row == ui.chosen_request { ">" } else { " " },
                             &request.hash[..request.hash.len().min(12)],
                             state_of(request, now),
-                            if request.amount == "0" { format!("any {}", request.symbol) } else { format!("{} {}", request.amount, request.symbol) },
+                            if request.amount == 0 { format!("any {}", ui.units.letters(request.unit)) } else { ui.units.say(request.amount, request.unit) },
                             if request.from.is_empty() { "anybody".to_string() } else { format!("@{}", request.from) },
                             when(request.expires_at),
                         );
@@ -424,11 +524,11 @@ fn redraw() {
                     lines.push(Line::styled("Record this favor?", head));
                     lines.push(Line::from(""));
                     if let Some((quote, memo)) = &ui.quote {
-                        lines.push(Line::from(format!("  @{} showed you a favor of {} {}.", quote.payee, quote.amount, quote.symbol)));
-                        if quote.fee == "0" {
+                        lines.push(Line::from(format!("  @{} showed you a favor of {}.", quote.payee, ui.units.say(quote.amount, quote.unit))));
+                        if quote.fee == 0 {
                             lines.push(Line::from("  It is recorded directly between the two of you."));
                         } else {
-                            lines.push(Line::from(format!("  It goes by way of others, who keep {} {}: {} {} is put on your side.", quote.fee, quote.symbol, quote.total, quote.symbol)));
+                            lines.push(Line::from(format!("  It goes by way of others, who keep {}: {} is put on your side.", ui.units.say(quote.fee, quote.unit), ui.units.say(quote.total, quote.unit))));
                         }
                         if !memo.is_empty() {
                             lines.push(Line::from(format!("  Note: “{memo}”")));
@@ -483,6 +583,16 @@ fn rest(info: &pcp::PageInfo) -> Option<String> {
 /// The first page of the people, and the settings. A failure is said (and
 /// returned): what was read before stays, under the sentence.
 async fn load() -> Result<()> {
+    // The units are the plugin's own list, which does not change: once.
+    if with(|ui| ui.units.0.is_empty()) {
+        match plugin().units().await {
+            Ok(units) => with(|ui| ui.units = Units(units)),
+            Err(error) => {
+                say(Err(error.clone()));
+                return Err(error);
+            }
+        }
+    }
     let people = plugin().people(Page::first(PAGE)).await;
     let settings = match &people {
         Ok(_) => plugin().settings().await,
@@ -494,13 +604,13 @@ async fn load() -> Result<()> {
             let chosen = ui
                 .ties
                 .get(ui.selected)
-                .map(|tie| (tie.peer.clone(), tie.symbol.clone()));
+                .map(|tie| (tie.peer.clone(), tie.unit));
             ui.more_ties = rest(&people.page_info);
             ui.ties = people.edges.into_iter().map(|edge| edge.node).collect();
-            let found = chosen.and_then(|(peer, symbol)| {
+            let found = chosen.and_then(|(peer, unit)| {
                 ui.ties
                     .iter()
-                    .position(|tie| tie.peer == peer && tie.symbol == symbol)
+                    .position(|tie| tie.peer == peer && tie.unit == unit)
             });
             if let (Mode::One(_), Some(row)) = (ui.mode, found) {
                 ui.mode = Mode::One(row);
@@ -586,31 +696,31 @@ fn open(form: Form, back: Mode) {
             Mode::One(row) => ui.ties.get(row).cloned(),
             _ => None,
         };
-        let symbol = tie
-            .as_ref()
-            .map(|tie| tie.symbol.clone())
-            .unwrap_or_else(|| api::INVITE_SYMBOL.to_string());
+        // The unit begins as the tie's, or as the one an invite's favor is in.
+        let letters = ui
+            .units
+            .letters(tie.as_ref().map_or(api::INVITE_UNIT, |tie| tie.unit));
         let peer = tie.as_ref().map(|tie| tie.peer.clone()).unwrap_or_default();
         ui.fields = match form {
             Form::Extend => match &tie {
                 Some(tie) => vec![
                     peer,
-                    symbol,
-                    tie.you_extend.clone(),
+                    letters,
+                    ui.units.figure(tie.you_extend, tie.unit),
                     tie.your_fee_ppm.to_string(),
                     if tie.your_forwarding { "y" } else { "n" }.to_string(),
                 ],
                 None => vec![
                     peer,
-                    symbol,
+                    letters,
                     String::new(),
                     "0".to_string(),
                     "y".to_string(),
                 ],
             },
-            Form::Favor => vec![peer, symbol, String::new(), String::new(), String::new()],
-            Form::Return => vec![peer, symbol, String::new()],
-            Form::Request => vec![symbol, "0".to_string(), "7".to_string(), String::new()],
+            Form::Favor => vec![peer, letters, String::new(), String::new(), String::new()],
+            Form::Return => vec![peer, letters, String::new()],
+            Form::Request => vec![letters, "0".to_string(), "7".to_string(), String::new()],
         };
         // The first field that is still to be typed.
         ui.focus = ui.fields.iter().position(String::is_empty).unwrap_or(0);
@@ -642,6 +752,22 @@ async fn submit(form: Form) {
             .collect()
     });
     let field = |n: usize| fields.get(n).cloned().unwrap_or_default();
+    // Here, and nowhere else, what a person typed becomes a unit and an
+    // amount: the unit by its letters, the amount by the unit's places.
+    let (unit_at, amount_at) = match form {
+        Form::Request => (0, 1),
+        _ => (1, 2),
+    };
+    let Some(unit) = with(|ui| ui.units.named(&field(unit_at)).cloned()) else {
+        return refuse(
+            "That is not one of Favor's units. A unit is typed by its letters: USD, EUR, XAU (gold), BTC, PSI, HOUR.",
+        );
+    };
+    let amount = match amount_of(&field(amount_at), &unit) {
+        Ok(amount) => amount,
+        Err(words) => return refuse(words),
+    };
+    let unit = unit.code;
     match form {
         Form::Extend => {
             let Ok(fee) = field(3).parse::<u32>() else {
@@ -655,7 +781,7 @@ async fn submit(form: Form) {
             say(Ok("Waiting for your approval…".to_string()));
             after(
                 command()
-                    .extend(field(0), field(1), field(2), fee, forwarding)
+                    .extend(field(0), unit, amount, fee, forwarding)
                     .await,
                 Mode::People,
             )
@@ -665,7 +791,7 @@ async fn submit(form: Form) {
             say(Ok("Looking for a way…".to_string()));
             // No reference: the plugin makes one, and the quote carries it.
             match plugin()
-                .quote(field(0), field(1), field(2), String::new(), field(4))
+                .quote(field(0), unit, amount, String::new(), field(4))
                 .await
             {
                 Ok(quote) => {
@@ -679,7 +805,7 @@ async fn submit(form: Form) {
             say(Ok("Waiting for your approval…".to_string()));
             after(
                 command()
-                    .record_return(field(0), field(1), field(2), String::new())
+                    .record_return(field(0), unit, amount, String::new())
                     .await,
                 Mode::People,
             )
@@ -696,7 +822,7 @@ async fn submit(form: Form) {
             };
             say(Ok("Waiting for your approval…".to_string()));
             match command()
-                .create_request(field(0), field(1), seconds, field(3))
+                .create_request(unit, amount, seconds, field(3))
                 .await
             {
                 Ok(made) => {
@@ -737,18 +863,16 @@ async fn confirmed(what: Confirm) {
     say(Ok("Waiting for your approval…".to_string()));
     match what {
         // Ending it keeps what you keep and whether you pass on as they are.
-        Confirm::End(peer, symbol) => {
+        Confirm::End(peer, unit) => {
             let kept = with(|ui| {
                 ui.ties
                     .iter()
-                    .find(|tie| tie.peer == peer && tie.symbol == symbol)
+                    .find(|tie| tie.peer == peer && tie.unit == unit)
                     .map(|tie| (tie.your_fee_ppm, tie.your_forwarding))
             });
             let (fee, forwarding) = kept.unwrap_or((0, true));
             after(
-                command()
-                    .extend(peer, symbol, "0".to_string(), fee, forwarding)
-                    .await,
+                command().extend(peer, unit, 0, fee, forwarding).await,
                 Mode::People,
             )
             .await;
@@ -809,11 +933,11 @@ impl ViewHandler for View {
                 "x" if mode != Mode::People => {
                     if let Mode::One(row) = mode {
                         if let Some(tie) = with(|ui| ui.ties.get(row).cloned()) {
-                            with(|ui| {
-                                ui.confirm =
-                                    Some(Confirm::End(tie.peer.clone(), tie.symbol.clone()))
+                            let letters = with(|ui| {
+                                ui.confirm = Some(Confirm::End(tie.peer.clone(), tie.unit));
+                                ui.units.letters(tie.unit)
                             });
-                            say(Ok(format!("End the good will you extend @{} in {}? What is on record between you stays. y: yes", tie.peer, tie.symbol)));
+                            say(Ok(format!("End the good will you extend @{} in {letters}? What is on record between you stays. y: yes", tie.peer)));
                         }
                     }
                 }
@@ -986,25 +1110,157 @@ mod tests {
         assert_eq!(when(1_797_516_300), "2026-12-17 14:05 UTC");
     }
 
+    fn unit(code: u16, letters: &str, places: u8) -> api::Unit {
+        api::Unit {
+            code,
+            letters: letters.into(),
+            name: letters.into(),
+            places,
+        }
+    }
+
+    fn units() -> Units {
+        Units(vec![
+            unit(392, "JPY", 0),
+            unit(414, "KWD", 3),
+            unit(840, "USD", 2),
+            unit(1000, "BTC", 8),
+            unit(1002, "PSI", 8),
+        ])
+    }
+
     #[test]
     fn what_stands_between_two_people_is_said_in_favor_words() {
+        let units = units();
         let mut tie = api::Tie {
             peer: "bob".into(),
-            symbol: "PSI".into(),
-            shown_to_you: "200".into(),
-            shown_by_you: "0".into(),
+            unit: 1002,
+            shown_to_you: 200 * 100_000_000,
+            shown_by_you: 0,
             ..Default::default()
         };
         assert_eq!(
-            standing(&tie),
+            standing(&tie, &units),
             "Favor @bob showed you: 200 PSI. Return the favor when you can."
         );
-        (tie.shown_to_you, tie.shown_by_you) = ("0".into(), "3.5".into());
+        (tie.unit, tie.shown_to_you, tie.shown_by_you) = (840, 0, 350);
         assert_eq!(
-            standing(&tie),
-            "Favors you have shown @bob: 3.5 PSI. @bob can return the favor."
+            standing(&tie, &units),
+            "Favors you have shown @bob: 3.50 USD. @bob can return the favor."
         );
-        tie.shown_by_you = "0".into();
-        assert_eq!(standing(&tie), "You and @bob are even in PSI.");
+        tie.shown_by_you = 0;
+        assert_eq!(standing(&tie, &units), "You and @bob are even in USD.");
+    }
+
+    #[test]
+    fn an_amount_is_written_with_its_units_places_and_letters() {
+        let units = units();
+        assert_eq!(units.say(1, 392), "1 JPY");
+        assert_eq!(units.say(1, 840), "0.01 USD");
+        assert_eq!(units.say(1, 414), "0.001 KWD");
+        assert_eq!(units.say(1, 1000), "0.00000001 BTC");
+        assert_eq!(units.say(150, 840), "1.50 USD");
+        assert_eq!(units.say(20_000, 840), "200 USD");
+        // A unit that is not of the list is said by its number, whole.
+        assert_eq!(units.say(150, 7), "150 unit 7");
+    }
+
+    #[test]
+    fn a_typed_unit_is_one_of_the_list_by_its_letters() {
+        let units = units();
+        assert_eq!(units.named("USD").map(|unit| unit.code), Some(840));
+        assert_eq!(units.named(" usd ").map(|unit| unit.code), Some(840));
+        assert_eq!(units.named("Btc").map(|unit| unit.code), Some(1000));
+        for not in ["", "US", "USDX", "840", "US D", "dollar"] {
+            assert!(units.named(not).is_none(), "{not:?}");
+        }
+    }
+
+    #[test]
+    fn a_typed_amount_is_the_whole_number_of_the_units_steps() {
+        assert_eq!(typed("100", 2), Some(10_000));
+        assert_eq!(typed("1.5", 2), Some(150));
+        assert_eq!(typed("1.50", 2), Some(150));
+        assert_eq!(typed(" 0.01 ", 2), Some(1));
+        assert_eq!(typed("0", 2), Some(0));
+        assert_eq!(typed("007", 0), Some(7));
+        assert_eq!(typed("0.001", 3), Some(1));
+        assert_eq!(typed("0.00000001", 8), Some(1));
+        assert_eq!(typed("0.1", 8), Some(10_000_000));
+        // A sum a floating-point number does not hold: every digit is kept.
+        assert_eq!(typed("0.1", 9), Some(100_000_000));
+        assert_eq!(
+            typed("90071992.54740993", 8),
+            Some(9_007_199_254_740_993),
+            "2^53 + 1"
+        );
+        assert_eq!(typed("18446744073709551615", 0), Some(u64::MAX));
+        for (not, places) in [
+            ("", 2),
+            (".", 2),
+            (".5", 2),
+            ("1.", 2),
+            ("1.505", 2),
+            ("1.5", 0),
+            ("-1", 2),
+            ("+1", 2),
+            ("1e2", 2),
+            ("1,5", 2),
+            ("1 5", 2),
+            ("1.5.0", 2),
+            ("١", 0),
+            ("0x10", 0),
+            ("18446744073709551616", 0),
+            ("184467440737095516.16", 2),
+            ("NaN", 2),
+        ] {
+            assert_eq!(typed(not, places), None, "{not:?} of {places} places");
+        }
+    }
+
+    /// What is written is what is read back: for every number of places,
+    /// the largest amount and those about it.
+    #[test]
+    fn what_is_shown_of_an_amount_is_typed_back_as_the_same_amount() {
+        for places in 0..=api::MAX_PLACES {
+            let step = 10u64.pow(u32::from(places));
+            for amount in [
+                0,
+                1,
+                step - 1,
+                step,
+                step + 1,
+                api::MAX_AMOUNT - 1,
+                api::MAX_AMOUNT,
+                2 * api::MAX_AMOUNT,
+                u64::MAX,
+            ] {
+                assert_eq!(
+                    typed(&api::shown(amount, places), places),
+                    Some(amount),
+                    "{amount} of {places} places"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_amount_that_is_not_one_of_the_unit_is_said_so() {
+        let units = units();
+        let (usd, yen) = (units.named("USD").unwrap(), units.named("JPY").unwrap());
+        assert_eq!(amount_of("1.5", usd), Ok(150));
+        assert_eq!(amount_of("90000000000000", usd), Ok(api::MAX_AMOUNT));
+        assert_eq!(
+            amount_of("90000000000000.01", usd).unwrap_err(),
+            "That is more than Favor records as one amount."
+        );
+        assert_eq!(
+            amount_of("1.505", usd).unwrap_err(),
+            "An amount of USD is digits, with at most 2 after a point: 1.01."
+        );
+        assert_eq!(
+            amount_of("1.5", yen).unwrap_err(),
+            "An amount of JPY is a whole number: digits only."
+        );
     }
 }

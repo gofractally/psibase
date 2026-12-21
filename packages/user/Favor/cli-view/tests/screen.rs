@@ -12,6 +12,40 @@ use psibase_client_plugin::{Connection, Edge, Page, PageInfo};
 
 const PLUGIN: &str = "favor";
 
+/// Units of the plugin's list, by their codes: one of each number of
+/// places these screens show.
+const JPY: u16 = 392;
+const USD: u16 = 840;
+const PSI: u16 = 1002;
+const HOUR: u16 = 1003;
+/// One PSI, in its smallest steps (8 places).
+const P: u64 = 100_000_000;
+
+fn units() -> Vec<api::Unit> {
+    [
+        (JPY, "JPY", "Yen", 0),
+        (414, "KWD", "Kuwaiti Dinar", 3),
+        (USD, "USD", "US Dollar", 2),
+        (1000, "BTC", "Bitcoin", 8),
+        (PSI, "PSI", "PSI", 8),
+        (HOUR, "HOUR", "hour", 2),
+    ]
+    .into_iter()
+    .map(|(code, letters, name, places)| api::Unit {
+        code,
+        letters: letters.into(),
+        name: name.into(),
+        places,
+    })
+    .collect()
+}
+
+/// An amount as the fake plugin's sentences say it, as the real one's do.
+fn said(amount: u64, unit: u16) -> String {
+    let unit = units().into_iter().find(|u| u.code == unit).expect("unit");
+    format!("{} {}", api::shown(amount, unit.places), unit.letters)
+}
+
 /// Words no screen of this app says.
 const NEVER: &[&str] = &["debt", "owe", "iou", "collect", "repay", "credit"];
 
@@ -24,7 +58,7 @@ struct World {
     requests: Vec<api::Request>,
     settings: api::Settings,
     /// What those who pass a favor on keep, in the next quote.
-    fee: &'static str,
+    fee: u64,
     refuse: Option<(&'static str, &'static str)>,
     asked: Vec<Envelope>,
     frame: Option<Frame>,
@@ -88,6 +122,7 @@ impl World {
         }
         let b = &e.body[..];
         match e.method.as_str() {
+            "units" => ok(&units()),
             "people" => ok(&page_of(
                 &self.ties,
                 &psio::from_pssz::<args::people>(b).unwrap().page,
@@ -103,20 +138,15 @@ impl World {
             "settings" => ok(&self.settings),
             "quote" => {
                 let a = psio::from_pssz::<args::quote>(b).unwrap();
-                let total = if self.fee == "0" {
-                    a.amount.clone()
-                } else {
-                    format!("{}.5", a.amount)
-                };
                 ok(&api::Quote {
                     payee: a.payee,
-                    symbol: a.symbol,
+                    unit: a.unit,
                     amount: a.amount,
-                    fee: self.fee.into(),
-                    total,
+                    fee: self.fee,
+                    total: a.amount + self.fee,
                     expires_at: 1_797_516_300,
                     reference: "0123456789abcdef0123456789abcdef".into(),
-                    encoded_route: "sealed".into(),
+                    encoded_route: b"sealed".to_vec(),
                 })
             }
             "record_favor" => {
@@ -125,13 +155,14 @@ impl World {
                 if let Some(tie) = self
                     .ties
                     .iter_mut()
-                    .find(|tie| tie.peer == a.quote.payee && tie.symbol == a.quote.symbol)
+                    .find(|tie| tie.peer == a.quote.payee && tie.unit == a.quote.unit)
                 {
-                    tie.shown_to_you = a.quote.amount.clone();
+                    tie.shown_to_you = a.quote.amount;
                 }
                 ok(&done(format!(
-                    "Recorded: a favor of {} {} that @{} showed you.",
-                    a.quote.amount, a.quote.symbol, a.quote.payee
+                    "Recorded: a favor of {} that @{} showed you.",
+                    said(a.quote.amount, a.quote.unit),
+                    a.quote.payee
                 )))
             }
             "extend" => {
@@ -139,35 +170,37 @@ impl World {
                 match self
                     .ties
                     .iter_mut()
-                    .find(|tie| tie.peer == a.peer && tie.symbol == a.symbol)
+                    .find(|tie| tie.peer == a.peer && tie.unit == a.unit)
                 {
                     Some(tie) => {
                         (tie.you_extend, tie.your_fee_ppm, tie.your_forwarding) =
-                            (a.amount.clone(), a.fee_ppm, a.forwarding)
+                            (a.amount, a.fee_ppm, a.forwarding)
                     }
                     None => self.ties.push(api::Tie {
                         peer: a.peer.clone(),
-                        symbol: a.symbol.clone(),
-                        you_extend: a.amount.clone(),
+                        unit: a.unit,
+                        you_extend: a.amount,
                         your_fee_ppm: a.fee_ppm,
                         your_forwarding: a.forwarding,
-                        ..tie("", "", "0", "0")
+                        ..tie("", 0, 0, 0)
                     }),
                 }
-                ok(&done(if a.amount == "0" {
-                    format!("Your good will to @{} in {} has ended. What is on record between you stays.", a.peer, a.symbol)
+                ok(&done(if a.amount == 0 {
+                    format!("Your good will to @{} in {} has ended. What is on record between you stays.", a.peer, said(0, a.unit).split_off(2))
                 } else {
                     format!(
-                        "You extend @{} good will of {} {}.",
-                        a.peer, a.amount, a.symbol
+                        "You extend @{} good will of {}.",
+                        a.peer,
+                        said(a.amount, a.unit)
                     )
                 }))
             }
             "record_return" => {
                 let a = psio::from_pssz::<args::record_return>(b).unwrap();
                 ok(&done(format!(
-                    "Recorded: @{} returned a favor of {} {}.",
-                    a.peer, a.amount, a.symbol
+                    "Recorded: @{} returned a favor of {}.",
+                    a.peer,
+                    said(a.amount, a.unit)
                 )))
             }
             "set_receiving" => {
@@ -184,7 +217,7 @@ impl World {
                     0,
                     api::Request {
                         hash: hash.clone(),
-                        symbol: a.symbol,
+                        unit: a.unit,
                         amount: a.amount,
                         expires_at,
                         from: a.from,
@@ -267,7 +300,8 @@ impl World {
         );
         client::request(view, HOST, 0, "resize", psio::to_pssz(&(150u16, 34u16)));
         self.pump();
-        assert_eq!(self.commands(), ["people", "settings"]);
+        // The units are asked for once, before anything is shown in them.
+        assert_eq!(self.commands(), ["units", "people", "settings"]);
         self.asked.clear();
         self
     }
@@ -353,16 +387,16 @@ impl World {
     }
 }
 
-fn tie(peer: &str, symbol: &str, shown_to_you: &str, shown_by_you: &str) -> api::Tie {
+fn tie(peer: &str, unit: u16, shown_to_you: u64, shown_by_you: u64) -> api::Tie {
     api::Tie {
         peer: peer.into(),
-        symbol: symbol.into(),
-        shown_to_you: shown_to_you.into(),
-        shown_by_you: shown_by_you.into(),
-        you_extend: "0".into(),
-        they_extend: "0".into(),
-        can_flow_to_you: "0".into(),
-        can_flow_to_them: "0".into(),
+        unit,
+        shown_to_you,
+        shown_by_you,
+        you_extend: 0,
+        they_extend: 0,
+        can_flow_to_you: 0,
+        can_flow_to_them: 0,
         your_fee_ppm: 0,
         their_fee_ppm: 0,
         your_forwarding: true,
@@ -370,14 +404,14 @@ fn tie(peer: &str, symbol: &str, shown_to_you: &str, shown_by_you: &str) -> api:
     }
 }
 
-fn entry(id: u32, kind: &str, peer: &str, amount: &str, memo: &str) -> api::Entry {
+fn entry(id: u32, kind: &str, peer: &str, amount: u64, memo: &str) -> api::Entry {
     api::Entry {
         id: id.to_string(),
         kind: kind.into(),
-        symbol: "PSI".into(),
+        unit: PSI,
         peer: peer.into(),
-        amount: amount.into(),
-        earned: "0".into(),
+        amount,
+        earned: 0,
         memo: memo.into(),
         time: 1_797_516_300,
         ..Default::default()
@@ -385,32 +419,33 @@ fn entry(id: u32, kind: &str, peer: &str, amount: &str, memo: &str) -> api::Entr
 }
 
 /// A newcomer (alice) whom dan invited with 200 PSI, and who has shown bob
-/// favors of 3.5 HOURS, with good will of 10 HOURS each way.
+/// favors of 3.5 hours, with good will of 10 hours each way. An hour has
+/// two places: 3.5 of them is 350.
 fn world() -> World {
     let invited = api::Tie {
-        they_extend: "200".into(),
-        can_flow_to_them: "200".into(),
-        ..tie("dan", "PSI", "200", "0")
+        they_extend: 200 * P,
+        can_flow_to_them: 200 * P,
+        ..tie("dan", PSI, 200 * P, 0)
     };
     let friend = api::Tie {
-        you_extend: "10".into(),
-        they_extend: "10".into(),
-        can_flow_to_you: "13.5".into(),
-        can_flow_to_them: "6.5".into(),
+        you_extend: 1000,
+        they_extend: 1000,
+        can_flow_to_you: 1350,
+        can_flow_to_them: 650,
         your_fee_ppm: 2500,
         their_forwarding: false,
-        ..tie("bob", "HOURS", "0", "3.5")
+        ..tie("bob", HOUR, 0, 350)
     };
     World {
         ties: vec![friend, invited],
         entries: vec![
             api::Entry {
-                symbol: "HOURS".into(),
+                unit: HOUR,
                 ..entry(
                     9,
                     api::kind::SHOWN_BY_YOU,
                     "bob",
-                    "3.5",
+                    350,
                     "helped move the piano",
                 )
             },
@@ -418,14 +453,14 @@ fn world() -> World {
                 from: "carol".into(),
                 to: "erin".into(),
                 peer: String::new(),
-                earned: "0.25".into(),
-                ..entry(5, api::kind::PASSED_ON, "", "10", "")
+                earned: P / 4,
+                ..entry(5, api::kind::PASSED_ON, "", 10 * P, "")
             },
             entry(
                 1,
                 api::kind::INVITE_SHOWN_TO_YOU,
                 "dan",
-                "200",
+                200 * P,
                 "Invite: fuel and welcome gift",
             ),
         ],
@@ -434,7 +469,7 @@ fn world() -> World {
             routing_ready: true,
             server_time: 1_797_516_300,
         },
-        fee: "0",
+        fee: 0,
         ..World::default()
     }
 }
@@ -446,9 +481,11 @@ fn the_people_are_listed_each_with_its_figures() {
     // The figures, in the order of the heading.
     assert_eq!(
         w.line("Person"),
-        "Person Symbol Showed you You showed You extend They extend Can flow to you Can flow back"
+        "Person Unit Showed you You showed You extend They extend Can flow to you Can flow back"
     );
-    assert_eq!(w.line("@bob"), "> @bob HOURS 0 3.5 10 10 13.5 6.5");
+    // An amount is written with its unit's places: 350 of the hour's
+    // smallest steps is 3.50, and a whole number of a unit has no fraction.
+    assert_eq!(w.line("@bob"), "> @bob HOUR 0 3.50 10 10 13.50 6.50");
     assert_eq!(w.line("@dan"), "@dan PSI 200 0 0 200 0 200");
     assert!(w.hint().contains("e: extend good will") && w.hint().contains("f: record a favor"));
 }
@@ -507,7 +544,7 @@ fn one_person_is_shown_in_full() {
     w.key("Enter");
     assert!(w
         .screen()
-        .contains("Favors you have shown @bob: 3.5 HOURS. @bob can return the favor."));
+        .contains("Favors you have shown @bob: 3.50 HOUR. @bob can return the favor."));
     assert!(w
         .flat()
         .contains("toward @bob: yes; you keep 2500 millionths of each."));
@@ -519,7 +556,7 @@ fn one_person_is_shown_in_full() {
 #[test]
 fn a_long_list_is_read_a_page_at_a_time() {
     let ties: Vec<api::Tie> = (0..PAGE + 5)
-        .map(|n| tie(&format!("friend{n:02}"), "HOURS", "0", "1"))
+        .map(|n| tie(&format!("friend{n:02}"), HOUR, 0, 100))
         .collect();
     let mut w = World { ties, ..world() }.open();
     assert!(w.screen().contains("There are more: m reads on."));
@@ -559,11 +596,11 @@ fn the_history_says_each_entry_in_a_sentence() {
     let screen = w.flat();
     assert!(
         screen.contains(
-            "9 2026-12-17 14:05 UTC You showed @bob a favor of 3.5 HOURS “helped move the piano”"
+            "9 2026-12-17 14:05 UTC You showed @bob a favor of 3.50 HOUR “helped move the piano”"
         ),
         "{screen}"
     );
-    assert!(screen.contains("5 2026-12-17 14:05 UTC A favor of 10 PSI went by way of you, from @carol to @erin; you kept 0.25"), "{screen}");
+    assert!(screen.contains("5 2026-12-17 14:05 UTC A favor of 10 PSI went by way of you, from @carol to @erin; you kept 0.25000000"), "{screen}");
     // An invite's entry is told as what it was; its note is not repeated.
     assert!(screen.contains("1 2026-12-17 14:05 UTC @dan invited you: the fuel and the welcome gift your account began with, a favor of 200 PSI"), "{screen}");
     assert!(!screen.contains("Invite: fuel"));
@@ -575,7 +612,7 @@ fn the_history_says_each_entry_in_a_sentence() {
 fn older_history_is_read_on_request() {
     let entries: Vec<api::Entry> = (0..PAGE + 3)
         .rev()
-        .map(|n| entry(n + 1, api::kind::SHOWN_TO_YOU, "bob", "1", ""))
+        .map(|n| entry(n + 1, api::kind::SHOWN_TO_YOU, "bob", P, ""))
         .collect();
     let mut w = World { entries, ..world() }.open();
     w.key("h");
@@ -605,23 +642,19 @@ fn good_will_is_extended_to_somebody_new() {
     assert!(w
         .flat()
         .contains("It is yours alone to set, and it binds nobody."));
-    // The symbol begins as the one an invite's favor is in.
-    assert_eq!(w.line("Symbol"), "Symbol PSI");
+    // The unit begins as the one an invite's favor is in.
+    assert_eq!(w.line("Unit"), "Unit PSI");
     w.type_in("carol");
     w.key("Tab");
     w.key("Tab");
     w.type_in("50");
     w.key("Enter");
     let a = psio::from_pssz::<args::extend>(&w.last("extend").body).unwrap();
+    // What was typed went to the plugin as a unit's code and a whole
+    // number of its smallest steps.
     assert_eq!(
-        (
-            a.peer.as_str(),
-            a.symbol.as_str(),
-            a.amount.as_str(),
-            a.fee_ppm,
-            a.forwarding
-        ),
-        ("carol", "PSI", "50", 0, true)
+        (a.peer.as_str(), a.unit, a.amount, a.fee_ppm, a.forwarding),
+        ("carol", PSI, 50 * P, 0, true)
     );
     // What is shown was read again, and the plugin's sentence is said.
     assert_eq!(w.commands(), ["extend", "people", "settings"]);
@@ -656,25 +689,17 @@ fn good_will_is_changed_and_ended_from_the_persons_own_screen() {
     w.key("Enter");
     let a = psio::from_pssz::<args::extend>(&w.last("extend").body).unwrap();
     assert_eq!(
-        (
-            a.peer.as_str(),
-            a.symbol.as_str(),
-            a.amount.as_str(),
-            a.fee_ppm,
-            a.forwarding
-        ),
-        ("bob", "HOURS", "25", 2500, false)
+        (a.peer.as_str(), a.unit, a.amount, a.fee_ppm, a.forwarding),
+        ("bob", HOUR, 2500, 2500, false)
     );
-    assert!(w
-        .screen()
-        .contains("You extend @bob good will of 25 HOURS."));
+    assert!(w.screen().contains("You extend @bob good will of 25 HOUR."));
 
     // Ending it is asked once more, and any other key leaves it.
     w.key("Enter");
     w.asked.clear();
     w.key("x");
     assert!(w.flat().contains(
-        "End the good will you extend @bob in HOURS? What is on record between you stays. y: yes"
+        "End the good will you extend @bob in HOUR? What is on record between you stays. y: yes"
     ));
     w.key("n");
     assert!(w.commands().is_empty() && w.screen().contains("Nothing was changed."));
@@ -682,13 +707,13 @@ fn good_will_is_changed_and_ended_from_the_persons_own_screen() {
     w.key("y");
     let a = psio::from_pssz::<args::extend>(&w.last("extend").body).unwrap();
     assert_eq!(
-        (a.peer.as_str(), a.amount.as_str(), a.fee_ppm, a.forwarding),
-        ("bob", "0", 2500, false),
+        (a.peer.as_str(), a.unit, a.amount, a.fee_ppm, a.forwarding),
+        ("bob", HOUR, 0, 2500, false),
         "what is kept and passed on stays as it was"
     );
     assert!(w
         .flat()
-        .contains("Your good will to @bob in HOURS has ended."));
+        .contains("Your good will to @bob in HOUR has ended."));
 }
 
 #[test]
@@ -715,12 +740,12 @@ fn a_favor_is_quoted_first_and_recorded_on_a_yes() {
     assert_eq!(
         (
             q.payee.as_str(),
-            q.symbol.as_str(),
-            q.amount.as_str(),
+            q.unit,
+            q.amount,
             q.reference.as_str(),
             q.request_secret.as_str()
         ),
-        ("dan", "PSI", "12", "", "")
+        ("dan", PSI, 12 * P, "", "")
     );
     let screen = w.flat();
     assert!(screen.contains("Record this favor? @dan showed you a favor of 12 PSI. It is recorded directly between the two of you. Note: “lunch”"), "{screen}");
@@ -739,12 +764,13 @@ fn a_favor_is_quoted_first_and_recorded_on_a_yes() {
     assert_eq!(
         (
             a.quote.payee.as_str(),
-            a.quote.amount.as_str(),
-            a.quote.total.as_str(),
-            a.quote.encoded_route.as_str(),
+            a.quote.unit,
+            a.quote.amount,
+            a.quote.total,
+            &a.quote.encoded_route[..],
             a.memo.as_str()
         ),
-        ("dan", "12", "12", "sealed", "lunch")
+        ("dan", PSI, 12 * P, 12 * P, &b"sealed"[..], "lunch")
     );
     assert_eq!(
         a.quote.reference, "0123456789abcdef0123456789abcdef",
@@ -758,7 +784,7 @@ fn a_favor_is_quoted_first_and_recorded_on_a_yes() {
 #[test]
 fn a_favor_that_goes_by_way_of_others_says_what_they_keep() {
     let mut w = World {
-        fee: "0.5",
+        fee: P / 2,
         ..world()
     }
     .open();
@@ -778,7 +804,7 @@ fn a_favor_that_goes_by_way_of_others_says_what_they_keep() {
     );
     assert!(
         w.flat()
-            .contains("It goes by way of others, who keep 0.5 PSI: 4.5 PSI is put on your side."),
+            .contains("It goes by way of others, who keep 0.50000000 PSI: 4.50000000 PSI is put on your side."),
         "{}",
         w.screen()
     );
@@ -797,17 +823,12 @@ fn a_favor_returned_is_recorded() {
     w.key("Enter");
     let a = psio::from_pssz::<args::record_return>(&w.last("record_return").body).unwrap();
     assert_eq!(
-        (
-            a.peer.as_str(),
-            a.symbol.as_str(),
-            a.amount.as_str(),
-            a.reference.as_str()
-        ),
-        ("bob", "HOURS", "1.5", "")
+        (a.peer.as_str(), a.unit, a.amount, a.reference.as_str()),
+        ("bob", HOUR, 150, "")
     );
     assert!(w
         .screen()
-        .contains("Recorded: @bob returned a favor of 1.5 HOURS."));
+        .contains("Recorded: @bob returned a favor of 1.50 HOUR."));
 }
 
 #[test]
@@ -819,18 +840,13 @@ fn a_request_is_made_shown_with_its_secret_and_revoked() {
     w.key("n");
     assert!(w.screen().contains("New request"));
     assert_eq!(w.line("Good for (days)"), "Good for (days) 7");
-    // The symbol and "any amount" are there; for bob only.
+    // The unit and "any amount" are there; for bob only.
     w.type_in("bob");
     w.key("Enter");
     let a = psio::from_pssz::<args::create_request>(&w.last("create_request").body).unwrap();
     assert_eq!(
-        (
-            a.symbol.as_str(),
-            a.amount.as_str(),
-            a.valid_seconds,
-            a.from.as_str()
-        ),
-        ("PSI", "0", 7 * 86400, "bob")
+        (a.unit, a.amount, a.valid_seconds, a.from.as_str()),
+        (PSI, 0, 7 * 86400, "bob")
     );
     assert!(w
         .screen()
@@ -922,6 +938,12 @@ fn a_refusal_is_said_in_the_plugins_words_and_nothing_is_lost() {
     w.key("f");
     w.type_in("999");
     w.key("Enter");
+    assert_eq!(
+        psio::from_pssz::<args::quote>(&w.last("quote").body)
+            .unwrap()
+            .amount,
+        999 * P
+    );
     assert!(w.flat().contains(NO_WAY));
     // The form is still there, as typed.
     assert_eq!(w.line("Amount"), "Amount 999");
@@ -953,4 +975,135 @@ fn escape_leaves_the_app_from_the_list_only() {
     assert!(!w.asked.iter().any(|e| e.method == "quit"));
     w.key("Esc");
     assert!(w.asked.iter().any(|e| e.to == HOST && e.method == "quit"));
+}
+
+/// From the list: types `unit` and `amount` into the form for a favor
+/// somebody (erin) showed you, and goes on.
+fn favor_typed(w: &mut World, unit: &str, amount: &str) {
+    w.asked.clear();
+    w.key("f");
+    w.type_in("erin");
+    w.key("Tab");
+    // The unit's field begins as PSI.
+    for _ in 0..3 {
+        w.key("Backspace");
+    }
+    w.type_in(unit);
+    w.key("Tab");
+    w.type_in(amount);
+    w.key("Enter");
+}
+
+/// The one place typed words become a unit and an amount: a form's
+/// fields, read by the unit's letters and by its places, with nothing
+/// rounded on the way to the plugin.
+#[test]
+fn what_is_typed_becomes_a_units_code_and_a_whole_number_exactly() {
+    let mut w = world().open();
+    for (unit, amount, code, steps, shown) in [
+        ("USD", "100", USD, 10_000, "100 USD"),
+        ("usd", "0.01", USD, 1, "0.01 USD"),
+        ("JPY", "1", JPY, 1, "1 JPY"),
+        ("KWD", "0.001", 414, 1, "0.001 KWD"),
+        ("BTC", "0.00000001", 1000, 1, "0.00000001 BTC"),
+        (
+            "BTC",
+            "21000000",
+            1000,
+            2_100_000_000_000_000,
+            "21000000 BTC",
+        ),
+        // More than a floating-point number holds exactly, to the last step.
+        (
+            "BTC",
+            "89999999.99999999",
+            1000,
+            8_999_999_999_999_999,
+            "89999999.99999999 BTC",
+        ),
+        ("HOUR", "1.5", HOUR, 150, "1.50 HOUR"),
+    ] {
+        favor_typed(&mut w, unit, amount);
+        let q = psio::from_pssz::<args::quote>(&w.last("quote").body).unwrap();
+        assert_eq!((q.unit, q.amount), (code, steps), "{amount} {unit}");
+        assert!(
+            w.flat()
+                .contains(&format!("@erin showed you a favor of {shown}.")),
+            "{}",
+            w.screen()
+        );
+        // Back to the form, and to the list.
+        w.key("Esc");
+        w.key("Esc");
+    }
+}
+
+#[test]
+fn what_is_not_a_unit_or_an_amount_of_it_is_said_before_anything_is_asked() {
+    let mut w = world().open();
+    for (unit, amount, words) in [
+        ("DOLLARS", "1", "That is not one of Favor's units."),
+        ("840", "1", "That is not one of Favor's units."),
+        ("", "1", "That is not one of Favor's units."),
+        (
+            "USD",
+            "1.505",
+            "An amount of USD is digits, with at most 2 after a point: 1.01.",
+        ),
+        (
+            "USD",
+            "1e2",
+            "An amount of USD is digits, with at most 2 after a point: 1.01.",
+        ),
+        (
+            "USD",
+            "-1",
+            "An amount of USD is digits, with at most 2 after a point: 1.01.",
+        ),
+        (
+            "JPY",
+            "1.5",
+            "An amount of JPY is a whole number: digits only.",
+        ),
+        (
+            "JPY",
+            "9000000000000001",
+            "That is more than Favor records as one amount.",
+        ),
+    ] {
+        favor_typed(&mut w, unit, amount);
+        assert!(
+            w.commands().is_empty(),
+            "{amount} {unit}: {:?}",
+            w.commands()
+        );
+        assert!(w.flat().contains(words), "{amount} {unit}:\n{}", w.screen());
+        // The form is still there, as typed.
+        assert_eq!(w.line("Amount"), format!("Amount {amount}"));
+        w.key("Esc");
+    }
+}
+
+/// An amount that is shown and then sent again (a tie's good will, in
+/// its form) is the same amount: what is written is read back exactly.
+#[test]
+fn good_will_that_is_shown_is_sent_back_as_it_was() {
+    let mut w = World {
+        ties: vec![api::Tie {
+            you_extend: 1234,
+            ..tie("bob", 414, 0, 0)
+        }],
+        ..world()
+    }
+    .open();
+    assert_eq!(w.line("@bob"), "> @bob KWD 0 0 1.234 0 0 0");
+    w.key("Enter");
+    w.key("e");
+    assert_eq!(
+        w.line("Good will (0 ends it)"),
+        "Good will (0 ends it) 1.234"
+    );
+    w.key("Enter");
+    let a = psio::from_pssz::<args::extend>(&w.last("extend").body).unwrap();
+    assert_eq!((a.unit, a.amount), (414, 1234));
 }

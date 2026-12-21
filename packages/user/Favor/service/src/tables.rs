@@ -1,5 +1,6 @@
 #[psibase::service_tables]
 pub mod tables {
+    use crate::units::Unit;
     use psibase::AccountNumber;
 
     #[table(name = "Lines", index = 0)]
@@ -16,7 +17,9 @@ pub mod tables {
     pub struct Line {
         #[primary_key]
         pub id: u64,
-        pub symbol: String,
+        /// What the tie is counted in: one of the built-in units. Every
+        /// amount of the row is a whole number of its smallest steps.
+        pub unit: Unit,
         pub low: AccountNumber,
         pub high: AccountNumber,
         pub low_limit: u64,
@@ -34,20 +37,20 @@ pub mod tables {
     }
     impl Line {
         #[secondary_key(1)]
-        fn by_pair(&self) -> (String, AccountNumber, AccountNumber) {
-            (self.symbol.clone(), self.low, self.high)
+        fn by_pair(&self) -> (Unit, AccountNumber, AccountNumber) {
+            (self.unit, self.low, self.high)
         }
         #[secondary_key(2)]
-        fn by_low(&self) -> (AccountNumber, String, AccountNumber) {
-            (self.low, self.symbol.clone(), self.high)
+        fn by_low(&self) -> (AccountNumber, Unit, AccountNumber) {
+            (self.low, self.unit, self.high)
         }
         #[secondary_key(3)]
-        fn by_high(&self) -> (AccountNumber, String, AccountNumber) {
-            (self.high, self.symbol.clone(), self.low)
+        fn by_high(&self) -> (AccountNumber, Unit, AccountNumber) {
+            (self.high, self.unit, self.low)
         }
         #[secondary_key(4)]
-        fn by_symbol(&self) -> (String, u64) {
-            (self.symbol.clone(), self.id)
+        fn by_unit(&self) -> (Unit, u64) {
+            (self.unit, self.id)
         }
     }
     #[table(name = "Receipts", index = 1)]
@@ -64,12 +67,15 @@ pub mod tables {
     pub struct Receipt {
         pub owner: AccountNumber,
         pub id: u64,
+        #[psio(max = 32)]
         pub kind: String,
-        pub symbol: String,
+        pub unit: Unit,
         pub incoming: Option<AccountNumber>,
         pub outgoing: Option<AccountNumber>,
+        /// In the unit's smallest steps, as every amount is.
         pub received: u64,
         pub sent: u64,
+        #[psio(max = 256)]
         pub memo: String,
         pub time: i64,
     }
@@ -104,6 +110,7 @@ pub mod tables {
     )]
     pub struct Payment {
         pub payer: AccountNumber,
+        #[psio(max = 64)]
         pub nonce: String,
         pub id: u64,
     }
@@ -126,6 +133,7 @@ pub mod tables {
         #[primary_key]
         pub key: u8,
         pub epoch: u64,
+        #[psio(max = 32)]
         pub secret: Vec<u8>,
     }
     #[table(name = "Preferences", index = 5)]
@@ -154,9 +162,10 @@ pub mod tables {
     )]
     pub struct Request {
         #[primary_key]
+        #[psio(max = 64)]
         pub hash: String,
         pub owner: AccountNumber,
-        pub symbol: String,
+        pub unit: Unit,
         /// Zero permits any positive amount; otherwise payment must match exactly.
         pub amount: u64,
         pub expires_at: i64,

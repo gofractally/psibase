@@ -4,6 +4,11 @@
 //! answer looks like. It needs no host (the service's chain tests compile
 //! this file and send exactly this text).
 //!
+//! A unit is its code and an amount a whole number, in what is asked and
+//! in what is read: an argument is written as a number, and a number of an
+//! answer is read as the number it is ([`whole`]). No amount and no unit
+//! is read from a person's words here.
+//!
 //! Every list is the service's connection, passed through: its cursors and
 //! its page info are the service's own, never made here. The one list the
 //! service keeps oldest first and a view shows newest first (the history)
@@ -74,11 +79,11 @@ pub fn newest_first<T>(mut page: Connection<T>) -> Connection<T> {
     page
 }
 
-pub const TIE: &str = "peer symbol shownToYou shownByYou youExtend theyExtend canFlowToYou canFlowToThem yourFeePpm theirFeePpm yourForwarding theirForwarding";
-pub const ENTRY: &str = "id kind symbol peer amount from to received sent earned memo time";
-pub const REQUEST: &str = "hash symbol amount expiresAt from used revoked";
+pub const TIE: &str = "peer unit shownToYou shownByYou youExtend theyExtend canFlowToYou canFlowToThem yourFeePpm theirFeePpm yourForwarding theirForwarding";
+pub const ENTRY: &str = "id kind unit peer amount from to received sent earned memo time";
+pub const REQUEST: &str = "hash unit amount expiresAt from used revoked";
 pub const SETTINGS: &str = "requestOnly routingReady serverTime";
-pub const QUOTE: &str = "payee symbol amount fee total expiresAt reference encodedRoute";
+pub const QUOTE: &str = "payee unit amount fee total expiresAt reference encodedRoute";
 
 /// What is selected of a connection whose rows are `row`.
 pub fn connection(row: &str) -> String {
@@ -103,12 +108,8 @@ pub fn people(page: &Page) -> String {
     paged("people", page, TIE)
 }
 
-pub fn tie(peer: &str, symbol: &str) -> String {
-    format!(
-        "tie(peer: {}, symbol: {}) {{ {TIE} }}",
-        quoted(peer),
-        quoted(symbol)
-    )
+pub fn tie(peer: &str, unit: u16) -> String {
+    format!("tie(peer: {}, unit: {unit}) {{ {TIE} }}", quoted(peer))
 }
 
 pub fn settings() -> String {
@@ -124,23 +125,15 @@ pub fn requests(page: &Page) -> String {
     paged("requests", page, REQUEST)
 }
 
-pub fn quote(
-    payee: &str,
-    symbol: &str,
-    amount: &str,
-    reference: &str,
-    request_secret: &str,
-) -> String {
+pub fn quote(payee: &str, unit: u16, amount: u64, reference: &str, request_secret: &str) -> String {
     let secret = if request_secret.is_empty() {
         String::new()
     } else {
         format!(", requestSecret: {}", quoted(request_secret))
     };
     format!(
-        "quote(payee: {}, symbol: {}, amount: {}, reference: {}{secret}) {{ {QUOTE} }}",
+        "quote(payee: {}, unit: {unit}, amount: {amount}, reference: {}{secret}) {{ {QUOTE} }}",
         quoted(payee),
-        quoted(symbol),
-        quoted(amount),
         quoted(reference)
     )
 }
@@ -237,17 +230,50 @@ pub fn page<R: DeserializeOwned, T>(
 // ---------------------------------------------------------------------
 // The rows, as the service names their fields
 
+/// A 64-bit number of an answer. The host writes the service's binary
+/// answer out as JSON, in which such a number is a number or, so that no
+/// reader rounds it, its digits: both are that number, and nothing else
+/// is (no sign, no fraction, no exponent, no leading zero).
+fn whole<'de, D: serde::Deserializer<'de>>(value: D) -> std::result::Result<u64, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        Number(u64),
+        Digits(String),
+    }
+    match Written::deserialize(value)? {
+        Written::Number(number) => Ok(number),
+        Written::Digits(digits) => {
+            let canonical = !digits.is_empty()
+                && digits.len() <= 20
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && (digits.len() == 1 || !digits.starts_with('0'));
+            digits
+                .parse()
+                .ok()
+                .filter(|_| canonical)
+                .ok_or_else(|| serde::de::Error::custom("not a whole number"))
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TieRow {
     peer: String,
-    symbol: String,
-    shown_to_you: String,
-    shown_by_you: String,
-    you_extend: String,
-    they_extend: String,
-    can_flow_to_you: String,
-    can_flow_to_them: String,
+    unit: u16,
+    #[serde(deserialize_with = "whole")]
+    shown_to_you: u64,
+    #[serde(deserialize_with = "whole")]
+    shown_by_you: u64,
+    #[serde(deserialize_with = "whole")]
+    you_extend: u64,
+    #[serde(deserialize_with = "whole")]
+    they_extend: u64,
+    #[serde(deserialize_with = "whole")]
+    can_flow_to_you: u64,
+    #[serde(deserialize_with = "whole")]
+    can_flow_to_them: u64,
     your_fee_ppm: u32,
     their_fee_ppm: u32,
     your_forwarding: bool,
@@ -257,7 +283,7 @@ pub struct TieRow {
 pub fn tie_of(row: TieRow) -> api::Tie {
     api::Tie {
         peer: row.peer,
-        symbol: row.symbol,
+        unit: row.unit,
         shown_to_you: row.shown_to_you,
         shown_by_you: row.shown_by_you,
         you_extend: row.you_extend,
@@ -275,14 +301,18 @@ pub fn tie_of(row: TieRow) -> api::Tie {
 pub struct EntryRow {
     id: String,
     kind: String,
-    symbol: String,
+    unit: u16,
     peer: Option<String>,
-    amount: String,
+    #[serde(deserialize_with = "whole")]
+    amount: u64,
     from: Option<String>,
     to: Option<String>,
-    received: String,
-    sent: String,
-    earned: String,
+    #[serde(deserialize_with = "whole")]
+    received: u64,
+    #[serde(deserialize_with = "whole")]
+    sent: u64,
+    #[serde(deserialize_with = "whole")]
+    earned: u64,
     memo: String,
     time: u32,
 }
@@ -291,7 +321,7 @@ pub fn entry_of(row: EntryRow) -> api::Entry {
     api::Entry {
         id: row.id,
         kind: row.kind,
-        symbol: row.symbol,
+        unit: row.unit,
         peer: row.peer.unwrap_or_default(),
         amount: row.amount,
         from: row.from.unwrap_or_default(),
@@ -308,8 +338,9 @@ pub fn entry_of(row: EntryRow) -> api::Entry {
 #[serde(rename_all = "camelCase")]
 pub struct RequestRow {
     hash: String,
-    symbol: String,
-    amount: String,
+    unit: u16,
+    #[serde(deserialize_with = "whole")]
+    amount: u64,
     expires_at: u32,
     from: Option<String>,
     used: bool,
@@ -320,7 +351,7 @@ pub struct RequestRow {
 pub fn request_of(row: RequestRow) -> api::Request {
     api::Request {
         hash: row.hash,
-        symbol: row.symbol,
+        unit: row.unit,
         amount: row.amount,
         expires_at: row.expires_at,
         from: row.from.unwrap_or_default(),
@@ -350,19 +381,23 @@ pub fn settings_of(row: SettingsRow) -> api::Settings {
 #[serde(rename_all = "camelCase")]
 pub struct QuoteRow {
     payee: String,
-    symbol: String,
-    amount: String,
-    fee: String,
-    total: String,
+    unit: u16,
+    #[serde(deserialize_with = "whole")]
+    amount: u64,
+    #[serde(deserialize_with = "whole")]
+    fee: u64,
+    #[serde(deserialize_with = "whole")]
+    total: u64,
     expires_at: u32,
     reference: String,
-    encoded_route: String,
+    /// The sealed way: a list of bytes.
+    encoded_route: Vec<u8>,
 }
 
 pub fn quote_of(row: QuoteRow) -> api::Quote {
     api::Quote {
         payee: row.payee,
-        symbol: row.symbol,
+        unit: row.unit,
         amount: row.amount,
         fee: row.fee,
         total: row.total,
@@ -415,11 +450,15 @@ mod tests {
         );
         assert!(requests(&Page::before(3, "00")).starts_with("requests(last: 3, before: \"00\") {"));
         assert_eq!(
-            tie("bob", "PSI"),
-            format!("tie(peer: \"bob\", symbol: \"PSI\") {{ {TIE} }}")
+            tie("bob", 1002),
+            format!("tie(peer: \"bob\", unit: 1002) {{ {TIE} }}")
         );
-        assert!(quote("bob", "PSI", "1.5", "ref-00000001", "").starts_with("quote(payee: \"bob\", symbol: \"PSI\", amount: \"1.5\", reference: \"ref-00000001\") {"));
-        assert!(quote("bob", "PSI", "1", "ref-00000001", "ab").contains(", requestSecret: \"ab\")"));
+        // A unit and an amount are numbers in the text, never quoted.
+        assert!(quote("bob", 1002, 150_000_000, "ref-00000001", "").starts_with(
+            "quote(payee: \"bob\", unit: 1002, amount: 150000000, reference: \"ref-00000001\") {"
+        ));
+        assert!(quote("bob", 840, 9_000_000_000_000_000, "ref-00000001", "ab")
+            .contains("unit: 840, amount: 9000000000000000, reference: \"ref-00000001\", requestSecret: \"ab\")"));
     }
 
     #[test]
@@ -433,7 +472,7 @@ mod tests {
 
         let entry = |id: u32| {
             format!(
-                r#"{{"cursor":"c{id}","node":{{"id":"{id}","kind":"SHOWN_TO_YOU","symbol":"PSI","peer":"bob","amount":"1","from":null,"to":"bob","received":"0","sent":"1","earned":"0","memo":"","time":7}}}}"#
+                r#"{{"cursor":"c{id}","node":{{"id":"{id}","kind":"SHOWN_TO_YOU","unit":1002,"peer":"bob","amount":100000000,"from":null,"to":"bob","received":0,"sent":100000000,"earned":0,"memo":"","time":7}}}}"#
             )
         };
         let answer = format!(
@@ -451,6 +490,10 @@ mod tests {
         );
         assert_eq!(page.edges[0].node.from, "");
         assert_eq!(page.edges[0].node.to, "bob");
+        assert_eq!(
+            (page.edges[0].node.unit, page.edges[0].node.amount),
+            (1002, 100_000_000)
+        );
         assert_eq!(page.block, 9);
         // "Next" is older: the service had rows before these.
         assert_eq!(
@@ -462,6 +505,102 @@ mod tests {
                 end_cursor: "c4".into()
             }
         );
+    }
+
+    #[test]
+    fn a_number_of_an_answer_is_read_as_a_number_or_as_its_digits() {
+        let tie = |figures: &str| {
+            format!(
+                r#"{{"data":{{"tie":{{"peer":"bob","unit":840,{figures},"yourFeePpm":0,"theirFeePpm":250,"yourForwarding":true,"theirForwarding":false}}}}}}"#
+            )
+        };
+        // As numbers, and as the digits a 64-bit number may be written in:
+        // the same record. The largest there is, 2^64 - 1, is exact.
+        let numbers = tie(
+            r#""shownToYou":150,"shownByYou":0,"youExtend":0,"theyExtend":9000000000000000,"canFlowToYou":18000000000000000,"canFlowToThem":18446744073709551615"#,
+        );
+        let digits = tie(
+            r#""shownToYou":"150","shownByYou":"0","youExtend":"0","theyExtend":"9000000000000000","canFlowToYou":"18000000000000000","canFlowToThem":"18446744073709551615""#,
+        );
+        let read = the_tie(&data(numbers.as_bytes()).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            read,
+            api::Tie {
+                peer: "bob".into(),
+                unit: 840,
+                shown_to_you: 150,
+                shown_by_you: 0,
+                you_extend: 0,
+                they_extend: 9_000_000_000_000_000,
+                can_flow_to_you: 18_000_000_000_000_000,
+                can_flow_to_them: u64::MAX,
+                your_fee_ppm: 0,
+                their_fee_ppm: 250,
+                your_forwarding: true,
+                their_forwarding: false,
+            }
+        );
+        assert_eq!(
+            the_tie(&data(digits.as_bytes()).unwrap()).unwrap(),
+            Some(read)
+        );
+        // Anything else is no amount: a fraction, a sign, an exponent,
+        // words, a number too large, a leading zero, nothing.
+        for bad in [
+            "1.5",
+            "\"1.5\"",
+            "-1",
+            "\"-1\"",
+            "\"1e3\"",
+            "\"\"",
+            "\"12 USD\"",
+            "\"007\"",
+            "\"18446744073709551616\"",
+            "18446744073709551616",
+            "null",
+            "true",
+        ] {
+            let answer = tie(&format!(
+                r#""shownToYou":{bad},"shownByYou":0,"youExtend":0,"theyExtend":0,"canFlowToYou":0,"canFlowToThem":0"#
+            ));
+            assert!(the_tie(&data(answer.as_bytes()).unwrap()).is_err(), "{bad}");
+        }
+        // A unit is a number of 16 bits and nothing else.
+        for bad in ["\"USD\"", "\"840\"", "65536", "-1"] {
+            let answer = tie(
+                r#""shownToYou":0,"shownByYou":0,"youExtend":0,"theyExtend":0,"canFlowToYou":0,"canFlowToThem":0"#,
+            )
+            .replace("\"unit\":840", &format!("\"unit\":{bad}"));
+            assert!(the_tie(&data(answer.as_bytes()).unwrap()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_quote_is_read_with_its_sealed_way_as_bytes() {
+        let route: Vec<u8> = (0..541u32).map(|n| (n % 251) as u8).collect();
+        let answer = format!(
+            r#"{{"data":{{"quote":{{"payee":"bob","unit":1000,"amount":100000,"fee":"1000","total":101000,"expiresAt":99,"reference":"ref-00000001","encodedRoute":{}}}}}}}"#,
+            serde_json::to_string(&route).unwrap()
+        );
+        let quote = the_quote(&data(answer.as_bytes()).unwrap()).unwrap();
+        assert_eq!(
+            quote,
+            api::Quote {
+                payee: "bob".into(),
+                unit: 1000,
+                amount: 100_000,
+                fee: 1_000,
+                total: 101_000,
+                expires_at: 99,
+                reference: "ref-00000001".into(),
+                encoded_route: route,
+            }
+        );
+        // Text where the bytes belong is no quote.
+        let text = answer.replace("\"encodedRoute\":[", "\"encodedRoute\":\"00\",\"x\":[");
+        assert!(the_quote(&data(text.as_bytes()).unwrap()).is_err());
     }
 
     #[test]

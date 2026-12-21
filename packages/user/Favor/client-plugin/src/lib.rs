@@ -7,6 +7,12 @@
 //! the host compiles; no compiler is linked here) and builds actions of
 //! its own service only. No other app's plugin or page is answered.
 //!
+//! A unit is its code and an amount a whole number of the unit's smallest
+//! steps, in every call and every record ([`api`]): nothing here reads
+//! either from words. The built-in units are the service crate's one
+//! table (`favor::units`), which this plugin is built with and offers its
+//! views ([`ApiHandler::units`]).
+//!
 //! It keeps one thing on the device: the secret of each request made here,
 //! so that it can be shown again while the request can be used. Everything
 //! else is asked of the node when it is wanted.
@@ -16,11 +22,13 @@ pub use favor_client_api as api;
 pub mod answers;
 
 use api::{events, ApiHandler, Done, Entry, Made, Person, Quote, Request, Settings, Tie};
+use favor::units::{self, UnitRow};
 use favor::Wrapper as Service;
 use psibase::{AccountNumber, ServiceWrapper};
 use psibase_client_plugin::{
     envelope, host, kind, table, Connection, Error, Notify, Page, Remote, Result, Table,
 };
+use psio::pssz::{BoundedList, BoundedString};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use serde_json::Value;
 
@@ -38,6 +46,8 @@ table!(Kept, persistent, String, |row| row.hash.clone());
 
 /// The words every view shows: worked out here, once.
 pub mod words {
+    use super::UnitRow;
+
     pub const SIGN_IN: &str = "Sign in to see the favors you have given and been shown.";
     pub const OWN_VIEW: &str = "this is for the Favor app's own view";
     pub const NOT_READY: &str = "This network has not set Favor up for recording favors yet. Ties, favors returned and requests work.";
@@ -50,22 +60,44 @@ pub mod words {
         "Anybody who has a way to you can record a favor you showed them.";
     pub const REQUEST_MADE: &str = "Request made. Give its secret to the person it is for.";
     pub const REQUEST_REVOKED: &str = "Request revoked: it cannot be used any more.";
+    pub const NO_SUCH_UNIT: &str = "That is not one of Favor's units.";
+    pub const TOO_MUCH: &str = "That is more than Favor records as one amount.";
+    pub const NOT_A_QUOTE: &str = "That is not a quote. Ask for a fresh one.";
+    pub const NO_SUCH_REQUEST: &str = "There is no such request.";
+
+    /// An amount of a unit, as a sentence says it: `1.50 USD`, `200 PSI`.
+    pub fn said(amount: u64, unit: &UnitRow) -> String {
+        format!(
+            "{} {}",
+            crate::api::shown(amount, unit.places),
+            unit.letters
+        )
+    }
 
     pub fn no_way(payee: &str) -> String {
         format!("No way was found to record this favor now: there is not enough good will between you and @{payee}, directly or by way of others. Ask @{payee} to extend you good will, or try a smaller amount.")
     }
-    pub fn extended(peer: &str, amount: &str, symbol: &str) -> String {
-        if amount.trim_matches(|c| c == '0' || c == '.').is_empty() {
-            format!("Your good will to @{peer} in {symbol} has ended. What is on record between you stays.")
+    pub fn extended(peer: &str, amount: u64, unit: &UnitRow) -> String {
+        if amount == 0 {
+            format!(
+                "Your good will to @{peer} in {} has ended. What is on record between you stays.",
+                unit.letters
+            )
         } else {
-            format!("You extend @{peer} good will of {amount} {symbol}.")
+            format!("You extend @{peer} good will of {}.", said(amount, unit))
         }
     }
-    pub fn recorded(payee: &str, amount: &str, symbol: &str) -> String {
-        format!("Recorded: a favor of {amount} {symbol} that @{payee} showed you.")
+    pub fn recorded(payee: &str, amount: u64, unit: &UnitRow) -> String {
+        format!(
+            "Recorded: a favor of {} that @{payee} showed you.",
+            said(amount, unit)
+        )
     }
-    pub fn returned(peer: &str, amount: &str, symbol: &str) -> String {
-        format!("Recorded: @{peer} returned a favor of {amount} {symbol}.")
+    pub fn returned(peer: &str, amount: u64, unit: &UnitRow) -> String {
+        format!(
+            "Recorded: @{peer} returned a favor of {}.",
+            said(amount, unit)
+        )
     }
 }
 
@@ -75,7 +107,9 @@ fn plain(error: Error) -> Error {
     for (has, says) in [
         ("request a fresh preview", "This favor cannot be recorded as quoted any more (something between you changed, or the quote ran out). Ask for a fresh quote."),
         ("A favor returned cannot be more", "That is more than the favors you have shown this person: a favor returned cannot be more than that."),
-        ("No relationship with this person", "You have no tie with this person in this symbol."),
+        ("No relationship with this person", "You have no tie with this person in this unit."),
+        ("not one of Favor's built-in units", words::NO_SUCH_UNIT),
+        ("Amount too large", words::TOO_MUCH),
         ("reference has already been used", "This was recorded already: the same record is not made twice."),
         ("Account does not exist", "There is no such account."),
         ("Choose someone other than yourself", "Choose somebody other than yourself."),
@@ -126,25 +160,33 @@ fn account(name: &str) -> Result<AccountNumber> {
         .map_err(|_| Error::new(format!("{name} is not an account's name.")))
 }
 
-fn symbol(text: &str) -> Result<String> {
-    favor::routing::symbol(text)
-        .map_err(|_| Error::new("A symbol is 2 to 12 upper-case letters, such as PSI or HOURS."))?;
-    Ok(text.to_string())
+/// The unit of this code: a row of the one table.
+fn unit(code: u16) -> Result<&'static UnitRow> {
+    units::row(favor::Unit(code)).ok_or_else(|| Error::new(words::NO_SUCH_UNIT))
 }
 
-/// An amount as the service takes it, said back without what says nothing ("1.50" is "1.5").
-fn amount(text: &str) -> Result<String> {
-    let units = favor::routing::units(text.trim())
-        .map_err(|_| Error::new("An amount is digits, with at most 8 decimal places."))?;
-    Ok(favor::routing::decimal(units))
+/// An amount as the service takes it: a whole number of the unit's
+/// smallest steps, at most what it records as one amount.
+fn amount(steps: u64) -> Result<u64> {
+    if steps > favor::routing::MAX_AMOUNT {
+        return Err(Error::new(words::TOO_MUCH));
+    }
+    Ok(steps)
 }
 
-fn positive(text: &str) -> Result<String> {
-    let said = amount(text)?;
-    if said == "0" {
+fn positive(steps: u64) -> Result<u64> {
+    if steps == 0 {
         return Err(Error::new("The amount is more than zero."));
     }
-    Ok(said)
+    amount(steps)
+}
+
+/// A request's name, as the view gave it: 64 hex digits.
+fn request_name(hash: &str) -> Result<favor::RequestName> {
+    if !favor::crypto::unhex(hash).is_ok_and(|bytes| bytes.len() == favor::crypto::HASH) {
+        return Err(Error::new(words::NO_SUCH_REQUEST));
+    }
+    Ok(BoundedString(hash.to_string()))
 }
 
 /// `n` bytes of the host's randomness (WASI `random_get`, which every
@@ -232,17 +274,31 @@ impl ApiHandler for Plugin {
         Ok(())
     }
 
+    async fn units(&self) -> Result<Vec<api::Unit>> {
+        own_view()?;
+        // The table this plugin is built with: the service's own.
+        Ok(units::UNITS
+            .iter()
+            .map(|row| api::Unit {
+                code: row.unit.0,
+                letters: row.letters.to_string(),
+                name: row.name.to_string(),
+                places: row.places,
+            })
+            .collect())
+    }
+
     async fn people(&self, page: Page) -> Result<Connection<Tie>> {
         mine()?;
         let (data, block) = ask(answers::people(&page)).await?;
         answers::people_of(&data, block)
     }
 
-    async fn tie(&self, peer: String, symbol: String) -> Result<Option<Tie>> {
+    async fn tie(&self, peer: String, unit: u16) -> Result<Option<Tie>> {
         mine()?;
         let (data, _) = ask(answers::tie(
             &account(&peer)?.to_string(),
-            &self::symbol(&symbol)?,
+            self::unit(unit)?.unit.0,
         ))
         .await?;
         answers::the_tie(&data)
@@ -321,8 +377,8 @@ impl ApiHandler for Plugin {
     async fn quote(
         &self,
         payee: String,
-        symbol: String,
-        amount: String,
+        unit: u16,
+        amount: u64,
         reference: String,
         request_secret: String,
     ) -> Result<Quote> {
@@ -331,9 +387,9 @@ impl ApiHandler for Plugin {
         if account(payee)? == account(&user)? {
             return Err(Error::new("Choose somebody other than yourself."));
         }
-        let (symbol, amount, reference) = (
-            self::symbol(&symbol)?,
-            positive(&amount)?,
+        let (unit, amount, reference) = (
+            self::unit(unit)?.unit.0,
+            positive(amount)?,
             reference_of(&reference)?,
         );
         if !request_secret.is_empty() && favor::crypto::hash_secret(&request_secret).is_err() {
@@ -343,8 +399,8 @@ impl ApiHandler for Plugin {
         }
         match ask(answers::quote(
             payee,
-            &symbol,
-            &amount,
+            unit,
+            amount,
             &reference,
             &request_secret,
         ))
@@ -376,19 +432,27 @@ impl ApiHandler for Plugin {
             return Err(Error::new(words::RESERVED_NOTE));
         }
         let payee = account(&quote.payee)?;
+        let unit = self::unit(quote.unit)?;
+        // A quote is what the service gave, handed back as it was: bytes
+        // of one length, under a reference of the service's form.
+        if quote.encoded_route.len() != favor::crypto::ENVELOPE
+            || !favor::valid_reference(&quote.reference)
+        {
+            return Err(Error::new(words::NOT_A_QUOTE));
+        }
         // What is signed is what was quoted: the total is the most that is put on record.
         let action = Service::pack().pay(
             payee,
-            quote.symbol.clone(),
-            quote.amount.clone(),
-            quote.total.clone(),
-            quote.encoded_route.clone(),
-            quote.reference.clone(),
-            memo,
+            unit.unit,
+            quote.amount,
+            quote.total,
+            BoundedList(quote.encoded_route.clone()),
+            BoundedString(quote.reference.clone()),
+            BoundedString(memo),
         );
         let applied = push(action).await?;
         Ok(done(
-            words::recorded(&quote.payee, &quote.amount, &quote.symbol),
+            words::recorded(&quote.payee, quote.amount, unit),
             applied,
             &quote.reference,
         ))
@@ -397,8 +461,8 @@ impl ApiHandler for Plugin {
     async fn extend(
         &self,
         peer: String,
-        symbol: String,
-        amount: String,
+        unit: u16,
+        amount: u64,
         fee_ppm: u32,
         forwarding: bool,
     ) -> Result<Done> {
@@ -408,47 +472,37 @@ impl ApiHandler for Plugin {
         if peer == account(&user)? {
             return Err(Error::new("Choose somebody other than yourself."));
         }
-        let (symbol, amount) = (self::symbol(&symbol)?, self::amount(&amount)?);
+        let (unit, amount) = (self::unit(unit)?, self::amount(amount)?);
         if fee_ppm > 1_000_000 {
             return Err(Error::new(
                 "What you keep of a favor you pass on is at most all of it (1000000 millionths).",
             ));
         }
-        let applied = push(Service::pack().set_line(
-            peer,
-            symbol.clone(),
-            amount.clone(),
-            fee_ppm,
-            forwarding,
-        ))
-        .await?;
-        Ok(done(
-            words::extended(peer_name, &amount, &symbol),
-            applied,
-            "",
-        ))
+        let applied =
+            push(Service::pack().set_line(peer, unit.unit, amount, fee_ppm, forwarding)).await?;
+        Ok(done(words::extended(peer_name, amount, unit), applied, ""))
     }
 
     async fn record_return(
         &self,
         peer: String,
-        symbol: String,
-        amount: String,
+        unit: u16,
+        amount: u64,
         reference: String,
     ) -> Result<Done> {
         mine()?;
         let peer_name = spelling(&peer);
         let peer = account(peer_name)?;
-        let (symbol, amount, reference) = (
-            self::symbol(&symbol)?,
-            positive(&amount)?,
+        let (unit, amount, reference) = (
+            self::unit(unit)?,
+            positive(amount)?,
             reference_of(&reference)?,
         );
         let applied =
-            push(Service::pack().settle(peer, symbol.clone(), amount.clone(), reference.clone()))
+            push(Service::pack().settle(peer, unit.unit, amount, BoundedString(reference.clone())))
                 .await?;
         Ok(done(
-            words::returned(peer_name, &amount, &symbol),
+            words::returned(peer_name, amount, unit),
             applied,
             &reference,
         ))
@@ -470,13 +524,13 @@ impl ApiHandler for Plugin {
 
     async fn create_request(
         &self,
-        symbol: String,
-        amount: String,
+        unit: u16,
+        amount: u64,
         valid_seconds: u32,
         from: String,
     ) -> Result<Made> {
         mine()?;
-        let (symbol, amount) = (self::symbol(&symbol)?, self::amount(&amount)?);
+        let (unit, amount) = (self::unit(unit)?.unit, self::amount(amount)?);
         let from = if from.trim().is_empty() {
             None
         } else {
@@ -498,8 +552,8 @@ impl ApiHandler for Plugin {
             })
             .await?;
         let action = Service::pack().create_request(
-            hash.clone(),
-            symbol,
+            BoundedString(hash.clone()),
+            unit,
             amount,
             i64::from(expires_at),
             from,
@@ -520,7 +574,7 @@ impl ApiHandler for Plugin {
 
     async fn revoke_request(&self, hash: String) -> Result<Done> {
         mine()?;
-        let applied = push(Service::pack().revoke_request(hash.clone())).await?;
+        let applied = push(Service::pack().revoke_request(request_name(&hash)?)).await?;
         Table::<Kept>::new().erase(&hash).await?;
         Ok(done(words::REQUEST_REVOKED, applied, ""))
     }
@@ -546,13 +600,18 @@ mod tests {
         let name = " @abcdefghijklmnopqrstuvwx ";
         assert!(account(name).unwrap().is_hashed());
         assert_eq!(spelling(name), "abcdefghijklmnopqrstuvwx");
-        assert_eq!(symbol("PSI").unwrap(), "PSI");
-        assert!(symbol("psi").is_err() && symbol("P").is_err());
-        assert_eq!(amount("1.50").unwrap(), "1.5");
-        assert_eq!(amount("0").unwrap(), "0");
-        assert!(amount("-1").is_err() && amount("1.000000001").is_err() && amount("").is_err());
-        assert!(positive("0.0").is_err());
-        assert_eq!(positive("200").unwrap(), "200");
+        assert_eq!(unit(1002).unwrap().letters, "PSI");
+        assert_eq!(unit(840).unwrap().unit, units::USD);
+        assert!(unit(0).is_err() && unit(841).is_err() && unit(999).is_err());
+        assert_eq!(amount(150).unwrap(), 150);
+        assert_eq!(amount(0).unwrap(), 0);
+        assert_eq!(amount(api::MAX_AMOUNT).unwrap(), api::MAX_AMOUNT);
+        assert!(amount(api::MAX_AMOUNT + 1).is_err() && amount(u64::MAX).is_err());
+        assert!(positive(0).is_err() && positive(api::MAX_AMOUNT + 1).is_err());
+        assert_eq!(positive(200).unwrap(), 200);
+        assert!(request_name(&"ab".repeat(32)).is_ok());
+        assert!(request_name("ab").is_err() && request_name(&"ab".repeat(33)).is_err());
+        assert!(request_name(&"AB".repeat(32)).is_err());
         assert_eq!(reference_of("lunch-2026-12").unwrap(), "lunch-2026-12");
         assert!(reference_of("short").is_err() && reference_of("has space 1").is_err());
         let made = reference_of("").unwrap();
@@ -568,22 +627,59 @@ mod tests {
         assert!(favor::crypto::hash_secret("abc").is_err());
     }
 
+    /// The interface's own figures are the service's, and the units a
+    /// view is offered are the one table's, row for row.
+    #[test]
+    fn the_interface_and_the_service_have_one_table_and_one_bound() {
+        assert_eq!(api::INVITE_UNIT, favor::INVITE_UNIT.0);
+        assert_eq!(api::MAX_AMOUNT, favor::routing::MAX_AMOUNT);
+        assert_eq!(api::MAX_PLACES, units::MAX_PLACES);
+        assert_eq!(favor::crypto::ENVELOPE, 541);
+        for row in units::UNITS {
+            assert_eq!(unit(row.unit.0).unwrap(), row);
+            // The largest amount of every unit is shown without loss:
+            // the digits, with the point taken out, are the amount.
+            for amount in [api::MAX_AMOUNT, api::MAX_AMOUNT - 1, 1] {
+                let text = api::shown(amount, row.places);
+                let digits: String = text.chars().filter(|c| *c != '.').collect();
+                let steps = digits.parse::<u64>().unwrap()
+                    * if text.contains('.') {
+                        1
+                    } else {
+                        10u64.pow(u32::from(row.places))
+                    };
+                assert_eq!(steps, amount, "{text} {}", row.letters);
+            }
+        }
+    }
+
     #[test]
     fn the_sentences_say_what_was_done_in_favor_words() {
+        let (psi, usd, hour, yen) = (
+            unit(1002).unwrap(),
+            unit(840).unwrap(),
+            unit(1003).unwrap(),
+            unit(392).unwrap(),
+        );
         assert_eq!(
-            words::extended("bob", "200", "PSI"),
+            words::extended("bob", 200 * 100_000_000, psi),
             "You extend @bob good will of 200 PSI."
         );
-        assert!(words::extended("bob", "0", "PSI")
-            .starts_with("Your good will to @bob in PSI has ended."));
-        assert_eq!(
-            words::recorded("bob", "1.5", "HOURS"),
-            "Recorded: a favor of 1.5 HOURS that @bob showed you."
+        assert!(
+            words::extended("bob", 0, psi).starts_with("Your good will to @bob in PSI has ended.")
         );
         assert_eq!(
-            words::returned("bob", "1", "HOURS"),
-            "Recorded: @bob returned a favor of 1 HOURS."
+            words::recorded("bob", 150, hour),
+            "Recorded: a favor of 1.50 HOUR that @bob showed you."
         );
+        assert_eq!(
+            words::returned("bob", 100, hour),
+            "Recorded: @bob returned a favor of 1 HOUR."
+        );
+        assert_eq!(words::said(1, usd), "0.01 USD");
+        assert_eq!(words::said(1, yen), "1 JPY");
+        assert_eq!(words::said(1, unit(414).unwrap()), "0.001 KWD");
+        assert_eq!(words::said(1, unit(1000).unwrap()), "0.00000001 BTC");
         let refusal = plain(Error::of(
             kind::CHAIN,
             "favor: A favor returned cannot be more than the favors you have shown this person",
