@@ -10192,8 +10192,9 @@ every stream); each person holds 2^41 atoms of each token; THE MARKET IS MADE AT
 300.
 
 WHY SECOND 300, and what the first judge run showed. With the plays' market made at
-second 1, as the cover streams' is, play `long` DIFFERED from T at its second hourly sale:
-the surcharge in the take's fee, ours 71,323 atoms, T 70,417. The cause is neither model.
+second 1, as the cover streams' then was, play `long` DIFFERED from T at its second hourly
+sale: the surcharge in the take's fee, ours 71,323 atoms, T 70,417. The cause is neither
+model.
 The deviation's samples stand on whole multiples of 300 s of chain time in both. T's
 market is always made at second 0. A market made between two samples begins its running
 sum as the ruling of 20 Dec has it (`clock::Deviation::at`), a case T does not have: after
@@ -10238,8 +10239,8 @@ THREE THINGS OF THE MODEL THE PLAYS MADE PLAIN, all as T has them:
 - THE AVERAGE'S TEN MINUTES decide a forced sale's size after a one-block fall; an hourly
   touch finds what a daily one finds.
 
-NO EXISTING FILE MOVED with this commit (the cover and no chase world stays at second 1
-here; moving it to a whole sample is its own commit, owed).
+NO EXISTING FILE MOVED with this commit (the cover and no chase world stayed at second 1
+here).
 
 ## 20 Dec, 22:44: THE FORCED-COVER PRICE AS ONE FUNCTION (`cover::forced_cover`)
 
@@ -10324,3 +10325,29 @@ first daily clock step after it, so that the average stands at the pool's own pr
 (`due_at` reads the average as stored; a clock step moves it toward the pool). From there
 two runs, each one clock step and nothing else: a second before `due_at` she is not
 covered; at `due_at` she is. Red: CvDueSkipped (covered at neither).
+
+## 20 Dec, 23:08: THE COVER AND NO CHASE WORLD IS MADE AT A WHOLE SAMPLE TOO (`COVER_WORLD.start` 300)
+
+The fourteen streams (ten `cover-stream-*`, four `chase-*`) ran with our market made at
+second 1, between two samples of the deviation, where the first sample begins as ruled on
+20 Dec and the tested model has no case: the two held different variances, hidden under a
+deviation at its floor. Their world is now made at second 300, as the plays' is, and the
+judge compares the deviation's three stored figures and the deviation after every step of
+these streams too. Seen red in the cover world: `DeviationNotStepped` in `rising` ("the
+deviation (variance, sample, sum, one deviation)").
+
+WHAT MOVED: the fourteen files and no other. Each old file against the new, leaf by leaf,
+both walked in parallel (a difference of type, of keys or of a list's length would show a
+step, an event or a field added, dropped or reordered: there is none):
+- TIMES, each by exactly +299: a step's time; event 8's time; the debt event's time and
+  rate time; the pool event's time; a trade's time; a cover's time; the chase event's
+  `since`; in the final reads `chase.since` and `clock.time`. 1,566 leaves.
+- THE DEVIATION'S THREE STORED FIGURES, and nothing else: event 8's variance, sample and
+  sum, and the same three in the final `clock` read. 276 leaves. (The running sum of a
+  market made at a whole sample starts at nothing; made at second 1 it started at one
+  second of the first price.) The deviation itself stays at its floor in all fourteen, so
+  no band, no surcharge and no fee moves.
+NO amount, fee, level, reserve, debt, position or event order moves in any file.
+
+THE RULE FOR A MARKET MADE BETWEEN TWO SAMPLES keeps its own vector (`clock-first-sample`)
+and its hand test (`tests/hand2.rs`); nothing held it through these streams alone.
