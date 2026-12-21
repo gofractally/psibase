@@ -689,17 +689,19 @@ const connect = (): ClientPlugin => {
                 };
             });
 
-    // THE FRAME. A page that uses only `clientPlugin()` gets the HOST-ONLY
-    // frame (`/host.html` of the supervisor's origin): the host of client
-    // plugins without the legacy supervisor's startup. A page that also
-    // uses the legacy supervisor (it asked for it before this ran, or its
-    // frame is in the document) shares that frame, as before. If the
-    // host-only frame does not say it is ready, or says it speaks other
-    // messages (an older or newer supervisor), it is removed and the legacy
-    // frame is used: a page never fails for it.
-    // (A page that asks for the legacy supervisor only AFTER this ran gets
-    // both frames. It works; it pays for both. Ask for the supervisor
-    // first.)
+    // THE FRAME. IN THE DOCK, WHERE THE DOCK CARRIES, the page's requests go
+    // to the dock, WHATEVER ELSE THE PAGE USES (`dockTarget` and `opened`,
+    // below). Everywhere else: a page that uses only `clientPlugin()` gets
+    // the HOST-ONLY frame (`/host.html` of the supervisor's origin): the
+    // host of client plugins without the legacy supervisor's startup. A
+    // page that also uses the legacy supervisor (it asked for it before
+    // this ran, or its frame is in the document) shares that frame, as
+    // before. If the host-only frame does not say it is ready, or says it
+    // speaks other messages (an older or newer supervisor), it is removed
+    // and the legacy frame is used: a page never fails for it.
+    // (Outside the dock, a page that asks for the legacy supervisor only
+    // AFTER this ran gets both frames. It works; it pays for both. Ask for
+    // the supervisor first.)
     const hostOnlyFrame = (): Promise<Target | undefined> =>
         new Promise((resolve) => {
             const origin = new URL(siblingUrl(undefined, "supervisor")).origin;
@@ -794,9 +796,21 @@ const connect = (): ClientPlugin => {
 
     const usesLegacy = () =>
         supervisorInUse() || !!document.getElementById(SUPERVISOR_FRAME);
+    // A PAGE THAT ALSO USES THE LEGACY SUPERVISOR IS CARRIED BY THE DOCK ALL THE SAME (gofractally/psibase#2931). A
+    // client plugin's channel at the legacy frame knows of no role (that frame asks the dock who its page acts as
+    // only for a call of the legacy kind): sharing it in the dock, the page's client plugin ran as the PERSON while
+    // they acted as another account (Union Vote's motion page asks the legacy supervisor what a motion does before
+    // it asks its client plugin whose union this is: it said "You are not a member" and drew no vote). So A FRAMED
+    // PAGE ASKS THE DOCK FIRST, whatever else it uses, and shares the legacy frame only where the dock does not
+    // carry; what the page asks of the legacy supervisor itself still goes to that frame.
+    // A PAGE OF ITS OWN shares the legacy frame at once, as before: nothing is waited for there. A framed page that
+    // is not in the dock waits for nothing either where the browser lists its ancestors (`dock.ready` is answered as
+    // it is asked); where it lists none, the dock's silence is waited out (dock.ts), as it is for a framed page that
+    // uses only its client plugin.
+    const sharedFrame = (): Promise<Target> => (window.parent === window ? legacyFrame() : dockTarget().then((found) => found ?? legacyFrame()));
     const opened: Promise<void> = (
         usesLegacy()
-            ? legacyFrame()
+            ? sharedFrame()
             : ownFrame().then((found) => found ?? legacyFrame())
     ).then((found) => {
         target = found;

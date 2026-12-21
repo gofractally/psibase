@@ -21,6 +21,7 @@ import {
     folderAddress,
     namesOf,
     placeOf,
+    sameAccount,
     why,
 } from "@/lib/words";
 
@@ -92,7 +93,8 @@ export const useFiles = (plugin: FilesPlugin) => {
     // ---- the open folder ----
 
     const note = useCallback((account: string, path: string, found: Entry[] | null) => {
-        if (known.current.account !== account) known.current = { account, tree: {} };
+        // (One account by NUMBER: the address may have its name, and the plugin answers the text of its number.)
+        if (!sameAccount(known.current.account, account)) known.current = { account, tree: {} };
         const next = { ...known.current.tree };
         if (found) next[path] = foldersOf(found);
         else delete next[path];
@@ -107,7 +109,7 @@ export const useFiles = (plugin: FilesPlugin) => {
             loading.current = true;
             setFailure(null);
             try {
-                if (known.current.account !== to.account) {
+                if (!sameAccount(known.current.account, to.account)) {
                     known.current = { account: to.account, tree: {} };
                     setTree({});
                 }
@@ -142,13 +144,13 @@ export const useFiles = (plugin: FilesPlugin) => {
     const relist = useCallback(
         async (account: string, path: string) => {
             const now = shown.current;
-            if (loading.current || !now || now.account !== account || now.path !== path)
+            if (loading.current || !now || !sameAccount(now.account, account) || now.path !== path)
                 return;
             const mark = loads.current;
             try {
                 const answer = await plugin.call("folder", {});
                 const found = answer.found ? await list(plugin) : [];
-                if (mark !== loads.current || answer.account !== account || answer.path !== path)
+                if (mark !== loads.current || !sameAccount(answer.account, account) || answer.path !== path)
                     return;
                 note(account, path, answer.found ? found : null);
                 setEntries(found);
