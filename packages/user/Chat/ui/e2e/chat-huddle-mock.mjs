@@ -474,7 +474,7 @@ const STATES = {
             await v.got("Bob rings again", (f) => f.panel?.state === "ringing-in");
             await v.press(`${PANEL} ${id("huddle-decline")}`, `"Decline"`);
             f = await v.got("declined: nothing of it is left", (f) => !f.panel && !!f.start && !f.mini);
-            is([await v.mock("said", "call_decline"), f.last?.kind === "missed"], [1, false], "the plugin was told once, and the thread has no missed line for a call the person declined");
+            is([await v.mock("said", "call_decline"), f.last?.kind === "missed"], [1, false], "the plugin was told once, and the thread has no missed line for a huddle the person declined");
             // Rung while the person reads another conversation: the bar at the top has it.
             if (v.narrow) await v.back();
             await v.press(row(CAROL), "Carol's row of the list");
@@ -492,7 +492,7 @@ const STATES = {
     missed: {
         ready: (f) => f.last?.kind === "missed" && !f.panel,
         look: async (v, f) => {
-            is([f.at, f.last.words, !!f.start, !!f.mini], [BOB, "Missed call from @bob", true, false], "nobody answered in 30 s: the thread's last line says so (the line the app already has), and nothing else is left of it");
+            is([f.at, f.last.words, !!f.start, !!f.mini], [BOB, "Missed huddle from @bob", true, false], "nobody answered in 30 s: the thread's last line says so (the line the app already has), and nothing else is left of it");
             await v.seen(`${id("system-line")}[data-kind="missed"]`, "the missed line");
         },
     },

@@ -86,7 +86,8 @@ const SystemLine = ({ line }: { line: MessageLine }) => {
     if (line.kind === "missed")
         said = (
             <>
-                <PhoneMissed aria-hidden /> {line.mine ? `No answer to your ${line.note === "video" ? "video call" : "call"}` : <>Missed {line.note === "video" ? "video call" : "call"} from {who}</>}
+                {/* (ONE WORD FOR THE THING, wherever a person reads of it: a huddle. One that began with the camera on is no other kind.) */}
+                <PhoneMissed aria-hidden /> {line.mine ? "No answer to your huddle" : <>Missed huddle from {who}</>}
             </>
         );
     else if (line.kind === "safety")

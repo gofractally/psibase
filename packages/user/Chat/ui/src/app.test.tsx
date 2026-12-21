@@ -754,7 +754,7 @@ describe("a conversation", () => {
         expect(find("typing")).toBeNull();
     });
 
-    it("draws the conversation's own lines: a group's changes, a missed call, changed safety info", async () => {
+    it("draws the conversation's own lines: a group's changes, a missed huddle, changed safety info", async () => {
         const plugin = alice().group(3, "Garden", ["alice", "bob", "carol"], "bob");
         plugin.say(3, "bob", "Garden", NOON - 9000, { kind: "group", note: "created" });
         plugin.say(3, "bob", "carol erin", NOON - 8000, { kind: "group", note: "added" });
@@ -772,8 +772,8 @@ describe("a conversation", () => {
             "@bob removed @erin",
             "@carol left the group",
             "You named the group “Allotment”",
-            "Missed video call from @bob",
-            "No answer to your call",
+            "Missed huddle from @bob",
+            "No answer to your huddle",
             "The safety info of @carol changed",
         ]);
         expect(accountsIn(lines[1])).toEqual(["bob", "carol", "erin"]);
@@ -1699,12 +1699,12 @@ describe("a huddle", () => {
         await say(() => void (call = plugin.rings(1)));
         await say(() => plugin.unanswered(call));
         expect(panel()).toBeNull();
-        expect(lastLine()).toBe("Missed call from @bob");
+        expect(lastLine()).toBe("Missed huddle from @bob");
         // The person's own ring that nobody answered.
         await press(find("huddle-start"));
         await say(() => plugin.unanswered(callOf(plugin)));
         expect(panel()).toBeNull();
-        expect(lastLine()).toBe("No answer to your call");
+        expect(lastLine()).toBe("No answer to your huddle");
         expect(find("huddle-start")).toBeTruthy();
     });
 
@@ -2157,6 +2157,8 @@ describe("the account's chat key", () => {
         const plugin = new FakePlugin("alice").contact("bob");
         const { vault } = await show(plugin, `/c/${hex16(1)}`, { setup: false });
         expect(text(find("gate-setup"))).toContain("Set up Chat");
+        // (What Chat is for, in the page's one word for a call: a huddle.)
+        expect(text(find("gate-setup")!.querySelector("p"))).toBe("Private messages and huddles with the people you know. Only you and the people you write to can read what you send.");
         expect(Array.from(find("gate-setup")!.querySelectorAll("button")).map((b) => text(b))).toEqual(["Set up Chat"]);
         // However long the page is open and whatever the plugin says meanwhile.
         await say(() => {
@@ -2698,7 +2700,7 @@ describe("what somebody else wrote and cannot be drawn", () => {
         plugin.say(1, "bob", "lunch?", NOON - 5000);
         const last = plugin.say(1, "bob", "at one", NOON - 4000);
         await show(plugin, `/c/${hex16(1)}`);
-        expect(thread()).toEqual(["before everything", "day: Yesterday", "are you there?", "at no time", "Missed call from @bob", "still yesterday", "day: Today", "lunch?", "at one"]);
+        expect(thread()).toEqual(["before everything", "day: Yesterday", "are you there?", "at no time", "Missed huddle from @bob", "still yesterday", "day: Today", "lunch?", "at one"]);
         // No time is drawn for the three; the others have theirs.
         expect([bubble(first.id), bubble(lost.id), find("system-line")].map((line) => line!.querySelector("time"))).toEqual([null, null, null]);
         expect(text(bubble(last.id)!.querySelector("time"))).toMatch(/^\d\d:\d\d$/);

@@ -13,7 +13,7 @@
 // NOTHING OF THE SAMPLE HAPPENS BY ITSELF, but what a network does after
 // the person's own press: a message they send is "sent" a moment later; a
 // huddle they join is connected a moment later; a ring nobody answers is a
-// missed call after 30 s (../../DESIGN.md, "Calls").
+// missed huddle after 30 s (../../DESIGN.md, "Calls").
 //
 // A HUDDLE (./components/huddle.tsx) ON MADE-UP MEDIA: no camera, no
 // microphone and no screen is asked for and the browser asks nothing
@@ -44,7 +44,7 @@ const HOUR = 60 * MINUTE;
 const ON_ITS_WAY = 400;
 /** How long the connections of a huddle the person joins take to be made here. */
 const CONNECTS = 700;
-/** A ring nobody answers in this long is a missed call. */
+/** A ring nobody answers in this long is a missed huddle. */
 const RING_MS = 30_000;
 
 /** The made-up plugin, and the made-up network behind it: what is sent arrives. */
