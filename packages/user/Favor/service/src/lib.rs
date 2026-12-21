@@ -32,6 +32,8 @@ pub fn pair_key(
         (unit, b, a)
     }
 }
+/// The room on `line` for a favor from `from` to the other of the two:
+/// what the other extends `from`, with what stands in `from`'s favor.
 pub fn capacity(line: &Line, from: AccountNumber) -> u64 {
     let value = if from == line.low {
         line.high_limit as i128 + line.balance as i128
@@ -39,6 +41,177 @@ pub fn capacity(line: &Line, from: AccountNumber) -> u64 {
         line.low_limit as i128 - line.balance as i128
     };
     value.max(0) as u64
+}
+/// Whether `from` passes favors between others on over `line`.
+pub fn passes_on(line: &Line, from: AccountNumber) -> bool {
+    if from == line.low {
+        line.low_forward
+    } else {
+        line.high_forward
+    }
+}
+/// What `from` keeps of a favor it passes on over `line`, in millionths.
+pub fn keeps(line: &Line, from: AccountNumber) -> u32 {
+    if from == line.low {
+        line.low_fee
+    } else {
+        line.high_fee
+    }
+}
+/// The room on `line` for a favor PASSED ON from `from` to the other of
+/// the two: [`capacity`] where `from` passes favors on, and nothing where
+/// it does not. What `Lines` keeps the ties into an account by.
+pub fn passed_room(line: &Line, from: AccountNumber) -> u64 {
+    if passes_on(line, from) {
+        capacity(line, from)
+    } else {
+        0
+    }
+}
+/// `line` with the two members `Lines` keeps the ties into an account by
+/// (`room_into_low`, `room_into_high`) set from its other members. EVERY
+/// WRITE OF A ROW GOES THROUGH THIS: they are in the row only because a
+/// key is made of a row's members, and say nothing of their own.
+pub fn with_rooms(mut line: Line) -> Line {
+    line.room_into_low = passed_room(&line, line.high);
+    line.room_into_high = passed_room(&line, line.low);
+    line
+}
+
+/// The most of an account's own ties that are read to find its neighbours
+/// with room ([`routing::Ties::out_of`]).
+pub const MAX_OWN_READ: usize = 256;
+
+/// The ties as the search for a way asks for them ([`routing::Ties`]),
+/// read from `Lines` in one unit: the ties into an account by the room
+/// index, one tie of two accounts by its key, an account's own ties by
+/// its own index. Each tie read is kept under a number (`lines`), which
+/// is what a way names it by: twice the number for the direction from the
+/// lower account, and one more for the direction from the higher.
+pub struct Reader {
+    table: Lines,
+    unit: Unit,
+    pub lines: Vec<Line>,
+    numbers: std::collections::BTreeMap<u64, usize>,
+}
+impl Reader {
+    pub fn new(table: Lines, unit: Unit) -> Reader {
+        Reader {
+            table,
+            unit,
+            lines: Vec::new(),
+            numbers: Default::default(),
+        }
+    }
+    /// The tie of a way's number, and the account the favor goes from.
+    pub fn named(&self, number: usize) -> (&Line, AccountNumber) {
+        let line = &self.lines[number / 2];
+        (line, if number % 2 == 0 { line.low } else { line.high })
+    }
+    fn edge(&mut self, line: Line, from: AccountNumber) -> (usize, routing::Edge) {
+        let to = if from == line.low {
+            line.high
+        } else {
+            line.low
+        };
+        let edge = routing::Edge {
+            from: from.value,
+            to: to.value,
+            capacity: capacity(&line, from),
+            fee_ppm: keeps(&line, from),
+            forwarding: passes_on(&line, from),
+        };
+        let direction = usize::from(from != line.low);
+        let number = match self.numbers.get(&line.id) {
+            Some(number) => *number,
+            None => {
+                self.numbers.insert(line.id, self.lines.len());
+                self.lines.push(line);
+                self.lines.len() - 1
+            }
+        };
+        (number * 2 + direction, edge)
+    }
+}
+impl routing::Ties for Reader {
+    fn towards(
+        &mut self,
+        node: u64,
+        least: u64,
+        most: usize,
+    ) -> Result<Vec<(usize, routing::Edge)>, &'static str> {
+        let account = AccountNumber::new(node);
+        // With room for at least `least`: the keys from that room up. (A
+        // tie whose other side passes nothing on is kept at no room, and
+        // nothing is asked for from no room up.)
+        let from = (account, self.unit, least.max(1), AccountNumber::MIN);
+        let to = (account, self.unit, u64::MAX, AccountNumber::MAX);
+        let low = self.table.get_index_into_low();
+        let high = self.table.get_index_into_high();
+        // Each run from its far end: the roomiest first, and of equal room
+        // the higher account first. So is what is taken from the two.
+        let mut low = low.range(from..=to).rev().peekable();
+        let mut high = high.range(from..=to).rev().peekable();
+        let mut taken = Vec::new();
+        while taken.len() < most {
+            let from_low = match (low.peek(), high.peek()) {
+                (None, None) => break,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (Some(a), Some(b)) => (a.room_into_low, a.high) >= (b.room_into_high, b.low),
+            };
+            // (In `into_low` the account is the lower of the two, and the
+            // favor comes from the higher; in `into_high` the other way.)
+            taken.push(if from_low {
+                let line = low.next().unwrap();
+                let other = line.high;
+                (line, other)
+            } else {
+                let line = high.next().unwrap();
+                let other = line.low;
+                (line, other)
+            });
+        }
+        Ok(taken
+            .into_iter()
+            .map(|(line, other)| self.edge(line, other))
+            .collect())
+    }
+    fn between(
+        &mut self,
+        from: u64,
+        to: u64,
+    ) -> Result<Option<(usize, routing::Edge)>, &'static str> {
+        let from = AccountNumber::new(from);
+        let line =
+            self.table
+                .get_index_by_pair()
+                .get(&pair_key(self.unit, from, AccountNumber::new(to)));
+        Ok(line.map(|line| self.edge(line, from)))
+    }
+    fn out_of(&mut self, node: u64, least: u64, most: usize) -> Result<Vec<u64>, &'static str> {
+        let account = AccountNumber::new(node);
+        let from = (account, self.unit, AccountNumber::MIN);
+        let to = (account, self.unit, AccountNumber::MAX);
+        // (The account's ties with lower accounts, then with higher: the
+        // order of their numbers.)
+        let high = self.table.get_index_by_high();
+        let low = self.table.get_index_by_low();
+        Ok(high
+            .range(from..=to)
+            .chain(low.range(from..=to))
+            .take(MAX_OWN_READ)
+            .filter(|line| capacity(line, account) >= least)
+            .map(|line| {
+                if account == line.low {
+                    line.high.value
+                } else {
+                    line.low.value
+                }
+            })
+            .take(most)
+            .collect())
+    }
 }
 pub fn now() -> i64 {
     psibase::seconds_of(
@@ -114,59 +287,11 @@ pub fn quote(
     let request = request_secret.map(crypto::secret_hash);
     let invoice = check_request(request.as_ref(), payee, payer, unit, amount, time)?;
     let key = route_key()?;
-    let mut lines = Vec::<Line>::new();
-    let mut indexes = std::collections::BTreeMap::<u64, usize>::new();
-    let route = routing::find_route_with(payer.value, payee.value, amount, |node| {
-        let account = AccountNumber::new(node);
-        let table = Lines::with_service(Wrapper::SERVICE);
-        let low = table.get_index_by_low();
-        let high = table.get_index_by_high();
-        let min = (account, unit, AccountNumber::MIN);
-        let max = (account, unit, AccountNumber::MAX);
-        let mut incoming = vec![];
-        for line in low
-            .range(min..=max)
-            .chain(high.range(min..=max))
-            .take(routing::MAX_EDGES + 1)
-        {
-            if incoming.len() >= routing::MAX_EDGES {
-                return Err(INVALID);
-            }
-            let index = if let Some(&index) = indexes.get(&line.id) {
-                index
-            } else {
-                if lines.len() >= routing::MAX_EDGES {
-                    return Err(INVALID);
-                }
-                let index = lines.len();
-                indexes.insert(line.id, index);
-                lines.push(line.clone());
-                index
-            };
-            let from_low = account == line.high;
-            let from = if from_low { line.low } else { line.high };
-            incoming.push((
-                index * 2 + usize::from(!from_low),
-                routing::Edge {
-                    from: from.value,
-                    to: node,
-                    capacity: capacity(&line, from),
-                    fee_ppm: if from_low {
-                        line.low_fee
-                    } else {
-                        line.high_fee
-                    },
-                    forwarding: if from_low {
-                        line.low_forward
-                    } else {
-                        line.high_forward
-                    },
-                },
-            ));
-        }
-        Ok(incoming)
-    })
-    .map_err(|_| INVALID)?;
+    // The search is this query's alone: `pay` is given the way it found
+    // and checks it tie by tie, and never searches (`validate_route`).
+    let mut ties = Reader::new(Lines::with_service(Wrapper::SERVICE), unit);
+    let route = routing::find_way(payer.value, payee.value, amount, &mut ties, routing::BOUNDS)
+        .map_err(|_| INVALID)?;
     let context = Context {
         epoch: key.epoch,
         payer: payer.value,
@@ -184,14 +309,14 @@ pub fn quote(
         .transfers
         .iter()
         .enumerate()
-        .map(|(position, &(index, value))| {
-            let l = &lines[index / 2];
+        .map(|(position, &(number, value))| {
+            let (line, from) = ties.named(number);
             (
-                (if index % 2 == 0 { l.low } else { l.high }).value,
+                from.value,
                 Hop {
-                    line: l.id,
+                    line: line.id,
                     amount: value,
-                    revision: l.revision,
+                    revision: line.revision,
                     end: position + 1 == route.transfers.len(),
                 },
             )
@@ -423,6 +548,8 @@ pub mod service {
                 // set below, the other's is not set by this.
                 low_forward: false,
                 high_forward: false,
+                room_into_low: 0,
+                room_into_high: 0,
                 revision: 0,
             });
         if sender == line.low {
@@ -435,7 +562,7 @@ pub mod service {
             line.high_forward = forwarding;
         }
         line.revision = line.revision.checked_add(1).expect("Revisions exhausted");
-        Lines::read_write().put(&line).unwrap();
+        Lines::read_write().put(&with_rooms(line)).unwrap();
     }
     #[action]
     fn set_receiving(request_only: bool) {
@@ -556,6 +683,7 @@ pub mod service {
                 t.line.balance.checked_add(delta)
             }
             .expect("Balance overflow");
+            t.line = with_rooms(t.line.clone());
             Lines::read_write().put(&t.line).unwrap();
         }
         // The sender's own receipt's number: what the action gives back.
@@ -698,7 +826,7 @@ pub mod service {
         let key = pair_key(unit, inviter, newcomer);
         let inviter_is_low = inviter == key.1;
         Lines::read_write()
-            .put(&Line {
+            .put(&with_rooms(Line {
                 id: next_id(1),
                 unit,
                 low: key.1,
@@ -717,8 +845,10 @@ pub mod service {
                 // which the newcomer has not set, does not.
                 low_forward: inviter_is_low,
                 high_forward: !inviter_is_low,
+                room_into_low: 0,
+                room_into_high: 0,
                 revision: 1,
-            })
+            }))
             .unwrap();
         let time = now();
         for (owner, kind) in [
@@ -778,7 +908,7 @@ pub mod service {
         } else {
             line.balance += amount as i64;
         }
-        Lines::read_write().put(&line).unwrap();
+        Lines::read_write().put(&with_rooms(line)).unwrap();
         let time = now();
         let mut mine = 0;
         for (owner, other, kind) in [

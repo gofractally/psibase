@@ -2012,6 +2012,8 @@ fn randomized_transactions_match_independent_ledger_and_exhaustive_price_oracle(
                 denied += 1;
             }
         }
+        // Whatever the step wrote, the room index says what the rows say.
+        f.rooms_agree();
         let mut net = [0_i128; 4];
         for x in 0..4 {
             for y in x + 1..4 {
@@ -3755,4 +3757,358 @@ fn what_is_longer_than_its_bound_is_refused_where_the_arguments_are_read() {
     // At its bound a note is read: 256 bytes.
     let q = f.preview(A, C, S, "note-at-bound-1", None);
     f.ok(vec![q.with_note(A, &"x".repeat(MAX_MEMO))]);
+}
+
+// ---- Finding a way: what the search reads of the ties ---------------------
+//
+// The search itself is `routing`'s, and is tested there against every
+// simple way of small networks. These are of what it is given on a chain:
+// the ties into an account by room (`Lines`' `into_low` and `into_high`,
+// read by `Reader`), which `put` keeps as favors move and sides are set.
+
+impl Fixture {
+    /// THE ROOM INDEX SAYS WHAT THE ROWS SAY. For every account that has
+    /// a tie, in every unit it has one in: the ties into it as the search
+    /// reads them are the ties whose other side passes on and has room,
+    /// worked out here from the rows' own members: the roomiest first, of
+    /// equal room the higher account first, and from an amount up the same
+    /// list cut where the room falls below it. What the row keeps of its
+    /// room for the index is what its other members say. A tie read by its two
+    /// accounts says the same of each direction, room or none; and an
+    /// account's neighbours with room are its ties in the order of their
+    /// numbers.
+    #[track_caller]
+    fn rooms_agree(&self) {
+        use routing::Ties;
+        use std::collections::BTreeMap;
+        let rows: Vec<Line> = self
+            .chain
+            .open::<Line, Lines>()
+            .get_index_pk()
+            .iter()
+            .collect();
+        // (into, unit) -> (room, from, what `from` keeps), where `from`
+        // passes on and there is room; (from, unit) -> (to, room), any.
+        let mut into = BTreeMap::<(u64, u16), Vec<(u64, u64, u32)>>::new();
+        let mut out_of = BTreeMap::<(u64, u16), Vec<(u64, u64)>>::new();
+        for row in &rows {
+            let mut reader = Reader::new(self.chain.open::<Line, Lines>(), row.unit);
+            for (from, to, room, passes, keeps) in [
+                (
+                    row.low,
+                    row.high,
+                    row.high_limit as i128 + row.balance as i128,
+                    row.low_forward,
+                    row.low_fee,
+                ),
+                (
+                    row.high,
+                    row.low,
+                    row.low_limit as i128 - row.balance as i128,
+                    row.high_forward,
+                    row.high_fee,
+                ),
+            ] {
+                let room = room.max(0) as u64;
+                // What the row keeps for the index: the room where `from`
+                // passes on, and nothing where it does not.
+                assert_eq!(
+                    if to == row.low {
+                        row.room_into_low
+                    } else {
+                        row.room_into_high
+                    },
+                    if passes { room } else { 0 },
+                    "the room kept into {to} from {from}"
+                );
+                let list = into.entry((to.value, row.unit.0)).or_default();
+                if passes && room > 0 {
+                    list.push((room, from.value, keeps));
+                }
+                out_of
+                    .entry((from.value, row.unit.0))
+                    .or_default()
+                    .push((to.value, room));
+                let (number, edge) = reader.between(from.value, to.value).unwrap().unwrap();
+                // (The room of the tie itself, passed on or not.)
+                assert_eq!(
+                    edge,
+                    routing::Edge {
+                        from: from.value,
+                        to: to.value,
+                        capacity: room,
+                        fee_ppm: keeps,
+                        forwarding: passes,
+                    }
+                );
+                let (named, goes_from) = reader.named(number);
+                assert_eq!((named.id, goes_from), (row.id, from));
+            }
+        }
+        for ((account, unit), mut list) in into {
+            list.sort_by_key(|&(room, from, _)| std::cmp::Reverse((room, from)));
+            let read = |least: u64, most: usize| -> Vec<(u64, u64, u32)> {
+                let mut reader = Reader::new(self.chain.open::<Line, Lines>(), Unit(unit));
+                let edges = reader.towards(account, least, most).unwrap();
+                edges
+                    .into_iter()
+                    .map(|(number, edge)| {
+                        assert!(edge.to == account && edge.forwarding);
+                        let (named, goes_from) = reader.named(number);
+                        assert_eq!(goes_from.value, edge.from);
+                        assert!(named.unit == Unit(unit));
+                        assert!(
+                            [named.low.value, named.high.value]
+                                == [edge.from.min(account), edge.from.max(account)]
+                        );
+                        (edge.capacity, edge.from, edge.fee_ppm)
+                    })
+                    .collect()
+            };
+            let who = AccountNumber::new(account);
+            assert_eq!(read(1, usize::MAX), list, "into {who} in unit {unit}");
+            if let Some(&(middle, ..)) = list.get(list.len() / 2) {
+                let from_up = |least: u64| -> Vec<(u64, u64, u32)> {
+                    list.iter().copied().filter(|l| l.0 >= least).collect()
+                };
+                for least in [middle, middle + 1, list[0].0, list[0].0 + 1] {
+                    assert_eq!(
+                        read(least, usize::MAX),
+                        from_up(least),
+                        "into {who} in unit {unit} from {least} up"
+                    );
+                }
+                assert_eq!(read(1, 1), list[..1], "the first into {who}");
+                assert!(read(1, 0).is_empty(), "none asked for into {who}");
+            }
+        }
+        for ((account, unit), mut list) in out_of {
+            list.sort();
+            let who = AccountNumber::new(account);
+            if list.len() > MAX_OWN_READ {
+                continue;
+            }
+            for least in [0, 1, list[list.len() / 2].1, u64::MAX] {
+                let with_room: Vec<u64> = list
+                    .iter()
+                    .filter(|(_, room)| *room >= least)
+                    .map(|(to, _)| *to)
+                    .collect();
+                let mut reader = Reader::new(self.chain.open::<Line, Lines>(), Unit(unit));
+                assert_eq!(
+                    reader.out_of(account, least, usize::MAX).unwrap(),
+                    with_room,
+                    "out of {who} in unit {unit} from {least} up"
+                );
+                assert_eq!(
+                    reader.out_of(account, least, 1).unwrap(),
+                    with_room[..with_room.len().min(1)]
+                );
+            }
+        }
+    }
+    /// The ties into `account` in USD as the search reads them: who the
+    /// favor would come from, and the room.
+    fn ties_into(
+        &self,
+        account: AccountNumber,
+        least: u64,
+        most: usize,
+    ) -> Vec<(AccountNumber, u64)> {
+        use routing::Ties;
+        Reader::new(self.chain.open::<Line, Lines>(), USD)
+            .towards(account.value, least, most)
+            .unwrap()
+            .into_iter()
+            .map(|(_, edge)| (AccountNumber::new(edge.from), edge.capacity))
+            .collect()
+    }
+}
+
+/// THE TIES INTO AN ACCOUNT ARE READ THE ROOMIEST FIRST, AND NONE BELOW THE
+/// AMOUNT. D extends A, B and C good will; the ties into D are those whose
+/// other side passes on, in the order of their room, and asked for from an
+/// amount up, a tie with less room is not among them. Each thing that
+/// changes a tie's room or its passing on moves it at once: a side set, a
+/// favor shown, a return recorded. A tie in another unit is in that unit's
+/// list only, and each tie is in the list of the account the favor would
+/// arrive at, not the other's.
+#[test]
+fn the_ties_into_an_account_are_read_the_roomiest_first_and_none_below_the_amount() {
+    let f = Fixture::new();
+    f.line(D, A, 30 * S, 0, true);
+    f.line(A, D, 0, 1_000, true);
+    f.line(D, B, 50 * S, 0, true);
+    f.line(B, D, 0, 2_000, true);
+    // C has said nothing toward D: its side passes nothing on.
+    f.line(D, C, 40 * S, 0, true);
+    f.rooms_agree();
+    assert_eq!(f.ties_into(D, 1, 10), [(B, 50 * S), (A, 30 * S)]);
+    assert_eq!(f.ties_into(D, 30 * S, 10), [(B, 50 * S), (A, 30 * S)]);
+    assert_eq!(f.ties_into(D, 30 * S + 1, 10), [(B, 50 * S)]);
+    assert_eq!(f.ties_into(D, 50 * S, 10), [(B, 50 * S)]);
+    assert!(f.ties_into(D, 50 * S + 1, 10).is_empty());
+    assert_eq!(f.ties_into(D, 1, 1), [(B, 50 * S)]);
+    // Nothing is extended to D, and nothing stands in its favor: there is
+    // no room into A, B or C.
+    for other in [A, B, C] {
+        assert!(f.ties_into(other, 1, 10).is_empty());
+    }
+
+    // C sets its side, passing on: it is in the list, by its room.
+    f.line(C, D, 0, 0, true);
+    f.rooms_agree();
+    assert_eq!(
+        f.ties_into(D, 1, 10),
+        [(B, 50 * S), (C, 40 * S), (A, 30 * S)]
+    );
+
+    // A favor of 25 recorded from B to D: so much less room into D from
+    // B, and as much room into B from D, though B extends D nothing.
+    let q = f.preview(B, D, 25 * S, "room-moves-01", None);
+    assert_eq!(q.total, 25 * S);
+    f.ok(vec![q.action(B)]);
+    f.rooms_agree();
+    assert_eq!(
+        f.ties_into(D, 1, 10),
+        [(C, 40 * S), (A, 30 * S), (B, 25 * S)]
+    );
+    assert_eq!(f.ties_into(B, 1, 10), [(D, 25 * S)]);
+
+    // D records 10 of it returned.
+    f.ok(vec![Wrapper::pack_from(D).settle(
+        B,
+        USD,
+        10 * S,
+        refer("room-moves-02"),
+    )]);
+    f.rooms_agree();
+    assert_eq!(
+        f.ties_into(D, 1, 10),
+        [(C, 40 * S), (B, 35 * S), (A, 30 * S)]
+    );
+    assert_eq!(f.ties_into(B, 1, 10), [(D, 15 * S)]);
+
+    // Of equal room, the higher account first.
+    f.line(D, A, 40 * S, 0, true);
+    f.rooms_agree();
+    let mut equal = [A, C];
+    equal.sort_by_key(|account| std::cmp::Reverse(account.value));
+    assert_eq!(
+        f.ties_into(D, 1, 10),
+        [(equal[0], 40 * S), (equal[1], 40 * S), (B, 35 * S)]
+    );
+
+    // A side that stops passing on leaves the list, whatever its room; a
+    // limit taken to nothing leaves it too.
+    f.line(B, D, 0, 2_000, false);
+    f.line(D, C, 0, 0, true);
+    f.rooms_agree();
+    assert_eq!(f.ties_into(D, 1, 10), [(A, 40 * S)]);
+
+    // A tie of the same two in hours is in the hours' list only.
+    f.ok(vec![
+        Wrapper::pack_from(D).set_line(B, HOUR, 7 * S, 0, true),
+        Wrapper::pack_from(B).set_line(D, HOUR, 0, 0, true),
+    ]);
+    f.rooms_agree();
+    assert_eq!(f.ties_into(D, 1, 10), [(A, 40 * S)]);
+    {
+        use routing::Ties;
+        let hours: Vec<(u64, u64)> = Reader::new(f.chain.open::<Line, Lines>(), HOUR)
+            .towards(D.value, 1, 10)
+            .unwrap()
+            .into_iter()
+            .map(|(_, edge)| (edge.from, edge.capacity))
+            .collect();
+        assert_eq!(hours, [(B.value, 7 * S)]);
+    }
+
+    // And an invite's tie: the inviter's side passes on, the newcomer's
+    // does not until it is set.
+    let g = Fixture::with_invite();
+    g.ok(vec![g.invite_favor(D, A, INVITED)]);
+    g.rooms_agree();
+}
+
+/// A QUOTE TO AN ACCOUNT WITH MORE TIES THAN THE SEARCH LISTS. The hub
+/// extends 260 accounts good will, and each of them passes on toward it:
+/// more than the 256 ties the search lists into one account. A's one tie
+/// is with the one of them that has the least room, which the list (the
+/// roomiest first) leaves out. The way is found all the same: where a list
+/// is full, the payer's own neighbours are looked up by their keys. So is
+/// a way that goes on through the hub to somebody beyond it. A favor is
+/// recorded over what was found.
+///
+/// What is NOT found is stated too: somebody whose only way reaches the
+/// hub through a tie that is neither listed nor their own.
+#[test]
+fn a_quote_to_an_account_with_more_ties_than_are_listed_is_found() {
+    let f = Fixture::new();
+    let hub = account!("hub");
+    f.chain.new_account(hub).unwrap();
+    let peers: Vec<AccountNumber> = (0..260u16)
+        .map(|n| {
+            let name = format!(
+                "{}{}peer",
+                (b'a' + (n % 26) as u8) as char,
+                (b'a' + (n / 26) as u8) as char
+            );
+            let peer = AccountNumber::from_exact(&name).unwrap();
+            f.chain.new_account(peer).unwrap();
+            peer
+        })
+        .collect();
+    // The one with the least room; it keeps 1% of what it passes on.
+    let last = peers[137];
+    for some in peers.chunks(20) {
+        f.ok(some
+            .iter()
+            .flat_map(|peer| {
+                let room = if *peer == last { 5 * S } else { 10 * S };
+                [
+                    Wrapper::pack_from(hub).set_line(*peer, USD, room, 0, true),
+                    Wrapper::pack_from(*peer).set_line(hub, USD, 0, 10_000, true),
+                ]
+            })
+            .collect());
+    }
+    f.line(last, A, 100 * S, 0, true);
+    // B's only tie is with C, and C's with the same one of the 260.
+    f.line(C, B, 100 * S, 0, true);
+    f.line(last, C, 100 * S, 0, true);
+    f.line(C, last, 0, 0, true);
+    // D is beyond the hub, which keeps 2% of what it passes on to D.
+    f.line(D, hub, 100 * S, 0, true);
+    f.line(hub, D, 0, 20_000, true);
+
+    // The list into the hub is full, and the one A is tied to is not in it.
+    let listed = f.ties_into(hub, 2 * S, routing::MAX_INTO);
+    assert_eq!(listed.len(), routing::MAX_INTO);
+    assert!(listed
+        .iter()
+        .all(|(from, room)| *from != last && *room == 10 * S));
+    assert_eq!(f.ties_into(hub, 2 * S, usize::MAX).len(), 260);
+
+    // To the hub: A, the one it is tied to, the hub.
+    let q = f.preview(A, hub, 2 * S, "hub-quote-01", None);
+    assert_eq!(q.total, 202 * S / 100);
+    f.ok(vec![q.action(A)]);
+    assert_eq!(f.in_favor(last, A), 202 * S as i64 / 100);
+    assert_eq!(f.in_favor(hub, last), 2 * S as i64);
+
+    // Through the hub to D: what the hub keeps, and then what the one A is
+    // tied to keeps of that.
+    let q = f.preview(A, D, S, "hub-quote-02", None);
+    assert_eq!(q.total, S + S / 50 + (S + S / 50) / 100);
+    f.ok(vec![q.action(A)]);
+    assert_eq!(f.in_favor(D, hub), S as i64);
+    assert_eq!(f.in_favor(hub, last), 2 * S as i64 + (S + S / 50) as i64);
+
+    // B's way would be B, C, the one of the 260, the hub. That tie into
+    // the hub is not listed and is not B's own, so no way is found. (The
+    // other 259 have room for any amount this one could carry, so the
+    // list is full whenever this tie could matter.)
+    f.unavailable(B, hub, USD, S, "hub-quote-03", None);
+    f.rooms_agree();
 }

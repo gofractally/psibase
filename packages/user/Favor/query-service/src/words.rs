@@ -168,6 +168,8 @@ mod tests {
             high_fee: 2_000,
             low_forward: true,
             high_forward: false,
+            room_into_low: 0,
+            room_into_high: 0,
             revision: 1,
         }
     }

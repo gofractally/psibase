@@ -35,6 +35,16 @@ pub mod tables {
         /// limit and a fee of 0): whoever made the tie set only its own.
         pub low_forward: bool,
         pub high_forward: bool,
+        /// THE ROOM FOR A FAVOR PASSED ON INTO EACH OF THE TWO, kept in the
+        /// row because a key is made of a row's members: `room_into_low`
+        /// is the room for a favor from `high` into `low`
+        /// ([`crate::capacity`]) where `high` passes favors on, and 0
+        /// where it does not; `room_into_high` the same from `low`. They
+        /// say nothing the other members do not, and every write of a row
+        /// sets them from those ([`crate::with_rooms`]); nothing else
+        /// reads them but the two indexes below.
+        pub room_into_low: u64,
+        pub room_into_high: u64,
         /// Changes to limits, fees or forwarding invalidate outstanding quotes.
         pub revision: u64,
     }
@@ -54,6 +64,25 @@ pub mod tables {
         #[secondary_key(4)]
         fn by_unit(&self) -> (Unit, u64) {
             (self.unit, self.id)
+        }
+        /// THE TIES INTO `low` BY THEIR ROOM: what the search for a way
+        /// reads, and all it reads of an account's ties. The third member
+        /// is the room for a favor passed on from `high` into `low`
+        /// (`room_into_low`: 0 where `high` passes nothing on). So the
+        /// ties with room for at least an amount are one range, read from
+        /// its far end the roomiest first, and a tie below the amount is
+        /// not in it.
+        ///
+        /// `put` writes an entry again only when its key changed: when a
+        /// favor moved over the tie, or a side of it was set.
+        #[secondary_key(5)]
+        fn into_low(&self) -> (AccountNumber, Unit, u64, AccountNumber) {
+            (self.low, self.unit, self.room_into_low, self.high)
+        }
+        /// The same for the ties into `high`: passed on from `low`.
+        #[secondary_key(6)]
+        fn into_high(&self) -> (AccountNumber, Unit, u64, AccountNumber) {
+            (self.high, self.unit, self.room_into_high, self.low)
         }
     }
     #[table(name = "Receipts", index = 1)]

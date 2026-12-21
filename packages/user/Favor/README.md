@@ -676,12 +676,46 @@ is walked in a browser on a chain: `demo/e2e/favor-walk.mjs <port>`.
 
 ## Finding a way, and what stays private
 
-A way is looked for only in a signed-in query. The search goes backwards from
-the payee and finds the cheapest simple path of at most seven ties that has
-room, with the parts kept along it rounded exactly. It does not split a favor.
-Neighbours are read lazily from the account-and-unit indexes; a search
-looks at no more than 20,000 directed ties and 50,000 work labels and
-otherwise answers that no way was found.
+A way is looked for only in a signed-in query. The search
+(`service/src/routing.rs`) goes backwards from the payee, the cheapest first,
+and finds a simple path of at most seven ties that has room, with the parts
+kept along it rounded exactly. It does not split a favor.
+
+**It reads only ties that can carry the favor.** For each end of a tie,
+`Lines` keeps where the tie stands among the ties INTO that account, by the
+room for a favor passed on over it (`into_low` and `into_high`; a side that
+passes nothing on counts as no room). So "the ties into this account with
+room for at least this amount, the roomiest first" is one range of an index,
+and a tie below the amount is not read at all. What an account's quote costs
+does not grow with the ties that cannot carry it, and no number of ties
+refuses a quote. The bounds:
+
+- **The payer's own tie first.** At every account reached, the payer's tie
+  with it is looked up by its key. The payer's own step costs nothing and
+  accounts are reached cheapest first, so the first such tie with room ends
+  the search.
+- **At most 256 ties into one account are listed**, the roomiest. Where a list
+  is full, the payer's own neighbours with room for the amount are looked up
+  by key as well (up to 64 of them, from the first 256 of the payer's ties),
+  so a payer who has a tie with one of a hub's neighbours is not missed.
+- **About 20,000 ties read and 50,000 places kept at most**; past that the
+  answer is that no way was found.
+
+What that costs, plainly. Where no list was full, the way found is the
+cheapest there is. At an account with more than 256 ties that can carry the
+amount, the ties beyond the 256 roomiest are followed only where the other
+end is the payer's own neighbour: a cheaper way through another of them is
+not seen, and somebody whose only way goes through another of them is told
+that no way was found. No way is ever reported that cannot carry the favor,
+and `pay` checks every tie of it again.
+
+What it costs to keep: a tie's row has two more index entries (and the two
+numbers they are made of, `room_into_low` and `room_into_high`, which every
+write of a row sets from its other members), and each entry is
+written again only when its own key changed (the room in that direction, or
+whether that side passes on). A favor over a tie changes the room both ways,
+so recording it rewrites two entries for each tie of the way: one read, one
+remove and one write each, on top of the row itself.
 
 A quote holds the whole way in a sealed envelope: 491 bytes of one fixed
 layout (`service/src/crypto.rs`), whatever the way is. First what it says of

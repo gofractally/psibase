@@ -14,6 +14,8 @@ fn line(id: u64, a: AccountNumber, b: AccountNumber) -> Line {
         high_fee: 10000,
         low_forward: true,
         high_forward: true,
+        room_into_low: 0,
+        room_into_high: 0,
         revision: 1,
     }
 }
