@@ -1,0 +1,497 @@
+//! THE JOIN PLAYS A LOAN: a second world, in which margin is open.
+//!
+//! The first world of the join never opens margin, so everything the
+//! margin side of the plugin says is held there only where nothing is
+//! lent. Here the market's pool lends: bob has sold base he borrowed (a
+//! short) and alice has bought base with quote she borrowed (a long that
+//! stands), an hour passes and the market's clock is stepped, so interest
+//! is in what both owe.
+//!
+//! - The picture the plugin keeps of alice by the chain's events equals a
+//!   fresh read, through the loan and the interest.
+//! - What `positions` says of her is THE SERVICE'S OWN ROWS: what she owes
+//!   (her position's row and the debt's row, by the model's `owed`), what
+//!   she borrowed and what it cost (the position's row), what her margin
+//!   account holds (the token service's rows of it).
+//! - The page's margin queries as the plugin answers them over the chain
+//!   and over the mock, for the same state.
+//! - The quote of a margin order against what the chain's rows are after
+//!   the order is pressed.
+//!
+//! NOT HELD TO THE SERVICE, here or anywhere: see [`COVERS_OWN`].
+
+use super::fold::fresh;
+use super::played::{self, Prepared, Query};
+use super::rig::{parted, real, Rig};
+use super::*;
+use crate::tables::{DebtRow, PositionRow};
+use crate::tests::bench::acct;
+use ex_client_plugin::api::{state, RatioInput};
+use model::stage2::Action2;
+use psibase::*;
+use psibase_client_plugin::store::Store;
+use serde_json::Value;
+
+const POSITIONS: &str = include_str!("../../../ui/src/queries/positions.graphql");
+const MARGIN_MARKET: &str = include_str!("../../../ui/src/queries/margin-market.graphql");
+const MARGIN_MOVE: &str = include_str!("../../../ui/src/queries/margin-move.graphql");
+const QUOTE: &str = include_str!("../../../ui/src/queries/quote.graphql");
+
+/// THE PRICES AT WHICH A POSITION WOULD BE COVERED (`at`, `inADay` of a
+/// position; `atAfter`, `inADayAfter` of a quote). The plugin works them
+/// out by the model's forced cover. The service has no cover yet, so
+/// NOTHING OF THE SERVICE STANDS AGAINST THEM: here they are required to be
+/// said, equal over the chain and over the mock, and held to nothing else.
+/// The day the service covers, they are to be held to it.
+const COVERS_OWN: [&str; 2] = ["at", "inADay"];
+const COVERS_OWN_AFTER: [&str; 2] = ["atAfter", "inADayAfter"];
+
+fn number(v: &Value) -> u64 {
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        .unwrap_or_else(|| panic!("a number: {v}"))
+}
+
+fn pair(v: &Value) -> (u64, u64) {
+    (number(&v["base"]), number(&v["quote"]))
+}
+
+/// A market order from the margin account, at any price: the intent's bytes.
+fn margin_take(side: &str, amount: u64) -> Vec<u8> {
+    let worst = if side == "SELL" {
+        (1, 1_000)
+    } else {
+        (1_000, 1)
+    };
+    psio::to_pssz(&(
+        1u32,
+        side.to_string(),
+        amount,
+        RatioInput {
+            quote: worst.0,
+            base: worst.1,
+        },
+        0u64,
+        Some("MARGIN".to_string()),
+    ))
+}
+
+/// The signed-in person's intent, applied by the chain and the model alike
+/// (the rig holds the two to each other); then the block ends.
+fn applied(rig: &mut Rig, method: &str, body: Vec<u8>) {
+    let receipt = rig.intent(method, body);
+    assert_eq!(receipt.state, state::APPLIED, "{method}: {receipt:?}");
+    rig.roll();
+}
+
+/// What the plugin holds by the chain's events is what a fresh read of the
+/// real query service gives.
+fn agrees(rig: &mut Rig, at: &str) {
+    let mut held = ex_client_plugin::held();
+    held.roll(rig.mock.time);
+    if let Err(why) = played::agrees(&held, &fresh(rig)) {
+        panic!("{at}: what the plugin holds by the chain's events is not what a fresh read gives: {why}");
+    }
+}
+
+/// The world's first part: margin and the band open, market 1 made by
+/// carol (10,000,000 base and 20,000,000 quote atoms in its pool, which is
+/// what lends), and bob short: 2,000,000 quote in his margin account and
+/// 400,000 base sold from it, borrowed for what he lacks.
+fn with_a_short(chain: Chain) -> World {
+    let mut w = World::new(chain);
+    let (base, quote) = (w.base, w.quote);
+    w.rig
+        .act(
+            "ex",
+            &model::Action::Two(Action2::SetOpen {
+                bits: model::params::bit::MARGIN | model::params::bit::BAND,
+            }),
+        )
+        .unwrap();
+    w.rig
+        .act(
+            CAROL,
+            &model::Action::CreateMarket {
+                base,
+                quote,
+                base_amount: 10_000_000,
+                quote_amount: 20_000_000,
+                fee_ppm: 3000,
+                base_name: String::new(),
+                quote_name: String::new(),
+            },
+        )
+        .unwrap();
+    w.rig.sign_in(BOB);
+    applied(
+        &mut w.rig,
+        "to_margin",
+        psio::to_pssz(&(1u32, quote, 2_000_000u64)),
+    );
+    applied(&mut w.rig, "take", margin_take("SELL", 400_000));
+    assert!(
+        w.rig
+            .b
+            .position(acct(BOB), 1)
+            .is_some_and(|p| p.token == base),
+        "bob owes base"
+    );
+    w
+}
+
+/// alice, signed in: 200,000 quote into her margin account and 200,000 base
+/// bought from it (about 410,000 quote), on a loan of the quote she lacks.
+/// (Small beside the pool: no order of this world reaches the band's edge.
+/// An order the band cuts short is cut where the market's clock stands,
+/// and the clock moves between a quote and the block its press lands in.) `step`: called after
+/// each of her actions.
+fn her_long(w: &mut World, mut step: impl FnMut(&mut Rig, &str)) {
+    let quote = w.quote;
+    applied(
+        &mut w.rig,
+        "to_margin",
+        psio::to_pssz(&(1u32, quote, 200_000u64)),
+    );
+    step(&mut w.rig, "her collateral is in");
+    applied(&mut w.rig, "take", margin_take("BUY", 200_000));
+    step(&mut w.rig, "her loan is made");
+}
+
+/// An hour passes and carol steps the market's clock: the hour's interest
+/// is in the debts.
+fn an_hour(w: &mut World) {
+    w.rig.roll_after(3_600);
+    w.rig
+        .act(CAROL, &model::Action::Two(Action2::Poke { market: 1 }))
+        .unwrap();
+}
+
+/// alice's position and the debt of the token she owes: the service's rows.
+fn her_rows(rig: &Rig) -> (PositionRow, DebtRow) {
+    let position = rig
+        .b
+        .position(acct(ALICE), 1)
+        .expect("alice's position row");
+    let debt = rig.b.debt(1, position.token).expect("the debt's row");
+    (position, debt)
+}
+
+/// What alice's margin account of market 1 holds: the token service's rows.
+fn her_account(rig: &Rig, base: u32, quote: u32) -> (u64, u64) {
+    let at = real(&model::Address::margin(ALICE, 1));
+    (rig.b.at(base, at.clone()), rig.b.at(quote, at))
+}
+
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_picture_of_a_loan_kept_by_the_chains_events_equals_a_fresh_read(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut w = with_a_short(chain);
+    w.rig.sign_in(ALICE);
+    let _views: Vec<Query> = [POSITIONS, MARGIN_MARKET]
+        .iter()
+        .map(|text| w.rig.open(text, r#"{"market":1}"#))
+        .collect();
+    agrees(&mut w.rig, "the views are open");
+    her_long(&mut w, agrees);
+    an_hour(&mut w);
+    agrees(&mut w.rig, "an hour's interest is charged");
+    // Paid down in part by what a sale from the account brings.
+    applied(&mut w.rig, "take", margin_take("SELL", 40_000));
+    agrees(&mut w.rig, "part is paid back");
+    assert!(
+        ex_client_plugin::held()
+            .mine
+            .as_ref()
+            .is_some_and(|mine| mine.owes.contains_key(&1)),
+        "the picture has her position"
+    );
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn her_position_as_the_plugin_says_it_is_the_services_own_rows(chain: Chain) -> Result<(), Error> {
+    let mut w = with_a_short(chain);
+    let (base, quote) = (w.base, w.quote);
+    w.rig.sign_in(ALICE);
+    let all = w.rig.open(POSITIONS, "{}");
+    let one = w.rig.open(POSITIONS, r#"{"market":1}"#);
+    her_long(&mut w, |_, _| {});
+    let lent = her_rows(&w.rig).0.principal;
+    an_hour(&mut w);
+    let rig = &mut w.rig;
+    let said = rig.newest(&all);
+    assert!(said.get("errors").is_none_or(Value::is_null), "{said}");
+    assert_eq!(
+        said["data"],
+        rig.newest(&one)["data"],
+        "of every market and of market 1: the same one row"
+    );
+    let rows = said["data"]["positions"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1, "{said}");
+    let (p, owes) = (&rows[0], &rows[0]["owes"]);
+    let (position, debt) = her_rows(rig);
+    assert_eq!(position.token, quote, "she owes quote");
+    // WHAT SHE OWES: her row's part of the debt's row, by the model's own `owed`.
+    let owed = model::margin::owed(position.units, debt.sd, debt.shares);
+    assert!(
+        owed > lent && position.principal == lent,
+        "the hour's interest is in what she owes: {owed}, lent {lent}"
+    );
+    assert_eq!(
+        (number(&owes["token"]), number(&owes["amount"])),
+        (position.token as u64, owed),
+        "what she owes is not what the service's rows say: {said}"
+    );
+    // WHAT SHE BORROWED AND WHAT IT COST: the position's row.
+    assert_eq!(
+        (number(&owes["borrowed"]), number(&owes["cost"])),
+        (position.principal, position.cost),
+        "what she borrowed and its cost are not the position's row: {said}"
+    );
+    // WHAT HER MARGIN ACCOUNT HOLDS: the token service's rows of it.
+    let account = her_account(rig, base, quote);
+    assert_eq!(
+        (pair(&p["held"]), number(&owes["collateral"])),
+        (account, account.0),
+        "what her margin account holds is not the token service's rows: {said}"
+    );
+    for name in COVERS_OWN {
+        assert!(owes[name].is_object(), "`{name}` is not said: {said}");
+    }
+    Ok(())
+}
+
+/// (name, the query, its variables); `B` and `Q` stand for the tokens' numbers.
+const LOAN_PAGE: [(&str, &str, &str); 9] = [
+    ("positions", POSITIONS, "{}"),
+    ("positions of the market", POSITIONS, r#"{"market":1}"#),
+    ("margin-market", MARGIN_MARKET, r#"{"market":1}"#),
+    // Into margin: it pays the loan first.
+    (
+        "move in",
+        MARGIN_MOVE,
+        r#"{"market":1,"token":Q,"amount":"100000","to":"MARGIN"}"#,
+    ),
+    // More than her exchange balance has.
+    (
+        "move in, too much",
+        MARGIN_MOVE,
+        r#"{"market":1,"token":Q,"amount":"2000000000","to":"MARGIN"}"#,
+    ),
+    // Out of margin: collateral the loan does not need.
+    (
+        "move out",
+        MARGIN_MOVE,
+        r#"{"market":1,"token":B,"amount":"1000","to":"SPOT"}"#,
+    ),
+    // Collateral the loan needs.
+    (
+        "move out, too much",
+        MARGIN_MOVE,
+        r#"{"market":1,"token":B,"amount":"150000","to":"SPOT"}"#,
+    ),
+    // A purchase on a larger loan, and a sale that pays part back.
+    (
+        "quote of a margin purchase",
+        QUOTE,
+        r#"{"market":1,"mode":"MARGIN","side":"BUY","amount":"50000","limitQuote":"1000","limitBase":"1","atLeast":"0"}"#,
+    ),
+    (
+        "quote of a margin sale",
+        QUOTE,
+        r#"{"market":1,"mode":"MARGIN","side":"SELL","amount":"50000","limitQuote":"1","limitBase":"1000","atLeast":"0"}"#,
+    ),
+];
+
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_pages_margin_queries_over_a_loan_are_answered_over_the_chain_as_over_the_mock(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut w = with_a_short(chain);
+    let (base, quote) = (w.base, w.quote);
+    w.rig.sign_in(ALICE);
+    her_long(&mut w, |_, _| {});
+    an_hour(&mut w);
+    let rig = &mut w.rig;
+    let page: Vec<(&str, &str, String)> = LOAN_PAGE
+        .iter()
+        .map(|(name, text, variables)| {
+            let variables = variables
+                .replace("\"token\":B", &format!("\"token\":{base}"))
+                .replace("\"token\":Q", &format!("\"token\":{quote}"));
+            (*name, *text, variables)
+        })
+        .collect();
+    // The same state for both: the mock as it is now, before the chain goes on.
+    let state = rig.mock.clone();
+
+    // OVER THE CHAIN: a new session on an empty device opens every query; a block later its answers are taken.
+    rig.store = Store::default();
+    rig.sign_in(ALICE);
+    let opened: Vec<Query> = page
+        .iter()
+        .map(|(_, text, variables)| rig.open(text, variables))
+        .collect();
+    rig.roll();
+    let over_chain: Vec<Value> = opened.iter().map(|query| rig.latest(query)).collect();
+
+    // OVER THE MOCK: the plugin's own played host, the same way.
+    let mut host = played::Host::start();
+    host.chain = state;
+    host.sign_in(ALICE);
+    let prepared: Vec<(Prepared, u64)> = page
+        .iter()
+        .map(|(_, text, variables)| {
+            let prepared = Prepared::new(text);
+            let watch = host.watch(prepared.request(variables));
+            (prepared, watch)
+        })
+        .collect();
+    host.block();
+    let over_mock: Vec<Value> = prepared
+        .iter()
+        .map(|(prepared, watch)| {
+            prepared.read(&host.watched(*watch).last().expect("an answer").answer)
+        })
+        .collect();
+
+    let mut differences = Vec::new();
+    for (((name, _, _), chain), mock) in page.iter().zip(&over_chain).zip(&over_mock) {
+        assert!(
+            chain.get("data").is_some_and(|d| !d.is_null())
+                && chain.get("errors").is_none_or(Value::is_null),
+            "{name}: the plugin does not answer over the chain: {chain}"
+        );
+        parted(name, chain, mock, &mut differences);
+    }
+    assert!(
+        differences.is_empty(),
+        "over the chain and over the mock: {differences:#?}"
+    );
+
+    // THE STATE IS THE ONE MEANT: what was compared says a loan.
+    let data = |i: usize| &over_chain[i]["data"];
+    let owes = &data(0)["positions"][0]["owes"];
+    assert!(
+        number(&owes["amount"]) > number(&owes["borrowed"]),
+        "{owes}"
+    );
+    for name in COVERS_OWN {
+        assert!(owes[name].is_object(), "`{name}` is not said: {owes}");
+    }
+    let lent = &data(2)["marginMarket"];
+    assert!(
+        lent["open"] == true
+            && number(&lent["base"]["borrowed"]) > 0
+            && number(&lent["quote"]["borrowed"]) > 0,
+        "both tokens are lent: {lent}"
+    );
+    let moved = |i: usize| &data(i)["marginMove"];
+    assert!(
+        moved(3)["refused"].is_null() && number(&moved(3)["repays"]) == 100_000,
+        "{}",
+        moved(3)
+    );
+    assert_eq!(moved(4)["refused"], "insufficient funds", "{}", moved(4));
+    assert!(moved(5)["refused"].is_null(), "{}", moved(5));
+    assert_eq!(moved(6)["refused"], "collateral in use", "{}", moved(6));
+    let (buys, sells) = (&data(7)["quote"], &data(8)["quote"]);
+    assert!(
+        buys["refused"].is_null() && number(&buys["margin"]["borrows"]) > 0,
+        "{buys}"
+    );
+    assert!(
+        sells["refused"].is_null() && number(&sells["margin"]["repays"]) > 0,
+        "{sells}"
+    );
+    for quoted in [buys, sells] {
+        for name in COVERS_OWN_AFTER {
+            assert!(
+                quoted["margin"][name].is_object(),
+                "`{name}` is not said: {quoted}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The quote of a margin order, then the order pressed: what the quote
+/// said would be is what the service's rows are.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn a_margin_orders_quote_says_what_the_services_rows_then_are(chain: Chain) -> Result<(), Error> {
+    let mut w = with_a_short(chain);
+    let (base, quote) = (w.base, w.quote);
+    w.rig.sign_in(ALICE);
+    // (Her positions are open, as on the page beside the form: a quote alone does not bring the person's part.)
+    let _positions = w.rig.open(POSITIONS, "{}");
+    her_long(&mut w, |_, _| {});
+    let rig = &mut w.rig;
+    // (side, amount): a purchase on a larger loan; then a sale that pays part of it back.
+    for (side, amount) in [("BUY", 50_000u64), ("SELL", 100_000)] {
+        let variables = format!(
+            r#"{{"market":1,"mode":"MARGIN","side":"{side}","amount":"{amount}","limitQuote":"{}","limitBase":"{}","atLeast":"0"}}"#,
+            if side == "BUY" { 1_000 } else { 1 },
+            if side == "BUY" { 1 } else { 1_000 },
+        );
+        // (A block with nothing of hers in it, as there nearly always is before a person presses again.)
+        rig.roll();
+        let said = rig.now(QUOTE, &variables);
+        let q = &said["data"]["quote"];
+        let m = &q["margin"];
+        assert!(q["refused"].is_null() && m.is_object(), "{side}: {said}");
+        let (before, debt_before) = her_rows(rig);
+        let owed_before = model::margin::owed(before.units, debt_before.sd, debt_before.shares);
+        applied(rig, "take", margin_take(side, amount));
+        let (position, debt) = her_rows(rig);
+        // WHAT IT BORROWS: what the position's row says was lent grew by.
+        if side == "BUY" {
+            assert!(
+                number(&m["borrows"]) > 0 && number(&m["repays"]) == 0,
+                "{said}"
+            );
+            assert_eq!(
+                number(&m["borrows"]),
+                position.principal - before.principal,
+                "{side}: what the quote says is borrowed is not what the position's row grew by: {said}"
+            );
+        } else {
+            assert!(
+                number(&m["repays"]) > 0 && number(&m["borrows"]) == 0,
+                "{said}"
+            );
+            assert!(
+                position.principal < before.principal,
+                "{side}: {position:?}"
+            );
+        }
+        // WHAT IS OWED AFTER: her row's part of the debt's row, by the model's `owed`.
+        let owed_after = model::margin::owed(position.units, debt.sd, debt.shares);
+        assert_eq!(number(&m["owesToken"]), position.token as u64, "{said}");
+        // The quote is of the time the picture is of: what the rows said was owed then, and what the order
+        // borrows and pays back.
+        assert_eq!(
+            number(&m["owesAfter"]),
+            owed_before + number(&m["borrows"]) - number(&m["repays"]),
+            "{side}: what the quote says is owed after is not what the service's rows said was owed, with what it borrows and pays back: {said}"
+        );
+        // The press lands in a later block, and the interest of the seconds between is charged before it
+        // (rounded up to an atom): the rows after say what the quote said, or one atom more.
+        assert!(
+            owed_after == number(&m["owesAfter"]) || owed_after == number(&m["owesAfter"]) + 1,
+            "{side}: what the quote says is owed after is not what the service's rows then say ({owed_after}): {said}"
+        );
+        // WHAT THE ACCOUNT HOLDS AFTER, and the collateral in it: the token service's rows.
+        let account = her_account(rig, base, quote);
+        assert_eq!(
+            (pair(&m["heldAfter"]), number(&m["collateralAfter"])),
+            (account, account.0),
+            "{side}: what the quote says the account holds after is not the token service's rows: {said}"
+        );
+        for name in COVERS_OWN_AFTER {
+            assert!(m[name].is_object(), "`{name}` is not said: {said}");
+        }
+    }
+    Ok(())
+}

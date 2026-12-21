@@ -384,6 +384,8 @@ impl Rig {
                 to,
                 amount,
             } => return b.transfer(sender, *token, real(from), real(to), *amount),
+            A::Two(model::stage2::Action2::SetOpen { bits }) => b.set_open(sender, *bits),
+            A::Two(model::stage2::Action2::Poke { market }) => b.poke(sender, *market),
             other => panic!("the rig does not play {other:?}"),
         };
         done.refused
