@@ -1216,6 +1216,7 @@ fn held_said(asked: &[u32], user: u64, item: Result<Live>) {
                     held.spot = rows.spot;
                     held.margin = rows.margin;
                     held.heard = true;
+                    held.block = live.block;
                     held.followed = live.followed;
                     held.failed = None;
                     moved
@@ -1938,6 +1939,8 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
     // (In how many rounds of this answer each want was held, and held without a failure.)
     let mut held_in: BTreeMap<Want, u32> = BTreeMap::new();
     loop {
+        // (Taken before the query is run: a change that is announced from here on is not missed below.)
+        let changed = CHANGED.with(Signal::wait);
         let user = names::me();
         let now = now_s();
         {
@@ -1988,6 +1991,17 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
             Vec::new()
         };
         if wants.is_empty() || (round > ROUNDS && stuck.is_empty()) {
+            // AN ANSWER WORKED OUT OF THE PERSON'S MARGIN ACCOUNT (the wallet's rows) AND WHAT THEY OWE (the
+            // picture) WHILE THE TWO ARE NOT OF ONE BLOCK IS NOT SAID (`World::one_block`): the view keeps the
+            // whole answer it has, and a view that opens the query now is answered when they are. Nothing is
+            // asked and no clock is: the query is run again when either source says something (the wallet's
+            // answer, the subscription's next update or its end), which is the only thing that can make them one.
+            if !touched.apart.is_empty() {
+                changed.await;
+                round = 0;
+                held_in.clear();
+                continue;
+            }
             let w = w.borrow();
             // Followed: every part held is, and the balances are where a view selected them (those at the
             // exchange, and what is in the wallet).
