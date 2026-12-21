@@ -350,7 +350,7 @@ impl ApiHandler for Bridge {
         if amount == 0 {
             return Err(Error::new("an amount is more than nothing"));
         }
-        let (terms, coins) = coins_now()
+        let (_, coins) = coins_now()
             .await?
             .filter(|(terms, _)| !terms.paused)
             .ok_or_else(|| Error::new("the bridge is not taking withdrawals now"))?;
@@ -358,11 +358,9 @@ impl ApiHandler for Bridge {
         // no other coin's token is put into the action.
         let coin = coin_of(coins, token)?;
         // (The bridge's fee is in ETH, and charged on a withdrawal of ETH
-        // only: the service's own rule.)
-        let fee = match coin.contract.is_empty() {
-            true => terms.withdrawal_fee,
-            false => 0,
-        };
+        // only: the service's own rule, said once, where the coins are
+        // shown.)
+        let fee = coin.withdrawal_fee;
         let locked = amount
             .checked_add(fee)
             .ok_or_else(|| Error::new("that is more than the coin's token can hold"))?;

@@ -1192,6 +1192,10 @@ impl Root {
 fn coins_shown(k: &Kept, public: &queries::Public, own: bool) -> Vec<api::Coin> {
     let names = k.names();
     let chain_id = public.bridge.as_ref().map(|bridge| bridge.chain_id);
+    let fee = public
+        .bridge
+        .as_ref()
+        .map_or(0, |bridge| bridge.withdrawal_fee);
     public
         .coins
         .iter()
@@ -1219,6 +1223,12 @@ fn coins_shown(k: &Kept, public: &queries::Public, own: bool) -> Vec<api::Coin> 
                 places: coin.places,
                 reserve: coin.reserve,
                 locked: coin.locked,
+                // THE SERVICE'S RULE: its fee is in ETH, and is charged on
+                // a withdrawal of ETH only.
+                withdrawal_fee: match eth {
+                    true => fee,
+                    false => 0,
+                },
                 // A STRANGER'S WORD, marked as one: never the name above.
                 said: match (own && !eth, chain_id) {
                     (true, Some(chain_id)) => crate::wallet::said_of(chain_id, &coin.contract),

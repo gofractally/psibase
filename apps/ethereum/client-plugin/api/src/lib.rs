@@ -260,6 +260,10 @@ pub struct Coin {
     pub reserve: u64,
     /// Of them, locked for withdrawals asked for and not yet paid.
     pub locked: u64,
+    /// What the bridge charges for one withdrawal of this coin, in its own
+    /// units, taken with the amount: the bridge's withdrawal fee for ETH,
+    /// nothing for another coin. (What `withdraw` adds to the amount.)
+    pub withdrawal_fee: u64,
     /// WHAT THE CONTRACT SAYS its symbol is (`symbol()`): A STRANGER'S
     /// WORD, never the coin's name, to be shown in quotes as the
     /// contract's own claim beside its address (any contract may say
