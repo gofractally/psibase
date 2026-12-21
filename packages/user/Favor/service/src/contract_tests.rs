@@ -1593,7 +1593,11 @@ fn randomized_transactions_match_independent_ledger_and_exhaustive_price_oracle(
 // service, billing and keys, is in `invite_tests.rs`.)
 
 const INVITE: AccountNumber = account!("invite");
-const PSI_200: u64 = 200 * S;
+/// What the invite of these tests passes: 200 of `S`, as every figure here
+/// is a multiple of `S` whatever the unit. (The ledger counts steps and
+/// never looks at a unit's places, so these tests say nothing of how many
+/// PSI that is, and hold whatever PSI's places are: they are 4.)
+const INVITED: u64 = 200 * S;
 
 impl Fixture {
     fn with_invite() -> Self {
@@ -1640,7 +1644,7 @@ impl Fixture {
 fn an_invites_favor_is_an_ordinary_line_drawn_in_full() {
     // D is the newcomer, A the inviter.
     let f = Fixture::with_invite();
-    f.ok(vec![f.invite_favor(D, A, PSI_200)]);
+    f.ok(vec![f.invite_favor(D, A, INVITED)]);
 
     // The same by ordinary means, on a chain of its own: A extends D 200
     // PSI and D pays A all of it.
@@ -1661,8 +1665,8 @@ fn an_invites_favor_is_an_ordinary_line_drawn_in_full() {
         psio::to_pssz(&ordinary),
         "{invited:?} {ordinary:?}"
     );
-    assert_eq!(f.in_favor_of(A, D), PSI_200 as i64);
-    assert_eq!((f.limit_psi(A, D), f.limit_psi(D, A)), (PSI_200, 0));
+    assert_eq!(f.in_favor_of(A, D), INVITED as i64);
+    assert_eq!((f.limit_psi(A, D), f.limit_psi(D, A)), (INVITED, 0));
     // It is in PSI, and it is the only tie there is.
     let lines: Vec<Line> = f
         .chain
@@ -1705,11 +1709,11 @@ fn only_the_invite_service_records_an_invites_favor() {
     let f = Fixture::with_invite();
     for sender in [A, D, Wrapper::SERVICE, Q] {
         f.reject(
-            vec![Wrapper::pack_from(sender).invite_favor(D, A, PSI_200)],
+            vec![Wrapper::pack_from(sender).invite_favor(D, A, INVITED)],
             "Only the invite service records an invite's favor",
         );
     }
-    f.ok(vec![f.invite_favor(D, A, PSI_200)]);
+    f.ok(vec![f.invite_favor(D, A, INVITED)]);
 }
 
 /// Whatever the invite service sends, nothing is put on the balance of an
@@ -1722,16 +1726,16 @@ fn an_invites_favor_is_refused_for_an_account_that_has_a_line() {
     // B has a line as the one who extends good will, C as the one extended to,
     // each in another denomination and with a third account.
     f.line(B, C, 100 * S, 0, true);
-    f.reject(vec![f.invite_favor(B, A, PSI_200)], NEW_ONLY);
-    f.reject(vec![f.invite_favor(C, A, PSI_200)], NEW_ONLY);
+    f.reject(vec![f.invite_favor(B, A, INVITED)], NEW_ONLY);
+    f.reject(vec![f.invite_favor(C, A, INVITED)], NEW_ONLY);
     // A second time for the same account (the first made its line).
-    f.ok(vec![f.invite_favor(D, A, PSI_200)]);
-    f.reject(vec![f.invite_favor(D, A, PSI_200)], NEW_ONLY);
-    f.reject(vec![f.invite_favor(D, B, PSI_200)], NEW_ONLY);
+    f.ok(vec![f.invite_favor(D, A, INVITED)]);
+    f.reject(vec![f.invite_favor(D, A, INVITED)], NEW_ONLY);
+    f.reject(vec![f.invite_favor(D, B, INVITED)], NEW_ONLY);
 
     let g = Fixture::with_invite();
     g.reject(
-        vec![g.invite_favor(D, D, PSI_200)],
+        vec![g.invite_favor(D, D, INVITED)],
         "Choose someone other than yourself",
     );
     g.reject(vec![g.invite_favor(D, A, 0)], "Amount too large");
@@ -1740,19 +1744,19 @@ fn an_invites_favor_is_refused_for_an_account_that_has_a_line() {
         "Amount too large",
     );
     g.reject(
-        vec![g.invite_favor(account!("nobodyhere"), A, PSI_200)],
+        vec![g.invite_favor(account!("nobodyhere"), A, INVITED)],
         "Account does not exist",
     );
     g.reject(
-        vec![g.invite_favor(D, account!("nobodyhere"), PSI_200)],
+        vec![g.invite_favor(D, account!("nobodyhere"), INVITED)],
         "Account does not exist",
     );
     // An inviter who has lines of their own is no obstacle.
     g.line(A, B, 100 * S, 0, true);
-    g.ok(vec![g.invite_favor(D, A, PSI_200)]);
+    g.ok(vec![g.invite_favor(D, A, INVITED)]);
 }
 
-/// The newcomer's own good will: once it extends the inviter 200 PSI with an
+/// The newcomer's own good will: once it extends the inviter 200 (of `S`) with an
 /// ordinary `set_line`, 400 can be paid across the pair FROM THE INVITER'S
 /// SIDE TO THE NEWCOMER'S (200 that return the favor, 200 of the newcomer's
 /// own good will), directly or by a third party routed through the
@@ -1762,7 +1766,7 @@ fn an_invites_favor_is_refused_for_an_account_that_has_a_line() {
 fn after_the_newcomers_good_will_400_crosses_the_pair_and_no_more() {
     let setup = || {
         let f = Fixture::with_invite();
-        f.ok(vec![f.invite_favor(D, A, PSI_200)]);
+        f.ok(vec![f.invite_favor(D, A, INVITED)]);
         // Before the newcomer says anything, the inviter can pay it the
         // 200 that return the favor and no more.
         f.unavailable(A, D, PSI, 200 * S + 1, "too-early-001", None);
@@ -1773,10 +1777,10 @@ fn after_the_newcomers_good_will_400_crosses_the_pair_and_no_more() {
             0,
             true,
         )]);
-        assert_eq!((f.limit_psi(A, D), f.limit_psi(D, A)), (PSI_200, PSI_200));
+        assert_eq!((f.limit_psi(A, D), f.limit_psi(D, A)), (INVITED, INVITED));
         assert_eq!(
             f.in_favor_of(A, D),
-            PSI_200 as i64,
+            INVITED as i64,
             "set_line moved nothing"
         );
         f
@@ -1790,7 +1794,7 @@ fn after_the_newcomers_good_will_400_crosses_the_pair_and_no_more() {
     f.ok(vec![q.action(A)]);
     assert_eq!(
         f.in_favor_of(D, A),
-        PSI_200 as i64,
+        INVITED as i64,
         "the balance is now 200 in the newcomer's favor"
     );
     f.unavailable(A, D, PSI, 1, "direct-more1", None);
@@ -1808,7 +1812,7 @@ fn after_the_newcomers_good_will_400_crosses_the_pair_and_no_more() {
     f.unavailable(C, D, PSI, 401 * S, "routed-401-1", None);
     let q = f.preview_psi(C, D, 400 * S, "routed-400-1");
     f.ok(vec![q.action(C)]);
-    assert_eq!(f.in_favor_of(D, A), PSI_200 as i64);
+    assert_eq!(f.in_favor_of(D, A), INVITED as i64);
     assert_eq!(f.in_favor_of(A, C), 400 * S as i64);
 
     // The other way nothing was ever available beyond the line the invite
@@ -2430,7 +2434,7 @@ fn every_kind_of_entry_is_told_in_favor_words() {
 #[test]
 fn an_invites_favor_is_told_to_both_and_its_note_is_reserved() {
     let f = Fixture::with_invite();
-    f.ok(vec![f.invite_favor(D, A, PSI_200)]);
+    f.ok(vec![f.invite_favor(D, A, INVITED)]);
 
     // (a) Both list the other, and both histories have the invite's entry.
     assert_eq!(
@@ -2564,7 +2568,7 @@ fn the_client_plugins_queries_are_answered_and_read() {
     use crate::answers;
     use psibase_client_plugin::Page;
     let f = Fixture::with_invite();
-    f.ok(vec![f.invite_favor(D, A, PSI_200)]);
+    f.ok(vec![f.invite_favor(D, A, INVITED)]);
     f.line(B, A, 100 * S, 250, false);
     let q = f.preview(A, B, 3 * S, "plugin-read-01", None);
     f.ok(vec![q.action(A)]);
@@ -2592,7 +2596,7 @@ fn the_client_plugins_queries_are_answered_and_read() {
             with_dan.can_flow_to_you,
             with_dan.can_flow_to_them
         ),
-        (PSI.0, PSI_200, PSI_200, PSI_200, 0)
+        (PSI.0, INVITED, INVITED, INVITED, 0)
     );
     // The second page, from the plugin's own cursor: nothing more.
     let next = answers::people_of(

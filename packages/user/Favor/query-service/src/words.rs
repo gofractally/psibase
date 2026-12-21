@@ -150,8 +150,8 @@ mod tests {
     use super::*;
     use psibase::account;
 
-    /// One `PSI` in its smallest steps (8 places).
-    const UNIT: u64 = 100_000_000;
+    /// One `PSI` in its smallest steps (4 places).
+    const UNIT: u64 = 10_000;
 
     fn line(low_limit: u64, high_limit: u64, balance: i64) -> Line {
         Line {

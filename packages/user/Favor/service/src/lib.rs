@@ -11,10 +11,13 @@ pub const INVITE_SERVICE: AccountNumber = psibase::account!("invite");
 /// The unit an invite's favor is recorded in: the network's token, by
 /// name. (A unit here is what two people count in, tied to no token.)
 ///
-/// `invite_favor`'s amount is in this unit's smallest steps. `PSI` has 8
-/// places here because that is what the invite service sends (its
-/// `favorDecimals`: the token's own amount, which has 4 places, scaled up
-/// to 8): the number it sends means what it always meant.
+/// `invite_favor`'s amount is in this unit's smallest steps, as every
+/// amount is: `PSI` has the token's own 4 places, so 200 PSI is
+/// 2,000,000. This service scales nothing: what it is given is what it
+/// records. (The invite service still passes the token's amount scaled up
+/// to 8 places, its `favorDecimals`, and until it passes the token's own
+/// an invite's favor is recorded 10,000 times too large. That is the
+/// invite service's to change, and nothing here makes up for it.)
 pub const INVITE_UNIT: Unit = favor_core::PSI;
 /// The note on the two receipts of an invite's favor. RESERVED: `pay`
 /// refuses it, so a receipt that carries it (kind "sent" for the newcomer,
@@ -600,8 +603,8 @@ pub mod service {
     /// its own `set_line`, when it chooses), and no route, quote or
     /// signature of `newcomer` is involved.
     ///
-    /// `amount` is in the smallest steps of `PSI` as this service counts it
-    /// ([`INVITE_UNIT`]: 8 decimal places).
+    /// `amount` is in the smallest steps of `PSI` ([`INVITE_UNIT`]: the
+    /// token's own 4 decimal places), and is recorded as it is given.
     ///
     /// It applies to a NEW account only. The sender is checked; and whatever
     /// the sender does, this refuses a `newcomer` that has any line here, in

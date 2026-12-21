@@ -662,7 +662,7 @@ mod tests {
             unit(392).unwrap(),
         );
         assert_eq!(
-            words::extended("bob", 200 * 100_000_000, psi),
+            words::extended("bob", 200 * 10_000, psi),
             "You extend @bob good will of 200 PSI."
         );
         assert!(

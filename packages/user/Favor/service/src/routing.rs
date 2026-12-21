@@ -5,7 +5,7 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 /// The most one amount may be, in a unit's smallest steps (cents of `USD`,
 /// satoshis of `BTC`): what one favor, one limit and one request may be,
 /// and so what may stand on one side of a tie. The same number for every
-/// unit: 90 trillion `USD`, 90 million `BTC` or `PSI`.
+/// unit: 90 trillion `USD`, 900 billion `PSI`, 90 million `BTC`.
 ///
 /// It is below 2^53 ([`MAX_EXACT`]), so every amount a person gives and
 /// every amount on record is exact as a number in a page; and a tie's

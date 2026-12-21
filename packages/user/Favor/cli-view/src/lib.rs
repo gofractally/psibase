@@ -1095,7 +1095,7 @@ mod tests {
             unit(414, "KWD", 3),
             unit(840, "USD", 2),
             unit(1000, "BTC", 8),
-            unit(1002, "PSI", 8),
+            unit(1002, "PSI", 4),
         ])
     }
 
@@ -1105,7 +1105,7 @@ mod tests {
         let mut tie = api::Tie {
             peer: "bob".into(),
             unit: 1002,
-            shown_to_you: 200 * 100_000_000,
+            shown_to_you: 200 * 10_000,
             shown_by_you: 0,
             ..Default::default()
         };

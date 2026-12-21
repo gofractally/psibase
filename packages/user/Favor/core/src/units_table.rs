@@ -163,6 +163,6 @@ units! {
     986, "BRL", "Brazilian Real", 2;
     1000, "BTC", "Bitcoin", 8;
     1001, "ETH", "Ether", 9;
-    1002, "PSI", "PSI", 8;
+    1002, "PSI", "PSI", 4;
     1003, "HOUR", "hour", 2;
 }

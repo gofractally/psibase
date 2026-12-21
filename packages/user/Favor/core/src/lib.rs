@@ -104,8 +104,9 @@ pub const XAU: Unit = Unit(959);
 pub const XAG: Unit = Unit(961);
 pub const BTC: Unit = Unit(1000);
 pub const ETH: Unit = Unit(1001);
-/// The network's token, by name. (A unit is a word two people count in:
-/// it is tied to no token, and nothing here moves one.)
+/// The network's token, by name, with the token's own 4 places. (A unit
+/// is a word two people count in: it is tied to no token, and nothing
+/// here moves one.)
 pub const PSI: Unit = Unit(1002);
 /// An hour of somebody's time.
 pub const HOUR: Unit = Unit(1003);
@@ -217,7 +218,8 @@ mod tests {
         assert_eq!(the(XAG), ("XAG", "Silver", 4));
         assert_eq!(the(BTC), ("BTC", "Bitcoin", 8));
         assert_eq!(the(ETH), ("ETH", "Ether", 9));
-        assert_eq!(the(PSI), ("PSI", "PSI", 8));
+        // The token's own places.
+        assert_eq!(the(PSI), ("PSI", "PSI", 4));
         assert_eq!(the(HOUR), ("HOUR", "hour", 2));
         assert_eq!((XAU.0, XAG.0), (959, 961));
         assert_eq!((BTC.0, ETH.0, PSI.0, HOUR.0), (1000, 1001, 1002, 1003));

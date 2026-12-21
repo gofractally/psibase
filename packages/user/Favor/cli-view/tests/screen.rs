@@ -18,8 +18,8 @@ const JPY: u16 = 392;
 const USD: u16 = 840;
 const PSI: u16 = 1002;
 const HOUR: u16 = 1003;
-/// One PSI, in its smallest steps (8 places).
-const P: u64 = 100_000_000;
+/// One PSI, in its smallest steps (4 places).
+const P: u64 = 10_000;
 
 fn units() -> Vec<api::Unit> {
     [
@@ -27,7 +27,7 @@ fn units() -> Vec<api::Unit> {
         (414, "KWD", "Kuwaiti Dinar", 3),
         (USD, "USD", "US Dollar", 2),
         (1000, "BTC", "Bitcoin", 8),
-        (PSI, "PSI", "PSI", 8),
+        (PSI, "PSI", "PSI", 4),
         (HOUR, "HOUR", "hour", 2),
     ]
     .into_iter()
@@ -600,7 +600,7 @@ fn the_history_says_each_entry_in_a_sentence() {
         ),
         "{screen}"
     );
-    assert!(screen.contains("5 2026-12-17 14:05 UTC A favor of 10 PSI went by way of you, from @carol to @erin; you kept 0.25000000"), "{screen}");
+    assert!(screen.contains("5 2026-12-17 14:05 UTC A favor of 10 PSI went by way of you, from @carol to @erin; you kept 0.2500"), "{screen}");
     // An invite's entry is told as what it was; its note is not repeated.
     assert!(screen.contains("1 2026-12-17 14:05 UTC @dan invited you: the fuel and the welcome gift your account began with, a favor of 200 PSI"), "{screen}");
     assert!(!screen.contains("Invite: fuel"));
@@ -803,8 +803,9 @@ fn a_favor_that_goes_by_way_of_others_says_what_they_keep() {
         ("erin", "5e".repeat(32))
     );
     assert!(
-        w.flat()
-            .contains("It goes by way of others, who keep 0.50000000 PSI: 4.50000000 PSI is put on your side."),
+        w.flat().contains(
+            "It goes by way of others, who keep 0.5000 PSI: 4.5000 PSI is put on your side."
+        ),
         "{}",
         w.screen()
     );
