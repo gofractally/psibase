@@ -73,12 +73,11 @@ pub fn block_micros(time: BlockTime) -> i64 {
 pub const BLOCK_TIME_RANGE: &str = "a block's time must be within 1970 to 2106";
 
 /// The second after `time`: the time of the next block when none is
-/// given, and what the status row says of the block after the head.
+/// given, and what the status row says of the block after the head. The
+/// rule is the SDK's (`psibase::earliest_next_block_time`); here only its
+/// "no such second" becomes the node's refusal.
 fn second_after(time: BlockTime) -> Result<BlockTime> {
-    match time.ticks().checked_add(1) {
-        Some(next) => Ok(BlockTime::from_ticks(next)),
-        None => Err(Error::msg(BLOCK_TIME_RANGE)),
-    }
+    nt::earliest_next_block_time(time).ok_or_else(|| Error::msg(BLOCK_TIME_RANGE))
 }
 
 /// A block's time is at most 2^32 - 2: the status row a block leaves
