@@ -413,12 +413,21 @@ impl<'a, W: World> Act<'a, W> {
         Ok(())
     }
 
-    /// A margin `take` or `placeLimit` begins: `margin not open` unless
-    /// the part is open and the mode is 1.
-    pub fn margin_begin(&mut self, mode: u8) -> R<()> {
+    /// The refusal of a margin `take` or `placeLimit` that needs no
+    /// person: `margin not open` unless the part is open and the mode is
+    /// 1. (The query service's quote of a margin-mode order asks this and
+    /// goes no further into margin: it has nobody's account or loan.)
+    pub fn margin_checks(&self, mode: u8) -> R<()> {
         if !self.margin_open || mode != 1 {
             return Err(text::NOT_OPEN);
         }
+        Ok(())
+    }
+
+    /// A margin `take` or `placeLimit` begins: `margin not open` unless
+    /// the part is open and the mode is 1.
+    pub fn margin_begin(&mut self, mode: u8) -> R<()> {
+        self.margin_checks(mode)?;
         self.margin_enter()?;
         self.mg.as_mut().unwrap().mode = true;
         Ok(())

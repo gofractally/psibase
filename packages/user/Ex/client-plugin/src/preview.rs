@@ -904,8 +904,9 @@ pub fn pool_entry(open: &Open, base: u64, quote: u64, funds: Option<(u64, u64)>)
         Ok(done) => done,
         Err(text) => return refused(text),
     };
+    // (An accepted entry's answer is an entry: the model answers `EnterPool` with nothing else.)
     let Answer::Enter(e) = done.result else {
-        return refused("nothing done".into());
+        unreachable!("a pool entry's answer");
     };
     // WHOLE: nothing stopped the conversion. What came back is then too
     // little to make a share of: entering again with it is refused.
