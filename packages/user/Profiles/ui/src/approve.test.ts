@@ -1,9 +1,15 @@
 // The approval page (approve.html, src/approve.ts) with the node's library answered here and the plugin's answers
 // the plugin's own tests wrote (src/fixtures): the one request is WATCHED, shown with the app's reason, answered in
 // one press, and seen to be decided elsewhere without asking again.
+//
+// A button takes a press only when the two have stood where they are for the library's moment (`standing`, which is
+// the library's own here; gofractally/psibase#2945): `stand()` lets that moment pass on the played clock before a
+// press. (That rule itself, with the frame played: approve-standing.test.ts.)
 import fs from "node:fs";
 import path from "node:path";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import { STANDING_MS } from "../../../CommonApi/common/packages/common-lib/src/standing";
 
 type LiveItem = { block: number; pending: boolean; followed: boolean; answer: Uint8Array };
 const lib = vi.hoisted(() => {
@@ -11,7 +17,8 @@ const lib = vi.hoisted(() => {
     const calls: { method: string; args: unknown; done: () => void; fail: (e: Error) => void }[] = [];
     return { opened, calls, state: { status: "live", user: "alice", reason: "" } };
 });
-vi.mock("@psibase/common-lib", () => ({
+vi.mock("@psibase/common-lib", async () => ({
+    ...(await vi.importActual<typeof import("../../../CommonApi/common/packages/common-lib/src/standing")>("../../../CommonApi/common/packages/common-lib/src/standing")),
     clientPlugin: () => ({
         state: () => lib.state,
         onState: (handler: (state: typeof lib.state) => void) => {
@@ -35,6 +42,8 @@ const at = (id: string) => document.getElementById(id)!;
 const settled = async () => {
     for (let i = 0; i < 8; i++) await Promise.resolve();
 };
+/** The moment the buttons have to stand before one takes a press. */
+const stand = () => vi.advanceTimersByTimeAsync(STANDING_MS);
 const answerOf = (id: string) => ({ block: 41, pending: false, followed: true, answer: fixture(id) });
 
 const open = async (search: string) => {
@@ -49,7 +58,13 @@ const open = async (search: string) => {
 };
 
 beforeEach(() => {
+    // (The page's own clock too: the moment is counted on `performance.now`.)
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     lib.state = { status: "live", user: "alice", reason: "" };
+});
+afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
 });
 
 it("the one request is watched by its id, and shown with who asks and the app's reason in its own words", async () => {
@@ -64,6 +79,7 @@ it("the one request is watched by its id, and shown with who asks and the app's 
 it("one press answers it; the watch saying it is decided meanwhile does not take the question away, and then it says what was answered", async () => {
     await open(`?request=${ID}`);
     lib.opened[0].onItem(answerOf("request.answer"));
+    await stand();
     at("decline").click();
     expect(lib.calls.map((c) => [c.method, c.args])).toEqual([["answer_request", { id: ID, allow: false }]]);
     // The plugin's watch is ahead of its call's reply.
@@ -91,6 +107,7 @@ it("an answer of the watch that cannot be read is said to be so", async () => {
 it("an answer that was not taken is said, and the question is there again", async () => {
     await open(`?request=${ID}`);
     lib.opened[0].onItem(answerOf("request.answer"));
+    await stand();
     at("allow").click();
     lib.calls[0].fail(new Error("the request is not known"));
     await settled();
@@ -126,6 +143,7 @@ it("has nothing to press but the answer: no sign-in, no choice of account and no
     expect([at("other").hidden, at("other-title").textContent, pressed()]).toEqual([false, "This request was made as another account", []]);
     await open(`?request=${ID}`);
     lib.opened[0].onItem(answerOf("request.answer"));
+    await stand();
     at("allow").click();
     lib.calls[0].done();
     await settled();

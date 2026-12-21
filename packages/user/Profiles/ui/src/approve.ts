@@ -9,7 +9,7 @@
 // It is not a place in Profile: opened at the top of a tab it starts nothing and draws nothing (approve.html shows
 // nothing until this file says so), and the tab goes to Home with Profile's front page.
 import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
-import { type ClientPluginState, appAddressInDock, dockOrigin } from "@psibase/common-lib";
+import { type ClientPluginState, STANDING_MS, appAddressInDock, dockOrigin, standing } from "@psibase/common-lib";
 
 import type { Asking, Live } from "./hooks";
 import { livePlugin, watchRequest } from "./plugin-live";
@@ -53,6 +53,39 @@ const start = () => {
     let answered: boolean | undefined;
     let pressing = false;
 
+    // WHEN THE BUTTONS TAKE A PRESS AT ALL (common-lib `standing`, gofractally/psibase#2945). The frame this sheet is
+    // shown in is Home's to size, and Home makes it taller after the question is drawn; the page can be scrolled in
+    // it; the app's reason comes above the buttons. A press that is on its way can then land on another button than
+    // the one it was aimed at: one aimed at "Don't allow" where "Allow" has come to be. So NEITHER BUTTON takes a
+    // press until both have stood where they are, in a window of the same size and scroll, for the library's
+    // `STANDING_MS`, and any move starts that again for both: a "no" held for a moment costs nothing.
+    /** The buttons that answer the question. */
+    const answering = () => [$<HTMLButtonElement>("allow"), $<HTMLButtonElement>("decline")];
+    let setting = false;
+    /** Which of the question's buttons take a press now. */
+    const setLive = () => {
+        // (Its look may tell of a move, which comes here again: once is enough.)
+        if (setting) return;
+        setting = true;
+        try {
+            const off = pressing || !stood.still();
+            for (const button of answering()) button.disabled = off;
+        } finally {
+            setting = false;
+        }
+    };
+    /** The watch of where the two stand, from now on. */
+    const watching = () =>
+        standing(
+            answering,
+            STANDING_MS,
+            // (Moved: held. Stood for the moment: live again, unless an answer is on its way.)
+            () => {
+                if (asked && !$("decide").hidden) setLive();
+            },
+        );
+    let stood = watching();
+
     const drawDecide = (ask: Asking) => {
         only("decide");
         put($("asker"), [{ account: ask.app }]);
@@ -65,10 +98,10 @@ const start = () => {
             { account: ask.app },
             " shows account names only.",
         ]);
-        const allow = $<HTMLButtonElement>("allow");
-        allow.textContent = `Allow ${ask.app}`;
-        allow.disabled = pressing;
-        $<HTMLButtonElement>("decline").disabled = pressing;
+        $("allow").textContent = `Allow ${ask.app}`;
+        // LAST, when everything is drawn: which buttons take a press, from where they now stand (a question that has
+        // just come on screen has moved, and so has one whose reason came or went: it stands for its moment first).
+        setLive();
     };
 
     const drawAnswered = (ask: Asking, allow: boolean) =>
@@ -96,6 +129,10 @@ const start = () => {
     const decide = (allow: boolean) => {
         const deciding = asked;
         if (!id || !deciding || pressing) return;
+        // THE BUTTONS HAVE STOOD WHERE THEY ARE FOR THE MOMENT, or the press is not taken, whichever button it is on:
+        // looked at here, at the press, since a move can come in the same instant and before any event of it. The
+        // buttons are drawn held, and nothing is answered.
+        if (!stood.still()) return setLive();
         pressing = true;
         const status = $("status");
         status.className = "";
@@ -104,8 +141,9 @@ const start = () => {
         plugin
             .call("answer_request", { id, allow })
             .then(() => {
-                // Decided: the plugin has told the host. Nothing more is done here.
+                // Decided: the plugin has told the host. Nothing more is done here, and nothing is watched: no timer is left.
                 answered = allow;
+                stood.stop();
                 drawAnswered(deciding, allow);
             })
             .catch((e) => {
@@ -128,6 +166,8 @@ const start = () => {
             draw();
         });
     plugin.onSession(() => {
+        // (An answer given here ended the watch of the buttons; the question can be drawn again, so they are watched anew.)
+        if (answered !== undefined) stood = watching();
         asked = null;
         answered = undefined;
         watched = undefined;

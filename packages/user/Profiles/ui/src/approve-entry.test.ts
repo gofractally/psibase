@@ -8,12 +8,13 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import { entryAtLoad } from "../../../../entry-at-load.mjs";
-import { appAddressInDock, dockOrigin } from "../../../CommonApi/common/packages/common-lib/src/dock";
 import { hashedName, kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 
-/** The sheet asks the library where Home is: the library's own answers, of the played address. */
-const library = { "@psibase/common-lib": { appAddressInDock, dockOrigin } };
-const load = (address: string, framed: boolean) => entryAtLoad({ file: path.resolve(__dirname, "approve.ts"), address, framed, ts, real: library });
+/**
+ * (The sheet asks the library where Home is: `entryAtLoad` answers that with the library's own code, of the played
+ * address. Everything else of the library is played and written down, the watch of where the buttons stand with it.)
+ */
+const load = (address: string, framed: boolean) => entryAtLoad({ file: path.resolve(__dirname, "approve.ts"), address, framed, ts });
 const ID = "0123456789abcdef0123456789abcdef";
 /** The account the asking app ran as, as the address carries it: one whose number reads as its name, and one whose number is a hash. */
 const NAMES = [readableName("oih"), hashedName("oih")];
@@ -33,11 +34,14 @@ describe("Profile's approval sheet is shown by Home, never at the top of a tab",
         expect(page.went).toEqual([]);
     });
 
-    it("IN HOME'S WINDOW the tab goes nowhere and the sheet starts: its plugin is made, the request is watched and the plugin's state is followed", () => {
+    // (The watch of where the buttons stand, gofractally/psibase#2945. Planted, each seen red and restored: a stand-in
+    // of the same shape that is always still, in place of the watch: `standing` was not started here; a watch made
+    // outside `start`: `standing` was started at the top of a tab, in the two tests above.)
+    it("IN HOME'S WINDOW the tab goes nowhere and the sheet starts: its plugin is made, where its buttons stand is watched, the request is watched and the plugin's state is followed", () => {
         for (const name of NAMES) {
             const page = load(`https://profiles.net.example:8443/approve.html?request=${ID}&user=${name}`, true);
             expect(page.went, kindOf(name)).toEqual([]);
-            expect(page.started, kindOf(name)).toEqual(expect.arrayContaining(["./plugin-live.livePlugin", "./plugin-live.watchRequest", "./plugin-live.livePlugin().onState"]));
+            expect(page.started, kindOf(name)).toEqual(expect.arrayContaining(["./plugin-live.livePlugin", "standing", "./plugin-live.watchRequest", "./plugin-live.livePlugin().onState"]));
         }
     });
 });
