@@ -21,12 +21,13 @@
 //!                    account's vault opens (the team's id, name and secret)
 //!
 //! ON THE DEVICE, and nowhere else: how far the person has read each
-//! conversation ([`Read`]). The plugin keeps it; a view says what the person
-//! is looking at (`mark_read`) and keeps nothing of it.
+//! conversation ([`kept::Marks`]). The plugin keeps it; a view says what the
+//! person is looking at (`mark_read`) and keeps nothing of it.
 //!
 //! ON THE DEVICE TOO, so that a start reads from the files only what
 //! changed: the stored bytes of the parts and pictures that were read
-//! ([`kept`]), sealed in the shared store. WHETHER A KEPT PART IS STILL
+//! ([`kept`]). BOTH ARE SEALED IN THE SHARED STORE (`device_store`): the
+//! device's tables say nothing in the clear. WHETHER A KEPT PART IS STILL
 //! WHAT ITS OWNER STORES is asked of Files without reading it: the id of
 //! a member's folder says that nothing under it changed, and where it is
 //! another the folder's list says which parts did ([`read_file`]).
@@ -67,9 +68,7 @@ use fold::{Entry, Stored, StoredChannel, StoredDirect, StoredPicture};
 use ipfs_client_api::apps as files;
 use kept::Id;
 use key_roots_client_api as keys;
-use psibase_client_plugin::{
-    self as pcp, envelope, host, kind, rt, table, Error, Notify, Remote, Result, Table,
-};
+use psibase_client_plugin::{self as pcp, envelope, host, kind, rt, Error, Notify, Remote, Result};
 use psio::{PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -183,32 +182,6 @@ struct Held {
     /// A conversation that is not here was not asked for yet.
     marks: BTreeMap<String, fold::Marks>,
 }
-
-/// HOW FAR THE PERSON HAS READ A CONVERSATION, kept on this device: for
-/// each author the latest time of a message of theirs that the person
-/// viewed (`fold::Marks`, which says why it is kept for each author).
-/// Accounts are their numbers.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
-pub struct Read {
-    /// Whose reading it is.
-    pub account: u64,
-    pub team: String,
-    /// A channel's id, or `@account`.
-    pub conversation: String,
-    pub upto: Vec<Upto>,
-}
-
-/// A conversation is read as far as `at_ms` of what `author` wrote in it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
-pub struct Upto {
-    pub author: u64,
-    pub at_ms: u64,
-}
-table!(Read, persistent, (u64, String, String), |row| (
-    row.account,
-    row.team.clone(),
-    row.conversation.clone()
-));
 
 #[derive(Default)]
 struct State {
@@ -2123,10 +2096,28 @@ fn folded_held(user: &str, team: &str, conversation: &str, saved: &BTreeSet<Stri
     })
 }
 
-// ---- how far a conversation was read (on the device: `Read`) ----
+// ---- how far a conversation was read (on the device: `kept::Marks`) ----
 
-fn marks_in(row: &Read) -> fold::Marks {
-    row.upto.iter().map(|u| (u.author, u.at_ms)).collect()
+/// The conversation as its reading is kept: a channel by its id, the one
+/// with a teammate alone by the teammate's NUMBER. None: `@` what is no
+/// account.
+fn kept_conversation(conversation: &str) -> Option<kept::Conversation<'_>> {
+    match conversation.strip_prefix('@') {
+        Some(peer) => fold::number(peer).map(kept::Conversation::With),
+        None => Some(kept::Conversation::Channel(conversation)),
+    }
+}
+
+/// THE DEVICE'S STORE FOR WHAT ONLY THE DEVICE KNOWS: how far the account
+/// `of` has read. Where it is not open (the vault or the device does not
+/// answer), or another account is signed in by now (the store is that
+/// account's), that is a FAILURE and never a guess: neither "nothing was
+/// read" nor "everything was".
+async fn store_of(of: &str) -> Result<Secret> {
+    match store().await {
+        Some(store) if held_of() == of => Ok(store),
+        _ => Err(Error::new("what this device keeps could not be opened")),
+    }
 }
 
 /// How far the account `of` has read the conversation: from what is held,
@@ -2135,15 +2126,12 @@ async fn marks_of(of: &str, team: &str, conversation: &str) -> Result<fold::Mark
     if let Some(marks) = with_held(team, |held| held.marks.get(conversation).cloned()) {
         return Ok(marks);
     }
-    let Some(account) = fold::number(of) else {
+    // (Nobody's conversation: nothing is kept of it, and the device is not asked.)
+    let Some(kept) = fold::number(of).and(kept_conversation(conversation)) else {
         return Ok(fold::Marks::new());
     };
-    let key = (account, team.to_string(), conversation.to_string());
-    let marks = Table::<Read>::new()
-        .get(&key)
-        .await?
-        .map(|row| marks_in(&row))
-        .unwrap_or_default();
+    let store = store_of(of).await?;
+    let (marks, _) = kept::marks(&store, team, kept).await?;
     held_mut(of, team, |held| {
         held.marks.insert(conversation.to_string(), marks.clone())
     });
@@ -2153,35 +2141,31 @@ async fn marks_of(of: &str, team: &str, conversation: &str) -> Result<fold::Mark
 /// Adds `marks` to what the device holds of the conversation for the
 /// account `of`, and never takes anything from it: another page of the
 /// person's on this device may have read further meanwhile, so what is
-/// stored is read first and the row is written only if it is still that.
-/// The answer: what the device holds now.
+/// stored is read first and the row is written only if it is still that
+/// (`kept::put_marks`). The answer: what the device holds now.
 async fn keep_marks(
     of: &str,
     team: &str,
     conversation: &str,
     marks: &fold::Marks,
 ) -> Result<fold::Marks> {
-    let Some(account) = fold::number(of) else {
+    if fold::number(of).is_none() {
         return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
+    }
+    let Some(kept) = kept_conversation(conversation) else {
+        return Err(Error::new("there is no such conversation"));
     };
-    let table = Table::<Read>::new();
-    let key = (account, team.to_string(), conversation.to_string());
     let now = loop {
-        let before = table.get(&key).await?;
-        let now = fold::both(&before.as_ref().map(marks_in).unwrap_or_default(), marks);
-        let row = Read {
-            account,
-            team: team.to_string(),
-            conversation: conversation.to_string(),
-            upto: now
-                .iter()
-                .map(|(author, at_ms)| Upto {
-                    author: *author,
-                    at_ms: *at_ms,
-                })
-                .collect(),
-        };
-        if before.as_ref() == Some(&row) || table.put_if(&row, before.as_ref()).await? {
+        let store = store_of(of).await?;
+        let (before, seen) = kept::marks(&store, team, kept).await?;
+        // (ANOTHER ACCOUNT WAS SIGNED IN while the device was asked: the device's tables are that
+        // account's from here on, and nothing of this one's is written into them.)
+        if held_of() != of {
+            return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
+        }
+        let now = fold::both(&before, marks);
+        // (What the device holds says it already: nothing is written.)
+        if now == before || kept::put_marks(&store, team, kept, &now, &seen).await? {
             break now;
         }
     };
@@ -3226,7 +3210,7 @@ impl ApiHandler for Teams {
 psibase_client_plugin::export! {
     contract: 2,
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [Read],
+    tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Teams, &m.method, &m.body).await
     },

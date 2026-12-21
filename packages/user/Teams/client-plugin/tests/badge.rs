@@ -255,7 +255,7 @@ fn the_count_is_the_conversations_addressed_to_the_person_and_each_has_one_notic
         // to themselves".
         let since = world.asked_since(asked);
         assert_eq!(
-            since.iter().filter(|what| *what == "get Read").count(),
+            since.iter().filter(|what| *what == "get Marks").count(),
             3,
             "{since:?}"
         );
@@ -1347,11 +1347,16 @@ fn two_pages_that_write_how_far_the_person_read_at_one_time_lose_neither() {
         );
         assert_eq!(raised(&me), [of(1, &[&about])]);
 
-        // What another page of the person's writes when it has seen the channel whole (made on a device
-        // of its own here, and put on this one at the worst moment below).
-        let elsewhere = world.device_named(cast.me, "elsewhere");
-        assert!(elsewhere.mark_read(&team, "general", &c.id));
-        let theirs = world.shared(|world| world.tables_of("elsewhere", cast.me).tables.clone());
+        // ANOTHER PAGE OF THE PERSON'S ON THIS DEVICE (a second instance of the plugin: it opens the
+        // device's one store) has seen the channel whole. What it wrote is taken off the device again
+        // here, and put back at the worst moment below.
+        let before = world.shared(|world| world.tables_of(cast.me, cast.me).tables.clone());
+        let other = world.device_named(cast.me, cast.me);
+        assert!(other.mark_read(&team, "general", &c.id));
+        drop(other);
+        let theirs = world.shared(|world| {
+            std::mem::replace(&mut world.tables_of(cast.me, cast.me).tables, before)
+        });
 
         // THIS PAGE has seen as far as bobby's message. It read what the device holds (nothing), and
         // BEFORE ITS WRITE IS APPLIED the other page's is: this page's write is refused, it reads again,
@@ -1363,6 +1368,93 @@ fn two_pages_that_write_how_far_the_person_read_at_one_time_lose_neither() {
         assert_eq!(raised(&me), [Badge::default()]);
         // The plugin is started again: nothing waits.
         let me = again(&world, me);
+        assert_eq!(raised(&me), [Badge::default()]);
+    });
+}
+
+#[test]
+fn a_page_whose_write_was_refused_writes_what_it_saw_over_the_less_that_another_page_wrote() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            carol,
+            team,
+        } = garden(cast);
+        let b = bobby.write(
+            minute(1),
+            &team,
+            "general",
+            mentioning("One for you", &[cast.me]),
+        );
+        let c = carol.write(
+            minute(2),
+            &team,
+            "general",
+            mentioning("And one from me", &[cast.me]),
+        );
+        assert!(me.refresh(&team));
+        let about = notice(
+            &c,
+            &format!("{} in Garden", cast.carol),
+            "And one from me",
+            &team,
+            "general",
+        );
+        assert_eq!(raised(&me), [of(1, &[&about])]);
+
+        // ANOTHER PAGE OF THE PERSON'S ON THIS DEVICE has seen as far as bobby's message. What it wrote
+        // is taken off the device again here, and put back at the worst moment below.
+        let before = world.shared(|world| world.tables_of(cast.me, cast.me).tables.clone());
+        let other = world.device_named(cast.me, cast.me);
+        assert!(other.mark_read(&team, "general", &b.id));
+        drop(other);
+        let theirs = world.shared(|world| {
+            std::mem::replace(&mut world.tables_of(cast.me, cast.me).tables, before)
+        });
+
+        // THIS PAGE has seen the channel whole. It read what the device holds (nothing), and BEFORE ITS
+        // WRITE IS APPLIED the other page's is: this page's write is refused. IT DOES NOT GIVE WAY to
+        // the less that is there: it reads again and writes what it saw.
+        me.on(move |host| {
+            host.meanwhile = Some(Box::new(move |store| store.tables = theirs));
+        });
+        assert!(me.mark_read(&team, "general", &c.id));
+        assert_eq!(raised(&me), [Badge::default()]);
+        // The plugin is started again: THE DEVICE HOLDS IT, nothing waits.
+        let me = again(&world, me);
+        assert_eq!(raised(&me), [Badge::default()]);
+    });
+}
+
+#[test]
+fn where_the_devices_store_does_not_open_the_badge_is_not_said_and_is_said_once_it_opens() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+            ..
+        } = garden(cast);
+        let with_bobby = to(cast.bobby);
+        let line = bobby.write(minute(1), &team, &to(cast.me), says("Are you there?"));
+        assert!(me.heard(cast.bobby));
+        // THE PERSON READ IT, and the device holds that.
+        assert!(me.mark_read(&team, &with_bobby, &line.id));
+        drop(me);
+
+        // AT THIS START THE DEVICE GIVES NOTHING: the store's sealed secret cannot be read from it. How
+        // far the person read is only there, so THE BADGE IS NOT SAID: neither "one waits" (as if
+        // nothing had been read) nor "nothing waits".
+        let me = world.device_with(cast.me, |host| host.failing = Some((HOST, "table_get")));
+        assert_eq!(raised(&me), []);
+
+        // THE DEVICE ANSWERS AGAIN, and the person looks (nothing new in anybody's files): what the
+        // device holds is found, nothing waits, and that is said.
+        me.on(|host| host.failing = None);
+        assert!(!me.refresh(&team));
         assert_eq!(raised(&me), [Badge::default()]);
     });
 }

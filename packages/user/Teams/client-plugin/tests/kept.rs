@@ -1175,12 +1175,15 @@ fn a_store_that_opens_no_more_is_started_over_and_nothing_of_it_is_left() {
         let file = sent.pictures[0].file.clone();
         me.refresh(&team);
         assert_eq!(me.picture(&team, cast.bobby, &file), Some(vec![1, 2, 3]));
-        // (The rows of both tables: the members' files, and the pictures.)
+        // (The person has read `plans`: three lines wait in the first channel.)
+        assert!(me.mark_read(&team, "plans", &sent.id));
+        assert_eq!(waits(&me, &team), [("general".to_string(), 3)]);
+        // (The rows of the three tables: the members' files, the pictures, how far the person read.)
         let rows = |world: &World| -> BTreeSet<(String, Vec<u8>)> {
             world
                 .kept_on(cast.me, cast.me)
                 .into_iter()
-                .filter(|(table, _)| table == "Kept" || table == "Pictures")
+                .filter(|(table, _)| table == "Kept" || table == "Pictures" || table == "Marks")
                 .flat_map(|(table, rows)| rows.into_keys().map(move |key| (table.clone(), key)))
                 .collect()
         };
@@ -1192,7 +1195,11 @@ fn a_store_that_opens_no_more_is_started_over_and_nothing_of_it_is_left() {
                 .count(),
             1
         );
-        assert!(before.len() > 1);
+        assert_eq!(
+            before.iter().filter(|(table, _)| table == "Marks").count(),
+            1
+        );
+        assert!(before.len() > 2);
 
         // THE ACCOUNT'S KEY CHANGED: what its vault sealed for this app opens no more.
         world.shared(|world| *world.generation.entry(cast.me.to_string()).or_default() += 1);
@@ -1208,14 +1215,19 @@ fn a_store_that_opens_no_more_is_started_over_and_nothing_of_it_is_left() {
                 format!("seal {}", cast.me)
             ]
         );
-        // …and NO ROW OF THE OLD STORE IS LEFT on the device, of the members' files or of the
-        // pictures: what is there was kept since.
+        // …and NO ROW OF THE OLD STORE IS LEFT on the device, of the members' files, of the pictures
+        // or of how far the person read: what is there was kept since.
         let after = rows(&world);
         assert!(!after.is_empty());
         assert_eq!(
             before.intersection(&after).count(),
             0,
             "rows of the store that opens no more"
+        );
+        // HOW FAR THE PERSON HAD READ WENT WITH IT (it was nowhere else): what they had read waits again.
+        assert_eq!(
+            waits(&me, &team),
+            [("general".to_string(), 3), ("plans".to_string(), 1)]
         );
         // (The picture is READ when it is shown again, not shown from the device.)
         let asked = world.asked();
@@ -2373,5 +2385,258 @@ fn what_a_member_wrote_while_they_could_not_be_asked_about_is_read_on_from_what_
         );
         assert_eq!(said(&me, &team), filled(cast.bobby, 0..3));
         assert!(me.team(&team).unread_from.is_empty());
+    });
+}
+
+// ------------------------------------------------ how far the person read (0612 point 2)
+
+/// What waits for the person, as sets of (conversation, count).
+fn waits(peer: &Peer, team: &str) -> Vec<(String, u32)> {
+    waiting(peer, team).into_iter().collect()
+}
+
+#[test]
+fn how_far_the_person_read_is_kept_sealed_and_says_nothing_in_the_clear() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let morning = bobby.write(minute(1), &team, "general", says("Morning"));
+        let psst = bobby.write(minute(2), &team, &alone(cast.me), says("Psst"));
+        me.refresh(&team);
+        assert_eq!(
+            waits(&me, &team),
+            [(alone(cast.bobby), 1), ("general".to_string(), 1)]
+        );
+        assert!(me.mark_read(&team, "general", &morning.id));
+        assert!(me.mark_read(&team, &alone(cast.bobby), &psst.id));
+        assert_eq!(waits(&me, &team), []);
+
+        // WHAT WHOEVER HAS THE DEVICE READS OF IT: the plugin's tables are the store's own (its sealed
+        // secret, the members' files, the pictures) and one of how far the person read, WITH A ROW FOR
+        // EACH CONVERSATION THEY READ IN. No row says the team, an account by name or by number, or the
+        // channel.
+        let tables = world.kept_on(cast.me, cast.me);
+        let names: Vec<&str> = tables
+            .iter()
+            .filter(|(_, rows)| !rows.is_empty())
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(names, ["DeviceStoreSecret", "Kept", "Marks"]);
+        let marks = &tables["Marks"];
+        assert_eq!(marks.len(), 2);
+        let (my_number, bobbys) = (
+            number(cast.me).to_le_bytes(),
+            number(cast.bobby).to_le_bytes(),
+        );
+        let clear: [&[u8]; 6] = [
+            team.as_bytes(),
+            cast.me.as_bytes(),
+            cast.bobby.as_bytes(),
+            b"general",
+            &my_number,
+            &bobbys,
+        ];
+        let within =
+            |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|window| window == needle);
+        for (key, value) in marks {
+            for (n, needle) in clear.iter().enumerate() {
+                assert!(
+                    !within(key, needle) && !within(value, needle),
+                    "a row says in the clear what it must not (the {n}th of them)"
+                );
+            }
+        }
+
+        // THE PLUGIN IS STARTED AGAIN: how far the person read is found on the device. Nothing waits.
+        let me = again(&world, me);
+        assert_eq!(waits(&me, &team), []);
+        // (And what is written after it does.)
+        bobby.write(minute(3), &team, &alone(cast.me), says("Still-there?"));
+        assert!(me.refresh(&team));
+        assert_eq!(waits(&me, &team), [(alone(cast.bobby), 1)]);
+    });
+}
+
+#[test]
+fn a_channel_read_in_one_team_is_not_read_in_another_team_that_has_a_channel_of_that_id() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        // A SECOND TEAM of the same two; each team's first channel has the same id.
+        let orchard = me.create_team("Orchard");
+        me.invite(&orchard, cast.bobby);
+        assert_eq!(bobby.join(cast.me), orchard);
+        // (The one that will be read is the LATER: how far a channel was read is a time for each author,
+        // and the same author wrote in both.)
+        bobby.write(minute(1), &orchard, "general", says("In-the-orchard"));
+        let here = bobby.write(minute(2), &team, "general", says("In-the-garden"));
+        me.refresh(&team);
+        me.refresh(&orchard);
+        assert_eq!(waits(&me, &team), [("general".to_string(), 1)]);
+        assert_eq!(waits(&me, &orchard), [("general".to_string(), 1)]);
+
+        // THE PERSON READS THE ONE: the other still waits, now and after a start.
+        assert!(me.mark_read(&team, "general", &here.id));
+        assert_eq!(waits(&me, &team), []);
+        assert_eq!(waits(&me, &orchard), [("general".to_string(), 1)]);
+        let me = again(&world, me);
+        assert_eq!(waits(&me, &team), []);
+        assert_eq!(waits(&me, &orchard), [("general".to_string(), 1)]);
+    });
+}
+
+#[test]
+fn a_conversation_with_one_teammate_that_was_read_is_not_read_with_another() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let carol = world.device(cast.carol);
+        // (At the same minute: how far a conversation was read is a time for each author.)
+        let from_bobby = bobby.write(minute(1), &team, &alone(cast.me), says("From-bobby"));
+        let from_carol = carol.write(minute(1), &team, &alone(cast.me), says("From-carol"));
+        me.refresh(&team);
+        assert!(me.mark_read(&team, &alone(cast.bobby), &from_bobby.id));
+        assert_eq!(waits(&me, &team), [(alone(cast.carol), 1)]);
+        let me = again(&world, me);
+        assert_eq!(waits(&me, &team), [(alone(cast.carol), 1)]);
+        // EACH CONVERSATION'S READING IS A ROW OF ITS OWN on the device. (What waits cannot tell: a
+        // reading is a time for each author, and the two conversations have no author in common but the
+        // person. The rows can.)
+        assert!(me.mark_read(&team, &alone(cast.carol), &from_carol.id));
+        assert_eq!(waits(&me, &team), []);
+        assert_eq!(world.kept_on(cast.me, cast.me)["Marks"].len(), 2);
+    });
+}
+
+#[test]
+fn where_the_devices_store_does_not_open_how_far_the_person_read_is_a_failure_and_not_a_guess() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let morning = bobby.write(minute(1), &team, "general", says("Morning"));
+        me.refresh(&team);
+        assert!(me.mark_read(&team, "general", &morning.id));
+        let later = bobby.write(minute(2), &team, "general", says("Later"));
+        drop(me);
+
+        // AT THIS START THE DEVICE GIVES NOTHING: the store's sealed secret cannot be read from it.
+        let me = world.device_with(cast.me, |host| host.failing = Some((HOST, "table_get")));
+        // The team is read from its members' files all the same…
+        assert_eq!(
+            said(&me, &team),
+            BTreeSet::from(["Morning".to_string(), "Later".to_string()])
+        );
+        // …but HOW FAR THE PERSON READ IS ONLY ON THE DEVICE. It is not said that both messages wait (as
+        // if nothing had been read), nor that none does: the question fails, and so does saying that
+        // more was read.
+        let unread: Result<Vec<teams_client_plugin::api::Unread>, String> =
+            me.try_call("unread", (team.clone(),));
+        assert!(unread.is_err(), "{unread:?}");
+        let marked: Result<bool, String> = me.try_call(
+            "mark_read",
+            (team.clone(), "general".to_string(), later.id.clone()),
+        );
+        assert!(marked.is_err(), "{marked:?}");
+
+        // THE DEVICE ANSWERS AGAIN, and the person asks: one message waits, the one written since.
+        me.on(|host| host.failing = None);
+        assert_eq!(waits(&me, &team), [("general".to_string(), 1)]);
+        assert!(me.mark_read(&team, "general", &later.id));
+        assert_eq!(waits(&me, &team), []);
+    });
+}
+
+#[test]
+fn how_far_one_account_read_is_not_written_into_the_tables_of_another_that_signed_in_meanwhile() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let morning = bobby.write(minute(1), &team, "general", says("Morning"));
+        me.refresh(&team);
+        assert_eq!(waits(&me, &team), [("general".to_string(), 1)]);
+        let carol = cast.carol;
+
+        // THE PERSON HAS SEEN IT. The device's answer to "how far did they read" is not there yet…
+        let seen = psio::to_pssz(&(team.clone(), "general".to_string(), morning.id.clone()));
+        let marked = me.on(move |host| {
+            host.park = Some((HOST, "table_get"));
+            host.begin("mark_read", seen)
+        });
+        // …WHEN CAROL SIGNS IN ON THE DEVICE; then it arrives. The device's tables are that account's now.
+        let asked = world.asked();
+        let marked = me.on(move |host| {
+            host.sign_in(carol);
+            host.release();
+            host.answered(marked)
+        });
+        // THE PERSON'S READING IS NOT WRITTEN INTO THEM: their call fails, and nothing is written.
+        assert!(matches!(marked, Some(Err(_))), "{marked:?}");
+        let since = world.asked_since(asked);
+        assert!(!since.contains(&"apply Marks".to_string()), "{since:?}");
+        // (For carol the message waits; and for the person too, who signs in again.)
+        assert_eq!(waits(&me, &team), [("general".to_string(), 1)]);
+        let person = cast.me;
+        me.on(move |host| host.sign_in(person));
+        assert_eq!(waits(&me, &team), [("general".to_string(), 1)]);
+    });
+}
+
+#[test]
+fn what_is_at_the_place_of_a_conversations_reading_and_opens_no_more_holds_nothing_and_is_written_over(
+) {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let morning = bobby.write(minute(1), &team, "general", says("Morning"));
+        me.refresh(&team);
+        assert!(me.mark_read(&team, "general", &morning.id));
+        drop(me);
+
+        // THE ROW IS CHANGED ON THE DEVICE (a byte of it): it opens no more.
+        world.shared(|world| {
+            let marks = world
+                .tables_of(cast.me, cast.me)
+                .tables
+                .get_mut("Marks")
+                .unwrap();
+            assert_eq!(marks.len(), 1);
+            for row in marks.values_mut() {
+                let last = row.len() - 1;
+                row[last] ^= 1;
+            }
+        });
+        // Started again: IT IS NOBODY'S WORD. Nothing is known to be read (the message waits again), and
+        // nothing fails.
+        let me = world.device(cast.me);
+        assert_eq!(waits(&me, &team), [("general".to_string(), 1)]);
+        // THE PERSON READS IT AGAIN: the row is written over, and is found at the next start.
+        assert!(me.mark_read(&team, "general", &morning.id));
+        let me = again(&world, me);
+        assert_eq!(waits(&me, &team), []);
+        assert_eq!(world.kept_on(cast.me, cast.me)["Marks"].len(), 1);
     });
 }
