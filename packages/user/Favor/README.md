@@ -340,9 +340,9 @@ draws its people first and never waits for this call.
 ```json
 {
   "id": "42", "kind": 1, "unit": 840,
-  "peer": "carol", "amount": 2020,
+  "peer": "carol", "amount": 2000,
   "from": "", "to": "bob",
-  "received": 0, "sent": 2020, "earned": 0,
+  "received": 2000, "sent": 2020, "earned": 0,
   "memo": "Helped me move", "time": 1796860800
 }
 ```
@@ -360,8 +360,11 @@ draws its people first and never waits for this call.
 
 `kind` is a number (the interface names them: `kind::SHOWN_TO_YOU` is 1); it
 is the one the service stored. `from` and `to` are empty where there is
-none. For kind 1, `amount` is what was put on your side, including what
-those who passed it on kept. An invite's entry (6, 7) has no note.
+none. `amount` is THE FAVOR'S SIZE, the same for both whom a favor is
+about. For a favor shown to you (kinds 1 and 6) `received` is that size too
+and `sent` is what was put on your side for it: the favor and what those who
+passed it on kept (`sent - received`; a view says "… was kept on the way"
+where it is not zero). An invite's entry (6, 7) has no note.
 
 `requests({"page": Page})` → a connection of `Request`:
 
@@ -468,9 +471,13 @@ file. It is a view of the client plugin and nothing else.
 
 Lists are read 25 rows at a time.
 
-An amount is shown with its unit's places and letters (`3.50 HOUR`,
-`200 PSI`, `0.00000001 BTC`), from the plugin's list of units, which the
-view reads once. A form's fields are THE ONE PLACE WHERE TYPED WORDS BECOME A
+An amount is shown by ONE RULE (`shown` of `favor-core`, which every
+sentence of the plugin and every row of the view calls): at least two
+decimal places where the unit has two or more, all of the unit's places
+where it has fewer, and beyond that no trailing zeros (`3.50 HOUR`,
+`200.00 PSI`, `1.2345 PSI`, `0.001 BTC`, `7 JPY`); exact, never rounded.
+The unit's letters and places come from the plugin's list of units, which
+the view reads once. A form's fields are THE ONE PLACE WHERE TYPED WORDS BECOME A
 UNIT AND AN AMOUNT: the unit by its letters (`USD`, in either case), the
 amount as digits with at most the unit's places after a point (`1.5` of
 `USD` is 150 steps; `JPY` takes no point). It is exact: no floating-point

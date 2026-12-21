@@ -189,7 +189,7 @@ impl World {
                     }),
                 }
                 ok(&done(if a.amount == 0 {
-                    format!("Your good will to @{} in {} has ended. What is on record between you stays.", a.peer, said(0, a.unit).split_off(2))
+                    format!("Your good will to @{} in {} has ended. What is on record between you stays.", a.peer, said(0, a.unit).rsplit_once(' ').unwrap().1)
                 } else {
                     format!(
                         "You extend @{} good will of {}.",
@@ -486,8 +486,14 @@ fn the_people_are_listed_each_with_its_figures() {
     );
     // An amount is written with its unit's places: 350 of the hour's
     // smallest steps is 3.50, and a whole number of a unit has no fraction.
-    assert_eq!(w.line("@bob"), "> @bob HOUR 0 3.50 10 10 13.50 6.50");
-    assert_eq!(w.line("@dan"), "@dan PSI 200 0 0 200 0 200");
+    assert_eq!(
+        w.line("@bob"),
+        "> @bob HOUR 0.00 3.50 10.00 10.00 13.50 6.50"
+    );
+    assert_eq!(
+        w.line("@dan"),
+        "@dan PSI 200.00 0.00 0.00 200.00 0.00 200.00"
+    );
     assert!(w.hint().contains("e: extend good will") && w.hint().contains("f: record a favor"));
 }
 
@@ -514,30 +520,30 @@ fn one_person_is_shown_in_full() {
     assert_eq!(w.line("@dan ·"), "@dan · PSI");
     assert!(w
         .screen()
-        .contains("Favor @dan showed you: 200 PSI. Return the favor when you can."));
+        .contains("Favor @dan showed you: 200.00 PSI. Return the favor when you can."));
     assert_eq!(
         w.line("Favors they have shown you"),
-        "Favors they have shown you 200 PSI"
+        "Favors they have shown you 200.00 PSI"
     );
     assert_eq!(
         w.line("Favors you have shown them"),
-        "Favors you have shown them 0 PSI"
+        "Favors you have shown them 0.00 PSI"
     );
     assert_eq!(
         w.line("Good will you extend"),
-        "Good will you extend 0 PSI yours to set: e"
+        "Good will you extend 0.00 PSI yours to set: e"
     );
     assert_eq!(
         w.line("Good will they extend"),
-        "Good will they extend 200 PSI theirs to set"
+        "Good will they extend 200.00 PSI theirs to set"
     );
     assert_eq!(
         w.line("Can flow to you"),
-        "Can flow to you 0 PSI how much more favor they can show you"
+        "Can flow to you 0.00 PSI how much more favor they can show you"
     );
     assert_eq!(
         w.line("Can flow back to @dan"),
-        "Can flow back to @dan 200 PSI how much favor you can show them"
+        "Can flow back to @dan 200.00 PSI how much favor you can show them"
     );
     // The other one: what is kept and passed on, each side's own.
     w.key("Esc");
@@ -601,12 +607,48 @@ fn the_history_says_each_entry_in_a_sentence() {
         ),
         "{screen}"
     );
-    assert!(screen.contains("5 2026-12-17 14:05 UTC A favor of 10 PSI went by way of you, from @carol to @erin; you kept 0.2500"), "{screen}");
+    assert!(screen.contains("5 2026-12-17 14:05 UTC A favor of 10.00 PSI went by way of you, from @carol to @erin; you kept 0.25"), "{screen}");
     // An invite's entry is told as what it was; its note is not repeated.
-    assert!(screen.contains("1 2026-12-17 14:05 UTC @dan invited you: the fuel and the welcome gift your account began with, a favor of 200 PSI"), "{screen}");
+    assert!(screen.contains("1 2026-12-17 14:05 UTC @dan invited you: the fuel and the welcome gift your account began with, a favor of 200.00 PSI"), "{screen}");
     assert!(!screen.contains("Invite: fuel"));
     w.key("Esc");
     assert!(w.screen().contains("Person"));
+}
+
+/// The one who records a favor reads the favor's size, as the one who
+/// showed it does; where those on the way kept a part, that is said after
+/// it, with what was put on the recorder's side.
+#[test]
+fn a_favor_others_kept_a_part_of_says_its_size_and_what_was_kept() {
+    let mut world = world();
+    world.entries = vec![
+        api::Entry {
+            received: 10 * P + 100,
+            sent: 10 * P + 2_200,
+            ..entry(
+                12,
+                api::kind::SHOWN_TO_YOU,
+                "carol",
+                10 * P + 100,
+                "the long ladder",
+            )
+        },
+        // Nobody kept anything on the way: nothing more is said.
+        api::Entry {
+            received: 3 * P,
+            sent: 3 * P,
+            ..entry(11, api::kind::SHOWN_TO_YOU, "bob", 3 * P, "tea")
+        },
+    ];
+    let mut w = world.open();
+    w.key("h");
+    let screen = w.flat();
+    assert!(screen.contains("12 2026-12-17 14:05 UTC @carol showed you a favor of 10.01 PSI “the long ladder”; 0.21 PSI was kept on the way: 10.22 PSI is on your side"), "{screen}");
+    assert!(
+        screen.contains("11 2026-12-17 14:05 UTC @bob showed you a favor of 3.00 PSI “tea”"),
+        "{screen}"
+    );
+    assert_eq!(screen.matches("was kept on the way").count(), 1, "{screen}");
 }
 
 #[test]
@@ -661,8 +703,11 @@ fn good_will_is_extended_to_somebody_new() {
     assert_eq!(w.commands(), ["extend", "people", "settings"]);
     assert!(w
         .screen()
-        .contains("You extend @carol good will of 50 PSI."));
-    assert_eq!(w.line("@carol"), "@carol PSI 0 0 50 0 0 0");
+        .contains("You extend @carol good will of 50.00 PSI."));
+    assert_eq!(
+        w.line("@carol"),
+        "@carol PSI 0.00 0.00 50.00 0.00 0.00 0.00"
+    );
 }
 
 #[test]
@@ -672,7 +717,10 @@ fn good_will_is_changed_and_ended_from_the_persons_own_screen() {
     w.key("e");
     // What is there now is what the form begins with.
     assert_eq!(w.line("Person"), "Person bob");
-    assert_eq!(w.line("Good will (0 ends it)"), "Good will (0 ends it) 10");
+    assert_eq!(
+        w.line("Good will (0 ends it)"),
+        "Good will (0 ends it) 10.00"
+    );
     assert_eq!(
         w.line("You keep (millionths)"),
         "You keep (millionths) 2500"
@@ -680,8 +728,10 @@ fn good_will_is_changed_and_ended_from_the_persons_own_screen() {
     for _ in 0..2 {
         w.key("Tab");
     }
-    w.key("Backspace");
-    w.key("Backspace");
+    // (What is there is written by the one rule: `10.00`, five keys.)
+    for _ in 0.."10.00".len() {
+        w.key("Backspace");
+    }
     w.type_in("25");
     w.key("Tab");
     w.key("Tab");
@@ -693,7 +743,9 @@ fn good_will_is_changed_and_ended_from_the_persons_own_screen() {
         (a.peer.as_str(), a.unit, a.amount, a.fee_ppm, a.forwarding),
         ("bob", HOUR, 2500, 2500, false)
     );
-    assert!(w.screen().contains("You extend @bob good will of 25 HOUR."));
+    assert!(w
+        .screen()
+        .contains("You extend @bob good will of 25.00 HOUR."));
 
     // Ending it is asked once more, and any other key leaves it.
     w.key("Enter");
@@ -743,7 +795,7 @@ fn a_favor_is_quoted_first_and_recorded_on_a_yes() {
         ("dan", PSI, 12 * P, None)
     );
     let screen = w.flat();
-    assert!(screen.contains("Record this favor? @dan showed you a favor of 12 PSI. It is recorded directly between the two of you. Note: “lunch”"), "{screen}");
+    assert!(screen.contains("Record this favor? @dan showed you a favor of 12.00 PSI. It is recorded directly between the two of you. Note: “lunch”"), "{screen}");
     assert!(w.hint().contains("y: record it"));
 
     // Back, and nothing was recorded; again, and a yes records what was quoted.
@@ -773,7 +825,7 @@ fn a_favor_is_quoted_first_and_recorded_on_a_yes() {
     );
     assert!(w
         .screen()
-        .contains("Recorded: a favor of 12 PSI that @dan showed you."));
+        .contains("Recorded: a favor of 12.00 PSI that @dan showed you."));
 }
 
 #[test]
@@ -799,9 +851,8 @@ fn a_favor_that_goes_by_way_of_others_says_what_they_keep() {
         "the secret a person pasted as hex digits is handed on as its 32 bytes"
     );
     assert!(
-        w.flat().contains(
-            "It goes by way of others, who keep 0.5000 PSI: 4.5000 PSI is put on your side."
-        ),
+        w.flat()
+            .contains("It goes by way of others, who keep 0.50 PSI: 4.50 PSI is put on your side."),
         "{}",
         w.screen()
     );
@@ -1008,7 +1059,7 @@ fn a_network_that_has_not_set_recording_up_is_said_so() {
 
 #[test]
 fn a_refusal_is_said_in_the_plugins_words_and_nothing_is_lost() {
-    const NO_WAY: &str = "No way was found to record this favor now: there is not enough good will between you and @dan, directly or by way of others.";
+    const NO_WAY: &str = "No way was found to record this favor now. There may not be enough good will between you and @dan, directly or by way of others, or @dan may take favors only against a request. Try a smaller amount, or ask @dan for a request.";
     let mut w = World {
         refuse: Some(("quote", NO_WAY)),
         ..world()
@@ -1082,7 +1133,7 @@ fn favor_typed(w: &mut World, unit: &str, amount: &str) {
 fn what_is_typed_becomes_a_units_code_and_a_whole_number_exactly() {
     let mut w = world().open();
     for (unit, amount, code, steps, shown) in [
-        ("USD", "100", USD, 10_000, "100 USD"),
+        ("USD", "100", USD, 10_000, "100.00 USD"),
         ("usd", "0.01", USD, 1, "0.01 USD"),
         ("JPY", "1", JPY, 1, "1 JPY"),
         ("KWD", "0.001", 414, 1, "0.001 KWD"),
@@ -1092,7 +1143,7 @@ fn what_is_typed_becomes_a_units_code_and_a_whole_number_exactly() {
             "21000000",
             1000,
             2_100_000_000_000_000,
-            "21000000 BTC",
+            "21000000.00 BTC",
         ),
         // More than a floating-point number holds exactly, to the last step.
         (
@@ -1177,7 +1228,7 @@ fn good_will_that_is_shown_is_sent_back_as_it_was() {
         ..world()
     }
     .open();
-    assert_eq!(w.line("@bob"), "> @bob KWD 0 0 1.234 0 0 0");
+    assert_eq!(w.line("@bob"), "> @bob KWD 0.00 0.00 1.234 0.00 0.00 0.00");
     w.key("Enter");
     w.key("e");
     assert_eq!(

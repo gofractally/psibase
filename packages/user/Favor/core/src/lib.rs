@@ -130,19 +130,26 @@ pub fn row(unit: Unit) -> Option<&'static UnitRow> {
 }
 
 /// An amount as a person reads it: `amount` smallest steps of a unit that
-/// has `places` decimal places. A whole number of the unit is written
-/// without a fraction (`200`), anything else with all of the unit's
-/// places (`1.50`, `0.00100000`): exact, and never rounded. The unit's
-/// letters are not part of it.
+/// has `places` decimal places. ONE RULE, for every sentence, row and
+/// screen: at least two decimal places where the unit has two or more
+/// (`30.00`, `19.50`, `200.00`), all of the unit's places where it has
+/// fewer (`7`, `1.5`), and beyond that no trailing zeros (`1.2345`,
+/// `0.001`). Exact, and never rounded: every digit that is not a trailing
+/// zero is written. The unit's letters are not part of it. [`typed`]
+/// reads back what this writes.
 pub fn shown(amount: u64, places: u8) -> String {
     let places = places.min(MAX_PLACES);
+    if places == 0 {
+        return amount.to_string();
+    }
     let step = 10u64.pow(u32::from(places));
     let (whole, part) = (amount / step, amount % step);
-    if part == 0 {
-        whole.to_string()
-    } else {
-        format!("{whole}.{part:0width$}", width = usize::from(places))
+    let mut digits = format!("{part:0width$}", width = usize::from(places));
+    let least = usize::from(places.min(2));
+    while digits.len() > least && digits.ends_with('0') {
+        digits.pop();
     }
+    format!("{whole}.{digits}")
 }
 
 /// The amount a person typed, as a whole number of the smallest steps of
@@ -294,24 +301,42 @@ mod tests {
     }
 
     #[test]
-    fn an_amount_is_shown_with_its_units_places_and_never_rounded() {
-        // No places (JPY), two (USD), three (KWD), four (an ounce of
-        // gold), eight (BTC), nine (ETH): the smallest step of each.
-        assert_eq!(shown(1, 0), "1");
+    fn an_amount_is_shown_by_one_rule_and_never_rounded() {
+        // ONE RULE: at least two decimal places where the unit has two or
+        // more, all of the unit's places where it has fewer; beyond that
+        // no trailing zeros.
+        // Two places (USD).
+        assert_eq!(shown(3_000, 2), "30.00");
+        assert_eq!(shown(1_950, 2), "19.50");
+        assert_eq!(shown(10_000, 2), "100.00");
+        assert_eq!(shown(0, 2), "0.00");
         assert_eq!(shown(1, 2), "0.01");
-        assert_eq!(shown(1, 3), "0.001");
+        assert_eq!(shown(150, 2), "1.50");
+        // Four (PSI, an ounce of gold).
+        assert_eq!(shown(2_000_000, 4), "200.00");
+        assert_eq!(shown(12_345, 4), "1.2345");
+        assert_eq!(shown(15_000, 4), "1.50");
+        assert_eq!(shown(10_010, 4), "1.001");
         assert_eq!(shown(1, 4), "0.0001");
+        // Eight (BTC), nine (ETH), three (KWD).
+        assert_eq!(shown(100_000, 8), "0.001");
+        assert_eq!(shown(100_000_000, 8), "1.00");
+        assert_eq!(shown(20_000_000_000, 8), "200.00");
         assert_eq!(shown(1, 8), "0.00000001");
         assert_eq!(shown(1, 9), "0.000000001");
-        // A whole number of the unit has no fraction; anything else has
-        // all of the unit's places.
-        assert_eq!(shown(0, 2), "0");
-        assert_eq!(shown(20_000, 2), "200");
-        assert_eq!(shown(150, 2), "1.50");
-        assert_eq!(shown(1_500, 3), "1.500");
-        assert_eq!(shown(20_000_000_000, 8), "200");
-        assert_eq!(shown(100_000, 8), "0.00100000");
+        assert_eq!(shown(1_500_000_000, 9), "1.50");
+        assert_eq!(shown(1_500, 3), "1.50");
+        assert_eq!(shown(1, 3), "0.001");
+        // Fewer than two places: all the unit has. None (JPY): no point.
+        assert_eq!(shown(7, 0), "7");
+        assert_eq!(shown(1, 0), "1");
         assert_eq!(shown(12_345, 0), "12345");
+        assert_eq!(shown(15, 1), "1.5");
+        assert_eq!(shown(10, 1), "1.0");
+        // Never rounded: every digit that is not a trailing zero is kept.
+        assert_eq!(shown(u64::MAX, 9), "18446744073.709551615");
+        assert_eq!(shown(u64::MAX, 2), "184467440737095516.15");
+        assert_eq!(shown(u64::MAX, 0), "18446744073709551615");
     }
 
     #[test]
