@@ -137,7 +137,7 @@ export const zGroups = z.object({
 });
 export type Groups = z.infer<typeof zGroups>;
 
-const zFigure = z.object({
+export const zFigure = z.object({
     id: z.string(),
     label: z.string(),
     figure: z.string(),
