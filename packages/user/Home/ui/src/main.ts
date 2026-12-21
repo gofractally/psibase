@@ -94,7 +94,8 @@ import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
 import { ENTER_ACCOUNT, enterAsked, enterHeard, listedRow, makeLoadNotes } from "./enter-ask";
-import { type HostQuestion, type OutsideLine, domainOf, hostLookUp, lineHost, linesOf, mayBeAsked, pressedNow, questionStep, withApproval, withoutApproval } from "./hosts-core";
+import { type HostQuestion, domainOf, hostLookUp, lineHost, linesOf, mayBeAsked, pressedNow, questionStep, withApproval, withoutApproval } from "./hosts-core";
+import { type Lines, NO_LINES, linesAsked, linesRead, linesWanted, linesWith, linesWithout } from "./hosts-lines";
 import { mountHostsSheet } from "./hosts-list";
 import { type ListSaid, type ListUp, hostListLookUp, hostListPress, listOf, listUnanswered } from "./hosts-list-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
@@ -1074,7 +1075,7 @@ const settingsRows = (section: SectionId | "role"): (Node | string)[] => {
         ];
     if (section === "apps") {
         // (The hosts each app may contact are the supervisor's list: read for the apps the dock has now.)
-        if (hostLinesFor !== who || hostLinesOf !== apps.length) readLines();
+        if (linesWanted(hostLines, who, apps.length)) readLines();
         // (Which apps may submit transactions in the background is the supervisor's list too, watched while Settings is up: `drawBackground`.)
         const switches = backgroundSwitches.now();
         // (And which apps may read the record of what this browser sent: its list as well. An app's switch for that
@@ -3290,26 +3291,34 @@ const askRows = (): Node[] => {
 };
 
 /**
- * THE SUPERVISOR'S LIST, AS SETTINGS SHOWS IT: the lines of each of the account's apps, read from the supervisor when
- * Settings opens and after a line is taken back (`readLines`). The dock keeps no list of its own: this is what was
- * last read, for drawing, and is nothing an app is answered from.
+ * THE SUPERVISOR'S LIST, AS SETTINGS SHOWS IT (hosts-lines.ts has the rule): the lines of each of the account's apps,
+ * read from the supervisor when Settings draws its section for an account or a number of apps it was not read for
+ * (`readLines`), and changed AT ONCE by each line the dock itself has the supervisor write or take back
+ * (`hostWrote`, `hostTookBack`): Settings is drawn from what was written, with no read between. The dock keeps no
+ * list of its own: this is what it last knew, for drawing, and is nothing an app is answered from.
  */
-let hostLines: OutsideLine[] = [];
-let hostLinesFor = "";
-/** How many apps the list was last asked for: asked again when the dock's apps are read. */
-let hostLinesOf = -1;
+let hostLines: Lines = NO_LINES;
 const readLines = () => {
     const as = who;
     if (!as || !carry) return;
-    if (hostLinesFor !== as) hostLines = [];
-    hostLinesFor = as;
-    hostLinesOf = apps.length;
-    const asked = apps.map((a) => a.app);
-    void Promise.all(asked.map((app) => carry!.outside(app, "outside-list").then((answer) => (answer.ok ? linesOf(answer.lines, app) : [])))).then((all) => {
-        if (who !== as) return;
-        hostLines = all.flat();
+    const asked = (hostLines = linesAsked(hostLines, as, apps.length));
+    void Promise.all(apps.map((a) => a.app).map((app) => carry!.outside(app, "outside-list").then((answer) => (answer.ok ? linesOf(answer.lines, app) : [])))).then((all) => {
+        const read = linesRead(hostLines, asked, all.flat());
+        hostLines = read.kept;
+        // (The dock wrote or took back a line while the supervisor was answering: read again, for what it holds now.)
+        if (read.again) return readLines();
         drawPanels();
     });
+};
+/** The supervisor said it wrote this line for `as` ("Allow", in the bar or on the sheet): Settings, if it is up, shows it now. */
+const hostWrote = (as: string, line: { app: string; via: string; host: string }) => {
+    hostLines = linesWith(hostLines, as, { ...line, at: Date.now() }, apps.map((a) => a.app));
+    drawPanels();
+};
+/** The supervisor said this line is off `as`'s list ("Remove" in Settings): gone from Settings now. */
+const hostTookBack = (as: string, line: { app: string; via: string; host: string }) => {
+    hostLines = linesWithout(hostLines, as, line);
+    drawPanels();
 };
 
 /**
@@ -3327,7 +3336,7 @@ const hostRows = (): Node[] => {
                 return el("button", { class: "item switch-row", type: "button", "data-do": todo, "data-app": app, "data-domain": domain, "aria-label": label(name, domain) }, mark(app, name), el("div", {}, domain, el("small", {}, small(name))), el("span", { class: "dim" }, press));
             }),
         );
-    const lines = hostLinesFor === who ? hostLines : [];
+    const lines = hostLines.as === who ? hostLines.lines : [];
     return [
         ...(lines.length
             ? [
@@ -3619,7 +3628,8 @@ document.addEventListener("click", (event) => {
             // request there is refused by the supervisor.
             const { app, via, host } = t.dataset;
             if (!who || !carry || !app || !via || !host) return;
-            return void carry.outside(app, "outside-remove", { via, host }).then(readLines);
+            const as = who;
+            return void carry.outside(app, "outside-remove", { via, host }).then((answer) => void (answer.ok && hostTookBack(as, { app, via, host })));
         }
         case "host-forget": {
             // THE PERSON TAKES A REFUSAL BACK: the app may ask about that domain again, and is answered as before.
@@ -4835,15 +4845,20 @@ const answerHost = (yes: boolean) => {
     if (step === "go") return dropHost();
     if (!want || step !== "answer") return;
     hostWanted = undefined;
-    draw();
-    // A REFUSAL IS KEPT: the app is not heard on this host again until the person takes it back in Settings.
+    // A REFUSAL IS KEPT: the app is not heard on this host again until the person takes it back in Settings. (Kept
+    // before the dock is drawn: what is drawn has it.)
     if (!yes && who && settings) settings.set({ hostsRefused: withApproval(settings.get().hostsRefused, want.app, want.host) });
+    draw();
     if (!yes || !who || !carry) return tell(want.app, { type: "host-allowed", id: want.id, allowed: false });
     // "ALLOW" IS THE SUPERVISOR'S TO WRITE: the line of the host the person was shown (`lineHost`: for their files
     // `x-files.<domain>`, for a server the host as it stood in the question, its port with it), and how long the
     // question was up, on the dock's own channel for that app. The app is told only what the supervisor answered
     // (written before it is told: its plugin's next request finds the line).
-    void carry.outside(want.app, "outside-add", { via: want.app, host: lineHost(want), shown_ms: Date.now() - want.since }).then((answer) => tell(want.app, { type: "host-allowed", id: want.id, allowed: answer.ok, ...(answer.ok ? {} : { why: answer.why }) }));
+    const [as, line] = [who, { app: want.app, via: want.app, host: lineHost(want) }];
+    void carry.outside(want.app, "outside-add", { via: line.via, host: line.host, shown_ms: Date.now() - want.since }).then((answer) => {
+        if (answer.ok) hostWrote(as, line);
+        tell(want.app, { type: "host-allowed", id: want.id, allowed: answer.ok, ...(answer.ok ? {} : { why: answer.why }) });
+    });
 };
 
 const askHost = (app: string, m: HostAsked) => {
@@ -4946,8 +4961,21 @@ const answerHostList = (said: ListSaid) => {
         { who: who ?? undefined, now: Date.now(), holdMs: ASK_HOLD_MS },
         {
             // "ALLOW" IS THE SUPERVISOR'S TO WRITE, as for one host (`answerHost`): one line in a message, and how long the question was up.
-            add: (host) => (who && lists ? lists.outside(want.app, "outside-add", { via: want.app, host, shown_ms: Date.now() - want.since }).then((answer) => answer.ok) : Promise.resolve(false)),
-            refuse: (hosts) => void (who && kept && kept.set({ hostsRefused: hosts.reduce((all, host) => withApproval(all, want.app, host), kept.get().hostsRefused) })),
+            add: (host) => {
+                // (For the account in use as the line is sent: the supervisor writes it for who is signed in then.)
+                const as = who;
+                if (!as || !lists) return Promise.resolve(false);
+                return lists.outside(want.app, "outside-add", { via: want.app, host, shown_ms: Date.now() - want.since }).then((answer) => {
+                    if (answer.ok) hostWrote(as, { app: want.app, via: want.app, host });
+                    return answer.ok;
+                });
+            },
+            refuse: (hosts) => {
+                if (!who || !kept) return;
+                kept.set({ hostsRefused: hosts.reduce((all, host) => withApproval(all, want.app, host), kept.get().hostsRefused) });
+                // (Settings, if it is up, shows them now.)
+                drawPanels();
+            },
             // (A press that takes the sheet down is the dock's own: the hold after an answer starts.)
             down: () => {
                 hostList = undefined;
