@@ -25,7 +25,7 @@
 //     not-held          the controls are not held to the window (they follow the description, as they did)
 //     caution-scrolls   what public opens is above the description, and scrolls away from the controls
 import fs from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, stripTypeScriptTypes } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,8 +60,12 @@ const PLANTS = {
 const plant = process.env.PLANT;
 if (plant && !PLANTS[plant]) throw new Error(`no plant named ${plant}: ${Object.keys(PLANTS).join(", ")}`);
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json" };
+// A FIELD THAT IS NOBODY'S SIGN-IN is the library's (common-lib quiet-field.ts, which imports nothing): the page is
+// handed its own source with the types taken out, as the network's library hands it on.
+const QUIET = path.resolve(here, "../../../../user/CommonApi/common/packages/common-lib/src/quiet-field.ts");
 const STUB = `export const account = { ready: Promise.resolve("carol"), current: "carol", on: () => {}, manage: () => {} };
 export const ownsTab = () => true;
+${stripTypeScriptTypes(fs.readFileSync(QUIET, "utf8"))}
 `;
 let alreadyPublic = false; // the sample account, as an account that is public already
 let long = false; // the sample account, with forty more people in it: a description many windows long
