@@ -2184,18 +2184,21 @@ mod tests {
         Ok(())
     }
 
+    fn seeded_picker(mut state: u32) -> impl FnMut(usize) -> usize {
+        move |n| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as usize % n
+        }
+    }
+
     /// Compare every directed exposure with a separate signed ledger. The route
     /// helper constructs the transaction, but never supplies an expected result.
     #[psibase::test_case(packages("Tally"))]
     fn randomized_ledger(chain: psibase::Chain) -> Result<(), psibase::Error> {
         const SEED: u32 = 0x7461_6c6c;
-        let mut state = SEED;
-        let mut pick = |n: usize| {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            state as usize % n
-        };
+        let mut pick = seeded_picker(SEED);
         let users = [
             account!("alice"),
             account!("bob"),
@@ -2204,50 +2207,77 @@ mod tests {
         ];
         Wrapper::push(&chain).init().get()?;
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
-        // Both arrays are indexed [debtor][creditor]. Lowering a limit does
+        // Arrays are indexed [debtor][creditor]. Lowering a limit does
         // not change an existing debt, and repayments can cross through zero.
         let mut debt = [[0_i64; 4]; 4];
         let mut limits = [[500_i64; 4]; 4];
-        for user in users {
+        let mut budget = limits;
+        let depletes = |i: usize, j: usize| (i + j) % 2 == 1;
+        // Different fixed and proportional terms for each potential intermediary.
+        let fees: [(u64, u32); 4] = [(0, 0), (1, 1), (0, 125_000), (3, 333_333)];
+        for (user, (fixed, ppm)) in users.into_iter().zip(fees) {
             chain.new_account(user)?;
             Wrapper::push_from(&chain, user)
-                .set_forward(None, usd, 0.into(), 100_000, None, true)
+                .set_forward(None, usd, fixed.into(), ppm, None, true)
                 .get()?;
         }
         for (a, &debtor) in users.iter().enumerate() {
             for (b, &creditor) in users.iter().enumerate() {
                 if a != b {
                     Wrapper::push_from(&chain, creditor)
-                        .st_crd_lne(debtor, usd, (limits[a][b] as u64).into(), false)
+                        .st_crd_lne(debtor, usd, (limits[a][b] as u64).into(), depletes(a, b))
                         .get()?;
                 }
             }
         }
 
         let (mut paid, mut denied, mut late_denials, mut crossed) = (0, 0, 0, 0);
-        for step in 0..160 {
+        let (mut rounded, mut forgiven, mut budget_denials) = (0, 0, 0);
+        // Only the portion beyond the opposite claim uses fresh credit.
+        let fresh = |balance: i64, draw: i64| (draw + balance.min(0)).max(0);
+        for step in 0..240 {
             let a = pick(4);
             let b = (a + 1 + pick(3)) % 4;
             if step % 5 == 0 {
                 limits[a][b] = (pick(9) * 100) as i64;
+                budget[a][b] = if depletes(a, b) {
+                    budget[a][b].min(limits[a][b])
+                } else {
+                    limits[a][b]
+                };
                 Wrapper::push_from(&chain, users[b])
-                    .st_crd_lne(users[a], usd, (limits[a][b] as u64).into(), false)
+                    .st_crd_lne(users[a], usd, (limits[a][b] as u64).into(), depletes(a, b))
                     .get()?;
+            } else if step % 7 == 0 {
+                let amount = 1 + pick(500) as i64;
+                Wrapper::push_from(&chain, users[b])
+                    .forgive(users[a], usd, (amount as u64).into())
+                    .get()?;
+                let written_off = amount.min(debt[a][b].max(0));
+                debt[a][b] -= written_off;
+                debt[b][a] += written_off;
+                forgiven += written_off;
             } else {
-                // Multiples of ten isolate the 10% forwarding fee from rounding.
-                let send = ((1 + pick(60)) * 10) as i64;
+                let send = 1 + pick(600) as i64;
                 let mut legs = vec![(a, b, send)];
+                let mut fractional_fee = false;
                 if pick(2) == 1 {
                     let others: Vec<_> = (0..4).filter(|&i| i != a && i != b).collect();
-                    legs.push((b, others[pick(2)], send * 9 / 10));
+                    let (fixed, ppm) = fees[b];
+                    let numerator = send * i64::from(ppm);
+                    fractional_fee = numerator % 1_000_000 != 0;
+                    let charge = fixed as i64 + (numerator + 999_999) / 1_000_000;
+                    legs.push((b, others[pick(2)], send - charge));
                 }
-                let blocked = legs
-                    .iter()
-                    .position(|&(i, j, draw)| debt[i][j] + draw > limits[i][j]);
+                let blocked = legs.iter().position(|&(i, j, draw)| {
+                    draw <= 0
+                        || debt[i][j] + draw > limits[i][j]
+                        || (depletes(i, j) && fresh(debt[i][j], draw) > budget[i][j])
+                });
                 let hops = legs.iter().map(|&(_, j, _)| hop(users[j], usd)).collect();
                 let amount = Quantity::new(send as u64);
                 let route = seal(&chain, users[a], hops, amount);
-                let receive = Quantity::new(legs.last().unwrap().2 as u64);
+                let receive = Quantity::new(legs.last().unwrap().2.max(1) as u64);
                 let result = Wrapper::push_from(&chain, users[a])
                     .path_pay(route, amount, receive, None)
                     .get();
@@ -2258,12 +2288,22 @@ mod tests {
                 );
                 if let Some(index) = blocked {
                     denied += 1;
+                    let (i, j, draw) = legs[index];
+                    if draw > 0 && debt[i][j] + draw <= limits[i][j] {
+                        budget_denials += 1;
+                    }
                     if index == 1 {
                         late_denials += 1;
                     }
                 } else {
                     paid += 1;
+                    if fractional_fee {
+                        rounded += 1;
+                    }
                     for (i, j, draw) in legs {
+                        if depletes(i, j) {
+                            budget[i][j] -= fresh(debt[i][j], draw);
+                        }
                         if debt[i][j] < 0 && debt[i][j] + draw > 0 {
                             crossed += 1;
                         }
@@ -2278,15 +2318,27 @@ mod tests {
                         continue;
                     }
                     let (line, owed, _) = Pair::snapshot(creditor, debtor, usd);
+                    let line = line.unwrap();
                     assert_eq!(
-                        (line.unwrap().limit.value, owed.value),
-                        (limits[i][j] as u64, debt[i][j].max(0) as u64),
+                        (
+                            line.limit.value,
+                            line.remaining.value,
+                            line.deplete_on_debit,
+                            owed.value
+                        ),
+                        (
+                            limits[i][j] as u64,
+                            budget[i][j] as u64,
+                            depletes(i, j),
+                            debt[i][j].max(0) as u64
+                        ),
                         "seed {SEED:#x}, step {step}, {debtor} owes {creditor}"
                     );
                 }
             }
         }
         assert!(paid > 0 && denied > 0 && late_denials > 0 && crossed > 0);
+        assert!(rounded > 0 && forgiven > 0 && budget_denials > 0);
         Ok(())
     }
 
@@ -16524,6 +16576,137 @@ mod tests {
             .get()
             .unwrap();
         assert!(ExpenseGroup::by_pk(&id).unwrap().plan().is_empty());
+    }
+
+    /// Compare positions rather than requiring one particular matching of debtors
+    /// to creditors. Positive means the member is owed money, in raw asset units.
+    #[psibase::test_case(packages("Tally"))]
+    fn randomized_group_expenses(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        const SEED: u32 = 0x6772_6f75;
+        let mut pick = seeded_picker(SEED);
+        let usd = settlement_net(&chain, [0; 3]);
+        let assets = [usd, Asset::get_by_symbol_assert(account!("aud")).id];
+        let users = [JOHN, BRANDON, MIKE];
+        let id = cycle_group(&chain, "Trip");
+        let group = || ExpenseGroup::by_pk(&id).unwrap();
+        let member = |who| users.iter().position(|&u| u == who).unwrap();
+        let currency = |asset| assets.iter().position(|&a| a == asset).unwrap();
+        let mut expenses = [[0_i64; 3]; 2];
+        let mut settled = [[0_i64; 3]; 2];
+
+        // Interleave expenses with settlements, then clear the remaining plan.
+        // Three members need at most two transfers per asset.
+        for step in 0..68 {
+            let current = group();
+            let plan = current.plan();
+            if step < 64 && (plan.is_empty() || pick(2) == 0) {
+                let k = pick(2);
+                let payer = pick(3);
+                let parts = [pick(100) as u64, 1 + pick(100) as u64, pick(100) as u64];
+                Wrapper::push_from(&chain, users[pick(3)])
+                    .add_expense(
+                        id,
+                        current.revision,
+                        users[payer],
+                        "meal".into(),
+                        assets[k],
+                        shares(&parts),
+                    )
+                    .get()?;
+                expenses[k][payer] += parts.iter().sum::<u64>() as i64;
+                for (i, part) in parts.into_iter().enumerate() {
+                    expenses[k][i] -= part as i64;
+                }
+            } else if !plan.is_empty() {
+                let index = pick(plan.len());
+                let (asset, debtor, creditor, amount) = plan[index];
+                let sender = Wrapper::push_from(&chain, debtor);
+                let invoice = sender.stl_group(id, current.revision, index as u32).get()?;
+                assert_eq!(
+                    group().plan(),
+                    plan,
+                    "invoice is not payment at step {step}"
+                );
+                offer_line(&chain, creditor, debtor, asset);
+                let route = seal_inv(&chain, debtor, vec![hop(creditor, asset)], invoice);
+                sender.pay_inv(route, amount.into(), invoice).get()?;
+                let k = currency(asset);
+                settled[k][member(creditor)] += amount as i64;
+                settled[k][member(debtor)] -= amount as i64;
+            }
+
+            let mut outstanding = [[0_i64; 3]; 2];
+            for (asset, debtor, creditor, amount) in group().plan() {
+                let k = currency(asset);
+                let (d, c) = (member(debtor), member(creditor));
+                assert!(
+                    amount > 0 && expenses[k][d] < settled[k][d] && expenses[k][c] > settled[k][c],
+                    "seed {SEED:#x}, step {step}: unexpected transfer {debtor} -> {creditor}"
+                );
+                outstanding[k][d] -= amount as i64;
+                outstanding[k][c] += amount as i64;
+            }
+            for (k, &asset) in assets.iter().enumerate() {
+                for (i, &user) in users.iter().enumerate() {
+                    let mut booked = 0;
+                    for &peer in &users {
+                        if peer != user {
+                            let (_, owed, owes) = Pair::snapshot(user, peer, asset);
+                            booked += owed.value as i64 - owes.value as i64;
+                        }
+                    }
+                    assert_eq!(
+                        (booked, booked + outstanding[k][i]),
+                        (settled[k][i], expenses[k][i]),
+                        "seed {SEED:#x}, step {step}, {user}, asset {asset}"
+                    );
+                }
+            }
+        }
+        assert!(group().plan().is_empty());
+        assert!(settled.iter().all(|net| *net != [0; 3]));
+        Ok(())
+    }
+
+    /// On a three-person ring the amount that can disappear is exactly the
+    /// smallest cumulative leg. No search through the service's graph is needed.
+    #[psibase::test_case(packages("Tally"))]
+    fn randomized_group_attribution(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        use crate::tables::GroupDebt;
+        const SEED: u32 = 0x6465_6274;
+        let mut pick = seeded_picker(SEED);
+        let personal = [17, 23, 41];
+        let usd = settlement_net(&chain, personal);
+        let groups = [cycle_group(&chain, "Trip"), cycle_group(&chain, "Home")];
+        let mut gross = [[0_u64; 3]; 2];
+        for step in 0..36 {
+            let g = pick(2);
+            let leg = pick(3);
+            let amount = 1 + pick(200) as u64;
+            pay_cycle_leg(&chain, groups[g], usd, CYCLE[leg].0, amount);
+            gross[g][leg] += amount;
+
+            for (i, &(debtor, creditor, _)) in CYCLE.iter().enumerate() {
+                let mut total = personal[i];
+                for (j, &id) in groups.iter().enumerate() {
+                    let expected = gross[j][i] - gross[j].iter().min().unwrap();
+                    let tagged = GroupDebt::by_pk(&(debtor, creditor, usd, id));
+                    assert_eq!(
+                        tagged.map(|row| row.amount),
+                        (expected > 0).then_some(expected),
+                        "seed {SEED:#x}, step {step}, group {id}, leg {i}"
+                    );
+                    total += expected;
+                }
+                assert_eq!(
+                    Pair::exposure(creditor, debtor, usd).value,
+                    total,
+                    "seed {SEED:#x}, step {step}, leg {i}"
+                );
+            }
+        }
+        assert!(gross.iter().flatten().all(|&amount| amount > 0));
+        Ok(())
     }
 
     #[psibase::test_case(packages("Tally"))]
