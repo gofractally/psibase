@@ -12,6 +12,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { STANDING_MS } from "@psibase/common-lib";
+
 import type { GrantRequest } from "./lib/plugin";
 
 type Call = { method: string; args: Record<string, unknown> };
@@ -28,6 +30,7 @@ vi.mock("@psibase/common-lib", async (original) => {
     const state = { status: "ready", user: "alice" };
     return {
         standing: real.standing,
+        STANDING_MS: real.STANDING_MS,
         standingParts: real.standingParts,
         clientPlugin: () => ({
             state: () => state,
@@ -49,7 +52,7 @@ const settle = async () => {
     for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0);
 };
 /** The moment the buttons have to stand before one takes a press. */
-const stand = () => vi.advanceTimersByTimeAsync(1000);
+const stand = () => vi.advanceTimersByTimeAsync(STANDING_MS);
 const request = (): GrantRequest => ({ id: "r1", app: "shop", origin: "shop", bytes: 65536, tier: 0, used: 0 });
 /** The answers the page gave (not what it read). */
 const answers = (): Call[] => lib.calls.filter((call) => call.method !== "grant_request");
@@ -123,7 +126,7 @@ describe("the question's buttons take a press only when they have stood still (g
         await open();
         expect(held()).toEqual([true, true]);
         expect(pressAt(DECLINE_FIRST)).toBe("decline");
-        await vi.advanceTimersByTimeAsync(999);
+        await vi.advanceTimersByTimeAsync(STANDING_MS - 1);
         expect(held()).toEqual([true, true]);
         expect(pressAt(DECLINE_FIRST)).toBe("decline");
         expect(pressAt(DECLINE_FIRST - 52)).toBe("allow");
@@ -165,7 +168,7 @@ describe("the question's buttons take a press only when they have stood still (g
         expect(held()).toEqual([true, true]);
         expect(pressAt(DECLINE_FIRST)).toBe("allow");
         expect(pressAt(DECLINE_FIRST + 52)).toBe("decline");
-        await vi.advanceTimersByTimeAsync(999);
+        await vi.advanceTimersByTimeAsync(STANDING_MS - 1);
         expect(held()).toEqual([true, true]);
         expect(pressAt(DECLINE_FIRST)).toBe("allow");
         await settle();

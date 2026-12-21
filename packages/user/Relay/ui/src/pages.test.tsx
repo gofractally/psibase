@@ -9,7 +9,7 @@
 // moment (gofractally/psibase#2945), which `stand()` lets pass
 // (`pressStood`). Where a test is about that rule the frame the page is
 // shown in is played too (`frame`, further down).
-import type { ClientPluginState } from "@psibase/common-lib";
+import { type ClientPluginState, STANDING_MS } from "@psibase/common-lib";
 import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -130,7 +130,7 @@ const settle = async () => {
 /** Time passes on the page's clock. */
 const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 /** The moment the buttons have to stand before one takes a press. */
-const stand = () => pass(1000);
+const stand = () => pass(STANDING_MS);
 const draw = async (page: React.ReactElement) => {
     const host = document.createElement("div");
     document.body.append(host);
@@ -598,7 +598,7 @@ describe("add a network: its buttons take a press only when they have stood stil
         const plugin = await found();
         expect(held()).toEqual({ connect: true });
         expect(await pressAt(FIRST)).toBe("connect");
-        await pass(999);
+        await pass(STANDING_MS - 1);
         expect(held()).toEqual({ connect: true });
         expect(await pressAt(FIRST)).toBe("connect");
         expect(done(plugin)).toEqual([]);
@@ -613,7 +613,7 @@ describe("add a network: its buttons take a press only when they have stood stil
         expect(await pressAt(FIRST)).toBe("connect-there");
         expect(await pressAt(SECOND)).toBe("go-back");
         expect(await pressAt(SECOND + 52)).toBe("keep");
-        await pass(999);
+        await pass(STANDING_MS - 1);
         expect(held()).toEqual({ "connect-there": true, "go-back": true, keep: true });
         expect(await pressAt(SECOND)).toBe("go-back");
         expect(done(plugin)).toEqual(["connect"]);
@@ -645,7 +645,7 @@ describe("add a network: its buttons take a press only when they have stood stil
         expect(held()).toEqual({ "connect-there": true, "go-back": true, keep: true });
         expect(await pressAt(SECOND)).toBe("connect-there");
         expect(await pressAt(SECOND + 52)).toBe("go-back");
-        await pass(999);
+        await pass(STANDING_MS - 1);
         expect(held()).toEqual({ "connect-there": true, "go-back": true, keep: true });
         expect(await pressAt(SECOND)).toBe("connect-there");
         expect(done(plugin)).toEqual(["connect"]);

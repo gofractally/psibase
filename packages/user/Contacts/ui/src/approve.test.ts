@@ -12,6 +12,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { STANDING_MS } from "@psibase/common-lib";
+
 import type { Asking } from "@/lib/plugin";
 import { FakePlugin } from "@/test/fake-plugin";
 
@@ -23,7 +25,7 @@ const settle = async () => {
     for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0);
 };
 /** The moment the buttons have to stand before one takes a press. */
-const stand = () => vi.advanceTimersByTimeAsync(1000);
+const stand = () => vi.advanceTimersByTimeAsync(STANDING_MS);
 const at = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const asking = (what: string, text = ""): Asking => ({ id: "r1", app: "shop", origin: "shop", what, text, asked_at: 1_796_385_600 });
 const choices = () => Array.from(at("choices").querySelectorAll("button"), (button) => button.dataset.account);
@@ -235,7 +237,7 @@ describe("the buttons that answer take a press only when they have stood still (
         const plugin = await resolve();
         expect(heldNow()).toEqual([true, true]);
         expect(pressAt(SKIP_FIRST)).toBe("skip");
-        await vi.advanceTimersByTimeAsync(999);
+        await vi.advanceTimersByTimeAsync(STANDING_MS - 1);
         expect(heldNow()).toEqual([true, true]);
         expect(pressAt(SKIP_FIRST)).toBe("skip");
         expect(pressAt(SKIP_FIRST - 52)).toBe("add");
@@ -276,7 +278,7 @@ describe("the buttons that answer take a press only when they have stood still (
         expect(heldNow()).toEqual([true, true]);
         expect(pressAt(SKIP_FIRST)).toBe("add");
         expect(pressAt(SKIP_FIRST + 52)).toBe("skip");
-        await vi.advanceTimersByTimeAsync(999);
+        await vi.advanceTimersByTimeAsync(STANDING_MS - 1);
         expect(heldNow()).toEqual([true, true]);
         expect(pressAt(SKIP_FIRST)).toBe("add");
         await settle();

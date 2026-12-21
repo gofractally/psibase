@@ -5,7 +5,7 @@
 // the relay app's own transaction on its own page.
 //
 // The words are in ./lib/words.ts; the addresses in ./lib/routes.ts.
-import { type ClientPluginState, type Standing, standing } from "@psibase/common-lib";
+import { type ClientPluginState, type Standing, STANDING_MS, standing } from "@psibase/common-lib";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { Found, Made, Network, Own, Profile, Relay, Since } from "@/lib/relay";
@@ -354,9 +354,8 @@ export const NetworkPage = ({ relay, name, now = Date.now() / 1000 }: { relay: R
 // SOMETHING FOR THE PERSON (those marked `data-answers`: Connect, Connect
 // there, Keep, Back to the app that asked) takes a press until all of
 // them have stood where they are, in a window of the same size and
-// scroll, for `SETTLE_MS`; any move, and any of them coming or going,
+// scroll, for the library's `STANDING_MS`; any move, and any of them coming or going,
 // starts that again for all of them.
-const SETTLE_MS = 1000;
 
 /**
  * ADD A NETWORK: its address, look it up, confirm, Connect. Connect is
@@ -395,7 +394,7 @@ export const AddNetwork = ({
     useEffect(() => {
         const watch = standing(
             () => Array.from(pane.current?.querySelectorAll<HTMLElement>("[data-answers]") ?? []),
-            SETTLE_MS,
+            STANDING_MS,
             // (Moved: held. Stood for the moment: live again, where nothing else holds them.)
             (edge) => setLive(edge === "still"),
         );

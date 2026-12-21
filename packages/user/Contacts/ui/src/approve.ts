@@ -9,7 +9,7 @@
 // nothing: in the dock the dock takes this page away and the asking app's
 // call goes on; on this app's own host the host sends the person back to
 // the app that asked.
-import { type ClientPluginState, standing } from "@psibase/common-lib";
+import { type ClientPluginState, STANDING_MS, standing } from "@psibase/common-lib";
 
 import { livePlugin } from "@/lib/live";
 import { type Asking, type Contact, ROWS, type Stop, watchRows } from "@/lib/plugin";
@@ -71,8 +71,7 @@ const draw = (user: string | null | undefined, known: boolean) => {
 // scrolled; a line can come above the buttons (the status line, a longer list). A press that was on its way then
 // lands on whatever stands there now: one aimed at "Not now" can land where "Add contact" has come to be. So NO
 // BUTTON THAT ANSWERS takes a press until all of them have stood where they are, in a window of the same size and
-// scroll, for `SETTLE_MS`, and any move starts that again for all of them: a "no" held for a moment costs nothing.
-const SETTLE_MS = 1000;
+// scroll, for the library's `STANDING_MS`, and any move starts that again for all of them: a "no" held for a moment costs nothing.
 /** The buttons that answer the question: the two under it and, for a pick, each contact's. */
 const answering = (): HTMLButtonElement[] => [add, skip, ...choices.querySelectorAll("button")];
 let setting = false;
@@ -92,7 +91,7 @@ const setLive = () => {
 };
 const stood = standing(
     answering,
-    SETTLE_MS,
+    STANDING_MS,
     // (Moved: held. Stood for the moment: live again, unless an answer is on its way.)
     () => {
         if (!over) setLive();
