@@ -48,15 +48,31 @@ const record = async (p) => {
             if (e.data?.type !== "CLIENT_PLUGIN_REQUEST" || typeof e.data.action !== "string") return;
             window.__e2eNote?.({ asked: e.data.action, method: typeof e.data.method === "string" ? e.data.method : "", from: e.origin });
         });
-        // For the step that says so (`hostInFrame`): the host in the frame itself, as in a browser with no SharedWorker,
-        // so that what the host asks of the node is this page's own request, which the walk can answer in its place.
-        try {
-            if (window.top !== window && window.location.pathname === "/host.html" && window.location.hostname.startsWith("supervisor.") && window.localStorage.getItem("__e2e-host-frame") === "in-frame")
-                window.history.replaceState(null, "", "/host.html?host=frame");
-        } catch {
-            // No storage here: the frame is left as it is.
-        }
     });
+};
+/**
+ * THE HOST IN THE FRAME ITSELF, as in a browser with no SharedWorker (`host.html?host=frame`), FOR ONE STEP: what the
+ * host asks of the node is then the page's own request, which the walk can answer in its place. The document script
+ * is added for that step and taken away after it (`dispose`), and is told the mode as its ARGUMENT.
+ *
+ * IT READS NOTHING OF THE BROWSER'S STORES (gofractally/psibase#2933). The mode used to be an item of the supervisor
+ * origin's localStorage, read by a script of every document as a host-only frame's document was made. In a NEW tab
+ * headless Chromium answered that first read, about one time in three or four, with an EMPTY localStorage, and the
+ * document kept it: the frame said nobody was signed in, and its requests went out with no token.
+ */
+const hostInTheFrame = (mode) => {
+    if (mode === "in-frame" && window.top !== window && window.location.pathname === "/host.html" && window.location.hostname.startsWith("supervisor.")) window.history.replaceState(null, "", "/host.html?host=frame");
+};
+const withHostInFrame = async (context, during) => {
+    const added = await context.addInitScript(hostInTheFrame, "in-frame");
+    // (A Playwright that hands back nothing to take the script away by would leave the host in the frame for the
+    // rest of the walk: said here.)
+    if (typeof added?.dispose !== "function") throw new Error("this Playwright cannot take a document script away again (addInitScript handed back nothing to dispose of)");
+    try {
+        return await during();
+    } finally {
+        await added.dispose();
+    }
 };
 const askedOf = (p) => {
     const mine = p.asked.filter((x) => x.from === STORE);
@@ -228,11 +244,14 @@ await step(v, "the client plugin cannot be had (the node does not give its file)
     };
     const file = `${STORE}/client/client-plugin.wasm`;
     await v.context.route(file, answer);
-    const frame = hostFrame();
-    check(frame, "the page has no host frame of the supervisor's");
-    await frame.evaluate(() => window.localStorage.setItem("__e2e-host-frame", "in-frame"));
+    check(hostFrame(), "the page has no host frame of the supervisor's");
     try {
-        await vPage.reload();
+        // (The host in the frame for the load that is refused, and no longer: the script is gone when this is.)
+        await withHostInFrame(v.context, () => vPage.reload());
+        // (The frame's address, once the browser lists the frame: right after a load it may not yet.)
+        const inFrame = () => new URL(hostFrame()?.url() || "https://none/").search === "?host=frame";
+        for (let i = 0; i < 100 && !inFrame(); ++i) await v.page.waitForTimeout(100);
+        check(inFrame(), `the supervisor's host frame is at ${hostFrame()?.url()}`);
         const failed = vPage.locator('[data-testid="front-error"]');
         await failed.waitFor({ timeout: T });
         check(asked.length > 0, "the plugin's file was not asked for where the walk could answer");
@@ -251,7 +270,6 @@ await step(v, "the client plugin cannot be had (the node does not give its file)
         return `"${said.slice(0, 140)}"; then the store, after one press (the file was asked for ${asked.length} time(s))`;
     } finally {
         await v.context.unroute(file, answer).catch(() => undefined);
-        await hostFrame()?.evaluate(() => window.localStorage.removeItem("__e2e-host-frame")).catch(() => undefined);
     }
 });
 

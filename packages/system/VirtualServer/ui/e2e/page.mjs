@@ -89,14 +89,6 @@ await p.context.addInitScript(() => {
         const asked = e.data?.type === "CLIENT_PLUGIN_REQUEST" ? e.data.action : undefined;
         if (typeof asked === "string") window.__e2eNote?.({ asked, method: typeof e.data.method === "string" ? e.data.method : "", from: e.origin });
     });
-    // For the step that says so (`hostInFrame`): the host in the frame itself, as in a browser with no SharedWorker,
-    // so that what the host asks of the node is this page's own request, which the walk can answer in its place.
-    try {
-        if (window.top !== window && window.location.pathname === "/host.html" && window.location.hostname.startsWith("supervisor.") && window.localStorage.getItem("__e2e-host-frame") === "in-frame")
-            window.history.replaceState(null, "", "/host.html?host=frame");
-    } catch {
-        // No storage here: the frame is left as it is.
-    }
 });
 /** The page's intents: the only calls it makes. Everything else it has of the plugin is a live query's answer. */
 const INTENTS = new Set(["read_again", "reserve", "give_back", "keep_history", "fill", "set_auto_fill"]);
@@ -438,19 +430,41 @@ await step(p, "the network's figures say the block they are as of, and \"read ag
 
 /** The supervisor's host frame that carries the page's requests: Home's one (the page in Home), or the page's own. */
 const hostFrame = () => page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(`${S}://supervisor.${root}/host.html`));
-const hostInFrame = async (on) => {
-    const frame = hostFrame();
-    if (!frame) throw new Error("the page has no host frame of the supervisor's");
-    await frame.evaluate((on) => (on ? window.localStorage.setItem("__e2e-host-frame", "in-frame") : window.localStorage.removeItem("__e2e-host-frame")), on);
+/**
+ * THE HOST IN THE FRAME ITSELF, as in a browser with no SharedWorker (`host.html?host=frame`), FOR ONE STEP: what the
+ * host asks of the node is then the page's own request, which the walk can answer in its place. The document script
+ * is added for that step and taken away after it (`dispose`), and is told the mode as its ARGUMENT.
+ *
+ * IT READS NOTHING OF THE BROWSER'S STORES (gofractally/psibase#2933). The mode used to be an item of the supervisor
+ * origin's localStorage, read by a script of every document as a host-only frame's document was made. In a NEW tab
+ * headless Chromium answered that first read, about one time in three or four, with an EMPTY localStorage, and the
+ * document kept it: the frame said nobody was signed in, and its requests went out with no token.
+ */
+const hostInTheFrame = (mode) => {
+    if (mode === "in-frame" && window.top !== window && window.location.pathname === "/host.html" && window.location.hostname.startsWith("supervisor.")) window.history.replaceState(null, "", "/host.html?host=frame");
 };
-// NOT WALKED IN HOME, AND SAID SO. In Home the page's plugin is loaded by Home's one supervisor host, in a shared
-// worker, whose requests a walk cannot answer; and the way round it used here (the host run in the frame itself,
-// `host.html?host=frame`) CRASHES HOME'S TAB in this Chromium as soon as Home is loaded again with it (seen twice
-// in this walk and twice in a probe without the refused file, 2026-12-20: "Page crashed" some 400 ms after the
-// reload). That is the supervisor's and Home's to look at. What the page does with a plugin that cannot be had is
-// held by the page's own unit tests; this step is walked where the page is the tab's own document.
+const withHostInFrame = async (context, during) => {
+    const added = await context.addInitScript(hostInTheFrame, "in-frame");
+    // (A Playwright that hands back nothing to take the script away by would leave the host in the frame for the
+    // rest of the walk: said here.)
+    if (typeof added?.dispose !== "function") throw new Error("this Playwright cannot take a document script away again (addInitScript handed back nothing to dispose of)");
+    try {
+        return await during();
+    } finally {
+        await added.dispose();
+    }
+};
 const refusedFile = "the client plugin cannot be had (the node does not give its file): the page says why and offers Try again, not \"Reading\" for ever; once the node gives the file, one press shows the page";
-if (resources(p.page).where() === "home") console.log(`NOT WALKED ${refusedFile} — in Home the host that loads the plugin is Home's, in a shared worker; run in the frame instead, Home's tab crashes`);
+// NOT WALKED IN HOME, AND SAID SO. In Home the page's plugin is loaded by Home's one supervisor host, in a shared
+// worker, whose requests a walk cannot answer; and with the host run in the frame instead, HOME'S TAB CRASHES in this
+// Chromium (159.0.8154.6, headless) on that very load. Seen again on 2026-12-21 with the document script scoped to
+// the one reload and disposed after it (so it is not a script left in force for later steps): the tab is loaded
+// again, Home's frame of `supervisor.<network>/host.html` is made some 30 ms later, and about 300 ms after the
+// reload was asked the tab is gone ("page.reload: Page crashed"), with no console line and no page error before it;
+// the same with no file refused. That is the supervisor's and Home's to look at (gofractally/psibase#2933 has the
+// lines). What the page does with a plugin that cannot be had is held by the page's own unit test
+// (src/live-page.test.tsx); this step is walked where the page is the tab's own document.
+if (resources(p.page).where() === "home") console.log(`NOT WALKED ${refusedFile} — in Home the host that loads the plugin is Home's, in a shared worker; run in the frame instead, Home's tab crashes on that load`);
 else await step(p, refusedFile, async () => {
     let refuse = true;
     const asked = [];
@@ -460,9 +474,14 @@ else await step(p, refusedFile, async () => {
     };
     const file = `${S}://vserver.${root}/client/client-plugin.wasm`;
     await p.context.route(file, answer);
-    await hostInFrame(true);
+    check(hostFrame(), "the page has no host frame of the supervisor's");
     try {
-        await page.reload();
+        // (The host in the frame for the load that is refused, and no longer: the script is gone when this is.)
+        await withHostInFrame(p.context, () => page.reload());
+        // (The frame's address, once the browser lists the frame: right after a load it may not yet.)
+        const inFrame = () => new URL(hostFrame()?.url() || "https://none/").search === "?host=frame";
+        for (let i = 0; i < 100 && !inFrame(); ++i) await p.page.waitForTimeout(100);
+        check(inFrame(), `the supervisor's host frame is at ${hostFrame()?.url()}`);
         const failed = at("page-failed");
         await failed.waitFor({ timeout: T });
         check(asked.length > 0, "the plugin's file was not asked for where the walk could answer");
@@ -480,7 +499,7 @@ else await step(p, refusedFile, async () => {
         return `"${words.slice(0, 140)}"; then the page, after one press (the file was asked for ${asked.length} time(s))`;
     } finally {
         await p.context.unroute(file, answer).catch(() => undefined);
-        await hostInFrame(false).catch(() => undefined);
+        // (Loaded again with no document script of the walk's: the host is where the browser puts it.)
         await page.reload();
         await at("tiles").waitFor({ timeout: T }).catch(() => undefined);
     }
