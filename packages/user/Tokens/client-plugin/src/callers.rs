@@ -193,6 +193,7 @@ pub const CALLERS: &[(&str, Caller)] = &[
     ("request_permission", OtherApp),
     // An action of the wallet's in the asking app's transaction.
     ("request_payment", OtherApp),
+    ("request_payments", OtherApp),
     ("to_units", Anyone),
     ("to_decimal", Anyone),
     ("accept_into", OtherApp),
@@ -206,6 +207,12 @@ pub const CALLERS: &[(&str, Caller)] = &[
     // What the asking app holds for the account in one token: the node
     // is asked for the sender's rows alone.
     ("held_by_app", OwnData),
+    // ---- the person's own list, on this device ----
+    ("name_token", OwnView),
+    ("move_token", OwnView),
+    ("move_issuer", OwnView),
+    ("group_by_issuer", OwnView),
+    ("fold_issuer", OwnView),
 ];
 
 /// The class of a method; none: it has none, and is not answered.

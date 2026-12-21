@@ -7,7 +7,10 @@
 //!   configuration), pending from the current block.
 //! - `transact::setVerify(service, code)`: `service` becomes a verify
 //!   service with this code.
-//! - The start of a block is passed over.
+//! - The start of a block is passed over. Built with the feature `marked`
+//!   (`MockTransactMarked.wasm`), it emits one UI event that names
+//!   `alice` and carries the notify mark, so that every block has a
+//!   marked event (gofractally/psibase#2856).
 #![allow(non_snake_case)]
 
 use psibase::native::{abort_message, kv_get, kv_put, KvHandle};
@@ -92,6 +95,8 @@ pub unsafe extern "C" fn processTransaction(args: *mut u8, args_len: u32) {
             && action.service == TRANSACTION_SERVICE
             && action.method == MethodNumber::from("startBlock")
         {
+            #[cfg(feature = "marked")]
+            psibase::emit_ui_event_notify(1, &[psibase::account!("alice")], b"block", 0);
             continue;
         }
         if action.service == TRANSACTION_SERVICE && action.method == MethodNumber::from("setVerify")

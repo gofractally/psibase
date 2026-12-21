@@ -1749,10 +1749,10 @@ fn an_app_asks_for_the_users_acceptance_of_a_token_and_the_user_decides_once() {
             asked.user.as_str(),
             asked.what.as_str(),
             asked.token,
-            asked.amount.as_str(),
+            asked.payments.len(),
             asked.back.clone()
         ),
-        ("shop", "shop", "alice", api::what::ACCEPT, 1, "", None)
+        ("shop", "shop", "alice", api::what::ACCEPT, 1, 0, None)
     );
     // Asked again while it waits: the same request.
     let (again, out) = asks_to_accept(&mut store, "shop", NOT_HELD);

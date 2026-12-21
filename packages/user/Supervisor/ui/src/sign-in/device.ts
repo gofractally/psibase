@@ -4,8 +4,10 @@
 // What is kept here is public: account names and the sequence values their
 // keys were derived with. The active private keys are in the vault's key
 // store; owner keys are nowhere.
+import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { takeUpArrivals } from "../arrived-list";
 import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
+import { forgetSignedOut } from "../left-list";
 import { markSigned } from "../signed-mark";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
@@ -177,12 +179,29 @@ export const withSignedOut = (device: DeviceAccounts, name: string, out: boolean
     }),
 });
 
-/** `name` signed out of the dock (true), or was logged in to again with its passkey (false). Nothing if it is not on this browser. */
+/**
+ * Whether two texts name ONE ACCOUNT, by its number: a name that is stored hashed is written two ways (its spelling,
+ * and the text of its number), and what was noted of an account elsewhere may be in the other one than this
+ * browser's record. What names no account (the empty name of an app that was left) is nobody, and equals nothing.
+ */
+export const sameAccount = (a: unknown, b: unknown): boolean => {
+    if (typeof a !== "string" || typeof b !== "string") return false;
+    const number = accountNumberFromString(a);
+    return number !== 0n && number === accountNumberFromString(b);
+};
+
+/**
+ * `name` signed out of the dock (true), or was logged in to again with its passkey (false). The record's part: nothing
+ * if the account is not on this browser. AND LOGGED IN TO AGAIN, IT IS NO LONGER NOTED AS SIGNED OUT, whatever the
+ * record said of it (a page that was open before the sign-out, kept apart from the frame that did it, never took
+ * the note up and has no mark to remove): ../left-list.ts `forgetSignedOut` says what an older note would do.
+ */
 export const markSignedOut = (name: string, out: boolean) => {
+    if (!out) forgetSignedOut(name);
     const device = loadDevice();
-    const entry = device.accounts.find((a) => a.name === name);
+    const entry = device.accounts.find((a) => sameAccount(a.name, name));
     if (!entry || !!entry.signedOut === out) return;
-    saveDevice(withSignedOut(device, name, out));
+    saveDevice(withSignedOut(device, entry.name, out));
 };
 
 /** Whether this browser's record marks `name` as signed out of the dock: its passkey is the way back. False where it is not listed. */
@@ -337,7 +356,8 @@ export const accountFor = (app: string): string | undefined => {
  */
 export const appsEnteredAs = (account: string): string[] => {
     const apps = loadDevice().apps ?? {};
-    return account ? Object.keys(apps).filter((app) => apps[app] === account) : [];
+    // (By the account's number, `sameAccount`: the note may spell it the other way than the record does.)
+    return Object.keys(apps).filter((app) => sameAccount(apps[app], account));
 };
 
 export const rememberChoice = (app: string, account: string | undefined) => {

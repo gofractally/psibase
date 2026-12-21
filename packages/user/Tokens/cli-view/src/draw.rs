@@ -605,10 +605,15 @@ fn permissions(frame: &mut Frame, area: Rect, w: &Wallet) {
                     says![
                         "  ",
                         name(&ask.origin),
+                        // (A list of payments: its first line, and how many follow.)
                         format!(
-                            " asks to move {} {}   (r: decide)",
+                            " asks to move {} {}{}   (r: decide)",
                             ask.amount.clone().unwrap_or_default(),
-                            ask.token
+                            ask.token,
+                            match ask.more {
+                                Some(more) if more > 0 => format!(" and {more} more"),
+                                _ => String::new(),
+                            }
                         )
                     ]
                 }
@@ -687,31 +692,64 @@ fn asking(frame: &mut Frame, area: Rect, approval: &crate::Approval, w: &Wallet)
     match ask.what.as_str() {
         api::what::PAYMENT => {
             let me = ask.user.as_str();
+            let several = ask.payments.len() > 1;
             lines.push(Line::from(vec![
                 name(asker),
                 Span::styled(" asks the wallet to move your tokens", HEAD),
             ]));
-            lines.push(Line::from(""));
-            lines.push(says!["  Pay     ", key(format!("{} {token}", ask.amount))]);
-            let mut from = vec![Span::raw("  From    ")];
-            if ask.from.is_own() && api::same_account(&ask.from.trustee, &me) {
-                from.extend([Span::raw("your balance ("), name(me), Span::raw(")")]);
+            // EVERY LINE of the request, in the order it will happen: one
+            // decision is for all of them.
+            for (n, pay) in ask.payments.iter().enumerate() {
+                let token = approval.tokens.get(n).map_or("", String::as_str);
+                lines.push(Line::from(""));
+                if several {
+                    lines.push(Line::styled(
+                        format!("  Payment {} of {}", n + 1, ask.payments.len()),
+                        HEAD,
+                    ));
+                }
+                lines.push(says!["  Pay     ", key(format!("{} {token}", pay.amount))]);
+                let mut from = vec![Span::raw("  From    ")];
+                if pay.from.is_own() && api::same_account(&pay.from.trustee, &me) {
+                    from.extend([Span::raw("your balance ("), name(me), Span::raw(")")]);
+                } else {
+                    from.extend(place(&pay.from));
+                }
+                lines.push(Line::from(from));
+                let mut to = vec![Span::raw("  To      ")];
+                to.extend(place(&pay.to));
+                lines.push(Line::from(to));
+                if !pay.memo.is_empty() {
+                    // As it was written: not a place where a name is marked.
+                    lines.push(Line::from(format!("  Memo    {}", pay.memo)));
+                }
+                if pay.accepts {
+                    lines.push(Line::styled(
+                        format!("  You have not accepted {token}: approving also accepts it (you agree to its issuer's terms)."),
+                        Style::new().fg(Color::Yellow),
+                    ));
+                }
+                if pay.short {
+                    lines.push(Line::styled(
+                        "  You do not have enough for this payment.",
+                        Style::new().fg(Color::LightRed),
+                    ));
+                }
+            }
+            if several {
+                lines.push(Line::from(""));
+                lines.push(says![
+                    "  They are steps of one transaction ",
+                    name(asker),
+                    " is building: all of it happens, or none."
+                ]);
             } else {
-                from.extend(place(&ask.from));
+                lines.push(says![
+                    "  It is one step of a transaction ",
+                    name(asker),
+                    " is building: all of it happens, or none."
+                ]);
             }
-            lines.push(Line::from(from));
-            let mut to = vec![Span::raw("  To      ")];
-            to.extend(place(&ask.to));
-            lines.push(Line::from(to));
-            if !ask.memo.is_empty() {
-                // As it was written: not a place where a name is marked.
-                lines.push(Line::from(format!("  Memo    {}", ask.memo)));
-            }
-            lines.push(says![
-                "  It is one step of a transaction ",
-                name(asker),
-                " is building: all of it happens, or none."
-            ]);
             lines.extend(via);
             if let Some(limits) = &ask.standing {
                 lines.push(says![
@@ -739,10 +777,27 @@ fn asking(frame: &mut Frame, area: Rect, approval: &crate::Approval, w: &Wallet)
                 ]));
             }
             lines.push(Line::from(""));
+            // (One line: its amount, in its token; the same token the
+            // limits of "and in future" are in.)
+            let amount = ask.payments.first().map_or("", |pay| pay.amount.as_str());
             match &approval.limits {
+                None if ask.payments.iter().any(|pay| pay.short) => {
+                    lines.push(Line::from(
+                        "  It cannot be approved: you do not have enough for it. You can decline it.",
+                    ));
+                }
+                None if several => {
+                    lines.push(says![
+                        key(format!(
+                            "  a   Approve all {} payments for ",
+                            ask.payments.len()
+                        )),
+                        name(asker)
+                    ]);
+                }
                 None => {
                     lines.push(says![
-                        key(format!("  a   Approve {} {token} for ", ask.amount)),
+                        key(format!("  a   Approve {amount} {token} for ")),
                         name(asker)
                     ]);
                     lines.push(says![
@@ -777,8 +832,7 @@ fn asking(frame: &mut Frame, area: Rect, approval: &crate::Approval, w: &Wallet)
                     lines.push(Line::from("  The wallet counts what is paid and refuses what is over. You take it back in Permissions."));
                     lines.push(says![
                         key(format!(
-                            "  Enter   Approve {} {token} and these limits for ",
-                            ask.amount
+                            "  Enter   Approve {amount} {token} and these limits for "
                         )),
                         name(asker)
                     ]);

@@ -514,6 +514,19 @@ fn an_app_asks_for_its_own_page_and_not_on_a_chain_another_app_began() {
         ("acceptance", psio::to_pssz(&(1u32,))),
         ("issued_by_user", psio::to_pssz(&(page(),))),
         ("request_payment", payment("carol")),
+        (
+            "request_payments",
+            psio::to_pssz(&(
+                9u64,
+                vec![api::Payment {
+                    token: 1,
+                    amount: "1.5".to_string(),
+                    to: api::Address::own("carol"),
+                    ..api::Payment::default()
+                }],
+                String::new(),
+            )),
+        ),
         ("accept_into", psio::to_pssz(&(9u64, 7u32, String::new()))),
         (
             "request_permission",
@@ -1035,6 +1048,7 @@ const FOR_OTHER_APPS: &[&str] = &[
     "give_up",
     "request_permission",
     "request_payment",
+    "request_payments",
     "accept_into",
     "refuel",
 ];
