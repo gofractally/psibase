@@ -3741,7 +3741,31 @@ impl ForkDb {
             self.set_subtree(&id, "commitIndex")?;
         }
         self.commit_index = new_commit_index;
+        if result {
+            self.ui_events_committed();
+        }
         Ok(result)
+    }
+
+    /// Rust only (the C++ node has no outlet for marked events,
+    /// gofractally/psibase#2857): the hub is told where the commit point
+    /// is, with that block's id. The marked UI events of the blocks up to
+    /// it leave the node from then on (`ui_events.rs`, "The outbox"). With
+    /// the hand-off off this is one load.
+    fn ui_events_committed(&self) {
+        let hub = self.system_context.ui_events.borrow();
+        let Some(hub) = hub.as_ref() else {
+            return;
+        };
+        if !hub.marked_outlet_on() {
+            return;
+        }
+        // (An id that is not known is not said: the outbox would take it
+        // for another block's.)
+        match self.get_block_id(self.commit_index) {
+            Ok(id) if id != Checksum256::default() => hub.committed(self.commit_index, id),
+            _ => {}
+        }
     }
 
     /// What names the state delta of the block `id`, for the checksum of
