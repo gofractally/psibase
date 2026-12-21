@@ -16,10 +16,10 @@ pub const INVITE_SERVICE: AccountNumber = psibase::account!("invite");
 /// `invite_favor`'s amount is in this unit's smallest steps, as every
 /// amount is: `PSI` has the token's own 4 places, so 200 PSI is
 /// 2,000,000. This service scales nothing: what it is given is what it
-/// records. (The invite service still passes the token's amount scaled up
-/// to 8 places, its `favorDecimals`, and until it passes the token's own
-/// an invite's favor is recorded 10,000 times too large. That is the
-/// invite service's to change, and nothing here makes up for it.)
+/// records. (The scaling is the invite service's: its `favorDecimals` is
+/// the places of this unit, so it passes a token of 4 places as it is,
+/// scales one of fewer places up to them exactly, and makes no gift invite
+/// in a token of more.)
 pub const INVITE_UNIT: Unit = favor_core::PSI;
 
 pub fn pair_key(
