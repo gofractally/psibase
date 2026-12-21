@@ -22,6 +22,7 @@ use ex_client_api::live::{
     ParsedPrice, PoolEntry, Price as LivePrice, Quote, Ratio as LiveRatio, Refusal, BUY, SELL,
 };
 use ex_client_api::refusal as said;
+use ex_model::cover::{forced_cover, ForcedCover};
 use ex_model::ledger::{flags, terms, Row, Token};
 use ex_model::margin::{self, Position};
 use ex_model::math::{self, ASK, BID};
@@ -417,6 +418,17 @@ fn owed_in(model: &Model, id: u32, pool: (u64, u64, u128)) -> Option<Owed> {
     })
 }
 
+/// THE FORCED-COVER PRICE of what `ME` owes in a model's market, at chain
+/// time `time`: the model's ONE function (`cover::forced_cover`) on what
+/// the model itself gathers of its rows for it (`Model::line_of`: the
+/// group's collateral a unit, the token's whole debt row, the market's
+/// kept product, fee and parameters, the slow average). Nothing is worked
+/// out here. None: nothing is owed, or no price brings a cover.
+fn cover_line(model: &Model, id: u32, time: u32) -> Option<ForcedCover> {
+    let (_, of) = model.line_of(ME, id)?;
+    forced_cover(&of, time, Faults::NONE)
+}
+
 fn held_in(model: &Model, m: &MarketP) -> Pair {
     let row = Address::margin(ME, m.id);
     Pair {
@@ -432,12 +444,14 @@ pub fn owes(open: &Open, me: &Me) -> Result<Option<Owes>, String> {
         return Ok(None);
     };
     let m = &open.market;
+    let stands = model(open, me);
     let (Some(d), Some(o)) = (
         open.two.debts.get(&p.token),
-        owed_in(&model(open, me), m.id, (m.x, m.y, m.k)),
+        owed_in(&stands, m.id, (m.x, m.y, m.k)),
     ) else {
         return Err("the exchange's answer has no debt of the token owed".into());
     };
+    let line = cover_line(&stands, m.id, as_of(open));
     let (quote, base) = if p.token == m.base {
         (p.cost, p.principal)
     } else {
@@ -450,9 +464,9 @@ pub fn owes(open: &Open, me: &Me) -> Result<Option<Owes>, String> {
         collateral: o.collateral,
         rate_ppm: rate_ppm(d.rate),
         interest_day: o.interest_day,
-        at: None,
-        in_a_day: None,
-        due_at: None,
+        at: line.map(|l| pair(l.at)),
+        in_a_day: line.map(|l| pair(l.in_a_day)),
+        due_at: line.and_then(|l| l.due_at),
         holds: o.holds,
         borrowed: p.principal,
         cost: p.cost,
@@ -688,6 +702,7 @@ pub fn quote(
             if me.is_some() {
                 let lent = done.more.lent.unwrap_or_default();
                 let owed = owed_in(&after, id, (m.x, m.y, m.k));
+                let line = cover_line(&after, id, now);
                 out.margin = Some(MarginQuote {
                     uses: out.at_most.saturating_sub(lent.borrowed),
                     // THE LOAN IS MADE AT THE POSTING, for what trades and for what rests.
@@ -700,8 +715,8 @@ pub fn quote(
                     collateral_after: owed.as_ref().map_or(0, |o| o.collateral),
                     interest_day_after: owed.as_ref().map_or(0, |o| o.interest_day),
                     holds_after: owed.as_ref().is_none_or(|o| o.holds),
-                    at_after: None,
-                    in_a_day_after: None,
+                    at_after: line.map(|l| pair(l.at)),
+                    in_a_day_after: line.map(|l| pair(l.in_a_day)),
                     level_after: owed.as_ref().map(|o| o.level),
                 });
             }

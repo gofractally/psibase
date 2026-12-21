@@ -1550,13 +1550,11 @@ now and the forced-cover price. How the service files a loan is in
   2,000,000; a second later the chain's cancel paid back 1,999,999.
   The tests compare with the chain at the picture's own time, where
   the figures are equal to the atom.
-- FILLED LATER BY A READ OF THE SERVICE, null today and worked out
-  nowhere: `Owes.at`, `inADay`, `dueAt` (the forced-cover price, the
-  same a day on, the time interest alone brings it: part 3's
-  `coverLine(account, market)`); `MarginQuote.atAfter`, `inADayAfter`
-  (part 3's `coverLineAfter(account, market, the action)`). Event 10
-  gains one trailing `ratio` with part 3; until then `holds` after a
-  forced cover is as the dry run's default has it.
+- THE FORCED-COVER PRICE (`Owes.at`, `inADay`, `dueAt`;
+  `MarginQuote.atAfter`, `inADayAfter`): the model's ONE function
+  (`cover::forced_cover`) asked of the dry run, with no arithmetic of
+  the plugin's and no read of the service. Section 22 says what it is
+  a price of, what the picture holds for it, and its limits.
 - WHO ELSE IS FILED WITH THE PERSON IS NOT PICTURED, so the dry run
   files the loan on a risk group of its own. Two refusals are therefore
   not foreseen rightly, and the same read of the service is what can
@@ -1638,29 +1636,35 @@ READS (GraphQL, as today's):
    `sample` (signed 64 bits), `variance` (unsigned 128), `sum` (signed
    128): each as DECIMAL TEXT. Null: the market has no stage 2 row.
 4. `market.params { ... }`: every name of the model's
-   `MarginParams::fields`, each an Int, all 23 or the read fails:
+   `MarginParams::fields`, each an Int, all 25 or the read fails:
    `speedPpm slowWindow exitRatePpm exitDay exitGapCap
    exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm
    maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow
    ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm
-   rateCeilingPpm rateInitialPpm rateCatchupMax`. Null: none.
+   rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow`
+   (the last two are part 3's, section 22). Null: none.
 5. `market.debts { token sd shares rate rateTime time earned residual
    steps }`: a list, one row for each token of the market that has a
    debt row. `sd`, `shares`, `rate`, `earned`, `residual` (unsigned
    128) as decimal text; `rateTime`, `time`, `steps` Ints.
 6. `me(user) { margin(first: 100) { edges { node { market token units
-   step principal cost } } pageInfo { hasNextPage endCursor } } }`: ONE
-   ROW FOR EACH MARKET IN WHICH THE PERSON OWES, and no row for a
-   margin account that only holds funds (balances are the wallet's to
+   step principal cost ratio } } pageInfo { hasNextPage endCursor } }
+   }`: ONE ROW FOR EACH MARKET IN WHICH THE PERSON OWES, and no row for
+   a margin account that only holds funds (balances are the wallet's to
    say). `units` (unsigned 128) as decimal text; `step` a signed Int;
-   `principal`, `cost` in atoms. Answered to the person alone. The
-   plugin holds the first 100 and asks for no further page.
+   `principal`, `cost` in atoms; `ratio` (part 3; unsigned 256) as
+   DECIMAL TEXT: the collateral a unit that a forced cover in part
+   wrote on the group the loan is filed with, `"0"` where none wrote
+   one (the model's `MarginBook::steps[..].ratio`). Answered to the
+   person alone. The plugin holds the first 100 and asks for no
+   further page.
 7. An order's `mode` (`me { orders { ... node { mode } } }`): SPOT or
    MARGIN; any other word fails the read. Its `kind` stays the kind as
    placed, whatever number the row keeps for a margin order.
 
-EVENTS (pssz, by number; in the fixed order of one action: 0, 16, 8,
-12, 1, 9, 11, 2, 4, 3, 10, 14, 5, 6, 17). Each carries its row WHOLE,
+EVENTS (pssz, by number; in the fixed order of one action, part 3's:
+0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 3, 15, 10, 14, 5, 6, 17). Each
+carries its row WHOLE,
 and is sent in the block of EVERY change to that row, a change made by
 the clock's step (interest charged) too: the plugin never re-reads to
 catch up, so a row changed without its event is shown stale.
@@ -1670,14 +1674,21 @@ catch up, so a row changed without its event is shown stale.
    the time every figure of the market is said "as of".
 9. `{ market: u32, base: u64, quote: u64 }`: the two surcharge pots.
 10. `{ account, market: u32, held: [u64; 2], token: u32, units: u128,
-    step: i32, principal: u64, cost: u64 }`: TO ITS ACCOUNT ALONE,
-    after every action that changed the margin account or the loan.
-    `held`: the account's two balances, base then quote. `units` 0:
-    nothing is owed any more. (Part 3 adds one trailing field.)
+    step: i32, principal: u64, cost: u64, ratio: 256 bits }`: TO ITS
+    ACCOUNT ALONE, after every action that changed the margin account
+    or the loan: ANOTHER PERSON'S action too, where it made a forced
+    cover of this account (part 3 sends it to every covered account,
+    then to the sender). `held`: the account's two balances, base then
+    quote. `units` 0: nothing is owed any more. `ratio` (part 3, the
+    last field): what read 6's `ratio` says, 0 where no cover wrote
+    one; PACKED AS psio's `Uint256` (four u64 limbs, the least first),
+    as the stage-2 service packs its exit queue's 256-bit figures. The
+    model declares the figure and not its packed form: this is the
+    form the plugin reads, accepted by the coordinator (20 Dec).
 11. `{ market: u32, token: u32, sd: u128, shares: u128, rate: u128,
     rate_time: u32, time: u32, earned: u128, residual: u128,
     steps: u32 }`: a token's debt row. To everybody.
-16. `{ market: u32, params: { the 23 of read 4, each u32, in that
+16. `{ market: u32, params: { the 25 of read 4, each u32, in that
     order } }`.
 17. `{ open: u32, built: u32 }`.
 
@@ -1697,8 +1708,10 @@ one of the model's texts, so the service must refuse in these words:
 `owes the other token`; `borrow too small`; `too many steps`; `under
 the opening margin`; `collateral in use`; `over the debt limit`; `step
 full`; `under the maintenance margin`; `pool is lent out`; `not on the
-grid at this distance from the average`; and part 2's `a cover is due
-and part 3 is not built`. Before a press the plugin says the FIRST
+grid at this distance from the average`. (Part 2's `a cover is due
+and part 3 is not built` is gone from the model with part 3, and its
+kind COVER_DUE from the plugin: section 22.) Before a press the plugin
+says the FIRST
 test that fails by running the model's own action, so the service's
 tests must come in the model's order.
 
@@ -1765,8 +1778,11 @@ must compare at the same time, or allow that atom.
   the plugin does not ask. The surcharge pots it answers under the
   vector's name and in the vector's form (`surchargePot`, decimal
   text; it answered `surcharge`, numbers, before).
-- NOT REPRODUCED: events 12 and 14; part 3 (forced covers: 7, 13, 15,
-  `coverLine`).
+- PART 3 (section 22): it plays forced covers as the model makes them,
+  packs events 7, 13 and 15 from the model's own, says `ratio` on
+  event 10 and on `me.margin`'s rows, and answers `market.chase`.
+- NOT REPRODUCED: events 12 and 14; the reads `coverLine` and
+  `coverLineAfter` (the plugin asks neither).
 
 ### 18.6 History
 
@@ -1935,8 +1951,8 @@ file compared back after each.
   exchange balance and the margin account
   (`the_wallets_answer_is_read_by_the_query_prepared_against_the_wallets_own_schema`:
   margin rows not read; a margin row read as the exchange balance).
-- NOT TESTED: the refusals POOL_LENT_OUT, RISK_GROUPS_IN_USE,
-  RISK_GROUP_FULL and COVER_DUE (no play reaches them; their kinds are
+- NOT TESTED: the refusals POOL_LENT_OUT, RISK_GROUPS_IN_USE and
+  RISK_GROUP_FULL (no play reaches them; their kinds are
   found from the text like the others); a figure against a press that
   lands a block later (the one-atom fact is met, not held); `positions`
   of more than one market; the 101st market in which a person owes;
@@ -2117,13 +2133,18 @@ figures alone, in the page's words (`ui`'s `components/margin.tsx`).
   none: a dash); `Margin level` the level in times, two places, cut
   and never rounded up (`1.27x`), and beside it, where the level is
   under what a loan must have, `Under 1.25x` (the market's figure).
-  The plugin's largest figure is said `over 4,294x`. Nothing owed:
+  The plugin's largest figure is said `over 4,294x`. `Liq. price`
+  (the page's word for the forced-cover price, since part 3): the
+  price as the plugin says it (`Owes.at`), in the market's own places
+  with `≈` before it, and behind it the same a day on (`inADay`):
+  `≈ 143.15   ≈ 143.17 in a day`. Where the plugin says no price, no
+  such line. Nothing owed:
   `Nothing borrowed` and the collateral. Nobody signed in: `Sign in`.
   No answer yet, or no row in it (the wallet has not said the
   account's balances): `…`, never an empty account.
-- NOT SHOWN, AND WHY. THE FORCED-COVER PRICE: the plugin says none
-  until part 3 (`Owes.at` is null), nothing here works one out, and no
-  line of it is drawn or selected; it comes with part 3. How the
+- NOT SHOWN, AND WHY. The time interest alone brings a cover
+  (`Owes.dueAt`): the page draws none, so the terminal has no words
+  for it. How the
   exchange files a loan (`Owes.details`): never. The rate a year, the
   entry price, what the account's orders hold: not asked for by the
   order, the page has them.
@@ -2132,7 +2153,8 @@ figures alone, in the page's words (`ui`'s `components/margin.tsx`).
   places spot orders only. Neither was ordered.
 - THE QUERY (`queries::position`, prepared against the published
   schema): `positions(market) { market held owes { token amount
-  interestDay level holds } }` and `marginMarket(market) {
+  interestDay level holds at { base quote } inADay { base quote } } }`
+  and `marginMarket(market) {
   openMarginPpm }`, open while the screen is shown and withdrawn when
   it is left; with nobody signed in it is not opened. COST: the
   plugin answers it from the open market's picture and the wallet's
@@ -2179,7 +2201,17 @@ figures alone, in the page's words (`ui`'s `components/margin.tsx`).
   and its hint not naming the key; the account's hint not saying the
   way back; another person keeping the account of the one before. And
   each of the seven words changed.
-- NOT TESTED: an account whose `positions` field fails outright (it is
+  THE FORCED-COVER PRICE'S LINE (part 3) is held in the first two of
+  those tests (a loan of the base and one of the quote, and the loan
+  nearly paid back, whose price is in the millions), against what the
+  plugin says at the same moment. Red under each of 8 faults in the
+  terminal's model: the price read upside down; the price and the
+  price a day on each shown as the other; no `≈`; the day on not
+  said; the price said in the base's places; no line at all; no line
+  where the level is over the largest figure.
+- NOT TESTED: a loan of which the plugin says NO price (no play
+  reaches one: section 22), so the screen without the line beside a
+  loan is not seen; an account whose `positions` field fails outright (it is
   read as no row); a level between 1,000x and the largest figure on
   the screen itself (the words alone are tested there). NOT RUN: the
   screen in a real terminal host (`module.rs` draws what the model
@@ -2287,3 +2319,161 @@ plugin's, which holds the book and the rules; a page makes none.
   RISK_GROUP_FULL, POOL_LENT_OUT: no play reaches them with a small
   amount; the code is the same for all six); a post-only order; a
   limit order that crosses the book; the `nothing done` case above.
+
+## 22. Margin part 3 under the plugin, and the forced-cover price (2026-12-20)
+
+Ordered by the coordinator (20 Dec). The plugin's branch took the
+model's part 3 (forced covers) by a merge of the covers tip, and says
+the forced-cover price from the model's one function.
+
+### 22.1 What standing on part 3 needed
+
+The merge met no conflict. To build and pass on the model of part 3:
+
+- THE PARAMETERS are 25: `coverMin` and `chaseWindow` are read (read
+  4) and unpacked (event 16) after the 23, into `MarginParams.cover`.
+- EVENT 10 has a trailing `ratio` and read 6 a `ratio` (18.4, 6 and
+  10). The picture keeps it by market (`Mine.ratio`; no row: none
+  written), drops it with the loan, and the dry run files the person's
+  loan with it. `agrees` (the fold against a reload) compares it.
+- DROPPED, with no second way left: the refusal text `a cover is due
+  and part 3 is not built` is gone from the model, so `refusal::COVER_DUE`
+  (the api's constant and the kind a page was given) is gone from the
+  plugin. A page that named the kind names nothing now; no refusal of
+  part 3 is a person's to meet for a cover (the model's `cover::text`).
+- THE ORDER OF ONE ACTION'S EVENTS is part 3's (18.4). The plugin
+  folds by number and never by place, so nothing changed for it.
+- THE MOCK packs what the model sends: events 7 (`{ market, token,
+  top: i64, low: i64, since }`, to everybody), 13 (`{ market, token,
+  cause: u8, time, bought, sold, fee, charge, from_pool, crossed,
+  part_ppm: u32, accounts: u32 }`, to everybody) and 15 (`{ account,
+  market, token, sold, repaid, charge }`, to its account alone); and
+  answers `market.chase` from the model's `cover::chase_rows`. THE
+  PLUGIN DOES NOT READ 7, 13 OR 15 at this point (22.4).
+
+### 22.2 The forced-cover price: what it is, in a trader's words
+
+`Owes.at` is the price at which the exchange would sell a first part
+of the collateral to pay the loan down, said as the two reserves of a
+pool standing at that price (a page divides quote by base).
+`Owes.inADay` is the same a day on, should nothing else change.
+`Owes.dueAt` is the chain time at which interest alone brings it, the
+price standing still: the time of the picture where a cover is due
+already; null where interest never brings it. `MarginQuote.atAfter`
+and `inADayAfter` are the same two figures of the market as the order
+would leave it. Null: nothing is owed (after the order), or no price
+brings a cover.
+
+IT IS AN APPROXIMATE FIGURE, and a page draws it with "≈":
+
+- it is a price of the market's SLOW AVERAGE (ten minutes by default,
+  `slowWindow`), not of the last trade: a trade through that price
+  brings no cover until the average follows;
+- it MOVES WHEN OTHERS BORROW OR PAY BACK the same token in the same
+  market, with nothing of the person's own changing: the rule tests
+  the pool as it would stand had ALL that is owed of the token been
+  bought back from it;
+- a forced cover in part of the group the loan is filed with writes it
+  anew;
+- the day on and the due time hold today's stored interest rate still,
+  and the rate moves: the day-on figure holds only if nobody touches
+  the market in the day, no cover falls due, nobody else borrows or
+  pays back the token and no trade moves the pool;
+- it is as of `asOf` (18.2): nothing reads a clock.
+
+### 22.3 Where it comes from, and what the picture holds for it
+
+`preview::cover_line`: `Model::line_of("me", market)` of the dry run's
+model, then `cover::forced_cover(of, time, no faults)`. For a position
+the dry run is the picture as it stands and `time` is `asOf`; for an
+order's quote the order is run on the dry run first (as its other
+figures are) and the same is asked of what it leaves, at the same
+time. The plugin adds, divides and compares nothing.
+
+What the function reads, and where the picture has each from:
+
+| The function's | The picture's | Kept live by |
+|---|---|---|
+| the token owed, the group's number | read 6 | event 10 |
+| the group's written figure, else the ladder's of its number | read 6's `ratio`, else `margin::rung` | event 10's `ratio` |
+| the token's debt row (all that is owed, all units, the rate, its time) | read 5 | event 11 |
+| the market's kept product and fee | the market's row | the pool's event |
+| the position parameters | read 4 | event 16 |
+| the reserve at the slow average (for the due time) | read 3's `slow` | event 8 |
+
+Only `ratio` was missing before part 3. Nothing else was added to the
+reads; no event is folded that was not.
+
+- COST: one dry-run model built from the picture (as every figure of
+  the position is), and the function's own searches: 64 halvings for
+  each of the two prices and at most 32 for the due time, each one
+  run of the rule's test. No read, no scan, nothing kept.
+- `dueAt` IS THE FUNCTION'S OWN ANSWER. The service's read `coverLine`
+  cuts a time more than a year off to 0; the plugin does not ask that
+  read and cuts nothing: a time decades off is said as it is.
+- LIMITS. Who else is filed with the person is not pictured (18.2):
+  the price needs only the group's figure, which event 10 gives, so it
+  is right all the same. A cover of the person's group made by another
+  person's action reaches the picture by event 10 sent to the covered
+  account (tested on the mock, 22.5).
+
+### 22.4 The forced cover itself: what the picture has of it now
+
+After a forced cover the picture says what the person owes and holds
+as the chain has them, and the price anew (event 10 with its `ratio`,
+event 11, the wallet's balances): tested. NOT YET: the history's line
+of the cover (event 15: what was sold, what was paid back, the charge)
+and the no-chase row (event 7, `market.chase`) in a quote of a trade
+back. Until then a quote made inside the no-chase window of a cover
+is as the dry run has it without that row.
+
+### 22.5 Tests
+
+`client-plugin/tests/margin.rs`, on the mock playing the model:
+
+- `the_forced_cover_price_of_play_a_is_the_models_to_the_atom`: the
+  model's own play (a) (`scenarios2::play_streams`, its world: a pool
+  of 1,000 BTC and 54,000,000 USD, 8 and 4 decimals) through the
+  plugin's presses. Right after the loan `Owes.at` is, to the atom,
+  what the model's test has: the purchase on loan 1,126.22973418 BTC
+  and 47,947,588.6322 USD (a price of 42,573.54); the short sale
+  892.21002106 BTC and 60,523,866.2706 USD (67,835.89). All three
+  figures equal the function on the chain's rows; the quote's
+  `atAfter` and `inADayAfter`, asked before the press, are `at` and
+  `inADay` read after it.
+- `the_forced_cover_price_moves_when_another_borrows_the_same_token`:
+  an order that leaves nothing owed says no price after it; another
+  person's loan of the same token moves her price (it is no longer
+  the function on her rows of before, and is the function on the new
+  rows).
+- `a_forced_cover_in_part_changes_what_is_owed_and_writes_the_price_anew`:
+  play (a) on, hour by hour, until another person's sale covers her
+  in part: the fold is the reload's; a figure is written on her group;
+  what she owes and holds are the chain's; the price is the function
+  on the chain's rows.
+- Two older assertions now hold the figures instead of their being
+  null (`what_is_owed_has_the_interest_in_it_as_of_the_chains_time`,
+  `a_margin_order_borrows_at_its_posting…`).
+- Red under each of 26 faults, one at a time, each file put back. In
+  the plugin (`preview.rs`): the price and the price a day on each
+  said as the other; the due time never said; a due time said where
+  none is; the price asked at another time than the picture's; the
+  price after an order asked of the market before it, or at another
+  time; the two after-figures each said as the other; a price said
+  after an order that leaves nothing owed (each of the two); the
+  figure a cover wrote not given to the dry run. (`wire.rs`): the
+  figure not read from event 10; not from the load; its limbs read in
+  the high half; its decimal text misread; the two new parameters
+  swapped, or either not read. (`picture.rs`): a debt row another
+  group joined not folded; the written figure kept after the loan is
+  gone or forgotten while it stands. In the mock: the read saying no
+  written figure; event 10 packing none; one packed where none is;
+  the two new parameters packed swapped; the model not told the
+  block's time.
+- NOT TESTED: a loan with no forced-cover price (the function says
+  none only where the group holds with nothing left in the pool; no
+  play reaches it); `dueAt` null beside a price in the model's own
+  world (it is null in the older test's world and a time in play
+  (a)'s; both are held to the function); a cover of the person's loan
+  WHOLE (the play covers in part); the figures against a press that
+  lands a block later (18.2's one-atom fact holds here too).

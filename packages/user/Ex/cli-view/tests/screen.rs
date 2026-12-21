@@ -3131,8 +3131,28 @@ fn figure(v: &serde_json::Value) -> u64 {
 /// to show. (They are held to the chain in the plugin's own tests.)
 fn told(open: &mut Open) -> serde_json::Value {
     open.host.now(
-        "{ positions(market: 1) { held { base quote } owes { token amount interestDay level holds } } marginMarket(market: 1) { openMarginPpm } }",
+        "{ positions(market: 1) { held { base quote } owes { token amount interestDay level holds at { base quote } inADay { base quote } } } marginMarket(market: 1) { openMarginPpm } }",
     )
+}
+
+/// THE FORCED-COVER PRICE'S LINE of market 1, from what the plugin says of the loan (`owes`), by this test's
+/// own hand: the page's "Liq. price"; the price as USD a BTC (USD of 2 decimals over BTC of 4), to the two
+/// places a price of this market is said to; "≈" before it; and the same a day on behind it. None: the plugin
+/// says no price, and the screen has no such line.
+fn liq_line(owes: &serde_json::Value) -> Option<String> {
+    let price = |p: &serde_json::Value| {
+        model::fixed(
+            figure(&p["quote"]) as f64 / figure(&p["base"]) as f64 * 100.0,
+            2,
+        )
+    };
+    (!owes["at"].is_null()).then(|| {
+        format!(
+            "Liq. price ≈ {} ≈ {} in a day",
+            price(&owes["at"]),
+            price(&owes["inADay"])
+        )
+    })
 }
 
 /// The Margin screen under its head line, each line as its cells with one space between.
@@ -3175,7 +3195,8 @@ fn margin_take(side: u8, amount: u64) -> Action {
 
 /// A MARKET'S MARGIN ACCOUNT, in the page's words and a trader's figures alone: what is borrowed, in the
 /// token owed by its name in this market; what a day of it costs; the collateral; the margin level in times,
-/// with what a loan must have where the level is under it; and the largest level the plugin says as "over".
+/// with what a loan must have where the level is under it; the largest level the plugin says as "over"; and
+/// THE FORCED-COVER PRICE as the plugin says it (the page's "Liq. price"), with "≈" and the same a day on.
 /// The market's screen names the key; the account's query is open on its screen alone.
 #[test]
 fn a_markets_margin_screen_says_what_is_borrowed_its_cost_a_day_the_collateral_and_the_level() {
@@ -3221,6 +3242,7 @@ fn a_markets_margin_screen_says_what_is_borrowed_its_cost_a_day_the_collateral_a
                 model::amount(figure(&held["quote"]), 2, 2)
             ),
             format!("Margin level {}", times(figure(&o["level"]))),
+            liq_line(o).expect("this play has a forced-cover price"),
         ],
         "{said}"
     );
@@ -3271,6 +3293,8 @@ fn a_markets_margin_screen_says_what_is_borrowed_its_cost_a_day_the_collateral_a
         ],
         "{said}"
     );
+    // (So small a loan against so much is covered only at a price of millions: said all the same.)
+    assert_eq!(account(&open).get(4).cloned(), liq_line(o), "{said}");
 
     // LEFT: Esc is the market again, and the account's query is withdrawn.
     open.press("Esc");
@@ -3305,6 +3329,7 @@ fn a_loan_of_the_quote_is_said_in_the_quote_and_its_collateral_in_the_base() {
                 model::amount(figure(&held["base"]), 4, 4)
             ),
             format!("Margin level {}", times(figure(&o["level"]))),
+            liq_line(o).expect("this play has a forced-cover price"),
         ],
         "{said}"
     );

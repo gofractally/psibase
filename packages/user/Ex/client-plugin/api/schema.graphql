@@ -375,10 +375,23 @@ margin account's balance of the other token, `collateralToken`.
 day at it, atoms of the token owed. `holds`: the collateral is 1.25
 times what is owed, by the service's test on the pool as it stands;
 false: only a market order that pays the loan down is accepted.
-`at`, `inADay`, `dueAt`: the forced-cover price (as the two reserves
-of a pool standing at it), the same a day on, and the time at which
-interest alone brings it: NULL, NOT KNOWN YET (a read of the service
-will say them). `borrowed`: what was borrowed and is not paid back,
+`at`, `inADay`, `dueAt`: THE FORCED-COVER PRICE, the same a day on,
+and the chain time at which interest alone brings it. `at` is the
+price at which a first part of the collateral is sold to pay the
+loan down, said as the two reserves (atoms) of a pool of the
+market standing at it: the price is `quote` over `base`. Null:
+no price brings a cover (`dueAt` null: not in any time a clock
+holds). IT IS AN APPROXIMATE FIGURE, to be drawn as one ("≈"):
+it is a price of the market's SLOW AVERAGE (ten minutes by
+default), not of the last trade, so a move the average has not
+yet followed has not reached it; it MOVES WHEN OTHERS BORROW OR
+PAY BACK the same token; a forced cover in part of the group the
+loan stands in writes it anew; and `inADay` and `dueAt` hold the
+rate still, which moves each period: the day-on figure holds only
+if nobody touches the market in the day, no cover falls due,
+nobody else borrows or pays back the token and no trade moves the
+pool. As of `asOf`, like every figure here.
+`borrowed`: what was borrowed and is not paid back,
 no interest in it; `cost`: what that was traded for, of the other
 token; `entry`: the two as a price, quote over base (null: either
 is 0). `level`: THE MARGIN LEVEL, in millionths (1,600,000: 1.60
@@ -666,9 +679,10 @@ owed), `collateralAfter` (the balance of the other token),
 `interestDayAfter` (atoms of the token owed a day, at the rate now),
 `holdsAfter` (the collateral is 1.25 times what is owed, by the
 service's test). `atAfter`, `inADayAfter`: the forced-cover price
-after it, as `Owes.at` and `Owes.inADay`: NULL, NOT KNOWN YET (a
-read of the service will say it). `levelAfter`: the margin level
-after it, as `Owes.level`; null: nothing is owed after it.
+after it, as `Owes.at` and `Owes.inADay` (the same function, asked
+of the market as this order would leave it; null: nothing is owed
+after it, or no price brings a cover). `levelAfter`: the margin
+level after it, as `Owes.level`; null: nothing is owed after it.
 """
 type MarginQuote {
   uses: UInt64!

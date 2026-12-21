@@ -9,8 +9,10 @@ use common::*;
 use ex_client_plugin::api::{refusal, state, OrderInput as Order, RatioInput, Receipt};
 use ex_client_plugin::picture::{Base, Ev, Mine, Open, Picture};
 use ex_client_plugin::wire;
+use ex_model::cover::{forced_cover, LineOf};
 use ex_model::margin;
 use ex_model::params::bit;
+use ex_model::scenarios2::{play_streams, StreamOp, BTC, PLAY_WORLD, USD};
 use ex_model::stage2::Action2;
 use ex_model::Outcome;
 use serde_json::{json, Value};
@@ -489,7 +491,7 @@ fn another_persons_position_is_not_folded_into_mine() {
 
 /// WHAT IS OWED HAS THE INTEREST IN IT, as of the chain's time the figure
 /// is of; the collateral is the wallet's figure of the margin account; the
-/// forced-cover line is not known yet and is said so (null), not guessed.
+/// forced-cover line is the model's function on the chain's rows.
 #[test]
 fn what_is_owed_has_the_interest_in_it_as_of_the_chains_time() {
     let mut host = world(ALL);
@@ -536,10 +538,9 @@ fn what_is_owed_has_the_interest_in_it_as_of_the_chains_time() {
     );
     assert_eq!(n(&owes["asOf"]), at as u64, "{said}");
     assert_eq!(owes["holds"], true, "{said}");
-    assert!(
-        owes["at"].is_null() && owes["inADay"].is_null() && owes["dueAt"].is_null(),
-        "{said}"
-    );
+    // The forced-cover price, the same a day on and when interest alone brings it: the model's function on
+    // the chain's own rows (here of a loan of the base token).
+    assert_eq!(said_line(owes), chains_line(&host, "alice"), "{said}");
     let day = n(&owes["interestDay"]);
     assert!(day > 0, "{said}");
     let before = n(&owes["amount"]);
@@ -633,10 +634,7 @@ fn a_margin_order_borrows_at_its_posting_and_the_quote_says_so_before_the_press(
     assert_eq!(pair(&m["heldAfter"]), (0, 20_000_000), "{q}");
     assert_eq!(m["holdsAfter"], true, "{q}");
     assert!(n(&m["interestDayAfter"]) > 0, "{q}");
-    assert!(
-        m["atAfter"].is_null() && m["inADayAfter"].is_null(),
-        "not known yet: {q}"
-    );
+    let after = (pair(&m["atAfter"]), pair(&m["inADayAfter"]));
     // The press.
     assert_eq!(
         host.intent("place_limit", order("MARGIN", "SELL", amount, limit))
@@ -649,6 +647,12 @@ fn a_margin_order_borrows_at_its_posting_and_the_quote_says_so_before_the_press(
     let said = host.latest(&view)["positions"][0].clone();
     assert_eq!(n(&said["owes"]["borrowed"]), borrowed, "{said}");
     assert_eq!(pair(&said["inOrders"]), (amount, 0), "{said}");
+    // The forced-cover price the quote said of the loan made at the posting is the one the loan then has.
+    assert_eq!(
+        (pair(&said["owes"]["at"]), pair(&said["owes"]["inADay"])),
+        after,
+        "{said}"
+    );
     // The order says its mode, and what its cancel would pay back now.
     let row = host.latest(&orders)["orders"][0].clone();
     assert_eq!(
@@ -1920,4 +1924,250 @@ fn a_refusal_that_offers_no_most_says_no_smallest_order() {
     host.block();
     let q = asked(&mut host, BUY, 20_000_000, Some((7, 4)));
     assert_eq!(said(&q), no(refusal::OWES_OTHER), "{q}");
+}
+
+/// THE PLAYS' WORLD of the model (`scenarios2::PLAY_WORLD`): a token of 8
+/// decimals for BTC and one of 4 for USD, 1,000 BTC and 54,000,000 USD in
+/// the pool at a fee of 0.1%, every part open, every parameter at its
+/// default, the market's first clock step made. alice stands where the
+/// play's borrower does and carol where its other trader does.
+fn play_world() -> Host {
+    let mut ledger = Ledger::default();
+    for (id, precision) in [
+        (BASE, PLAY_WORLD.precisions.0),
+        (QUOTE, PLAY_WORLD.precisions.1),
+    ] {
+        ledger
+            .create(
+                id,
+                Token {
+                    precision,
+                    flags: flags::LISTABLE,
+                    may_proxy: 0,
+                    issuer: "issuer".into(),
+                    supply: 0,
+                    denies_ex: false,
+                },
+            )
+            .unwrap();
+        ledger.accepted.insert(id);
+        for person in ["alice", "bob", "carol"] {
+            ledger
+                .issue(&Address::spot(person), id, PLAY_WORLD.rich, terms::SPOT)
+                .unwrap();
+            ledger
+                .issue(&Address::wallet(person), id, 500_000_000, terms::OWN)
+                .unwrap();
+        }
+    }
+    let mut host = Host::on(ledger);
+    host.act("ex", Action::Two(Action2::SetOpen { bits: ALL }))
+        .unwrap();
+    host.act(
+        "carol",
+        Action::CreateMarket {
+            base: BASE,
+            quote: QUOTE,
+            base_amount: PLAY_WORLD.pool.0,
+            quote_amount: PLAY_WORLD.pool.1,
+            fee_ppm: 1000,
+            base_name: String::new(),
+            quote_name: String::new(),
+        },
+    )
+    .unwrap();
+    host.act("carol", Action::Two(Action2::Poke { market: 1 }))
+        .unwrap();
+    host.block();
+    host
+}
+
+/// A play of the model's, by its name: its steps as the model has them.
+fn play(name: &str) -> &'static [StreamOp] {
+    &play_streams()
+        .iter()
+        .find(|p| p.0 == name)
+        .expect("the play")
+        .2
+}
+
+/// A PLAY'S FIRST TWO STEPS, as alice's own presses: her own USD into the
+/// margin account, then her market order on a loan. The quote of that
+/// order, asked before the press, is answered.
+fn opens(host: &mut Host, name: &str) -> Value {
+    let steps = play(name);
+    let StreamOp::Put(_, 1, own) = steps[0] else {
+        panic!("the play begins with her own USD: {:?}", steps[0])
+    };
+    let (side, word, base) = match steps[1] {
+        StreamOp::Buy(_, base) => (BUY, "BUY", base),
+        StreamOp::Sell(_, base) => (SELL, "SELL", base),
+        other => panic!("then her order: {other:?}"),
+    };
+    collateral(host, QUOTE, own);
+    let q = asked(host, side, base, None);
+    assert_eq!(
+        host.intent("take", take_body(Some("MARGIN"), word, base))
+            .state,
+        state::APPLIED
+    );
+    host.block();
+    q
+}
+
+/// The forced-cover figures: the price and the same a day on, each as the
+/// pool standing at it (base, quote), and when interest alone brings it.
+type Line = ((u64, u64), (u64, u64), Option<u64>);
+
+/// As a view is told them of what the person owes.
+fn said_line(owes: &Value) -> Line {
+    (
+        pair(&owes["at"]),
+        pair(&owes["inADay"]),
+        owes["dueAt"].as_u64(),
+    )
+}
+
+/// As the model's ONE function says them of rows `of` at `time`.
+fn line_of(of: &LineOf, time: u32) -> Line {
+    let line = forced_cover(of, time, ex_model::Faults::NONE).expect("a price brings a cover");
+    (
+        (line.at.base, line.at.quote),
+        (line.in_a_day.base, line.in_a_day.quote),
+        line.due_at.map(u64::from),
+    )
+}
+
+/// By the CHAIN's own rows of `who`, at the time the picture is of.
+fn chains_line(host: &Host, who: &str) -> Line {
+    let chain = chain_as_pictured(host);
+    let (_, of) = chain.model.line_of(who, 1).expect("a loan");
+    line_of(&of, chain.time)
+}
+
+fn owes_now(host: &mut Host, view: &Query) -> Value {
+    host.latest(view)["positions"][0]["owes"].clone()
+}
+
+/// THE FORCED-COVER PRICE IS THE MODEL'S, TO THE ATOM. The first steps of
+/// the model's play (a), long and short, made through the plugin: right
+/// after the loan the price a view is told is the figure the model's own
+/// test holds (`forced_cover.rs`: the pool at 1,126.22973418 BTC and
+/// 47,947,588.6322 USD, a price of 42,573.54; short 892.21002106 BTC and
+/// 60,523,866.2706 USD, 67,835.89). It is the model's one function on the
+/// chain's own rows, the same a day on and the time interest alone brings
+/// it too; and the quote said the price and the day-on price before the
+/// press.
+#[test]
+fn the_forced_cover_price_of_play_a_is_the_models_to_the_atom() {
+    for (name, at) in [
+        ("long", (112_622_973_418, 479_475_886_322)),
+        ("short", (89_221_002_106, 605_238_662_706)),
+    ] {
+        let mut host = play_world();
+        let view = host.open(POSITION);
+        let q = opens(&mut host, name);
+        let owes = owes_now(&mut host, &view);
+        assert_eq!(pair(&owes["at"]), at, "{name}: {owes}");
+        assert_eq!(said_line(&owes), chains_line(&host, "alice"), "{name}");
+        let m = &q["margin"];
+        assert_eq!(
+            (pair(&m["atAfter"]), pair(&m["inADayAfter"])),
+            (pair(&owes["at"]), pair(&owes["inADay"])),
+            "{name}: {q}"
+        );
+    }
+}
+
+/// IT MOVES WHEN ANOTHER BORROWS THE SAME TOKEN, and nothing of her own
+/// changed: bob buys 5 BTC on a loan of USD. Her price is then the
+/// function's on the chain's new rows, and it is NOT what her rows of
+/// before give at that time (the block's interest in it). Before a loan
+/// that leaves nothing owed, a quote says no price.
+#[test]
+fn the_forced_cover_price_moves_when_another_borrows_the_same_token() {
+    let mut host = play_world();
+    let view = host.open(POSITION);
+    // (Funds of her own for the whole purchase: nothing is borrowed, nothing owed after it.)
+    collateral(&mut host, QUOTE, 10_000 * USD);
+    let own = asked(&mut host, BUY, BTC / 10, None);
+    assert_eq!(
+        (
+            n(&own["margin"]["owesAfter"]),
+            &own["margin"]["atAfter"],
+            &own["margin"]["inADayAfter"]
+        ),
+        (0, &Value::Null, &Value::Null),
+        "{own}"
+    );
+    assert_eq!(
+        moved(&mut host, "to_spot", QUOTE, 10_000 * USD).state,
+        state::APPLIED
+    );
+    host.block();
+    opens(&mut host, "long");
+    let (_, alone) = host.chain.model.line_of("alice", 1).expect("she owes");
+    host.act(
+        "bob",
+        Action::ToMargin {
+            market: 1,
+            token: QUOTE,
+            amount: 100_000 * USD,
+        },
+    )
+    .unwrap();
+    host.act("bob", margin_take(BUY, 5 * BTC)).unwrap();
+    host.block();
+    let owes = owes_now(&mut host, &view);
+    let pictured = chain_as_pictured(&host).time;
+    assert_ne!(
+        pair(&owes["at"]),
+        line_of(&alone, pictured).0,
+        "it stood still: {owes}"
+    );
+    assert_eq!(said_line(&owes), chains_line(&host, "alice"), "{owes}");
+}
+
+/// A FORCED COVER IN PART OF HER GROUP WRITES THE PRICE ANEW. Play (a),
+/// long, goes on as the model has it (another sells 5 BTC an hour) until
+/// a first part of her BTC is sold. What she owes and holds is then what
+/// the chain's rows say; the picture folded is the picture a reload reads
+/// (the figure the cover wrote on her group among it); and her price is
+/// the function's on the chain's rows, which read that figure.
+#[test]
+fn a_forced_cover_in_part_changes_what_is_owed_and_writes_the_price_anew() {
+    let mut host = play_world();
+    let view = host.open(POSITION);
+    opens(&mut host, "long");
+    let opened = position(&host, "alice").expect("she owes").units;
+    for step in &play("long")[2..] {
+        match *step {
+            StreamOp::Wait(seconds) => host.block_after(seconds),
+            StreamOp::Take(_, false, base) => {
+                host.act("carol", take(1, SELL, base, 1, 1_000)).unwrap();
+            }
+            other => panic!("the play goes on with hourly sales: {other:?}"),
+        }
+        if position(&host, "alice").is_none_or(|p| p.units < opened) {
+            break;
+        }
+    }
+    block_and_compare(&mut host, 1, "after the first forced cover");
+    let said = host.latest(&view)["positions"][0].clone();
+    let p = position(&host, "alice").expect("a part was covered, not all");
+    let written = host.chain.model.s2.margin.steps[&(1, p.token, p.step)].ratio;
+    assert!(p.units < opened && !written.is_zero(), "{p:?}");
+    assert_eq!(
+        (n(&said["owes"]["amount"]), pair(&said["held"])),
+        (
+            owed_on(&chain_as_pictured(&host), "alice"),
+            (row(&host, "alice", BASE), row(&host, "alice", QUOTE))
+        ),
+        "{said}"
+    );
+    assert_eq!(
+        said_line(&said["owes"]),
+        chains_line(&host, "alice"),
+        "{said}"
+    );
 }

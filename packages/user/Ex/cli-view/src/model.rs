@@ -88,6 +88,8 @@ pub const REPAID_FROM_ALL: &str = "Repaid from cancelled orders";
 pub const MOVED_TO_MARGIN: &str = "Moved to margin";
 /// A market's margin account, in the page's words (components/margin.tsx): what is borrowed and what it costs
 /// a day, the collateral, the margin level; and, where the level is under what a loan must have, that it is.
+/// The forced-cover price is the page's "Liq. price", written with "≈" (it is a figure that moves), and the
+/// same a day on behind it.
 pub const MARGIN: &str = "Margin";
 pub const NOTHING_BORROWED: &str = "Nothing borrowed";
 pub const INTEREST: &str = "Interest";
@@ -95,6 +97,9 @@ pub const A_DAY: &str = "a day";
 pub const COLLATERAL: &str = "Collateral";
 pub const MARGIN_LEVEL: &str = "Margin level";
 pub const UNDER: &str = "Under";
+pub const LIQ_PRICE: &str = "Liq. price";
+pub const ABOUT: &str = "≈";
+pub const IN_A_DAY: &str = "in a day";
 pub const MOVED_TO_SPOT: &str = "Moved to spot";
 pub const MOVED_TO_WALLET: &str = "Moved to wallet";
 /// One "cancel all" cancels 32 orders at the most: what is said when it is applied, with none of the person's
@@ -367,6 +372,11 @@ pub struct OwesRow {
     pub level: u32,
     /// The level is at or over what a loan must have in this market.
     pub holds: bool,
+    /// THE FORCED-COVER PRICE, as the plugin says it and as (quote, base) atoms: the price at which a first
+    /// part of the collateral would be sold for the loan. None: no price brings that.
+    pub at: Option<(u64, u64)>,
+    /// The same a day on, should nothing else change.
+    pub in_a_day: Option<(u64, u64)>,
 }
 
 /// The person's margin account of one market.
@@ -1116,6 +1126,9 @@ impl Model {
                         interest_day: o.interest_day,
                         level: o.level,
                         holds: o.holds,
+                        at: o.at.map(|p| (p.quote, p.base)),
+                        // (`inADay`, as the query's macro spells the field.)
+                        in_a_day: o.in_aday.map(|p| (p.quote, p.base)),
                     }),
                 });
                 self.needed = d.margin_market.flatten().map(|m| m.open_margin_ppm);
@@ -2188,10 +2201,12 @@ fn market_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
 }
 
 /// THE PERSON'S MARGIN ACCOUNT OF THE MARKET, the figures a trader watches and no other: what is borrowed, of
-/// which token (by its name in this market), what a day of it costs, the collateral, and the margin level
-/// (with what a loan must have, where the level is under it). How the exchange files a loan is not shown.
-/// THE PRICE AT WHICH COLLATERAL WOULD BE SOLD FOR THE LOAN IS NOT SHOWN: the plugin cannot say it yet, and
-/// nothing here works one out.
+/// which token (by its name in this market), what a day of it costs, the collateral, the margin level (with
+/// what a loan must have, where the level is under it), and THE FORCED-COVER PRICE: the price at which a
+/// first part of the collateral would be sold for the loan, as the plugin says it, and the same a day on.
+/// Both are written with "≈": the price is of the market's slow average and moves as others borrow or pay
+/// back. Where the plugin says none (no price brings a cover), no line is drawn; nothing here works one out.
+/// How the exchange files a loan is not shown.
 fn margin_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     out.push(format!("  {}   {MARGIN}", model.pair(&m.row)));
     if model.user == 0 {
@@ -2246,6 +2261,14 @@ fn margin_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
             .map(|needed| format!("   {UNDER} {}", times(needed)))
             .unwrap_or_default();
         out.push(format!("  {MARGIN_LEVEL:<14} {}{under}", times(o.level)));
+        if let Some(at) = o.at {
+            let px = Px::of(&m.row);
+            let later = o
+                .in_a_day
+                .map(|later| format!("   {ABOUT} {} {IN_A_DAY}", px.text(later)))
+                .unwrap_or_default();
+            out.push(format!("  {LIQ_PRICE:<14} {ABOUT} {}{later}", px.text(at)));
+        }
     }
 }
 
