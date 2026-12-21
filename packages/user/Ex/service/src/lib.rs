@@ -993,9 +993,9 @@ pub mod service {
     ///
     /// `baseName`, `quoteName`: what the market calls its two tokens, each
     /// at most 8 of the capitals A to Z and the digits (`bad name`); none
-    /// or empty: no name. They are the LAST two arguments and bounded, so
-    /// a caller that packs the five arguments before them alone is read as
-    /// giving none.
+    /// or empty: no name. They are the LAST two arguments, optional and
+    /// bounded: a body packed with the five arguments before them alone
+    /// gives none.
     #[action]
     fn createMarket(
         base: u32,

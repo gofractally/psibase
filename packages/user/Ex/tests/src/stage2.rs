@@ -517,5 +517,133 @@ fn a_dry_run_is_made_at_the_time_of_the_block_it_answers_at() {
     assert!(num(&e["bought"]["base"]) > 0, "no conversion: {e}");
 }
 
+/// THE DEAREST TAKE, MEASURED (lines `MEASURE`; nothing is bounded here).
+/// A pool leg ends at every band's end, so a take makes at most one pool
+/// leg a band and one leg a level; the model's `clock::schedule` runs its
+/// loop once a take, until the rate reaches the cap. Its own bound is
+/// 4,096; the rule's is 100, because 24 deviations out (band 100) the
+/// surcharge IS the cap whatever the fee. With a fee of 0 the rate is 0 up
+/// to there, so the loop runs the 100 and there are two bands. With the
+/// least fee (1 ppm) and the highest cap (500,000) there are the most
+/// bands. One market for each case, the same
+/// pool, a buy of a twentieth of the base reserve, the speed limit off
+/// (`speedPpm` 0) so that the pool leg crosses every band; then the same
+/// with asks resting on the way. Each take is timed by the tester's trace.
+#[test]
+fn the_dearest_take_is_measured() {
+    use ex_model::clock;
+    let vector = file("band-level-beyond");
+    let (alice, bob, carol) = (acct("alice"), acct("bob"), acct("carol"));
+    let mut run = driver::setup(driver::fresh_chain(), &vector).unwrap();
+    let wide = crate::MarginParams {
+        speedPpm: 0,
+        surchargeCapPpm: 500_000,
+        ..crate::MarginParams::defaults()
+    };
+    // (the name, the parts open, the fee, the market's figures). The first
+    // is played to warm the chain and is not a figure.
+    let cases: [(&str, u32, u32, Option<crate::MarginParams>); 7] = [
+        ("(the first take of the chain, not a figure)", 0, 999, None),
+        ("closed, fee 1000", 0, 1000, None),
+        ("open, fee 1000, defaults", two::part::BAND, 1002, None),
+        (
+            "open, fee 1000, cap 500000, no limit",
+            two::part::BAND,
+            1003,
+            Some(wide),
+        ),
+        (
+            "open, fee 0, cap 500000, no limit",
+            two::part::BAND,
+            0,
+            Some(wide),
+        ),
+        (
+            "open, fee 1, cap 500000, no limit",
+            two::part::BAND,
+            1,
+            Some(wide),
+        ),
+        (
+            "open, fee 100000, cap 500000, no limit",
+            two::part::BAND,
+            100_000,
+            Some(wide),
+        ),
+    ];
+    for (asks, (n, (name, open, fee, params))) in [0u32, 32]
+        .into_iter()
+        .flat_map(|asks| cases.into_iter().enumerate().map(move |c| (asks, c)))
+    {
+        // A chain for the takes with no ask resting, one for those with.
+        if n == 0 {
+            run = driver::setup(driver::fresh_chain(), &vector).unwrap();
+        }
+        let (base, quote) = (run.token(1), run.token(2));
+        let market = n as u32 + 1;
+        assert_eq!(run.b.set_open(EX, open).refused, None);
+        run.b
+            .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, fee)
+            .ok();
+        if let Some(p) = params {
+            assert_eq!(run.b.set_params(EX, market, p).refused, None);
+        }
+        // Asks of 100,000 base each on the way, at eighths of a quote from
+        // 100.5 up: the first `asks` of them the grid takes.
+        let mut resting = 0;
+        for i in 0..80 {
+            if resting == asks {
+                break;
+            }
+            let placed = run.b.place_limit(
+                carol,
+                crate::OrderInput {
+                    market,
+                    mode: 0,
+                    side: 1,
+                    amount: 100_000,
+                    limit: crate::Ratio {
+                        quote: 804 + i as u64,
+                        base: 8,
+                    },
+                    kind: 1,
+                },
+            );
+            resting += placed.refused.is_none() as u32;
+        }
+        // The schedule the take will work out, and how often its loop runs.
+        let (p, c) = (run.b.pool(market), run.b.clock(market).unwrap());
+        let figures = run
+            .b
+            .params(market)
+            .unwrap_or(crate::MarginParams::defaults());
+        let one = two::one_deviation(&c, &figures);
+        let cap = figures.surchargeCapPpm;
+        let bands = clock::schedule(p.k, c.slow, one, (fee, cap, 0), false)
+            .bands
+            .len();
+        let loops = (0..4096u64)
+            .position(|j| clock::rate(fee, j + 1, cap) >= (cap as u64).min(500_000))
+            .map_or(4096, |j| j + 1);
+        let done = run.b.take(
+            bob,
+            market,
+            0,
+            0,
+            50_000_000,
+            crate::Ratio {
+                quote: u64::MAX,
+                base: 1,
+            },
+            0,
+        );
+        assert_eq!(done.refused, None, "{name}");
+        println!(
+            "MEASURE take, {name}: {} ns by the trace; schedule loop {loops} (where open), bands {bands}, asks resting {resting}; answer {}",
+            run.b.last_ns, done.result
+        );
+    }
+}
+
 // One test per file of `vectors/stage2`: `stage2_<name>`.
 include!(concat!(env!("OUT_DIR"), "/stage2_tests.rs"));

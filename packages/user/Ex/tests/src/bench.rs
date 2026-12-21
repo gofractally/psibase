@@ -273,6 +273,9 @@ pub struct Bench {
     pub accounts: Vec<AccountNumber>,
     /// Every token the bench made or a market made, for the audit.
     pub tokens: Vec<u32>,
+    /// The time the tester's trace states for the last action of `ex`
+    /// pushed (its first action trace's `total_time`), in nanoseconds.
+    pub last_ns: i64,
 }
 
 impl Bench {
@@ -290,6 +293,7 @@ impl Bench {
             issuer,
             accounts: Vec::new(),
             tokens: Vec::new(),
+            last_ns: 0,
         }
     }
 
@@ -499,6 +503,10 @@ impl Bench {
     }
 
     fn done(&mut self, trace: TransactionTrace, result: Value) -> Done {
+        self.last_ns = trace
+            .action_traces
+            .first()
+            .map_or(0, |a| a.total_time.ticks());
         let refused = refusal(&trace);
         let mut sent = Vec::new();
         if refused.is_none() {
@@ -603,8 +611,8 @@ impl Bench {
         }
     }
 
-    /// `createMarket` AS A CALLER FROM BEFORE THE NAMES PACKS IT: the five
-    /// arguments alone, in one transaction of the caller's own making.
+    /// `createMarket` WITH THE FIVE ARGUMENTS ALONE in its body (the two
+    /// names are optional and last), in one transaction made by hand.
     pub fn create_market_five(
         &mut self,
         sender: AccountNumber,

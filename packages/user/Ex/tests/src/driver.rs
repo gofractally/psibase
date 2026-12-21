@@ -76,6 +76,11 @@ pub(super) const SHIFT: u32 = 1_000_000_000;
 /// `ex`'s own refusals (`actions.md` section 6). Any other expected text
 /// is the token service's, whose wording the model does not have: for
 /// those only "refused" is compared.
+/// The token service's refusals as the model names them: for these only
+/// "refused" is compared.
+pub(super) const TOKENS_TEXTS: &[&str] =
+    &["NoDeposits", "NotOpen", "MayNotWithdraw", "HolderRejected"];
+
 pub(super) const TEXTS: &[&str] = &[
     "no market",
     "no token",
@@ -469,6 +474,11 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
         ) {
             (Some(want), Some(got)) => {
                 // A refusal of the token service has its own text: only "refused" is compared.
+                // Any other text must be one this driver knows, so that a new
+                // refusal of `ex` cannot pass with its text unread.
+                if !TEXTS.contains(&want) && !TOKENS_TEXTS.contains(&want) {
+                    return Err(at(&format!("a refusal the driver does not know: {want}")));
+                }
                 if want != got && TEXTS.contains(&want) && !action.starts_with("tokens.") {
                     return Err(at(&format!("refused `{got}`, expected `{want}`")));
                 }
@@ -696,6 +706,24 @@ fn play(dir: &str, name: &str) {
     if let Err(why) = run(fresh_chain(), &vector) {
         panic!("vector {name}: {why}");
     }
+}
+
+/// A REFUSAL TEXT THIS DRIVER DOES NOT KNOW FAILS THE VECTOR: only "refused"
+/// is compared for the token service's texts, and for no other. Here
+/// `names-lowercase` is played with its first refusal (`bad name`, which
+/// the service gives) written as a text nobody listed.
+#[test]
+fn a_refusal_text_the_driver_does_not_know_fails_the_vector() {
+    let path = format!("{}/names-lowercase.vec.json", folder("vectors"));
+    let mut vector: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(vector["steps"][0]["expect"]["refused"], "bad name");
+    assert_eq!(run(fresh_chain(), &vector), Ok(()));
+    vector["steps"][0]["expect"]["refused"] = json!("a text of tomorrow");
+    let why = run(fresh_chain(), &vector).unwrap_err();
+    assert!(
+        why.contains("a refusal the driver does not know: a text of tomorrow"),
+        "{why}"
+    );
 }
 
 // One test per vector file: `vector_<name>` for the shared vectors of
