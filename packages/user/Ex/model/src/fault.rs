@@ -137,6 +137,59 @@ faults! {
     JoinRoundsUp = "", "a joining order's shares rounded up (the others' remainders fall)";
     TradedQuoteWithFee = "", "traded.quote includes the fee";
     SweepToFirstMarket = "", "E5's sweep added to the fee pot of market 1 whatever the market";
+    // Margin, part 2 (src/margin.rs): positions, interest, the rate. Held by tests/margin.rs
+    // unless a family is named.
+    MgFiledAbove = "", "a position filed on the step above its collateral";
+    MgOpeningAtOne = "", "the opening test without the 1.25";
+    MgInterestByTheHour = "", "interest for whole hours only";
+    MgRateLimitIgnored = "", "at the debt limit the rate steps by utilisation, as below it";
+    MgRateOneStep = "", "one rate step, however many periods passed";
+    MgPaymentRoundsUp = "", "a payment's units rounded up";
+    MgInterestNotBooked = "", "interest charged to the debt and booked to nobody";
+    MgOwesBoth = "", "a loan of the other token while one is owed";
+    MgMinBorrowOff = "", "a loan under the least";
+    MgUnitsRoundDown = "", "a loan's units rounded down";
+    MgCostNotKept = "", "what the position cost is not written";
+    MgResidualDropped = "", "the rounding of a payment booked nowhere";
+    MgStepsMaxOff = "", "more occupied steps than the cap";
+    MgPoolAfterTrade = "margin", "the opening test reads the pool after the action's own trade";
+    MgStepCapOff = "", "a step holds any debt";
+    MgDebtLimitOff = "", "a loan past the debt limit";
+    MgOutUntested = "", "collateral leaves the margin row whatever it backs";
+    MgCoverSilent = "", "a step past its line and nobody says a cover is due";
+    MgCollateralPooled = "", "a loan's collateral is moved to the pool's row";
+    MgLineAtSpot = "", "the line reads the pool as it stands, not the slow average";
+    MgLadderEndsAtT = "", "the ladder ends at the tested model's 700 steps";
+    MgOrderLoanAtFill = "", "a margin order's loan is not taken when it is posted";
+    MgRestCounted = "", "what rests in a margin order is counted as collateral";
+    MgClaimToSpot = "", "a margin order's proceeds are paid to the spot row";
+    MgBorrowsAll = "", "a margin take borrows all it hands over, whatever its row holds";
+    MgEarnedNotCounted = "", "interest charged so far is left out of a share's worth at entry";
+    MgRepayHeldToOpening = "", "an action that borrows nothing and takes nothing out is held to the opening test";
+    MgLadderFigureOff = "", "the ladder's figure of step 300 is one more than the tested model's";
+    MgStepNotLeft = "", "a position filed again stays counted on the step it left";
+    MgCostStaysAtPayment = "", "a payment leaves what the position cost as it was";
+    MgDebtEventLate = "", "event 11 is not sent for a clock step's interest";
+    MgPositionEventSkipsMoves = "", "event 10 is not sent when only the margin rows changed";
+    // 21 Dec: the arithmetic a service calls, each one writing (src/margin.rs). Held by
+    // tests/margin.rs.
+    MgFirstUnitsPlain = "", "the first loan of a token gets one unit an atom, not 2^16";
+    MgPartRoundsUp = "", "the part of a position's principal and cost that a payment takes is rounded up";
+    MgFetchedRoundsUp = "", "what a loan fetched of the action's receipt is rounded up";
+    MgRestBidFetchedUp = "margin", "what a loan resting in a bid will fetch at the order's price is rounded up";
+    MgRestAskFetchedUp = "margin", "what a loan resting in an ask will fetch at the order's price is rounded up";
+    MgRatePeriodBegun = "", "a rate period that has begun counts as a whole one";
+    MgRateTimeToNow = "", "the rate's periods are counted up to now: the part of a period that has passed is lost";
+    MgLentWithInterest = "", "what the pool has lent counts the interest charged so far";
+    // 21 Dec: a margin order's loan between its two parts (`margin::loan_split`), and the
+    // refusal of a pool's row asked for what it has lent.
+    MgSplitLoanFirst = "margin", "of a margin order that trades and rests, the loan trades first and the row's own funds rest";
+    MgSplitAllRests = "margin", "the whole loan of a margin order is counted to the part that rests";
+    MgLentOutUnsaid = "margin", "a pool's row asked for more than it holds while it has lent is not refused as lent out: the transfer is tried";
+    // 21 Dec: the final `me.orders` answer (src/vector.rs): the kind as placed, the mode apart.
+    MgFinalKindOfRow = "margin", "the final answer names an order's kind from the number its row keeps: a margin order placed STANDARD is said POST_ONLY";
+    MgFinalKindStandard = "margin", "the final answer names every margin order STANDARD";
+    MgFinalModeSpot = "margin", "the final answer says SPOT for a margin order";
     // Stage 2 (vectors-2.md): the fault each family names, for the sub-stages built (2b, 2f).
     AverageAfterTrade = "clock", "the average fed the price AFTER the block's first trade";
     BandOnLevelLegs = "band", "the band applied to level legs";
@@ -166,6 +219,7 @@ faults! {
     // Stage 2, more: one per rule at least.
     OpenAnySender = "open-bits", "setOpen by anybody";
     KeptBitCleared = "open-bits", "BAND or QUEUE cleared once set";
+    MgOpensWithoutBand = "open-bits", "margin opens without the clock's protections";
     ParamsAnySender = "params", "setParams by anybody";
     ParamsBeforeClock = "params", "the clock step of setParams run with the new values";
     ClockIgnoresGap = "clock", "the average moved as if one second had passed, whatever the gap";

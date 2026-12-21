@@ -6,6 +6,34 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-21 (second): TWO NEW FILES in `stage2/`, no other file moved. `margin-order-fetches`:
+  what a loan that RESTS will fetch at its order's price is rounded DOWN, on each side (bob's
+  ask of 5,000,001 base at 100.875: cost 504,375,100; carol's bid for 1,000,001 base at 99.125,
+  which offers 99,125,100 quote: cost 1,000,001), and a margin order that trades AND rests
+  splits its loan with the row's own funds trading first (dave, 100,000,000 quote of his own,
+  bids for 6,000,001 base at 100.5: 150,009,230 of his loan trade, 352,688,469 rest, cost
+  5,003,772). `margin-lent-out`: the pool's row cannot pay what it has lent. With half the
+  pool's base lent to a resting ask, a loan of ONE ATOM more than the row holds is `pool is lent
+  out`; a loan of what the row holds is refused by its own test, `under the opening margin`.
+  Planted faults of the family `margin`: `MgRestAskFetchedUp`, `MgRestBidFetchedUp`,
+  `MgSplitLoanFirst`, `MgSplitAllRests`, `MgLentOutUnsaid`. A driver that lists the margin
+  files by name has eleven now.
+- 2026-12-21: AN ORDER'S `kind` IS THE KIND AS PLACED, ITS `mode` IS SAID APART (found by the
+  service's builder). The final `me.orders` answer named an order's kind from the number its row
+  keeps, and a margin order's row keeps the kind as placed plus 2: a margin order placed STANDARD
+  was written POST_ONLY. Now `kind` is STANDARD or POST_ONLY as the order was placed, whatever
+  the row keeps, and IN A STAGE 2 FILE the query asks `mode` too, right after `kind`:
+  `me(user: "..") { orders { edges { node { id market side kind mode price { m x } generation
+  shares acc0 remaining claimable open } } } }`, answered `SPOT` or `MARGIN`. Stage 1's files keep
+  their query and did not move. What moved: in every stage 2 file with an order open at its end,
+  that query's text and `mode` in each of its orders; `margin-order`, which has one step more (a
+  margin bid placed POST_ONLY that stays open, order 4, beside order 3, a margin bid placed
+  STANDARD: its final says STANDARD and POST_ONLY, both MARGIN, where the rows and event 4 keep 2
+  and 3). One new file, `margin-pool-before-trade`: the tests of a loan read the pool as the action
+  found it, BEFORE the action's own trade. One atom under the least amount that passes, a margin
+  sale and then a margin purchase are `under the opening margin`, where the pool read after the
+  trade would let them pass; with the atom each is taken. Planted faults of the family `margin`:
+  `MgPoolAfterTrade`, `MgFinalKindOfRow`, `MgFinalKindStandard`, `MgFinalModeSpot`.
 - 2026-12-20: TWO TAKES NO FILE HELD, found by the service's builder (two faults planted in the
   service that every file passed). Three new files in `stage2/`, no other file moved.
   `band-level-past-stop`: an order resting further out than the pool can go in the take (more

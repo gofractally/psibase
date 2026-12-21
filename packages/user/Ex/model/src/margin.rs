@@ -1,0 +1,1655 @@
+//! Margin, part 2: positions on the tested ladder, interest by the second,
+//! the rate. THE DECLARED SHAPES (CONTRACT-NOTES.md, "MARGIN PART 2: THE
+//! DECLARED SHAPES"): the rows, the events, the parameters, what the answers
+//! of `take` and `placeLimit` gain, and the refusal texts. The service and
+//! the page are built from this file's types and that section's words.
+//!
+//! No action is added. A loan is made by a margin `take` or `placeLimit`
+//! that hands over more than the margin row holds, and paid back by the
+//! opposite trade or by a move of the token owed into the margin row.
+//!
+//! The tested model ("T") is `exchange-model/.../margin-model/src` at
+//! 43d171db86 under `Params::r4()`. Where a name of T's is given, the figure
+//! is T's to the atom.
+
+/// The bit of `Config.open` and `Config.built` (rule 20) this part is behind:
+/// 1, `params::bit::MARGIN`. Closed, everything of margin answers stage 1's
+/// `margin not open`. It needs the bit 2 (the clock and the protections:
+/// the tested margin was tested with them) and is never cleared once set.
+pub const BIT: u32 = crate::params::bit::MARGIN;
+
+/// What an order's row and event 4 say in `kind` for an order placed from
+/// margin: the `kind` of `placeLimit` (0, 1) plus this. `placeLimit` itself
+/// still takes `mode` 1 and `kind` 0 or 1.
+pub const KIND_MARGIN: u8 = 2;
+
+// ----- the ladder (T: `tick_table(1, 100, 700)`, `ratio_stride` 2; carried on) ----
+
+/// The ladder's base is `1 + LADDER_NUM / LADDER_DEN`; step `i` is base^i as
+/// an integer, by T's recurrence from step 0 = 2^48 (upward
+/// `p + floor(p * num / den)`, downward `floor(p * den / (den + num))`).
+pub const LADDER_NUM: u64 = 1;
+pub const LADDER_DEN: u64 = 100;
+/// T's own steps run from `-LADDER_TICKS` to `+LADDER_TICKS`, over 2^48.
+pub const LADDER_TICKS: i32 = 700;
+/// THE LADDER BEYOND T's (the coordinator's decision of 20 Dec, a matter of
+/// capacity; not a rule of T's and not the owner's words): the same
+/// construction carried on. Steps run from `-LADDER_SPAN` to `+LADDER_SPAN`
+/// and span any ratio two 64-bit amounts can have (1.01^4460 is over 2^64);
+/// T's figures stand unchanged in the middle.
+pub const LADDER_SPAN: i32 = 4_460;
+/// Under `-LADDER_TICKS` the downward recurrence goes on from T's lowest
+/// figure times 2^`FINE`: those steps are over 2^112 (over 2^48 nothing
+/// would be left of a step there). A step's figure is stated over 2^112
+/// everywhere: T's times 2^`FINE` from `-LADDER_TICKS` up.
+pub const FINE: u32 = 64;
+/// A position is filed on every `LADDER_STRIDE`-th step only (about 2% apart).
+pub const LADDER_STRIDE: i32 = 2;
+/// A debt unit is 2^-16 of an atom when the first loan of a token is made.
+pub const UNIT: u128 = 1 << 16;
+/// Debt and interest are kept in atoms times 2^32.
+pub const FP: u32 = 32;
+
+// ----- the parameters --------------------------------------------------------
+
+/// What this part appends to `MarginParams`, AFTER part 1's two
+/// (`surchargeCapPpm`, `deviationFloorPpm`), in this order. Every field is a
+/// u32, as the rest of `MarginParams`. Event 16 carries them in this order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PositionParams {
+    /// THE 1.25 (the owner, 20 Dec): in the opening test and after anything
+    /// leaves the margin row, the step's collateral is counted at
+    /// `1,000,000 / open_margin_ppm` of itself.
+    pub open_margin_ppm: u32,
+    /// T `maint_margin_ppm`: in the line (the price at which collateral is
+    /// sold to cover) and in the opening test, on top of fee and penalty.
+    pub maint_margin_ppm: u32,
+    /// T `penalty_ppm`: counted in the same two tests. (The charge itself
+    /// is part 3's.)
+    pub penalty_ppm: u32,
+    /// T `debt_limit_ppm`: a token's debt is at most this part of the
+    /// pool's reserve of it. 0: no limit.
+    pub debt_limit_ppm: u32,
+    /// T `level_cap_ppm`: the scale of a step's capacity. 0: none.
+    pub step_cap_ppm: u32,
+    /// T `max_ratio_levels`: the most occupied steps a token.
+    pub steps_max: u32,
+    /// T `min_borrow`: the least loan an action may make, atoms.
+    pub min_borrow: u32,
+    /// T `rate_period`, seconds.
+    pub rate_period: u32,
+    /// T `rate_gain_ppm`.
+    pub rate_gain_ppm: u32,
+    /// T `rate_max_step_ppm`: the most the rate moves in a period, of itself.
+    pub rate_max_step_ppm: u32,
+    /// T `util_target_ppm`: the part of the pool's reserve lent at which the
+    /// rate stands still.
+    pub rate_target_ppm: u32,
+    /// T `rate_floor`, `rate_ceiling`, `rate_initial`: parts per million a
+    /// year (`per_year`: `(ppm << 64) / (1,000,000 * 31,536,000)` a second).
+    pub rate_floor_ppm: u32,
+    pub rate_ceiling_ppm: u32,
+    pub rate_initial_ppm: u32,
+    /// T `max_catchup_steps`: the most rate steps one clock step makes.
+    pub rate_catchup_max: u32,
+}
+
+impl Default for PositionParams {
+    /// T's figures (`Params::r4()`), and the owner's 1.25.
+    fn default() -> PositionParams {
+        PositionParams {
+            open_margin_ppm: 1_250_000,
+            maint_margin_ppm: 55_000,
+            penalty_ppm: 1_000,
+            debt_limit_ppm: 500_000,
+            step_cap_ppm: 1_000_000,
+            steps_max: 32,
+            min_borrow: 10_000,
+            rate_period: 3_600,
+            rate_gain_ppm: 125_000,
+            rate_max_step_ppm: 50_000,
+            rate_target_ppm: 105_573,
+            rate_floor_ppm: 5_000,
+            rate_ceiling_ppm: 5_000_000,
+            rate_initial_ppm: 50_000,
+            rate_catchup_max: 512,
+        }
+    }
+}
+
+impl PositionParams {
+    /// Every field under its schema name (camel case), in the declared order.
+    pub fn fields(&self) -> [(&'static str, u64); 15] {
+        [
+            ("openMarginPpm", self.open_margin_ppm as u64),
+            ("maintMarginPpm", self.maint_margin_ppm as u64),
+            ("penaltyPpm", self.penalty_ppm as u64),
+            ("debtLimitPpm", self.debt_limit_ppm as u64),
+            ("stepCapPpm", self.step_cap_ppm as u64),
+            ("stepsMax", self.steps_max as u64),
+            ("minBorrow", self.min_borrow as u64),
+            ("ratePeriod", self.rate_period as u64),
+            ("rateGainPpm", self.rate_gain_ppm as u64),
+            ("rateMaxStepPpm", self.rate_max_step_ppm as u64),
+            ("rateTargetPpm", self.rate_target_ppm as u64),
+            ("rateFloorPpm", self.rate_floor_ppm as u64),
+            ("rateCeilingPpm", self.rate_ceiling_ppm as u64),
+            ("rateInitialPpm", self.rate_initial_ppm as u64),
+            ("rateCatchupMax", self.rate_catchup_max as u64),
+        ]
+    }
+
+    /// Sets one field by its schema name. False: no such field.
+    pub fn set(&mut self, name: &str, v: u32) -> bool {
+        let slot = match name {
+            "openMarginPpm" => &mut self.open_margin_ppm,
+            "maintMarginPpm" => &mut self.maint_margin_ppm,
+            "penaltyPpm" => &mut self.penalty_ppm,
+            "debtLimitPpm" => &mut self.debt_limit_ppm,
+            "stepCapPpm" => &mut self.step_cap_ppm,
+            "stepsMax" => &mut self.steps_max,
+            "minBorrow" => &mut self.min_borrow,
+            "ratePeriod" => &mut self.rate_period,
+            "rateGainPpm" => &mut self.rate_gain_ppm,
+            "rateMaxStepPpm" => &mut self.rate_max_step_ppm,
+            "rateTargetPpm" => &mut self.rate_target_ppm,
+            "rateFloorPpm" => &mut self.rate_floor_ppm,
+            "rateCeilingPpm" => &mut self.rate_ceiling_ppm,
+            "rateInitialPpm" => &mut self.rate_initial_ppm,
+            "rateCatchupMax" => &mut self.rate_catchup_max,
+            _ => return false,
+        };
+        *slot = v;
+        true
+    }
+
+    /// Rule 21's `bad params` for these fields.
+    pub fn valid(&self) -> bool {
+        let p = self;
+        p.open_margin_ppm >= 1_000_000
+            && p.rate_period >= 1
+            && p.rate_target_ppm >= 1
+            && p.rate_floor_ppm >= 1
+            && p.rate_floor_ppm <= p.rate_initial_ppm
+            && p.rate_initial_ppm <= p.rate_ceiling_ppm
+            && p.steps_max >= 1
+    }
+}
+
+// ----- the rows --------------------------------------------------------------
+
+/// THE MARGIN BALANCE is no row of `ex`: it is the Tokens row
+/// `ex.<account>.17.<market>` (`Address::margin`), one a token of the pair,
+/// trustee `ex`, beneficiary the person, terms 0x25. It holds the person's
+/// collateral too: collateral is never pooled.
+
+/// A person's position in a market: ONE debt, in one token. Keyed by
+/// (account, market). No row: nothing is owed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Position {
+    /// The token owed (the market's base or its quote).
+    pub token: u32,
+    /// The step it is filed on (T `Pos.level`). Never shown to anyone.
+    pub step: i32,
+    /// Its part of the token's debt (T `Pos.units`): it owes
+    /// `ceil(units * Debt.sd / Debt.shares)` atoms times 2^32.
+    pub units: u128,
+    /// WHAT THE POSITION COST, as two sums: the atoms of the token owed that
+    /// were borrowed and are not yet paid back (interest is not in it) ...
+    pub principal: u64,
+    /// ... and the atoms of the OTHER token those were traded for. The
+    /// person's entry price is `cost / principal` (or its inverse).
+    pub cost: u64,
+}
+
+/// What a step holds (T `RatioLevel`). Keyed by (market, token owed, step).
+/// No row: nobody is filed there.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Step {
+    /// The units of the positions filed on it.
+    pub units: u128,
+    /// Their counted collateral, atoms of the other token: the sum of each
+    /// position's `ceil(units * ratio / 2^128)`, the ratio over 2^112. It
+    /// stays in their own rows.
+    pub locked: u64,
+    /// How many positions.
+    pub members: u32,
+    /// T `RatioLevel.ratio`, in 256 bits over 2^112 (T's figure times 2^64):
+    /// 0, and always 0 in this part, is the ladder's own figure for the
+    /// step. A STORED field because part 3 needs one: T's cover in part
+    /// leaves a level's members the collateral it did not charge and writes
+    /// the exact collateral a unit on the level, a figure between two of the
+    /// ladder's that the step's number does not say.
+    pub ratio: crate::wide::W,
+}
+
+/// A token's debt in a market (T `Debt`). Keyed by (market, token). Made
+/// with the market, or by the market's first clock step with the bit open.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Debt {
+    /// All that is owed, interest included: atoms times 2^32 (T `sd`).
+    pub sd: u128,
+    /// The units of all positions (T `shares`).
+    pub shares: u128,
+    /// The stored rate, a second, times 2^64 (T `rate`).
+    pub rate: u128,
+    /// Up to when the rate's periods are counted (T `rate_time`).
+    pub rate_time: u32,
+    /// Up to when interest is in `sd`.
+    pub time: u32,
+    /// Interest charged so far, atoms times 2^32: the pool's, outside the
+    /// curve (T `equity_interest`, with nobody lending by order).
+    pub earned: u128,
+    /// What rounding a payment up to a whole atom has left, atoms times 2^32
+    /// (T `residual`).
+    pub residual: u128,
+    /// The occupied steps.
+    pub steps: u32,
+}
+
+// ----- the events ------------------------------------------------------------
+
+/// Events 10 and 11. (8 and 9 are part 1's; 12, 14, 16 and 17 stay.) In the
+/// fixed order of one action 11 follows 1 (and part 1's 9, which stands
+/// right after 1) and 10 follows 3:
+/// 0, 16, 8, 12, 1, 9, 11, 2, 4, 3, 10, 14, 5, 6, 17.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum MarginEvent {
+    /// 10, to the account only: once for the sender when the action changed
+    /// its margin rows or its position. Absolute values.
+    PositionChanged {
+        account: String,
+        market: u32,
+        /// The margin rows after the action: base, quote.
+        held: [u64; 2],
+        /// The token owed; 0 with `units` 0: nothing is owed.
+        token: u32,
+        units: u128,
+        step: i32,
+        principal: u64,
+        cost: u64,
+    },
+    /// 11, to everybody: once for each token whose `Debt` row the action
+    /// changed. The row whole.
+    DebtChanged {
+        market: u32,
+        token: u32,
+        sd: u128,
+        shares: u128,
+        rate: u128,
+        rate_time: u32,
+        time: u32,
+        earned: u128,
+        residual: u128,
+        steps: u32,
+    },
+}
+
+impl MarginEvent {
+    pub fn number(&self) -> u8 {
+        match self {
+            MarginEvent::PositionChanged { .. } => 10,
+            MarginEvent::DebtChanged { .. } => 11,
+        }
+    }
+}
+
+// ----- the answers -----------------------------------------------------------
+
+/// What the answer of a `take` gains AFTER `stopped` and part 1's
+/// `surcharge`, and the answer of `placeLimit` after `returned`. Both 0 for
+/// mode 0.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Lent {
+    /// Atoms of the token the action hands over that it borrowed.
+    pub borrowed: u64,
+    /// Atoms of the token owed that the action paid back.
+    pub repaid: u64,
+}
+
+// ----- the transfers ---------------------------------------------------------
+
+/// The `w` of a transfer's `data` and its label for people (`Data::memo`).
+/// Every transfer of this part names the market (`mk`) and nothing else.
+pub mod transfer {
+    /// `toMargin` (spot row to margin row), `toSpot` (margin row to spot
+    /// row), `withdrawMargin` (margin row to the sender's own balance).
+    pub const MOVE: (&str, &str) = ("move", "Margin transfer");
+    /// A loan: the pool's row to the borrower's margin row, BEFORE the
+    /// trade or the order's placement that hands it on.
+    pub const BORROW: (&str, &str) = ("borrow", "Margin borrow");
+    /// A payment of debt: the margin row to the pool's row, AFTER the trade,
+    /// claim, cancel or move that brought the token owed.
+    pub const REPAY: (&str, &str) = ("repay", "Margin repayment");
+}
+
+// ----- the refusal texts -------------------------------------------------------
+
+pub mod text {
+    /// Stage 1's: the bit is closed.
+    pub const NOT_OPEN: &str = "margin not open";
+    /// A move names a token that is neither of the market's two.
+    pub const NOT_THIS_MARKET: &str = "not this market's token";
+    /// T "borrow: the account owes the other token".
+    pub const OWES_OTHER: &str = "owes the other token";
+    /// T "borrow: amount or level", its amount: a loan under `minBorrow`.
+    pub const BORROW_SMALL: &str = "borrow too small";
+    /// T "borrow: below the creation bound", with the 1.25: the action
+    /// borrows and the position after it does not pass the opening test.
+    pub const UNDER_OPENING: &str = "under the opening margin";
+    /// T "withdraw: below the creation bound", with the 1.25: a move out of
+    /// the margin row, or an order resting on its funds, would leave the
+    /// position under the same test.
+    pub const IN_USE: &str = "collateral in use";
+    /// T "borrow: above the debt limit".
+    pub const DEBT_LIMIT: &str = "over the debt limit";
+    /// T "borrow: the level is at its capacity, pick a higher one" and
+    /// "withdraw: the level is at its capacity".
+    pub const STEP_FULL: &str = "step full";
+    /// T "position: ratio level cap".
+    pub const STEPS_MAX: &str = "too many steps";
+    /// T "borrow: its own level would be past the edge", "withdraw: its own
+    /// level would be past the edge", "the action leaves its own position
+    /// past the edge".
+    pub const PAST_LINE: &str = "under the maintenance margin";
+    /// A payment the pool's row cannot make because of what it has lent.
+    pub const LENT_OUT: &str = "pool is lent out";
+    /// UNTIL PART 3: after the action a step is past its line and a forced
+    /// cover would be made. No vector holds it; a stream that meets it is a
+    /// failed test.
+    pub const COVER_DUE: &str = "a cover is due and part 3 is not built";
+}
+
+// ===== the arithmetic ==========================================================
+
+use crate::clock::{exp2_int, log2_q32};
+use crate::fault::{Fault, Faults};
+use crate::ledger::Address;
+use crate::model::{no, Action, Data, Run, R};
+use crate::wide::{w, W};
+use std::collections::BTreeMap;
+
+const PPM: u128 = 1_000_000;
+/// T `YEAR`.
+const YEAR: u128 = 31_536_000;
+
+const RUNGS: usize = (LADDER_SPAN as usize) + 1;
+
+/// Every even step from `-LADDER_SPAN` to `LADDER_SPAN`, by T's recurrence
+/// through the odd ones. From `-LADDER_TICKS` up: over 2^48, T's figures and
+/// their continuation upward. Under it: over 2^112, the recurrence carried
+/// on from T's lowest figure shifted by `FINE` bits (over 2^48 nothing would
+/// be left of a step there). 4,461 figures of 16 bytes: 71,376 bytes.
+static TABLE: [u128; RUNGS] = table();
+
+const fn table() -> [u128; RUNGS] {
+    let mut t = [0u128; RUNGS];
+    let mid = LADDER_SPAN as usize / 2;
+    let mut p: u128 = 1 << 48;
+    t[mid] = p;
+    let mut i = 0usize;
+    while i < LADDER_SPAN as usize {
+        p += p * LADDER_NUM as u128 / LADDER_DEN as u128;
+        i += 1;
+        if i % 2 == 0 {
+            t[mid + i / 2] = p;
+        }
+    }
+    p = 1 << 48;
+    i = 0;
+    while i < LADDER_SPAN as usize {
+        if i == LADDER_TICKS as usize {
+            p <<= FINE;
+        }
+        p = p * LADDER_DEN as u128 / (LADDER_DEN + LADDER_NUM) as u128;
+        i += 1;
+        if i % 2 == 0 {
+            t[mid - i / 2] = p;
+        }
+    }
+    t
+}
+
+/// The table's own figure of an even step, and the scale it is over (48 or
+/// 112 bits). None: no such step.
+pub fn rung_raw(step: i32, f: Faults) -> Option<(u128, u32)> {
+    if !(-LADDER_SPAN..=LADDER_SPAN).contains(&step) || step % LADDER_STRIDE != 0 {
+        return None;
+    }
+    let mut v = TABLE[((step + LADDER_SPAN) / 2) as usize];
+    // PLANTED (MgLadderFigureOff): one figure of T's span is one more than T's.
+    if f.has(Fault::MgLadderFigureOff) && step == 300 {
+        v += 1;
+    }
+    Some((v, if step >= -LADDER_TICKS { 48 } else { 48 + FINE }))
+}
+
+/// A step's figure over 2^112: collateral atoms a debt atom at the first
+/// loan. (T `rprice`, times 2^64.)
+pub fn rung(step: i32, f: Faults) -> W {
+    let (v, bits) = rung_raw(step, f).expect("a step of the ladder");
+    w(v).shl(48 + FINE - bits)
+}
+
+/// T `per_year`.
+pub fn per_year(ppm: u32) -> u128 {
+    ((ppm as u128) << 64) / (PPM * YEAR)
+}
+
+pub fn fp(a: u64) -> u128 {
+    (a as u128) << FP
+}
+
+/// T `ceil_atoms`.
+pub fn ceil_atoms(v: u128) -> u64 {
+    v.div_ceil(1 << FP) as u64
+}
+
+/// The counted collateral of `units` at a ratio over 2^112 (T `locked_at`).
+pub fn counted(units: u128, ratio: W) -> Option<u64> {
+    w(units).mul(ratio).div_ceil(w(1u64).shl(64 + 64)).to_u64()
+}
+
+/// What `units` owe, atoms (T `do_repay`'s `pay` of all of them).
+pub fn owed(units: u128, sd: u128, shares: u128) -> u64 {
+    if shares == 0 {
+        return 0;
+    }
+    let part = w(units).mul(w(sd)).div_ceil(w(shares));
+    ceil_atoms(part.to_u128().unwrap_or(u128::MAX))
+}
+
+/// FILING: the greatest even step whose counted collateral for `units` is
+/// at most `collateral`. None: not even the lowest.
+pub fn file(units: u128, collateral: u64, f: Faults) -> Option<i32> {
+    let fits = |i: i32| {
+        let step = i * LADDER_STRIDE - LADDER_SPAN;
+        counted(units, rung(step, f)).is_some_and(|c| c <= collateral)
+    };
+    // PLANTED (MgLadderEndsAtT): no step beyond the tested model's 700 either way.
+    let (first, last) = if f.has(Fault::MgLadderEndsAtT) {
+        (
+            (LADDER_SPAN - LADDER_TICKS) / LADDER_STRIDE,
+            (LADDER_SPAN + LADDER_TICKS) / LADDER_STRIDE,
+        )
+    } else {
+        (0, LADDER_SPAN)
+    };
+    if !fits(first) {
+        return None;
+    }
+    let (mut lo, mut hi) = (first, last);
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    // PLANTED (MgFiledAbove): the step above, which the collateral does not reach.
+    if f.has(Fault::MgFiledAbove) && lo < LADDER_SPAN {
+        lo += 1;
+    }
+    Some(lo * LADDER_STRIDE - LADDER_SPAN)
+}
+
+/// The pool a test reads: its reserve of the token owed and of the other,
+/// and the kept product.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Pool {
+    pub xd: u64,
+    pub xc: u64,
+    pub k: u128,
+}
+
+/// T `fee_factor`.
+pub fn factor(fee_ppm: u32, p: &PositionParams) -> u128 {
+    PPM + fee_ppm as u128 + p.penalty_ppm as u128 + p.maint_margin_ppm as u128
+}
+
+/// T `bound_ratio` with the collateral counted at `PPM / margin_ppm`:
+/// `shares * ratio * z^2 * PPM * PPM >= k * factor * sd * 2^32 * margin_ppm`
+/// (the ratio is over 2^112, so the right side carries 2^64 more).
+fn bound(
+    shares: u128,
+    sd: u128,
+    ratio: W,
+    z: u128,
+    k: u128,
+    factor: u128,
+    margin_ppm: u128,
+) -> bool {
+    if z == 0 {
+        return false;
+    }
+    let left = w(shares)
+        .mul(ratio)
+        .mul(w(z))
+        .mul(w(z))
+        .mul(w(PPM))
+        .mul(w(PPM));
+    let right = w(k)
+        .mul(w(factor))
+        .mul(w(sd))
+        .mul(w(margin_ppm))
+        .shl(FP + FINE);
+    left >= right
+}
+
+/// THE OPENING TEST (T `creation_ok`, the collateral counted at 1/1.25).
+pub fn opening_ok(
+    shares: u128,
+    sd: u128,
+    ratio: W,
+    pool: Pool,
+    fee_ppm: u32,
+    p: &PositionParams,
+    f: Faults,
+) -> bool {
+    let z = (pool.xd as u128).saturating_sub(ceil_atoms(sd) as u128);
+    // PLANTED (MgOpeningAtOne): T's own bound, without the 1.25.
+    let margin = if f.has(Fault::MgOpeningAtOne) {
+        PPM
+    } else {
+        p.open_margin_ppm as u128
+    };
+    bound(shares, sd, ratio, z, pool.k, factor(fee_ppm, p), margin)
+}
+
+/// THE LINE (T `r4_failing_levels` with nobody lending by order): `ref_d`
+/// is the reserve of the token owed at the slow average.
+pub fn line_ok(
+    shares: u128,
+    sd: u128,
+    ratio: W,
+    ref_d: u64,
+    k: u128,
+    fee_ppm: u32,
+    p: &PositionParams,
+) -> bool {
+    let z = (ref_d as u128).saturating_sub(ceil_atoms(sd) as u128);
+    bound(shares, sd, ratio, z, k, factor(fee_ppm, p), PPM)
+}
+
+/// T `ref_reserve`: the reserve of the base (`quote` false) or of the quote
+/// a pool of product `k` holds at the slow average.
+pub fn ref_reserve(k: u128, slow: i64, quote: bool) -> u64 {
+    let lk = log2_q32(k) as i128;
+    let s = (slow >> 16) as i128;
+    let e = if quote { lk + s } else { lk - s };
+    exp2_int(e >> 1, u64::MAX as u128) as u64
+}
+
+/// The reserve the line reads.
+fn line_reserve(m: &crate::model::Market, slow: i64, quote: bool, f: Faults) -> u64 {
+    // PLANTED (MgLineAtSpot): the pool as it stands.
+    if f.has(Fault::MgLineAtSpot) {
+        return if quote { m.y } else { m.x };
+    }
+    ref_reserve(m.k, slow, quote)
+}
+
+/// T `debt_limit`. None: no limit.
+pub fn debt_limit(xd: u64, limit_ppm: u32) -> Option<u64> {
+    (limit_ppm != 0).then(|| (xd as u128 * limit_ppm as u128 / PPM) as u64)
+}
+
+/// T `level_cap`: the most debt a step may hold. None: no capacity is set.
+/// `step_fine`: the ratio is a step's under `-LADDER_TICKS` (T's own two
+/// roundings hold from there up, so every figure of T's range is T's).
+pub fn step_cap(
+    shares: u128,
+    sd: u128,
+    ratio: W,
+    step_fine: bool,
+    pool: Pool,
+    cap_ppm: u32,
+) -> Option<u64> {
+    if cap_ppm == 0 || shares == 0 {
+        return None;
+    }
+    // Collateral a debt atom as it stands now, over 2^112.
+    let rq = if step_fine {
+        w(shares).mul(ratio).shl(16).div_floor(w(sd))
+    } else {
+        w(shares)
+            .mul(ratio.shr(FINE))
+            .shl(16)
+            .div_floor(w(sd))
+            .shl(FINE)
+    };
+    let m_ppm = rq
+        .mul(w(pool.xd))
+        .mul(w(PPM))
+        .div_floor(w(pool.xc).shl(48 + FINE));
+    if m_ppm <= w(PPM) {
+        return Some(0);
+    }
+    let cap = w(cap_ppm as u64)
+        .mul(w(pool.xd))
+        .mul(m_ppm.sub(w(PPM)))
+        .div_floor(m_ppm.mul(w(2 * PPM)));
+    Some(cap.to_u64().unwrap_or(u64::MAX))
+}
+
+/// Interest for `dt` seconds at the stored rate, rounded down (T `interest_for`).
+pub fn interest(sd: u128, rate: u128, dt: u32, f: Faults) -> u128 {
+    // PLANTED (MgInterestByTheHour): whole hours only.
+    let dt = if f.has(Fault::MgInterestByTheHour) {
+        dt / 3_600 * 3_600
+    } else {
+        dt
+    };
+    w(sd)
+        .mul(w(rate))
+        .mul(w(dt as u64))
+        .shr(64)
+        .to_u128()
+        .unwrap_or(u128::MAX)
+}
+
+/// T `utilisation_ppm`.
+pub fn utilisation(sd: u128, xd: u64) -> u64 {
+    (ceil_atoms(sd) as u128 * PPM / xd.max(1) as u128).min(10 * PPM) as u64
+}
+
+/// T `rate_step`.
+pub fn rate_step(rate: u128, util_ppm: u64, p: &PositionParams) -> u128 {
+    let (floor, ceiling) = (per_year(p.rate_floor_ppm), per_year(p.rate_ceiling_ppm));
+    let target = p.rate_target_ppm as i128;
+    let dev = p.rate_gain_ppm as i128 * (util_ppm as i128 - target) / target;
+    let most = p.rate_max_step_ppm as i128;
+    let dev = dev.clamp(-most, most);
+    let next = (rate as i128 + rate as i128 * dev / PPM as i128).max(0) as u128;
+    next.clamp(floor, ceiling.max(rate.min(next)))
+}
+
+/// T `catch_up_at`: the rate after `periods` whole periods.
+pub fn catch_up(
+    mut rate: u128,
+    util_ppm: u64,
+    periods: u64,
+    at_limit: bool,
+    p: &PositionParams,
+    f: Faults,
+) -> u128 {
+    let (floor, ceiling) = (per_year(p.rate_floor_ppm), per_year(p.rate_ceiling_ppm));
+    let mut steps = 0;
+    // PLANTED (MgRateLimitIgnored): at the debt limit the rate steps by utilisation, as below it.
+    let at_limit = at_limit && !f.has(Fault::MgRateLimitIgnored);
+    while steps < periods.min(p.rate_catchup_max as u64) {
+        let next = if at_limit {
+            (rate + rate * p.rate_max_step_ppm as u128 / PPM).clamp(floor, ceiling.max(rate))
+        } else {
+            rate_step(rate, util_ppm, p)
+        };
+        if next == rate {
+            break;
+        }
+        rate = next;
+        steps += 1;
+        // PLANTED (MgRateOneStep): one step, however many periods passed.
+        if f.has(Fault::MgRateOneStep) {
+            break;
+        }
+    }
+    rate
+}
+
+/// A PAYMENT (T `do_repay`): with `have` atoms of the token owed in the
+/// margin row, the units paid, what leaves `sd`, and the atoms that pay it.
+pub fn payment(
+    units: u128,
+    sd: u128,
+    shares: u128,
+    have: u64,
+    f: Faults,
+) -> Option<(u128, u128, u64)> {
+    let owe = owed(units, sd, shares);
+    if owe == 0 || have == 0 {
+        return None;
+    }
+    let ppm = (have as u128 * PPM / owe as u128).min(PPM);
+    let n = if ppm >= PPM {
+        units
+    } else if f.has(Fault::MgPaymentRoundsUp) {
+        // PLANTED: the units rounded up.
+        (units * ppm).div_ceil(PPM)
+    } else {
+        units * ppm / PPM
+    };
+    if n == 0 {
+        return None;
+    }
+    let removed = if n == shares {
+        sd
+    } else {
+        w(n).mul(w(sd))
+            .div_ceil(w(shares))
+            .to_u128()
+            .unwrap_or(sd)
+            .min(sd)
+    };
+    Some((n, removed, ceil_atoms(removed)))
+}
+
+/// THE UNITS OF A LOAN (T `do_borrow`): what `b` atoms lent add to a token's
+/// debt that stands at `sd` (atoms times 2^32) in `shares` units. The first
+/// loan's are `b * UNIT`; a later one's `ceil(b * 2^32 * shares / sd)`,
+/// rounded against the borrower. None: past 128 bits.
+pub fn loan_units(b: u64, sd: u128, shares: u128, f: Faults) -> Option<u128> {
+    if shares == 0 {
+        // PLANTED (MgFirstUnitsPlain): one unit an atom.
+        if f.has(Fault::MgFirstUnitsPlain) {
+            return Some(b as u128);
+        }
+        return Some(b as u128 * UNIT);
+    }
+    let n = w(fp(b)).mul(w(shares));
+    // PLANTED (MgUnitsRoundDown): the loan's units rounded down.
+    if f.has(Fault::MgUnitsRoundDown) {
+        n.div_floor(w(sd))
+    } else {
+        n.div_ceil(w(sd))
+    }
+    .to_u128()
+}
+
+/// THE PART A PAYMENT TAKES of a position's `principal` or of its `cost`
+/// (`v`): a payment of `n` of the position's `units` takes
+/// `floor(v * n / units)`; a payment of all of them takes all.
+pub fn paid_part(v: u64, n: u128, units: u128, f: Faults) -> u64 {
+    if n >= units {
+        return v;
+    }
+    let part = w(v).mul(w(n));
+    // PLANTED (MgPartRoundsUp): the part rounded up.
+    if f.has(Fault::MgPartRoundsUp) {
+        part.div_ceil(w(units))
+    } else {
+        part.div_floor(w(units))
+    }
+    .to_u64()
+    .unwrap_or(v)
+}
+
+/// WHAT A LOAN FETCHED: of the `got` atoms an action received for the `need`
+/// it handed over, the part its `b` borrowed atoms brought:
+/// `floor(got * b / need)`. Nothing handed over: 0.
+pub fn fetched(got: u64, b: u64, need: u128, f: Faults) -> u64 {
+    if need == 0 {
+        return 0;
+    }
+    let part = got as u128 * b as u128;
+    // PLANTED (MgFetchedRoundsUp): the part rounded up.
+    if f.has(Fault::MgFetchedRoundsUp) {
+        return part.div_ceil(need) as u64;
+    }
+    (part / need) as u64
+}
+
+/// WHAT A LOAN THAT RESTS WILL FETCH at its order's price `at`, rounded
+/// down: the `b` quote atoms lent to a bid (`side` 0) buy
+/// `floor(b / price)` base (`math::max_base`); the `b` base atoms lent to an
+/// ask sell for `floor(b * price)` quote (`math::quote_floor`). None: past
+/// 64 bits.
+pub fn fetched_at(b: u64, side: u8, at: crate::math::Price, f: Faults) -> Option<u64> {
+    use crate::math::{all_base, max_base, quote_ceil, quote_floor, BUY};
+    if side == BUY {
+        // PLANTED (MgRestBidFetchedUp): rounded up.
+        if f.has(Fault::MgRestBidFetchedUp) {
+            return all_base(b, at);
+        }
+        Some(max_base(b, at))
+    } else {
+        // PLANTED (MgRestAskFetchedUp): rounded up.
+        if f.has(Fault::MgRestAskFetchedUp) {
+            return quote_ceil(b, at);
+        }
+        quote_floor(b, at)
+    }
+}
+
+/// HOW A MARGIN ORDER'S LOAN IS SPLIT between the part of the order that
+/// trades at once and the part that rests. The margin row's own `held` atoms
+/// trade first: of the `take` atoms the order hands over at once, the loan
+/// `b` gives `min(b, take - held)` (nothing, where the row held them all),
+/// and what is left of the loan rests. `held` is what the row held BEFORE
+/// the loan came in. Answers (the loan that trades, the loan that rests).
+pub fn loan_split(b: u64, take: u128, held: u128, f: Faults) -> (u64, u64) {
+    // PLANTED (MgSplitLoanFirst): the loan trades first and the row's own funds rest.
+    let lacks = if f.has(Fault::MgSplitLoanFirst) {
+        take
+    } else {
+        take.saturating_sub(held)
+    };
+    // PLANTED (MgSplitAllRests): the whole loan is counted to the part that rests.
+    let trades = if f.has(Fault::MgSplitAllRests) {
+        0
+    } else {
+        lacks.min(b as u128) as u64
+    };
+    (trades, b - trades)
+}
+
+/// THE RATE'S WHOLE PERIODS: how many periods of `period` seconds have
+/// passed whole since `rate_time`, and the time up to which they are then
+/// counted (`rate_time` and those periods on). (`period` is never 0, rule
+/// 21's `bad params`; it is read as 1 here so that nothing divides by 0.)
+pub fn rate_periods(now: u32, rate_time: u32, period: u32, f: Faults) -> (u64, u32) {
+    let since = now.saturating_sub(rate_time);
+    // PLANTED (MgRatePeriodBegun): a period that has begun counts as a whole one.
+    let periods = if f.has(Fault::MgRatePeriodBegun) {
+        since.div_ceil(period.max(1))
+    } else {
+        since / period.max(1)
+    };
+    // PLANTED (MgRateTimeToNow): counted up to now: the part of a period that has passed is lost.
+    if f.has(Fault::MgRateTimeToNow) && periods > 0 {
+        return (periods as u64, now);
+    }
+    (periods as u64, rate_time + periods * period)
+}
+
+/// WHAT THE POOL HAS LENT of a token, whole atoms: what its row holds LESS
+/// than `X + FX` (more, when negative). `(sd - earned - residual) / 2^32`,
+/// of a `Debt` row's three figures: a whole number while the books hold.
+pub fn lent(sd: u128, earned: u128, residual: u128, f: Faults) -> i128 {
+    // PLANTED (MgLentWithInterest): the interest charged so far is counted as lent.
+    let earned = if f.has(Fault::MgLentWithInterest) {
+        0
+    } else {
+        earned
+    };
+    (sd as i128 - earned as i128 - residual as i128) >> FP
+}
+
+/// WHAT AN ORDER'S ROW SAYS IN `kind`, read back: the kind as it was placed
+/// (0 STANDARD, 1 POST_ONLY) and whether it was placed from margin.
+pub fn placed_kind(row: u8) -> (u8, bool) {
+    if row >= KIND_MARGIN {
+        (row - KIND_MARGIN, true)
+    } else {
+        (row, false)
+    }
+}
+
+// ===== the state ===============================================================
+
+/// Everything this part keeps (in `stage2::State`).
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Book {
+    /// By (account, market).
+    pub positions: BTreeMap<(String, u32), Position>,
+    /// By (market, token owed, step).
+    pub steps: BTreeMap<(u32, u32, i32), Step>,
+    /// By (market, token).
+    pub debts: BTreeMap<(u32, u32), Debt>,
+}
+
+impl Book {
+    /// What the pool's row of `token` holds LESS than `X + FX` (more, when
+    /// negative): `lent` of the token's row, read clean. No row: 0.
+    pub fn lent(&self, market: u32, token: u32) -> i128 {
+        let Some(d) = self.debts.get(&(market, token)) else {
+            return 0;
+        };
+        lent(d.sd, d.earned, d.residual, Faults::NONE)
+    }
+
+    /// The interest booked to the pool, whole atoms (counted in a share's worth).
+    /// Interest charged so far, whole atoms: the pool's, outside the curve. A
+    /// share's worth counts it as it counts the fee pot (rules 4, 4b, 4c).
+    pub fn earned(&self, market: u32, token: u32) -> u64 {
+        self.debts
+            .get(&(market, token))
+            .map_or(0, |d| (d.earned >> FP) as u64)
+    }
+
+    /// A step's ratio over 2^112 (T `ratio_of`).
+    pub fn ratio(&self, market: u32, token: u32, step: i32, f: Faults) -> W {
+        match self.steps.get(&(market, token, step)) {
+            Some(s) if !s.ratio.is_zero() => s.ratio,
+            _ => rung(step, f),
+        }
+    }
+}
+
+/// What a margin action notes while it runs.
+#[derive(Default)]
+pub struct Notes {
+    /// The sender pays from and into its margin rows of this market.
+    pub(crate) mode: Option<u32>,
+    pub(crate) lent: Lent,
+    /// The sender's position has left its step: the market, and the ratio it stood at.
+    pub(crate) off: Option<(u32, Option<W>)>,
+    /// The pool before the action's own trade.
+    pub(crate) pool0: Option<(u64, u64, u128)>,
+    /// The action made a loan; it took collateral out of the margin row to rest or to leave.
+    pub(crate) loaned: bool,
+    pub(crate) took_out: bool,
+    /// The margin row's own funds that went to rest in an order: the token, the atoms.
+    pub(crate) rested: Option<(u32, u64)>,
+}
+
+/// The three moves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Move {
+    ToMargin,
+    ToSpot,
+    Withdraw,
+}
+
+impl Run {
+    fn pp(&self, mk: u32) -> PositionParams {
+        self.m.s2.markets[&mk].params.pos
+    }
+
+    /// The row the sender's action pays from and is paid into.
+    pub(crate) fn me(&self) -> Address {
+        match self.x2.mg.mode {
+            Some(mk) => Address::margin(&self.sender, mk),
+            None => Address::spot(&self.sender),
+        }
+    }
+
+    /// What the sender can hand over of `token`: a margin action borrows
+    /// what its row lacks, and the loan's own tests bound it.
+    pub(crate) fn funds(&self, token: u32) -> u128 {
+        match self.x2.mg.mode {
+            Some(_) => u128::MAX,
+            None => self.spot(token) as u128,
+        }
+    }
+
+    fn held(&self, mk: u32, token: u32) -> u64 {
+        self.m
+            .ledger
+            .balance(&Address::margin(&self.sender, mk), token)
+    }
+
+    /// The token's `Debt` rows of a market: made with the market, or by its
+    /// first clock step with the bit open.
+    pub(crate) fn debt_rows(&mut self, mk: u32) {
+        if !self.m.s2.is_open(BIT) {
+            return;
+        }
+        let Some(m2) = self.m.s2.markets.get(&mk) else {
+            return;
+        };
+        let rate = per_year(m2.params.pos.rate_initial_ppm);
+        let (base, quote) = (self.m.markets[&mk].base, self.m.markets[&mk].quote);
+        for token in [base, quote] {
+            let now = self.time;
+            self.m
+                .s2
+                .margin
+                .debts
+                .entry((mk, token))
+                .or_insert_with(|| Debt {
+                    sd: 0,
+                    shares: 0,
+                    rate,
+                    rate_time: now,
+                    time: now,
+                    earned: 0,
+                    residual: 0,
+                    steps: 0,
+                });
+        }
+    }
+
+    /// The clock step's part: interest up to now, then the rate's periods.
+    /// `x`, `y`: the pool as the step found it.
+    pub(crate) fn margin_clock(&mut self, mk: u32, x: u64, y: u64) -> R<()> {
+        if !self.m.s2.is_open(BIT) {
+            return Ok(());
+        }
+        self.debt_rows(mk);
+        let (now, f, pp) = (self.time, self.f(), self.pp(mk));
+        let (base, quote) = (self.m.markets[&mk].base, self.m.markets[&mk].quote);
+        for (token, xd) in [(base, x), (quote, y)] {
+            let d = self.m.s2.margin.debts.get_mut(&(mk, token)).expect("row");
+            if d.sd > 0 && now > d.time {
+                let charged = interest(d.sd, d.rate, now - d.time, f);
+                d.sd = d.sd.checked_add(charged).ok_or("overflow")?;
+                // PLANTED (MgInterestNotBooked): charged to the debt and booked to nobody.
+                if !f.has(Fault::MgInterestNotBooked) {
+                    d.earned += charged;
+                }
+                d.time = now;
+            }
+            let (periods, counted_to) = rate_periods(now, d.rate_time, pp.rate_period, f);
+            if periods > 0 {
+                let limit = debt_limit(xd, pp.debt_limit_ppm);
+                let at_limit = d.shares > 0 && limit.is_some_and(|l| ceil_atoms(d.sd) >= l);
+                d.rate = catch_up(d.rate, utilisation(d.sd, xd), periods, at_limit, &pp, f);
+                d.rate_time = counted_to;
+            }
+        }
+        Ok(())
+    }
+
+    /// The start of the sender's own margin action in a market: the clock
+    /// step, the pool as it stands, and its position off its step.
+    pub(crate) fn margin_enter(&mut self, mk: u32) -> R<()> {
+        self.clock_step(mk)?;
+        self.debt_rows(mk);
+        let m = &self.m.markets[&mk];
+        self.x2.mg.pool0.get_or_insert((m.x, m.y, m.k));
+        if self.x2.mg.off.is_some() {
+            return Ok(());
+        }
+        let key = (self.sender.clone(), mk);
+        // PLANTED (MgStepNotLeft): the step it stood on keeps counting it.
+        let f = self.f();
+        let stays = f.has(Fault::MgStepNotLeft);
+        let was = self.m.s2.margin.positions.get(&key).cloned().map(|p| {
+            let book = &mut self.m.s2.margin;
+            let r = book.ratio(mk, p.token, p.step, f);
+            if stays {
+                return r;
+            }
+            let sk = (mk, p.token, p.step);
+            let st = book.steps.get_mut(&sk).expect("its step");
+            st.units -= p.units;
+            st.locked -= counted(p.units, r).expect("it was filed");
+            st.members -= 1;
+            if st.members == 0 {
+                book.steps.remove(&sk);
+                book.debts.get_mut(&(mk, p.token)).expect("row").steps -= 1;
+            }
+            r
+        });
+        self.x2.mg.off = Some((mk, was));
+        Ok(())
+    }
+
+    /// A margin `take` or `placeLimit` begins: `margin not open` unless the
+    /// bit is open and the mode is 1.
+    pub(crate) fn margin_begin(&mut self, mk: u32, mode: u8) -> R<()> {
+        if !self.m.s2.is_open(BIT) || mode != 1 {
+            return no(text::NOT_OPEN);
+        }
+        self.margin_enter(mk)?;
+        self.x2.mg.mode = Some(mk);
+        Ok(())
+    }
+
+    /// Before the action hands over `need` of `token`: what the margin row
+    /// lacks is lent by the pool's row. Answers the loan.
+    pub(crate) fn margin_fund(&mut self, mk: u32, token: u32, need: u128) -> R<u64> {
+        let f = self.f();
+        // PLANTED (MgBorrowsAll): all that is handed over is lent, whatever the row holds.
+        let held = if f.has(Fault::MgBorrowsAll) {
+            0
+        } else {
+            self.held(mk, token) as u128
+        };
+        let Some(b) = need.checked_sub(held).filter(|b| *b > 0) else {
+            return Ok(0);
+        };
+        let b = u64::try_from(b).map_err(|_| "overflow".to_string())?;
+        let key = (self.sender.clone(), mk);
+        if let Some(p) = self.m.s2.margin.positions.get(&key) {
+            // PLANTED (MgOwesBoth): a second debt, in the other token.
+            if p.token != token && !f.has(Fault::MgOwesBoth) {
+                return no(text::OWES_OTHER);
+            }
+        }
+        // PLANTED (MgMinBorrowOff): any loan.
+        if b < self.pp(mk).min_borrow as u64 && !f.has(Fault::MgMinBorrowOff) {
+            return no(text::BORROW_SMALL);
+        }
+        let to = Address::margin(&self.sender, mk);
+        self.send(
+            token,
+            Address::pool(mk),
+            to,
+            b,
+            Data::new(transfer::BORROW.0, mk),
+        )?;
+        Ok(b)
+    }
+
+    /// The loan's books (T `do_borrow`): `b` atoms of `token`, which were
+    /// traded for `fetched` of the other.
+    pub(crate) fn margin_lend(&mut self, mk: u32, token: u32, b: u64, fetched: u64) -> R<()> {
+        if b == 0 {
+            return Ok(());
+        }
+        let (f, now) = (self.f(), self.time);
+        let d = self.m.s2.margin.debts.get_mut(&(mk, token)).expect("row");
+        let n = loan_units(b, d.sd, d.shares, f).ok_or("overflow")?;
+        if d.sd == 0 {
+            d.time = now;
+        }
+        d.sd = d.sd.checked_add(fp(b)).ok_or("overflow")?;
+        d.shares = d.shares.checked_add(n).ok_or("overflow")?;
+        let key = (self.sender.clone(), mk);
+        let p = self.m.s2.margin.positions.entry(key).or_insert(Position {
+            token,
+            step: 0,
+            units: 0,
+            principal: 0,
+            cost: 0,
+        });
+        p.units += n;
+        p.principal = p.principal.checked_add(b).ok_or("overflow")?;
+        // PLANTED (MgCostNotKept): the position's cost is not written.
+        if !f.has(Fault::MgCostNotKept) {
+            p.cost = p.cost.checked_add(fetched).ok_or("overflow")?;
+        }
+        let l = &mut self.x2.mg;
+        l.lent.borrowed += b;
+        l.loaned = true;
+        Ok(())
+    }
+
+    /// The end of the sender's own margin action: the token owed that its
+    /// margin row holds pays back; the position is filed again; T's tests.
+    pub(crate) fn margin_end(&mut self, mk: u32) -> R<()> {
+        let f = self.f();
+        let key = (self.sender.clone(), mk);
+        let Some(mut p) = self.m.s2.margin.positions.get(&key).cloned() else {
+            return Ok(());
+        };
+        let m = self.m.markets[&mk].clone();
+        let (d, c) = if p.token == m.base {
+            (m.base, m.quote)
+        } else {
+            (m.quote, m.base)
+        };
+        let pp = self.pp(mk);
+        let row = Address::margin(&self.sender, mk);
+        // 1. The payment.
+        let have = self.held(mk, d);
+        let debt = self.m.s2.margin.debts[&(mk, d)].clone();
+        if let Some((n, removed, pay)) = payment(p.units, debt.sd, debt.shares, have, f) {
+            self.send(
+                d,
+                row.clone(),
+                Address::pool(mk),
+                pay,
+                Data::new(transfer::REPAY.0, mk),
+            )?;
+            let debt = self.m.s2.margin.debts.get_mut(&(mk, d)).expect("row");
+            debt.sd = debt.sd.checked_sub(removed).ok_or("fault: margin books")?;
+            debt.shares = debt.shares.checked_sub(n).ok_or("fault: margin books")?;
+            // PLANTED (MgResidualDropped): the rounding of the payment is booked nowhere.
+            if !f.has(Fault::MgResidualDropped) {
+                debt.residual += fp(pay) - removed;
+            }
+            // PLANTED (MgCostStaysAtPayment): what it cost stays as it was.
+            if !f.has(Fault::MgCostStaysAtPayment) {
+                p.principal -= paid_part(p.principal, n, p.units, f);
+                p.cost -= paid_part(p.cost, n, p.units, f);
+            }
+            p.units -= n;
+            self.x2.mg.lent.repaid += pay;
+        }
+        let (loaned, took_out) = (self.x2.mg.loaned, self.x2.mg.took_out);
+        // 2. Nothing is owed any more.
+        if p.units == 0 {
+            self.m.s2.margin.positions.remove(&key);
+            return Ok(());
+        }
+        // 3. Filed again, from the margin row alone.
+        let mut collateral = self.held(mk, c);
+        // PLANTED (MgRestCounted): what rests in the order is counted too.
+        if let (true, Some((token, rests))) = (f.has(Fault::MgRestCounted), self.x2.mg.rested) {
+            if token == c {
+                collateral += rests;
+            }
+        }
+        let Some(step) = file(p.units, collateral, f) else {
+            return no(if loaned {
+                text::UNDER_OPENING
+            } else if took_out {
+                text::IN_USE
+            } else {
+                text::COVER_DUE
+            });
+        };
+        let book = &mut self.m.s2.margin;
+        let ratio = book.ratio(mk, d, step, f);
+        let was = self.x2.mg.off.and_then(|(_, r)| r);
+        let fell = was.is_some_and(|r| ratio < r);
+        let sk = (mk, d, step);
+        let debt = book.debts.get_mut(&(mk, d)).expect("row");
+        let fresh = !book.steps.contains_key(&sk);
+        // T: a loan and a move down are held to the cap on occupied steps.
+        // PLANTED (MgStepsMaxOff): not held.
+        if (loaned || fell) && fresh && debt.steps >= pp.steps_max && !f.has(Fault::MgStepsMaxOff) {
+            return no(text::STEPS_MAX);
+        }
+        let st = book.steps.entry(sk).or_default();
+        st.units += p.units;
+        st.locked += counted(p.units, ratio).expect("it fits");
+        st.members += 1;
+        debt.steps += fresh as u32;
+        let (shares, sd, step_units) = (debt.shares, debt.sd, st.units);
+        let locked = counted(p.units, ratio).expect("it fits");
+        p.step = step;
+        book.positions.insert(key, p);
+        // PLANTED (MgCollateralPooled): the counted collateral of a loan goes to the pool's row.
+        if loaned && f.has(Fault::MgCollateralPooled) {
+            self.send(
+                c,
+                row,
+                Address::pool(mk),
+                locked,
+                Data::new(transfer::MOVE.0, mk),
+            )?;
+        }
+        // 4. T's tests, against the pool BEFORE the action's own trade.
+        // PLANTED (MgPoolAfterTrade): the pool as the trade left it.
+        let (x0, y0, k0) = match self.x2.mg.pool0 {
+            Some(p0) if !f.has(Fault::MgPoolAfterTrade) => p0,
+            _ => (
+                self.m.markets[&mk].x,
+                self.m.markets[&mk].y,
+                self.m.markets[&mk].k,
+            ),
+        };
+        let pool = if d == m.base {
+            Pool {
+                xd: x0,
+                xc: y0,
+                k: k0,
+            }
+        } else {
+            Pool {
+                xd: y0,
+                xc: x0,
+                k: k0,
+            }
+        };
+        let opening = || opening_ok(shares, sd, ratio, pool, m.fee_ppm, &pp, f);
+        let full = || {
+            // PLANTED (MgStepCapOff): a step holds any debt.
+            !f.has(Fault::MgStepCapOff)
+                && step_cap(
+                    shares,
+                    sd,
+                    ratio,
+                    step < -LADDER_TICKS,
+                    pool,
+                    pp.step_cap_ppm,
+                )
+                .is_some_and(|cap| owed(step_units, sd, shares) > cap)
+        };
+        let slow = self.m.s2.markets[&mk].slow;
+        let past = || {
+            let ref_d = line_reserve(&m, slow, d == m.quote, f);
+            !line_ok(shares, sd, ratio, ref_d, m.k, m.fee_ppm, &pp)
+        };
+        // PLANTED (MgRepayHeldToOpening): what borrows nothing and takes nothing out is
+        // held to the opening test too (under 1.25 nobody could then reduce by market).
+        if !loaned && !took_out && f.has(Fault::MgRepayHeldToOpening) && !opening() {
+            return no(text::UNDER_OPENING);
+        }
+        if loaned {
+            if !opening() {
+                return no(text::UNDER_OPENING);
+            }
+            // PLANTED (MgDebtLimitOff): any debt.
+            if debt_limit(pool.xd, pp.debt_limit_ppm).is_some_and(|l| ceil_atoms(sd) > l)
+                && !f.has(Fault::MgDebtLimitOff)
+            {
+                return no(text::DEBT_LIMIT);
+            }
+            if full() {
+                return no(text::STEP_FULL);
+            }
+            if past() {
+                return no(text::PAST_LINE);
+            }
+        } else if fell && took_out {
+            // PLANTED (MgOutUntested): collateral leaves whatever it backs.
+            if !opening() && !f.has(Fault::MgOutUntested) {
+                return no(text::IN_USE);
+            }
+            if full() {
+                return no(text::STEP_FULL);
+            }
+            if past() {
+                return no(text::PAST_LINE);
+            }
+        } else if fell && full() {
+            return no(text::STEP_FULL);
+        }
+        Ok(())
+    }
+
+    /// A margin take's end: the loan's books, then `margin_end`. `need`:
+    /// what it handed over; `got`: what it received.
+    pub(crate) fn margin_traded(
+        &mut self,
+        mk: u32,
+        token: u32,
+        b: u64,
+        need: u128,
+        got: u64,
+    ) -> R<()> {
+        let brought = fetched(got, b, need, self.f());
+        self.margin_lend(mk, token, b, brought)?;
+        self.margin_end(mk)
+    }
+
+    /// Before a margin order's transfers. `take`: what its part that trades at
+    /// once hands over and receives; `offered`: what rests, at `at`. The
+    /// margin row's own funds go to the trade first; the loan is made now
+    /// for both parts. Answers the loan and what it will have fetched.
+    pub(crate) fn margin_rest(
+        &mut self,
+        o: &crate::model::OrderInput,
+        token: u32,
+        take: (u128, u64),
+        offered: u64,
+        at: crate::math::Price,
+    ) -> R<(u64, u64)> {
+        if o.mode == 0 {
+            return Ok((0, 0));
+        }
+        let (f, mk) = (self.f(), o.market);
+        let held = self.held(mk, token) as u128;
+        // PLANTED (MgOrderLoanAtFill): nothing is lent for the part that rests.
+        let rests = if f.has(Fault::MgOrderLoanAtFill) {
+            0
+        } else {
+            offered as u128
+        };
+        let b = self.margin_fund(mk, token, take.0 + rests)?;
+        let (b_take, b_rest) = loan_split(b, take.0, held, f);
+        // What the loan that trades fetched, and what the loan that rests will
+        // fetch at the order's price.
+        let brought = fetched(take.1, b_take, take.0, f)
+            + fetched_at(b_rest, o.side, at, f).ok_or("overflow")?;
+        // The margin row's own funds that rest are out of it.
+        if offered > b_rest {
+            self.x2.mg.took_out = true;
+            self.x2.mg.rested = Some((token, offered - b_rest));
+        }
+        Ok((b, brought))
+    }
+
+    /// After a margin order's transfers: the loan's books, the filing, the tests.
+    pub(crate) fn margin_posted(
+        &mut self,
+        o: &crate::model::OrderInput,
+        token: u32,
+        lent: (u64, u64),
+    ) -> R<()> {
+        if o.mode == 0 {
+            return Ok(());
+        }
+        self.margin_lend(o.market, token, lent.0, lent.1)?;
+        self.margin_end(o.market)
+    }
+
+    /// Before a claim or a cancel: the sender's own margin order's market.
+    pub(crate) fn margin_order(&mut self, id: u64) -> R<Option<u32>> {
+        let Some(o) = self.m.orders.get(&id) else {
+            return Ok(None);
+        };
+        if o.kind < KIND_MARGIN || o.owner != self.sender {
+            return Ok(None);
+        }
+        let mk = o.market;
+        self.margin_enter(mk)?;
+        Ok(Some(mk))
+    }
+
+    /// After it: what it brought pays back, and the position is filed again.
+    pub(crate) fn margin_settled(&mut self, market: Option<u32>) -> R<()> {
+        match market {
+            Some(mk) => self.margin_end(mk),
+            None => Ok(()),
+        }
+    }
+
+    /// `toMargin`, `toSpot`, `withdrawMargin`.
+    pub(crate) fn margin_move(&mut self, which: Move, mk: u32, token: u32, amount: u64) -> R<()> {
+        if !self.m.s2.is_open(BIT) {
+            // PLANTED (MarginOpen, stage 1's): the action is taken and does nothing.
+            if self.f().has(Fault::MarginOpen) {
+                return Ok(());
+            }
+            return no(text::NOT_OPEN);
+        }
+        let Some(m) = self.m.markets.get(&mk).cloned() else {
+            return no("no market");
+        };
+        if token != m.base && token != m.quote {
+            return no(text::NOT_THIS_MARKET);
+        }
+        if amount == 0 {
+            return no("zero amount");
+        }
+        self.margin_enter(mk)?;
+        let (spot, row) = (
+            Address::spot(&self.sender),
+            Address::margin(&self.sender, mk),
+        );
+        let data = Data::new(transfer::MOVE.0, mk);
+        match which {
+            Move::ToMargin => {
+                if self.spot(token) < amount {
+                    return no("insufficient funds");
+                }
+                self.send(token, spot, row, amount, data)?;
+            }
+            Move::ToSpot | Move::Withdraw => {
+                if self.held(mk, token) < amount {
+                    return no("insufficient funds");
+                }
+                let to = if which == Move::ToSpot {
+                    spot
+                } else {
+                    Address::wallet(&self.sender)
+                };
+                self.send(token, row, to, amount, data)?;
+                self.x2.mg.took_out = true;
+            }
+        }
+        self.margin_end(mk)
+    }
+
+    /// The market an action names, read before it runs (a cancel removes its order).
+    pub(crate) fn margin_named(&self, action: &Action) -> Option<u32> {
+        match action {
+            Action::Take { market, .. }
+            | Action::EnterPool { market, .. }
+            | Action::EnterInProportion { market, .. }
+            | Action::ExitPool { market, .. }
+            | Action::CancelAll { market }
+            | Action::ToMargin { market, .. }
+            | Action::ToSpot { market, .. }
+            | Action::WithdrawMargin { market, .. } => Some(*market),
+            Action::PlaceLimit(o) => Some(o.market),
+            Action::Cancel { order } | Action::Claim { order } => {
+                self.m.orders.get(order).map(|o| o.market)
+            }
+            Action::Two(a) => a.market(),
+            _ => None,
+        }
+    }
+
+    /// UNTIL PART 3. After an action: a step of the market past its line
+    /// would be covered now. The action is refused with a text no vector
+    /// holds, so a stream that needs a cover fails where it needs it.
+    pub(crate) fn cover_check(&self, named: Option<u32>) -> R<()> {
+        let Some(mk) = named else {
+            return Ok(());
+        };
+        let (Some(m), Some(m2)) = (self.m.markets.get(&mk), self.m.s2.markets.get(&mk)) else {
+            return Ok(());
+        };
+        // PLANTED (MgCoverSilent): nobody looks.
+        if !self.m.s2.is_open(BIT) || self.f().has(Fault::MgCoverSilent) {
+            return Ok(());
+        }
+        let book = &self.m.s2.margin;
+        for (token, quote) in [(m.base, false), (m.quote, true)] {
+            let Some(d) = book.debts.get(&(mk, token)).filter(|d| d.shares > 0) else {
+                continue;
+            };
+            let ref_d = line_reserve(m, m2.slow, quote, self.f());
+            for ((_, _, step), _) in book
+                .steps
+                .range((mk, token, i32::MIN)..=(mk, token, i32::MAX))
+            {
+                let ratio = book.ratio(mk, token, *step, self.f());
+                if !line_ok(d.shares, d.sd, ratio, ref_d, m.k, m.fee_ppm, &m2.params.pos) {
+                    return no(text::COVER_DUE);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Events 11 and 10 of an action, from what changed: absolute values.
+pub fn events(
+    before: &crate::model::Model,
+    after: &crate::model::Model,
+    sender: &str,
+) -> (Vec<MarginEvent>, Vec<MarginEvent>) {
+    let (was, is) = (&before.s2.margin, &after.s2.margin);
+    let mut debts = vec![];
+    let f = after.faults;
+    for (key, d) in &is.debts {
+        // PLANTED (MgDebtEventLate): only when the units changed.
+        let late = f.has(Fault::MgDebtEventLate)
+            && was.debts.get(key).is_some_and(|b| b.shares == d.shares);
+        if was.debts.get(key) != Some(d) && !late {
+            debts.push(MarginEvent::DebtChanged {
+                market: key.0,
+                token: key.1,
+                sd: d.sd,
+                shares: d.shares,
+                rate: d.rate,
+                rate_time: d.rate_time,
+                time: d.time,
+                earned: d.earned,
+                residual: d.residual,
+                steps: d.steps,
+            });
+        }
+    }
+    let mut positions = vec![];
+    for (mk, m) in &after.markets {
+        let row = Address::margin(sender, *mk);
+        let held = |l: &crate::ledger::Ledger| [l.balance(&row, m.base), l.balance(&row, m.quote)];
+        let key = (sender.to_string(), *mk);
+        let (p0, p1) = (was.positions.get(&key), is.positions.get(&key));
+        // PLANTED (MgPositionEventSkipsMoves): only when the position's row changed.
+        let rows =
+            held(&before.ledger) == held(&after.ledger) || f.has(Fault::MgPositionEventSkipsMoves);
+        if p0 == p1 && rows {
+            continue;
+        }
+        let gone = Position {
+            token: 0,
+            step: 0,
+            units: 0,
+            principal: 0,
+            cost: 0,
+        };
+        let p = p1.unwrap_or(&gone);
+        positions.push(MarginEvent::PositionChanged {
+            account: sender.to_string(),
+            market: *mk,
+            held: held(&after.ledger),
+            token: p.token,
+            units: p.units,
+            step: p.step,
+            principal: p.principal,
+            cost: p.cost,
+        });
+    }
+    (debts, positions)
+}
+
+/// What must hold of this part's state (T `check::invariants`, its levels
+/// and its pool; and custody: the counted collateral is in the person's row).
+pub fn check_state(m: &crate::model::Model) -> Result<(), String> {
+    let book = &m.s2.margin;
+    let mut units: BTreeMap<(u32, u32), u128> = BTreeMap::new();
+    let mut sums: BTreeMap<(u32, u32, i32), (u128, u64, u32)> = BTreeMap::new();
+    for ((who, mk), p) in &book.positions {
+        let Some(market) = m.markets.get(mk) else {
+            return Err(format!("margin: a position of {who} in no market"));
+        };
+        if p.units == 0 || !book.steps.contains_key(&(*mk, p.token, p.step)) {
+            return Err(format!("margin: {who} in market {mk} is filed on no step"));
+        }
+        let c = if p.token == market.base {
+            market.quote
+        } else {
+            market.base
+        };
+        // (The ladder as it is, whatever is planted in the model's reading of it.)
+        let ratio = book.ratio(*mk, p.token, p.step, Faults::NONE);
+        let locked = counted(p.units, ratio).ok_or("margin: counted")?;
+        let row = m.ledger.balance(&Address::margin(who, *mk), c);
+        if row < locked {
+            return Err(format!(
+                "margin: custody: {who} in market {mk} is counted {locked} and its own row holds {row}"
+            ));
+        }
+        *units.entry((*mk, p.token)).or_default() += p.units;
+        let s = sums.entry((*mk, p.token, p.step)).or_default();
+        s.0 += p.units;
+        s.1 += locked;
+        s.2 += 1;
+    }
+    if sums.len() != book.steps.len() {
+        return Err("margin: a step nobody is filed on".into());
+    }
+    for (key, s) in &book.steps {
+        if sums.get(key) != Some(&(s.units, s.locked, s.members)) {
+            return Err(format!(
+                "margin: step {key:?} does not add up: {s:?} against {:?}",
+                sums.get(key)
+            ));
+        }
+    }
+    for (key, d) in &book.debts {
+        let steps = book
+            .steps
+            .range((key.0, key.1, i32::MIN)..=(key.0, key.1, i32::MAX))
+            .count();
+        if units.get(key).copied().unwrap_or(0) != d.shares || steps as u32 != d.steps {
+            return Err(format!(
+                "margin: debt {key:?}: units or steps do not add up"
+            ));
+        }
+        if (d.shares == 0) != (d.sd == 0) {
+            return Err(format!(
+                "margin: debt {key:?}: {} owed with {} units",
+                d.sd, d.shares
+            ));
+        }
+        if (d.sd as i128 - d.earned as i128 - d.residual as i128) & ((1 << FP) - 1) != 0 {
+            return Err(format!(
+                "margin: debt {key:?}: what is lent is no whole number of atoms"
+            ));
+        }
+        let Some(m2) = m.s2.markets.get(&key.0) else {
+            return Err(format!("margin: debt {key:?} of no market"));
+        };
+        let p = &m2.params.pos;
+        if d.rate < per_year(p.rate_floor_ppm)
+            || d.rate > per_year(p.rate_ceiling_ppm).max(per_year(p.rate_initial_ppm))
+        {
+            return Err(format!(
+                "margin: debt {key:?}: the rate {} is out of its bounds",
+                d.rate
+            ));
+        }
+    }
+    Ok(())
+}

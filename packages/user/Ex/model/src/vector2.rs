@@ -7,6 +7,7 @@
 //! with every part closed and ignores what stage 2 adds).
 
 use crate::ledger::EX;
+use crate::margin::MarginEvent;
 use crate::model::{Action, Event, Model, Outcome};
 use crate::params::MarginParams;
 use crate::stage2::{event_place, Action2, Event2};
@@ -197,6 +198,54 @@ pub fn event2(e: &Event2) -> Value {
             quote,
         } => ("surchargeChanged", json!([market, s(base), s(quote)])),
         Event2::OpenChanged { open, built } => ("openChanged", json!([open, built])),
+        Event2::Margin(MarginEvent::PositionChanged {
+            account,
+            market,
+            held,
+            token,
+            units,
+            step,
+            principal,
+            cost,
+        }) => (
+            "positionChanged",
+            json!([
+                account,
+                market,
+                [s(held[0]), s(held[1])],
+                token,
+                s(units),
+                step,
+                s(principal),
+                s(cost)
+            ]),
+        ),
+        Event2::Margin(MarginEvent::DebtChanged {
+            market,
+            token,
+            sd,
+            shares,
+            rate,
+            rate_time,
+            time,
+            earned,
+            residual,
+            steps,
+        }) => (
+            "debtChanged",
+            json!([
+                market,
+                token,
+                s(sd),
+                s(shares),
+                s(rate),
+                rate_time,
+                time,
+                s(earned),
+                s(residual),
+                steps
+            ]),
+        ),
     };
     json!({ "name": name, "fields": fields })
 }
@@ -230,6 +279,14 @@ pub fn take_more(out: &Outcome, result: &mut Value) {
     if let (Some(t), Some(o)) = (out.more.take, result.as_object_mut()) {
         o.insert("stopped".into(), json!(t.stopped));
         o.insert("surcharge".into(), s(t.surcharge));
+    }
+}
+
+/// What the result of a margin `take` or `placeLimit` gains (margin, part 2).
+pub fn lent_more(out: &Outcome, result: &mut Value) {
+    if let (Some(l), Some(o)) = (out.more.lent, result.as_object_mut()) {
+        o.insert("borrowed".into(), s(l.borrowed));
+        o.insert("repaid".into(), s(l.repaid));
     }
 }
 
@@ -290,6 +347,9 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
 pub const RULES2: &[&str] = &[
     "P", "C1", "C2", "C5", "4n", "9b", "18", "18s", "18b", "18c", "19", "20", "21", "I1'", "I5'",
     "I12", "I13", "I14",
+    // Margin, part 2: the seven points of the design (CONTRACT-NOTES.md, 20 Dec): custody,
+    // one position, the implicit loan, filing, the 1.25, orders, interest and the rate.
+    "MG1", "MG2", "MG3", "MG4", "MG5", "MG6", "MG7",
 ];
 
 /// Every refusal of an action of these sub-stages, as (action, text): each
@@ -316,6 +376,17 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("setParams", "not owner"),
     ("setParams", "no market"),
     ("setParams", "bad params"),
+    ("toMargin", "not this market's token"),
+    ("toSpot", "insufficient funds"),
+    ("toSpot", "collateral in use"),
+    ("take", "borrow too small"),
+    ("take", "under the opening margin"),
+    ("take", "over the debt limit"),
+    ("take", "step full"),
+    ("take", "too many steps"),
+    ("placeLimit", "owes the other token"),
+    ("placeLimit", "collateral in use"),
+    ("placeLimit", "under the maintenance margin"),
 ];
 
 fn name(v: &Value) -> String {
