@@ -71,6 +71,24 @@ export const hostQuestion = (el: El, at: HostAsked): Node[] => [
 ];
 
 // ---------------------------------------------------------------------
+// A PAGE OF ANOTHER NETWORK, IN A WINDOW OF ITS OWN
+
+/** What the question's two answers are pressed by (`data-do`). */
+export const OUTSIDE_OPEN = "outside-open";
+export const OUTSIDE_NO = "outside-no";
+/**
+ * THE QUESTION, as the bar's children: who wants to open what (arrive.ts `outsideWords`; `host`: the address's
+ * host), what that means behind its own mark, and the two answers. BOTH ARE ANSWERS: "Open" opens the window, and
+ * "Not now" is what the app that asked is told (the bar has no close of its own).
+ */
+export const outsideQuestion = (el: El, at: { who: string; opens: string; host: string }): Node[] => [
+    el("span", { class: "grow" }, el("b", {}, at.who), at.opens, el("b", {}, at.host), ` in a new window.`),
+    el("button", { class: "info", type: "button", "aria-label": "What this means", "data-tip": "That page belongs to another network. You may be asked to sign in there. It can only exchange messages with the app that asked." }),
+    el("button", { class: "press", "data-do": OUTSIDE_OPEN, [ANSWERS]: "" }, "Open"),
+    el("button", { class: "press quiet", "data-do": OUTSIDE_NO, [ANSWERS]: "" }, "Not now"),
+];
+
+// ---------------------------------------------------------------------
 // A SEND IN A ROLE: THE DOCK'S OWN SHEET
 
 /**

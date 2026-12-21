@@ -194,6 +194,7 @@ const refused = async ({ page, check }) => {
  */
 const QUESTIONS = {
     host: { what: "the question about a host", within: "#bar", answers: { "host-yes": '#bar [data-do="host-yes"]', "host-no": '#bar [data-do="host-no"]' }, primary: "host-yes", ms: 1200, typed: "#find", long: true },
+    outside: { what: "the question about a page of another network", within: "#bar", answers: { "outside-open": '#bar [data-do="outside-open"]', "outside-no": '#bar [data-do="outside-no"]' }, primary: "outside-open", ms: 1000, typed: "#find", long: true },
 };
 /** The question that is up (src/approvals-mock.ts `played`), and the ways this walk plays it and reads it. */
 const answering = (page, touch, q) => {
@@ -871,7 +872,10 @@ try {
     await part(browser, "1280x800, a played page in the sheet, pressed as the sheet comes in", { width: 1280, height: 800, state: "#page-ask", comingIn: true }, pressedAsItComesIn);
     await part(browser, "390x844 dark, a played page in the sheet, pressed as the sheet comes in", { ...phone, state: "#page-ask", comingIn: true }, pressedAsItComesIn);
     // (The dock's own questions, live: each from its coming up to its answer, at 1280x800 and at 390x844.)
-    for (const [name, state, kind] of [["the question about a host, answered", "#host-ask", "host"]]) {
+    for (const [name, state, kind] of [
+        ["the question about a host, answered", "#host-ask", "host"],
+        ["the question about a page of another network, answered", "#outside-ask", "outside"],
+    ]) {
         await part(browser, `1280x800, ${name}`, { width: 1280, height: 800, state }, asked(kind));
         await part(browser, `390x844 dark, ${name}`, { ...phone, state }, asked(kind));
     }

@@ -11,6 +11,7 @@
 //
 // THE STATES (a fragment of the address; each with `-long` for long names and long words):
 //   #host-ask        an app asks for a host for its files (live)
+//   #outside-ask     an app wants to open a page of another network in a window of its own (live)
 //   #role-approve    a send in a role: the dock's own sheet, before a key is used
 //   #role-layer      a send in a role: the page of the account's own sign-in service is up
 //   #role-refused    a send in a role that the account's service refused, with the reason it gave
@@ -20,8 +21,8 @@
 //                    is and when it grows, and reads every press and key it was given (`ASKED_PAGE`, `askPlay`)
 import { STANDING_MS, standingParts } from "../../../CommonApi/common/packages/common-lib/src/standing";
 import { answerHold } from "./answer-hold";
-import { approvalBody, hostQuestion, layerWords, refusalSaid, refusedBy } from "./approvals";
-import { askingWords, namedApp } from "./arrive";
+import { approvalBody, hostQuestion, layerWords, outsideQuestion, refusalSaid, refusedBy } from "./approvals";
+import { askingWords, namedApp, outsideWords } from "./arrive";
 import { ASK_HOLD_MS } from "./ask-hold";
 import { type HoldClock, holdAsk } from "./ask-hold-frame";
 import { type Entered, type Relay, approvalOf, pathWords, relayStart, stripOf } from "./roles-core";
@@ -197,7 +198,7 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
     answersUp = undefined;
     document.getElementById("bar")?.remove();
     document.getElementById("ask")?.remove();
-    const [, word, long] = /^#(host-ask|role-approve|role-layer|role-refused|page-ask|page-ask-live)(-long)?$/.exec(hash) ?? [];
+    const [, word, long] = /^#(host-ask|outside-ask|role-approve|role-layer|role-refused|page-ask|page-ask-live)(-long)?$/.exec(hash) ?? [];
     if (!word) return;
     const asker = long ? LONG_APP : SHORT_APP;
     if (word === "page-ask" || word === "page-ask-live") {
@@ -267,6 +268,21 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
             draw(up, wide) {
                 const claimants = wide ? ["hosting-co1", "files4all", "store-it-99", "big-disks-7", "more1", "more2"] : ["hosting-co1"];
                 bar.replaceChildren(...(up ? hostQuestion(el, { ...(wide ? LONG_APP : SHORT_APP), domain: wide ? "files.a-rather-long-name-of-a-host.example.org" : "files.example.org", claimants, outside: "Psibase" }) : []));
+                bar.hidden = !up;
+            },
+        });
+        return;
+    }
+    if (word === "outside-ask") {
+        const bar = el("div", { id: "bar" });
+        document.body.append(bar);
+        answersUp = played({
+            within: bar,
+            long: !!long,
+            draw(up, wide) {
+                // (As main.ts `fillBar`.)
+                const host = wide ? "accounts.a-rather-long-name-of-another-network.example.org" : "bridge.example.org";
+                bar.replaceChildren(...(up ? outsideQuestion(el, { ...outsideWords({ ...(wide ? LONG_APP : SHORT_APP), host }), host }) : []));
                 bar.hidden = !up;
             },
         });

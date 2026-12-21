@@ -152,6 +152,9 @@ const FAULTS = [
     // ---- a host for files: its two answers ----
     { name: `"Allow" of the question about a host is not marked as an answer`, file: MADE, find: `"data-do": HOST_YES, [ANSWERS]: ""`, put: `"data-do": HOST_YES` },
     { name: `"Don't allow" of the question about a host is not marked as an answer`, file: MADE, find: `"data-do": HOST_NO, [ANSWERS]: ""`, put: `"data-do": HOST_NO` },
+    // ---- a page of another network: its two answers ----
+    { name: `"Open" of the question about a page of another network is not marked as an answer`, file: MADE, find: `"data-do": OUTSIDE_OPEN, [ANSWERS]: ""`, put: `"data-do": OUTSIDE_OPEN` },
+    { name: `"Not now" of the question about a page of another network is not marked as an answer`, file: MADE, find: `"data-do": OUTSIDE_NO, [ANSWERS]: ""`, put: `"data-do": OUTSIDE_NO` },
     // ---- the dummy-hooks page's own ----
     { name: "an error is thrown whenever a picture is drawn", file: MOCK, find: `    if (!word) return;\n`, put: `    if (!word) return;\n    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n` },
 ];

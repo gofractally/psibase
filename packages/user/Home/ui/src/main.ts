@@ -91,7 +91,7 @@ import { answerHold } from "./answer-hold";
 import { ASK_HOLD_MS } from "./ask-hold";
 import { type AskHold, holdAsk } from "./ask-hold-frame";
 import "./roles.css";
-import { HOST_NO, HOST_YES, type RoleRefusal, approvalBody, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
+import { HOST_NO, HOST_YES, OUTSIDE_NO, OUTSIDE_OPEN, type RoleRefusal, approvalBody, hostQuestion, layerWords, notAsked, outsideQuestion, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
@@ -3654,9 +3654,9 @@ document.addEventListener("click", (event) => {
             putSettings({ asks: asksAllowing(asksNow(), app) });
             return drawPanels();
         }
-        case "outside-open":
+        case OUTSIDE_OPEN:
             return openOutside();
-        case "outside-no":
+        case OUTSIDE_NO:
             return refuseOutside();
         case "outside-close":
             return closeOutside();
@@ -4754,14 +4754,9 @@ const barAnswers = answerHold({ within: $("bar"), keys: () => document.activeEle
 const fillBar = () => {
     const bar = $("bar");
     if (wanted) {
+        // (THE DOCK'S OWN QUESTION, approvals.ts `outsideQuestion`. Neither answer takes a press until it has stood where it is for the moment: `barAnswers`.)
         const host = new URL(wanted.href).host;
-        const words = outsideWords({ app: wanted.app, name: appOf(wanted.app)?.name ?? "", host });
-        bar.replaceChildren(
-            el("span", { class: "grow" }, el("b", {}, words.who), words.opens, el("b", {}, host), ` in a new window.`),
-            el("button", { class: "info", type: "button", "aria-label": "What this means", "data-tip": "That page belongs to another network. You may be asked to sign in there. It can only exchange messages with the app that asked." }),
-            el("button", { class: "press", "data-do": "outside-open" }, "Open"),
-            el("button", { class: "press quiet", "data-do": "outside-no" }, "Not now"),
-        );
+        bar.replaceChildren(...outsideQuestion(el, { ...outsideWords({ app: wanted.app, name: appOf(wanted.app)?.name ?? "", host }), host }));
     } else if (hostWanted) {
         // THE DOCK'S OWN QUESTION (approvals.ts `hostQuestion`): the app by its account first, as every sentence of the
         // dock's names one; WHO REGISTERED THE DOMAIN, from the Hosts registry and from nowhere else (the question
@@ -4791,7 +4786,7 @@ const fillBar = () => {
     // WHICH QUESTION IS UP IN THE BAR NOW, said as it is drawn: one that was not up before is held from here, and
     // one that was is looked at (the same words in another place are a move). THE QUESTION ABOUT A HOST KEEPS THE
     // DOCK'S OWN FIGURE, `ASK_HOLD_MS`: it is what the supervisor asks of an "Allow" (`answerHost`, `shown_ms`).
-    barAnswers.drew(!wanted && hostWanted ? `host ${hostWanted.app} ${hostWanted.id}` : undefined, { ms: ASK_HOLD_MS });
+    barAnswers.drew(wanted ? `outside ${wanted.app} ${wanted.id}` : hostWanted ? `host ${hostWanted.app} ${hostWanted.id}` : undefined, !wanted && hostWanted ? { ms: ASK_HOLD_MS } : {});
     // WHILE THAT WINDOW IS OPEN, the dock says so IN ITS OWN HEADER, for as long as the window lives, whichever app
     // is in front: never over an app's page (for the bridge the window stays open the whole visit).
     const open = $("win");
