@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -631,6 +631,32 @@ for (const engine of ENGINES) {
             ok(row.under.join() === before.rows.slice(0, row.under.length).join() && row.under.length >= before.rows.length - 1, "an entry's row among the past trades: the rows under it are not the past trades as they stood", { had: before.rows.slice(0, 3), under: row.under.slice(0, 3) });
             ok(row.inView && row.amount[0] >= row.cell[0] - 0.5 && row.amount[1] <= row.cell[1] + 0.5 && row.price[1] <= row.amount[0] && row.amount[1] <= row.time[0] && row.price[0] >= row.pane[0] && row.time[1] <= row.pane[1], "an entry's row among the past trades: its amount is not drawn inside its own column, clear of the price and of the time", drawn);
             ok(columns.length > 1 && columns.every(alike) && alike(heading), "an entry's row among the past trades: its three columns are not those of the rows under it and of the heading", { entry: columns[0], other: columns.find((one) => !alike(one)) ?? null, heading });
+            await page.close();
+        }
+        // ---- "fit": THE MARGIN FORM IN A WINDOW'S HEIGHT.
+        // ONE LINE FOR ONE FACT: a loan and what it costs are one line, the cost beside the loan: the head's Borrowed,
+        // and of an order that borrows "Borrows" and "Owed after". Where the two do not fit beside the line's label
+        // (names at their limit) the cost stands under the loan, whole, and nothing is cut; the words are the same.
+        if (part("fit") && !keptOnly) {
+            const loans = (page) =>
+                page.evaluate(() => {
+                    const form = document.querySelector("#form").getBoundingClientRect();
+                    return ["#mowed", "#borrows", "#owedafter"].map((id) => {
+                        const loan = document.querySelector(id), owed = loan?.querySelector("[data-owed]"), cost = loan?.querySelector(".cost");
+                        if (!loan || !owed || !cost) return { id, there: false };
+                        const o = owed.getBoundingClientRect(), c = cost.getBoundingClientRect(), row = loan.parentElement.getBoundingClientRect(), label = loan.parentElement.firstElementChild.getBoundingClientRect(); // prettier-ignore
+                        return { id, there: true, says: [owed.textContent, cost.textContent], beside: c.top < o.bottom - 2 && c.bottom > o.top + 2 && c.left >= o.right, under: c.top >= o.bottom - 2, row: Math.round(row.height), whole: Math.min(o.left, c.left) >= label.right && Math.max(o.right, c.right) <= row.right + 0.5 && row.right <= form.right && o.width > 0 && c.width > 0 };
+                    });
+                });
+            let page = await fresh("margin=long&type=market&amount=0.05");
+            await page.waitForSelector("#form #owedafter .cost");
+            let read = await loans(page);
+            ok(read.every((l) => l.there && l.beside && l.whole && l.row <= 24) && /a day$/.test(read[0].says?.[1] ?? "") && /a year$/.test(read[1].says?.[1] ?? "") && /^≈ .* a day$/.test((read[2].says ?? []).join(" ")), "the margin form: a loan and its cost are not one line, the cost beside the loan (Borrowed, Borrows, Owed after)", read);
+            await page.close();
+            page = await fresh("margin=long&tokens=long&type=market&amount=0.05");
+            await page.waitForSelector("#form #owedafter .cost");
+            read = await loans(page);
+            ok(read.every((l) => l.there && l.whole && (l.beside || l.under)) && (narrow || read.some((l) => l.under)), "the margin form, names at their limit: a loan's cost is neither beside the loan nor whole under it, or something is cut (the walk's premise at three columns: one cost at least does not fit beside its loan)", read);
             await page.close();
         }
         if (ONLY) {
