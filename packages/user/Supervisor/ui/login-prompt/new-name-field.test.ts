@@ -52,12 +52,14 @@ const draw = async (what: Parameters<typeof createElement>[0] = CreatePrompt, pr
     root = createRoot(host);
     await act(async () => root!.render(createElement(what, props)));
 };
-afterEach(async () => {
+/** Takes away what was drawn and what was asked. */
+const clear = async () => {
     await act(async () => root?.unmount());
     root = null;
     document.body.innerHTML = "";
     asked.made.length = 0;
-});
+};
+afterEach(clear);
 
 /** Every text field the prompt shows now. */
 const fields = () => [...document.querySelectorAll<HTMLInputElement>("input, textarea")].filter((field) => !["checkbox", "radio", "file", "hidden"].includes(field.getAttribute("type") ?? "text"));
@@ -75,6 +77,12 @@ const until = async (holds: () => boolean) => {
     for (let waited = 0; waited < 4000 && !holds(); waited += 20) await act(async () => new Promise<void>((done) => setTimeout(done, 20)));
 };
 const button = () => document.querySelector<HTMLButtonElement>('form button[type="submit"]')!;
+/** Every element drawn BEFORE the field inside the form: the earlier siblings of the field and of each box around it. */
+const before = () => {
+    const found: Element[] = [];
+    for (let at: Element = field(); at.tagName !== "FORM"; at = at.parentElement!) for (let earlier = at.previousElementSibling; earlier; earlier = earlier.previousElementSibling) found.push(earlier);
+    return found;
+};
 /** Presses the form's own button once the form lets it be pressed, and waits until the form is gone. */
 const create = async () => {
     await until(() => !button().disabled);
@@ -117,12 +125,6 @@ describe("the field that takes the name a new account is to have", () => {
 // with none given, an empty <label> in a row of its own, and the row's gap above the field. This field is given none
 // (what a name may be is said above it), so the prompt showed that empty row.
 describe("the field has no label of its own, and nothing empty stands where one would be", () => {
-    /** Every element drawn BEFORE the field inside the form: the earlier siblings of the field and of each box around it. */
-    const before = () => {
-        const found: Element[] = [];
-        for (let at: Element = field(); at.tagName !== "FORM"; at = at.parentElement!) for (let earlier = at.previousElementSibling; earlier; earlier = earlier.previousElementSibling) found.push(earlier);
-        return found;
-    };
     /** Whether an element shows a person anything: words, a control or a picture. */
     const shows = (one: Element) => (one.textContent ?? "").trim() !== "" || one.matches("input, textarea, select, button, img, svg") || one.querySelector("input, textarea, select, button, img, svg") !== null;
 
@@ -157,6 +159,58 @@ describe("the shared text field with a label given", () => {
         for (let at: Element = field(); at.tagName !== "FORM"; at = at.parentElement!) for (let one = at.previousElementSibling; one; one = one.previousElementSibling) earlier++;
         expect(earlier).toBe(0);
     });
+});
+
+// THE SENTENCE ABOVE THE FIELD SAYS WHAT A NAME MAY BE. It said a name "must start with a letter, and can only contain
+// letters, numbers, and underscores"; the form takes a name that starts with a number, takes hyphens, and refuses an
+// underscore. Held here by what the FORM does with a name: each thing the drawn sentence says, or does not say, is
+// set beside whether the form (the name typed, its own button pressed) makes the account.
+describe("what the card says a name may be is what the form takes", () => {
+    /** The words drawn above the field, from a prompt drawn for the reading. */
+    const sentence = async () => {
+        await draw();
+        const said = before().map((one) => one.textContent ?? "").join(" ").replace(/\s+/g, " "); // prettier-ignore
+        await clear();
+        return said;
+    };
+    /** Whether the form makes an account of this name, in a prompt drawn anew: typed, the form's button pressed, until the form is gone or says why not. */
+    const takes = async (name: string) => {
+        await draw();
+        const lines = () => document.querySelectorAll("form p").length;
+        const had = lines();
+        await type(field(), name);
+        await until(() => !button().disabled);
+        await act(async () => button().click());
+        await until(() => document.querySelector("form") === null || lines() > had);
+        const made = asked.made.includes(name);
+        expect([name, made, document.querySelector("form") === null]).toEqual([name, made, made]);
+        await clear();
+        return made;
+    };
+
+    it("says the shortest and the longest name the form takes", async () => {
+        const [, least, most] = (/(\d+)\s*[-–]\s*(\d+) characters/.exec(await sentence()) ?? []).map(Number);
+        expect([least > 0, most >= least]).toEqual([true, true]);
+        const of = (length: number) => `${"a".repeat(length - 1)}1`;
+        expect([await takes(of(least)), await takes(of(least - 1)), await takes(of(most)), await takes(of(most + 1))]).toEqual([true, false, true, false]);
+    }, 20000);
+    it("says which characters the form takes: hyphens only if it takes them, underscores only if it takes them, a letter first only if a number first is refused, lowercase if capitals are refused", async () => {
+        const said = await sentence();
+        expect({ hyphens: /hyphen/i.test(said), underscores: /underscore/i.test(said), "a letter first": /start with a letter(?! or)/i.test(said), lowercase: /lowercase/i.test(said) }).toEqual({
+            hyphens: await takes("abcd-efg1"),
+            underscores: await takes("abcd_efg1"),
+            "a letter first": !(await takes("1abcdefg")),
+            lowercase: !(await takes("Abcdefg1")),
+        });
+    }, 20000);
+    it("says where a hyphen may stand and which beginning is kept back, as the form refuses them: at the end, two together, \"x-\" first", async () => {
+        const said = await sentence();
+        expect({ "between the others": /between/i.test(said), "one at a time": /single/i.test(said), 'not "x-" first': said.includes('"x-"') }).toEqual({
+            "between the others": !(await takes("abcdefg-")),
+            "one at a time": !(await takes("abc--efg1")),
+            'not "x-" first': !(await takes("x-abcdefg")),
+        });
+    }, 20000);
 });
 
 describe("the field is left as the form goes", () => {

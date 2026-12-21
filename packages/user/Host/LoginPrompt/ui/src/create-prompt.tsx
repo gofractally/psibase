@@ -159,9 +159,10 @@ export const CreatePrompt = () => {
                                 <CardDescription>
                                     Account names can be{" "}
                                     {MIN_FREE_ACCOUNT_NAME_LENGTH}-
-                                    {MAX_ACCOUNT_NAME_LENGTH} characters long,
-                                    must start with a letter, and can only
-                                    contain letters, numbers, and underscores.
+                                    {MAX_ACCOUNT_NAME_LENGTH} characters long:
+                                    lowercase letters and numbers, with single
+                                    hyphens between them. A name cannot start
+                                    with &quot;x-&quot;.
                                 </CardDescription>
                             </div>
                             <createForm.AppField
