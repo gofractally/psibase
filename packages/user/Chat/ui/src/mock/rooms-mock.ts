@@ -14,7 +14,7 @@
 // and only where `auto` is on: earlier messages that were asked for arrive
 // a little later, a few at a time, as from people who hold them.
 import type { SmallPicture } from "@/lib/group-picture";
-import { type Earlier, HANDLE_LEAST, type HandleIs, type NewRoom, RIGHTS, type RoomEdit, type RoomInfo, type RoomLine, type RoomMember, type RoomPeople, type RoomPerson, type RoomRight, type RoomStanding, type RoomThread, type Rooms, inOrder, tagOf } from "@/rooms";
+import { type Earlier, HANDLE_LEAST, type HandleIs, type NewRoom, RIGHTS, type RoomEdit, type RoomInfo, type RoomLine, type RoomMember, type RoomPeople, type RoomPerson, type RoomRight, type RoomStanding, type RoomThread, type Rooms, asHandle, inOrder, tagOf } from "@/rooms";
 import { worded } from "@/test/fake-plugin";
 
 const MINUTE = 60_000;
@@ -353,7 +353,9 @@ export class MockRooms implements Rooms {
         }, tell);
     }
     handle(handle: string, tell: (is: HandleIs) => void) {
-        return this.watch((): HandleIs => (handle.length < HANDLE_LEAST ? { is: "bad", why: `At least ${HANDLE_LEAST} characters` } : this.rooms.has(handle) ? { is: "taken" } : { is: "free" }), tell);
+        // (What a handle is made of is the rooms' own rule too: the page makes one of what is typed, and a room takes
+        // nothing else, whoever hands it.)
+        return this.watch((): HandleIs => (handle.length < HANDLE_LEAST ? { is: "bad", why: `At least ${HANDLE_LEAST} characters` } : handle !== asHandle(handle) ? { is: "bad", why: "Small letters, digits, - and _ only" } : this.rooms.has(handle) ? { is: "taken" } : { is: "free" }), tell);
     }
 
     // ------------------------------------------------------------ what a person does
@@ -493,6 +495,7 @@ export class MockRooms implements Rooms {
         this.count("create");
         if (!made.name.trim()) throw new Error("A room needs a title.");
         if (made.handle.length < HANDLE_LEAST) throw new Error(`A handle has at least ${HANDLE_LEAST} characters.`);
+        if (made.handle !== asHandle(made.handle)) throw new Error("A handle is made of small letters, digits, - and _.");
         if (this.rooms.has(made.handle)) throw new Error("That handle is taken.");
         const at = (this.now = Math.max(this.now + 1000, Date.now()));
         const room = this.make(made.handle, made.name.trim(), made.about.trim(), 1, 1, this.me, { picture: made.picture && drawn(made.picture), created: at, standing: "in", earlier: "start" });
