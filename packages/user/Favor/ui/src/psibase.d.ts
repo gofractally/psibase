@@ -9,7 +9,6 @@ export interface ClientPlugin<M, E> {
     state(): ClientPluginState;
     onState(handler: (state: ClientPluginState) => void): () => void;
     onSession(handler: (state: ClientPluginState) => void): () => void;
-    proceed(need: { hop: string }): void;
 }
 /** This page's app's client plugin: one connection per page. */
 export function clientPlugin<M = Record<string, { args: object; result: unknown }>, E = Record<string, object>>(): ClientPlugin<M, E>;
@@ -17,6 +16,11 @@ export function clientPlugin<M = Record<string, { args: object; result: unknown 
 export const account: { signIn(): Promise<void> };
 /** Whether this page is the top of its own tab (not in the dock's frame). */
 export function ownsTab(): boolean;
+/**
+ * An app is used in Home, never at its own address: at the top of its tab the tab is handed to Home with this app open
+ * at the same place, and `true` says the page is leaving and does nothing more. In a frame: `false`.
+ */
+export function onlyInHome(): boolean;
 /** An app's page in the dock (packages/user/Supervisor/DOCK-APPS.md). */
 export const dock: {
     app: string;

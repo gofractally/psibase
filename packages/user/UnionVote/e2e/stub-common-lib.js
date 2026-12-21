@@ -4,6 +4,15 @@ const said = async (path, body) => (await fetch(path, { method: "POST", body: JS
 const who = new URLSearchParams(location.search).get("as") ?? (await said("/__walk/who", {})).user;
 export const account = { ready: Promise.resolve(who), current: who };
 export const ownsTab = () => window.parent === window;
+// AN APP IS USED IN HOME, NEVER AT ITS OWN ADDRESS, as the network's library does it (`onlyInHome`,
+// `appAddressInDock`: packages/user/CommonApi/common/packages/common-lib/src/dock.ts, whose own code the pages'
+// unit test runs: ../test/only-in-home.test.mjs). Here so that the walk's pages hand their tab to the walk's Home.
+export const appAddressInDock = (path, hash = "") => `${location.protocol}//home.${location.host.slice(location.host.indexOf(".") + 1)}/@${location.host.slice(0, location.host.indexOf("."))}${path}${hash ? `#${hash.replace(/^#/, "")}` : ""}`;
+export const onlyInHome = () => {
+    if (window.top !== window) return false;
+    location.replace(appAddressInDock(`${location.pathname}${location.search}`, location.hash));
+    return true;
+};
 export const dockOrigin = () => `${location.protocol}//home.${location.host.split(".").slice(1).join(".")}`;
 // THE NAMES CODER is not played: it is the tree's own (packages/shared-ui/lib/account-codec.ts, the one the network's
 // library exports), which the walk serves, with what it imports, with the types taken out.
@@ -43,3 +52,12 @@ export const clientPlugin = () => ({
         return reply.value;
     },
 });
+// WHETHER A QUESTION'S BUTTONS HAVE STOOD STILL is not played: `standing` and `STANDING_MS` are the library's OWN, out
+// of the file its build makes (common-lib's dist/common-lib.js), which the walk serves as it is. THAT FILE IS THE
+// WHOLE LIBRARY, and reading it starts the library's own part with the dock: it tells Home the page's height and
+// place, asks for its greeting, and hands the page's links to Home, all of which this file plays for the app's page.
+// So it is read BY THE QUESTION'S PAGE ONLY (ask.html: the one page that asks for the two, and one with no link and
+// no place of its own), and last, when everything above is in place. The walk's Home hears three words more there
+// (`height`, `route`, `ask-word`), as Home does on a node, and answers none.
+const built = location.pathname === "/ask.html" ? await import("/__walk/common-lib.js") : {};
+export const { STANDING_MS, standing } = built;

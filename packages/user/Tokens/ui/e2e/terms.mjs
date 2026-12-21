@@ -47,6 +47,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
+import { appIn } from "../../../Home/ui/e2e/in-home.mjs";
 import { findCli } from "./chain-cli.mjs";
 import { act, heldFor, rowFigureIs } from "./groups.mjs";
 import { NETWORK_TOKEN, NETWORK_TOKEN_ISSUER, NETWORK_TOKEN_NAME, WELCOME } from "./welcome.mjs";
@@ -148,6 +149,43 @@ const step = async (id, label, fn) => {
 const skip = (id, label, why) => console.log(`SKIP ${id} ${label} — ${why}`);
 
 const T = 30000;
+/**
+ * THE WALLET, WHERE THIS WALK LOOKS INTO IT (gofractally/psibase#2892: the wallet is shown in Home, so its own
+ * address typed into the tab ends at Home with the wallet in Home's frame). The person's tab answering as the
+ * wallet's document (in-home.mjs `asPage`): `goto` of the wallet's address, and what is read and pressed in the
+ * wallet after it. The terms page itself is an issuer's own page, the tab's own document, and is read with `page`.
+ */
+const wallet = () => appIn(page, "tokens", root).asPage();
+/**
+ * THE WALLET'S SCREEN, WAITED FOR, WITH ONE FAULT OF THE HOST'S NAMED AND NOT HIDDEN. In Home the wallet comes up with
+ * the dock's whole set of client plugins, and this walk reaches it straight after the terms page's own question,
+ * which took the tab through three pages each with a host of its own. Chromium then sometimes has no room for one
+ * more module ("WebAssembly.instantiate(): Out of memory: Cannot allocate Wasm memory for new instance"), and the
+ * wallet says so with its "Try again". That is not what these steps are about, so the person's own remedy is
+ * pressed, and EACH TIME IS COUNTED: the step's result says it and the walk's list of problems names it. Any other
+ * reason the wallet gives for not loading fails the step in the wallet's words.
+ */
+const noRoom = [];
+const walletShows = async (w, ready, ms = 60000) => {
+    const end = Date.now() + ms;
+    const failed = w.locator('[data-testid="wallet-failed"]');
+    for (;;) {
+        if (await ready.first().isVisible().catch(() => false)) return;
+        if (await failed.isVisible().catch(() => false)) {
+            const said = (await failed.innerText().catch(() => "")).replace(/\s+/g, " ");
+            must(/Out of memory: Cannot allocate Wasm memory/.test(said), `the wallet says: ${said.slice(0, 300)}`);
+            noRoom.push(`at ${w.url()}`);
+            problems.push(`the host had no room for a module, and the wallet's "Try again" was pressed, at ${w.url()}`);
+            await failed.getByRole("button", { name: "Try again", exact: true }).click();
+            await page.waitForTimeout(2000);
+            continue;
+        }
+        must(Date.now() < end, `the wallet did not show what was waited for in ${ms} ms; it is at ${w.url()}`);
+        await page.waitForTimeout(250);
+    }
+};
+/** What a step's result says of it: nothing when the host always had room. */
+const roomNote = (since) => (noRoom.length > since ? `; THE HOST HAD NO ROOM FOR A MODULE ${noRoom.length - since} time(s), "Try again" pressed` : "");
 const part = (name) => page.locator(`[data-testid="terms-${name}"]`);
 const at = (url) => {
     const u = new URL(page.url());
@@ -300,7 +338,11 @@ await step("T1", `a visitor who is not signed in opens ${PSI}: they are sent thr
     await signUpToHome(A);
     const link = page.locator("#stray-open");
     await link.waitFor({ timeout: T });
-    must(page.url() === `${site("home")}/`, "the tab is at " + page.url());
+    // (The tab is Home's own page and its address keeps the place the person was sent, as Home writes a place:
+    // `/@<issuer><path>`. Nothing of the issuer's is loaded for it: the checks below. Until Home kept the place in
+    // its address this line asked for Home's bare `/`, and head's walk stopped here.)
+    const kept = `${site("home")}/@${GENESIS}${new URL(PSI).pathname}`;
+    must(page.url() === kept, `the tab is at ${page.url()}, not ${kept}`);
     const said = (await page.locator("body").innerText()).replace(/\s+/g, " ");
     must(said.includes(`You were sent a link to ${GENESIS}.${root.split(":")[0]}.`), said.slice(0, 300));
     must((await link.innerText()).trim() === "Open it", await link.innerText());
@@ -370,10 +412,12 @@ await step("T3", `where ${A} stands is not known until ${A} lets the page ask th
     must(!(await part("check").isVisible()), "the page still offers to ask");
     const before = await snap("psi-accepted-by-sign-up");
     // The wallet says the same: the gift is the account's own, and nothing waits or is asked.
-    await page.goto(`${site("tokens")}/token/${psiId}`);
-    const main = page.locator("main");
-    await main.locator('[data-testid="token-balance"]').getByText(WELCOME, { exact: true }).waitFor({ timeout: 60000 });
-    must((await page.locator(`[data-testid="accept-token"][data-token="${psiId}"]`).count()) === 0, `the wallet asks the user to accept ${NAME}`);
+    const w = wallet();
+    const room = noRoom.length;
+    await w.goto(`${site("tokens")}/token/${psiId}`);
+    const main = w.locator("main");
+    await walletShows(w, main.locator('[data-testid="token-balance"]').getByText(WELCOME, { exact: true }));
+    must((await w.locator(`[data-testid="accept-token"][data-token="${psiId}"]`).count()) === 0, `the wallet asks the user to accept ${NAME}`);
     must((await main.locator('[data-testid="waiting-to-claim"]').count()) === 0, `the wallet says ${NAME}'s terms must be accepted to claim`);
     must((await heldFor(main, "genesis", { what: "waiting" }).count()) === 0, "a payment from genesis waits");
     const after = await snap("psi-wallet");
@@ -381,7 +425,7 @@ await step("T3", `where ${A} stands is not known until ${A} lets the page ask th
     await standing("accepted");
     await page.reload();
     await standing("accepted");
-    return `${askedText(asked)}; ${before}; ${after}; ${await snap("psi-accepted")}`;
+    return `${askedText(asked)}; ${before}; ${after}; ${await snap("psi-accepted")}${roomNote(room)}`;
 });
 
 await step("T4", `${A} presses Reject: the page says ${A} refuses ${NAME} from now on and keeps what it holds, and offers Accept only; the wallet's Settings lists ${NAME} under "Nobody can send you these"; Accept takes it again`, async () => {
@@ -392,16 +436,18 @@ await step("T4", `${A} presses Reject: the page says ${A} refuses ${NAME} from n
     must((await shown("accept")) && !(await part("reject").isVisible()), "the other choice is not the only one offered");
     const file = await snap("psi-rejected");
     // The wallet reads the same from the chain.
-    await page.goto(`${site("tokens")}/settings`);
-    await page.locator('[data-testid="rejected-tokens"]').getByText(NAME, { exact: true }).waitFor({ timeout: 60000 });
+    const w = wallet();
+    const room = noRoom.length;
+    await w.goto(`${site("tokens")}/settings`);
+    await walletShows(w, w.locator('[data-testid="rejected-tokens"]').getByText(NAME, { exact: true }));
     await page.goto(PSI);
     await standing("rejected");
     await press(PSI, "accept", () => standing("accepted", 45000));
     must((await text("note")) === `${NAME} can be sent to you again.`, await text("note"));
-    await page.goto(`${site("tokens")}/settings`);
-    await page.locator('[data-testid="automatic-tokens"]').waitFor({ timeout: 60000 });
-    await page.locator('[data-testid="rejected-tokens"]').waitFor({ state: "detached", timeout: 60000 });
-    return `${askedText(asked)}; ${file}`;
+    await w.goto(`${site("tokens")}/settings`);
+    await walletShows(w, w.locator('[data-testid="automatic-tokens"]'));
+    await w.locator('[data-testid="rejected-tokens"]').waitFor({ state: "detached", timeout: 60000 });
+    return `${askedText(asked)}; ${file}${roomNote(room)}`;
 });
 
 await step("T5", "an app's return address is shown as a link the visitor may press and is never followed by the page; an address that is not an app's https address on this network is not shown", async () => {
@@ -423,24 +469,27 @@ await step("T5", "an app's return address is shown as a link the visitor may pre
         await standing("accepted");
         must(!(await part("back").isVisible()), `a return address that is not an app's on this network is shown: ${bad}`);
     }
-    // The way back, pressed: the app's own page, with nothing of the choice in the address.
+    // The way back, pressed: the app's own page, with nothing of the choice in the address. (The wallet's own
+    // address is where the link leads; the wallet's page is then at that address wherever the network shows it.)
     await page.goto(withBack);
     await part("back-link").click();
-    await page.waitForURL((u) => u.href === back, { timeout: T });
+    await wallet().waitForURL((u) => u.href === back, { timeout: T });
     return file;
 });
 
 await step("T6", "the wallet names the network token's issuer with a link to the token's terms address", async () => {
-    await page.goto(`${site("tokens")}/token/${psiId}`);
-    const details = page.getByRole("button", { name: "Details and settings" });
-    await details.waitFor({ timeout: 60000 });
-    if (!(await page.locator('[data-testid="token-details"]').count())) await details.click();
-    const link = page.locator('[data-testid="token-terms-link"], [data-testid="issuer-terms-link"]').first();
+    const w = wallet();
+    await w.goto(`${site("tokens")}/token/${psiId}`);
+    const details = w.getByRole("button", { name: "Details and settings" });
+    const room = noRoom.length;
+    await walletShows(w, details);
+    if (!(await w.locator('[data-testid="token-details"]').count())) await details.click();
+    const link = w.locator('[data-testid="token-terms-link"], [data-testid="issuer-terms-link"]').first();
     await link.waitFor({ timeout: T });
     const href = await link.getAttribute("href");
     must(href === PSI, "the wallet's link to the network token's terms is " + href);
     must((await link.getAttribute("target")) === "_blank", "the terms page would replace the wallet");
-    return href;
+    return `${href}${roomNote(room)}`;
 });
 
 // ---------------------------------------------------------------------
@@ -490,9 +539,10 @@ if (!fee || !books) {
         must((await text("note")) === `You accepted ${FEE}.#${fee}.`, await text("note"));
         must(!(await part("accept").isVisible()) && (await shown("reject")), "after accepting, the other choice is not the only one offered");
         // The wallet has it: the token's own screen shows a balance of nothing, and no step to accept.
-        await page.goto(`${site("tokens")}/token/${fee}`);
-        await page.locator('[data-testid="token-balance"]').waitFor({ timeout: 60000 });
-        must((await page.locator(`[data-testid="accept-token"][data-token="${fee}"]`).count()) === 0, "the wallet still asks the user to accept the token");
+        const w = wallet();
+        await w.goto(`${site("tokens")}/token/${fee}`);
+        await walletShows(w, w.locator('[data-testid="token-balance"]'));
+        must((await w.locator(`[data-testid="accept-token"][data-token="${fee}"]`).count()) === 0, "the wallet still asks the user to accept the token");
         return `${askedText(asked)}; ${file}`;
     });
 

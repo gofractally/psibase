@@ -1,4 +1,4 @@
-import { leaveTo, rootHost } from "@/lib/host";
+import { rootHost } from "@/lib/host";
 import type { Custody } from "@/lib/schemas";
 
 import { useState } from "react";
@@ -536,17 +536,27 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
                                 {custodian}
                             </Button>
                         )}
-                        {request.returnTo ? (
+                        {request.returnTo && pending ? (
                             <Button
                                 type="button"
                                 variant="secondary"
                                 className="rounded-xl"
-                                disabled={pending}
-                                onClick={() =>
-                                    leaveTo(back("cancelled"))
-                                }
+                                disabled
                             >
                                 Cancel
+                            </Button>
+                        ) : request.returnTo ? (
+                            <Button
+                                asChild
+                                variant="secondary"
+                                className="rounded-xl"
+                            >
+                                <a
+                                    href={back("cancelled")}
+                                    data-testid="custody-cancel"
+                                >
+                                    Cancel
+                                </a>
                             </Button>
                         ) : (
                             <Button

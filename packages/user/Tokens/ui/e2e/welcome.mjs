@@ -14,6 +14,12 @@
 //
 // The token's screen shows its balances in three groups (groups.mjs): the
 // welcome is the row under HELD FOR YOU whose trustee is genesis.
+//
+// THE WALLET IS WHEREVER THE NETWORK SHOWS IT (gofractally/psibase#2892): its own address is typed into the page
+// given, and the wallet's screen is then the tab's own document or Home's frame of the wallet
+// (Home/ui/e2e/in-home.mjs). Everything here reads and presses in the wallet's document, wherever it is, so a suite
+// passes the tab it has and nothing else changes for it.
+import { appIn } from "../../../Home/ui/e2e/in-home.mjs";
 import { act, heldFor, rowButton, rowSays } from "./groups.mjs";
 
 /**
@@ -43,24 +49,25 @@ export const ACCEPT_TO_CLAIM = `Accept ${NETWORK_TOKEN}'s terms to claim`;
 const T = 30000;
 
 /**
- * Brings the page to the wallet's screen of the network's token. The
+ * Brings the wallet to its screen of the network's token, by the wallet's own address typed into the page, and
+ * answers the wallet as it is shown there (`appIn`: `locator` and the like are in the wallet's document). The
  * first visit of the wallet's host by a person who signed up on another
  * app's passes the sign-in page, which asks which account the wallet is
- * to see ("Continue as …"): answered. A page already on that screen is
+ * to see ("Continue as …"): answered. A wallet already on that screen is
  * left as it is (no load).
  */
 const toToken = async (page, root, psi) => {
+    const wallet = appIn(page, "tokens", root);
     const url = `https://tokens.${root}/token/${psi}`;
-    const there = () => {
-        const u = new URL(page.url());
-        return u.host === `tokens.${root}` && u.pathname === `/token/${psi}`;
-    };
-    const balance = page.locator('main [data-testid="token-balance"]');
-    if (!there()) await page.goto(url);
+    const there = () => wallet.at()?.pathname === `/token/${psi}`;
+    // (A load that the wallet's hand-over to Home takes over is not an error: where the wallet is, is looked at below.)
+    const go = () => page.goto(url).catch(() => {});
+    if (!there()) await go();
     const end = Date.now() + 90000;
     let again = false;
-    while (!(there() && (await balance.isVisible().catch(() => false)))) {
-        if (Date.now() > end) throw new Error(`the wallet's screen of token ${psi} was not reached; at ${page.url()}`);
+    // (The locators are made at each look: the wallet's document is the tab at one moment and Home's frame at the next.)
+    while (!(there() && (await wallet.locator('main [data-testid="token-balance"]').isVisible().catch(() => false)))) {
+        if (Date.now() > end) throw new Error(`the wallet's screen of token ${psi} was not reached; the tab is at ${page.url()}${wallet.at() ? ` and the wallet at ${wallet.at().href}` : ""}`);
         for (const frame of page.frames()) {
             const button = frame.getByRole("button", { name: /^Continue as / }).first();
             if (await button.isVisible().catch(() => false)) {
@@ -68,13 +75,14 @@ const toToken = async (page, root, psi) => {
                 break;
             }
         }
-        // Back on the wallet's host, at another of its pages: asked for again, once.
-        if (!again && !there() && new URL(page.url()).host === `tokens.${root}` && (await page.locator('[data-testid="tabbar"]').isVisible().catch(() => false))) {
+        // The wallet is shown, at another of its pages: asked for again, once.
+        if (!again && !there() && wallet.where() && (await wallet.locator('[data-testid="tabbar"]').isVisible().catch(() => false))) {
             again = true;
-            await page.goto(url);
+            await go();
         }
         await page.waitForTimeout(400);
     }
+    return wallet;
 };
 
 const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ").trim();
@@ -87,8 +95,8 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
  * together with the acceptance. Returns the line the wallet shows.
  */
 export const welcomeWaits = async (page, { root, psi }) => {
-    await toToken(page, root, psi);
-    const main = page.locator("main");
+    const wallet = await toToken(page, root, psi);
+    const main = wallet.locator("main");
     await main.locator('[data-testid="token-balance"]').getByText("0.0000", { exact: true }).waitFor({ timeout: T });
     const line = main.locator('[data-testid="waiting-to-claim"]');
     await line.waitFor({ timeout: T });
@@ -129,8 +137,8 @@ export const welcomeWaits = async (page, { root, psi }) => {
  * network's token: a payment of it lands), otherwise "Just this once".
  */
 export const claimWelcome = async (page, { root, psi, always = true }) => {
-    await toToken(page, root, psi);
-    const main = page.locator("main");
+    const wallet = await toToken(page, root, psi);
+    const main = wallet.locator("main");
     const waiting = heldFor(main, "genesis", { what: "waiting" });
     await waiting.first().waitFor({ timeout: T });
     await act(page, waiting, ACCEPT_TO_CLAIM, {
@@ -161,17 +169,17 @@ export const claimWelcome = async (page, { root, psi, always = true }) => {
  * the account more of the token and expect it in the balance.
  */
 export const giftIsOwn = async (page, { root, psi, always = false }) => {
-    await toToken(page, root, psi);
-    const main = page.locator("main");
+    const wallet = await toToken(page, root, psi);
+    const main = wallet.locator("main");
     await main.locator('[data-testid="token-balance"]').getByText(WELCOME, { exact: true }).waitFor({ timeout: 60000 });
     if (await main.locator(`[data-testid="accept-token"][data-token="${psi}"]`).count()) throw new Error("the wallet asks the new account to accept the network's token");
     if (await main.locator('[data-testid="waiting-to-claim"]').count()) throw new Error("the wallet says something waits to be claimed");
     if (await heldFor(main, "genesis", { what: "waiting" }).count()) throw new Error("a payment from genesis waits for the new account");
     if (!always) return `${WELCOME} ${NETWORK_TOKEN} of its own; nothing waits`;
     if (!(await main.locator('[data-testid="token-details"]').count())) await main.getByRole("button", { name: "Details and settings" }).click();
-    const takeIn = page.locator("#token-auto-accept");
+    const takeIn = wallet.locator("#token-auto-accept");
     await takeIn.waitFor({ timeout: T });
     if ((await takeIn.getAttribute("aria-checked")) !== "true") await takeIn.click();
-    await page.locator('#token-auto-accept[aria-checked="true"]').waitFor({ timeout: 60000 });
+    await wallet.locator('#token-auto-accept[aria-checked="true"]').waitFor({ timeout: 60000 });
     return `${WELCOME} ${NETWORK_TOKEN} of its own; nothing waits; payments of it land from now on`;
 };

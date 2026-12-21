@@ -99,7 +99,7 @@
 
 import { DOCK_APP, type DockRound, dock, returnToDock } from "./dock";
 
-export { DOCK_APP, dock, type DockHello, withDockReturn, type Peer, type PeerMessage, type PeerErrorCode, type IceServers, PeerError, PEER_MAX_BYTES, ICE_SERVERS_PATH } from "./dock";
+export { DOCK_APP, dock, type DockHello, withDockReturn, onlyInHome, type Peer, type PeerMessage, type PeerErrorCode, type IceServers, PeerError, PEER_MAX_BYTES, ICE_SERVERS_PATH } from "./dock";
 // The user's preferences, and an app's settings: for a page that carries this module and not the whole library (the dock).
 export { type Appearance, type Scheme, type UserPreferences, keepPreferences, preferences } from "./preferences.ts";
 export { type Settings, openSettings } from "./settings.ts";

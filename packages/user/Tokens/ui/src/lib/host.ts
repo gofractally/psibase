@@ -1,15 +1,24 @@
 // THE ONE PLACE the wallet's pages know where they run and how another
-// app is reached. A page runs either at the top of the wallet's own host
-// or in a frame of the network's home page (the dock); nothing else in
-// the wallet's pages builds another app's address or leaves the page.
+// app is reached. On a network a page runs in a frame of the network's
+// home page (the dock): opened at the wallet's own address it hands the
+// tab to Home before anything else (`onlyInHome`, src/main.tsx). Only on
+// a developer's own server, which has no Home, is it the tab's own page.
+// Nothing else in the wallet's pages builds another app's address or
+// leaves the page.
 //
-// - Another app is reached by a PLAIN LINK (`appLink`): on the wallet's
-//   own host the browser follows it; under the dock the library hands it
-//   to the dock, which shows that app. A page never calls
-//   `location.assign` with another app's address.
-// - A page that must go back to where a request came from (`leaveTo`)
-//   does so here, so that the day the host does it (the dock takes the
-//   frame away; `host::dismiss_to`) is a change to this file alone.
+// - Another app is reached by a PLAIN LINK (`appLink`): under the dock the
+//   library hands it to the dock, which shows that app; at the top of a
+//   tab the browser follows it. A page never calls `location.assign` with
+//   another app's address.
+// - A page that ends on a result another app waits for (an invoice
+//   paid, a permission allowed, a deposit made) has ONE PLAIN LINK back
+//   to that app and moves nobody by itself: the same rule.
+// - THE QUESTION'S SHEET (`/approve.html`) starts only in a frame, and
+//   there it does not navigate: its host takes the frame away when the
+//   plugin says the request is decided. At the top of a tab it starts
+//   nothing (src/approve/main.ts), so `leaveTo`, its way out of a tab of
+//   its own, runs nowhere now: it goes with the sheet's clean-up
+//   (gofractally/psibase#2892).
 
 // (By its file: the library's index needs a browser, and this module is
 // also read by tests that have none.)
@@ -43,10 +52,12 @@ export const appLink = (
 };
 
 /**
- * Leaves this page for an address a RECORD of the wallet's plugin gave
- * (where a request came from). Under the dock a framed page does not
- * navigate: its host takes the frame away when the plugin says the
- * request is decided, so this does nothing there.
+ * THE QUESTION'S SHEET leaves for an address a RECORD of the wallet's
+ * plugin gave (where a request came from), and nothing else calls this.
+ * Under the dock a framed page does not navigate: its host takes the
+ * frame away when the plugin says the request is decided, so this does
+ * nothing there. (And the sheet no longer starts at the top of a tab, so
+ * nothing reaches the `assign` below: kept until the sheet's clean-up.)
  */
 export const leaveTo = (address: string, win: Window = window) => {
     if (framed(win)) return;

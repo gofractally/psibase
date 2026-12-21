@@ -33,6 +33,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
+import { addFromLink } from "../../../AppStore/ui/e2e/add-from-link.mjs";
+import { appIn } from "../../../Home/ui/e2e/in-home.mjs";
 import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
 
 const { chromium } = createRequire(path.join(process.env.PLAYWRIGHT_CORE, "package.json"))("playwright-core");
@@ -86,6 +88,25 @@ const exe =
     path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
 const browser = await chromium.launch({ executablePath: exe, headless: true });
 
+/**
+ * THE FILES APP'S PAGE IS USED IN HOME (gofractally/psibase#2892): the address of a FOLDER, or of a path that names
+ * nothing, is the app's page, and typed into a tab it ends at home.<network>/@ipfs/<path> with the page in Home's
+ * frame. A FILE's own address is the host's answer (the file's bytes), not the app's page: it stays at the top of the
+ * tab, and those steps are as they were. `filesOf(tab)`: the app's page of a tab, wherever it is
+ * (../../../Home/ui/e2e/in-home.mjs).
+ */
+const filesOf = (tab) => appIn(tab.page, "ipfs", root);
+/** Answers the one thing the network may ask on the way to an app at its own address: "Continue as <account>", once. */
+const continueAs = (name) => {
+    let pressed = false;
+    return async (tab) => {
+        const go = tab.locator(`text=Continue as ${name}`);
+        if (!pressed && new URL(tab.url()).host.startsWith("supervisor.") && (await go.first().isVisible().catch(() => false))) {
+            pressed = true;
+            await go.first().click().catch(() => {});
+        }
+    };
+};
 /** What a tab keeps of a page of its own (the one it starts with, and the vault's window a sign-up goes on in). */
 const listen = (tab, page) => {
     page.on("framenavigated", (frame) => {
@@ -201,13 +222,20 @@ const signUp = async (tab, name, { onward = true } = {}) => {
     // The sign-up service's first page, its provider, the invite's own page, where the name is chosen, the vault's
     // window, where the passkey is made, Home, and on to the Files app (signup-steps.mjs; gofractally/psibase#2532).
     const visitor = { context: tab.context, page, ...tab.device, log: [], visited: [], hasPrf: true, handle: name };
-    await carryOn(visitor, name, { host: `${onward ? "ipfs" : "home"}.${root}` });
+    await carryOn(visitor, name, { host: `home.${root}` });
     // THE TAB IS THE VAULT'S WINDOW FROM HERE, and the passkey is on that window's device.
     tab.page = visitor.page;
     tab.device = { cdp: visitor.cdp, authenticatorId: visitor.authenticatorId };
     listen(tab, tab.page);
-    // (The invite's page, which says the account is made: the helper closes it only when it goes onward.)
-    if (!onward) await visitor.invitePage?.close().catch(() => {});
+    // (The invite's page, which says the account is made.)
+    await visitor.invitePage?.close().catch(() => {});
+    // (Onward: the account types the Files app's own address, and the tab ends at Home with the app open; where the
+    // app still draws at its own address the network asks "Continue as <account>" on the way.)
+    // (The app's first page goes on to the account's own files, /@<account>/: the page is waited for, not the path.)
+    if (onward) {
+        await filesOf(tab).asPage().goto(`${FILES}/`);
+        await filesOf(tab).shown({ between: addFromLink("ipfs", root, { also: continueAs(name) }) });
+    }
 };
 
 /**
@@ -249,10 +277,10 @@ const filesArePublic = (isPublic) => {
 // ---- the owner, signed in ----
 const owner = await enter();
 await step("an account signs up and puts a source file, a page, a picture and a file of no known type in its folder `sites`", owner, async () => {
-    await owner.page.goto(`${FILES}/`);
+    await filesOf(owner).asPage().goto(`${FILES}/`);
     await signUp(owner, A);
-    // (The owner's tab is the vault's window from here.)
-    const { page } = owner;
+    // (The owner's tab is the vault's window from here; `page` answers as the Files app's document in it.)
+    const page = filesOf(owner).asPage();
     await page.waitForFunction((who) => document.querySelector('[data-testid="whoami"]')?.textContent === who, A, { timeout: T });
     await page.waitForSelector('[data-testid="empty"]', { timeout: T });
     await page.click('[data-testid="new-folder"]');
@@ -339,11 +367,16 @@ await step("(d) the owner types a path that names nothing (in the folder, and in
     const said = [];
     for (const missing of [`${FOLDER}/nope.cpp`, "nofolder/deeper/file.txt"]) {
         await type(owner, `${FILES}/@${A}/${missing}`);
-        await owner.page.waitForSelector('[data-testid="nothing-there"]', { timeout: T });
+        // (The app's page says it: in Home's frame, the tab at Home's address of the same place.)
+        const files = filesOf(owner);
+        await files.shown();
+        await files.locator('[data-testid="nothing-there"]').waitFor({ timeout: T });
         const seen = await look(owner);
         check(owner.downloads.length === 0 && !owner.been.some(onSignIn), `downloads ${owner.downloads.map((d) => d.name)}; by ${owner.been.join(" > ")}`);
-        check(seen.url === `${FILES}/@${A}/${missing}` || seen.url === `${FILES}/@${A}/${missing}/`, `the tab is at ${seen.url}`);
-        const words = (await owner.page.locator('[data-testid="nothing-there"]').innerText()).replace(/\s+/g, " ").trim();
+        const place = files.at()?.href;
+        check(place === `${FILES}/@${A}/${missing}` || place === `${FILES}/@${A}/${missing}/`, `the Files app is at ${place}`);
+        if (files.where() === "home") check(seen.url === `https://home.${root}/@ipfs/@${A}/${missing}` || seen.url === `https://home.${root}/@ipfs/@${A}/${missing}/`, `the tab is at ${seen.url}`);
+        const words = (await files.locator('[data-testid="nothing-there"]').innerText()).replace(/\s+/g, " ").trim();
         check(/You have nothing named /.test(words), `the page says: ${words}`);
         said.push(words.replace(/ Go to.*$/, ""));
     }
@@ -385,8 +418,9 @@ await step("... and the address of a file of no known type: sign-in first, then 
     check(!(await visible(owner.page, ".mark")), "the spinner still turns");
     // The way onward leads into the app, signed in.
     await owner.page.locator("a[href]:visible").last().click();
-    await owner.page.waitForFunction((who) => document.querySelector('[data-testid="whoami"]')?.textContent === who, A, { timeout: T });
-    return `"${words}"; then ${new URL(owner.page.url()).pathname}`;
+    await filesOf(owner).shown();
+    await filesOf(owner).asPage().waitForFunction((who) => document.querySelector('[data-testid="whoami"]')?.textContent === who, A, { timeout: T });
+    return `"${words}"; then ${filesOf(owner).at()?.pathname} (${filesOf(owner).where() === "home" ? "in Home" : "at its own address"})`;
 });
 
 // ---- a visitor with no account, where a file needs one ----
@@ -464,8 +498,9 @@ await step("(e) ... and of a file of no known type: a download, and the tab is n
 await step("(d) ... and a path that names nothing: the page says so; no download, no sign-in", guest, async () => {
     check(isPublic, "the Files app was not made public");
     await type(guest, `${FILES}/@${A}/${FOLDER}/nope.cpp`);
-    await guest.page.waitForSelector('[data-testid="nothing-there"]', { timeout: T });
-    const words = (await guest.page.locator('[data-testid="nothing-there"]').innerText()).replace(/\s+/g, " ").trim();
+    await filesOf(guest).shown();
+    await filesOf(guest).locator('[data-testid="nothing-there"]').waitFor({ timeout: T });
+    const words = (await filesOf(guest).locator('[data-testid="nothing-there"]').innerText()).replace(/\s+/g, " ").trim();
     check(guest.downloads.length === 0 && !guest.been.some(onSignIn), `downloads ${guest.downloads.map((d) => d.name)}; by ${guest.been.join(" > ")}`);
     check(new RegExp(`${A} has nothing named `).test(words), `the page says: ${words}`);
     return words.replace(/ Go to.*$/, "");

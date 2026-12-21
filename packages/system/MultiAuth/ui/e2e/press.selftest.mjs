@@ -27,6 +27,15 @@
 //   17     a row with something really drawn over it: a RED all the same, once;
 //   18     a row taken out for good: "not drawn", said once, after one limit, and nothing else.
 //
+// AND A BUTTON THAT TAKES NO PRESS YET (gofractally/psibase#2945). A page that asks a person to decide draws its
+// answering buttons disabled until they have stood still for a moment. A person waits for such a button; a press that
+// asked once whether it is enabled, and gave up, failed its walk at a button that was about to take the press.
+//
+//   19     a button in an app's frame, drawn disabled, that takes a press a while later: waited for, and pressed
+//          once, when it does;
+//   20     a button that never takes a press: said, in words that say so, when the wait handed in runs out, and
+//          nothing is pressed.
+//
 //   PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core> [ENGINE=webkit] node press.selftest.mjs
 //   CHROME=<path> for another Chromium. Run it in both engines (Playwright's WebKit is not Safari).
 import fs from "node:fs";
@@ -51,6 +60,8 @@ const CASE_MS = 20000;
 const ANEW_EVERY = 6;
 /** How many askings of a press are each made the one at which the row is put anew (a press makes fewer). */
 const ASKINGS = 8;
+/** For how long a button that takes no press yet is drawn disabled (ms), counted from when the case tells its page. */
+const HELD = 600;
 
 // ------------------------------------------------------------------ the pages
 // HOME'S OWN RULES for what its bar opens, COPIED from packages/user/Home/ui/src/dock.css: the bar's height
@@ -159,6 +170,15 @@ body { margin: 0; }
     });
     document.getElementById("row").addEventListener("click", () => window.seen.push(moving ? "moving" : "at rest"));
 </script>`;
+/**
+ * A page that asks: a button in an app's frame, both at rest, the button DRAWN DISABLED. `live(ms)` in the frame: it
+ * takes a press `ms` from then (never, unless told). The frame's `window.seen`: each press its button took.
+ */
+const ASKING = `<!doctype html><meta charset="utf-8"><style>
+body { margin: 0; }
+#app { position: fixed; top: 44px; left: 0; width: 100%; height: 300px; border: 0; }
+</style>
+<iframe id="app" name="app" srcdoc="<body style='margin: 0'><button id='go' type='button' disabled style='height: 44px'>Continue</button><script>window.seen = []; const go = document.getElementById('go'); go.addEventListener('click', () => window.seen.push('pressed')); window.live = (ms) => setTimeout(() => (go.disabled = false), ms);</script>"></iframe>`;
 
 // ------------------------------------------------------------------ the cases
 const counts = { ok: 0, fail: 0 };
@@ -384,6 +404,33 @@ await run(`18. a row taken out for good under the first look: "not drawn", said 
     check(reds.length === before, `a RED was said as well: ${reds.slice(before).join(" | ")}`);
     check(took < 2 * REST_MS, `it was said after ${took} ms: more than one limit`);
     check(p.presses === 0 && (await page.evaluate(() => window.seen.length)) === 0, "something was pressed");
+    return `said after ${took} ms, nothing pressed, no RED`;
+});
+await run(`19. a button in an app's frame, drawn disabled, that takes a press ${HELD} ms later: waited for, and pressed once, when it does`, NARROW, async (page, p) => {
+    await page.setContent(ASKING);
+    const frame = page.frame({ name: "app" });
+    await frame.waitForSelector("#go", { timeout: T });
+    const before = reds.length, from = Date.now(); // prettier-ignore
+    await frame.evaluate((ms) => void window.live(ms), HELD);
+    const said = await press(p, page, frame, "#go", "the question's button").then(() => "", (e) => String(e?.message ?? e));
+    const took = Date.now() - from;
+    check(said === "", `the press was not made: "${said.slice(0, 200)}"`);
+    check(reds.length === before, `a RED was said: ${reds.slice(before).join(" | ")}`);
+    const seen = await frame.evaluate(() => window.seen);
+    check(seen.length === 1 && p.presses === 1, `the button took ${seen.length} press(es) of the ${p.presses} made: not the one`);
+    return `pressed once after ${took} ms, no RED`;
+});
+await run("20. a button that never takes a press: said when the wait handed in runs out, and nothing is pressed", NARROW, async (page, p) => {
+    await page.setContent(ASKING);
+    const frame = page.frame({ name: "app" });
+    await frame.waitForSelector("#go", { timeout: T });
+    const LIMIT = 1500, before = reds.length, from = Date.now(); // prettier-ignore
+    const said = await press(p, page, frame, "#go", "the question's button", LIMIT).then(() => "", (e) => String(e?.message ?? e));
+    const took = Date.now() - from;
+    check(said === `the question's button cannot be pressed: it is drawn disabled, and was for all of the ${LIMIT / 1000} s it was waited for`, `the press ${said ? `said "${said.slice(0, 200)}"` : "was made"}`);
+    check(took >= LIMIT && took < 2 * LIMIT, `it was said after ${took} ms: the wait handed in was ${LIMIT} ms`);
+    check(reds.length === before, `a RED was said as well: ${reds.slice(before).join(" | ")}`);
+    check(p.presses === 0 && (await frame.evaluate(() => window.seen.length)) === 0, "something was pressed");
     return `said after ${took} ms, nothing pressed, no RED`;
 });
 

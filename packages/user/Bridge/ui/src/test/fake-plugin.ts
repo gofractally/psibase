@@ -2,7 +2,7 @@
 // test puts there, answers as the plugin does, tells the page when
 // something changed, and writes down every call it was given, so that a
 // test can say what the page asked.
-import type { ClientPluginState } from "@psibase/common-lib";
+import type { ClientPluginError, ClientPluginState } from "@psibase/common-lib";
 
 import {
     type About,
@@ -127,11 +127,6 @@ export class FakePlugin implements BridgePlugin {
     /** A network's picture as the plugin answers it, by its id; none: refused. */
     logos: Record<string, { image: string; content_type: string }> = {};
     relayTo: Record<string, { chain: string; name: string; usable: boolean }> = {};
-    /** The hops the page handed back on the person's press (`proceed`), in order. */
-    proceeded: string[] = [];
-    proceed(need: { hop: string }) {
-        this.proceeded.push(need.hop);
-    }
     /**
      * WHAT THE PLUGIN READS A TYPED TOKEN AS (its one reading: `preview`,
      * `send`, `about`), where a test says: by the text, trimmed and in small
@@ -206,12 +201,13 @@ export class FakePlugin implements BridgePlugin {
         this.calls.push({ method, args: args as Record<string, unknown> });
         const refusal = this.refuse[method];
         if (refusal) {
-            // ANOTHER APP NEEDS THE PERSON: as the library reports it on a page of its own host (`needsUser`). The hop
-            // is the supervisor's and opaque to the page; here it reads as where it leads, so that a test can say so.
-            const needs = /^needs-user: ([a-z][a-z0-9-]*) ([A-Za-z0-9_-]+): /.exec(refusal);
-            const error = new Error(refusal);
-            if (needs) Object.assign(error, { name: "ClientPluginError", needs: { app: needs[1], hop: `https://${needs[1]}.chain-a.example/approve.html?request=${needs[2]}&user=${this.user}` } });
-            throw error;
+            // A REFUSED CALL, AS THE LIBRARY GIVES IT TO A PAGE: its failure (`ClientPluginError`: that name, said
+            // by the plugin, the refusal's words) and nothing beside them. Where another app needs the person the
+            // words begin "needs-user: ", and the library's `needsUser` reads the sentence out of them: no field
+            // says so. (Made by its shape, which its type holds to the library's: the class itself loads only
+            // where there is a window, and a test with none takes this file's constants.)
+            const failed: ClientPluginError = Object.assign(new Error(refusal), { name: "ClientPluginError", source: "plugin" as const });
+            throw failed;
         }
         const done = <R>(result: R) => result as Methods[K]["result"];
         const a = args as Record<string, unknown>;

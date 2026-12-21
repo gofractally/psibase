@@ -26,6 +26,36 @@ const KEY = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
 const OTHER = Uint8Array.from({ length: 32 }, (_, i) => 255 - i);
 const DEFAULTS = { appearance: "auto", favourites: [] };
 
+/**
+ * WHAT IS UNDER WAY ON ANOTHER THREAD. The one thing in this file that does not end on the test's own thread is a
+ * call of `crypto.subtle` (the stand-in's sealing and opening above, and the settings code's digest of the file):
+ * each is noted here from its call to its end, so that `rest` waits for THE CALLS THEMSELVES. (#2974: `tick` waited
+ * 50 turns of the event loop instead, and where the cores were taken the write had not landed by then.)
+ */
+const under = new Set();
+for (const name of ["importKey", "encrypt", "decrypt", "digest"]) {
+    const real = crypto.subtle[name];
+    crypto.subtle[name] = function (...args) {
+        const call = real.apply(this, args);
+        under.add(call);
+        const ended = () => void under.delete(call);
+        call.then(ended, ended);
+        return call;
+    };
+}
+/**
+ * Everything that was begun has ended: no call above is under way, and what ran after the last one ended began no
+ * other. (The one turn is not a wait for anything: Node runs every continuation that is ready before it takes the
+ * next turn, so after it the settings code has gone as far as it can go without one of those calls.) A write that
+ * was never begun is not waited for: the assertion after it says so.
+ */
+const rest = async () => {
+    do {
+        await Promise.allSettled([...under]);
+        await new Promise((r) => setImmediate(r));
+    } while (under.size);
+};
+
 /** The user's files (one file), the vault's key, a device, and a clock with timers run by hand. */
 const world = () => {
     const w = { file: null, writes: 0, reads: 0, time: 1000, timers: [] };
@@ -44,7 +74,7 @@ const world = () => {
             w.timers = w.timers.filter((x) => x !== t);
             t.fn();
         }
-        for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+        await rest();
     };
     return w;
 };
@@ -111,7 +141,10 @@ test("a change is shown and kept on the device at once, and a burst of changes i
     assert.equal(w.writes, 0, "nothing is written while the changes keep coming");
     assert.equal(s.unwritten, true);
     assert.equal(JSON.parse(a.text).values.appearance, "light", "the device's copy has it at once");
-    await w.tick(1500);
+    // The wait is counted from the LAST change (200 ms ago): a moment before it ends nothing is written, whatever the timers of the changes before it were set for.
+    await w.tick(1500 - 200 - 1);
+    assert.equal(w.writes, 0, "a change of the burst that was followed by another writes nothing of its own");
+    await w.tick(1);
     assert.equal(w.writes, 1);
     assert.equal(s.unwritten, false);
     // The same value again is no change and no write.

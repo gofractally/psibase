@@ -386,13 +386,13 @@ const ownTab = (href: string) => {
  * (`show`; README, decision 45). An app the dock has not heard of yet is asked of the store, once;
  * what the store does not list is shown only if it is one of the network's own pages (arrive.ts `isNetworksOwn`), and
  * gets the dock's plain line if not (`show`): NO TAB IS OPENED AT AN APP'S OWN ADDRESS. Only a host that keeps its own
- * address (desk.ts `keepsOwnAddress`: the network's front page, say) gets a tab of its own, while the press that asked
+ * address (desk.ts `keepsOwnAddress`, asked of the place: the network's front page, say) gets a tab of its own, while the press that asked
  * is fresh.
  */
 const openFor = (asker: string, app: string, path: string | undefined) => {
     // (Listed; or not asked of the store yet, or being asked now: `show` asks it once and keeps the newest request
     // while the answer is on its way. A SECOND REQUEST MEANWHILE IS NOT "the store does not list it": no tab.)
-    if (isListed(app) || mayShow(app) || !keepsOwnAddress(app) || (carry && (!storeAskedOf.has(app) || storeAsking.waits(app)))) return show(app, path, true, asker);
+    if (isListed(app) || mayShow(app) || !keepsOwnAddress(app, path) || (carry && (!storeAskedOf.has(app) || storeAsking.waits(app)))) return show(app, path, true, asker);
     ownTab(`${originOf(app, here)}${path ?? "/"}`);
 };
 

@@ -62,7 +62,6 @@ const start = () => {
                 rtc={rtc}
                 router={router}
                 seeds={seeds}
-                onProceed={(hop) => plugin.proceed({ hop })}
             />
         </StrictMode>,
     );

@@ -1,6 +1,9 @@
-// In the place of the network's shared library (`/common/common-lib.js`): only what the account page and the
-// shared account's hooks module take from it.
+// In the place of the network's shared library (`/common/common-lib.js`): only what the account page, the
+// shared account's hooks module and the ask page take from it.
 import { world } from "./world";
+
+// (The watch of where a question's buttons stand is the library's own code here: the ask page's rule is tested with it.)
+export { STANDING_MS, standing } from "../../../../../user/CommonApi/common/packages/common-lib/src/standing";
 
 export const account = {
     ready: Promise.resolve(null as string | null),

@@ -1,5 +1,5 @@
-// own-list.mjs: THE PERSON'S OWN LIST OF THEIR TOKENS (gofractally/psibase#2848, stage A), at the wallet's own address,
-// at a desk's width and at a phone's. One new account, which creates nine tokens (a list long enough to be searched)
+// own-list.mjs: THE PERSON'S OWN LIST OF THEIR TOKENS (gofractally/psibase#2848, stage A), at a desk's width and at a
+// phone's. One new account, which creates nine tokens (a list long enough to be searched)
 // and mints some of each:
 //
 //   1. the list: no count of the tokens, a line only for what is not zero, in the order of the tokens' numbers;
@@ -22,7 +22,14 @@
 // Run from a directory that holds node_modules/playwright-core, with the dock walk's helpers beside it
 // (Home/ui/e2e/lib.mjs). NOT WALKED HERE: that the list is kept for each account apart (the plugin's own test,
 // client-plugin/tests/own_list.rs), a finger's drag, and the terminal view (it is not changed by stage A).
+//
+// THE WALLET IS WHEREVER THE NETWORK SHOWS IT (gofractally/psibase#2892): its own address is typed into the tab, and
+// its page is then the tab's own document or Home's frame of the wallet. `page` is the tab answering as the wallet's
+// document (Home/ui/e2e/in-home.mjs `asPage`); `p.page` is the tab itself. A load is counted wherever the wallet's
+// page is loaded as a document (`wallet.loads()`), and what is said in error is heard on the whole tab: Home's page
+// too, while the wallet is in it.
 import { T, carryOn, check, done, needsNewAccounts, originOf, person, root, shots, signUpAtWww, step } from "../../../Home/ui/e2e/lib.mjs";
+import { appIn } from "../../../Home/ui/e2e/in-home.mjs";
 import { hashedName, kindOf, readableName } from "./names.mjs";
 
 const DESK = { width: 1280, height: 1000 };
@@ -34,13 +41,32 @@ const APP = originOf("tokens");
 await needsNewAccounts("own-list.mjs");
 console.log(`own-list.mjs on ${root}: ${kindOf(A)}`);
 const p = await person(DESK);
-const { page } = p;
-let loads = 0;
+const wallet = appIn(p.page, "tokens", root);
+const page = wallet.asPage();
+/** Each load of the wallet's page as a document, in the first tab: `loads.n`, set back to 0 after a load the walk made. */
+const loads = wallet.loads();
 /** What the pages said in error, the whole walk long. */
 const errors = [];
+/**
+ * What HOME'S OWN PAGE said in error while the wallet was in it: an error whose place (the script that said it, or
+ * the file that was refused) is at Home's address. It is heard on the same tab, is not the wallet's, and is counted
+ * and named in the last step's result and not held against this walk.
+ */
+const homes = [];
+const ofHome = (at) => {
+    try {
+        return new URL(at).host === `home.${root}`;
+    } catch {
+        return false;
+    }
+};
 const listen = (which, tab) => {
     tab.on("pageerror", (e) => errors.push(`${which}: [pageerror] ${e.message.slice(0, 200)}`));
-    tab.on("console", (m) => m.type() === "error" && errors.push(`${which}: [console.error] ${m.text().slice(0, 200)}`));
+    tab.on("console", (m) => {
+        if (m.type() !== "error") return;
+        const at = m.location()?.url ?? "";
+        (ofHome(at) ? homes : errors).push(`${which}: [console.error] ${m.text().slice(0, 200)}${at ? ` (${at})` : ""}`);
+    });
 };
 
 const main = (tab = page) => tab.locator("main");
@@ -119,16 +145,16 @@ const made = new Map();
 let all = [];
 let psi = [];
 
-await step(p, `${A} signs up and opens the wallet at its own address`, async () => {
+await step(p, `${A} signs up and opens the wallet, its own address typed`, async () => {
     await signUpAtWww(p, A);
     // (The wallet may send a newcomer to log in: a navigation cut short is not a fault.)
     const open = () => page.goto(`${APP}/issuer`).catch(() => {});
     await open();
-    const atWallet = async () => new URL(page.url()).host === `tokens.${root}`;
+    const atWallet = async () => !!wallet.where();
     const up = async () => (await atWallet()) && (await page.locator("#create-name").isVisible().catch(() => false));
     const end = Date.now() + T * 3;
     while (!(await up())) {
-        if (Date.now() > end) throw new Error(`the Issue page did not come up; at ${page.url()}`);
+        if (Date.now() > end) throw new Error(`the Issue page did not come up; the tab is at ${p.page.url()}`);
         const logIn = page.getByRole("button", { name: "Log in", exact: true }).first();
         if (!(await atWallet())) {
             await carryOn(p, A, atWallet, 90000);
@@ -139,9 +165,9 @@ await step(p, `${A} signs up and opens the wallet at its own address`, async () 
         }
         await page.waitForTimeout(300);
     }
-    listen("the page", page);
-    // Not "framenavigated": that also fires for the router's own moves.
-    page.on("load", () => loads++);
+    listen("the page", p.page);
+    // (Counted from here: the way in, with its sign-in and the hand-over to Home, is not a load of a page in use.)
+    loads.n = 0;
 });
 
 await step(p, `${A} creates ${NAMES.length} tokens and mints some of each: a list long enough to be searched`, async () => {
@@ -167,7 +193,7 @@ await step(p, `${A} creates ${NAMES.length} tokens and mints some of each: a lis
         // (Said beside the list, under the tokens the account issues: how much of it is out.)
         await main().locator(`[data-testid="issued-row"][data-token="${id}"]`).getByText(`${(at + 1) * 10}.00 of`).waitFor({ timeout: T });
     }
-    check(loads === 0, `the page was loaded again ${loads} time(s)`);
+    check(loads.n === 0, `the page was loaded again ${loads.n} time(s)`);
     return [...made].map(([name, id]) => `${name} #${id}`).join(", ");
 });
 
@@ -202,7 +228,7 @@ await step(p, "the list says no number of tokens, has a line only for what is no
 const TC = () => made.get("tc");
 let unique = "";
 await step(p, "a token is given a name of the person's own on its screen: the list shows it at once with the unique name under it; at most 24 characters; a hidden character is refused; Escape leaves it", async () => {
-    loads = 0;
+    loads.n = 0;
     await row(TC()).click();
     await page.waitForURL(`${APP}/token/${TC()}`, { timeout: T });
     const h = heading();
@@ -239,7 +265,7 @@ await step(p, "a token is given a name of the person's own on its screen: the li
         const r = (await rows()).find((x) => x.id === TC());
         return (r?.own === "Rainy day" && r.unique === unique) || `the row says "${r?.own}" over "${r?.unique}"`;
     });
-    check(loads === 0, `the page was loaded again ${loads} time(s)`);
+    check(loads.n === 0, `the page was loaded again ${loads.n} time(s)`);
     await page.screenshot({ path: `${shots}/own-list-named.png`, fullPage: true });
     return `${unique} is "Rainy day"`;
 });
@@ -258,7 +284,7 @@ await step(p, "the name is not in the page's own storage, and is still there aft
     check((await h.nameIt.innerText()).trim() === "Name it", "the button does not offer to name it again");
     await nameIt("Rainy day");
     await h.own.getByText("Rainy day", { exact: true }).waitFor({ timeout: T });
-    loads = 0;
+    loads.n = 0;
 });
 
 await step(p, "a token is found by the person's own name, by its unique name as shown, and by its issuer as typed; what matches nothing says so", async () => {
@@ -284,7 +310,7 @@ await step(p, "a token is found by the person's own name, by its unique name as 
     await find().fill("");
     await listed("the box emptied", all);
     await arrange().waitFor({ timeout: T });
-    check(loads === 0, `the page was loaded again ${loads} time(s)`);
+    check(loads.n === 0, `the page was loaded again ${loads.n} time(s)`);
     return `"${shown}" is shown for ${A}.td; typing ${A} finds ${mine.length}`;
 });
 
@@ -319,10 +345,10 @@ await step(p, "Arrange: a row is moved by its arrows and dragged by its grip, th
     await arrange().click();
     await until("Done left the rows as handles", async () => (await rows()).every((r) => r.link));
     await listed("Done", order);
-    check(loads === 0, `the page was loaded again ${loads} time(s)`);
+    check(loads.n === 0, `the page was loaded again ${loads.n} time(s)`);
     await page.reload();
     await listed("the page loaded again", order);
-    loads = 0;
+    loads.n = 0;
     return `now ${order.join(" ")}`;
 });
 
@@ -346,7 +372,7 @@ await step(p, "By issuer: a group for each issuer; a press folds one away and th
     await page.reload();
     await until("after a load the group is open again", async () => (await groups()).find((g) => g.issuer === own.issuer)?.open === false);
     await listed("the page loaded again", order.filter((id) => psi.includes(id)));
-    loads = 0;
+    loads.n = 0;
     // A search finds what is in a folded group, and leaves the fold as it was.
     await find().fill("rainy");
     await listed('typing "rainy" with its group folded', [TC()]);
@@ -358,7 +384,10 @@ await step(p, "By issuer: a group for each issuer; a press folds one away and th
     await listed("the box emptied", order.filter((id) => psi.includes(id)));
     check((await groups()).find((g) => g.issuer === own.issuer)?.open === false, "the fold did not outlast the search");
     await head(own.issuer).locator('[data-testid="issuer-fold"]').click();
-    await listed(`${A}'s group opened`, [...(await groups()).flatMap((g) => g.tokens)]);
+    // (What is listed with every group open was read when the groups were first drawn, and nothing was arranged
+    // since. Asked of the page again here, straight after the press, the groups were now and then read before the
+    // one pressed had opened, and the step then waited for a list of the other group alone.)
+    await listed(`${A}'s group opened`, drawn.flatMap((g) => g.tokens));
     let said = `groups ${drawn.map((g) => `@${g.issuer}`).join(", ")}`;
     // Arranged: a group by its arrows; a token inside its group, never out of it.
     await arrange().click();
@@ -389,13 +418,14 @@ await step(p, "By issuer: a group for each issuer; a press folds one away and th
     await page.locator(`main [data-testid="by-issuer"][aria-pressed="false"]`).waitFor({ timeout: T });
     order = order.map((id) => (id === mine[0] ? mine[1] : id === mine[1] ? mine[0] : id));
     await listed("one list again", order);
-    check(loads === 0, `the page was loaded again ${loads} time(s)`);
+    check(loads.n === 0, `the page was loaded again ${loads.n} time(s)`);
     return said;
 });
 
 await step(p, "a name given in a second tab of the same person shows in the first, open and only looked at", async () => {
-    const second = await p.context.newPage();
-    listen("the second tab", second);
+    const tab = await p.context.newPage();
+    listen("the second tab", tab);
+    const second = appIn(tab, "tokens", root).asPage();
     try {
         await second.goto(`${APP}/token/${TC()}`);
         await heading(second).own.getByText("Rainy day", { exact: true }).waitFor({ timeout: T });
@@ -406,7 +436,7 @@ await step(p, "a name given in a second tab of the same person shows in the firs
             const r = (await rows()).find((x) => x.id === TC());
             return r?.own === "Roof fund" || `it says "${r?.own}"`;
         });
-        check(loads === 0, `the first tab was loaded again ${loads} time(s)`);
+        check(loads.n === 0, `the first tab was loaded again ${loads.n} time(s)`);
         return `"Roof fund" in the first tab ${((Date.now() - began) / 1000).toFixed(1)} s after it was typed in the second`;
     } finally {
         await second.close();
@@ -463,7 +493,7 @@ await step(p, "A PHONE'S WIDTH: the same list, names and order, nothing wider th
     await h.field.press("Escape");
     await h.form.waitFor({ state: "detached", timeout: T });
     await fits("the token's screen");
-    check(loads === 0, `the page was loaded again ${loads} time(s)`);
+    check(loads.n === 0, `the page was loaded again ${loads.n} time(s)`);
     await page.setViewportSize(DESK);
     await page.locator('aside [data-testid="tabbar"]').waitFor({ timeout: T });
     await listed("the list at a desk's width again", order);
@@ -472,6 +502,13 @@ await step(p, "A PHONE'S WIDTH: the same list, names and order, nothing wider th
 
 await step(p, "nothing was said in error on the page's console", async () => {
     check(errors.length === 0, `${errors.length} said: ${errors.slice(0, 4).join(" | ")}`);
+    if (!homes.length) return "";
+    const kinds = new Map();
+    for (const said of homes) {
+        const kind = said.replace(/^[^:]+: /, "");
+        kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+    }
+    return `HOME'S OWN PAGE said ${homes.length} in error, not the wallet's: ${[...kinds].map(([kind, n]) => `${n} x ${kind}`).join(" | ")}`;
 });
 
 await done();

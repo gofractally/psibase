@@ -11,7 +11,15 @@
 // the name. So the parent's row is found by the text of the number of its name (`numberText`: the network's own
 // coder says both), and never by the name: a member whose name is hashed was told it "is not a member" of its own
 // union, above the button that opened its motion.
-import { accountName, accountNumber, dockOrigin } from "/common/common-lib.js";
+//
+// CONTINUE TAKES NO PRESS UNTIL IT HAS STOOD STILL (gofractally/psibase#2945). Home sizes the frame this page is
+// shown in, and the page can be scrolled in it: a press on its way to Continue can land where something else stands
+// by then. The library's `standing` watches where Continue stands, and the button takes a press only once it has
+// stood there for `STANDING_MS`. Held, it is drawn as this site draws a button that takes no press (uv.css,
+// `.uv-btn:disabled`); the title and the yes are never held. ENTER IN THE TITLE FIELD is a press on Continue and
+// arrives where a press does (the form's `submit`), which looks again itself: a press can come in the same instant
+// as a move, before the page was told of the move.
+import { STANDING_MS, accountName, accountNumber, dockOrigin, standing } from "/common/common-lib.js";
 import { UNION, ask, count, h, plugin, reasonOf, span } from "/lib.js";
 
 const DOCK = 1;
@@ -35,6 +43,23 @@ const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).jo
 /** The text of the number of the account `name` names; empty: it is no account's name. */
 const numberText = (name) => accountName(accountNumber(name));
 
+/** Continue, once the question is drawn; and whether its press is being handed on. */
+let go = null;
+let pressing = false;
+const answering = () => [go];
+let setting = false;
+/** Continue as it is now: it takes a press when none is being handed on and it has stood still. (`still` looks, and a look may tell: `setting`.) */
+const setLive = () => {
+    if (setting || !go) return;
+    setting = true;
+    try {
+        go.disabled = pressing || !stood.still();
+    } finally {
+        setting = false;
+    }
+};
+const stood = standing(answering, STANDING_MS, () => setLive());
+
 const drawWhole = async ({ account, parent, actions }) => {
     const [{ union }, lines] = await Promise.all([ask(`query { union(account: "${account}") { ${UNION} } }`), Promise.all(actions.map((action) => host("render-action", { action })))]);
     const written = numberText(parent);
@@ -43,7 +68,7 @@ const drawWhole = async ({ account, parent, actions }) => {
     const title = h("input", { class: "uv-box", id: "title", name: "title", maxlength: "120", required: true, autocomplete: "off", value: says[0].slice(0, 120) });
     const yes = h("input", { type: "checkbox", id: "vote-yes", checked: true });
     const status = h("p", { class: "uv-said bad", role: "alert", hidden: true });
-    const go = h("button", { class: "uv-btn yes", type: "submit", data: { act: "continue" }, text: "Continue" });
+    go = h("button", { class: "uv-btn yes", type: "submit", data: { act: "continue" }, text: "Continue" });
     const form = h(
         "form",
         {
@@ -51,15 +76,22 @@ const drawWhole = async ({ account, parent, actions }) => {
             data: { account, parent },
             onsubmit: async (e) => {
                 e.preventDefault();
+                // THE LOOK AT THE PRESS ITSELF (and at Enter in the title field): not still, and nothing is handed on.
+                if (!stood.still()) return setLive();
                 if (!title.value.trim()) return;
-                go.disabled = true;
+                pressing = true;
+                setLive();
                 try {
                     const said = await plugin("ask-said", [title.value.trim(), yes.checked]);
                     post({ type: "wrap-said", said: hex(said) });
+                    // Handed on: nothing is watched any more, and no timer is left.
+                    stood.stop();
                 } catch (err) {
+                    pressing = false;
                     status.hidden = false;
                     status.textContent = `Nothing was handed on. ${reasonOf(err)}`;
-                    go.disabled = false;
+                    // (The line came above Continue and moved it: this looks, and holds it for the moment.)
+                    setLive();
                 }
             },
         },
@@ -76,6 +108,7 @@ const drawWhole = async ({ account, parent, actions }) => {
     page.replaceChildren(h("div", { class: "uv-askhead" }, h("span", { class: "uv-logo", "aria-hidden": "true", text: "U" }), h("div", {}, h("small", { text: "Union Vote" }), h("b", { text: `New motion for ${account}` }))), form);
     title.focus();
     title.select();
+    setLive();
 };
 
 window.addEventListener("message", (event) => {
@@ -89,5 +122,5 @@ window.addEventListener("message", (event) => {
     }
 });
 
-if (home && window.parent !== window) post({ type: "wrap-ready" });
-else page.replaceChildren(h("p", { class: "uv-note", text: "This page is shown by Home when somebody acts as a union. There is nothing to do here by itself." }));
+// (Loaded only in a frame: ask-entry.js. `post` says nothing to a parent that is not Home.)
+post({ type: "wrap-ready" });

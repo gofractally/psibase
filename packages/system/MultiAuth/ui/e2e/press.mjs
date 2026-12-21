@@ -82,16 +82,32 @@ const rested = async (page, loc) => {
 /** WHERE A THING IS DRAWN ONCE IT IS AT REST (`rested`): its box in the window, or null for one that is not drawn. */
 export const atRest = async (page, loc) => (await rested(page, loc))?.box ?? null;
 /**
+ * WHETHER A THING THAT IS DRAWN COMES TO TAKE A PRESS. A page may draw a button that takes none for a moment: a
+ * question's answering buttons until they have stood still (gofractally/psibase#2945), a form's while its fields
+ * are read. A person waits for it, and so does a press: the thing is asked again at each drawn frame of the window,
+ * and no longer than `ms`. A CONDITION, not a pause: it ends in the frame in which the thing takes a press. False: it
+ * was drawn disabled for all of that time.
+ */
+const takesAPress = async (page, loc, ms) => {
+    for (const end = Date.now() + ms; ; ) {
+        if (await loc.isEnabled()) return true;
+        if (Date.now() >= end) return false;
+        await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
+    }
+};
+/**
  * A press. `scope`: the window's page, or an app's frame under the dock (the box is then the window's all the same).
  * `page`: the window. What is pressed must be on top at its centre in its own document, and, in a frame, the frame
  * must be what the window shows there (nothing of the dock over it). Where it is and what is on top there are of ONE
  * look (`inItsPage`): never the place of one drawing and the element of the next. A thing that is not drawn when
- * its wait runs out is said so, and nothing else is said of it.
+ * its wait runs out is said so, and nothing else is said of it. A THING DRAWN DISABLED IS WAITED FOR (`takesAPress`,
+ * no longer than `ms`: the walk's usual wait, unless the caller says another): one that takes no press by then is
+ * said so, with how long it was waited for, and nothing is pressed.
  */
-export const press = async (p, page, scope, selector, what) => {
+export const press = async (p, page, scope, selector, what, ms = T) => {
     const loc = typeof selector === "string" ? scope.locator(selector).first() : selector;
     await loc.waitFor({ state: "visible", timeout: T });
-    check(await loc.isEnabled(), `${what} cannot be pressed: it is drawn disabled`);
+    check(await takesAPress(page, loc, ms), `${what} cannot be pressed: it is drawn disabled, and was for all of the ${ms / 1000} s it was waited for`);
     const label = words(await loc.innerText().catch(() => "")) || (await loc.getAttribute("aria-label").catch(() => "")) || "(no words)";
     let seen = await rested(page, loc);
     check(seen, `${what}: "${label}" is not drawn`);
