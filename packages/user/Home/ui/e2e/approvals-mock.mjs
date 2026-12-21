@@ -16,8 +16,12 @@
 // how fast this machine is. A place is pressed only where it is in sight. A PRESS THAT IS TO REACH THE PAGE IS MADE
 // ONLY ONCE `#ask` NO LONGER HAS THE CLASS `hold` (`free`): that is the one thing a walk of a sheet waits on, and it
 // waits on that and on no time. The presses made while the sheet is held are this walk's other side: they are to
-// reach nobody, neither the page nor a button of the dock's (what the dock's own page was given is kept too). No
-// passkey is asked for anywhere here: there is no prompt to count.
+// reach nobody, neither the page nor a button of the dock's (what the dock's own page was given is kept too); they
+// are made with the pointer itself at the button's place, for a walker's click on a button waits a hold out.
+// THE REASON FOR THE WAIT (issue 2945): a walker's click on a frame under a box that is being moved (the sheet as it
+// comes in) is made without asking what it will hit (Playwright 1.65.1), lands in the dock's own page, and is lost.
+// One scene stands in the sheet's coming-in (this walk stops it near its end, and ends it). No passkey is asked for
+// anywhere here: there is no prompt to count.
 //
 //   node e2e/approvals-mock.mjs <chromium|webkit> [the page: mock-dist/index.html] [a folder for pictures | none]
 //
@@ -76,7 +80,7 @@ const inSight = (of) => !!of && of.shown && of.inside && of.onTop;
 /** Set apart: a rule down its left edge and a ground of its own, other than the one it stands on. */
 const setApart = (of) => !!of && of.edge >= 2 && of.own !== "rgba(0, 0, 0, 0)" && of.own !== of.ground;
 
-const part = async (browser, name, { width, height, dark = false, touch = false, state }, steps) => {
+const part = async (browser, name, { width, height, dark = false, touch = false, state, comingIn = false }, steps) => {
     console.log(`== part ${++parts}`);
     const label = `${engine} ${name}`;
     const context = await browser.newContext({ viewport: { width, height }, colorScheme: dark ? "dark" : "light", deviceScaleFactor: 2, hasTouch: touch });
@@ -90,10 +94,27 @@ const part = async (browser, name, { width, height, dark = false, touch = false,
         if (STOP) throw new Stopped();
     };
     try {
+        // (`comingIn`: THE SHEET'S COMING-IN IS THIS WALK'S TO END. It is stopped as it starts, near its end: the sheet is
+        // nearly in its place, and still moved.)
+        if (comingIn)
+            await page.addInitScript(() =>
+                document.addEventListener(
+                    "animationstart",
+                    (event) => {
+                        if (event.animationName !== "sheet-down") return;
+                        for (const one of event.target.getAnimations()) {
+                            one.pause();
+                            one.currentTime = 150;
+                        }
+                    },
+                    true,
+                ),
+            );
         await page.goto(`${address}${state}`);
         await page.waitForFunction(() => document.documentElement.dataset.ready === "1", null, { timeout: 5000 });
         // (What comes down from under the dock's bar is measured, and pictured, where it stays: not while it still moves.)
-        await page.waitForFunction(() => ["#bar", "#ask > header"].every((part) => (document.querySelector(part)?.getAnimations().length ?? 0) === 0), null, { timeout: 5000 });
+        if (comingIn) await page.waitForFunction(() => document.getElementById("ask-body")?.getAnimations().some((one) => one.playState === "paused"), null, { timeout: 5000 });
+        else await page.waitForFunction(() => ["#bar", "#ask > header"].every((part) => (document.querySelector(part)?.getAnimations().length ?? 0) === 0), null, { timeout: 5000 });
         const picture = (more = "") => (shots ? page.screenshot({ path: path.join(shots, `approvals-${engine}-${`${name} ${more}`.trim().replace(/[^a-z0-9]+/gi, "-")}.png`) }) : undefined);
         await picture();
         await steps({ page, check, touch, picture });
@@ -153,8 +174,6 @@ const refused = async ({ page, check }) => {
 
 
 // ---- another app's own page in the dock's sheet, played ----
-/** How long a sheet must have stood still before its page takes a press or a key, as a person would count it (src/ask-hold.ts `ASK_HOLD_MS`). */
-const HOLD = 1200;
 /** What the page was given, in words: "click on decline", "keydown Enter on approve". */
 const told = (got) => got.map((one) => `${one.type}${one.key ? ` ${one.key === " " ? "Space" : one.key}` : ""} on ${one.on}`);
 /** The page was given a press (a click) on its button `id`, and nothing on anything else. */
@@ -188,6 +207,8 @@ const playing = async (page, touch) => {
     };
     return {
         frame,
+        /** How long a sheet must have stood still before its page takes a press or a key: the page's own figure (src/ask-hold.ts `ASK_HOLD_MS`, which the unit tests hold). */
+        hold: await page.evaluate(() => window.askPlay.holdMs),
         hears,
         /** The played page does a thing of its own that the dock's page hears nothing of (its keys go to one of its buttons). */
         does,
@@ -260,6 +281,15 @@ const playing = async (page, touch) => {
                 return {
                     drawn: getComputedStyle(frame).visibility === "visible" && frame.getBoundingClientRect().height > 0,
                     held: ask.classList.contains("hold"),
+                    // (THE SIGN OF THE HOLD: what the sheet's body lays over the page.)
+                    sign: ((over) => ({
+                        there: over.content !== "none",
+                        through: Number(over.opacity),
+                        ground: over.backgroundColor,
+                        own: getComputedStyle(document.getElementById("ask-body")).backgroundColor,
+                        over: over.position === "absolute" && [over.top, over.right, over.bottom, over.left].every((side) => side === "0px"),
+                        moving: document.getElementById("ask-body").getAnimations({ subtree: true }).length,
+                    }))(getComputedStyle(document.getElementById("ask-body"), "::after")),
                     keys: on === frame ? "the page" : !on || on === document.body ? "nobody" : on.id || (on === ask.querySelector("header") ? "the title bar" : on.tagName.toLowerCase()),
                     header: box(ask.querySelector("header")),
                     body: box(document.getElementById("ask-body")),
@@ -282,9 +312,13 @@ const reached = async (play, presses = 0) => {
     return { got, found: { page: told(got), dock }, nobody: got.length === 0 && dock.length === presses && dock.every((on) => on === "the sheet's body"), onlyThePage: dock.length === 0 };
 };
 
+/** The sign of a hold as it is to be seen: the sheet's own ground over all of the page, half through (the page is neither whole nor gone), and standing still. */
+const dimmed = (sign) => sign.there && sign.over && sign.ground === sign.own && sign.through >= 0.35 && sign.through <= 0.65 && sign.moving === 0;
+
 /** The page says hello, then LATE how tall it is; it is pressed while the sheet is new, and after; then it GROWS by 52 px, which puts its Approve where its Decline stood. */
 const lateAndGrown = async ({ page, check, touch, picture }) => {
     const play = await playing(page, touch);
+    const HOLD = play.hold;
     // (Its frame's load.)
     await play.hears();
     await play.stop();
@@ -300,6 +334,9 @@ const lateAndGrown = async ({ page, check, touch, picture }) => {
     const drawnAs = [...new Set(coming.seen.filter(([, drawn]) => drawn).map(([tall]) => tall))];
     check(drawnAs.length === 1 && Math.abs(drawnAs[0] - own) < 1, "from the first picture the page is drawn in its frame is as tall as the page said, and never any other height", { seen: drawnAs, said: own, pictures: coming.seen.length, ...(coming.late ? { late: true } : {}) });
     await picture("drawn");
+    // THE SIGN THAT THE PAGE IS NOT YET TO BE PRESSED, for a finger as for a pointer: it is seen dimmed.
+    const held = at;
+    check(dimmed(held.sign), "while the sheet is held its page is seen dimmed: the sheet's own ground lies over all of it, half through, and nothing of it moves", held.sign);
     // WHILE THE SHEET IS NEW (the clock stands still: no time has passed since the page was drawn).
     const decline = await play.where("decline");
     await play.press(decline);
@@ -312,6 +349,8 @@ const lateAndGrown = async ({ page, check, touch, picture }) => {
     await play.pass(1);
     at = await play.sheet();
     check(!at.held && at.keys === "the page" && (await play.frame.evaluate(() => document.hasFocus())), "when the sheet has stood still for the hold's time it no longer says wait, and the keys are in the page", { held: at.held, keys: at.keys });
+    check(!at.sign.there && same(held.frame, at.frame), "and nothing lies over the page any more: it is whole at one step, where it was and as large as it was while it was dimmed", { sign: at.sign, held: held.frame, free: at.frame });
+    await picture("free");
     await play.free();
     await play.press(decline);
     to = await reached(play);
@@ -323,6 +362,7 @@ const lateAndGrown = async ({ page, check, touch, picture }) => {
     const before = await play.sheet();
     const growing = await play.watched("grow", 52);
     const grown = await play.sheet();
+    check(dimmed(grown.sign), "held again for its new height, the page is seen dimmed again", grown.sign);
     check(same(first.header, grown.header) && Math.abs(first.body.top - grown.body.top) < 0.5, "from before the page was drawn until it had grown, the sheet's title bar and the top of its body stayed where they were", { first: [first.header, first.body.top], grown: [grown.header, grown.body.top], scrolled: grown.scrolled });
     const approve = await play.where("approve");
     if (Math.abs(approve.x - decline.x) > 1 || Math.abs(approve.y - decline.y) > 1) throw new Error(`the played page is not what this walk takes it for: Approve does not stand where Decline stood (${JSON.stringify({ approve, decline })})`);
@@ -373,6 +413,7 @@ const lateAndGrown = async ({ page, check, touch, picture }) => {
 /** Three heights within 20 ms of first sight, as a page says them while it lays itself out (the third is what counts). */
 const threeAtFirstSight = async ({ page, check, touch }) => {
     const play = await playing(page, touch);
+    const HOLD = play.hold;
     await play.hears();
     await play.stop();
     await play.says("hello");
@@ -408,9 +449,48 @@ const threeAtFirstSight = async ({ page, check, touch }) => {
     check(Math.abs(at.frame.height - (own + 18)) < 1, "and the sheet has the last of the three heights", { frame: at.frame.height, said: own + 18 });
 };
 
+/** THE SHEET IS STILL COMING IN, long after the hold's time: pressed at once, with the pointer and as a walker's click; then it has come in. */
+const pressedAsItComesIn = async ({ page, check, touch, picture }) => {
+    const play = await playing(page, touch);
+    const HOLD = play.hold;
+    await play.hears();
+    await play.stop();
+    await play.says("hello");
+    await play.says("height");
+    await play.pass(HOLD + 60_000);
+    let at = await play.sheet();
+    await picture("coming in");
+    check(at.drawn && at.held && at.sign.moving > 0, "the hold's time is long past and the sheet is still coming in: its page is drawn, and the sheet still says wait", { drawn: at.drawn, held: at.held, moving: at.sign.moving });
+    await play.press(await play.where("decline"));
+    let to = await reached(play, 1);
+    check(to.nobody, "a press at Decline, made while the sheet comes in, reaches no button of the page, and of the dock's own page only the sheet's body", to.found);
+    // (THE WALKER'S OWN WAY OF PRESSING A BUTTON, which is what a walk that does not wait on `hold` does.)
+    const way = await play.frame
+        .locator("#decline")
+        .click({ timeout: 2000 })
+        .then(
+            () => "it returned as if the press were made",
+            () => "it waited and gave up",
+        );
+    // (What the walker did is said, whichever it was: it is the walker's own doing, and this walk holds only what the page was given.)
+    console.log(`note: a walker's click on a button of the held page, made while the sheet comes in: ${way}`);
+    to = await reached(play, way.startsWith("it returned") ? 1 : 0);
+    check(to.nobody, "nor does a walker's click on Decline made then: the page is given nothing of it", { click: way, ...to.found });
+    // THE COMING-IN ENDS.
+    await page.evaluate(() => document.querySelectorAll("#ask > header, #ask-body").forEach((part) => part.getAnimations().forEach((one) => one.finish())));
+    await page.waitForFunction(() => document.getElementById("ask-body").getAnimations().length === 0, null, { timeout: 2000 });
+    at = await play.sheet();
+    check(!at.held && at.sign.moving === 0 && !at.sign.there, "the moment the sheet has come in it no longer says wait, and nothing lies over its page", { held: at.held, sign: at.sign });
+    await play.free();
+    await play.press(await play.where("decline"));
+    to = await reached(play);
+    check(pressed(to.got, "decline") && to.onlyThePage, "and a press at Decline reaches Decline", to.found);
+};
+
 /** A page taller than the room under the bar; and the person's keys on the sheet's close while the sheet is held. */
 const tallAndClosed = async ({ page, check, touch, picture }) => {
     const play = await playing(page, touch);
+    const HOLD = play.hold;
     await play.hears();
     await play.stop();
     await play.says("hello");
@@ -467,6 +547,8 @@ try {
         await part(browser, `1280x800, ${name}`, { width: 1280, height: 800, state }, steps);
         await part(browser, `390x844 dark, ${name}`, { ...phone, state }, steps);
     }
+    await part(browser, "1280x800, a played page in the sheet, pressed as the sheet comes in", { width: 1280, height: 800, state: "#page-ask", comingIn: true }, pressedAsItComesIn);
+    await part(browser, "390x844 dark, a played page in the sheet, pressed as the sheet comes in", { ...phone, state: "#page-ask", comingIn: true }, pressedAsItComesIn);
 } catch (error) {
     bad++;
     console.log(`FAIL ${engine}: the walk could not be run (${String(error?.message ?? error).split("\n")[0]})`);

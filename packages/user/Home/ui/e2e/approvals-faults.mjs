@@ -24,6 +24,7 @@ const INERT = 'at.frame.toggleAttribute("inert", !takes);';
 const MOVED = "if (!over && !takes) park();";
 const FREED = "if (freed && takes) {";
 const WHERE = "if (on === null || on === at.frame || on === at.bar || on === at.nowhere) {";
+const OVER = '#ask.hold #ask-body::after { content: ""; position: absolute; inset: 0; z-index: 1; background: var(--card); opacity: .5; }';
 const BODY = "#ask-body { position: relative; flex: 0 1 calc(var(--ask-h) + 1px);";
 /** What the dock does when it hears that a page took the keys hides this from a walk: the unit tests hold it (src/ask-hold.faults.mjs). */
 const TAKEN_BACK = "keys given to a held page are taken back as the dock hears that they left its document, before the walk's next key; the unit tests hold this fault";
@@ -71,6 +72,9 @@ const FAULTS = [
     { name: "the page of a sheet is never uncovered", file: FRAME, find: COVER, put: 'at.frame.dataset.waiting = "1";' },
     { name: "the height a page says is not given to the sheet", file: FRAME, find: `        ${HEIGHT}\n`, put: "" },
     { name: "the sheet glides to a new height", file: DOCK, find: BODY, put: BODY.replace("{ position", "{ transition: flex-basis .12s ease-out; position") },
+    { name: "the hold is lifted while the sheet still comes in", file: RULE, find: "    if (!sheet.cameIn) return { shown: true, held: true, height, again: undefined };\n", put: "" },
+    { name: "what moves the boxes a sheet's frame is in is not waited for", file: FRAME, find: "moving++;\n                    one.finished.then(ended, ended);", put: "" },
+    { name: "a sheet that nothing moves any more never comes in", file: FRAME, find: "let moving = 1;", put: "let moving = 2;" },
     { name: "a sheet does not hold its page at all", file: FRAME, find: "let sheet = sheetOpened(at.holdMs);", put: "let sheet = sheetOpened(0);" },
     { name: "a sheet's hold is a millisecond shorter than its time", file: RULE, find: SINCE, put: SINCE.replace("sheet.holdMs;", "sheet.holdMs - 1;") },
     { name: "a sheet's hold is a millisecond longer than its time", file: RULE, find: SINCE, put: SINCE.replace("sheet.holdMs;", "sheet.holdMs + 1;") },
@@ -87,7 +91,15 @@ const FAULTS = [
     { name: "the keys are taken from wherever the person put them", file: FRAME, find: WHERE, put: "if (on !== undefined) {" },
     { name: "the frame of a page that is free stays inert", file: FRAME, find: INERT, put: 'at.frame.toggleAttribute("inert", true);' },
     { name: "a press made while the sheet is held goes through the sheet to what is under it", file: DOCK, find: "#ask.hold iframe { pointer-events: none; }", put: "#ask.hold, #ask.hold iframe { pointer-events: none; }" },
-    { name: "nothing of the sheet lies over the page while it is held", file: DOCK, find: '#ask.hold #ask-body::after { content: ""; position: absolute; inset: 0; z-index: 1; }', put: "", unseen: { chromium: "in Chromium a frame that is inert and takes no pointer is given nothing of a press, a finger's either; Playwright's WebKit gives its page the touch" } },
+    { name: "nothing of the sheet lies over the page while it is held", file: DOCK, find: OVER, put: "" },
+    { name: "what lies over the held page takes a finger's touch and is not seen", file: DOCK, find: OVER, put: OVER.replace(" background: var(--card); opacity: .5;", "") },
+    { name: "what lies over the held page is fully through: the page is seen whole", file: DOCK, find: OVER, put: OVER.replace("opacity: .5;", "opacity: 0;") },
+    { name: "what lies over the held page hides it", file: DOCK, find: OVER, put: OVER.replace("opacity: .5;", "opacity: 1;") },
+    { name: "the sign of the hold is not of the sheet's own ground", file: DOCK, find: OVER, put: OVER.replace("background: var(--card);", "background: #808080;") },
+    { name: "the sign of the hold lies over the page's top edge only", file: DOCK, find: OVER, put: OVER.replace("inset: 0;", "inset: 0 0 auto 0; height: 3px;") },
+    { name: "the sign of the hold stays when the page takes a press", file: DOCK, find: OVER, put: OVER.replace("#ask.hold #ask-body::after", "#ask #ask-body::after") },
+    { name: "the sign of the hold takes room of its own above the page", file: DOCK, find: OVER, put: `${OVER}\n#ask.hold #ask-body::before { content: ""; display: block; height: 3px; }` },
+    { name: "the sign of the hold moves", file: DOCK, find: OVER, put: OVER.replace("opacity: .5;", "opacity: .5; animation: sheet-down 1s linear infinite;") },
     { name: "a page that is free takes no press", file: DOCK, find: "#ask.hold iframe { pointer-events: none; }", put: "#ask iframe { pointer-events: none; }" },
     { name: "the sheet is centred in the stage, and its title bar moves as it grows", file: DOCK, find: "align-items: center; justify-content: flex-start; padding: 0 16px 16px;", put: "align-items: center; justify-content: center; padding: 0 16px 16px;" },
     { name: "the sheet's body does not give way to the stage", file: DOCK, find: BODY, put: BODY.replace("flex: 0 1 calc", "flex: 0 0 calc") },

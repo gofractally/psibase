@@ -341,8 +341,12 @@ body[data-width="narrow"] #ask .ask-x { width: 44px; height: 44px; }
 /* AND A PART OF THE SHEET'S OWN BODY LIES OVER THE PAGE MEANWHILE (no element is added). Seen in Playwright's WebKit
    27.2: a finger's touch on a frame that is `inert` and takes no pointer still gave the page in it `touchstart`,
    `touchend` and the pointer's down and up (not the click). What lies over the frame is what a touch lands on. It is
-   under the dock's own line for a page that did not come up (`.waiting`), whose button is pressed. */
-#ask.hold #ask-body::after { content: ""; position: absolute; inset: 0; z-index: 1; }
+   under the dock's own line for a page that did not come up (`.waiting`), whose button is pressed.
+   IT IS ALSO THE SIGN THAT THE PAGE IS NOT YET TO BE PRESSED, for a finger as for a pointer, and with no word: the
+   sheet's own ground lies over the page, half through, so the page is seen dimmed; and whole again, at one step, the
+   moment it takes a press (as the answers of the dock's own questions are drawn: background.css). Every later hold
+   shows it again. Nothing of it moves, it takes no room, and nothing inside the frame is touched. */
+#ask.hold #ask-body::after { content: ""; position: absolute; inset: 0; z-index: 1; background: var(--card); opacity: .5; }
 
 /* ---- the dock's own question before a page of another network is opened: under the bar ---- */
 #bar { position: fixed; z-index: 22; top: var(--top); left: 50%; width: min(620px, 100vw); margin-left: max(-310px, -50vw); display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px;

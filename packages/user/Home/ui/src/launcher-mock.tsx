@@ -70,6 +70,8 @@
 //                          to approve, as pictures (approvals-mock.ts)
 //   #page-ask, #page-ask-long  another app's own page in the dock's sheet, PLAYED for a walk: it says nothing by itself
 //                          (approvals-mock.ts)
+//   #page-ask-live (also -long)  the same page playing itself, for somebody who looks: it comes up, is held (seen
+//                          dimmed) and then takes a press; its third button makes it grow, and it is held again
 import { approvalsState } from "./approvals-mock";
 import { namedApp } from "./arrive";
 import { mountBackground } from "./background";
