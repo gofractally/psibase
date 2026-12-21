@@ -199,13 +199,15 @@ function EntryForm({
                     });
                     break;
                 case "invite": {
-                    const { inviteId, inviteToken } =
-                        await createInvite.mutateAsync({
-                            assetId,
-                            limit: limit || "0",
-                            depleteOnDebit: isPositiveAmount(limit) && deplete,
-                            deposit: amount || "0",
-                        });
+                    const invite = await createInvite.mutateAsync({
+                        assetId,
+                        limit: limit || "0",
+                        depleteOnDebit: isPositiveAmount(limit) && deplete,
+                        deposit: amount || "0",
+                    }).catch(() => undefined);
+                    // The mutation already showed the error. Keep the inputs for retry.
+                    if (!invite) return;
+                    const { inviteId, inviteToken } = invite;
                     rememberInviteToken(inviteId, inviteToken);
                     saved();
                     onInviteCreated?.(inviteId);

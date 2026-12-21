@@ -8,10 +8,15 @@ interface types {
     enum cash-direction { in, out }
     enum request-kind { invoice, please-book }
 
-    /// Token + id for a new invite (token is the claim-URL secret).
-    record created-invite {
-        invite-token: string,
-        invite-id: u32,
+    /// Only this part goes into the signed transaction.
+    record invite-data {
+        id: u32,
+        payload: string,
+    }
+
+    record prepared-invite {
+        token: string,
+        data: invite-data,
     }
 
     /// One leg of `token-sell-split`. `owner` is the relay owner's account.
@@ -43,7 +48,11 @@ interface helpers {
 
 interface api {
     use host:types/types.{error};
-    use types.{created-invite, token-sell-leg, claim-side, fx-side, fx-bound, cash-direction, request-kind};
+    use types.{prepared-invite, invite-data, token-sell-leg, claim-side, fx-side, fx-bound, cash-direction, request-kind};
+
+    /// Generate links once, outside the transaction Supervisor replays for signing.
+    /// Keep tokens private and share them only after the transaction succeeds.
+    prepare-invites: func(count: u8) -> result<list<prepared-invite>, error>;
 
     /// Creditor posts/updates a credit line to `debtor` in `asset-id`.
     /// `limit` is a human decimal string (e.g. `"100.00"`).
@@ -213,17 +222,18 @@ interface api {
     /// `members` must include the caller. `name` is limited to 80 bytes.
     create-group: func(name: string, members: list<string>) -> result<_, error>;
 
-    /// Up to 16 members and invites combined. Returns invites in label order.
+    /// Up to 16 members and invites combined. Supply one invite per label, in order.
     /// Each trimmed label must be 1–40 bytes.
     create-invited-group: func(
         name: string,
         members: list<string>,
         labels: list<string>,
-    ) -> result<list<created-invite>, error>;
+        invites: list<invite-data>,
+    ) -> result<_, error>;
 
     /// The trimmed label must be 1–40 bytes.
-    add-group-invite: func(id: u32, revision: u32, label: string) -> result<created-invite, error>;
-    renew-group-invite: func(id: u32, revision: u32, index: u32) -> result<created-invite, error>;
+    add-group-invite: func(id: u32, revision: u32, label: string, invite: invite-data) -> result<_, error>;
+    renew-group-invite: func(id: u32, revision: u32, index: u32, invite: invite-data) -> result<_, error>;
     revoke-group-invite: func(id: u32, revision: u32, index: u32) -> result<_, error>;
     add-group-member: func(id: u32, revision: u32, member: string) -> result<_, error>;
 
@@ -530,13 +540,14 @@ interface api {
     /// `limit` is a human decimal credit line the claimee gets (`"0"` for none).
     /// `deposit` is a human decimal you will owe the claimee, booked at the claim
     /// (`"0"` for none). One of the two must be positive. Both are in `asset-id`.
-    /// Returns the invite token for the claim URL.
+
     create-invite: func(
         asset-id: u16,
         limit: string,
         deplete-on-debit: bool,
         deposit: string,
-    ) -> result<created-invite, error>;
+        invite: invite-data,
+    ) -> result<_, error>;
 
     /// Revoke a Tally invite. Inviter only.
     delete-invite: func(invite-id: u32) -> result<_, error>;

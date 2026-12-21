@@ -8,6 +8,7 @@ import { queryClient } from "@shared/lib/query-client";
 import { supervisor } from "@shared/lib/supervisor";
 
 import { TALLY_SERVICE } from "./constants";
+import { inviteCall } from "./invite-call";
 
 // A permission prompt should return to this page, without an invite secret.
 function promptReturn() {
@@ -38,13 +39,24 @@ export async function fetchWalletBalance(tokenId: number): Promise<string> {
 export async function tallyCall(method: string, params: unknown[]) {
     const user = getCurrentUser();
     if (!user) throw new Error("Sign in to continue.");
-    const now = await account.refresh();
-    if (now !== undefined && now !== user) {
-        void queryClient.resetQueries();
-        throw new AccountChangedError(user, now);
+    const call = async (method: string, params: unknown[]) => {
+        const now = await account.refresh();
+        if (now !== undefined && now !== user) {
+            void queryClient.resetQueries();
+            throw new AccountChangedError(user, now);
+        }
+        return supervisor.functionCall(
+            { service: TALLY_SERVICE, plugin: "plugin", intf: "api", method, params },
+            promptReturn(),
+        );
+    };
+    switch (method) {
+        case "createInvite":
+        case "createInvitedGroup":
+        case "addGroupInvite":
+        case "renewGroupInvite":
+            return inviteCall(call, method, params);
+        default:
+            return call(method, params);
     }
-    return supervisor.functionCall(
-        { service: TALLY_SERVICE, plugin: "plugin", intf: "api", method, params },
-        promptReturn(),
-    );
 }

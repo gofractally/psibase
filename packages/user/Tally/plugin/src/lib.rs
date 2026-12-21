@@ -4,8 +4,8 @@
 mod bindings;
 
 use bindings::exports::tally::plugin::api::{
-    CashDirection, ClaimSide, CreatedInvite, FxBound, FxSide, Guest as Api, RequestKind,
-    TokenSellLeg,
+    CashDirection, ClaimSide, FxBound, FxSide, Guest as Api, InviteData, PreparedInvite,
+    RequestKind, TokenSellLeg,
 };
 use bindings::exports::tally::plugin::authorized::Guest as Authorized;
 use bindings::exports::tally::plugin::helpers::Guest as Helpers;
@@ -106,7 +106,7 @@ fn parse_group_label(label: &str) -> Result<Memo, Error> {
 // Invite's prepare-new-invite also sends funds to the app's general balance.
 // Use its link format without that payment: only the signer's dedicated
 // set-aside can fund a Tally invite, and a group pays once for the batch.
-fn prepare_invite() -> Result<(CreatedInvite, Vec<u8>), Error> {
+fn prepare_invite() -> Result<PreparedInvite, Error> {
     use bindings::{aes::plugin as aes, base64::plugin as base64};
     use psibase_plugin::host::crypto;
 
@@ -126,13 +126,13 @@ fn prepare_invite() -> Result<(CreatedInvite, Vec<u8>), Error> {
         fingerprint: psibase::sha256(&crypto::to_der(&pair.public_key)?).to_vec(),
         secret: base64::standard::encode(&encrypted),
     };
-    Ok((
-        CreatedInvite {
-            invite_id,
-            invite_token: base64::url::encode(&link),
+    Ok(PreparedInvite {
+        token: base64::url::encode(&link),
+        data: InviteData {
+            id: invite_id,
+            payload: base64::standard::encode(&psio::to_pssz(&payload)),
         },
-        psio::to_pssz(&payload),
-    ))
+    })
 }
 
 fn fund_invites(count: usize) -> Result<(), Error> {
@@ -398,6 +398,13 @@ fn submit_fx(
 }
 
 impl Api for TallyPlugin {
+    #[psibase_plugin::authorized(None)]
+    fn prepare_invites(count: u8) -> Result<Vec<PreparedInvite>, Error> {
+        if count > 16 {
+            return Err(ErrorType::ConversionError("at most 16 invites".into()).into());
+        }
+        (0..count).map(|_| prepare_invite()).collect()
+    }
     #[psibase_plugin::authorized(Medium)]
     fn set_credit_line(
         debtor: String,
@@ -713,7 +720,11 @@ impl Api for TallyPlugin {
         name: String,
         members: Vec<String>,
         labels: Vec<String>,
-    ) -> Result<Vec<CreatedInvite>, Error> {
+        invites: Vec<InviteData>,
+    ) -> Result<(), Error> {
+        if invites.len() != labels.len() {
+            return Err(ErrorType::ConversionError("expected one invite per label".into()).into());
+        }
         if members.len() + labels.len() > 16 {
             return Err(ErrorType::ConversionError(
                 "at most 16 group members and invites combined".into(),
@@ -731,51 +742,55 @@ impl Api for TallyPlugin {
             .iter()
             .map(|label| parse_group_label(label))
             .collect::<Result<Vec<_>, Error>>()?;
-        let mut invites = Vec::with_capacity(labels.len());
-        let mut payloads = Vec::with_capacity(labels.len());
-        for _ in &labels {
-            let (invite, payload) = prepare_invite()?;
-            invites.push(invite);
-            payloads.push(payload);
-        }
+        let payloads = invites
+            .iter()
+            .map(|invite| bindings::base64::plugin::standard::decode(&invite.payload))
+            .collect::<Result<Vec<_>, _>>()?;
         fund_invites(invites.len())?;
         queue_action(tally::action_structs::cr_grp_inv {
             name,
             members,
             labels,
-            invite_ids: invites.iter().map(|invite| invite.invite_id).collect(),
+            invite_ids: invites.iter().map(|invite| invite.id).collect(),
             payloads,
-        })?;
-        Ok(invites)
+        })
     }
 
     #[psibase_plugin::authorized(Medium)]
-    fn add_group_invite(id: u32, revision: u32, label: String) -> Result<CreatedInvite, Error> {
+    fn add_group_invite(
+        id: u32,
+        revision: u32,
+        label: String,
+        invite: InviteData,
+    ) -> Result<(), Error> {
         let label = parse_group_label(&label)?;
-        let (invite, invite_payload) = prepare_invite()?;
+        let invite_payload = bindings::base64::plugin::standard::decode(&invite.payload)?;
         fund_invites(1)?;
         queue_action(tally::action_structs::add_grp_inv {
             id,
             revision,
             label,
-            invite_id: invite.invite_id,
+            invite_id: invite.id,
             invite_payload,
-        })?;
-        Ok(invite)
+        })
     }
 
     #[psibase_plugin::authorized(Medium)]
-    fn renew_group_invite(id: u32, revision: u32, index: u32) -> Result<CreatedInvite, Error> {
-        let (invite, invite_payload) = prepare_invite()?;
+    fn renew_group_invite(
+        id: u32,
+        revision: u32,
+        index: u32,
+        invite: InviteData,
+    ) -> Result<(), Error> {
+        let invite_payload = bindings::base64::plugin::standard::decode(&invite.payload)?;
         fund_invites(1)?;
         queue_action(tally::action_structs::new_grp_inv {
             id,
             revision,
             index,
-            invite_id: invite.invite_id,
+            invite_id: invite.id,
             invite_payload,
-        })?;
-        Ok(invite)
+        })
     }
 
     #[psibase_plugin::authorized(Medium)]
@@ -1337,7 +1352,8 @@ impl Api for TallyPlugin {
         limit: String,
         deplete_on_debit: bool,
         deposit: String,
-    ) -> Result<CreatedInvite, Error> {
+        invite: InviteData,
+    ) -> Result<(), Error> {
         const NUM_ACCOUNTS: u16 = 1;
         let amount = parse_amount(asset_id, &limit)?;
         let deposit = parse_amount(asset_id, &deposit)?;
@@ -1347,18 +1363,17 @@ impl Api for TallyPlugin {
             )
             .into());
         }
-        let (invite, invite_payload) = prepare_invite()?;
+        let invite_payload = bindings::base64::plugin::standard::decode(&invite.payload)?;
         fund_invites(1)?;
         queue_action(tally::action_structs::cr_invite {
-            invite_id: invite.invite_id,
+            invite_id: invite.id,
             invite_payload,
             num_accounts: NUM_ACCOUNTS,
             asset_id,
             amount,
             deplete_on_debit,
             deposit,
-        })?;
-        Ok(invite)
+        })
     }
 
     #[psibase_plugin::authorized(Medium)]
