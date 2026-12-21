@@ -13,7 +13,8 @@
 // on `window.chatMock.rooms`). NOTHING HAPPENS BY ITSELF but one thing,
 // and only where `auto` is on: earlier messages that were asked for arrive
 // a little later, a few at a time, as from people who hold them.
-import { type Earlier, HANDLE_LEAST, type HandleIs, type NewRoom, RIGHTS, type RoomInfo, type RoomLine, type RoomMember, type RoomPeople, type RoomPerson, type RoomRight, type RoomStanding, type RoomThread, type Rooms, tagOf } from "@/rooms";
+import type { SmallPicture } from "@/lib/group-picture";
+import { type Earlier, HANDLE_LEAST, type HandleIs, type NewRoom, RIGHTS, type RoomEdit, type RoomInfo, type RoomLine, type RoomMember, type RoomPeople, type RoomPerson, type RoomRight, type RoomStanding, type RoomThread, type Rooms, inOrder, tagOf } from "@/rooms";
 import { worded } from "@/test/fake-plugin";
 
 const MINUTE = 60_000;
@@ -43,6 +44,8 @@ type Room = {
     removed: Who[];
     standing: RoomStanding;
     why: string;
+    /** Removed from it, and taken out of the list since. */
+    forgotten: boolean;
     muted: boolean;
     /** The id of the newest message that was on the screen. */
     readTo: string;
@@ -66,6 +69,8 @@ const FAR: Who[] = [
     { account: worded("quentin-oakhollow-19"), name: "Quentin O." },
 ];
 const person = (i: number) => PEOPLE[i % PEOPLE.length];
+/** A picture as an address the page can draw (made-up rooms keep nothing anywhere). */
+const drawn = (picture: SmallPicture) => `data:${picture.mime};base64,${btoa(Array.from(picture.bytes, (byte) => String.fromCharCode(byte)).join(""))}`;
 
 export class MockRooms implements Rooms {
     private rooms = new Map<string, Room>();
@@ -92,14 +97,14 @@ export class MockRooms implements Rooms {
         return line;
     }
     private make(handle: string, name: string, about: string, count: number, here: number, owner: string, more: Partial<Room> = {}): Room {
-        const room: Room = { handle, name, about, picture: null, created: this.now - 400 * DAY, count, here, announce: false, owner, admins: new Map(), people: [], present: new Set(), removed: [], standing: "out", why: "", muted: false, readTo: "", lines: [], before: [], pinned: null, earlier: "more", patchy: false, asked: 0, ...more };
+        const room: Room = { handle, name, about, picture: null, created: this.now - 400 * DAY, count, here, announce: false, owner, admins: new Map(), people: [], present: new Set(), removed: [], standing: "out", why: "", forgotten: false, muted: false, readTo: "", lines: [], before: [], pinned: null, earlier: "more", patchy: false, asked: 0, ...more };
         this.rooms.set(handle, room);
         return room;
     }
     /** Older talk, made of a few sentences said in turn: `count` lines ending `until`, the oldest first. */
     private talk(room: Room, where: Line[], says: string[], count: number, until: number, gap: number) {
         const writers = room.people.filter((p) => p.account !== this.me);
-        for (let i = 0; i < count; i++) this.line(room, where, writers[(i * 5 + 3) % writers.length].account, says[(i * 7) % says.length], until - (count - i) * gap);
+        for (let i = 0; i < count; i++) this.line(room, where, writers[(i * 5 + 3) % writers.length].account, says[(i + 2 * Math.floor(i / says.length)) % says.length], until - (count - i) * gap);
     }
     private sample() {
         const me = this.me;
@@ -284,7 +289,7 @@ export class MockRooms implements Rooms {
         return this.watch(
             () =>
                 [...this.rooms.values()]
-                    .filter((room) => room.standing !== "out")
+                    .filter((room) => room.standing === "in" || (room.standing === "removed" && !room.forgotten))
                     .map((room) => this.lineOf(room))
                     .sort((a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0)),
             tell,
@@ -387,6 +392,12 @@ export class MockRooms implements Rooms {
             room.here--;
         });
     }
+    forget(handle: string) {
+        return this.act("forget", () => {
+            const room = this.find(handle);
+            if (room.standing === "removed") room.forgotten = true;
+        });
+    }
     mute(handle: string, on: boolean) {
         return this.act("mute", () => void (this.find(handle).muted = on));
     }
@@ -429,6 +440,7 @@ export class MockRooms implements Rooms {
             const room = this.find(handle);
             this.may(room, "remove");
             if (account === room.owner) throw new Error("The owner cannot be removed.");
+            if (room.admins.has(account) && room.owner !== this.me) throw new Error("Only the owner removes an administrator.");
             const gone = room.people.find((p) => p.account === account);
             if (!gone) return;
             room.people = room.people.filter((p) => p.account !== account);
@@ -451,7 +463,8 @@ export class MockRooms implements Rooms {
             const room = this.find(handle);
             this.may(room, "admins");
             if (account === room.owner) throw new Error("The owner keeps every right.");
-            if (rights) room.admins.set(account, rights);
+            if (!room.people.some((p) => p.account === account)) throw new Error("Only a member can be an administrator.");
+            if (rights) room.admins.set(account, inOrder(rights));
             else room.admins.delete(account);
         });
     }
@@ -462,11 +475,14 @@ export class MockRooms implements Rooms {
             room.announce = !on;
         });
     }
-    edit(handle: string, to: { name: string; about: string; picture: string | null }) {
+    edit(handle: string, to: RoomEdit) {
         return this.act("edit", () => {
             const room = this.find(handle);
             this.may(room, "info");
-            Object.assign(room, to);
+            if (!to.name.trim()) throw new Error("A room needs a title.");
+            room.name = to.name.trim();
+            room.about = to.about.trim();
+            if (to.picture !== undefined) room.picture = to.picture && drawn(to.picture);
         });
     }
     async create(made: NewRoom) {
@@ -475,7 +491,7 @@ export class MockRooms implements Rooms {
         if (made.handle.length < HANDLE_LEAST) throw new Error(`A handle has at least ${HANDLE_LEAST} characters.`);
         if (this.rooms.has(made.handle)) throw new Error("That handle is taken.");
         const at = (this.now = Math.max(this.now + 1000, Date.now()));
-        const room = this.make(made.handle, made.name.trim(), made.about.trim(), 1, 1, this.me, { picture: made.picture, created: at, standing: "in", earlier: "start" });
+        const room = this.make(made.handle, made.name.trim(), made.about.trim(), 1, 1, this.me, { picture: made.picture && drawn(made.picture), created: at, standing: "in", earlier: "start" });
         room.people = [{ account: this.me, name: "" }];
         room.present.add(this.me);
         this.told();
@@ -527,6 +543,13 @@ export class MockRooms implements Rooms {
             room.people = room.people.filter((p) => p.account !== this.me);
             room.removed = [{ account: this.me, name: "" }, ...room.removed];
             room.admins.delete(this.me);
+            this.told();
+        },
+        /** What the person signed in is in a room they are in and do not own: an administrator with these rights; null: a member. */
+        rights: (handle: string, rights: RoomRight[] | null) => {
+            const room = this.find(handle);
+            if (rights) room.admins.set(this.me, inOrder(rights));
+            else room.admins.delete(this.me);
             this.told();
         },
         /** A room's messages before the ones held are put where a look needs them: none held but the newest `keep`. */

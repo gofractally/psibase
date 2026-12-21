@@ -14,6 +14,8 @@
 // (What a plugin would have to answer for these views is what the types
 // below say; nothing else of a room is decided here.)
 
+import type { SmallPicture } from "@/lib/group-picture";
+
 /** What an administrator may do, each a switch of its own. */
 export type RoomRight = "delete" | "remove" | "pin" | "info" | "admins";
 export const RIGHTS: { right: RoomRight; words: string }[] = [
@@ -31,6 +33,10 @@ export const RIGHTS: { right: RoomRight; words: string }[] = [
 export type RoomTag = "owner" | "admin" | "moderator";
 export const tagOf = (owner: boolean, rights: RoomRight[] | undefined): RoomTag | null =>
     owner ? "owner" : !rights ? null : rights.includes("info") || rights.includes("admins") ? "admin" : "moderator";
+/** What somebody who is made an administrator may do at first: keep order. */
+export const STARTING_RIGHTS: RoomRight[] = ["delete", "remove", "pin"];
+/** Rights in the order they are listed, whatever order they were switched on in. */
+export const inOrder = (rights: RoomRight[]): RoomRight[] => RIGHTS.map((r) => r.right).filter((right) => rights.includes(right));
 
 /** A person as a room shows one: the account, the name they go by ("": none), what they are in the room. */
 export type RoomPerson = { account: string; name: string; tag: RoomTag | null };
@@ -93,7 +99,10 @@ export type Earlier = "more" | "arriving" | "none" | "start";
 export type RoomThread = { messages: RoomMessage[]; earlier: Earlier };
 
 export type RoomPeople = {
-    /** Those who keep the room first (the owner, then the others), then everybody else; where a filter was given, those it finds. */
+    /**
+     * Those who keep the room first (the owner, then the others), then everybody else; where a filter was given,
+     * those it finds. (Of a large room not everybody is held: who is told is for whoever answers to decide.)
+     */
     members: RoomMember[];
     /** Those who were removed. */
     removed: RoomPerson[];
@@ -102,7 +111,10 @@ export type RoomPeople = {
 /** Whether a handle can be a new room's: free, taken, or not one a room can have (`why` says which rule). */
 export type HandleIs = { is: "free" } | { is: "taken" } | { is: "bad"; why: string };
 
-export type NewRoom = { name: string; handle: string; about: string; picture: string | null };
+/** A new room. Its picture is the small one the device made (lib/group-picture.ts); null: none. */
+export type NewRoom = { name: string; handle: string; about: string; picture: SmallPicture | null };
+/** What is changed of a room; `picture` absent: it stays as it is, null: the room has none any more. */
+export type RoomEdit = { name: string; about: string; picture?: SmallPicture | null };
 
 type Stop = () => void;
 
@@ -121,6 +133,8 @@ export interface Rooms {
     // ---- what a person does ----
     join(handle: string): Promise<void>;
     leave(handle: string): Promise<void>;
+    /** A room the person was removed from is taken out of their list. */
+    forget(handle: string): Promise<void>;
     mute(handle: string, on: boolean): Promise<void>;
     /** The room is on the screen with its newest message: nothing of it is unread. */
     read(handle: string): void;
@@ -134,7 +148,7 @@ export interface Rooms {
     admin(handle: string, account: string, rights: RoomRight[] | null): Promise<void>;
     /** Whether members write in the room (`false`: only those who keep it do). */
     posting(handle: string, on: boolean): Promise<void>;
-    edit(handle: string, to: { name: string; about: string; picture: string | null }): Promise<void>;
+    edit(handle: string, to: RoomEdit): Promise<void>;
     /** Answers the new room's handle. */
     create(room: NewRoom): Promise<string>;
     /** Earlier messages are asked for, once. */
@@ -150,6 +164,8 @@ export const asHandle = (typed: string): string =>
         .slice(0, HANDLE_MOST);
 export const HANDLE_LEAST = 4;
 export const HANDLE_MOST = 32;
+export const ROOM_TITLE_MOST = 64;
+export const ROOM_ABOUT_MOST = 255;
 
 /** "1,204 members, 37 here now" */
 export const countsOf = (room: Pick<RoomLine, "members" | "here">): string =>

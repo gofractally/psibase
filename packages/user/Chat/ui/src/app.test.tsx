@@ -2436,6 +2436,24 @@ describe("what somebody else wrote and cannot be drawn", () => {
     });
 });
 
+describe("public rooms", () => {
+    it("are no part of a page that was given none: no way to one, no search of them, and a room's addresses are ones it does not know", async () => {
+        const plugin = talking();
+        await show(plugin);
+        // (The list is the page's own, as it was: its rows, and nothing of a room.)
+        expect(rowsOf().length).toBeGreaterThan(0);
+        expect([find("nav-rooms"), find("nav-new-room"), find("list-search"), find("room-row")]).toEqual([null, null, null, null]);
+        for (const address of ["/rooms", "/new-room", "/r/travel", "/r/travel/info"]) {
+            await go(address);
+            expect([address, !!find("nothing"), find("broken"), find("room"), find("room-info"), find("find-rooms"), find("new-room")]).toEqual([address, true, null, null, null, null, null]);
+        }
+        narrow = true;
+        await act(async () => root.unmount());
+        await show(talking());
+        expect([find("nav-rooms"), find("nav-new-room"), all("nav-new").length]).toEqual([null, null, 1]);
+    });
+});
+
 describe.each(NAMES)("a call, signed in with a %s name", (_kind, user) => {
     it("names who else is in it, and never the person's own account, which the plugin names by its number", async () => {
         const plugin = new FakePlugin(user).ready().dm(1, "bob");

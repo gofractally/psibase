@@ -1486,15 +1486,19 @@ button.person:disabled,
         opacity: 1;
     }
 }
-/* WHAT CAN BE DONE TO A MESSAGE: a menu under it. */
+/* WHAT CAN BE DONE TO A MESSAGE: a menu under it, over what follows (it takes no room of its own: a message is
+   as wide with its menu open as without). */
+.room-msg {
+    position: relative;
+}
 .menu {
-    grid-column: 1 / -1;
-    order: 3;
-    justify-self: start;
+    position: absolute;
+    top: calc(100% + 2px);
+    left: 38px;
+    z-index: 5;
     display: flex;
     flex-direction: column;
     min-width: 210px;
-    margin: 4px 0 6px 38px;
     padding: 4px;
     border: 1px solid var(--border);
     border-radius: 12px;
@@ -1503,8 +1507,8 @@ button.person:disabled,
     box-shadow: 0 6px 24px rgb(0 0 0 / 0.16);
 }
 .msg.mine > .menu {
-    justify-self: end;
-    margin-left: 0;
+    left: auto;
+    right: 0;
 }
 .menu-item {
     display: flex;
@@ -1664,6 +1668,173 @@ button.person:disabled,
     opacity: 0.45;
     cursor: default;
 }
+/* (What is pressed is 44 px high, whatever is drawn.) */
+.switch::after {
+    content: "";
+    position: absolute;
+    inset: -9px 0;
+}
+/* A ROW THAT SETS SOMETHING: what it sets, and its switch at the end. */
+.set-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 52px;
+    padding: 6px 14px;
+    font-size: 16px;
+}
+.set-row > svg {
+    width: 20px;
+    height: 20px;
+    flex: none;
+    color: var(--muted-foreground);
+}
+.set-words {
+    flex: 1;
+    min-width: 0;
+}
+/* What one administrator may do: under their row, set in from it. */
+.rights {
+    display: flex;
+    flex-direction: column;
+    padding: 2px 0 8px 52px;
+    background: color-mix(in oklch, var(--muted) 45%, transparent);
+}
+.rights .set-row {
+    min-height: 46px;
+    font-size: 15px;
+}
+.rights .text-btn {
+    align-self: flex-start;
+    margin: 4px 8px 0;
+}
+.picks {
+    max-height: 264px;
+    overflow-y: auto;
+}
+/* THE HANDLE IN A ROOM'S SHEET: the control that copies the room's address. */
+.handle-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 34px;
+    margin-top: -6px;
+    padding: 0 10px;
+    border-radius: 99px;
+    cursor: pointer;
+}
+.handle-copy:hover {
+    background: var(--muted);
+}
+.handle-copy .handle {
+    font-size: 15px;
+}
+.handle-copy svg {
+    width: 15px;
+    height: 15px;
+    flex: none;
+    color: var(--muted-foreground);
+}
+.handle-copy svg[data-testid="handle-copied"] {
+    color: var(--ok);
+}
+.room-about-full {
+    max-width: 420px;
+    margin: 0;
+    font-size: 15px;
+    line-height: 1.4;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+.group-top > .group-under:last-child {
+    margin-top: 0;
+}
+/* A FORM'S FIELDS: one column, every box as wide as the column and made the same way. */
+.form-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    width: 100%;
+    max-width: 420px;
+    margin: 0 auto;
+}
+.field-box {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 46px;
+    padding: 0 12px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    background: var(--muted);
+}
+.field-box:focus-within {
+    border-color: var(--ring);
+    background: var(--background);
+}
+.field-box.tall {
+    align-items: stretch;
+}
+.field-box > input,
+.field-box > textarea {
+    flex: 1 1 0;
+    width: 0;
+    min-width: 0;
+    margin: 0;
+    padding: 11px 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 16px;
+    line-height: 1.35;
+    outline: none;
+    box-shadow: none;
+    resize: none;
+    appearance: none;
+    -webkit-appearance: none;
+}
+.field-box > input::placeholder,
+.field-box > textarea::placeholder {
+    color: var(--muted-foreground);
+    opacity: 1;
+}
+.field-prefix {
+    flex: none;
+    color: var(--muted-foreground);
+    font-size: 16px;
+}
+/* Whether the handle is free: in the handle's own box, at its end. */
+.handle-is {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 13px;
+    white-space: nowrap;
+    color: var(--muted-foreground);
+}
+.handle-is svg {
+    width: 14px;
+    height: 14px;
+}
+.handle-is[data-is="free"] {
+    color: var(--ok);
+}
+.handle-is[data-is="taken"] {
+    color: var(--destructive);
+}
+/* Why a button cannot be pressed: beside it. */
+.why {
+    display: block;
+    text-align: center;
+    font-size: 13px;
+    color: var(--muted-foreground);
+}
+.conv-head > .text-btn {
+    margin-right: 6px;
+}
 
 /* ------------------------------------------------------------ a phone (the dock's "narrow")
    One pane at a time (pages/shell.tsx). What is pressed is 44 pt at least and what is read is 17 px
@@ -1742,6 +1913,14 @@ button.person:disabled,
     .pin-text span,
     .room-about {
         font-size: 15px;
+    }
+    .handle-copy {
+        min-height: 44px;
+    }
+    .field-box > input,
+    .field-box > textarea,
+    .set-row {
+        font-size: 17px;
     }
 }
 

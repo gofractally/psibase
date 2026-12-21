@@ -6,7 +6,9 @@
 // removed.
 //
 // WHAT CAN BE DONE TO A MESSAGE is a menu on it, and it offers only what
-// the person may do: a right they have not is not drawn at all.
+// the person may do: a right they have not is not drawn at all. (Whoever
+// may remove people removes members; an administrator only the owner does,
+// and the owner nobody.)
 //
 // EARLIER MESSAGES are asked for when the person scrolls up to the first
 // one held (once for each first one), or presses for them. What is before
@@ -22,7 +24,7 @@ import { Face } from "@/components/face";
 import { MessageField } from "@/components/fields";
 import { RoomFace, Tag, Writer } from "@/components/room-parts";
 import { useChat } from "@/hooks/use-chat";
-import { useLive, useRooms } from "@/hooks/use-rooms";
+import { useGivenRooms, useLive, useRooms } from "@/hooks/use-rooms";
 import { clock, dateName, dayKey, dayName } from "@/lib/format";
 import { Nothing } from "@/pages/shell";
 import { why } from "@/plugin";
@@ -32,7 +34,10 @@ import { type RoomInfo, type RoomMessage, type RoomRight, type RoomThread, type 
 const TEXT_MOST = 4000;
 const NONE: RoomMessage[] = [];
 
-/** The room's addresses are the page's only where it was given rooms: otherwise they are addresses it does not know. */
+/**
+ * A room's addresses are the page's ONLY WHERE IT WAS GIVEN ROOMS: otherwise they are addresses it does not know, and
+ * draw what any such address draws. (This is the one place that says so: every view of a room is under it.)
+ */
 export const RoomsOnly = () => (useRooms() ? <Outlet /> : <Nothing />);
 
 /** Who a message names: the name somebody goes by, or their account. */
@@ -369,7 +374,7 @@ const Room = ({ rooms, handle }: { rooms: Rooms; handle: string }) => {
                                             <Menu
                                                 line={row.line}
                                                 pinned={info.pinned?.id === row.line.id}
-                                                may={{ reply: writes, erase: inside && (row.line.mine || can("delete")), pin: can("pin"), remove: can("remove") && !row.line.mine && row.line.from.tag !== "owner" }}
+                                                may={{ reply: writes, erase: inside && (row.line.mine || can("delete")), pin: can("pin"), remove: can("remove") && !row.line.mine && (row.line.from.tag === null || (info.tag === "owner" && row.line.from.tag !== "owner")) }}
                                                 onReply={() => (setMenu(null), setReply(row.line))}
                                                 onCopy={() => (setMenu(null), copy(row.line))}
                                                 onErase={() => (setMenu(null), act(rooms.erase(handle, row.line.id)))}
@@ -429,7 +434,7 @@ const Room = ({ rooms, handle }: { rooms: Rooms; handle: string }) => {
 
 export const RoomPage = () => {
     const { handle } = useParams();
-    const rooms = useRooms();
-    if (!rooms || !handle) return <Nothing />;
+    const rooms = useGivenRooms();
+    if (!handle) return <Nothing />;
     return <Room key={handle} rooms={rooms} handle={handle} />;
 };

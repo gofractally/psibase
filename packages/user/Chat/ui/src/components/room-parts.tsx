@@ -23,7 +23,7 @@ const lettersOf = (name: string) =>
         .map((word) => Array.from(word)[0]?.toUpperCase() ?? "")
         .join("");
 
-export const RoomFace = ({ room, size }: { room: Pick<RoomLine, "handle" | "name" | "picture" | "announce">; size: number }) => {
+export const RoomFace = ({ room, size, plain = false }: { room: Pick<RoomLine, "handle" | "name" | "picture" | "announce">; size: number; /** Without the glyph: where the picture is being chosen. */ plain?: boolean }) => {
     const hue = hueOf(room.handle);
     return (
         <span className="face-box" style={{ width: size, height: size }} data-testid="room-face">
@@ -34,9 +34,11 @@ export const RoomFace = ({ room, size }: { room: Pick<RoomLine, "handle" | "name
                     {lettersOf(room.name)}
                 </span>
             )}
-            <i className="room-glyph" role="img" aria-label={room.announce ? "Announcement room" : "Public room"} data-testid="room-glyph">
-                {room.announce ? <Megaphone aria-hidden /> : <Globe aria-hidden />}
-            </i>
+            {!plain && (
+                <i className="room-glyph" role="img" aria-label={room.announce ? "Announcement room" : "Public room"} data-testid="room-glyph">
+                    {room.announce ? <Megaphone aria-hidden /> : <Globe aria-hidden />}
+                </i>
+            )}
         </span>
     );
 };
