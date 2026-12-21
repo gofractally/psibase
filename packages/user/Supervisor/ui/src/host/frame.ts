@@ -681,8 +681,6 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             else page.host.viewModule(page.channel, request.id);
             return;
         }
-        // (A page's `proceed`: nothing is done for it, and it is no call of a plugin. It leaves the library's messages next.)
-        if (request.action === "proceed") return;
         if (request.action === "undecided") {
             // THE DOCK'S WORD, on a channel this frame made as the dock's (the origin was the dock's): no other page's.
             if (page.channel.shell === DOCK_APP && !page.channel.terminal) page.host?.undecided(page.channel, request.app, request.request);

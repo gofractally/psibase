@@ -2,12 +2,13 @@
 // See index.html. Every read and every command is a call of the plugin.
 // What is made here is the invite's key and its link (link.ts) and the
 // link's QR code (qr.ts).
-import { type ClientPluginState, account, clientPlugin, dock, needsUser, onlyInHome, ownsTab } from "@psibase/common-lib";
+import { type ClientPluginState, account, clientPlugin, dock, onlyInHome, ownsTab } from "@psibase/common-lib";
 
 import { type Served, cardOf } from "./card";
 import { type Made, linkOf, make } from "./link";
 import { qrElement } from "./qr";
 import { type Invite, cleanWhom, contactAddress, gives, rowOf } from "./rows";
+import { why } from "./why";
 
 type Quote = { available: boolean; label: string; precision: number; cost: string; cost_units: string; deposit: string; deposit_units: string };
 type Done = { text: string; block: number };
@@ -39,7 +40,6 @@ const start = () => {
         if (className) made.className = className;
         return made;
     };
-    const why = (e: unknown) => ((e as Error)?.message ?? String(e)).replace(/^[a-z-]+: /, "");
     const day = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long" });
 
     // (In the dock the dock's bar is the only bar: the style hides what is marked `data-dock-hide`.)
@@ -74,26 +74,12 @@ const start = () => {
     /** The invite whose label is being typed, if any. */
     let labelling: number | undefined;
 
-    /** What a press was about, kept while the person decides in the wallet's own page (on this app's own host only). */
-    type Draft = { user: string; made: Made; fuel: string; gift: string; here: boolean; whom: string };
-    const DRAFT = "invite-draft";
-    const keepDraft = (draft: Draft) => sessionStorage.setItem(DRAFT, JSON.stringify(draft));
-    const takeDraft = (): Draft | undefined => {
-        const text = sessionStorage.getItem(DRAFT);
-        sessionStorage.removeItem(DRAFT);
-        try {
-            return text ? (JSON.parse(text) as Draft) : undefined;
-        } catch {
-            return undefined;
-        }
-    };
+    /** What a press was about. */
+    type Draft = { made: Made; fuel: string; gift: string; here: boolean; whom: string };
 
     const fuel = $<HTMLInputElement>("fuel");
     const gift = $<HTMLInputElement>("gift");
     const whom = $<HTMLInputElement>("whom");
-
-    /** "Add to contacts" was pressed and the person went to decide in Contacts' own page (on this app's own host only): asked again on the way back. */
-    const ASKED = "invite-contact";
 
     const show = (id: "signed-out" | "new" | "ready") => {
         for (const each of ["signed-out", "new", "ready"]) $(each).hidden = each !== id;
@@ -156,27 +142,12 @@ const start = () => {
 
     /**
      * "Add to contacts": the plugin suggests the account to the Contacts app, and THE PERSON ADDS IT THERE, in Contacts'
-     * own page, where the label is offered as the nickname and can be changed. In the dock that page comes up over this
-     * one and this call is answered afterwards; on this app's own host Contacts' refusal names where they decide, and on
-     * the way back the page asks again.
+     * own page, where the label is offered as the nickname and can be changed. Home shows that page over this one and
+     * this call is answered afterwards; put off there, it fails in Contacts' words, and the same press asks again.
      */
-    const addContact = async (id: number, says: HTMLElement) => {
-        try {
-            await plugin.call("add_contact", { id, back: "/" });
-            sessionStorage.removeItem(ASKED);
-            await read();
-        } catch (e) {
-            const need = needsUser(e);
-            if (!need) {
-                sessionStorage.removeItem(ASKED);
-                throw e;
-            }
-            sessionStorage.setItem(ASKED, JSON.stringify({ user: state.user, id }));
-            const go = el("button", "Continue", "small");
-            go.addEventListener("click", () => plugin.proceed(need));
-            says.replaceChildren(el("span", need.sentence), go);
-            says.hidden = false;
-        }
+    const addContact = async (id: number) => {
+        await plugin.call("add_contact", { id, back: "/" });
+        await read();
     };
 
     /** The label's own two lines under a row: a field, Save, and (where there is one) Remove. */
@@ -243,8 +214,6 @@ const start = () => {
             what.append(line, el("small", says.about));
             row.append(what);
             const acts = el("div", undefined, "acts");
-            const need = el("div", undefined, "need");
-            need.hidden = true;
             const act = (label: string, run: () => Promise<unknown>, name: string) => {
                 const button = el("button", label, "small");
                 button.dataset.act = name;
@@ -256,7 +225,7 @@ const start = () => {
                 });
                 acts.append(button);
             };
-            if (says.contact === "add") act("Add to contacts", () => addContact(invite.id, need), "add-contact");
+            if (says.contact === "add") act("Add to contacts", () => addContact(invite.id), "add-contact");
             if (says.contact === "known") {
                 // A PLAIN LINK to that contact: in the dock the library hands it to the dock, which shows Contacts in its frame.
                 const link = el("a", "In contacts ›", "button small");
@@ -277,7 +246,6 @@ const start = () => {
             if (says.cancel) act("Cancel", () => cancel(invite.id), "cancel");
             if (says.takeBack) act("Take back", async () => said(await plugin.call("reclaim", { id: invite.id })), "take-back");
             if (acts.childElementCount) row.append(acts);
-            row.append(need);
             if (labelling === invite.id && says.labels) row.append(labelEditor(invite));
             list.append(row);
         }
@@ -407,16 +375,14 @@ const start = () => {
     /**
      * One press makes one invite: its key is made here, and the plugin is
      * asked once. Where the deposit is short the plugin asks the wallet for
-     * the rest in the same transaction: in the dock the person decides in the
-     * wallet's frame and this call is answered afterwards; on this app's own
-     * host the wallet's refusal names where they decide, the draft is kept,
-     * and on the way back the page asks again, the same.
+     * the rest in the same transaction: the person decides in the wallet's
+     * page, which Home shows over this one, and this call is answered
+     * afterwards; put off there, it fails in the wallet's words, and the
+     * same press asks again.
      */
     const create = async (draft: Draft) => {
         if (busy) return;
         busy = true;
-        $("need").hidden = true;
-        $("make").hidden = false;
         banner("");
         drawSums();
         try {
@@ -436,14 +402,7 @@ const start = () => {
                 }
             }
         } catch (e) {
-            const need = needsUser(e);
-            if (need) {
-                keepDraft(draft);
-                $("need-says").textContent = need.sentence;
-                $("need").hidden = false;
-                $("make").hidden = true;
-                $("need-go").onclick = () => plugin.proceed(need);
-            } else problem(why(e));
+            problem(why(e));
         } finally {
             busy = false;
             const kept = $("problem").textContent ?? "";
@@ -456,7 +415,7 @@ const start = () => {
         if (!state.user || !drawSums()) return;
         const label = cleanWhom(whom.value);
         if (label === undefined) return problem("A label is one line, at most 40 characters.");
-        await create({ user: state.user, made: await make(), fuel: fuel.value.trim(), gift: gift.value.trim(), here, whom: label });
+        await create({ made: await make(), fuel: fuel.value.trim(), gift: gift.value.trim(), here, whom: label });
     };
     $("create-invite").addEventListener("click", () => void press(false)());
     $("create-here").addEventListener("click", () => void press(true)());
@@ -471,29 +430,7 @@ const start = () => {
         draw();
         if (now.status === "starting" || !now.user || readFor === now.user) return;
         readFor = now.user;
-        void read()
-            .then(() => {
-                // Back from the wallet's page: the same press, asked again.
-                const draft = takeDraft();
-                if (draft && draft.user === now.user) {
-                    fuel.value = draft.fuel;
-                    gift.value = draft.gift;
-                    whom.value = draft.whom ?? "";
-                    void create({ ...draft, whom: draft.whom ?? "" });
-                }
-                // Back from Contacts' page: the same press, asked again (the answer waits there, once).
-                try {
-                    const asked = JSON.parse(sessionStorage.getItem(ASKED) ?? "null") as { user?: string; id?: number } | null;
-                    sessionStorage.removeItem(ASKED);
-                    if (asked?.user === now.user && typeof asked.id === "number") {
-                        const id = asked.id;
-                        void plugin.call("add_contact", { id, back: "/" }).then(read, (e) => needsUser(e) || banner(why(e), !/^declined: /.test((e as Error)?.message ?? "")));
-                    }
-                } catch {
-                    // Nothing was asked.
-                }
-            })
-            .catch((e) => banner(why(e), true));
+        void read().catch((e) => banner(why(e), true));
     });
 };
 

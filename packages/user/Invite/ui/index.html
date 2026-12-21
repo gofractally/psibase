@@ -116,8 +116,6 @@
             /* What a row offers: under its words, at the right, each at least 44 x 44. */
             .invite .acts { flex: 1 1 100%; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 0.25rem; margin-right: -0.8rem; }
             .invite .acts .button.small { flex: none; min-height: 44px; min-width: 44px; padding: 0 0.8rem; font-size: 0.9rem; background: none; color: var(--ok); }
-            .invite .need { flex: 1 1 100%; display: flex; align-items: center; gap: 0.5rem; font-size: 0.9rem; color: var(--muted); }
-            .invite .need span { flex: 1; }
             .labelling { flex: 1 1 100%; padding: 0.2rem 0 0.4rem; }
             .labelling .line { display: flex; align-items: center; gap: 0.25rem; }
             .labelling input { flex: 1; min-width: 0; }
@@ -177,10 +175,6 @@
                     </div>
                 </div>
                 <p class="status bad" id="problem" role="alert" hidden></p>
-                <div id="need" hidden>
-                    <p class="status" id="need-says"></p>
-                    <div class="buttons"><button class="primary" id="need-go">Continue</button></div>
-                </div>
                 <div class="buttons" id="make">
                     <button id="create-invite">Create invite</button>
                     <button class="primary" id="create-here">Create</button>
