@@ -3,19 +3,16 @@
 import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { addressText, hexText } from "@/lib/address";
-import { amountText, etherText } from "@/lib/amount";
+import { addressText, hexOfBytes, hexText } from "@/lib/address";
+import { etherText } from "@/lib/amount";
 import { coinText } from "@/lib/coin-amount";
 import type { EthCall } from "@/lib/plugin";
-import { quoted } from "@/lib/words";
+import { APP, quoted } from "@/lib/words";
 
 /** An account, by its name with `@`: whole, never shortened. THE ONE PLACE a name is drawn. */
 export const Account = ({ name }: { name: string }) => <span className="acct">@{name}</span>;
 
-/** An amount of the bridge's token: the figure. */
-export const Amount = ({ units }: { units: bigint }) => <span className="figure">{amountText(units)}</span>;
-
-/** An amount of a coin on Ethereum: the whole number of its smallest part, written with the coin's decimal places (none said: as it is). */
+/** An amount of a coin (one of the bridge's, in its units; one on Ethereum, in its smallest part), written with the coin's own decimal places (none said: as it is). */
 export const CoinAmount = ({ units, places }: { units: bigint; places: number | null }) => <span className="figure">{coinText(units, places)}</span>;
 
 /** A coin of the wallet's list, as the plugin says it. */
@@ -48,6 +45,33 @@ export const CoinName = ({ coin }: { coin: Coin }) =>
             </small>
         </div>
     );
+
+/** A coin of the bridge's, as the plugin says it: `contract` is empty for ETH. */
+export type BridgeCoin = { token: number; name: string | null; label: string; contract: Uint8Array; places: number; said: string | null };
+
+/**
+ * A coin of the bridge's where it is listed: its label as the plugin says
+ * it (`eth`, `eth.usdt`; `eth.#N` until the token service names its token)
+ * and, for a coin on Ethereum, its contract's address, which is what the
+ * coin IS. WHAT THE CONTRACT CALLS ITSELF IS A STRANGER'S WORD: in quotes,
+ * as the contract's own claim, never in the place of the name. `held`: it
+ * is listed as a token held for the account.
+ */
+export const BridgeCoinName = ({ coin, held }: { coin: BridgeCoin; held?: boolean }) => (
+    <div className="nm">
+        <b data-testid="coin-label">{coin.label}</b>
+        {held && <span className="chip">token</span>}
+        {coin.contract.length === 0
+            ? held && <small>Ether, held by the {APP} bridge</small>
+            : (
+                  <small data-testid="coin-contract">
+                      <Address digits={hexOfBytes(coin.contract)} />
+                      {coin.said !== null && <span data-testid="coin-said"> calls itself {quoted(coin.said)}.</span>}
+                      {coin.name === null && <span data-testid="coin-unnamed"> Not named by the bridge.</span>}
+                  </small>
+              )}
+    </div>
+);
 
 /** A link that opens a tab of its own: in Home's frame the page opens no window, and Home opens it on the press. */
 export const OwnTab = ({ href, quiet, testId, children }: { href: string; quiet?: boolean; testId?: string; children: ReactNode }) => (

@@ -50,6 +50,24 @@ const WHOLE_ONLY = "this coin has no decimal places: an amount of it is a whole 
 const TOO_MUCH = "that is more than Ethereum can count";
 const tooFine = (places: number) => `this coin has at most ${places} decimal ${places === 1 ? "place" : "places"}`;
 
+/** The most the bridge holds of a coin: a 64-bit number of its units. */
+const MOST_UNITS = (1n << 64n) - 1n;
+const NOTHING = "an amount is more than nothing";
+const TOO_MUCH_HERE = "that is more than the bridge's token can hold";
+
+/**
+ * A decimal a person typed, as units OF A COIN OF THE BRIDGE'S, which has
+ * `places` places here (ETH: 8; another coin: its own): the intents take
+ * units (`withdraw`, `deposit_call`, `approve_call`), more than nothing
+ * and within what a token holds.
+ */
+export const bridgeUnits = (typed: string, places: number): TypedCoin => {
+    const read = coinUnits(typed, places);
+    if (read.units === undefined) return read;
+    if (read.units > MOST_UNITS) return { refusal: TOO_MUCH_HERE };
+    return read.units === 0n ? { refusal: NOTHING } : read;
+};
+
 /** A decimal a person typed, as the whole number of a coin with `places` places. Whether it is too much, or nothing, is the plugin's to say. */
 export const coinUnits = (typed: string, places: number | null): TypedCoin => {
     const text = typed.trim();

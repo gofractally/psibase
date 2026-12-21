@@ -5,9 +5,9 @@
 //
 // The page is a VIEW of the plugin. Everything it SHOWS is the answer of a
 // live query (live.ts, ../queries); what it DOES is one of the intents
-// below, as the account it shows. Of the bridge's four, nothing is read by
-// a call: the two that answer an Ethereum call say it from what the plugin
-// holds. The wallet's are the plugin's own doors to the vault and to an
+// below, as the account it shows. Of the bridge's, nothing is read by a
+// call: those that answer an Ethereum call say it from what the plugin
+// holds. A coin is named to the plugin by its token, as the plugin said it. The wallet's are the plugin's own doors to the vault and to an
 // Ethereum node: the page asks neither itself.
 import type { ClientPluginState } from "@psibase/common-lib";
 
@@ -62,10 +62,13 @@ type Nothing = Record<string, never>;
 
 /** WHAT THE PAGE ASKS THE PLUGIN TO DO: its intents. Each of the first two answers the id of the transaction that was applied. */
 export type Methods = {
-    withdraw: { args: { address: string; amount: number | string }; result: string };
+    withdraw: { args: { token: number; address: string; amount: number | string }; result: string };
     cancel: { args: { request: number | string }; result: string };
-    deposit_call: { args: { amount: number | string }; result: EthCall };
+    deposit_call: { args: { token: number; amount: number | string }; result: EthCall };
+    approve_call: { args: { token: number; amount: number | string }; result: EthCall };
+    register_call: { args: { contract: string }; result: EthCall };
     batch_call: { args: { nonce: number | string }; result: EthCall };
+    claim_call: { args: { token: number; recipient: string }; result: EthCall };
     // The account's own Ethereum wallet. The first six are the only calls that reach the vault or an Ethereum node.
     wallet_open: { args: { seed: string; more: number }; result: unknown };
     wallet_read: { args: Nothing; result: unknown };
@@ -97,14 +100,23 @@ export interface EthPlugin extends LivePlugin {
 
 // ---- the intents, as the page sends them ----
 
-/** Asks the bridge to pay `units` to the Ethereum address as the person typed it: the plugin reads the address, and refuses what is not one in its own words. */
-export const moveOut = (plugin: EthPlugin, account: string, address: string, units: bigint) => plugin.callAs(account, "withdraw", { address, amount: u64Arg(units) });
+/** Asks the bridge to pay `units` of the coin `token` to the Ethereum address as the person typed it: the plugin reads the address, and refuses what is not one in its own words. */
+export const moveOut = (plugin: EthPlugin, account: string, token: number, address: string, units: bigint) => plugin.callAs(account, "withdraw", { token, address, amount: u64Arg(units) });
 
 /** Cancels the account's withdrawal `request`. */
 export const cancelMoveOut = (plugin: EthPlugin, account: string, request: bigint) => plugin.callAs(account, "cancel", { request: u64Arg(request) });
 
-/** The deposit of `units` for the account, as a call for the person's own Ethereum wallet. Nothing is sent. */
-export const depositCall = (plugin: EthPlugin, account: string, units: bigint) => plugin.callAs(account, "deposit_call", { amount: u64Arg(units) });
+/** The deposit of `units` of the coin `token` for the account, as a call for the person's own Ethereum wallet. Nothing is sent. */
+export const depositCall = (plugin: EthPlugin, account: string, token: number, units: bigint) => plugin.callAs(account, "deposit_call", { token, amount: u64Arg(units) });
+
+/** The call that allows the vault to take `units` of the coin `token`: what a coin's deposit needs first. Nothing is sent. */
+export const approveCall = (plugin: EthPlugin, account: string, token: number, units: bigint) => plugin.callAs(account, "approve_call", { token, amount: u64Arg(units) });
+
+/** The vault's registration of the contract at `contract` (as the person typed it), as a call: what brings a coin over. Nothing is sent. */
+export const registerCall = (plugin: EthPlugin, account: string, contract: string) => plugin.callAs(account, "register_call", { contract });
+
+/** The call that sends on what the vault keeps of the coin `token` for `recipient` (40 hex digits). Nothing is sent. */
+export const claimCall = (plugin: EthPlugin, account: string, token: number, recipient: string) => plugin.callAs(account, "claim_call", { token, recipient });
 
 /** The call that executes batch `nonce` on the vault, from what the plugin holds of it. Nothing is sent. */
 export const batchCall = (plugin: EthPlugin, account: string | null, nonce: bigint) => plugin.callAs(account, "batch_call", { nonce: u64Arg(nonce) });

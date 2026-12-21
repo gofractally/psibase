@@ -4,33 +4,41 @@ import { mineQuery } from "@/generated/mine.pql";
 import { publicQuery } from "@/generated/public.pql";
 import { useLiveQuery } from "@/hooks/use-live-query";
 import { useSession } from "@/hooks/use-session";
-import { cancelMoveOut, moveOut, refusalOf } from "@/lib/plugin";
-import { APP, DEPOSIT_STATE, TOKEN, withdrawalState } from "@/lib/words";
+import { hexOfBytes } from "@/lib/address";
+import { type EthCall, cancelMoveOut, claimCall, moveOut, refusalOf } from "@/lib/plugin";
+import { APP, DEPOSIT_STATE, withdrawalState } from "@/lib/words";
 
 import { BatchSheet } from "@/components/batch";
+import { Bring } from "@/components/bring";
 import { MoveIn } from "@/components/move-in";
 import { MoveOut } from "@/components/move-out";
-import { Account, Address, Amount, Failed, Info, NotLive } from "@/components/ui";
+import { Account, Address, BridgeCoinName, CallToSend, CoinAmount, Failed, Info, NotLive } from "@/components/ui";
 
 const NO_VARIABLES = {};
 
 /**
- * THE BRIDGE: what it holds for the signed-in account, what of the
- * account's is under way, and what is in the vault. Everything shown is the
- * answer of two live queries (what is everybody's, and what is the
- * account's own); the screen reads nothing, and what changes on it changed
- * in an answer.
+ * THE BRIDGE: its coins, each by the label the plugin says (`eth`,
+ * `eth.usdt`; `eth.#N` beside its contract until its token is named); what
+ * the bridge holds of each for the signed-in account; what of the
+ * account's is under way, each row with its coin; what the vault keeps for
+ * an address a paid withdrawal went to; and what is in the vault of each
+ * coin. Every amount is written with its coin's own places. Everything
+ * shown is the answer of two live queries (what is everybody's, and what
+ * is the account's own); the screen reads nothing, and what changes on it
+ * changed in an answer.
  */
 export const BridgeScreen = () => {
     const { plugin, account, signIn } = useSession();
     const shown = useLiveQuery(plugin, "public", publicQuery, NO_VARIABLES, null);
     const own = useLiveQuery(plugin, "mine", mineQuery, account ? NO_VARIABLES : undefined, account ?? null);
-    const [open, setOpen] = useState<"in" | "out">();
+    const [open, setOpen] = useState<"in" | "out" | "bring">();
     const [batchOpen, setBatchOpen] = useState<bigint>();
     // A move out the plugin was asked for: whether it has answered, and why it did not do it.
     const [asked, setAsked] = useState<{ busy: boolean; refusal?: string }>({ busy: false });
     // Why a cancel was not done, in the plugin's words.
     const [notCancelled, setNotCancelled] = useState<string>();
+    // The call that sends on what the vault keeps, for the row it was asked of: the plugin's, or why it gave none.
+    const [claim, setClaim] = useState<{ of: string; call?: EthCall; refusal?: string }>();
 
     if (!shown.data || !shown.data.bridge)
         return shown.error ? (
@@ -45,13 +53,15 @@ export const BridgeScreen = () => {
             </p>
         );
     const { bridge } = shown.data;
+    // (The coins are the plugin's answer NOW: none in it is none shown.)
+    const coins = shown.data.coins ?? [];
     const batches = shown.data.batches ?? [];
     const mine = own.data?.mine;
 
-    const ask = (address: string, units: bigint) => {
+    const ask = (token: number, address: string, units: bigint) => {
         if (!account) return;
         setAsked({ busy: true });
-        moveOut(plugin, account, address, units).then(
+        moveOut(plugin, account, token, address, units).then(
             () => {
                 setAsked({ busy: false });
                 setOpen((now) => (now === "out" ? undefined : now));
@@ -63,6 +73,14 @@ export const BridgeScreen = () => {
         if (!account) return;
         setNotCancelled(undefined);
         cancelMoveOut(plugin, account, request).catch((error) => setNotCancelled(refusalOf(error)));
+    };
+    const showClaim = (of: string, token: number, recipient: string) => {
+        if (!account) return;
+        setClaim({ of });
+        claimCall(plugin, account, token, recipient).then(
+            (call) => setClaim((now) => (now?.of === of ? { of, call } : now)),
+            (error) => setClaim((now) => (now?.of === of ? { of, refusal: refusalOf(error) } : now)),
+        );
     };
 
     return (
@@ -92,7 +110,7 @@ export const BridgeScreen = () => {
             {account === null && (
                 <div className="card">
                     <div className="row" data-testid="sign-in">
-                        <div className="nm">Sign in to see what the bridge holds for you, and to move ETH in or out.</div>
+                        <div className="nm">Sign in to see what the bridge holds for you, and to move a token in or out.</div>
                         {/* A link, so that it can be opened in another tab; a plain press goes by the library. */}
                         <a
                             className="b"
@@ -111,17 +129,15 @@ export const BridgeScreen = () => {
             {account && (
                 <>
                     {own.error && <Failed words={own.error} onRead={own.retry} />}
-                    <div className="card">
-                        <div className="row" data-testid="held">
-                            <div className="nm">
-                                <b>{TOKEN}</b>
-                                <span className="chip">token</span>
-                                <small>Ether, held by the {APP} bridge</small>
+                    <div className="card" data-testid="held-list">
+                        {(mine ? mine.held : coins.map((coin) => ({ coin, amount: undefined }))).map(({ coin, amount }) => (
+                            <div className="row" key={coin.token} data-testid="held" data-coin={coin.label}>
+                                <BridgeCoinName coin={coin} held />
+                                <div className="amt" data-testid="held-amount">
+                                    {amount === undefined ? "…" : <CoinAmount units={amount} places={coin.places} />}
+                                </div>
                             </div>
-                            <div className="amt" data-testid="held-amount">
-                                {mine ? <Amount units={mine.held} /> : "…"}
-                            </div>
-                        </div>
+                        ))}
                     </div>
                     {!bridge.paused && (
                         <div className="bar">
@@ -140,18 +156,27 @@ export const BridgeScreen = () => {
                             >
                                 Move out
                             </button>
+                            <button type="button" className="b q" aria-expanded={open === "bring"} onClick={() => setOpen(open === "bring" ? undefined : "bring")} data-testid="open-bring">
+                                Bring another token
+                            </button>
                         </div>
                     )}
-                    {!bridge.paused && open === "in" && <MoveIn account={account} feeBps={bridge.feeBps} onClose={() => setOpen(undefined)} />}
+                    {!bridge.paused && open === "in" && <MoveIn account={account} feeBps={bridge.feeBps} coins={coins} onClose={() => setOpen(undefined)} />}
                     {!bridge.paused && open === "out" && (
-                        <MoveOut fee={bridge.withdrawalFee} signers={bridge.signers.length} busy={asked.busy} refusal={asked.refusal} onAsk={ask} onClose={() => setOpen(undefined)} />
+                        <MoveOut coins={coins} signers={bridge.signers.length} busy={asked.busy} refusal={asked.refusal} onAsk={ask} onClose={() => setOpen(undefined)} />
                     )}
+                    {!bridge.paused && open === "bring" && <Bring account={account} onClose={() => setOpen(undefined)} />}
                     {open !== "out" && asked.refusal && (
                         <p className="note bad" role="alert" data-testid="not-moved-out">
                             Not moved out: {asked.refusal}
                         </p>
                     )}
-                    <h2>Under way</h2>
+                    <h2>
+                        <span>Under way</span>
+                        <Info to="/about#move-out" label="About moving out">
+                            A payment the receiving address refuses is kept by the vault for it. It shows here, to be sent on, once your Wallet has read Ethereum.
+                        </Info>
+                    </h2>
                     {notCancelled && (
                         <p className="note bad" role="alert" data-testid="not-cancelled">
                             Not cancelled: {notCancelled}
@@ -166,7 +191,7 @@ export const BridgeScreen = () => {
                                 <div className="flow" key={`${withdrawal.id}-${at}`} data-testid="withdrawal" data-request={`${withdrawal.id}`} data-pending={withdrawal.pending ? "" : undefined}>
                                     <div className="t">
                                         <b>
-                                            Move out <Amount units={withdrawal.amount} /> {TOKEN}
+                                            Move out <CoinAmount units={withdrawal.amount} places={withdrawal.coin.places} /> {withdrawal.coin.label}
                                         </b>
                                         <span className="state">
                                             {batch === null ? (
@@ -184,7 +209,7 @@ export const BridgeScreen = () => {
                                         </span>
                                     </div>
                                     <small>
-                                        to <Address digits={withdrawal.address} /> · fee <Amount units={withdrawal.fee} />
+                                        to <Address digits={withdrawal.address} /> · fee <CoinAmount units={withdrawal.fee} places={withdrawal.coin.places} />
                                     </small>
                                     {withdrawal.canCancel && (
                                         <div className="act">
@@ -203,14 +228,14 @@ export const BridgeScreen = () => {
                             <div className="flow" key={`in-${deposit.id}`} data-testid="deposit">
                                 <div className="t">
                                     <b>
-                                        Move in <Amount units={deposit.amount} /> {TOKEN}
+                                        Move in <CoinAmount units={deposit.amount} places={deposit.coin.places} /> {deposit.coin.label}
                                     </b>
                                     <span className="state" data-testid="state">
                                         {DEPOSIT_STATE}
                                     </span>
                                 </div>
                                 <small>
-                                    <Amount units={deposit.credited} /> after the fee
+                                    <CoinAmount units={deposit.credited} places={deposit.coin.places} /> after the fee
                                 </small>
                             </div>
                         ))}
@@ -225,6 +250,52 @@ export const BridgeScreen = () => {
                             </div>
                         )}
                     </div>
+                    {mine && mine.kept.length > 0 && (
+                        <>
+                            <h2>
+                                <span>Kept by the vault</span>
+                                <Info to="/about#move-out" label="About what the vault keeps">
+                                    Paid, and refused by the address it was sent to. The vault keeps it for that address until somebody sends it on. As your Wallet last read Ethereum.
+                                </Info>
+                            </h2>
+                            <div className="card" data-testid="kept-list">
+                                {mine.kept.map((kept) => {
+                                    const recipient = hexOfBytes(kept.address);
+                                    const of = `${kept.coin.token}-${recipient}`;
+                                    const said = claim?.of === of ? claim : undefined;
+                                    return (
+                                        <div className="flow" key={of} data-testid="kept" data-coin={kept.coin.label}>
+                                            <div className="t">
+                                                <b data-testid="kept-amount">
+                                                    <CoinAmount units={kept.amount} places={kept.coin.places} /> {kept.coin.label}
+                                                </b>
+                                                <span className="state">
+                                                    <button
+                                                        type="button"
+                                                        className="b q"
+                                                        aria-expanded={!!said}
+                                                        onClick={() => (said ? setClaim(undefined) : showClaim(of, kept.coin.token, recipient))}
+                                                        data-testid="claim"
+                                                    >
+                                                        Claim
+                                                    </button>
+                                                </span>
+                                            </div>
+                                            <small>
+                                                there to claim, for <Address digits={recipient} />
+                                            </small>
+                                            {said?.call && <CallToSend call={said.call} />}
+                                            {said?.refusal && (
+                                                <p className="note bad" role="alert" data-testid="claim-refused">
+                                                    {said.refusal}
+                                                </p>
+                                            )}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </>
+                    )}
                 </>
             )}
             <h2>
@@ -233,23 +304,27 @@ export const BridgeScreen = () => {
                     What the vault holds for everybody. A move out is locked until its batch is paid.
                 </Info>
             </h2>
-            <div className="stat" data-testid="totals">
-                <div>
-                    <small>In the vault</small>
-                    <b data-testid="reserve">
-                        <Amount units={bridge.reserve} />
-                    </b>
-                </div>
-                <div>
-                    <small>Locked for moves out</small>
-                    <b data-testid="locked">
-                        <Amount units={bridge.locked} />
-                    </b>
-                </div>
-                <div>
-                    <small>Open batch</small>
-                    <b data-testid="open-batch">{bridge.batch === null ? "none" : `${bridge.batch}`}</b>
-                </div>
+            <div className="card" data-testid="totals">
+                {coins.map((coin) => (
+                    <div className="row" key={coin.token} data-testid="vault-coin" data-coin={coin.label}>
+                        <BridgeCoinName coin={coin} />
+                        <div className="amt">
+                            <span data-testid="reserve">
+                                <CoinAmount units={coin.reserve} places={coin.places} />
+                            </span>
+                            <small>
+                                locked{" "}
+                                <span data-testid="locked">
+                                    <CoinAmount units={coin.locked} places={coin.places} />
+                                </span>
+                            </small>
+                        </div>
+                    </div>
+                ))}
+            </div>
+            <div className="kv">
+                <span>Open batch</span>
+                <b data-testid="open-batch">{bridge.batch === null ? "none" : `${bridge.batch}`}</b>
             </div>
         </>
     );

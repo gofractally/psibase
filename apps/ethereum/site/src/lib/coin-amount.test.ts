@@ -5,7 +5,7 @@
 // whole number.
 import { describe, expect, it } from "vitest";
 
-import { MOST, MOST_PLACES, coinText, coinUnits, hexOfUnits, unitsOfBytes, unitsOfHex } from "./coin-amount";
+import { MOST, MOST_PLACES, coinText, bridgeUnits, coinUnits, hexOfUnits, unitsOfBytes, unitsOfHex } from "./coin-amount";
 
 /** The same amount by another road: the whole part and the rest by division, digit by digit. */
 const byDivision = (units: bigint, places: number): string => {
@@ -89,5 +89,27 @@ describe("an amount as the plugin carries it", () => {
         expect(unitsOfHex("0DE0B6B3A7640000")).toBe(1_000_000_000_000_000_000n);
         expect(unitsOfHex(hexOfUnits(MOST))).toBe(MOST);
         expect([unitsOfHex(""), unitsOfHex("xyz"), unitsOfHex(undefined)]).toEqual([0n, 0n, 0n]);
+    });
+});
+
+// THE BRIDGE'S OWN COINS: the intents take units of a 64-bit token, more than nothing. The cases for eight places
+// are those of `amounts_are_exact_integers_of_ten_gwei` in ../../../client-plugin/api/src/lib.rs.
+describe("an amount of a coin of the bridge's, as typed", () => {
+    const MOST_UNITS = 18446744073709551615n;
+    it("is read with the coin's own places, to the same units as the plugin's rule", () => {
+        expect(bridgeUnits("0.1", 8)).toEqual({ units: 10_000_000n });
+        expect(bridgeUnits("0.00000001", 8)).toEqual({ units: 1n });
+        expect(bridgeUnits("184467440737.09551615", 8)).toEqual({ units: MOST_UNITS });
+        // THE FAULT THIS CATCHES: a coin read at ETH's scale. 2.5 of a coin of six places is 2,500,000 units, not 250,000,000.
+        expect(bridgeUnits("2.5", 6)).toEqual({ units: 2_500_000n });
+        expect(bridgeUnits("7", 0)).toEqual({ units: 7n });
+    });
+
+    it("refuses nothing, too fine and too much before the plugin is asked", () => {
+        for (const bad of ["0", "0.0", "0.000000"]) expect(bridgeUnits(bad, 6), bad).toEqual({ refusal: "an amount is more than nothing" });
+        expect(bridgeUnits("0.0000001", 6)).toEqual({ refusal: "this coin has at most 6 decimal places" });
+        expect(bridgeUnits("0.000000001", 8)).toEqual({ refusal: "this coin has at most 8 decimal places" });
+        for (const bad of ["184467440737.09551616", "99999999999999999999999"]) expect(bridgeUnits(bad, 8), bad).toEqual({ refusal: "that is more than the bridge's token can hold" });
+        for (const bad of ["", ".", "1.", ".5", "-1", "1e3", "1,5"]) expect(bridgeUnits(bad, 8), bad).toEqual({ refusal: "an amount is a number, like 0.1" });
     });
 });
