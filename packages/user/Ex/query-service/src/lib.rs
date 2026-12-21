@@ -297,6 +297,63 @@ mod service {
         min_take: u64,
         /// STAGE 2: false.
         margin_open: bool,
+        /// The parts open (rule 20), and the parts this build has.
+        open: u32,
+        built: u32,
+        /// The figures a new market starts with (rule 21, market 0).
+        defaults: Params,
+    }
+
+    /// A market's figures (`MarginParams`), every one by its name.
+    #[derive(SimpleObject)]
+    struct Params {
+        speed_ppm: u32,
+        slow_window: u32,
+        exit_rate_ppm: u32,
+        exit_day: u32,
+        exit_gap_cap: u32,
+        exit_generations_max: u32,
+        surcharge_cap_ppm: u32,
+        deviation_floor_ppm: u32,
+    }
+
+    fn params_of(p: &ex::MarginParams) -> Params {
+        Params {
+            speed_ppm: p.speedPpm,
+            slow_window: p.slowWindow,
+            exit_rate_ppm: p.exitRatePpm,
+            exit_day: p.exitDay,
+            exit_gap_cap: p.exitGapCap,
+            exit_generations_max: p.exitGenerationsMax,
+            surcharge_cap_ppm: p.surchargeCapPpm,
+            deviation_floor_ppm: p.deviationFloorPpm,
+        }
+    }
+
+    /// A market's clock as its last clock step left it (the row), and what
+    /// follows from it: one deviation, and the two limits of the pool as it
+    /// stands (0 and 0 while the protections are closed). The numbers that
+    /// have a sign or more than 64 bits are decimal digits.
+    #[derive(SimpleObject)]
+    struct Clock {
+        time: u32,
+        slow: String,
+        variance: String,
+        sample: String,
+        sum: String,
+        deviation: u64,
+        /// The pool's base reserve at which a sell's pool leg stops.
+        sell_limit: u64,
+        /// The pool's quote reserve at which a buy's pool leg stops.
+        buy_limit: u64,
+    }
+
+    /// A market's surcharge pots: what pool legs away from the average
+    /// paid above the market's fee. Counted in a share's worth.
+    #[derive(SimpleObject)]
+    struct Pot {
+        base: u64,
+        quote: u64,
     }
 
     #[derive(SimpleObject)]
@@ -336,6 +393,10 @@ mod service {
         best_ask: Option<Price>,
         minimum_at_bid: Option<u64>,
         minimum_at_ask: Option<u64>,
+        /// Each of the three by the market's own key.
+        clock: Option<Clock>,
+        surcharge_pot: Pot,
+        params: Params,
     }
 
     #[derive(SimpleObject)]
@@ -595,6 +656,24 @@ mod service {
             .get_index_pk()
             .get(&(m.id, ex_index::DAY, today * ex_index::DAY))
             .map(|c| candle_of(&c));
+        // The protections' rows of the market, each by its key.
+        let mut world = Reader::new();
+        let figures = ex::two::params_of(&mut world, m.id);
+        let open = world.config2().open;
+        let pot = ex::two::pot_of(&mut world, m.id);
+        let clock = world.clock(m.id).map(|c| {
+            let limits = ex::two::limits(open, p.k, &c, &figures);
+            Clock {
+                time: c.time,
+                slow: c.slow.to_string(),
+                variance: c.variance.to_string(),
+                sample: c.sample.to_string(),
+                sum: c.sum.to_string(),
+                deviation: ex::two::one_deviation(&c, &figures),
+                sell_limit: limits[0],
+                buy_limit: limits[1],
+            }
+        });
         Market {
             id: m.id,
             base: m.base,
@@ -611,15 +690,22 @@ mod service {
                 fee_quote: p.fy,
                 shares: p.t,
                 product: p.k.to_string(),
+                // A share's worth: reserve, fee pot and surcharge pot.
                 per_share_base: Ratio {
-                    quote: p.x.saturating_add(p.fx),
+                    quote: p.x.saturating_add(p.fx).saturating_add(pot.base),
                     base: p.t,
                 },
                 per_share_quote: Ratio {
-                    quote: p.y.saturating_add(p.fy),
+                    quote: p.y.saturating_add(p.fy).saturating_add(pot.quote),
                     base: p.t,
                 },
             },
+            clock,
+            surcharge_pot: Pot {
+                base: pot.base,
+                quote: pot.quote,
+            },
+            params: params_of(&figures),
             last: kept.as_ref().map(|k| px(k.last)),
             prev_close,
             day,
@@ -730,6 +816,9 @@ mod service {
                 max_levels: config().max_levels as i32,
                 min_take: config().min_take,
                 margin_open: false,
+                open: Reader::new().config2().open,
+                built: ex::two::part::BUILT,
+                defaults: params_of(&Reader::new().config2().defaults),
             }
         }
 

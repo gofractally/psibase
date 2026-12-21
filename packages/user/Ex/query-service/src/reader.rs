@@ -78,6 +78,10 @@ impl World for Reader {
         ClockTable::with_service(EX).get_index_pk().get(&market)
     }
     fn put_clock(&mut self, _: &ClockRow) {}
+    fn surcharge(&mut self, market: u32) -> Option<SurchargeRow> {
+        SurchargeTable::with_service(EX).get_index_pk().get(&market)
+    }
+    fn put_surcharge(&mut self, _: &SurchargeRow) {}
     fn market_of_pair(&mut self, lo: u32, hi: u32, fee_ppm: u32) -> bool {
         MarketTable::with_service(EX)
             .get_index::<(u32, u32, u32)>(1)

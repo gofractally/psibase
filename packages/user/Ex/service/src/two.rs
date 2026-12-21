@@ -87,6 +87,33 @@ pub fn params_of<W: World>(w: &mut W, market: u32) -> MarginParams {
     }
 }
 
+/// 9b, THE SPEED LIMIT of a pool of kept product `k`: `[base, quote]`,
+/// the reserve of the token handed in at which the pool stops, a sell at
+/// the first and a buy at the second. None: a speed of 0, no limit.
+pub fn stops(k: u128, slow: i64, speed: u32) -> Option<[u64; 2]> {
+    (speed != 0).then(|| clock::stops(k, slow, speed))
+}
+
+/// THE TWO LIMITS as a page is told them: `[sellLimit, buyLimit]`, the
+/// pool's base reserve at which a sell's pool leg stops and its quote
+/// reserve at which a buy's does; 0 and 0 while the protections are
+/// closed (`open`: the parts open) or the market's speed is 0.
+pub fn limits(open: u32, k: u128, c: &ClockRow, p: &MarginParams) -> [u64; 2] {
+    if open & part::BAND == 0 {
+        return [0, 0];
+    }
+    stops(k, c.slow, p.speedPpm).unwrap_or([0, 0])
+}
+
+/// A market's surcharge pots: its row, or nothing of either token.
+pub fn pot_of<W: World>(w: &mut W, market: u32) -> SurchargeRow {
+    w.surcharge(market).unwrap_or(SurchargeRow {
+        market,
+        base: 0,
+        quote: 0,
+    })
+}
+
 /// The deviation's three figures of a clock row.
 pub fn deviation(c: &ClockRow) -> Deviation {
     Deviation {

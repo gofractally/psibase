@@ -154,6 +154,12 @@ impl World for OnChain {
     fn put_clock(&mut self, c: &ClockRow) {
         ClockTable::new().put(c).unwrap();
     }
+    fn surcharge(&mut self, market: u32) -> Option<SurchargeRow> {
+        SurchargeTable::new().get_index_pk().get(&market)
+    }
+    fn put_surcharge(&mut self, s: &SurchargeRow) {
+        SurchargeTable::new().put(s).unwrap();
+    }
     fn now(&self) -> u32 {
         // The block's header as `transact` gives it, of which one field
         // is read where it lies (as the token service does).
@@ -399,6 +405,14 @@ impl World for OnChain {
                     sum: c.sum,
                 };
                 stream(&Audience::Public, ui::CLOCK_CHANGED, &psio::to_pssz(&e));
+            }
+            Event::SurchargeChanged(s) => {
+                let e = ui::SurchargeChanged {
+                    market: s.market,
+                    base: s.base,
+                    quote: s.quote,
+                };
+                stream(&Audience::Public, ui::SURCHARGE_CHANGED, &psio::to_pssz(&e));
             }
             Event::ParamsChanged(market, params) => {
                 let e = ui::ParamsChanged { market, params };

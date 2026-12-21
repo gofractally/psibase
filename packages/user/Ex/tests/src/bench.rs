@@ -161,6 +161,9 @@ fn enter_json(e: &EnterResult) -> Value {
 pub struct Pusher<'a> {
     chain: &'a Chain,
     sender: AccountNumber,
+    /// The service whose action is pushed: `ex`, or the token service for
+    /// a read of its rows.
+    service: AccountNumber,
     held: bool,
 }
 
@@ -207,7 +210,7 @@ impl Pusher<'_> {
             let own = ChainPusher {
                 chain: self.chain,
                 sender: self.sender,
-                service: EX,
+                service: self.service,
             };
             return own.call_returns_nothing(method, args).trace;
         }
@@ -215,7 +218,7 @@ impl Pusher<'_> {
             tapos: Default::default(),
             actions: vec![Action {
                 sender: self.sender,
-                service: EX,
+                service: self.service,
                 method,
                 rawData: psio::to_pssz(&args).into(),
             }],
@@ -295,6 +298,19 @@ impl Bench {
         crate::Wrapper::with_caller(Pusher {
             chain: &self.chain,
             sender,
+            service: EX,
+            held: self.held,
+        })
+    }
+
+    /// The token service's actions pushed by `sender`, for a READ of its
+    /// rows: held, the read starts no block either, so reading does not
+    /// end the block the steps are of.
+    fn asks(&self, sender: AccountNumber) -> tokens::Actions<Pusher<'_>> {
+        tokens::Wrapper::with_caller(Pusher {
+            chain: &self.chain,
+            sender,
+            service: TOKENS,
             held: self.held,
         })
     }
@@ -455,7 +471,7 @@ impl Bench {
 
     /// What a row holds, asked as one of its parties.
     pub fn at(&self, token: u32, address: Address) -> u64 {
-        tokens::Wrapper::push_from(&self.chain, address.trustee)
+        self.asks(address.trustee)
             .getEscrow(token, address)
             .get()
             .unwrap()
@@ -464,7 +480,7 @@ impl Bench {
     }
     /// The terms a row is on.
     pub fn terms(&self, token: u32, address: Address) -> u8 {
-        tokens::Wrapper::push_from(&self.chain, address.trustee)
+        self.asks(address.trustee)
             .getEscrow(token, address)
             .get()
             .unwrap()
@@ -475,7 +491,7 @@ impl Bench {
         self.at(token, spot(EX, account))
     }
     pub fn wallet(&self, account: AccountNumber, token: u32) -> u64 {
-        tokens::Wrapper::push_from(&self.chain, account)
+        self.asks(account)
             .getBalance(token, account)
             .get()
             .map(|q| q.value)
@@ -679,7 +695,19 @@ impl Bench {
         let r = self
             .ex(sender)
             .take(market, mode, side, amount, worst, at_least);
-        let result = r.get().map(|t: TakeResult| json!({ "base": t.base, "quote": t.quote, "fee": t.fee, "levels": t.levels })).unwrap_or(Value::Null);
+        let result = r
+            .get()
+            .map(|t: TakeResult| {
+                json!({
+                    "base": t.base,
+                    "quote": t.quote,
+                    "fee": t.fee,
+                    "levels": t.levels,
+                    "stopped": t.stopped,
+                    "surcharge": t.surcharge,
+                })
+            })
+            .unwrap_or(Value::Null);
         self.done(r.trace, result)
     }
 
@@ -714,6 +742,15 @@ impl Bench {
             .open::<ClockRow, ClockTable>()
             .get_index_pk()
             .get(&market)
+    }
+
+    /// A market's surcharge pots: (base, quote), nothing where no row lies.
+    pub fn pots(&self, market: u32) -> (u64, u64) {
+        self.chain
+            .open::<SurchargeRow, SurchargeTable>()
+            .get_index_pk()
+            .get(&market)
+            .map_or((0, 0), |r| (r.base, r.quote))
     }
 
     /// A market's figures: its row, as it lies.
@@ -817,17 +854,18 @@ impl Bench {
         let gens = self.gens();
         for m in self.markets() {
             let p = self.pool(m.id);
-            // I1: the pool's rows are reserve plus pot.
+            // I1: the pool's rows are reserve plus fee pot plus surcharge pot.
             let (has_base, has_quote) = (
                 self.at(m.base, pool_row(EX, m.id)),
                 self.at(m.quote, pool_row(EX, m.id)),
             );
-            if has_base != p.x + p.fx || has_quote != p.y + p.fy {
+            let (sx, sy) = self.pots(m.id);
+            if has_base != p.x + p.fx + sx || has_quote != p.y + p.fy + sy {
                 faults.push(format!(
                     "I1 market {}: POOL holds ({has_base}, {has_quote}), the figures say ({}, {})",
                     m.id,
-                    p.x + p.fx,
-                    p.y + p.fy
+                    p.x + p.fx + sx,
+                    p.y + p.fy + sy
                 ));
             }
             // I3: PAID holds what is unclaimed, which is the sum of `due`.
@@ -847,7 +885,8 @@ impl Bench {
                 faults.push(format!("I3 market {}: PAID holds {paid:?}, unclaimed ({}, {}), the generations' due {summed:?}", m.id, p.unclaimed_base, p.unclaimed_quote));
             }
             // I5: the share token's supply is T. I4: ISSUER holds nothing.
-            let share = tokens::Wrapper::push_from(&self.chain, EX)
+            let share = self
+                .asks(EX)
                 .getToken(m.share_token)
                 .get()
                 .unwrap()
@@ -860,7 +899,8 @@ impl Bench {
                     p.t
                 ));
             }
-            let own = tokens::Wrapper::push_from(&self.chain, EX)
+            let own = self
+                .asks(EX)
                 .getBalance(m.share_token, EX)
                 .get()
                 .map(|q| q.value)

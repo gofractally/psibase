@@ -149,8 +149,14 @@ pub struct OrderInput {
 pub struct TakeResult {
     pub base: u64,
     pub quote: u64,
+    /// All the taker paid on top, the surcharge included.
     pub fee: u64,
     pub levels: u32,
+    /// Why base was left: 0 nothing stopped it (or none was left); 1 the
+    /// level limit; 3 the speed limit left pool trade undone.
+    pub stopped: u8,
+    /// The part of `fee` booked to the surcharge pot.
+    pub surcharge: u64,
 }
 
 /// What `placeLimit` did. `order`: 0 when nothing rests. `rested` and
@@ -270,9 +276,10 @@ pub mod ui {
     /// balance is the token service's to say, and the wallet's plugin says
     /// it live. The number is not given to another event.)
     pub const CONFIG_CHANGED: u8 = 6;
-    /// The protections' events. (9, the surcharge pot, and 10 to 15 are
-    /// not sent by this build; their numbers are kept for them.)
+    /// The protections' events. (10 to 15 are not sent by this build;
+    /// their numbers are kept for them.)
     pub const CLOCK_CHANGED: u8 = 8;
+    pub const SURCHARGE_CHANGED: u8 = 9;
     pub const PARAMS_CHANGED: u8 = 16;
     pub const OPEN_CHANGED: u8 = 17;
 
@@ -298,6 +305,27 @@ pub mod ui {
         pub variance: u128,
         pub sample: i64,
         pub sum: i128,
+    }
+
+    /// 9: a market's surcharge pots after an action that moved them. It
+    /// stands right after the action's `poolChanged`.
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct SurchargeChanged {
+        pub market: u32,
+        pub base: u64,
+        pub quote: u64,
     }
 
     /// 16: a market's figures after rule 21; market 0: the defaults.
@@ -865,6 +893,32 @@ pub mod tables {
         pub sample: i64,
         pub sum: i128,
     }
+
+    /// A MARKET'S SURCHARGE POTS: what pool legs away from the average
+    /// paid above the market's fee, of each token. The atoms lie in the
+    /// pool's token rows, as the fee pots' do; a share's worth counts
+    /// them with the fee pots, each pot rounded by itself. No row: both
+    /// are 0.
+    #[table(name = "SurchargeTable", index = 12)]
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct SurchargeRow {
+        #[primary_key]
+        pub market: u32,
+        pub base: u64,
+        pub quote: u64,
+    }
 }
 
 #[psibase::service(name = "ex", tables = "tables")]
@@ -1070,6 +1124,8 @@ pub mod service {
             quote: o.quote,
             fee: o.fee,
             levels: o.levels,
+            stopped: o.stopped,
+            surcharge: o.surcharge,
         }
     }
 

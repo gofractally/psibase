@@ -8,7 +8,7 @@
 //! rule 4's own first test, `ceil(amount * O / G)` on the pool's rows; the
 //! two enter with no conversion leg; one atom less makes no leg either.
 //!
-//! Here: what the rule asks its world for (two rows by key, nothing
+//! Here: what the rule asks its world for (three rows by key, nothing
 //! written); the service's answer against the model's, to the atom, over
 //! pools of any size; the real `enterPool` on a chain with the answers;
 //! and another SERVICE ACCOUNT that asks and enters in one transaction.
@@ -93,6 +93,8 @@ impl World for Asked {
     fn put_params(&mut self, _: u32, _: &crate::MarginParams) { self.say("WRITES params") }
     fn clock(&mut self, _: u32) -> Option<ClockRow> { self.say("clock"); None }
     fn put_clock(&mut self, _: &ClockRow) { self.say("WRITES clock") }
+    fn surcharge(&mut self, market: u32) -> Option<SurchargeRow> { self.say(&format!("surcharge {market}")); None }
+    fn put_surcharge(&mut self, _: &SurchargeRow) { self.say("WRITES surcharge") }
     fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { self.say("head"); None }
     fn put_head(&mut self, _: &LevelRow) { self.say("WRITES head") }
     fn del_head(&mut self, _: u32, _: u8, _: u32) { self.say("WRITES head") }
@@ -175,12 +177,19 @@ fn two_markets() -> Asked {
 
 /// The rule's figures by hand (those of `model/tests/hand.rs`), its
 /// refusals in their order, and ALL it asks its world for: the market's
-/// row and its pool's row, by their key. Nothing is written, sent, said
-/// or handed on; the sender and the time are not asked.
+/// row, its pool's row and its surcharge pots' row, by their key. Nothing
+/// is written, sent, said or handed on; the sender and the time are not
+/// asked.
 #[test]
 fn the_read_asks_for_the_market_and_its_pool_and_nothing_else() {
     let mut world = two_markets();
-    let the_two = |market: u32| vec![format!("market {market}"), format!("pool {market}")];
+    let the_two = |market: u32| {
+        vec![
+            format!("market {market}"),
+            format!("pool {market}"),
+            format!("surcharge {market}"),
+        ]
+    };
     let cases: [(u32, u32, u64, rules::R<u64>); 18] = [
         // 1,000,000 * 100,062,542,957 / 999,375,586 = 100,125,062.45.
         (7, 21, 1_000_000, Ok(100_125_063)),
@@ -261,6 +270,13 @@ fn the_service_answers_what_the_model_answers() {
             _ => rng.sized(63).min(of),
         };
         let (fx, fy) = (pot(x), pot(y));
+        // The surcharge pots count as the fee pots do.
+        let (sx, sy) = (pot(x), pot(y));
+        let pots = SurchargeRow {
+            market: 3,
+            base: sx,
+            quote: sy,
+        };
         let market = MarketRow {
             id: 3,
             base: 5,
@@ -287,8 +303,8 @@ fn the_service_answers_what_the_model_answers() {
                 y,
                 fx,
                 fy,
-                sx: 0,
-                sy: 0,
+                sx,
+                sy,
                 t: 1,
                 k: x as u128 * y as u128,
                 unclaimed: [0, 0],
@@ -297,11 +313,11 @@ fn the_service_answers_what_the_model_answers() {
             },
         );
         for token in [5, 6, 7, 0] {
-            let (g, o) = if token == 5 {
-                (x as u128 + fx as u128, y as u128 + fy as u128)
-            } else {
-                (y as u128 + fy as u128, x as u128 + fx as u128)
-            };
+            let (rx, ry) = (
+                x as u128 + fx as u128 + sx as u128,
+                y as u128 + fy as u128 + sy as u128,
+            );
+            let (g, o) = if token == 5 { (rx, ry) } else { (ry, rx) };
             let edge = u64::MAX as u128 * g / o;
             let mut amounts = vec![0, 1, 2, rng.sized(20), rng.sized(64), u64::MAX];
             amounts.extend(
@@ -310,7 +326,7 @@ fn the_service_answers_what_the_model_answers() {
                     .filter_map(|a| u64::try_from(a).ok()),
             );
             for amount in amounts {
-                let service = rules::proportion(&market, &pool, token, amount);
+                let service = rules::proportion(&market, &pool, &pots, token, amount);
                 let at = format!("inProportion of {amount} of token {token} in {pool:?}");
                 assert_eq!(
                     service.map_err(str::to_string),
@@ -969,6 +985,8 @@ impl World for Mem {
     fn put_params(&mut self, _: u32, _: &crate::MarginParams) { self.not("put_params") }
     fn clock(&mut self, id: u32) -> Option<ClockRow> { (id == self.clock.market).then(|| self.clock.clone()) }
     fn put_clock(&mut self, c: &ClockRow) { self.clock = c.clone() }
+    fn surcharge(&mut self, _: u32) -> Option<SurchargeRow> { None }
+    fn put_surcharge(&mut self, _: &SurchargeRow) { self.not("put_surcharge") }
     fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { self.not("head") }
     fn put_head(&mut self, _: &LevelRow) { self.not("put_head") }
     fn del_head(&mut self, _: u32, _: u8, _: u32) { self.not("del_head") }

@@ -451,7 +451,7 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
             .map(|m| (m.id, run.b.pool(m.id)))
             .map(|(id, p)| (id, p.t, p.k))
             .collect();
-        let done = run.play(sender, action, &step["args"]);
+        let mut done = run.play(sender, action, &step["args"]);
         match (
             expect.get("refused").and_then(|r| r.as_str()),
             &done.refused,
@@ -495,6 +495,16 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
             run.names.push((named, made));
         }
         if let Some(want) = expect.get("result") {
+            // A stage 1 vector's take states neither `stopped` nor
+            // `surcharge`: with the protections closed no take pays one.
+            if want.is_object() && want.get("surcharge").is_none() {
+                if let Some(o) = done.result.as_object_mut() {
+                    o.remove("stopped");
+                    if o.remove("surcharge").is_some_and(|s| num(&s) != 0) {
+                        return Err(at("a surcharge, and the vector states none"));
+                    }
+                }
+            }
             if !same(want, &done.result) {
                 return Err(at(&format!("result {}, expected {want}", done.result)));
             }

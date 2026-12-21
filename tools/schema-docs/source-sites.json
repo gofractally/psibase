@@ -302,25 +302,25 @@
  },
  {
   "service": "ex",
-  "what": "where an event of the rules is given its audience and its bytes: eight to everybody, an order's to its owner alone",
+  "what": "where an event of the rules is given its audience and its bytes: nine to everybody, an order's to its owner alone",
   "path": "packages/user/Ex/service/src/chain.rs",
-  "line": 338,
+  "line": 344,
   "symbol": "fn emit(&mut self, e: Event)",
-  "max": 130
+  "max": 140
  },
  {
   "service": "ex",
   "what": "the events of the rules",
   "path": "packages/user/Ex/service/src/rules.rs",
-  "line": 130,
+  "line": 132,
   "symbol": "pub enum Event {"
  },
  {
   "service": "ex",
   "what": "the number of each event, and the record that is its data (pssz, the fields in this order)",
   "path": "packages/user/Ex/service/src/lib.rs",
-  "line": 261,
+  "line": 267,
   "symbol": "pub mod ui {",
-  "max": 240
+  "max": 265
  }
 ]
