@@ -353,11 +353,17 @@ export function NewMarket({ shares, amount, close, balances, listed }: Pick<Comm
     // market there is not yet: of shares, a token of their pool before any other; a pool's shares last.)
     const [chosenBase, setBase] = useState<number | null>(null);
     const [chosenQuote, setQuote] = useState<number | null>(null);
-    const base = chosenBase ?? shares?.token ?? tokens[0]?.id ?? 0;
+    // ONCE THE SHEET HAS SHOWN TWO TOKENS THEY STAY until the person changes one. What the exchange holds is known
+    // before the wallet's list is: the list, when it comes, adds to what can be chosen and moves neither token,
+    // typed against or not. (Met on a node, 2026-12-21: "Priced in" went to a token the list had brought, under an
+    // amount typed.) A row's token is chosen anew only where the person makes the other row's token of it.
+    const stood = useRef<{ base: number; quote: number } | null>(null);
+    const base = chosenBase ?? shares?.token ?? stood.current?.base ?? tokens[0]?.id ?? 0;
     const of = pooled(base), others = tokens.filter((t) => t.id !== base); // prettier-ignore
     const paired = (a: number, b: number) => page.markets.some((m) => (m.base.id === a && m.quote.id === b) || (m.base.id === b && m.quote.id === a));
     const liked = [...others.filter((t) => t.id === of?.quote.id), ...others.filter((t) => t.id === of?.base.id), ...others.filter((t) => !pooled(t.id)), ...others];
-    const quote = chosenQuote ?? (liked.find((t) => !paired(base, t.id)) ?? liked[0])?.id ?? 0;
+    const standing = stood.current && stood.current.quote !== base ? stood.current.quote : null;
+    const quote = chosenQuote ?? standing ?? (liked.find((t) => !paired(base, t.id)) ?? liked[0])?.id ?? 0;
     const [bt, setB] = useState(amount ?? "");
     const [qt, setQ] = useState("");
     const [last, setLast] = useState<"b" | "q">("b");
@@ -367,6 +373,7 @@ export function NewMarket({ shares, amount, close, balances, listed }: Pick<Comm
     const [open, setOpen] = useState<"b" | "q" | null>(null);
     const T = (id: number) => tokens.find((t) => t.id === id);
     const tb = T(base), tq = T(quote); // prettier-ignore
+    if (tb && tq && base !== quote) stood.current = { base, quote };
     // THE SHORT NAMES: what the person typed; until they type, what the token's handle offers (a pool's shares: the two names of its pool's market).
     const naming = page.features.short_names;
     const [typedNames, setNames] = useState<{ b: string | null; q: string | null }>({ b: null, q: null });
