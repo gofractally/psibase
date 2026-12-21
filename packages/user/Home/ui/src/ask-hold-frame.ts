@@ -8,6 +8,7 @@
 //     uncovered, so that the page is first seen in a sheet of its own height;
 //   - `data-waiting` on the frame while the page is not drawn (dock.css: not drawn);
 //   - `inert` on the frame while the page is held: no press, and the person's Tab does not walk into it;
+//   - AND IT HEARS WHEN THE SHEET HAS COME IN (`up`): the page is held while anything the frame is in still moves;
 //   - the class `hold` on the sheet while the page is held (dock.css: the pointer, and the cursor that says wait);
 //     not for a page that went elsewhere, which nobody waits for.
 //
@@ -27,14 +28,20 @@
 //
 // This file names no browser object and reads no clock of its own: it is given the sheet, the frame, the sheet's
 // title bar, the clock and what has the keys.
-import { sheetGone, sheetGreeted, sheetLoaded, sheetOpened, sheetSaid, sheetStands } from "./ask-hold";
+import { sheetCameIn, sheetGone, sheetGreeted, sheetLoaded, sheetOpened, sheetSaid, sheetStands } from "./ask-hold";
 
+/** A box the frame is in, and the next one out: what of it is being moved now, each with the word of its ending. */
+export type FrameBox = {
+    getAnimations?(): readonly { readonly finished: { then(ended: () => void, back: () => void): unknown }; readonly effect?: { getComputedTiming(): { endTime?: unknown } } | null }[];
+    readonly parentElement: FrameBox | null;
+};
 /** What is done to the frame of the page. */
 export type HeldFrame = {
     dataset: { waiting?: string };
     toggleAttribute(name: string, force?: boolean): boolean;
     focus(options?: { preventScroll?: boolean }): void;
     readonly contentWindow: { focus(): void } | null;
+    readonly parentElement: FrameBox | null;
 };
 /** What is done to the sheet (`#ask`). */
 export type HeldSheet = {
@@ -57,6 +64,13 @@ export type AskHold = {
     said(height: unknown): void;
     /** The page went elsewhere in its frame: it is not drawn again. */
     gone(): void;
+    /**
+     * THE SHEET IS UP: the frame is in it and it is shown. Said once, by whoever put it up. From here its coming-in is
+     * watched, and the page is held until it has ended: every animation of every box the frame is in, the sheet's
+     * body first (dock.css `sheet-down`), is waited for; one that was taken back has ended too, one that never ends
+     * is not waited for, and where there is none (the person asked for no motion) the sheet has come in at once.
+     */
+    up(): void;
     /** The keys went somewhere (said a task after the window's blur, which is how a page's taking them is heard of): out of a held page they are taken again. */
     keysMoved(): void;
     /** The sheet comes down: nothing is done to it or to the frame from here on. */
@@ -129,6 +143,19 @@ export const holdAsk = (at: {
     at.sheet.style.removeProperty("--ask-h");
     look();
     return {
+        up() {
+            if (over) return;
+            // (One more than what moves: counted down here too, so that nothing moving is "come in" at once.)
+            let moving = 1;
+            const ended = () => void (--moving === 0 && heard(sheetCameIn(sheet)));
+            for (let box = at.frame.parentElement; box; box = box.parentElement)
+                for (const one of box.getAnimations?.() ?? []) {
+                    if (one.effect?.getComputedTiming().endTime === Number.POSITIVE_INFINITY) continue;
+                    moving++;
+                    one.finished.then(ended, ended);
+                }
+            ended();
+        },
         loaded: () => heard(sheetLoaded(sheet, at.clock.now())),
         greeted: () => heard(sheetGreeted(sheet, at.clock.now())),
         said: (said) => heard(sheetSaid(sheet, said, at.clock.now())),

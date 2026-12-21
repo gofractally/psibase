@@ -19,15 +19,21 @@
 //     STOOD STILL for `holdMs`: counted from the LAST of the load, the hello and the last change of the height.
 //     (The first of these is the hold the sheet always had: the asking page chose when it came up, and a press the
 //     person was already making for that page is not this one's answer.)
+//   - AND UNTIL THE SHEET HAS COME IN. The hold is not lifted while the sheet's own coming-in still runs (dock.css
+//     `sheet-down`), however much time has passed: by this rule, and not because 200 ms happen to be fewer than the
+//     hold's. A frame under a box that is being moved is not where a press is aimed: a walker's press on one was given
+//     to the dock's own page and the page in the frame got nothing (seen with Playwright 1.65.1, which does not ask
+//     what its press will hit where anything above a frame has a transform; issue 2945). ask-hold-frame.ts hears when
+//     the coming-in ended; where nothing of the sheet moves, that is at once.
 //   - EVERY LATER HEIGHT THAT IS NOT THE ONE THE SHEET HAS holds the page again, for the whole of `holdMs` from that
 //     change. The same height said again changes nothing and holds nothing; neither does what is not a height
 //     (ask-sheet.ts `sheetHeight`: not a number, not finite, zero, under zero).
 //   - A PAGE THAT WENT ELSEWHERE in its frame is not drawn again, whatever it says.
 //
 // A HEIGHT IS GIVEN TO THE SHEET AT ONCE, IN ONE STEP (dock.css: the sheet's body has no glide; a height that was
-// eased in changed the frame on every picture for as long, and the page in it was laid out anew at each). So the
-// moment a height is said is the moment the sheet last moved: THE RULE NEEDS NO WORD THAT "THE MOVING ENDED", and
-// has none.
+// eased in changed the frame on every picture for as long, and the page in it was laid out anew at each; that glide
+// was a change of size and no transform, and it is not what lost a press). So the moment a height is said is the
+// moment the sheet last changed its size: THE RULE NEEDS NO WORD THAT A HEIGHT "HAS BEEN REACHED", and has none.
 //
 // Nothing here touches the page and nothing here reads a clock: every time is handed in, of one clock that never
 // runs backwards (the caller's), in milliseconds.
@@ -55,6 +61,8 @@ export type SheetHold = {
     /** The height the sheet has of the page's saying, and when it last became another. */
     readonly height?: number;
     readonly changedAt?: number;
+    /** The sheet has come in: nothing moves it any more. */
+    readonly cameIn?: true;
     /** The page went elsewhere in its frame. */
     readonly gone?: true;
 };
@@ -87,6 +95,9 @@ export const sheetSaid = (sheet: SheetHold, said: unknown, now: number): SheetHo
     return { ...sheet, height: tall, changedAt: now };
 };
 
+/** The sheet has come in: its coming-in ended, or nothing of it moves at all. */
+export const sheetCameIn = (sheet: SheetHold): SheetHold => (sheet.cameIn ? sheet : { ...sheet, cameIn: true });
+
 /** The page went elsewhere in its frame: it is not drawn again and takes nothing, whatever it says after. */
 export const sheetGone = (sheet: SheetHold): SheetHold => (sheet.gone ? sheet : { ...sheet, gone: true });
 
@@ -97,6 +108,8 @@ export const sheetStands = (sheet: SheetHold, now: number): SheetStands => {
     // (A height the sheet has was said at some time: `changedAt` is there whenever `height` is.)
     if (greetedAt === undefined || height === undefined || changedAt === undefined) return { shown: false, held: true, height, again: undefined };
     if (loadedAt === undefined) return { shown: true, held: true, height, again: undefined };
+    // (Still coming in: whatever time has passed, it is held until something says it has come in.)
+    if (!sheet.cameIn) return { shown: true, held: true, height, again: undefined };
     // (Still since the last thing that brought it up or moved it.)
     const free = Math.max(loadedAt, greetedAt, changedAt) + sheet.holdMs;
     return now < free ? { shown: true, held: true, height, again: free } : { shown: true, held: false, height, again: undefined };

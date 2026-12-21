@@ -34,6 +34,9 @@ const LAYER_PAGE = `<!doctype html><meta name="color-scheme" content="dark light
  * stands exactly where "Decline" stood. IT SAYS NOTHING BY ITSELF: `played` in its window is how a walk has it say
  * its hello and its height (its own, or what the walk gives), has it grow, and has it put its keys on a button; and
  * `played.got` is every press and every key the page was given, with what it was given on.
+ *
+ * `#page-ask-live` IS THE SAME PAGE PLAYING ITSELF, for somebody who looks: it says its hello as it loads and its
+ * height a moment later, and a third button of its own makes it grow by 52 px each time it is pressed.
  */
 const ASKED_PAGE = `<!doctype html><meta name="color-scheme" content="dark light"><body style="margin:0;font:14px/1.45 system-ui,sans-serif"><main id="page" style="padding:16px"><p style="margin:0 0 12px;font-weight:600">Send 0.2500 PSI to @psitube?</p><p style="margin:0 0 12px">From your wallet, once.</p><div id="late" style="height:0;overflow:hidden">Your balance after it: 11.7500 PSI</div><button id="approve" type="button" style="display:block;box-sizing:border-box;width:100%;height:44px;margin:0 0 8px;border:0;border-radius:8px;background:#2563eb;color:#fff;font:inherit">Approve</button><button id="decline" type="button" style="display:block;box-sizing:border-box;width:100%;height:44px;margin:0;border:1px solid #8a94a3;border-radius:8px;background:none;color:inherit;font:inherit">Decline</button></main><script>
 const got = [];
@@ -53,6 +56,12 @@ window.played = {
     keysTo: (id) => document.getElementById(id).focus({ preventScroll: true }),
 };
 </script></body>`;
+const LIVE = `<script>
+document.getElementById("page").insertAdjacentHTML("beforeend", '<button id="more" type="button" style="display:block;margin:12px 0 0;padding:0;border:0;background:none;color:inherit;font:inherit;text-decoration:underline">Show my balance</button>');
+document.getElementById("more").addEventListener("click", () => window.played.grow(52));
+window.played.hello();
+setTimeout(() => window.played.height(), 400);
+</script>`;
 
 /**
  * THE CLOCK OF THE PLAYED SHEET: the page's own time and timers until a walk stops it (`stop`); from then on it
@@ -107,14 +116,14 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
     askedUp = undefined;
     document.getElementById("bar")?.remove();
     document.getElementById("ask")?.remove();
-    const [, word, long] = /^#(host-ask|role-approve|role-layer|role-refused|page-ask)(-long)?$/.exec(hash) ?? [];
+    const [, word, long] = /^#(host-ask|role-approve|role-layer|role-refused|page-ask|page-ask-live)(-long)?$/.exec(hash) ?? [];
     if (!word) return;
     const asker = long ? LONG_APP : { app: "psitube", name: "PsiTube Video" };
-    if (word === "page-ask") {
+    if (word === "page-ask" || word === "page-ask-live") {
         // (The window as the dock's page has it, index.html: the title bar is the dock's, arrive.ts `askingWords`; the body is the frame's.)
         const owner = { app: "tokens", name: long ? "The Wallet Of This Network, By Its Longest Name" : "Wallet" };
         const words = askingWords({ ...owner, asker });
-        const frame = el("iframe", { title: words.title, sandbox: "allow-scripts", srcdoc: ASKED_PAGE });
+        const frame = el("iframe", { title: words.title, sandbox: "allow-scripts", srcdoc: word === "page-ask-live" ? ASKED_PAGE.replace("</body>", `${LIVE}</body>`) : ASKED_PAGE });
         const header = el(
             "header",
             { tabindex: "-1" },
@@ -149,8 +158,8 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
                 went.times++;
             }, 0);
         window.addEventListener("blur", keysWent);
-        const play = window as unknown as { askPlay?: { heard: typeof heard; went: typeof went; clock: { stop(): void; pass(ms: number): void } } };
-        play.askPlay = { heard, went, clock };
+        const play = window as unknown as { askPlay?: { heard: typeof heard; went: typeof went; holdMs: number; clock: { stop(): void; pass(ms: number): void } } };
+        play.askPlay = { heard, went, holdMs: ASK_HOLD_MS, clock };
         askedUp = () => {
             hold.end();
             window.removeEventListener("message", hear);
@@ -158,6 +167,8 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
             delete play.askPlay;
         };
         document.getElementById("stage")?.append(ask);
+        // (As main.ts `ask`: the sheet is up, and its page is held until it has come in.)
+        hold.up();
         // (As main.ts `underAsking`: the keys are on the window's title bar as it comes up.)
         return void header.focus({ preventScroll: true });
     }

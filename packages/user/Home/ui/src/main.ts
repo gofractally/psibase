@@ -4510,6 +4510,8 @@ const ask = (asked: Asked) => {
     drawAsking();
     draw();
     underAsking(true);
+    // (The sheet is up: its page is held until it has come in, ask-hold.ts.)
+    mine.hold.up();
 };
 
 /**

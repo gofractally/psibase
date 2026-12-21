@@ -8,8 +8,19 @@ import { holdAsk } from "./ask-hold-frame";
 const HOLD = 1200;
 
 /** A sheet, a frame and a clock that only say what was done to them, in order (`did`); the clock stands still but for `pass`. */
-const made = (more: { pressable?: () => boolean; before?: Record<string, string> } = {}) => {
+const made = (more: { pressable?: () => boolean; before?: Record<string, string>; moving?: ("body" | "above" | "for ever")[] } = {}) => {
     const did: string[] = [];
+    /** What moves the frame's boxes: each waits to be told that it ended, or was taken back. */
+    const waits: { ended: () => void; back: () => void }[] = [];
+    const moves = (where: "body" | "above") =>
+        (more.moving ?? [])
+            .filter((one) => (one === "for ever" ? where === "body" : one === where))
+            .map((one) => ({
+                finished: { then: (ended: () => void, back: () => void) => void waits.push({ ended, back }) },
+                effect: { getComputedTiming: () => ({ endTime: one === "for ever" ? Number.POSITIVE_INFINITY : 200 }) },
+            }));
+    /** The sheet's body, and the sheet over it (which says nothing of what moves it: nothing does). */
+    const boxes = { getAnimations: () => moves("body"), parentElement: { getAnimations: () => moves("above"), parentElement: { parentElement: null } } };
     let now = 1000;
     const due: { at: number; run: () => void }[] = [];
     const body = { is: "body" };
@@ -39,6 +50,7 @@ const made = (more: { pressable?: () => boolean; before?: Record<string, string>
             keys = frame;
         },
         contentWindow: { focus: (): void => void did.push("the page's window has the focus") },
+        parentElement: boxes,
     };
     const sheet = {
         vars: { ...more.before },
@@ -84,6 +96,8 @@ const made = (more: { pressable?: () => boolean; before?: Record<string, string>
         sheet,
         did,
         places: { body, header, close },
+        /** What moves the frame's boxes, in the order it was asked for: each is told it ended, or that it was taken back. */
+        moving: waits,
         waits: () => due.map((one) => one.at),
         drawn: () => drawn,
         keys: () => keys,
@@ -105,6 +119,7 @@ const made = (more: { pressable?: () => boolean; before?: Record<string, string>
 /** A sheet whose frame loaded, whose page said hello and that it is 300 tall, all at one moment: drawn, and held from then. */
 const up = (more?: Parameters<typeof made>[0]) => {
     const a = made(more);
+    a.hold.up();
     a.hold.loaded();
     a.hold.greeted();
     a.hold.said(300);
@@ -293,6 +308,60 @@ describe("the page whose sheet changes its height after it could be pressed", ()
         for (const said of [300, 299.2, Number.NaN, 0, -1, "352"]) a.hold.said(said);
         expect(a.since()).toEqual([]);
         expect(a.waits()).toEqual([]);
+    });
+});
+
+describe("the sheet that is still coming in", () => {
+    const FREED = ["takes", "no hold", 'keys to the frame {"preventScroll":true}', "the page's window has the focus"];
+    it("holds its page while anything the frame is in still moves, however long ago the hold's time passed; and frees it the moment the last of it ended", () => {
+        const a = up({ moving: ["body", "above"] });
+        a.pass(HOLD + 60_000);
+        expect([a.frame.inert, a.sheet.hold, a.moving.length]).toEqual([true, true, 2]);
+        a.since();
+        a.moving[1].ended();
+        expect(a.since()).toEqual([]);
+        a.moving[0].ended();
+        expect(a.since()).toEqual(FREED);
+    });
+    it("holds its page for the hold's whole time all the same where it came in sooner", () => {
+        const a = up({ moving: ["body"] });
+        a.moving[0].ended();
+        a.since();
+        a.pass(HOLD - 1);
+        expect(a.since()).toEqual([]);
+        a.pass(1);
+        expect(a.since()).toEqual(FREED);
+    });
+    it("has come in too where what moved it was taken back", () => {
+        const a = up({ moving: ["body"] });
+        a.pass(HOLD);
+        a.since();
+        a.moving[0].back();
+        expect(a.since()).toEqual(FREED);
+    });
+    it("does not wait for what never ends", () => {
+        const a = up({ moving: ["for ever"] });
+        expect(a.moving.length).toBe(0);
+        a.since();
+        a.pass(HOLD);
+        expect(a.since()).toEqual(FREED);
+    });
+    it("holds its page until it is said to be up: nothing is taken for come in before that", () => {
+        const a = made();
+        a.hold.loaded();
+        a.hold.greeted();
+        a.hold.said(300);
+        a.pass(HOLD + 60_000);
+        expect([a.frame.inert, a.sheet.hold]).toEqual([true, true]);
+        a.since();
+        a.hold.up();
+        expect(a.since()).toEqual(FREED);
+    });
+    it("is not watched once the sheet came down", () => {
+        const a = made({ moving: ["body"] });
+        a.hold.end();
+        a.hold.up();
+        expect(a.moving.length).toBe(0);
     });
 });
 

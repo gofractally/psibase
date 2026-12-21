@@ -30,7 +30,11 @@ const GREETED = "(sheet.greetedAt !== undefined ? sheet : { ...sheet, greetedAt:
 
 /** [what goes wrong, the text as it is (it must be there exactly once), the text with the fault]. */
 const HOME_HOLD = "export const ASK_HOLD_MS = STANDING_MS + 200;";
+const COMING = "if (!sheet.cameIn) return { shown: true, held: true, height, again: undefined };";
 const RULE_FAULTS = [
+    ["the hold is lifted while the sheet still comes in", `    ${COMING}\n`, ""],
+    ["a sheet that is still coming in is to be looked at again when the hold's time is up, as if a clock could end it", COMING, COMING.replace("again: undefined", "again: Math.max(loadedAt, greetedAt, changedAt) + sheet.holdMs")],
+    ["that the sheet has come in is not kept", "(sheet.cameIn ? sheet : { ...sheet, cameIn: true });", "(sheet.cameIn ? sheet : { ...sheet });"],
     ["Home's hold is shorter than the time a page's own buttons must have stood", HOME_HOLD, "export const ASK_HOLD_MS = STANDING_MS - 200;"],
     ["Home's hold is the time a page's own buttons must have stood, with no margin of Home's", HOME_HOLD, "export const ASK_HOLD_MS = STANDING_MS;"],
     ["Home's hold lasts ten times its margin longer", HOME_HOLD, "export const ASK_HOLD_MS = STANDING_MS + 2000;"],
@@ -78,7 +82,16 @@ const FREED = "if (freed && takes) {";
 const WHERE = "if (on === null || on === at.frame || on === at.bar || on === at.nowhere) {";
 const KEYS = "at.frame.focus({ preventScroll: true });";
 const AGAIN = "if (stands.again !== undefined) timer = at.clock.later(look, stands.again - now);";
+const WAITED = "moving++;\n                    one.finished.then(ended, ended);";
 const FRAME_FAULTS = [
+    ["the sheet is taken for come in as it is made, before anybody said it is up", "let sheet = sheetOpened(at.holdMs);", "let sheet = sheetCameIn(sheetOpened(at.holdMs));"],
+    ["what moves the frame's boxes is not waited for", WAITED, ""],
+    ["what was taken back is waited for for ever", WAITED, "moving++;\n                    one.finished.then(ended);"],
+    ["what never ends is waited for", "                    if (one.effect?.getComputedTiming().endTime === Number.POSITIVE_INFINITY) continue;\n", ""],
+    ["the first of what moves to end frees the page", "let moving = 1;", "let moving = 0;"],
+    ["only the frame's own box is asked what moves it, not what that box is in", "for (let box = at.frame.parentElement; box; box = box.parentElement)", "for (let box = at.frame.parentElement; box; box = null)"],
+    ["a sheet nothing moves never comes in", "                }\n            ended();", "                }"],
+    ["a sheet that came down is still watched", "        up() {\n            if (over) return;\n", "        up() {\n"],
     ["the frame is uncovered before the sheet has its height", `${HEIGHT}\n        ${COVER}`, `${COVER}\n        ${HEIGHT}`],
     ["the height is not given to the sheet", `        ${HEIGHT}\n`, ""],
     ["the height is given without its unit", HEIGHT, HEIGHT.replace("${stands.height}px", "${stands.height}")],
@@ -117,7 +130,7 @@ const FRAME_FAULTS = [
     ["the page is said to be drawn at every look", "if (first) at.drawn?.();", "if (stands.shown) at.drawn?.();"],
     ["the page is never said to be drawn", "if (first) at.drawn?.();", "if (first && !stands.shown) at.drawn?.();"],
     ["whether the page is drawn is not said", "            return shown;", "            return false;"],
-    ["after the sheet came down the frame is still worked on", "        if (over) return;\n", ""],
+    ["after the sheet came down the frame is still worked on", "        if (over) return;\n        at.clock.never(timer);", "        at.clock.never(timer);"],
     ["the sheet that came down still says wait", '            at.sheet.classList.toggle("hold", false);\n', ""],
     ["the look that waits outlives the sheet", "            over = true;\n            at.clock.never(timer);", "            over = true;"],
     ["the frame's load is not passed on to the rule", "loaded: () => heard(sheetLoaded(sheet, at.clock.now())),", "loaded: () => heard(sheet),"],
