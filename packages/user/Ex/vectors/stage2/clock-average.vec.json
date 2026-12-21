@@ -42,7 +42,33 @@
             "name": "paramsChanged",
             "fields": [
               1,
-              { "speedPpm": 50000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
+              {
+                "speedPpm": 50000,
+                "slowWindow": 600,
+                "exitRatePpm": 50000,
+                "exitDay": 86400,
+                "exitGapCap": 600,
+                "exitGenerationsMax": 8,
+                "surchargeCapPpm": 30000,
+                "deviationFloorPpm": 2500,
+                "openMarginPpm": 1250000,
+                "maintMarginPpm": 55000,
+                "penaltyPpm": 1000,
+                "debtLimitPpm": 500000,
+                "stepCapPpm": 1000000,
+                "stepsMax": 32,
+                "minBorrow": 10000,
+                "ratePeriod": 3600,
+                "rateGainPpm": 125000,
+                "rateMaxStepPpm": 50000,
+                "rateTargetPpm": 105573,
+                "rateFloorPpm": 5000,
+                "rateCeilingPpm": 5000000,
+                "rateInitialPpm": 50000,
+                "rateCatchupMax": 512,
+                "coverMin": 10000,
+                "chaseWindow": 600
+              }
             ]
           },
           {
@@ -249,7 +275,7 @@
       {
         "query": "public { config { open built } }",
         "answer": {
-          "public": { "config": { "open": 2, "built": 34 } }
+          "public": { "config": { "open": 2, "built": 35 } }
         }
       },
       {

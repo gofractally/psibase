@@ -4,6 +4,7 @@
 
 use crate::fault::{Fault, Faults};
 use crate::ledger::{flags, kind, terms, Address, Ledger, Token, EX};
+use crate::margin::{Move, KIND_MARGIN};
 use crate::math::*;
 use crate::wide::w;
 use std::collections::{BTreeMap, BTreeSet};
@@ -116,10 +117,14 @@ pub struct Model {
     pub markets: BTreeMap<u32, Market>,
     pub levels: BTreeMap<LevelKey, Level>,
     pub orders: BTreeMap<u64, Order>,
-    /// The block the next action is in, and the trades it has had so far
-    /// (`traded.seq`). `at_block` moves it.
+    /// The block the next action is in, and the rows of the tape it has had
+    /// so far: its trades (`traded.seq`) and its forced covers
+    /// (`coverMade.seq`), counted together. `at_block` moves it.
     pub block: u32,
     pub trades_in_block: u32,
+    /// THE TAPE (src/tape.rs): each market's ring, which the index service
+    /// keeps on a chain and the read `trades` answers.
+    pub tape: BTreeMap<u32, crate::tape::Tape>,
     pub faults: Faults,
     /// Stage 2 (actions-2.md section 2): everything it adds to the state.
     pub s2: crate::stage2::State,
@@ -349,6 +354,10 @@ impl Data {
             "cancel" => "Order cancelled",
             "enter" => "Pool entry",
             "exit" => "Pool exit",
+            "move" => "Margin transfer",
+            "borrow" => "Margin borrow",
+            "repay" => "Margin repayment",
+            "cover" => "Forced cover",
             _ => "Rounding to the pool",
         }
         .to_string()
@@ -423,7 +432,9 @@ pub enum Event {
         kind: u8,
         open: bool,
     },
-    /// `seq` = block number << 32 | the number of this trade in the block.
+    /// `seq` = block number << 32 | the number of this row of the tape in
+    /// the block: trades and forced covers (`coverMade.seq`) are counted
+    /// together, in the order made.
     /// `px`: the price reached by the final fill (list 13).
     Traded {
         market: u32,
@@ -508,6 +519,7 @@ pub(crate) struct Legs {
     pub(crate) band_cut: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct Run {
     pub(crate) m: Model,
     pub(crate) sender: String,
@@ -546,6 +558,7 @@ impl Model {
             orders: BTreeMap::new(),
             block: 0,
             trades_in_block: 0,
+            tape: BTreeMap::new(),
             faults: Faults::NONE,
             s2: crate::stage2::State::new(),
         }
@@ -615,15 +628,15 @@ impl Model {
             run.m.trades_in_block += 1;
         }
         let more = run.more2(self);
-        Ok((
-            run.m,
-            Outcome {
-                result,
-                transfers: run.transfers,
-                events,
-                more,
-            },
-        ))
+        let out = Outcome {
+            result,
+            transfers: run.transfers,
+            events,
+            more,
+        };
+        // The tape: a row for each event 13 and for event 3, by their numbers.
+        crate::tape::keep(&mut run.m, time, &out);
+        Ok((run.m, out))
     }
 
     /// `step`, kept: the state changes only when the action is accepted.
@@ -709,7 +722,14 @@ impl Model {
         let (rx, ry) = if f.has(Fault::ProportionWithoutPot) {
             (pool.x as u128, pool.y as u128)
         } else {
-            pool.totals()
+            // Margin, part 2: with the interest charged so far.
+            // PLANTED (MgEarnedNotCounted): without it.
+            let (rx, ry) = pool.totals();
+            let earned = |token| match f.has(Fault::MgEarnedNotCounted) {
+                true => 0,
+                false => self.s2.margin.earned(market, token) as u128,
+            };
+            (rx + earned(pool.base), ry + earned(pool.quote))
         };
         let (of_token, of_other) = if token == asked.base {
             (rx, ry)
@@ -773,8 +793,24 @@ impl Run {
             .get_mut(&g)
             .expect("generation")
     }
+    /// The block's next number on the tape. An action's trade carries it
+    /// (its event 3 and its transfers); the count goes on when the action is
+    /// accepted.
     pub(crate) fn seq(&self) -> u64 {
         (self.m.block as u64) << 32 | self.m.trades_in_block as u64
+    }
+    /// A FORCED COVER'S NUMBER: the block's next, TAKEN where the cover is
+    /// made, so that the cover made after it and the action's own trade carry
+    /// the numbers after. (A trade already made in the action holds the next
+    /// number until the action ends: a cover made after it, which only the
+    /// planted `CvAfterAction` does, takes the one after that.)
+    pub(crate) fn cover_seq(&mut self) -> u64 {
+        let seq = self.seq() + self.traded.is_some() as u64;
+        // PLANTED (TpCoverSeqNotTaken): the number is read and not taken.
+        if !self.f().has(Fault::TpCoverSeqNotTaken) {
+            self.m.trades_in_block += 1;
+        }
+        seq
     }
     pub(crate) fn spot(&self, token: u32) -> u64 {
         self.m.ledger.balance(&Address::spot(&self.sender), token)
@@ -807,8 +843,28 @@ impl Run {
             kind::LEVEL => terms::LEVEL,
             kind::PAID => terms::PAID,
             kind::QUEUE => terms::QUEUE,
+            kind::MARGIN => terms::MARGIN,
             _ => terms::OWN,
         };
+        // Margin, part 2: a margin row is debited in its beneficiary's own action only, and
+        // the pool's row cannot pay what it has lent.
+        // (Part 3: but by a forced cover, which takes from the covered row what the cover
+        // cost.)
+        if from.is_margin()
+            && from.beneficiary != self.sender
+            && data.w != crate::cover::transfer::COVER.0
+        {
+            return no("fault: margin");
+        }
+        // PLANTED (MgLentOutUnsaid): the transfer is tried, and the ledger refuses it.
+        if from.kind == kind::POOL
+            && from.trustee == EX
+            && self.m.ledger.balance(&from, token) < amount
+            && self.m.s2.margin.lent(from.tag as u32, token) > 0
+            && !self.f().has(Fault::MgLentOutUnsaid)
+        {
+            return no(crate::margin::text::LENT_OUT);
+        }
         self.m
             .ledger
             .transfer(EX, token, &from, &to, amount, stated)?;
@@ -829,6 +885,35 @@ impl Run {
     }
 
     pub(crate) fn act(&mut self, action: &Action) -> R<Answer> {
+        // Margin, part 3: an action that names a market (but an order's cancel) makes the
+        // market's clock step first, with the covers time has made due; then the covers
+        // its own effect would make due are made BEFORE that effect, from the state as it
+        // stood (T `apply_r4`, `r4_covers`).
+        let covered = self.margin_named(action).filter(|mk| {
+            self.m.s2.is_open(crate::margin::BIT)
+                && self.m.markets.contains_key(mk)
+                && self.m.s2.markets.contains_key(mk)
+        });
+        let Some(mk) = covered else {
+            return self.act_plain(action);
+        };
+        if matches!(action, Action::Cancel { .. }) {
+            // T: a cancel makes no cover. Nothing but the sender's own position can be
+            // past its line after one.
+            let answer = self.act_plain(action)?;
+            if !self.failing(mk).is_empty() {
+                return no(crate::margin::text::PAST_LINE);
+            }
+            return Ok(answer);
+        }
+        self.clock_step(mk)?;
+        self.covers(mk, crate::cover::ACTION, &|run: &mut Run| {
+            run.act_plain(action)
+        })
+    }
+
+    /// The action's own effect.
+    fn act_plain(&mut self, action: &Action) -> R<Answer> {
         // Stage 2: the clock step first (C1) and the actions actions-2.md
         // adds or replaces; then what it does after stage 1's effects.
         let answer = match self.before2(action) {
@@ -952,12 +1037,27 @@ impl Run {
                 });
                 Ok(Answer::None)
             }
-            Action::ToMargin { .. } | Action::ToSpot { .. } | Action::WithdrawMargin { .. } => {
-                if self.f().has(Fault::MarginOpen) {
-                    return Ok(Answer::None);
-                }
-                no("margin not open")
-            }
+            Action::ToMargin {
+                market,
+                token,
+                amount,
+            } => self
+                .margin_move(Move::ToMargin, *market, *token, *amount)
+                .map(|_| Answer::None),
+            Action::ToSpot {
+                market,
+                token,
+                amount,
+            } => self
+                .margin_move(Move::ToSpot, *market, *token, *amount)
+                .map(|_| Answer::None),
+            Action::WithdrawMargin {
+                market,
+                token,
+                amount,
+            } => self
+                .margin_move(Move::Withdraw, *market, *token, *amount)
+                .map(|_| Answer::None),
             Action::TokensTransfer {
                 token,
                 from,
@@ -1351,7 +1451,7 @@ impl Run {
                 if buy { m.quote } else { m.base },
             )
         };
-        let funds = self.spot(pays) as u128;
+        let funds = self.funds(pays);
         let mut spent = 0u128;
         let max = self.m.max_levels + f.has(Fault::LevelLimitOffByOne) as u32;
         let (side, book) = if buy { (BUY, ASK) } else { (SELL, BID) };
@@ -1384,6 +1484,8 @@ impl Run {
             };
             (fee, fee - own)
         };
+        // Margin, part 3: the no chase bands of this take, laid out once.
+        let chase = self.chase2(mk, !buy, ppm);
         while l.left > 0 && l.used < max {
             let found = if hidden { None } else { self.m.best(mk, book) };
             if let (false, Some((key, g))) = (buy, found) {
@@ -1409,7 +1511,15 @@ impl Run {
             }
             // Stage 2, the surcharge's bands over the reserve of the token handed in: the
             // rate of the band the pool stands in, and where that band ends.
-            let (rate, end) = self.schedule2(mk, !buy, ppm).at(if buy { y } else { x });
+            // PLANTED (ChaseBandsEachRound): laid out again from the reserve as it stands.
+            let chase = if f.has(Fault::ChaseBandsEachRound) {
+                self.chase2(mk, !buy, ppm)
+            } else {
+                chase.clone()
+            };
+            let (rate, end) = self
+                .schedule2(mk, !buy, ppm, &chase)
+                .at(if buy { y } else { x });
             // The hand-over (point 6, 4): with a level ahead the pool is
             // taken only while its reserve stands above the level's limit
             // on the kept product; otherwise the level comes first. Stage 2: the limit
@@ -1703,7 +1813,7 @@ impl Run {
         let (side, book) = if buy { (BUY, ASK) } else { (SELL, BID) };
         // What the taker receives and what it pays with.
         let (gets, pays) = if buy { (base, quote) } else { (quote, base) };
-        let me = Address::spot(&self.sender);
+        let me = self.me();
         // Every transfer of a trade names it (list (17)): the seq its `traded` carries.
         let t = (l.base > 0 && !self.f().has(Fault::TradeNotNamed)).then(|| self.seq());
         let fill = Data::new("fill", mk)
@@ -1774,7 +1884,7 @@ impl Run {
             return no("no market");
         }
         if mode != 0 {
-            return no("margin not open");
+            self.margin_begin(mk, mode)?;
         }
         if side > 1 {
             return no("bad side");
@@ -1793,7 +1903,24 @@ impl Run {
             return no("nothing done");
         }
         self.least_take(mk, side == BUY, &l)?;
+        // Margin, part 2: what the margin row lacks of what it hands over is lent first.
+        let (pays, need, got) = {
+            let m = &self.m.markets[&mk];
+            if side == BUY {
+                (m.quote, l.quote as u128 + l.fee as u128, l.base)
+            } else {
+                (m.base, l.base as u128 + l.fee as u128, l.quote)
+            }
+        };
+        let lent = if mode != 0 {
+            self.margin_fund(mk, pays, need)?
+        } else {
+            0
+        };
         self.pay_legs(mk, side == BUY, &l, 0)?;
+        if mode != 0 {
+            self.margin_traded(mk, pays, lent, need, got)?;
+        }
         Ok(TakeResult {
             base: l.base,
             quote: l.quote,
@@ -1841,7 +1968,7 @@ impl Run {
             return no("no market");
         }
         if o.mode != 0 {
-            return no("margin not open");
+            self.margin_begin(mk, o.mode)?;
         }
         if o.side > 1 {
             return no("bad side");
@@ -1872,20 +1999,23 @@ impl Run {
         }
         let buy = o.side == BUY;
         let (book, pays) = if buy { (BID, quote) } else { (ASK, base) };
-        let me = Address::spot(&self.sender);
+        let me = self.me();
+        // A margin order's row says so in its kind.
+        let kind = o.kind + if o.mode != 0 { KIND_MARGIN } else { 0 };
         if o.kind == 1 {
             let offered = if buy {
                 quote_ceil(o.amount, g).ok_or("overflow")?
             } else {
                 o.amount
             };
-            if self.spot(pays) < offered {
+            if self.funds(pays) < offered as u128 {
                 return no("insufficient funds");
             }
             if self.m.crosses(mk, book, g) && !f.has(Fault::PostOnlyCrosses) {
                 return no("would cross");
             }
-            let id = self.join(mk, book, g, offered, o.kind)?;
+            let id = self.join(mk, book, g, offered, kind)?;
+            let lent = self.margin_rest(o, pays, (0, 0), offered, g)?;
             self.send(
                 pays,
                 me,
@@ -1893,6 +2023,7 @@ impl Run {
                 offered,
                 Data::new("place", mk).order(o.side, id).at(g),
             )?;
+            self.margin_posted(o, pays, lent)?;
             return Ok(PlaceResult {
                 order: id,
                 rests_at: Some(g),
@@ -1934,12 +2065,12 @@ impl Run {
                 } else {
                     l.level_base as u128 + l.pool_base as u128
                 } + l.fee as u128;
-                if (self.spot(pays) as u128) < spent + offered as u128 {
+                if self.funds(pays) < spent + offered as u128 {
                     return no("insufficient funds");
                 }
                 // A join that would refuse (no share, overflow) leaves the
                 // remainder unplaced: not an error (TS W6).
-                if let Ok(id) = self.join(mk, book, at, offered, o.kind) {
+                if let Ok(id) = self.join(mk, book, at, offered, kind) {
                     placed = Some((id, offered));
                     out.order = id;
                     out.rests_at = Some(at);
@@ -1951,6 +2082,14 @@ impl Run {
         if l.base == 0 && placed.is_none() {
             return no("nothing done");
         }
+        // Margin, part 2: the loan for the part that trades and for the part that rests is
+        // taken now, when the order is posted.
+        let (need, got) = if buy {
+            (l.quote as u128 + l.fee as u128, l.base)
+        } else {
+            (l.base as u128 + l.fee as u128, l.quote)
+        };
+        let lent = self.margin_rest(o, pays, (need, got), placed.map_or(0, |p| p.1), at)?;
         self.pay_legs(mk, buy, &l, out.order)?;
         if let Some((id, offered)) = placed {
             // (The rest of a placing that traded is a transfer of that trade's action: it names it too.)
@@ -1963,6 +2102,7 @@ impl Run {
                 Data::new("place", mk).order(o.side, id).at(at).trade(t),
             )?;
         }
+        self.margin_posted(o, pays, lent)?;
         Ok(out)
     }
 
@@ -2005,7 +2145,13 @@ impl Run {
         } else {
             (m.base, m.quote, 1)
         };
-        let owner = Address::spot(&o.owner);
+        // A margin order is paid into its owner's margin row of the market.
+        // PLANTED (MgClaimToSpot): into the spot row.
+        let owner = if o.kind >= KIND_MARGIN && !f.has(Fault::MgClaimToSpot) {
+            Address::margin(&o.owner, o.market)
+        } else {
+            Address::spot(&o.owner)
+        };
         let w = if cancel { "cancel" } else { "claim" };
         let mut data = Data::new(w, o.market).order(o.side, id).at(o.price);
         let back = if goes { remaining } else { 0 };
@@ -2103,7 +2249,9 @@ impl Run {
     // Rule 7.
     fn cancel(&mut self, id: u64) -> R<()> {
         self.owned(id, self.f().has(Fault::CancelAnyOwner))?;
-        self.settle(id, true).map(|_| ())
+        let margin = self.margin_order(id)?;
+        self.settle(id, true)?;
+        self.margin_settled(margin)
     }
 
     // Rule 7b.
@@ -2136,14 +2284,17 @@ impl Run {
         let mut done = 0usize;
         // An examined order the limit left unjudged.
         let mut left = false;
+        let mut margin = None;
         for id in ids {
             if done >= most {
                 left = true;
                 break;
             }
+            margin = margin.or(self.margin_order(id)?);
             self.settle(id, true)?;
             done += 1;
         }
+        self.margin_settled(margin)?;
         let more = beyond || left;
         if done == 0 && !more {
             return no("nothing done");
@@ -2157,11 +2308,12 @@ impl Run {
     // Rule 8.
     fn claim(&mut self, id: u64) -> R<()> {
         self.owned(id, false)?;
+        let margin = self.margin_order(id)?;
         if !self.settle(id, false)? {
             // TS A6: it would pay nothing and remove nothing.
             return no("nothing done");
         }
-        Ok(())
+        self.margin_settled(margin)
     }
 
     // Rule 4.
@@ -2186,11 +2338,27 @@ impl Run {
         let mut to_paid = 0u64;
         let mut delivered = Pair::default();
         let mut pool_base = 0u64;
-        let rows = |m: &Market| m.totals();
+        // Margin, part 2: the interest charged so far is the pool's, outside
+        // the curve; a share's worth counts it as it counts the fee pot, and
+        // the entrant pays for its part of it into the pot.
+        // PLANTED (MgEarnedNotCounted): left out.
+        let earned = if f.has(Fault::MgEarnedNotCounted) {
+            (0, 0)
+        } else {
+            let book = &self.m.s2.margin;
+            (book.earned(mk, before.base), book.earned(mk, before.quote))
+        };
+        let rows = |m: &Market| {
+            let (rx, ry) = m.totals();
+            (rx + earned.0 as u128, ry + earned.1 as u128)
+        };
         let (rx0, ry0) = rows(&before);
         let excess = w(a).mul(w(ry0)).cmp(&w(b).mul(w(rx0)));
         let max = self.m.max_levels;
         let mut used = 0;
+        // Margin, part 3: the no chase bands of the conversion, laid out once for the token
+        // it hands the pool (at its first pool leg of that token).
+        let mut chases: [Option<Option<crate::clock::Schedule>>; 2] = [None, None];
         while used < max && excess.is_ne() {
             let sell = excess.is_gt();
             let m = self.m.markets[&mk].clone();
@@ -2219,9 +2387,17 @@ impl Run {
             // Stage 2, the surcharge's bands: the conversion's pool leg pays the rate of the
             // band the pool stands in and ends at that band's end (`edge`); the round after
             // it goes on in the next band.
-            let (rate, end) = self
-                .schedule2(mk, sell, ppm)
-                .at(if sell { m.x } else { m.y });
+            let chase = match &chases[sell as usize] {
+                Some(chase) => chase.clone(),
+                None => {
+                    let chase = self.chase2(mk, sell, ppm);
+                    chases[sell as usize] = Some(chase.clone());
+                    chase
+                }
+            };
+            let (rate, end) =
+                self.schedule2(mk, sell, ppm, &chase)
+                    .at(if sell { m.x } else { m.y });
             // The hand-over knows the fee, as a take's does.
             // PLANTED (EnterHandOverByPrice): as if the pool leg paid the market's fee.
             let over = if f.has(Fault::EnterHandOverByPrice) {
@@ -2455,8 +2631,9 @@ impl Run {
             }
         };
         let fits = |sh: u64| {
-            part(m.x, sh) + part(fx, sh) + part(m.sx, sh) <= a as u128
-                && part(m.y, sh) + part(fy, sh) + part(m.sy, sh) <= b as u128
+            // The fee pot, the surcharge pot and the interest charged so far: each once.
+            part(m.x, sh) + part(fx, sh) + part(m.sx, sh) + part(earned.0, sh) <= a as u128
+                && part(m.y, sh) + part(fy, sh) + part(m.sy, sh) + part(earned.1, sh) <= b as u128
         };
         let sh = largest(u64::MAX - m.t, fits);
         if sh == 0 || (sh < at_least && !f.has(Fault::EnterAtLeastIgnored)) {
@@ -2464,9 +2641,9 @@ impl Run {
         }
         let (px, pfx, py, pfy) = (
             part(m.x, sh) as u64,
-            part(fx, sh) as u64,
+            (part(fx, sh) + part(earned.0, sh)) as u64,
             part(m.y, sh) as u64,
-            part(fy, sh) as u64,
+            (part(fy, sh) + part(earned.1, sh)) as u64,
         );
         // The surcharge pot is paid for as the fee pot is (stage 2, shape G).
         let (psx, psy) = (part(m.sx, sh) as u64, part(m.sy, sh) as u64);
@@ -2666,6 +2843,12 @@ impl Run {
         let Some((base, quote)) = amounts else {
             return Ok(Answer::None);
         };
+        // (Margin, part 3: the covers the action itself makes before its effect.)
+        if self.m.s2.is_open(crate::margin::BIT) && self.m.s2.markets.contains_key(&mk) {
+            self.covers_first(mk, crate::cover::ACTION, &|run: &mut Run| {
+                run.act_plain(action)
+            })?;
+        }
         let answer = Answer::Enter(self.enter_alone(mk, base, quote)?.0);
         self.after2(action, &answer)?;
         Ok(answer)

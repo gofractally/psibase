@@ -105,3 +105,25 @@ describe("the apps a request names", () => {
         ]);
     });
 });
+
+// AN APP'S NAME IS WHAT THE TREE'S SHARED RULE SAYS (gofractally/psibase#2845; packages/shared-ui/lib/account-form.ts
+// `appNamePattern`): 1 to 24 characters, a letter first, single hyphens only between letters and digits.
+describe("an app's name, by the tree's shared rule (#2845)", () => {
+    const LONGEST = "abcdefghijklmnopqrstuvwx";
+    if (LONGEST.length !== 24) throw new Error("the longest name these tests use is not 24 characters");
+    it("the apps a request names: what is no app's name was fetched ahead for (a digit first, a hyphen at its end, two together, more than 24 characters)", () => {
+        expect(namedApps(["4you", "tokens-", "to--kens", `${LONGEST}y`, LONGEST, "tokens"])).toEqual([LONGEST, "tokens"]);
+    });
+    it("a plugin of a list is taken only where its service is an app's name; the plugin's own name is as it was", () => {
+        const named = ["4you", "tokens-", "to--kens", `${LONGEST}y`, "", LONGEST, "tokens"].map((service) => `${service}:plugin`);
+        expect(readList({ plugins: named }).plugins).toEqual([
+            { service: LONGEST, plugin: "plugin" },
+            { service: "tokens", plugin: "plugin" },
+        ]);
+        // (A plugin's own name is not an account's: it may begin with a digit, and is 1 to 32 characters.)
+        expect(readList({ plugins: ["tokens:0-plugin", `tokens:${"p".repeat(32)}`, `tokens:${"p".repeat(33)}`] }).plugins).toEqual([
+            { service: "tokens", plugin: "0-plugin" },
+            { service: "tokens", plugin: "p".repeat(32) },
+        ]);
+    });
+});

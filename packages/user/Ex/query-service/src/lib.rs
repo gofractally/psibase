@@ -163,6 +163,7 @@ mod service {
             quote: t.quote,
             px: px(t.px.into()),
             time: t.time,
+            cover: false,
         }
     }
 
@@ -238,8 +239,10 @@ mod service {
             Side::Sell
         }
     }
+    /// The kind as placed, whatever the row keeps for a margin order
+    /// (the model's `placed_kind`).
     fn kind_of(wire: u8) -> OrderKind {
-        match wire {
+        match ex::margin::placed_kind(wire).0 {
             0 => OrderKind::Standard,
             1 => OrderKind::PostOnly,
             _ => OrderKind::Lend,
@@ -297,6 +300,97 @@ mod service {
         min_take: u64,
         /// STAGE 2: false.
         margin_open: bool,
+        /// The parts open (rule 20), and the parts this build has.
+        open: u32,
+        built: u32,
+        /// The figures a new market starts with (rule 21, market 0).
+        defaults: Params,
+    }
+
+    /// A market's figures (`MarginParams`), every one by its name.
+    #[derive(SimpleObject)]
+    struct Params {
+        speed_ppm: u32,
+        slow_window: u32,
+        exit_rate_ppm: u32,
+        exit_day: u32,
+        exit_gap_cap: u32,
+        exit_generations_max: u32,
+        surcharge_cap_ppm: u32,
+        deviation_floor_ppm: u32,
+        open_margin_ppm: u32,
+        maint_margin_ppm: u32,
+        penalty_ppm: u32,
+        debt_limit_ppm: u32,
+        step_cap_ppm: u32,
+        steps_max: u32,
+        min_borrow: u32,
+        rate_period: u32,
+        rate_gain_ppm: u32,
+        rate_max_step_ppm: u32,
+        rate_target_ppm: u32,
+        rate_floor_ppm: u32,
+        rate_ceiling_ppm: u32,
+        rate_initial_ppm: u32,
+        rate_catchup_max: u32,
+        cover_min: u32,
+        chase_window: u32,
+    }
+
+    fn params_of(p: &ex::MarginParams) -> Params {
+        Params {
+            speed_ppm: p.speedPpm,
+            slow_window: p.slowWindow,
+            exit_rate_ppm: p.exitRatePpm,
+            exit_day: p.exitDay,
+            exit_gap_cap: p.exitGapCap,
+            exit_generations_max: p.exitGenerationsMax,
+            surcharge_cap_ppm: p.surchargeCapPpm,
+            deviation_floor_ppm: p.deviationFloorPpm,
+            open_margin_ppm: p.openMarginPpm,
+            maint_margin_ppm: p.maintMarginPpm,
+            penalty_ppm: p.penaltyPpm,
+            debt_limit_ppm: p.debtLimitPpm,
+            step_cap_ppm: p.stepCapPpm,
+            steps_max: p.stepsMax,
+            min_borrow: p.minBorrow,
+            rate_period: p.ratePeriod,
+            rate_gain_ppm: p.rateGainPpm,
+            rate_max_step_ppm: p.rateMaxStepPpm,
+            rate_target_ppm: p.rateTargetPpm,
+            rate_floor_ppm: p.rateFloorPpm,
+            rate_ceiling_ppm: p.rateCeilingPpm,
+            rate_initial_ppm: p.rateInitialPpm,
+            rate_catchup_max: p.rateCatchupMax,
+            cover_min: p.coverMin,
+            chase_window: p.chaseWindow,
+        }
+    }
+
+    /// A market's clock as its last clock step left it (the row), and what
+    /// follows from it: one deviation, and the two limits of the pool as it
+    /// stands (0 and 0 while the protections are closed). The numbers that
+    /// have a sign or more than 64 bits are decimal digits.
+    #[derive(SimpleObject)]
+    struct Clock {
+        time: u32,
+        slow: String,
+        variance: String,
+        sample: String,
+        sum: String,
+        deviation: u64,
+        /// The pool's base reserve at which a sell's pool leg stops.
+        sell_limit: u64,
+        /// The pool's quote reserve at which a buy's pool leg stops.
+        buy_limit: u64,
+    }
+
+    /// A market's surcharge pots: what pool legs away from the average
+    /// paid above the market's fee. Counted in a share's worth.
+    #[derive(SimpleObject)]
+    struct Pot {
+        base: u64,
+        quote: u64,
     }
 
     #[derive(SimpleObject)]
@@ -313,7 +407,50 @@ mod service {
         per_share_quote: Ratio,
     }
 
+    /// A token's debt row of a market (`ex`'s `DebtRow`, whole, as event
+    /// 11 says it). The five 128-bit figures are decimal digits.
     #[derive(SimpleObject)]
+    struct Debt {
+        token: u32,
+        sd: String,
+        shares: String,
+        rate: String,
+        rate_time: u32,
+        time: u32,
+        earned: String,
+        residual: String,
+        steps: u32,
+    }
+
+    /// What the person owes in one market (`ex`'s `PositionRow`, as event
+    /// 10 says it). `units`: decimal digits.
+    #[derive(SimpleObject)]
+    struct Position {
+        market: u32,
+        token: u32,
+        units: String,
+        step: i32,
+        principal: u64,
+        cost: u64,
+        /// The collateral a unit that a forced cover in part wrote on the
+        /// group the loan is filed with, decimal digits of 256 bits; "0":
+        /// none wrote one (the figure is the ladder's own of `step`).
+        /// PART 3: until it is built no cover is made, and this is "0".
+        ratio: String,
+    }
+
+    /// A no-chase row of a market (part 3). `top`, `low`: decimal digits
+    /// of signed 64 bits.
+    #[derive(SimpleObject)]
+    struct Chase {
+        token: u32,
+        top: String,
+        low: String,
+        since: u32,
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(complex)]
     struct Market {
         id: u32,
         base: u32,
@@ -324,6 +461,9 @@ mod service {
         quote_precision: i32,
         fee_ppm: u32,
         share_token: u32,
+        /// The two names the market's maker gave; empty: none.
+        base_name: String,
+        quote_name: String,
         side_pool_of: Option<u32>,
         pool: Pool,
         /// The newest trade's (quote, base); null: no trade yet.
@@ -336,6 +476,41 @@ mod service {
         best_ask: Option<Price>,
         minimum_at_bid: Option<u64>,
         minimum_at_ask: Option<u64>,
+        /// Each of the three by the market's own key.
+        clock: Option<Clock>,
+        surcharge_pot: Pot,
+        params: Params,
+    }
+
+    #[ComplexObject]
+    impl Market {
+        /// The market's no-chase rows. PART 3: a forced cover writes one;
+        /// until it is built there is none, and nothing is read.
+        async fn chase(&self) -> Vec<Chase> {
+            Vec::new()
+        }
+
+        /// The market's debt rows, the base token's first: one for each
+        /// of its two tokens that has one. Two rows of `ex` read by their
+        /// keys (market, token), and only where this field is asked.
+        async fn debts(&self) -> Vec<Debt> {
+            let rows = DebtTable::with_service(EX);
+            [self.base, self.quote]
+                .iter()
+                .filter_map(|token| rows.get_index_pk().get(&(self.id, *token)))
+                .map(|d| Debt {
+                    token: d.token,
+                    sd: d.sd.to_string(),
+                    shares: d.shares.to_string(),
+                    rate: d.rate.to_string(),
+                    rate_time: d.rate_time,
+                    time: d.time,
+                    earned: d.earned.to_string(),
+                    residual: d.residual.to_string(),
+                    steps: d.steps,
+                })
+                .collect()
+        }
     }
 
     #[derive(SimpleObject)]
@@ -360,6 +535,9 @@ mod service {
         quote: u64,
         px: Px,
         time: u32,
+        /// The row is a forced cover's. PART 3: until it is built no
+        /// cover is made, and every row says false.
+        cover: bool,
     }
     /// What a line of the person's own history is.
     #[derive(Enum, Copy, Clone, Eq, PartialEq)]
@@ -372,6 +550,17 @@ mod service {
         Entered,
         /// The person left the market's pool.
         Exited,
+        /// A margin placing of the person's traded nothing and borrowed.
+        Borrowed,
+        /// The person moved funds into or out of a margin account.
+        Moved,
+    }
+    /// Where a move went.
+    #[derive(Enum, Copy, Clone, Eq, PartialEq)]
+    enum Destination {
+        Margin,
+        Spot,
+        Wallet,
     }
     /// One line of the person's own history: `ex+2`'s row of the account
     /// (`ex_index::person`). `n`: the line's number, from 0, over every
@@ -382,6 +571,15 @@ mod service {
     /// order paid, none: the orders of a `cancelAll`, summed. ENTERED,
     /// EXITED: `base` and `quote` are what was paid into the pool for the
     /// shares, or out of it for them. The tokens are the market's.
+    /// BORROWED: `side` and `order` are the resting order's, `borrowed`
+    /// what it borrowed; `base`, `quote`, `fee` 0. MOVED: `base` or `quote`
+    /// is the atoms moved, under the token moved; `to` says where to.
+    /// `mode`: MARGIN where the action paid from or into the person's
+    /// margin account, or moved funds. `borrowed`, `repaid`: the action's
+    /// transfers that were a loan, and those that paid one back, summed;
+    /// `interest`: the part of `repaid` that was interest; `loanToken`:
+    /// the token those three are atoms of, null: neither borrowed nor paid
+    /// back. (`ex::index::Loan`.)
     #[derive(SimpleObject)]
     struct HistoryLine {
         n: u64,
@@ -397,6 +595,12 @@ mod service {
         px: Px,
         order: Option<u64>,
         seq: u64,
+        mode: Mode,
+        borrowed: u64,
+        repaid: u64,
+        interest: u64,
+        loan_token: Option<u32>,
+        to: Option<Destination>,
     }
     /// A market's records for the index service: handed over by `ex`, and
     /// indexed by `ex+2`. Both are read as of the block the query is
@@ -423,7 +627,10 @@ mod service {
         id: u64,
         market: u32,
         side: Side,
+        /// The kind as placed.
         kind: OrderKind,
+        /// MARGIN: the order pays from and into the owner's margin account.
+        mode: Mode,
         price: Price,
         generation: i32,
         shares: String,
@@ -447,6 +654,10 @@ mod service {
         minimum: u64,
         reach: Option<Price>,
         refused: Option<String>,
+        /// The part of `fee` that is the pool's protection (the
+        /// surcharge: what the trade pays above the market's fee, kept in
+        /// the market's pot), in the token the fee is paid in.
+        surcharge: u64,
         /// The least a market order on this side must hand over, its fee
         /// with it, in atoms of the token it pays with (actions.md rule 9:
         /// the configuration's figure, held to one whole token).
@@ -595,6 +806,24 @@ mod service {
             .get_index_pk()
             .get(&(m.id, ex_index::DAY, today * ex_index::DAY))
             .map(|c| candle_of(&c));
+        // The protections' rows of the market, each by its key.
+        let mut world = Reader::new();
+        let figures = ex::two::params_of(&mut world, m.id);
+        let open = world.config2().open;
+        let pot = ex::two::pot_of(&mut world, m.id);
+        let clock = world.clock(m.id).map(|c| {
+            let limits = ex::two::limits(open, p.k, &c, &figures);
+            Clock {
+                time: c.time,
+                slow: c.slow.to_string(),
+                variance: c.variance.to_string(),
+                sample: c.sample.to_string(),
+                sum: c.sum.to_string(),
+                deviation: ex::two::one_deviation(&c, &figures),
+                sell_limit: limits[0],
+                buy_limit: limits[1],
+            }
+        });
         Market {
             id: m.id,
             base: m.base,
@@ -603,6 +832,8 @@ mod service {
             quote_precision: m.qp as i32,
             fee_ppm: m.fee_ppm,
             share_token: m.share_token,
+            base_name: m.base_name.clone().map_or(String::new(), |n| n.0),
+            quote_name: m.quote_name.clone().map_or(String::new(), |n| n.0),
             side_pool_of: share_of(m.base).or_else(|| share_of(m.quote)),
             pool: Pool {
                 base: p.x,
@@ -611,15 +842,22 @@ mod service {
                 fee_quote: p.fy,
                 shares: p.t,
                 product: p.k.to_string(),
+                // A share's worth: reserve, fee pot and surcharge pot.
                 per_share_base: Ratio {
-                    quote: p.x.saturating_add(p.fx),
+                    quote: p.x.saturating_add(p.fx).saturating_add(pot.base),
                     base: p.t,
                 },
                 per_share_quote: Ratio {
-                    quote: p.y.saturating_add(p.fy),
+                    quote: p.y.saturating_add(p.fy).saturating_add(pot.quote),
                     base: p.t,
                 },
             },
+            clock,
+            surcharge_pot: Pot {
+                base: pot.base,
+                quote: pot.quote,
+            },
+            params: params_of(&figures),
             last: kept.as_ref().map(|k| px(k.last)),
             prev_close,
             day,
@@ -675,6 +913,11 @@ mod service {
             market: o.market,
             side: side_of(o.side),
             kind: kind_of(o.kind),
+            mode: if ex::margin::placed_kind(o.kind).1 {
+                Mode::Margin
+            } else {
+                Mode::Spot
+            },
             price: price(math::Price::from_rank(o.rank)),
             generation: o.g as i32,
             shares: o.s.to_string(),
@@ -729,7 +972,10 @@ mod service {
                 grid_bits: math::GRID_BITS as i32,
                 max_levels: config().max_levels as i32,
                 min_take: config().min_take,
-                margin_open: false,
+                margin_open: Reader::new().config2().open & ex::two::part::MARGIN != 0,
+                open: Reader::new().config2().open,
+                built: ex::two::part::BUILT,
+                defaults: params_of(&Reader::new().config2().defaults),
             }
         }
 
@@ -969,7 +1215,10 @@ mod service {
 
         /// What an order would do now: the action's own rules, funds
         /// apart (nobody's funds are read here). With `atLeast`: a market
-        /// order (`take`); without: `placeLimit`.
+        /// order (`take`); without: `placeLimit`. A margin-mode order is
+        /// quoted as the trade itself, for somebody who has the funds: no
+        /// loan is said (nobody's is known here), and it is refused
+        /// `margin not open` only where margin is not open.
         async fn quote(&self, order: OrderInput, at_least: Option<u64>) -> Quote {
             let o = OrderIn {
                 market: order.market,
@@ -987,12 +1236,23 @@ mod service {
                 refused: Some(text.to_string()),
                 ..Default::default()
             };
-            let mut world = Reader::new();
+            // AT THE TIME OF THE BLOCK THE QUERY ANSWERS AT: the clock step
+            // the order's own action would make first, in memory.
+            let mut world = Reader::at(now());
             let mut act = match Act::new(&mut world, o.market) {
                 Ok(act) => act,
                 Err(e) => return refused(e),
             };
             act.dry = true;
+            if let Err(e) = act.clock_step() {
+                return refused(e);
+            }
+            // (The actions' own order: the clock step, then margin's refusal, then the argument checks.)
+            let margin = if o.mode != 0 {
+                act.margin_checks(o.mode)
+            } else {
+                Ok(())
+            };
             let bp = act.m.bp;
             let back = math::back(buy, o.limit);
             let mut out = Quote {
@@ -1015,13 +1275,15 @@ mod service {
                     }
                 };
             if let Some(at_least) = at_least {
-                let done = rules::take_checks(o.mode, o.side, o.amount, o.limit)
+                let done = margin
+                    .and_then(|_| rules::take_checks(0, o.side, o.amount, o.limit))
                     .and_then(|_| act.take(o.side, o.amount, o.limit, at_least));
                 match done {
                     Ok(t) => {
                         out.base = t.base;
                         out.quote = t.quote;
                         out.fee = t.fee;
+                        out.surcharge = t.surcharge;
                         out.levels = t.levels as i32;
                         out.returned = o.amount - t.base;
                         out.at_most = paid(t.base, t.quote, t.fee, 0, None);
@@ -1029,12 +1291,15 @@ mod service {
                     Err(e) => out.refused = Some(e.to_string()),
                 }
             } else {
-                let done = rules::place_checks(&o).and_then(|_| act.place(&o));
+                let done = margin
+                    .and_then(|_| rules::place_checks(&OrderIn { mode: 0, ..o }))
+                    .and_then(|_| act.place(&o));
                 match done {
                     Ok(p) => {
                         out.base = p.base;
                         out.quote = p.quote;
                         out.fee = p.fee;
+                        out.surcharge = p.surcharge;
                         out.levels = p.levels as i32;
                         out.rests_at = p.rests_at.map(price);
                         out.rests = p.rested;
@@ -1066,12 +1331,16 @@ mod service {
                 whole: false,
                 refused: Some(text.to_string()),
             };
-            let mut world = Reader::new();
+            // At the time of the block the query answers at, as `quote`.
+            let mut world = Reader::at(now());
             let mut act = match Act::new(&mut world, market) {
                 Ok(act) => act,
                 Err(e) => return refused(e, empty),
             };
             act.dry = true;
+            if let Err(e) = act.clock_step() {
+                return refused(e, empty);
+            }
             let before = Ratio {
                 quote: act.p.y,
                 base: act.p.x,
@@ -1286,7 +1555,22 @@ mod service {
         /// are its market's: one row of `ex` read by its key for each
         /// market the lines name. A query reads the index as of the block
         /// it is answered at: a line is here as of its action's own block.
-        async fn history(&self, last: Option<i32>, before: Option<u64>) -> Vec<HistoryLine> {
+        ///
+        /// THE MARGIN PART of a line (`mode`, `borrowed`, `repaid`,
+        /// `interest`, `loanToken`, `to`) is a row of its own in `ex+2`
+        /// under the line's key: read only where one of the six is asked,
+        /// by the same ranges of keys as the lines, and a row counts for
+        /// the line in its slot only where it carries that line's number.
+        async fn history(
+            &self,
+            ctx: &Context<'_>,
+            last: Option<i32>,
+            before: Option<u64>,
+        ) -> Vec<HistoryLine> {
+            let asked = ["mode", "borrowed", "repaid", "interest", "loanToken", "to"]
+                .iter()
+                .any(|name| ctx.look_ahead().field(name).exists());
+            let loans = indexed::<_, ex_index::tables::LoanTable>().get_index_pk();
             let Some(head) = indexed::<_, ex_index::tables::PersonTable>()
                 .get_index_pk()
                 .get(&self.user)
@@ -1302,8 +1586,17 @@ mod service {
                     .range((self.user, run.low)..=(self.user, run.high))
                     .rev()
                     .take(run.rows());
+                // slot -> the margin part kept there.
+                let mut parts = std::collections::BTreeMap::new();
+                if asked {
+                    for part in loans.range((self.user, run.low)..=(self.user, run.high)) {
+                        parts.insert(part.slot, part);
+                    }
+                }
                 for row in rows {
                     let l = row.line;
+                    let n = run.line(row.slot);
+                    let part = parts.get(&row.slot).filter(|p| p.n == n);
                     let (base_token, quote_token) = *tokens.entry(l.market).or_insert_with(|| {
                         markets
                             .get_index_pk()
@@ -1316,6 +1609,8 @@ mod service {
                             ex::index::LINE_TOOK => LineKind::Took,
                             ex::index::LINE_ENTERED => LineKind::Entered,
                             ex::index::LINE_EXITED => LineKind::Exited,
+                            ex::index::LINE_BORROWED => LineKind::Borrowed,
+                            ex::index::LINE_MOVED => LineKind::Moved,
                             _ => LineKind::Paid,
                         },
                         time: l.time,
@@ -1329,16 +1624,66 @@ mod service {
                         px: px(l.px.into()),
                         order: (l.order != 0).then_some(l.order),
                         seq: l.seq,
+                        mode: if part.is_some() {
+                            Mode::Margin
+                        } else {
+                            Mode::Spot
+                        },
+                        borrowed: part.map_or(0, |p| p.borrowed),
+                        repaid: part.map_or(0, |p| p.repaid),
+                        interest: part.map_or(0, |p| p.interest),
+                        loan_token: part.map(|p| p.token).filter(|t| *t != 0),
+                        to: match part.map_or(0, |p| p.to) {
+                            ex::index::TO_MARGIN => Some(Destination::Margin),
+                            ex::index::TO_SPOT => Some(Destination::Spot),
+                            ex::index::TO_WALLET => Some(Destination::Wallet),
+                            _ => None,
+                        },
                     });
                 }
             }
             page
         }
 
-        /// STAGE 2: always empty.
-        async fn margin(&self, market: u32) -> Vec<u64> {
-            let _ = market;
-            Vec::new()
+        /// What the person owes: one row for each market in which they
+        /// owe, by market; no row for a margin account that only holds
+        /// funds. Rows of `ex`'s positions by a range of their OWN key
+        /// (account, market), the account that asks: no index is added
+        /// and no row is read that is not answered. A cursor is the
+        /// market's id.
+        async fn margin(
+            &self,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Result<Connection<String, Position>> {
+            let size = page_size(first);
+            let from = cursor::<u32>(&after)?.map_or(Some(0), |id| id.checked_add(1));
+            let mut rows: Vec<PositionRow> = match from {
+                None => Vec::new(),
+                Some(from) => PositionTable::with_service(EX)
+                    .get_index_pk()
+                    .range((self.user, from)..=(self.user, u32::MAX))
+                    .take(size + 1)
+                    .collect(),
+            };
+            let more = rows.len() > size;
+            rows.truncate(size);
+            let mut connection = Connection::new(after.is_some(), more);
+            connection.edges.extend(rows.iter().map(|p| {
+                Edge::new(
+                    p.market.to_string(),
+                    Position {
+                        market: p.market,
+                        token: p.token,
+                        units: p.units.to_string(),
+                        step: p.step,
+                        principal: p.principal,
+                        cost: p.cost,
+                        ratio: "0".to_string(),
+                    },
+                )
+            }));
+            Ok(connection)
         }
     }
 

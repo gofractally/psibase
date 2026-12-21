@@ -236,6 +236,11 @@ pub fn check_step(
         | Action::ExitPool { market, .. }
         | Action::CancelAll { market }
         | Action::Take { market, .. } => Some(*market),
+        // Margin, part 2: a move steps its market's clock (the debt is up
+        // to the second before it is read).
+        Action::ToMargin { market, .. }
+        | Action::ToSpot { market, .. }
+        | Action::WithdrawMargin { market, .. } => Some(*market),
         Action::PlaceLimit(o) => Some(o.market),
         Action::Cancel { order } | Action::Claim { order } => {
             before.orders.get(order).map(|o| o.market)
@@ -279,7 +284,9 @@ pub fn check_step(
             return fail(format!("I6: market {id}: X*Y is under the kept product"));
         }
     }
-    crate::check2::check_step(before, sender, action, after, out, named)
+    crate::check2::check_step(before, sender, action, after, out, named)?;
+    // The tape: the numbers of the action's rows, and the rings.
+    crate::tape::check_step(before, after, out)
 }
 
 /// THE FIRST HALF OF AN ENTRY IN PROPORTION under stage 2 (rule 4c): the
@@ -451,6 +458,12 @@ fn entered_in_proportion(
         &first
     };
     let (rx, ry) = read.markets[&market].totals();
+    // Margin, part 2: a share's worth counts the interest charged so far.
+    let pool = &read.markets[&market];
+    let (rx, ry) = (
+        rx + read.s2.margin.earned(market, pool.base) as u128,
+        ry + read.s2.margin.earned(market, pool.quote) as u128,
+    );
     let (g, o) = if from_base { (rx, ry) } else { (ry, rx) };
     if amount == 0 || g == 0 {
         return fail(format!(

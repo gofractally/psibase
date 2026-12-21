@@ -131,6 +131,8 @@ pub struct State {
     pub markets: BTreeMap<u32, Market2>,
     /// By (account, market).
     pub exits: BTreeMap<(String, u32), Exit>,
+    /// Margin, part 2: positions, steps and debts (src/margin.rs).
+    pub margin: crate::margin::Book,
 }
 
 impl State {
@@ -141,6 +143,7 @@ impl State {
             defaults: MarginParams::default(),
             markets: BTreeMap::new(),
             exits: BTreeMap::new(),
+            margin: Default::default(),
         }
     }
 
@@ -269,6 +272,10 @@ pub enum Event2 {
     ParamsChanged { market: u32, params: MarginParams },
     /// 17.
     OpenChanged { open: u32, built: u32 },
+    /// 10 and 11: margin, part 2 (src/margin.rs).
+    Margin(crate::margin::MarginEvent),
+    /// 7, 13 and 15: margin, part 3 (src/cover.rs).
+    Cover(crate::cover::CoverEvent),
 }
 
 impl Event2 {
@@ -281,6 +288,8 @@ impl Event2 {
             Event2::ParamsChanged { .. } => 16,
             Event2::SurchargeChanged { .. } => 9,
             Event2::OpenChanged { .. } => 17,
+            Event2::Margin(e) => e.number(),
+            Event2::Cover(e) => e.number(),
         }
     }
     /// Its place in the fixed order of one action.
@@ -291,10 +300,12 @@ impl Event2 {
 
 /// The place of an event number in the FIXED order of one action
 /// (actions-2.md section 5), for the events this build sends:
-/// 0, 16, 8, 12, 1, 9, 2, 4, 3, 14, 5, 6, 17. (9, the surcharge pot, stands
-/// right after 1, the pool it belongs to.)
+/// 0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 3, 15, 10, 14, 5, 6, 17. (9, the surcharge pot,
+/// stands right after 1, the pool it belongs to; 11, a token's debt, after 9; 10, a
+/// position, after 3. Part 3: 7 after 8, the clock it belongs to; 13 after 11, the debt it
+/// paid; 15 right before 10, the position it left.)
 pub fn event_place(number: u8) -> usize {
-    const ORDER: [u8; 13] = [0, 16, 8, 12, 1, 9, 2, 4, 3, 14, 5, 6, 17];
+    const ORDER: [u8; 18] = [0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 3, 15, 10, 14, 5, 6, 17];
     ORDER
         .iter()
         .position(|n| *n == number)
@@ -354,10 +365,22 @@ pub struct More {
     pub pool_legs: Vec<PoolLeg>,
     /// The slices of the exit queue the action ran, in order.
     pub slices: Vec<SliceLeg>,
+    /// Margin, part 2: what a margin `take` or `placeLimit` borrowed and paid back.
+    pub lent: Option<crate::margin::Lent>,
+    /// Margin, part 3 (with its bit open): how many covers the action made (events 13).
+    pub covers: Option<crate::cover::Covers>,
+    /// Each purchase a cover made from the pool: the pool before and after it. (The slow
+    /// average went with each: C2 is worked again with them.)
+    pub cover_legs: Vec<PoolLeg>,
+    /// What the covers put in the fee pots of the market they were made in, base and
+    /// quote: their fees and their charges. (An action makes covers in the one market it
+    /// names.)
+    pub cover_pots: [u64; 2],
+    pub cover_market: u32,
 }
 
 /// What an action notes while it runs.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Scratch {
     pub(crate) stopped: u8,
     /// The surcharge of the take's pool legs (the answer's `surcharge`).
@@ -376,6 +399,16 @@ pub struct Scratch {
     pub(crate) opened: bool,
     /// PLANTED (AverageAfterTrade) only: the average waits for the action's own trade.
     pub(crate) late: Option<(u32, u32)>,
+    /// Margin, part 2.
+    pub(crate) mg: crate::margin::Notes,
+    /// Margin, part 3: events 13 and 15 in the order made; the purchases from the pool;
+    /// what went to the fee pots.
+    pub(crate) covers: Vec<crate::cover::CoverEvent>,
+    pub(crate) cover_legs: Vec<PoolLeg>,
+    pub(crate) cover_pots: [u64; 2],
+    pub(crate) cover_market: u32,
+    /// (For the planted fault `CvAfterAction` only.)
+    pub(crate) covering: bool,
 }
 
 fn part(v: u64, n: u64, t: u64) -> u64 {
@@ -455,6 +488,7 @@ impl Run {
                 self.m.s2.markets.insert(*id, m2);
                 self.x2.params.push(*id);
                 self.x2.clock.push(*id);
+                self.debt_rows(*id);
             }
             (
                 Action::EnterPool { market, .. } | Action::EnterInProportion { market, .. },
@@ -476,7 +510,7 @@ impl Run {
                     self.send(share, Address::issuer(), me, n, Data::new("enter", *market))?;
                 }
             }
-            (Action::Take { mode: 0, .. }, Answer::Take(_)) => {
+            (Action::Take { .. }, Answer::Take(_)) => {
                 self.x2.take = Some(TakeMore {
                     stopped: self.x2.stopped,
                     surcharge: self.x2.surcharge,
@@ -547,10 +581,59 @@ impl Run {
         }
     }
 
-    /// The surcharge's bands for a pool leg of market `mk` that hands the pool base (`base_in`)
-    /// or quote: the fee alone, `fee_ppm`, while the protections are closed. (The stop is
-    /// [`Self::band2`]'s.)
-    pub(crate) fn schedule2(&self, mk: u32, base_in: bool, fee_ppm: u32) -> clock::Schedule {
+    /// Margin, part 3, NO CHASE: the bands a trade of this action pays where it hands the
+    /// pool base (`base_in`) or quote while a cover's row of that token stands. They are
+    /// laid out ONCE, from the pool's reserve as the trade begins (the tested `route_dir`
+    /// takes its schedule once, r4.rs:306-325 through `r4_schedule`). None: no row stands,
+    /// or the pool is at the standing price already.
+    pub(crate) fn chase2(&self, mk: u32, base_in: bool, fee_ppm: u32) -> Option<clock::Schedule> {
+        let d = if base_in { 0 } else { 1 };
+        let standing = self.chase_now(mk, d)?;
+        let m = &self.m.markets[&mk];
+        let reserve = if base_in { m.x } else { m.y };
+        let f = self.f();
+        // PLANTED (ChaseCapOff): a band pays whatever it comes to.
+        let cap = if f.has(Fault::ChaseCapOff) {
+            u64::MAX
+        } else {
+            clock::CHASE_CAP_PPM
+        };
+        let mut chase = clock::chase_schedule(m.k, standing, reserve, (fee_ppm, cap), base_in)?;
+        if f.has(Fault::ChaseBandOffByOne) {
+            // PLANTED: each band begins where the next one should.
+            for i in 1..chase.bands.len() - 1 {
+                chase.bands[i].0 = chase.bands[i + 1].0;
+            }
+        }
+        Some(chase)
+    }
+
+    /// The bands of a pool leg: the surcharge's (part 1), and with no chase bands laid out
+    /// for this trade ([`Self::chase2`]) the greater of the two at every reserve (the tested
+    /// `r4_schedule`, r4.rs:350-352).
+    pub(crate) fn schedule2(
+        &self,
+        mk: u32,
+        base_in: bool,
+        fee_ppm: u32,
+        chase: &Option<clock::Schedule>,
+    ) -> clock::Schedule {
+        let sc = self.surcharge2(mk, base_in, fee_ppm);
+        match chase {
+            None => sc,
+            // PLANTED (ChaseDropsSurcharge): the no chase bands alone.
+            Some(chase) if self.f().has(Fault::ChaseDropsSurcharge) => clock::Schedule {
+                bands: chase.bands.clone(),
+                stop: sc.stop,
+            },
+            Some(chase) => sc.max_with(chase),
+        }
+    }
+
+    /// The surcharge's own bands (part 1) for a pool leg of market `mk` that hands the pool
+    /// base (`base_in`) or quote: the fee alone, `fee_ppm`, while the protections are closed.
+    /// (The stop is [`Self::band2`]'s.)
+    fn surcharge2(&self, mk: u32, base_in: bool, fee_ppm: u32) -> clock::Schedule {
         let (Some(m2), true) = (self.m.s2.markets.get(&mk), self.is_open(bit::BAND)) else {
             return clock::Schedule::flat(fee_ppm);
         };
@@ -661,8 +744,18 @@ impl Run {
         }
         m2.time = now;
         self.x2.clock.push(mk);
-        // C5.
-        self.slice(mk, None)?;
+        // Margin, part 2: interest up to now and the rate's periods, before the slice.
+        // Part 3: a step that interest brought to its line inside the gap is covered at
+        // that moment; then the steps past their line at the new average are covered,
+        // before the slice (C5).
+        self.margin_clock(mk)?;
+        if self.is_open(crate::margin::BIT) {
+            self.covers(mk, crate::cover::CLOCK, &|run: &mut Run| {
+                run.slice(mk, None).map(|_| ())
+            })?;
+        } else {
+            self.slice(mk, None)?;
+        }
         Ok(())
     }
 
@@ -1256,8 +1349,13 @@ impl Run {
         if bits & !s.built != 0 {
             return no("not built");
         }
-        // BAND and QUEUE are never cleared once set.
+        // BAND, QUEUE and MARGIN are never cleared once set.
         if s.open & bit::KEPT & !bits != 0 && !f.has(Fault::KeptBitCleared) {
+            return no("missing part");
+        }
+        // Margin needs the clock's protections (T's margin was tested with them).
+        // PLANTED (MgOpensWithoutBand): it opens alone.
+        if bits & bit::MARGIN != 0 && bits & bit::BAND == 0 && !f.has(Fault::MgOpensWithoutBand) {
             return no("missing part");
         }
         self.m.s2.open = bits;
@@ -1403,6 +1501,39 @@ impl Run {
             }
             events.push(e);
         }
+        // 11 (margin, part 2); 13 and 15 (part 3) in the order made; then 10, for each
+        // covered account in the order of its first 15, then for the sender.
+        let mut accounts: Vec<String> = vec![];
+        for e in &self.x2.covers {
+            if let crate::cover::CoverEvent::Covered { account, .. } = e {
+                if !accounts.contains(account) {
+                    accounts.push(account.clone());
+                }
+            }
+        }
+        if !accounts.contains(&self.sender) {
+            accounts.push(self.sender.clone());
+        }
+        let (debts, positions) = crate::margin::events(before, &self.m, &accounts);
+        // 7 (part 3, no chase): each chase row a cover of this action wrote, whole.
+        for ((market, token), row) in &self.m.s2.margin.chases {
+            // PLANTED (ChaseEventNotSent): it is not said.
+            if before.s2.margin.chases.get(&(*market, *token)) != Some(row)
+                && !f.has(Fault::ChaseEventNotSent)
+            {
+                events.push(Event2::Cover(crate::cover::CoverEvent::ChaseChanged {
+                    market: *market,
+                    token: *token,
+                    top: row.top,
+                    low: row.low,
+                    since: row.since,
+                }));
+            }
+        }
+        events.extend(debts.into_iter().map(Event2::Margin));
+        events.extend(self.x2.covers.iter().cloned().map(Event2::Cover));
+        events.extend(positions.into_iter().map(Event2::Margin));
+        let covers = self.x2.covers.iter().filter(|e| e.number() == 13).count() as u32;
         // 14.
         let mut keys: Vec<&(String, u32)> = was
             .exits
@@ -1456,6 +1587,13 @@ impl Run {
             take: self.x2.take,
             pool_legs: std::mem::take(&mut self.x2.pool_legs),
             slices: std::mem::take(&mut self.x2.slices),
+            lent: self.x2.mg.mode.map(|_| self.x2.mg.lent),
+            covers: self
+                .is_open(crate::margin::BIT)
+                .then_some(crate::cover::Covers { covers }),
+            cover_legs: std::mem::take(&mut self.x2.cover_legs),
+            cover_pots: self.x2.cover_pots,
+            cover_market: self.x2.cover_market,
         }
     }
 }

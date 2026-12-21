@@ -10,11 +10,12 @@
 //! taken (`bids`, `btcBids`), answered to that account signed in to this
 //! app and to nobody else.
 //!
-//! Every field is read from the service's own tables, which only the
-//! service's actions change, each with a UI event that says the new
+//! Every field but one is read from the service's own tables, which only
+//! the service's actions change, each with a UI event that says the new
 //! values (`psi_core::ui::PsiUi`). No field depends on the time: which
 //! closing or day is "now" is the asker's to work out from the calendar
-//! in `config`.
+//! in `config`. THE ONE: `lands` asks the token service where psi's
+//! payment to an account would come to rest; no event of psi says it.
 //!
 //! EVERY ANSWER IS BOUNDED: a range of closings is at most
 //! [`MAX_CLOSINGS`] (seven pools each), a range of days at most
@@ -249,6 +250,27 @@ mod service {
                         .map_or(0, |row| row.precision),
                 },
             })
+        }
+
+        /// Whether what psi pays `account` (a redeemed bond's psi, a day's
+        /// psi) would LAND IN ITS OWN BALANCE now; false: it would be held
+        /// for it at psi, as `redeem`, `redeemBonds` and `claimDay` then
+        /// do. False too before psi is started.
+        ///
+        /// NOT THIS SERVICE'S STATE: it is the token service's rule for a
+        /// deposit by another account (its `canReceive`, which anyone may
+        /// ask), as the account set it in its wallet. No event of psi says
+        /// it changed: it is asked when a payment is about to be made and
+        /// is kept by nobody.
+        fn lands(&self, account: AccountNumber) -> bool {
+            use psibase::services::tokens::{Address, Wrapper as Tokens, RECEIVE_LANDS};
+            tables::ConfigTable::with_service(PSI)
+                .get_index_pk()
+                .get(&())
+                .is_some_and(|c| {
+                    Tokens::call().canReceive(c.token, Address::own(PSI), Address::own(account))
+                        == RECEIVE_LANDS
+                })
         }
 
         /// The service's totals. Changed by every action that pays in or

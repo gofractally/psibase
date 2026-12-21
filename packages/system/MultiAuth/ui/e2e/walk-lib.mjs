@@ -22,7 +22,7 @@ import path from "node:path";
 import { softPasskeys } from "../../../../user/Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../../user/Supervisor/ui/e2e/first-contact.mjs";
 import { HOST, ONLY_THIS_MACHINE, PROXY, ROOT, RUN, handOff, keeper, originOf, pushAsProducer } from "./chain-lib.mjs";
-import { T, atRest, check, press, type, words } from "./press.mjs";
+import { T, atRest, check, menuDrawnForGood, press, type, words } from "./press.mjs";
 
 export const ENGINE = process.env.ENGINE === "webkit" ? "webkit" : "chromium";
 export const HOME = originOf("home");
@@ -356,11 +356,16 @@ export const signUp = async (p, name) => {
 };
 
 // ------------------------------------------------------------------ Home's account menu
-/** Home's account menu, open: the account's button in the bar, pressed where it is drawn. */
+/**
+ * Home's account menu, open AND DRAWN FOR GOOD (./press.mjs `menuDrawnForGood`: Home draws its rows again whenever
+ * what they say changes): the account's button in the bar, pressed where it is drawn. A row of it is looked for
+ * after this, never before.
+ */
 export const accountMenu = async (p) => {
     const { page } = p;
     if (!(await page.locator("#panel-me.open").count())) await press(p, page, page, "#me", "Home's bar: the account's button");
     await page.waitForSelector("#panel-me.open", { timeout: T });
+    await menuDrawnForGood(page, "#panel-me.open", "Home's account menu");
     return page.locator("#panel-me.open");
 };
 /** A page of an app that Home's account menu opens in the dock: its frame, once Home says that app is in front. */

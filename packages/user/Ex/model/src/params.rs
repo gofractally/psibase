@@ -23,10 +23,11 @@ pub mod bit {
     pub const REST: u32 = 512;
     pub const ALL: u32 = 1023;
     /// Never cleared once set.
-    pub const KEPT: u32 = BAND | QUEUE;
-    /// What THIS build of the model contains: 2b (the clock and the band)
-    /// and 2f (the gradual pool exit). Every other bit is `not built`.
-    pub const BUILT: u32 = BAND | QUEUE;
+    pub const KEPT: u32 = BAND | QUEUE | MARGIN;
+    /// What THIS build of the model contains: 2b (the clock and the band),
+    /// 2f (the gradual pool exit) and margin part 2 (positions, interest, the
+    /// rate: src/margin.rs). Every other bit is `not built`.
+    pub const BUILT: u32 = BAND | QUEUE | MARGIN;
 }
 
 pub const PPM: u64 = 1_000_000;
@@ -46,6 +47,10 @@ pub struct MarginParams {
     pub surcharge_cap_ppm: u32,
     /// The least one deviation is, in millionths of the price (the tested `vol_floor_ppm`).
     pub deviation_floor_ppm: u32,
+    /// Margin, part 2: the fields it appends (src/margin.rs), after part 1's.
+    pub pos: crate::margin::PositionParams,
+    /// Margin, part 3: the fields it appends (src/cover.rs), after part 2's.
+    pub cover: crate::cover::CoverParams,
 }
 
 impl Default for MarginParams {
@@ -62,6 +67,8 @@ impl Default for MarginParams {
             exit_generations_max: 8,
             surcharge_cap_ppm: 30_000,
             deviation_floor_ppm: 2_500,
+            pos: crate::margin::PositionParams::default(),
+            cover: crate::cover::CoverParams::default(),
         }
     }
 }
@@ -71,8 +78,8 @@ pub type Field = (&'static str, u64);
 
 impl MarginParams {
     /// Every field in the schema's order.
-    pub fn fields(&self) -> [Field; 8] {
-        [
+    pub fn fields(&self) -> Vec<Field> {
+        let mut all = vec![
             ("speedPpm", self.speed_ppm as u64),
             ("slowWindow", self.slow_window as u64),
             ("exitRatePpm", self.exit_rate_ppm as u64),
@@ -81,7 +88,10 @@ impl MarginParams {
             ("exitGenerationsMax", self.exit_generations_max as u64),
             ("surchargeCapPpm", self.surcharge_cap_ppm as u64),
             ("deviationFloorPpm", self.deviation_floor_ppm as u64),
-        ]
+        ];
+        all.extend(self.pos.fields());
+        all.extend(self.cover.fields());
+        all
     }
 
     /// Sets one field by its schema name. False: no such field, or the
@@ -99,7 +109,7 @@ impl MarginParams {
             "exitGenerationsMax" => &mut self.exit_generations_max,
             "surchargeCapPpm" => &mut self.surcharge_cap_ppm,
             "deviationFloorPpm" => &mut self.deviation_floor_ppm,
-            _ => return false,
+            other => return self.pos.set(other, n) || self.cover.set(other, n),
         };
         *slot = n;
         true
@@ -114,5 +124,7 @@ impl MarginParams {
             && p.exit_rate_ppm <= million
             && (1..=32).contains(&p.exit_generations_max)
             && p.surcharge_cap_ppm <= million / 2
+            && p.pos.valid()
+            && p.cover.valid()
     }
 }
