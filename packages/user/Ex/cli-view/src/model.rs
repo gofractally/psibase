@@ -21,6 +21,11 @@ pub const UPDATED: &str = "Exchange was updated: open it again.";
 pub const NOT_LIVE: &str = "Not live";
 /// The history could not be read just now: the page's words for it (components/account.tsx).
 pub const NOT_AVAILABLE: &str = "Not available";
+/// THE PERSON'S BALANCES COULD NOT BE READ (the wallet could not say what the exchange holds for them): the
+/// page's words for it (ui/src/view.ts, `NO_BALANCES`). Said wherever one of them would be shown, once, and
+/// what a press that rests on them is refused with. What failed the read is no word of a person's: it stands
+/// under these as the screen's one dim line ([`detail`]).
+pub const NO_BALANCES: &str = "Balances not available";
 pub const TABS: [&str; 4] = ["Markets", "Orders", "Balances", "History"];
 pub const BOOK_ROWS: usize = 8;
 
@@ -446,6 +451,9 @@ pub struct Quoted {
     /// The least a market order on this side hands over, atoms of the token it pays with.
     pub least_take: u64,
     pub refused: Option<String>,
+    /// THE READING COULD NOT BE HAD (the page's `Quote.unread`): what failed it, as it came. Every figure is
+    /// nought then and none is shown; Enter sends nothing and says [`NO_BALANCES`].
+    pub unread: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -455,6 +463,8 @@ pub struct Entered {
     pub returned: (u64, u64),
     pub fee: u64,
     pub refused: Option<String>,
+    /// The reading could not be had: what failed it, as it came (as a [`Quoted`]'s).
+    pub unread: Option<String>,
 }
 
 /// The live queries there are.
@@ -684,6 +694,10 @@ pub struct Model {
     /// The terminal's width in cells (0: not said). A list wider than it lets its lesser columns give way
     /// ([`table`]).
     pub cols: u16,
+    /// ENTER WAS PRESSED ON A FORM WHOSE READING HAD NOT COME (what the order, or the entry, would do): the
+    /// press waits for it, as the page's does, and when it is held the order goes or is refused in words
+    /// ([`Model::due`]). Nothing is sent without the reading. Any key withdraws the press.
+    pub waiting: bool,
 }
 
 /// An answer's data. A FIELD THAT FAILED is null in it and its words are in `$failed`: what the other
@@ -848,6 +862,16 @@ impl Model {
     /// The market shown, once its answer came.
     fn shown(&self) -> Option<&OpenMarket> {
         self.market.as_ref().filter(|m| Some(m.row.id) == self.open)
+    }
+
+    /// THE PERSON'S BALANCES COULD NOT BE READ: what failed the read, as it came. None: they were read, or
+    /// their answer is still out, or nobody is signed in. (The query that says them is open on every screen.)
+    fn balances_unread(&self) -> Option<&str> {
+        self.unread
+            .iter()
+            .find(|(screen, _)| *screen == Screen::Balances)
+            .filter(|_| self.user != 0)
+            .map(|(_, why)| why.as_str())
     }
 
     fn spot(&self, token: u32) -> u64 {
@@ -1156,31 +1180,65 @@ impl Model {
                     self.order.quoted = None;
                 }
             }),
+            // (A READING THAT FAILED is held as one that could not be had, never as none: a press with no
+            // reading held waits for it, and this one has come.)
             Slot::Quote => data!(quote, item, failed).map(|d| {
-                self.order.quoted = d.quote.map(|q| Quoted {
-                    base: q.base,
-                    quote: q.quote,
-                    fee: q.fee,
-                    rests_at: q.rests_at.map(|p| (p.m, p.x)),
-                    rests: q.rests,
-                    returned: q.returned,
-                    minimum: q.minimum,
-                    least_take: q.least_take,
-                    refused: q.refused,
+                let unread = failed.take().map(|why| Quoted {
+                    unread: Some(why),
+                    ..Quoted::default()
                 });
+                self.order.quoted = d
+                    .quote
+                    .map(|q| Quoted {
+                        base: q.base,
+                        quote: q.quote,
+                        fee: q.fee,
+                        rests_at: q.rests_at.map(|p| (p.m, p.x)),
+                        rests: q.rests,
+                        returned: q.returned,
+                        minimum: q.minimum,
+                        least_take: q.least_take,
+                        refused: q.refused,
+                        unread: None,
+                    })
+                    .or(unread);
             }),
             Slot::Entry => data!(entry, item, failed).map(|d| {
-                self.pool.entered = d.pool_entry.map(|e| Entered {
-                    shares: e.shares,
-                    paid_in: (e.paid_in.base, e.paid_in.quote),
-                    returned: (e.returned.base, e.returned.quote),
-                    fee: e.fee,
-                    refused: e.refused,
+                let unread = failed.take().map(|why| Entered {
+                    unread: Some(why),
+                    ..Entered::default()
                 });
+                self.pool.entered = d
+                    .pool_entry
+                    .map(|e| Entered {
+                        shares: e.shares,
+                        paid_in: (e.paid_in.base, e.paid_in.quote),
+                        returned: (e.returned.base, e.returned.quote),
+                        fee: e.fee,
+                        refused: e.refused,
+                        unread: None,
+                    })
+                    .or(unread);
             }),
         };
         if let Err(why) = read {
             self.say(Err(why));
+        }
+        // (What a press was refused with for rows that could not be read does not stand on once they are.)
+        let unread = self.balances_unread().is_some()
+            || self
+                .order
+                .quoted
+                .as_ref()
+                .is_some_and(|q| q.unread.is_some())
+            || self
+                .pool
+                .entered
+                .as_ref()
+                .is_some_and(|e| e.unread.is_some());
+        if !unread && self.message == NO_BALANCES {
+            self.message.clear();
+            self.failed = false;
         }
     }
 
@@ -1229,6 +1287,13 @@ impl Model {
     }
 
     fn go(&mut self, screen: Screen) {
+        // (The market's query is open on its own screens alone: its mark does not stand on once they are left.)
+        if !matches!(
+            screen,
+            Screen::Market | Screen::Order | Screen::Pool | Screen::Margin
+        ) {
+            self.not_live.retain(|slot| *slot != Slot::Market);
+        }
         self.screen = screen;
         self.chosen = 0;
         self.message.clear();
@@ -1257,6 +1322,7 @@ impl Model {
         if self.sending {
             return Vec::new();
         }
+        self.waiting = false;
         // "CANCEL ALL" IS ASKED FIRST: Enter sends it; any other key keeps the orders and does nothing else.
         if let Some(market) = self.asking_all.take() {
             if key != "Enter" {
@@ -1455,6 +1521,25 @@ impl Model {
         Vec::new()
     }
 
+    /// THE PRESS THAT WAITED FOR ITS FORM'S READING, once that is held: what Enter does with it (the order or
+    /// the entry is sent, or refused in words). Asked with every answer; nothing: no press waits, or the
+    /// reading has not come.
+    pub fn due(&mut self) -> Vec<Ask> {
+        let held = match self.screen {
+            Screen::Order => self.order.quoted.is_some(),
+            Screen::Pool => self.pool.entered.is_some(),
+            _ => false,
+        };
+        if !(self.waiting && held) {
+            return Vec::new();
+        }
+        self.waiting = false;
+        match self.screen {
+            Screen::Order => self.send_order(),
+            _ => self.send_pool(),
+        }
+    }
+
     fn ask(&mut self, ask: Ask) -> Vec<Ask> {
         if self.user == 0 {
             self.say(Err("Sign in".into()));
@@ -1466,7 +1551,9 @@ impl Model {
         vec![ask]
     }
 
-    /// The order form is sent: only what the plugin's preview does not refuse.
+    /// The order form is sent: only what the plugin's preview does not refuse. NOTHING IS SENT WITHOUT THE
+    /// PREVIEW: where it could not be had the press is refused in words, and where it has not come yet the
+    /// press waits for it ([`Model::due`]).
     fn send_order(&mut self) -> Vec<Ask> {
         let Some(m) = self.shown() else {
             return Vec::new();
@@ -1486,7 +1573,12 @@ impl Model {
                 .to_string(),
             ),
             (_, Some(q)) => refused_words(self, m, q),
-            _ => None,
+            (Some(_), None) => {
+                self.waiting = true;
+                self.message.clear();
+                self.failed = false;
+                return Vec::new();
+            }
         };
         if let Some(why) = refused {
             self.say(Err(why));
@@ -1538,6 +1630,9 @@ impl Model {
             match &f.entered {
                 _ if base == 0 && quote == 0 => self.say(Err("Enter an amount".into())),
                 Some(Entered {
+                    unread: Some(_), ..
+                }) => self.say(Err(NO_BALANCES.into())),
+                Some(Entered {
                     refused: Some(why), ..
                 }) => self.say(Err(words(why))),
                 // (At least the shares the preview says: less is refused, never taken.)
@@ -1549,12 +1644,20 @@ impl Model {
                         at_least: e.shares,
                     })
                 }
-                None => {}
+                // (NEVER SILENCE: the press waits for the reading, as an order's does.)
+                None => {
+                    self.waiting = true;
+                    self.message.clear();
+                    self.failed = false;
+                }
             }
         } else if f.leaving {
             let shares = atoms(&f.shares, 0);
             if shares == 0 {
                 self.say(Err("Enter an amount".into()));
+            } else if self.balances_unread().is_some() {
+                // (Shares that could not be read are not "more than your shares".)
+                self.say(Err(NO_BALANCES.into()));
             } else if shares > self.spot(share) {
                 self.say(Err("More than your shares".into()));
             } else {
@@ -1756,6 +1859,26 @@ fn field(label: &str, text: &str, unit: &str, front: bool) -> String {
         text,
         if front { "_" } else { "" }
     )
+}
+
+/// THE PERSON'S BALANCES COULD NOT BE READ, said where one of them would be shown: in a person's words, and
+/// under them what failed the read, as it came.
+fn unread_lines(why: &str, out: &mut Vec<String>) {
+    out.push(format!("  {NO_BALANCES}"));
+    if !why.is_empty() {
+        out.push(format!("  {why}"));
+    }
+}
+
+/// THE ONE LINE OF `lines` (the screen's, [`lines`]) THAT IS A DETAIL: what failed the read of the person's
+/// balances, in the words of whoever failed it (the wallet, the node). It is no word of a person's, and the
+/// terminal has no place to fold it away: it is drawn dim, under the line that says it in a person's words.
+/// None: the screen has none.
+pub fn detail(model: &Model, lines: &[String]) -> Option<usize> {
+    let why = model.balances_unread().filter(|why| !why.is_empty())?;
+    let said = format!("  {NO_BALANCES}");
+    let under = lines.iter().position(|line| *line == said)? + 1;
+    (lines.get(under) == Some(&format!("  {why}"))).then_some(under)
 }
 
 /// The screen, as lines of text.
@@ -2142,10 +2265,18 @@ pub fn lines(model: &Model) -> Vec<String> {
                     ""
                 }
             ));
+        } else if *screen == Screen::Balances {
+            unread_lines(why, &mut out);
         } else {
             out.push(format!("  {why}"));
         }
     }
+    // (Enter waits for the form's reading: the sign of an answer that is still out.)
+    if model.waiting {
+        out.push(String::new());
+        out.push("  …".into());
+    }
+    // (Where there is a message it is the screen's last line: the terminal draws it as one.)
     if !model.message.is_empty() {
         out.push(String::new());
         out.push(format!("  {}", model.message));
@@ -2253,7 +2384,11 @@ fn margin_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     }
     // (Another market's account, still held from before, is not this market's.)
     let Some(p) = model.position.as_ref().filter(|p| p.market == m.row.id) else {
-        out.push("  …".into());
+        // (An account that could not be read is said so: never nothing, and never an empty one.)
+        match model.balances_unread() {
+            Some(why) => unread_lines(why, out),
+            None => out.push("  …".into()),
+        }
         return;
     };
     let said = |atoms: u64, token: &Token| {
@@ -2315,6 +2450,10 @@ fn margin_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
 /// grid position, in base); a market order's least, which is of what it hands over with its fee, in the
 /// token it pays with (a sell: base; a buy: quote).
 fn refused_words(model: &Model, m: &OpenMarket, q: &Quoted) -> Option<String> {
+    // (A reading that could not be had says nothing of the order: the words for what could not be read.)
+    if q.unread.is_some() {
+        return Some(NO_BALANCES.to_string());
+    }
     let why = q.refused.as_deref()?;
     let (f, px) = (&model.order, Px::of(&m.row));
     Some(match (why, f.market, f.sell) {
@@ -2370,12 +2509,17 @@ fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     } else {
         model.spot(m.row.quote.id)
     };
-    let have = match (model.user == 0, f.sell) {
+    // (A balance that could not be read is no figure: said so under it, once, and not again by the reading.)
+    let unread = model.balances_unread();
+    let have = match (model.user == 0 || unread.is_some(), f.sell) {
         (true, _) => "—".to_string(),
         (_, true) => format!("{} {base}", amount(have, px.bp, px.bp)),
         (_, false) => format!("{} {quote}", amount(have, px.qp, px.qp)),
     };
     out.push(format!("  {:<12} {have}", "Available"));
+    if let Some(why) = unread {
+        unread_lines(why, out);
+    }
     if let Some(p) = f.parsed.as_ref().filter(|_| !f.market) {
         out.push(format!("  {:<12} {}", "Rests at", p.shown));
     }
@@ -2387,7 +2531,7 @@ fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
             out.push(format!("  {:<12} {says} {}", "", limit.unwrap_or_default()));
         }
     }
-    if let Some(q) = &f.quoted {
+    if let Some(q) = f.quoted.as_ref().filter(|q| q.unread.is_none()) {
         // What trades now, and what the part that waits would trade for at its price
         // (the page's sum: a buy pays it rounded up and the fee, a sell gets it rounded down).
         let waits = q.rests_at.map_or(0, |p| at_price(q.rests, p, !f.sell));
@@ -2459,15 +2603,19 @@ fn pool_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
         amount(m.row.pool.1 + m.fees.1, px.qp, px.qp)
     ));
     let mine = model.spot(m.row.share_token);
+    let unread = model.balances_unread();
     out.push(format!(
         "  {:<12} {}",
         "Your shares",
-        if model.user == 0 {
+        if model.user == 0 || unread.is_some() {
             "—".to_string()
         } else {
             grouped(&mine.to_string())
         }
     ));
+    if let Some(why) = unread {
+        unread_lines(why, out);
+    }
     if mine > 0 && m.shares > 0 {
         let part = |all: u64| ((all as u128) * (mine as u128) / (m.shares as u128)) as u64;
         out.push(format!(
@@ -2482,7 +2630,7 @@ fn pool_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
         out.push("  Enter pool".into());
         out.push(field("Amount", &f.base, &base, f.field == 0));
         out.push(field("Amount", &f.quote, &quote, f.field == 1));
-        if let Some(e) = &f.entered {
+        if let Some(e) = f.entered.as_ref().filter(|e| e.unread.is_none()) {
             out.push(format!(
                 "  {:<12} {}",
                 "Shares",

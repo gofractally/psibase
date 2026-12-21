@@ -74,6 +74,9 @@ impl Open {
             for (slot, _, id) in self.watches.clone() {
                 for item in self.host.watched(id) {
                     self.model.item(slot, Ok(item));
+                    // (As the terminal's module does with every answer: a press that waited for it goes now.)
+                    let asks = self.model.due();
+                    self.run(asks);
                     moved = true;
                 }
             }
@@ -3300,7 +3303,27 @@ fn margin_markets(user: &str) -> Open {
 /// A chain with margin open and two markets by carol, each with short names: 1, BTC/USD (10,000 BTC against
 /// 2,000,000.00 USD), and 2, XBT/EUR (the same base against token 3).
 fn margin_host() -> Host {
-    let mut host = Host::start();
+    margin_host_on(ledger())
+}
+
+/// The same chain, on which `who` has what alice has (anybody but the ledger's three is issued it).
+fn margin_host_of(who: &str) -> Host {
+    let mut ledger = ledger();
+    if !["alice", "bob", "carol"].contains(&who) {
+        for id in [BASE, QUOTE, OTHER] {
+            ledger
+                .issue(&Address::spot(who), id, 1_000_000_000, terms::SPOT)
+                .unwrap();
+            ledger
+                .issue(&Address::wallet(who), id, 500_000_000, terms::OWN)
+                .unwrap();
+        }
+    }
+    margin_host_on(ledger)
+}
+
+fn margin_host_on(ledger: Ledger) -> Host {
+    let mut host = Host::on(ledger);
     host.act(
         "ex",
         Action::Two(ex_model::stage2::Action2::SetOpen { bits: 35 }),
@@ -3623,17 +3646,367 @@ fn a_margin_level_is_said_in_times_cut_to_two_places() {
 }
 
 /// AN ACCOUNT THE WALLET HAS NOT SAID (it cannot read what the exchange holds) is not shown as an empty one:
-/// nothing is said of it, under the mark of a picture that is not live. When the wallet can say it, it is
-/// shown, with no key pressed.
+/// the screen says that the balances could not be read, under the mark of a picture that is not live. When
+/// the wallet can say it, it is shown, with no key pressed.
 #[test]
 fn a_margin_account_the_wallet_has_not_said_is_not_shown_as_an_empty_one() {
     let mut host = margin_host();
     host.wallet.fail_held = Some("the wallet could not read what the exchange holds".into());
     let mut open = Open::over(host, "alice");
     open.keys("Enter m");
-    assert_eq!(account(&open), ["…"], "{}", open.text());
+    assert_eq!(
+        account(&open),
+        [
+            model::NO_BALANCES,
+            "the wallet could not read what the exchange holds"
+        ],
+        "{}",
+        open.text()
+    );
     assert_eq!(lines(&open.model)[1], "Not live   r   Refresh");
     open.host.wallet.fail_held = None;
     open.block();
     assert_eq!(account(&open), ["Nothing borrowed", "Collateral —"]);
+}
+
+// ------------------------------------------------- rows the wallet could not say (issue 3015)
+
+/// What the played wallet fails the read of the person's rows with: no word of a person's.
+const UNREAD: &str = "the node could not be asked for what ex holds";
+/// A name the coding of names does not hold: the account's number is a hash of it.
+const HASHED: &str = "tkbznonku";
+
+/// `who`'s view over [`margin_host_of`]'s chain, where the wallet cannot say what the exchange holds for them.
+fn unread_view(who: &str) -> Open {
+    let mut host = margin_host_of(who);
+    host.wallet.fail_held = Some(UNREAD.into());
+    Open::over(host, who)
+}
+
+/// The first line that says `with`, as its cells; the two lines under it; and the line the terminal draws
+/// dim (the model's `detail`; none: "").
+fn noted(open: &Open, with: &str) -> [String; 4] {
+    let shown = lines(&open.model);
+    let at = shown
+        .iter()
+        .position(|l| l.contains(with))
+        .unwrap_or_else(|| panic!("no line says {with:?}:\n{}", open.text()));
+    let line = |at: usize| shown.get(at).cloned().unwrap_or_default();
+    let dim = model::detail(&open.model, &shown).map(line);
+    [
+        cells(&shown[at]).join(" "),
+        line(at + 1),
+        line(at + 2),
+        dim.unwrap_or_default(),
+    ]
+}
+
+/// How often the screen says that the balances could not be read.
+fn says_unread(open: &Open) -> usize {
+    lines(&open.model)
+        .iter()
+        .filter(|l| l.contains(model::NO_BALANCES))
+        .count()
+}
+
+/// WHERE THE WALLET COULD NOT SAY THE PERSON'S ROWS, EVERY PLACE THAT WOULD SHOW A BALANCE OF THEIRS SAYS SO:
+/// in a person's words, once, with what failed the read under it as the one dim line of the screen. Never
+/// nothing, and never a figure: not an empty margin account, not "Available 0", not "Your shares 0". When the
+/// wallet says the rows, the screen is what a view that never met the failure shows, with no key pressed.
+fn where_the_rows_could_not_be_read_the_account_says_so(who: &str) {
+    let mut open = unread_view(who);
+    let said = |under: &str| -> [String; 4] {
+        [
+            under.to_string(),
+            format!("  {}", model::NO_BALANCES),
+            format!("  {UNREAD}"),
+            format!("  {UNREAD}"),
+        ]
+    };
+    // THE MARGIN ACCOUNT.
+    open.keys("Enter m");
+    assert_eq!(
+        noted(&open, "   Margin"),
+        said("BTC/USD Margin"),
+        "{who}:\n{}",
+        open.text()
+    );
+    // THE ORDER FORM: what she could sell, and what she could pay with.
+    open.keys("Esc s");
+    assert_eq!(
+        noted(&open, "Available"),
+        said("Available —"),
+        "{who}:\n{}",
+        open.text()
+    );
+    // THE POOL: her shares.
+    open.keys("Esc p");
+    assert_eq!(
+        noted(&open, "Your shares"),
+        said("Your shares —"),
+        "{who}:\n{}",
+        open.text()
+    );
+    // THE BALANCES: the list's own place, and no row made up.
+    open.keys("Esc Esc 3");
+    let shown = lines(&open.model);
+    assert_eq!(
+        (
+            shown[shown.len() - 3..].to_vec(),
+            model::detail(&open.model, &shown)
+        ),
+        (
+            vec![
+                String::new(),
+                format!("  {}", model::NO_BALANCES),
+                format!("  {UNREAD}")
+            ],
+            Some(shown.len() - 1)
+        ),
+        "{who}:\n{}",
+        open.text()
+    );
+
+    // THE WALLET SAYS THE ROWS: with no key pressed the list is the true one, and so is every other place.
+    open.host.wallet.fail_held = None;
+    open.block();
+    let places = ["1 Enter s", "Esc p", "Esc m"];
+    let mut recovered = vec![open.text()];
+    recovered.extend(places.map(|keys| open.keys(keys).text()));
+    // (A view that never met the failure, over the same chain. Started when this one is done with: the
+    // plugin under the two is one.)
+    let mut fresh = Open::over(margin_host_of(who), who);
+    let mut never = vec![fresh.press("3").text()];
+    never.extend(places.map(|keys| fresh.keys(keys).text()));
+    assert_eq!(recovered, never, "{who}");
+}
+
+#[test]
+fn where_the_rows_could_not_be_read_the_account_says_so_under_a_name_that_is_spelled() {
+    where_the_rows_could_not_be_read_the_account_says_so("alice");
+}
+
+#[test]
+fn where_the_rows_could_not_be_read_the_account_says_so_under_a_name_that_is_hashed() {
+    where_the_rows_could_not_be_read_the_account_says_so(HASHED);
+}
+
+/// NO ORDER IS SENT BLIND. Where what the order would do could not be read (the wallet could not say her
+/// rows), Enter sends nothing and says why, in the words the account says it in; the form says them once
+/// before the press. When the wallet says the rows the form is what a view that never met the failure shows
+/// (no key pressed, and the refusal's words gone), and Enter sends the order.
+fn an_order_whose_reading_failed_is_not_sent(who: &str) {
+    let mut open = unread_view(who);
+    open.keys("Enter b").typed("1").press("Tab").typed("150");
+    let before = (says_unread(&open), open.text().contains("You pay"));
+    open.press("Enter");
+    assert_eq!(
+        (
+            open.asked,
+            open.sent().len(),
+            open.model.message.as_str(),
+            open.model.failed
+        ),
+        (0, 0, model::NO_BALANCES, true),
+        "{who}:\n{}",
+        open.text()
+    );
+    assert_eq!(before, (1, false), "{who}: the form before the press");
+
+    open.host.wallet.fail_held = None;
+    open.block();
+    let recovered = open.text();
+    open.press("Enter");
+    assert_eq!(
+        (open.sent(), open.model.message.as_str()),
+        (vec!["placeLimit".to_string()], "Order placed"),
+        "{who}"
+    );
+    // (A view that never met the failure, over the same chain. Started when this one is done with: the
+    // plugin under the two is one.)
+    let mut fresh = Open::over(margin_host_of(who), who);
+    fresh.keys("Enter b").typed("1").press("Tab").typed("150");
+    assert!(fresh.text().contains("You pay"), "{}", fresh.text());
+    assert_eq!(recovered, fresh.text(), "{who}");
+}
+
+#[test]
+fn an_order_whose_reading_failed_is_not_sent_under_a_name_that_is_spelled() {
+    an_order_whose_reading_failed_is_not_sent("alice");
+}
+
+#[test]
+fn an_order_whose_reading_failed_is_not_sent_under_a_name_that_is_hashed() {
+    an_order_whose_reading_failed_is_not_sent(HASHED);
+}
+
+/// THE POOL'S ENTER IS NEVER SILENT. Where her rows could not be read: leaving is refused in the words the
+/// account says it in (shares that could not be read are not "more than your shares"), and so is entering,
+/// whose form says no shares of a reading that failed. When the wallet says the rows the form is what a view
+/// that never met the failure shows, and Enter enters.
+fn a_pool_form_whose_reading_failed_says_why_on_enter(who: &str) {
+    let mut open = unread_view(who);
+    open.keys("Enter p x").typed("5").press("Enter");
+    assert_eq!(
+        (open.asked, open.model.message.as_str(), open.model.failed),
+        (0, model::NO_BALANCES, true),
+        "{who}: leaving\n{}",
+        open.text()
+    );
+    open.keys("Esc e").typed("10").press("Tab").typed("2000");
+    assert_eq!(
+        (says_unread(&open), open.text().contains("\n  Shares ")),
+        (1, false),
+        "{who}:\n{}",
+        open.text()
+    );
+    open.press("Enter");
+    assert_eq!(
+        (open.asked, open.model.message.as_str(), open.model.failed),
+        (0, model::NO_BALANCES, true),
+        "{who}: entering\n{}",
+        open.text()
+    );
+
+    open.host.wallet.fail_held = None;
+    open.block();
+    let recovered = open.text();
+    open.press("Enter");
+    assert_eq!(
+        (open.sent(), open.model.message.as_str()),
+        (vec!["enterPool".to_string()], "Entered"),
+        "{who}"
+    );
+    // (A view that never met the failure, over the same chain. Started when this one is done with: the
+    // plugin under the two is one.)
+    let mut fresh = Open::over(margin_host_of(who), who);
+    fresh
+        .keys("Enter p e")
+        .typed("10")
+        .press("Tab")
+        .typed("2000");
+    assert!(fresh.text().contains("\n  Shares "), "{}", fresh.text());
+    assert_eq!(recovered, fresh.text(), "{who}");
+}
+
+#[test]
+fn a_pool_form_whose_reading_failed_says_why_on_enter_under_a_name_that_is_spelled() {
+    a_pool_form_whose_reading_failed_says_why_on_enter("alice");
+}
+
+#[test]
+fn a_pool_form_whose_reading_failed_says_why_on_enter_under_a_name_that_is_hashed() {
+    a_pool_form_whose_reading_failed_says_why_on_enter(HASHED);
+}
+
+/// ENTER BEFORE THE ORDER'S READING HAS COME WAITS FOR IT, as the page's button does: nothing is sent without
+/// the preview's check. The screen says that it waits; when the reading comes the order is refused in the
+/// reading's words, or sent; any key before that withdraws the press. (The model is handed the last key and
+/// Enter with no answer between them, as a terminal hands it two keys in a row.)
+fn an_order_entered_before_its_reading_waits_for_it(who: &str) {
+    let mut open = Open::over(margin_host_of(who), who);
+    let last = |open: &Open| lines(&open.model).last().cloned().unwrap_or_default();
+    // A SALE OF MORE THAN SHE HOLDS (100,000 BTC), at a price over the market's, where all of it would rest:
+    // the reading refuses it.
+    open.keys("Enter s Tab").typed("250").press("Tab");
+    open.typed("200000");
+    let typed = open.model.press("0");
+    let entered = open.model.press("Enter");
+    assert_eq!(
+        (
+            typed.len(),
+            entered.len(),
+            open.model.waiting,
+            last(&open).as_str()
+        ),
+        (0, 0, true, "  …"),
+        "{who}:\n{}",
+        open.text()
+    );
+    open.sync();
+    assert_eq!(
+        (
+            open.asked,
+            open.model.message.as_str(),
+            open.model.failed,
+            open.model.waiting
+        ),
+        (0, "Not enough balance", true, false),
+        "{who}:\n{}",
+        open.text()
+    );
+    // A PURCHASE SHE CAN PAY: sent when its reading has come.
+    open.keys("Esc b Tab").typed("150").press("Tab");
+    open.model.press("1");
+    open.model.press("Enter");
+    open.sync();
+    assert_eq!(
+        (open.sent(), open.model.message.as_str(), open.model.waiting),
+        (vec!["placeLimit".to_string()], "Order placed", false),
+        "{who}:\n{}",
+        open.text()
+    );
+    // ANY KEY WITHDRAWS THE PRESS: the reading comes, and nothing more is sent.
+    open.keys("Esc b Tab").typed("150").press("Tab");
+    open.model.press("1");
+    open.model.press("Enter");
+    open.model.press("Tab");
+    open.sync();
+    assert_eq!(
+        (
+            open.asked,
+            open.model.waiting,
+            open.text().contains("You pay")
+        ),
+        (1, false, true),
+        "{who}:\n{}",
+        open.text()
+    );
+}
+
+#[test]
+fn an_order_entered_before_its_reading_waits_for_it_under_a_name_that_is_spelled() {
+    an_order_entered_before_its_reading_waits_for_it("alice");
+}
+
+#[test]
+fn an_order_entered_before_its_reading_waits_for_it_under_a_name_that_is_hashed() {
+    an_order_entered_before_its_reading_waits_for_it(HASHED);
+}
+
+/// THE SAME OF THE POOL: Enter before the entry's reading has come waits for it, and enters with the shares it
+/// says. Never silence, and never an entry without the reading.
+fn a_pool_entry_entered_before_its_reading_waits_for_it(who: &str) {
+    let mut open = Open::over(margin_host_of(who), who);
+    open.keys("Enter p e").typed("10").press("Tab").typed("200");
+    let typed = open.model.press("0");
+    let entered = open.model.press("Enter");
+    assert_eq!(
+        (
+            typed.len(),
+            entered.len(),
+            open.model.waiting,
+            lines(&open.model).last().cloned()
+        ),
+        (0, 0, true, Some("  …".to_string())),
+        "{who}:\n{}",
+        open.text()
+    );
+    open.sync();
+    assert_eq!(
+        (open.sent(), open.model.message.as_str(), open.model.waiting),
+        (vec!["enterPool".to_string()], "Entered", false),
+        "{who}:\n{}",
+        open.text()
+    );
+}
+
+#[test]
+fn a_pool_entry_entered_before_its_reading_waits_for_it_under_a_name_that_is_spelled() {
+    a_pool_entry_entered_before_its_reading_waits_for_it("alice");
+}
+
+#[test]
+fn a_pool_entry_entered_before_its_reading_waits_for_it_under_a_name_that_is_hashed() {
+    a_pool_entry_entered_before_its_reading_waits_for_it(HASHED);
 }
