@@ -9,9 +9,24 @@ description = "Favor's built-in units, how an amount of one is typed and written
 [lib]
 crate-type = ["rlib"]
 
+[features]
+# The service's UI events (`ui`) and what an entry says of accounts
+# (`entry::told`): for the crates on the chain's side of them and the one
+# that decodes them, which are the service, the query service and the
+# client plugin. They link `psibase`. A VIEW MUST NOT: a terminal view is
+# built for wasm32-unknown-unknown, where `psibase` brings imports that no
+# host of a view gives (the view then does not load). So the plugin's
+# interface and the terminal view take this crate WITHOUT the feature, and
+# building it with the feature for a view's target is a compile error.
+chain = ["dep:psibase"]
+
 [dependencies]
 # The unit's wire forms (a number of 16 bits, in every form).
 psio.workspace = true
 # The events' types (an account's number) and their declaration
-# (`#[psibase::ui_events]`).
-psibase.workspace = true
+# (`#[psibase::ui_events]`): with `chain` only.
+psibase = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The crate's own tests are of all of it.
+favor-core = { path = ".", features = ["chain"] }

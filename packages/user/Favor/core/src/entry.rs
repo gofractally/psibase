@@ -6,6 +6,7 @@
 //! client plugin tells the same entry from the event it was sent; both
 //! get these from [`told`], so the two cannot disagree.
 
+#[cfg(feature = "chain")]
 use psibase::AccountNumber;
 
 /// The kinds of a history entry. A kind's number ([`Kind::number`]) is
@@ -94,6 +95,7 @@ impl Kind {
 }
 
 /// A history entry, in its unit's smallest steps.
+#[cfg(feature = "chain")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Told {
     /// The one other person the entry is about; none for a favor passed
@@ -109,6 +111,7 @@ pub struct Told {
 /// What an entry of `kind` says, from what its receipt holds: who it
 /// reached the owner from (`incoming`) and how much (`received`), who it
 /// went on to (`outgoing`) and how much (`sent`).
+#[cfg(feature = "chain")]
 pub fn told(
     kind: Kind,
     incoming: Option<AccountNumber>,

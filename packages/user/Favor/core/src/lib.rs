@@ -40,7 +40,16 @@
 
 pub mod entry;
 pub mod tie;
+#[cfg(feature = "chain")]
 pub mod ui;
+
+// A view is built for wasm32-unknown-unknown and its host gives it `psi`
+// and nothing else. With `chain` this crate links `psibase`, whose own
+// dependencies import more there: such a view does not load.
+#[cfg(all(feature = "chain", target_arch = "wasm32", target_os = "unknown"))]
+compile_error!(
+    "favor-core's `chain` feature links psibase, which a view (wasm32-unknown-unknown) must not: take favor-core without it"
+);
 
 /// A unit's code: a row of [`UNITS`].
 ///
