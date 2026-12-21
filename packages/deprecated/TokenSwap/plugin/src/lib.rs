@@ -2,7 +2,6 @@
 mod bindings;
 
 mod find_path;
-use std::str::FromStr;
 
 use bindings::exports::token_swap::plugin::authorized::Guest as Authorized;
 use bindings::exports::token_swap::plugin::liquidity::Guest as Liquidity;
@@ -16,14 +15,13 @@ use bindings::tokens::plugin::helpers::decimal_to_u64;
 use bindings::tokens::plugin::user::credit;
 use psibase::define_trust;
 
-
 mod graphql;
 
 mod errors;
 use errors::ErrorType;
-use psibase::services::token_types::{Decimal, Quantity};
+use psibase::services::token_types::Quantity;
 
-use psibase::services::token_swap::{mul_div, quote_deposit, PPM};
+use psibase::services::token_swap::{mul_div_ceil, mul_div_floor, quote_deposit, PPM};
 
 use crate::{
     bindings::{
@@ -146,7 +144,11 @@ impl Swap for TokenSwapPlugin {
         })
     }
 
-    fn swap(pools: Vec<String>, amount_in: TokenAmount, min_return: TokenAmount) -> Result<(), Error> {
+    fn swap(
+        pools: Vec<String>,
+        amount_in: TokenAmount,
+        min_return: TokenAmount,
+    ) -> Result<(), Error> {
         assert_authed(FunctionName::swap)?;
         if pools.len() == 0 {
             return Err(ErrorType::InsufficientPools.into());
@@ -155,7 +157,8 @@ impl Swap for TokenSwapPlugin {
         // Parse using the output token's precision before queuing the input credit.
         let token_out = min_return.token_id;
         let min_return = reserve_amount_to_quantity(min_return)?;
-        let pools = pools.into_iter()
+        let pools = pools
+            .into_iter()
             .map(|id| id.parse::<u32>().map_err(|_| ErrorType::InvalidFormat(id)))
             .collect::<Result<Vec<_>, _>>()?;
         let packed_args = psio::to_pssz(&token_swap::action_structs::swap {
@@ -166,7 +169,10 @@ impl Swap for TokenSwapPlugin {
             pools,
         });
 
-        add_action_to_transaction(<token_swap::action_structs::swap as psio::interface::Method>::NAME, &packed_args)
+        add_action_to_transaction(
+            <token_swap::action_structs::swap as psio::interface::Method>::NAME,
+            &packed_args,
+        )
     }
 }
 
@@ -228,7 +234,8 @@ impl Liquidity for TokenSwapPlugin {
             decimal_to_u64(a.token_id, ra)?.into(),
             decimal_to_u64(b.token_id, rb)?.into(),
             decimal_to_u64(pool.id, &pool.liquidity_token_supply)?.into(),
-        );
+        )
+        .ok_or(ErrorType::InvalidRatio)?;
         u64_to_decimal(pool.id, minted.value)
     }
 
@@ -237,41 +244,29 @@ impl Liquidity for TokenSwapPlugin {
         user_pool_token_balance: Option<String>,
         desired_amount: TokenAmount,
     ) -> Result<(TokenAmount, TokenAmount, TokenAmount), Error> {
-        assert_authed(FunctionName::quote_remove_liquidity)?;
-
-        let a_balance = Decimal::from_str(&pool.a_balance).unwrap();
-        let b_balance = Decimal::from_str(&pool.b_balance).unwrap();
+        assert_authed(FunctionName::quote_single_sided_remove)?;
         let pool_id = pool.id;
-        let pool_token_supply = Decimal::from_str(&pool.liquidity_token_supply).unwrap();
-        let pool_token_precision = pool_token_supply.precision;
-        let pool_token_quantity = pool_token_supply.quantity;
-
-        let wanted_reserve = if desired_amount.token_id == pool.token_a_id {
-            a_balance
+        let balance = if desired_amount.token_id == pool.token_a_id {
+            &pool.a_balance
         } else if desired_amount.token_id == pool.token_b_id {
-            b_balance
+            &pool.b_balance
         } else {
             return Err(ErrorType::TokenDoesNotExist.into());
         };
-
-        let desired_qty = reserve_amount_to_quantity(desired_amount)?;
-
-        if desired_qty > wanted_reserve.quantity {
+        let reserve = decimal_to_u64(desired_amount.token_id, balance)?.into();
+        let desired = reserve_amount_to_quantity(desired_amount)?;
+        if desired > reserve {
             return Err(ErrorType::DesiredHigherThanReserve.into());
         }
-
-        let mut required_pool_tokens =
-            mul_div(desired_qty, pool_token_quantity, wanted_reserve.quantity);
-
-        if let Some(user_pool_token_balance) = user_pool_token_balance {
-            required_pool_tokens = required_pool_tokens
-                .min(decimal_to_u64(pool.liquidity_token, &user_pool_token_balance)?.into())
+        let supply = decimal_to_u64(pool_id, &pool.liquidity_token_supply)?.into();
+        let required = mul_div_ceil(desired, supply, reserve).ok_or(ErrorType::InvalidRatio)?;
+        if let Some(balance) = user_pool_token_balance {
+            if required.value > decimal_to_u64(pool_id, &balance)? {
+                return Err(ErrorType::InsufficientLp.into());
+            }
         }
-
-        let pool_tokens_dec = Decimal::new(required_pool_tokens, pool_token_precision).to_string();
-
-        let (a_amount, b_amount) =
-            Self::quote_remove_liquidity(pool.into(), pool_tokens_dec.clone())?;
+        let pool_tokens_dec = u64_to_decimal(pool_id, required.value)?;
+        let (a_amount, b_amount) = Self::quote_remove_liquidity(pool, pool_tokens_dec.clone())?;
 
         let pool_token_amount = TokenAmount {
             amount: pool_tokens_dec,
@@ -281,7 +276,11 @@ impl Liquidity for TokenSwapPlugin {
         Ok((pool_token_amount, a_amount, b_amount))
     }
 
-    fn remove_liquidity(amount: TokenAmount, min_a: TokenAmount, min_b: TokenAmount) -> Result<(), Error> {
+    fn remove_liquidity(
+        amount: TokenAmount,
+        min_a: TokenAmount,
+        min_b: TokenAmount,
+    ) -> Result<(), Error> {
         assert_authed(FunctionName::remove_liquidity)?;
 
         let packed_args = psio::to_pssz(&token_swap::action_structs::remove_liquidity {
@@ -303,51 +302,37 @@ impl Liquidity for TokenSwapPlugin {
     ) -> Result<(TokenAmount, TokenAmount), Error> {
         assert_authed(FunctionName::quote_remove_liquidity)?;
 
-        let lp_supply = Decimal::from_str(&pool.liquidity_token_supply).unwrap();
-
-        let liquidity_amount = Quantity::from_str(&amount, lp_supply.precision)
-            .map_err(|error| ErrorType::InvalidFormat(error.to_string()))?;
-
-        let a_reserve = Decimal::from_str(&pool.a_balance).unwrap();
-        let b_reserve = Decimal::from_str(&pool.b_balance).unwrap();
-
-        let a_amount = mul_div(liquidity_amount, a_reserve.quantity, lp_supply.quantity);
-        let b_amount = mul_div(liquidity_amount, b_reserve.quantity, lp_supply.quantity);
-
+        let supply = decimal_to_u64(pool.id, &pool.liquidity_token_supply)?.into();
+        let burn = decimal_to_u64(pool.id, &amount)?.into();
+        let payout = |token_id, balance: &str| -> Result<TokenAmount, Error> {
+            let reserve = decimal_to_u64(token_id, balance)?.into();
+            let amount = mul_div_floor(burn, reserve, supply).ok_or(ErrorType::InvalidRatio)?;
+            Ok(TokenAmount {
+                token_id,
+                amount: u64_to_decimal(token_id, amount.value)?,
+            })
+        };
         Ok((
-            TokenAmount {
-                amount: Decimal::new(a_amount, a_reserve.precision).to_string(),
-                token_id: pool.token_a_id,
-            },
-            TokenAmount {
-                amount: Decimal::new(b_amount, b_reserve.precision).to_string(),
-                token_id: pool.token_b_id,
-            },
+            payout(pool.token_a_id, &pool.a_balance)?,
+            payout(pool.token_b_id, &pool.b_balance)?,
         ))
     }
 
     fn quote_add_liquidity(pool: WitPool, amount: TokenAmount) -> Result<String, Error> {
         assert_authed(FunctionName::quote_add_liquidity)?;
 
-        let (quoting_token, opposing_token) = if pool.token_a_id == amount.token_id {
-            (pool.token_a_id, pool.token_b_id)
+        let (opposing_token, input, output) = if pool.token_a_id == amount.token_id {
+            (pool.token_b_id, &pool.a_balance, &pool.b_balance)
         } else if pool.token_b_id == amount.token_id {
-            (pool.token_b_id, pool.token_a_id)
+            (pool.token_a_id, &pool.b_balance, &pool.a_balance)
         } else {
             return Err(ErrorType::TokenDoesNotExist.into());
         };
-
+        let quoting_reserve = decimal_to_u64(amount.token_id, input)?.into();
+        let opposing_reserve = decimal_to_u64(opposing_token, output)?.into();
         let quoting_amount = reserve_amount_to_quantity(amount)?;
-
-        let pool = GraphPool::from(pool);
-
-        let (quoting_reserve, opposing_reserve) = if quoting_token == pool.token_a {
-            (pool.reserve_a, pool.reserve_b)
-        } else {
-            (pool.reserve_b, pool.reserve_a)
-        };
-
-        let expected_balance = mul_div(quoting_amount, opposing_reserve, quoting_reserve);
+        let expected_balance = mul_div_floor(quoting_amount, opposing_reserve, quoting_reserve)
+            .ok_or(ErrorType::InvalidRatio)?;
 
         u64_to_decimal(opposing_token, expected_balance.value)
     }

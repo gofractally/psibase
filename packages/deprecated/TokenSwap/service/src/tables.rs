@@ -3,12 +3,12 @@ pub mod tables {
 
     use async_graphql::{ComplexObject, SimpleObject};
     use psibase::services::nft::NID;
-    use psibase::services::token_swap::{quote_deposit, swap, Wrapper as TokenSwap, PPM};
+    use psibase::services::token_swap::{mul_div_floor, quote_deposit, swap, Wrapper as TokenSwap, PPM};
     use psibase::services::{token_types::{Decimal, Quantity, TID}, tokens::{TokenRecord, Wrapper as Tokens}};
     use psibase::{
         abort_message, get_sender, AccountNumber, Memo, ServiceWrapper, Table, };
 
-    use crate::helpers::{mul_div, sqrt};
+    use crate::helpers::sqrt;
 
     #[table(name = "InitTable", index = 0)]
     #[derive(Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
@@ -129,7 +129,8 @@ pub mod tables {
             pool_tokens: Quantity,
             pool_token_supply: Quantity,
         ) -> Quantity {
-            mul_div(pool_tokens, self.balance(), pool_token_supply)
+            mul_div_floor(pool_tokens, self.balance(), pool_token_supply)
+                .expect("invalid liquidity withdrawal ratio")
         }
 
         fn pool_sub_account_id(&self) -> String {
@@ -326,7 +327,8 @@ pub mod tables {
                 reserve_a_balance,
                 reserve_b_balance,
                 self.pool_token_supply(),
-            );
+            )
+            .expect("invalid liquidity deposit ratio");
             assert!(min_lp.value > 0, "minimum LP amount must be positive");
             assert!(minted >= min_lp, "below minimum LP amount");
 

@@ -9,9 +9,25 @@ pub type SID = AccountNumber;
 
 pub const PPM: u32 = 1_000_000;
 
-pub fn mul_div(a: Quantity, b: Quantity, c: Quantity) -> Quantity {
-    let res = (a.value as u128 * b.value as u128) / (c.value as u128);
-    (res as u64).into()
+fn product(a: Quantity, b: Quantity) -> u128 {
+    u128::from(a.value) * u128::from(b.value)
+}
+
+fn narrow(value: u128) -> Option<Quantity> {
+    u64::try_from(value).ok().map(Quantity::from)
+}
+
+/// Amount paid out for a given input. Never round against the pool.
+pub fn mul_div_floor(a: Quantity, b: Quantity, c: Quantity) -> Option<Quantity> {
+    narrow(product(a, b).checked_div(u128::from(c.value))?)
+}
+
+/// Input required to deliver at least the requested output.
+pub fn mul_div_ceil(a: Quantity, b: Quantity, c: Quantity) -> Option<Quantity> {
+    if c.value == 0 {
+        return None;
+    }
+    narrow(product(a, b).div_ceil(u128::from(c.value)))
 }
 
 /// Return the accepted deposits and minted LP amount for the caller's token order.
@@ -21,22 +37,20 @@ pub fn quote_deposit(
     reserve_a: Quantity,
     reserve_b: Quantity,
     supply: Quantity,
-) -> (Quantity, Quantity, Quantity) {
+) -> Option<(Quantity, Quantity, Quantity)> {
+    if reserve_a.value == 0 || reserve_b.value == 0 || supply.value == 0 {
+        return None;
+    }
     // Compare before narrowing: the unconstrained side may exceed u64.
-    let optimal_b =
-        u128::from(max_a.value) * u128::from(reserve_b.value) / u128::from(reserve_a.value);
+    let optimal_b = product(max_a, reserve_b) / u128::from(reserve_a.value);
     let (a, b) = if optimal_b <= u128::from(max_b.value) {
-        (max_a, (optimal_b as u64).into())
+        (max_a, narrow(optimal_b)?)
     } else {
-        (mul_div(max_b, reserve_a, reserve_b), max_b)
+        (mul_div_floor(max_b, reserve_a, reserve_b)?, max_b)
     };
-    let share = |amount: Quantity, reserve: Quantity| {
-        u128::from(amount.value) * u128::from(supply.value) / u128::from(reserve.value)
-    };
-    let minted = u64::try_from(share(a, reserve_a).min(share(b, reserve_b)))
-        .expect("LP amount overflow")
-        .into();
-    (a, b, minted)
+    let share_a = product(a, supply) / u128::from(reserve_a.value);
+    let share_b = product(b, supply) / u128::from(reserve_b.value);
+    Some((a, b, narrow(share_a.min(share_b))?))
 }
 
 pub fn swap(
@@ -49,7 +63,7 @@ pub fn swap(
     let incoming_reserve = incoming_reserve.value as u128;
     let outgoing_reserve = outgoing_reserve.value as u128;
 
-    if incoming_amount == 0 || incoming_reserve == 0 || outgoing_reserve == 0 {
+    if fee_ppm >= PPM || incoming_amount == 0 || incoming_reserve == 0 || outgoing_reserve == 0 {
         return 0.into();
     }
 
@@ -83,16 +97,14 @@ pub struct GraphPool {
     pub token_b_fee_ppm: u32,
 }
 
-fn deviation_from_ideal_ppm(ideal_out: Quantity, actual_out: Quantity) -> u32 {
-    if ideal_out.value == 0 {
+fn deviation_from_ideal_ppm(ideal: u128, actual: Quantity) -> u32 {
+    if ideal == 0 {
         return PPM;
     }
-    if actual_out >= ideal_out {
-        return 0;
-    }
-    let loss = ideal_out.value.saturating_sub(actual_out.value);
-    let ppm = ((loss as u128) * PPM as u128) / (ideal_out.value as u128);
-    ppm.min(PPM as u128) as u32
+    // The ideal spot return can exceed u64. Scale the actual return instead
+    // of multiplying a potentially 128-bit loss by PPM.
+    let retained = (u128::from(actual.value) * u128::from(PPM)).div_ceil(ideal);
+    PPM - retained.min(u128::from(PPM)) as u32
 }
 
 pub fn find_path(
@@ -157,7 +169,7 @@ pub fn find_path(
                 if actual.value == 0 || next.get(&output).is_some_and(|q| q.amount >= actual) {
                     continue;
                 }
-                let ideal = mul_div(prefix.amount, reserve_out, reserve_in);
+                let ideal = product(prefix.amount, reserve_out) / u128::from(reserve_in.value);
                 let mut pools = prefix.pools.clone();
                 pools.push(i);
                 next.insert(
@@ -389,15 +401,56 @@ mod path_tests {
     }
 
     #[test]
+    fn checked_ratios_reject_zero_divisors_and_unrepresentable_results() {
+        let q = Quantity::from;
+        for ratio in [mul_div_floor, mul_div_ceil] {
+            assert_eq!(ratio(q(1), q(1), q(0)), None);
+            assert_eq!(ratio(q(u64::MAX), q(2), q(1)), None);
+            assert_eq!(
+                ratio(q(u64::MAX), q(u64::MAX), q(u64::MAX)),
+                Some(q(u64::MAX))
+            );
+        }
+        assert_eq!(quote_deposit(q(1), q(1), q(0), q(1), q(1)), None);
+        assert_eq!(
+            quote_deposit(q(u64::MAX), q(2), q(1), q(2), q(1)),
+            Some((q(1), q(2), q(1)))
+        );
+    }
+
+    #[test]
+    fn withdrawal_quote_burns_the_minimum_sufficient_lp() {
+        let q = Quantity::from;
+        for supply in 1..=20 {
+            for reserve in 1..=20 {
+                for desired in 1..=reserve {
+                    let lp = mul_div_ceil(q(desired), q(supply), q(reserve)).unwrap();
+                    let paid = |n| mul_div_floor(q(n), q(reserve), q(supply)).unwrap().value;
+                    assert!(paid(lp.value) >= desired);
+                    assert!(paid(lp.value - 1) < desired);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spot_return_can_exceed_quantity_range() {
+        let pools = vec![pool(1, 1, 2, 1, u64::MAX, 0)];
+        let (_, _, loss, found) = find_path(pools, 1, u64::MAX.into(), 2, 1);
+        assert!(found);
+        assert_eq!(loss, PPM - 1);
+    }
+
+    #[test]
     fn deposit_quote_uses_the_limiting_reserve() {
         let q = Quantity::from;
         assert_eq!(
             quote_deposit(q(100), q(250), q(1000), q(2000), q(1500)),
-            (q(100), q(200), q(150))
+            Some((q(100), q(200), q(150)))
         );
         assert_eq!(
             quote_deposit(q(250), q(100), q(2000), q(1000), q(1500)),
-            (q(200), q(100), q(150))
+            Some((q(200), q(100), q(150)))
         );
     }
 
