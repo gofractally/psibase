@@ -52,3 +52,12 @@ export const clientPlugin = () => ({
         return reply.value;
     },
 });
+// WHETHER A QUESTION'S BUTTONS HAVE STOOD STILL is not played: `standing` and `STANDING_MS` are the library's OWN, out
+// of the file its build makes (common-lib's dist/common-lib.js), which the walk serves as it is. THAT FILE IS THE
+// WHOLE LIBRARY, and reading it starts the library's own part with the dock: it tells Home the page's height and
+// place, asks for its greeting, and hands the page's links to Home, all of which this file plays for the app's page.
+// So it is read BY THE QUESTION'S PAGE ONLY (ask.html: the one page that asks for the two, and one with no link and
+// no place of its own), and last, when everything above is in place. The walk's Home hears three words more there
+// (`height`, `route`, `ask-word`), as Home does on a node, and answers none.
+const built = location.pathname === "/ask.html" ? await import("/__walk/common-lib.js") : {};
+export const { STANDING_MS, standing } = built;

@@ -22,15 +22,17 @@
 // record's texts, with the text of the number beside (`number`), which is the plugin's own word. A page is to hold
 // under both: the steps about an account whose name does not fit its number are walked once for each.
 //
-//   cd <a directory with node_modules/playwright-core> && node <this file> [site-dir]
+//   cd <a directory with node_modules/playwright-core> && [ENGINE=webkit] node <this file> [site-dir]
+//   ENGINE=webkit: in Playwright's WebKit (which is not Safari); else in Chromium. One engine a run.
 //   SHOTS=<dir> for the pictures; CHROME=<path> for another browser; CODEC=<path> for the names coder
-//   (packages/shared-ui/lib/account-codec.ts), where this file is not run from its place in the tree.
+//   (packages/shared-ui/lib/account-codec.ts), where this file is not run from its place in the tree;
+//   LIBRARY=<path> for the network's library as it is built (common-lib's dist/common-lib.js), likewise.
 import fs from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { chromium } from "playwright-core";
+import { chromium, webkit } from "playwright-core";
 
 import { appIn } from "../../Home/ui/e2e/in-home.mjs";
 
@@ -45,6 +47,17 @@ const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-pla
 /** The names coder: the tree's own, which the network's library exports to a page (node runs it as it is; a page is served it with its types taken out). */
 const CODEC = path.resolve(process.env.CODEC ?? path.join(here, "../../../shared-ui/lib/account-codec.ts"));
 const { accountName, accountNumber } = await import(pathToFileURL(CODEC).href);
+const ENGINE = process.env.ENGINE === "webkit" ? "webkit" : "chromium";
+/**
+ * THE NETWORK'S LIBRARY AS IT IS BUILT (common-lib's `yarn build`): the file a node serves a page as
+ * /common/common-lib.js. The walk's stand-in for it (stub-common-lib.js) plays the network, and hands on from this
+ * file what is not to be played: whether a question's buttons have stood still (`standing`, `STANDING_MS`).
+ */
+const LIBRARY = path.resolve(process.env.LIBRARY ?? path.join(here, "../../CommonApi/common/packages/common-lib/dist/common-lib.js"));
+if (!fs.existsSync(LIBRARY)) {
+    console.error(`not started: the network's library is not built (${LIBRARY}): \`yarn build\` in packages/user/CommonApi/common/packages/common-lib, or LIBRARY=<its dist/common-lib.js>`);
+    process.exit(2);
+}
 
 // ---------------------------------------------------------------- the model
 
@@ -125,13 +138,15 @@ const plugin = ({ method, params, user }) => {
             (m.state = NOW() >= m.closes ? "expired" : "withdrawn"), (m.ended = NOW());
             return { value: null };
         case "ask-said":
+            if (model.askFails) return { error: model.askFails };
             // (The real plugin packs the record; the walk only needs bytes that say the same.)
             return { value: [...new TextEncoder().encode(JSON.stringify({ title: params[0], voteYes: params[1] }))] };
         default:
             return { error: `no such method: ${method}` };
     }
 };
-const model = { user: null, llcDeciding: false, alsoDeciding: null, sendFails: false, inRole: null, words: "names" };
+/** (`askFails`: the plugin refuses the question's answer in these words. `askKept`: its answer to that is kept back until this has come about.) */
+const model = { user: null, llcDeciding: false, alsoDeciding: null, sendFails: false, askFails: "", askKept: null, inRole: null, words: "names" };
 /**
  * THE APP'S CLIENT PLUGIN, as a page calls it (`clientPlugin().call`), THROUGH THE NETWORK'S HOST: a union as `user`
  * reads it. Which member the reader is (`you`), the votes it holds (`yours`), what it voted (`voted`) and whether it
@@ -179,9 +194,26 @@ addEventListener("message", (e) => {
 window.show = (parent) => { window.PARENT = parent; frame.src = "${APP}/ask.html?account=tradeunion"; };
 </script>`;
 
-const browser = await chromium.launch({ executablePath: exe, headless: true });
-const visitor = async ({ width, scheme }) => {
+const browser = ENGINE === "webkit" ? await webkit.launch({ headless: true }) : await chromium.launch({ executablePath: exe, headless: true });
+/**
+ * A visitor: a window of its own. `clock`: THE PAGES' CLOCK IS THE WALK'S (Playwright's own: the pages' timers and
+ * `performance.now`), stopped before anything loads and moved on only by `tab.clock.runFor(ms)`, so that "before the
+ * moment is over" and "when it is" are said by the walk and not by how fast this machine is. And each timer a page
+ * arms is noted (`window.__armed`: its milliseconds), for what a page must NOT arm.
+ */
+const visitor = async ({ width, scheme, clock = false }) => {
     const context = await browser.newContext({ viewport: width === "narrow" ? { width: 390, height: 844 } : { width: 1200, height: 900 }, deviceScaleFactor: 2, colorScheme: scheme });
+    if (clock) {
+        const from = Date.now();
+        await context.clock.install({ time: from });
+        await context.clock.pauseAt(from + 60000);
+        // (After the clock: the timers noted are the ones armed on it.)
+        await context.addInitScript(() => {
+            const arm = window.setTimeout;
+            window.__armed = [];
+            window.setTimeout = (run, ms, ...more) => (window.__armed.push(ms), arm.call(window, run, ms, ...more));
+        });
+    }
     const problems = [];
     // (Everything is answered here, at once: what has not come after a few seconds is not coming.)
     context.setDefaultTimeout(8000);
@@ -215,8 +247,15 @@ const visitor = async ({ width, scheme }) => {
             return json(reply);
         }
         if (url.pathname === "/__walk/who") return json({ user: model.user });
-        if (url.pathname === "/__walk/plugin") return json(plugin(JSON.parse(route.request().postData())));
+        if (url.pathname === "/__walk/plugin") {
+            const call = JSON.parse(route.request().postData());
+            const reply = plugin(call);
+            if (call.method === "ask-said") await model.askKept;
+            return json(reply);
+        }
         if (url.pathname === "/common/common-lib.js") return route.fulfill({ contentType: "text/javascript", body: fs.readFileSync(path.join(here, "stub-common-lib.js")) });
+        // (The library as it is built, for what the stand-in hands on from it.)
+        if (url.pathname === "/__walk/common-lib.js") return route.fulfill({ contentType: "text/javascript", body: fs.readFileSync(LIBRARY) });
         // (The names coder and the files beside it that it imports: the tree's own, the types taken out.)
         if (/^\/common\/account-[a-z]+\.ts$/.test(url.pathname) && fs.existsSync(path.join(path.dirname(CODEC), path.basename(url.pathname)))) return route.fulfill({ contentType: "text/javascript", body: stripTypeScriptTypes(fs.readFileSync(path.join(path.dirname(CODEC), path.basename(url.pathname)), "utf8")) });
         if (url.pathname === "/common/preferences.js") return route.fulfill({ contentType: "text/javascript", body: "" });
@@ -226,11 +265,13 @@ const visitor = async ({ width, scheme }) => {
     });
     const tab = await context.newPage();
     tab.on("pageerror", (e) => problems.push(`page error: ${e.message}`));
-    tab.on("console", (m) => m.type() === "error" && problems.push(`console: ${m.text()}`));
+    // (A picture's own line in Playwright's WebKit is not the page's: `PICTURES_OWN`.)
+    const taking = { pictures: 0 };
+    tab.on("console", (m) => m.type() === "error" && !(ENGINE === "webkit" && taking.pictures > 0 && PICTURES_OWN.test(m.text())) && problems.push(`console: ${m.text()}`));
     // `page`: the tab, answering as the app's document while Home shows it (in-home.mjs `asPage`). `tab`: the tab
     // itself, for what is Home's own (the ask window's frame, what Home heard).
     const app = appIn(tab, "union-vote", ROOT);
-    return { page: app.asPage(), tab, app, problems, close: () => context.close() };
+    return { page: app.asPage(), tab, app, problems, taking, close: () => context.close() };
 };
 
 let failed = 0;
@@ -248,8 +289,29 @@ const is = (got, want, what) => {
 };
 /** A place of the app, opened in Home (`/@union-vote/<query>`), signed in as `as`: returns when the app's page has drawn there. */
 const go = async (v, as, query) => ((model.user = as), await v.tab.goto(`${HOME}/@union-vote/${query}`), await v.app.shown(), await v.page.waitForSelector(".uv-body"));
-const shot = (v, name, look) => v.page.screenshot({ path: path.join(SHOTS, `social-unionvote-${name}-${look}.png`), fullPage: true });
+/**
+ * A PICTURE'S OWN LINE IN PLAYWRIGHT'S WEBKIT. To take a picture there Playwright puts a style sheet of its own into
+ * the page for a moment; the site's policy refuses it (`style-src 'self'`: _csp), and WebKit says so on the console.
+ * That line is the picture's and not the page's: it is not counted WHILE A PICTURE IS BEING TAKEN in that engine
+ * (`taking`), and is a problem like any other at every other time, and in Chromium always.
+ */
+const PICTURES_OWN = /^Refused to apply a stylesheet because its hash, its nonce, or 'unsafe-inline' does not appear in the style-src directive/;
+const shot = async (v, name, look) => {
+    v.taking.pictures += 1;
+    try {
+        await v.page.screenshot({ path: path.join(SHOTS, `social-unionvote-${name}-${look}.png`), fullPage: true });
+    } finally {
+        v.taking.pictures -= 1;
+    }
+};
 const text = (v) => v.page.locator("#page").innerText();
+/**
+ * What the walk's Home heard that is THE QUESTION'S PAGE'S OWN. The library that page reads (stub-common-lib.js: the
+ * built one, for `standing`) says three words of its own to Home besides, as it does on a node: the page's height,
+ * its place, and a greeting asked for. Any other word is the page's.
+ */
+const LIBRARYS = ["height", "route", "ask-word"];
+const pagesOwn = (m) => !LIBRARYS.includes(m.type);
 /** Words that are the plumbing's: shown only inside Details. */
 const PLUMBING = /auth service|rawData|checkAuthSys|runAs|pssz|00ff|::/i;
 
@@ -469,11 +531,212 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
         await shot(v, "ask", look);
         await ask.locator("button[data-act=continue]").click();
         await v.tab.waitForFunction(() => window.heard.some((m) => m.type === "wrap-said"));
-        const heard = await v.tab.evaluate(() => window.heard);
+        const heard = (await v.tab.evaluate(() => window.heard)).filter(pagesOwn);
         is(heard.map((m) => m.type), ["wrap-ready", "render-action", "wrap-said"], "what the page told Home, in order");
         const back = JSON.parse(Buffer.from(heard.at(-1).said, "hex").toString());
         is(back, { title: "Strike leaflets for Saturday", voteYes: true }, "what it handed back");
     });
+
+    // CONTINUE TAKES NO PRESS UNTIL IT HAS STOOD STILL (gofractally/psibase#2945). Home shows this page in a frame
+    // that Home sizes, and the page can be scrolled in it: a press on its way to Continue can land where something
+    // else stands by then. So Continue takes a press only once it has stood where it is for the library's moment
+    // (`STANDING_MS`); Enter in the title field is a press on it, and is held the same; and the press itself looks
+    // again. WHETHER IT HAS STOOD is judged here by the library's OWN `standing` (stub-common-lib.js), on a clock the
+    // walk holds (`visitor`, `clock`). WHAT IS THE WALK'S PLAY: the heights its Home gives the frame, the scrolling,
+    // and what the plugin answers and when (`model.askFails`, `model.askKept`). Walked for a member whose name reads
+    // back and for one whose name is hashed. NOT WALKED: Enter in the same instant as a move (a key cannot be made
+    // to arrive in the same turn of the page as a scroll; it arrives where the press does, which is walked so).
+    const WINDOW = width === "narrow" ? 844 : 900;
+    /** By how much the walk's Home makes the frame taller, and the height of a frame too short to show Continue. */
+    const [TALLER, SHORT] = [120, 300];
+    /** Continue as the page holds it: taking no press, and drawn as the site draws such a button (uv.css, `.uv-btn:disabled`); and as it is when it takes one. */
+    const [HELD, LIVE] = [[true, "0.5"], [false, "1"]]; // prettier-ignore
+    /** The question put to `parent`, in a frame `tall` px high, and what a step does with it. */
+    const question = async (parent, tall) => {
+        const q = await visitor({ width, scheme, clock: true });
+        const ask = q.tab.frameLocator("#ask");
+        try {
+            await q.tab.goto(`${HOME}/`);
+            await q.tab.evaluate((px) => void (document.getElementById("ask").style.height = `${px}px`), tall);
+            await q.tab.evaluate((p) => window.show(p), parent);
+            await ask.locator("form.uv-body").waitFor();
+        } catch (e) {
+            // (A question that was not drawn: its window is closed here, there is nobody else to.)
+            await q.close();
+            throw e;
+        }
+        const page = q.tab.frame({ url: /\/ask\.html/ });
+        const button = ask.locator("button[data-act=continue]");
+        /** The library's moment, read of the library the page has. */
+        const MS = await page.evaluate(async () => (await import("/common/common-lib.js")).STANDING_MS);
+        if (!(Number.isInteger(MS) && MS > 1)) throw new Error(`the walk's play is off: the library's moment is ${JSON.stringify(MS)}`);
+        /** What `does` (in Home's page or the question's, with `arg`) brings about, awaited until the question's page has been told of it (`event` of its window). */
+        const told = async (event, where, does, arg) => {
+            await page.evaluate((event) => ((window.__told = false), addEventListener(event, () => (window.__told = true), { once: true })), event);
+            await where.evaluate(does, arg);
+            await page.waitForFunction(() => window.__told === true);
+        };
+        return {
+            ...q,
+            ask,
+            page,
+            button,
+            MS,
+            /** The pages' clock, moved on. */
+            passes: (ms) => q.tab.clock.runFor(ms),
+            held: () => button.evaluate((b) => [b.disabled, getComputedStyle(b).opacity]),
+            /**
+             * How often the page has asked its plugin to hand the answer on. Counted once a request of the page's
+             * that was made AFTER whatever came before has been answered: the walk hears a page's requests in the
+             * order they were made, so nothing of before is still on its way.
+             */
+            asked: async () => (await page.evaluate(() => fetch("/__walk/who", { method: "POST", body: "{}" }).then((reply) => reply.ok)), sent.filter((s) => s.method === "ask-said").length),
+            /**
+             * A PRESS WHERE CONTINUE IS DRAWN, as a finger makes it: at its middle, in the window, whatever the button
+             * says of itself. (A locator's click waits for a button to take a press: this is the press that does not
+             * wait.) The walk's own part is checked first: the button is in what the frame shows, nothing over it.
+             */
+            press: async () => {
+                const [box, shows] = [await button.boundingBox(), await q.tab.locator("#ask").boundingBox()];
+                const onTop = await button.evaluate((b) => ((r) => ((at) => at === b || b.contains(at))(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)))(b.getBoundingClientRect()));
+                const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+                if (!onTop || y <= shows.y || y >= Math.min(shows.y + shows.height, WINDOW)) throw new Error(`the walk's play is off: Continue is not in what the frame shows (its middle at y ${Math.round(y)}; the frame from ${Math.round(shows.y)} to ${Math.round(shows.y + shows.height)})`);
+                await q.tab.mouse.click(x, y);
+            },
+            /** Whether Continue is in what the frame shows. */
+            inView: async () => ((box, shows) => box.y >= shows.y && box.y + box.height <= shows.y + shows.height)(await button.boundingBox(), await q.tab.locator("#ask").boundingBox()),
+            /** The walk's Home gives the frame another height. */
+            tall: (px) => told("resize", q.tab, (px) => void (document.getElementById("ask").style.height = `${px}px`), px),
+            /** The page is scrolled, as far down as it goes (`down`) or back to its top. */
+            scrolled: (down) => told("scroll", page, (down) => scrollTo({ top: down ? document.documentElement.scrollHeight : 0, behavior: "instant" }), down),
+            /** What the page handed Home, once it has ("nothing": it has not in the time a step waits). */
+            handedBack: () =>
+                q.tab.waitForFunction(() => window.heard.some((m) => m.type === "wrap-said")).then(
+                    async () => JSON.parse(Buffer.from(await q.tab.evaluate(() => window.heard.find((m) => m.type === "wrap-said").said), "hex").toString()),
+                    () => "nothing",
+                ),
+        };
+    };
+    for (const [parent, kind] of [["dave", "whose name reads back"], ["tkbznonku", "whose name is hashed"]]) {
+        // (The member whose name is hashed takes franksons' place, as in the steps below: the record names it by the text of its number.)
+        const place = union.members.find((x) => x.account === "franksons");
+        /**
+         * One question put to the member, and walked to its end. EVERYTHING THAT IS NOT AS IT SHOULD BE IS SAID, not
+         * only the first (`holds` notes it and the walk goes on): a button that is held shows it AND takes no press
+         * AND lets no Enter through, and a page that fails one of the three is to be told which.
+         */
+        const asMember = async (run) => {
+            if (parent !== "dave") place.account = written(parent);
+            const wrong = [];
+            const holds = (got, want, what) => {
+                if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
+            };
+            /** The plugin's answer to the question is kept back from now on (`keep`), until `letGo`. */
+            let letGo = () => {};
+            const keep = () => {
+                model.askKept = new Promise((gone) => (letGo = () => ((model.askKept = null), gone())));
+                return () => letGo();
+            };
+            let q;
+            try {
+                await run((tall) => question(parent, tall).then((made) => (q = made)), holds, keep);
+                holds(q.problems, [], "problems");
+            } catch (e) {
+                wrong.push(String(e.message ?? e).split("\n")[0]);
+            } finally {
+                place.account = "franksons";
+                model.askFails = "";
+                letGo();
+                await q?.close();
+            }
+            if (wrong.length) throw new Error(wrong.join(" || "));
+        };
+
+        await step(`${look}: asked of a member ${kind}, Enter in the title field and a press on Continue hand nothing on until Continue has stood still for the library's moment, while the title and the yes are the person's all along; Continue is held again when Home makes the frame taller, and when the page's own line comes above it; and once the page has handed on, it watches no more`, () =>
+            asMember(async (put, holds, keep) => {
+                // (The plugin refuses whatever it is asked until the walk says otherwise: an asking that should not be is counted, and hands nothing on.)
+                model.askFails = "tradeunion has a motion of that title";
+                const q = await put(WINDOW - TALLER);
+                holds(await q.held(), HELD, "Continue as the question is drawn");
+                holds([await q.ask.locator("#title").isEditable(), await q.ask.locator("#vote-yes").isEnabled()], [true, true], "whether the title can be typed and the yes taken off while Continue is held");
+                await q.ask.locator("#title").fill("Strike leaflets for Saturday");
+                await q.ask.locator("#vote-yes").uncheck();
+                let before = await q.asked();
+                await q.ask.locator("#title").press("Enter");
+                holds((await q.asked()) - before, 0, "how often Enter in the title field had the plugin asked while Continue was held");
+                before = await q.asked();
+                await q.press();
+                holds((await q.asked()) - before, 0, "how often a press on Continue, held, had the plugin asked");
+                // THE MOMENT is the library's figure, to the millisecond.
+                await q.passes(q.MS - 1);
+                holds(await q.held(), HELD, `Continue ${q.MS - 1} ms after the question was drawn`);
+                await q.passes(1);
+                holds(await q.held(), LIVE, `Continue ${q.MS} ms after the question was drawn`);
+                // Home makes the frame taller.
+                await q.tall(WINDOW);
+                holds(await q.held(), HELD, "Continue once Home has made the frame taller");
+                before = await q.asked();
+                await q.press();
+                holds((await q.asked()) - before, 0, "how often a press on Continue had the plugin asked right after the frame grew");
+                await q.passes(q.MS);
+                holds(await q.held(), LIVE, "Continue once it has stood for the moment in the taller frame");
+                // A press the plugin refuses, its answer kept back for a while: meanwhile Continue takes no other.
+                const answered = keep();
+                before = await q.asked();
+                await q.press();
+                holds([(await q.asked()) - before, await q.held()], [1, HELD], "how often that press had the plugin asked, and Continue while it is being handed on");
+                // The answer comes: the page's own line comes above Continue, and moves it. HOW CONTINUE IS LEFT IN
+                // THAT SAME TURN OF THE PAGE is noted in the page, as the line is shown: a button made live there
+                // would be held again a drawn frame later, when the library hears of the page's new size, and a
+                // press can come in between.
+                await q.page.evaluate(() => {
+                    const [line, button] = [document.querySelector(".uv-said"), document.querySelector("button[data-act=continue]")];
+                    window.__asTheLineCame = null;
+                    new MutationObserver((_, watch) => !line.hidden && (watch.disconnect(), (window.__asTheLineCame = [button.disabled, getComputedStyle(button).opacity]))).observe(line, { attributes: true, attributeFilter: ["hidden"] });
+                });
+                answered();
+                await q.ask.locator(".uv-said.bad").waitFor();
+                holds(await q.page.evaluate(() => window.__asTheLineCame), HELD, "Continue as the page's own line came above it (the plugin has answered: nothing is on its way)");
+                await q.passes(q.MS);
+                holds(await q.held(), LIVE, "Continue once it has stood for the moment under that line");
+                // The press that hands on, where the button is drawn.
+                model.askFails = "";
+                await q.press();
+                holds(await q.handedBack(), { title: "Strike leaflets for Saturday", voteYes: false }, "what the page handed back");
+                // After it has handed on, a change of the frame's height has the page arm nothing.
+                await q.page.evaluate(() => void (window.__armed.length = 0));
+                await q.tall(WINDOW - TALLER);
+                holds(await q.page.evaluate(() => window.__armed), [], "the timers the page armed when the frame's height changed after it had handed on (ms)");
+            }),
+        );
+
+        await step(`${look}: asked of a member ${kind} in a frame too short to show Continue, the scroll that brings Continue into view holds it for the moment; a press in the same instant as a scroll hands nothing on and leaves Continue held; and Enter in the title field hands on once Continue has stood`, () =>
+            asMember(async (put, holds) => {
+                const q = await put(SHORT);
+                if (await q.inView()) throw new Error(`the walk's play is off: a frame ${SHORT} px high shows Continue`);
+                await q.passes(q.MS);
+                holds(await q.held(), LIVE, "Continue once it has stood for the moment, below what the frame shows");
+                // The person scrolls down to it.
+                await q.scrolled(true);
+                holds(await q.held(), HELD, "Continue once the page was scrolled down to it");
+                let before = await q.asked();
+                await q.press();
+                holds((await q.asked()) - before, 0, "how often a press on Continue had the plugin asked right after the scroll");
+                await q.passes(q.MS);
+                holds(await q.held(), LIVE, "Continue once it has stood for the moment where the scroll left it");
+                // THE SAME INSTANT: the page is scrolled and Continue is pressed before the page has been told of the scroll.
+                before = await q.asked();
+                const left = await q.button.evaluate((b) => (scrollBy({ top: -40, behavior: "instant" }), b.click(), [b.disabled, getComputedStyle(b).opacity]));
+                holds((await q.asked()) - before, 0, "how often a press in the same instant as a scroll had the plugin asked");
+                holds(left, HELD, "Continue as that press left it");
+                // Enter in the title field. (The field is above what the frame shows: typing in it scrolls the page, which is a move.)
+                await q.ask.locator("#title").fill("Hire the hall for June");
+                await q.passes(q.MS);
+                await q.ask.locator("#title").press("Enter");
+                holds(await q.handedBack(), { title: "Hire the hall for June", voteYes: true }, "what Enter in the title field handed back once Continue had stood for the moment");
+            }),
+        );
+    }
 
     // A MEMBER WHOSE NAME DOES NOT FIT ITS NUMBER (gofractally/psibase#2718). It signs in as `tkbznonku`; the record
     // names it `#lahl5g6q6hxia`; the client plugin's answer, worded by the host, names it `tkbznonku` again and says
