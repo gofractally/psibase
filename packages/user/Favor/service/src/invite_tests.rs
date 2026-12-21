@@ -32,15 +32,12 @@ const PSI: u64 = 1_0000;
 const FUEL: u64 = 100 * PSI;
 const GIFT: u64 = 100 * PSI;
 /// 200 PSI as Favor counts it: its unit `PSI` has the token's own 4 places,
-/// so this is the token's own number.
-///
-/// THE INVITE SERVICE DOES NOT PASS THAT YET. Invite.cpp scales an invite's
-/// favor up to 8 places (`favorDecimals`) and so has 10,000 times this
-/// recorded; Favor scales nothing to suit it. Each test below that reads an
-/// amount the real invite service passed is SKIPPED BY NAME (`#[ignore]`,
-/// with the reason "waits for Invite to pass PSI's own 4 places") and is
-/// otherwise as it was: what it expects is what is right once Invite passes
-/// the token's own number. Nothing else lifts the skip.
+/// so this is the token's own number, and the number the invite service
+/// passes: its `favorDecimals` is the places of `PSI` in Favor's table of
+/// units, so a token of 4 places is passed as it is. Favor scales nothing.
+/// (The tests below that read an amount the REAL invite service passed or
+/// printed need an `InviteService` package built with that: the README's
+/// "The tests that read what the real invite service passed" names them.)
 const FAVOR_200: u64 = 200 * PSI;
 const WEEK: i64 = 7 * 24 * 60 * 60;
 
@@ -428,7 +425,6 @@ impl World {
 /// Make, accept; the balances, the fuel and the line; what the newcomer can
 /// do with its own key from its first minute; a second use.
 #[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
-#[ignore = "waits for Invite to pass PSI's own 4 places"]
 fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
     let newcomer = account!("newcomer");
@@ -691,7 +687,6 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
 /// Making an account for oneself is the same thing: the inviter makes an
 /// invite and uses it at once, with the invite's key it has just made.
 #[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
-#[ignore = "waits for Invite to pass PSI's own 4 places"]
 fn an_inviter_uses_its_own_invite_at_once(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
     let second = account!("dansecond");
@@ -823,7 +818,6 @@ fn an_unused_gift_invite_returns_the_fuel_and_the_gift(chain: Chain) -> Result<(
 /// with exactly one claim, so an inviter that signs with a key of its own
 /// sends the two as two transactions, as above.)
 #[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
-#[ignore = "waits for Invite to pass PSI's own 4 places"]
 fn an_inviter_makes_and_uses_an_invite_in_one_transaction(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
     let third = account!("danthird");
@@ -1849,7 +1843,6 @@ impl World {
 /// makes a gift invite of 200 PSI, somebody makes an account with it, and
 /// Favor's queries tell each of the two what stands between them.
 #[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
-#[ignore = "waits for Invite to pass PSI's own 4 places"]
 fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
     chain: Chain,
 ) -> Result<(), Error> {
@@ -1905,7 +1898,7 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
     );
     assert_eq!(
         ask(&as_newcomer, history)["history"]["nodes"],
-        json!([{"kind": 6, "unit": 1002, "peer": "dantheman", "amount": FAVOR_200, "from": null, "to": "dantheman", "received": 0, "sent": FAVOR_200, "earned": 0, "memo": ""}])
+        json!([{"kind": 6, "unit": 1002, "peer": "dantheman", "amount": FAVOR_200, "from": null, "to": "dantheman", "received": FAVOR_200, "sent": FAVOR_200, "earned": 0, "memo": ""}])
     );
     assert_eq!(
         ask(&as_inviter, history)["history"]["nodes"],
@@ -2108,7 +2101,7 @@ fn a_host_invite_creates_a_funded_account_and_records_no_favor(chain: Chain) -> 
     assert_eq!(said["fromHost"], true);
     assert_eq!(
         (said["favor"].as_str(), said["favorUnits"].as_str()),
-        (Some("0.00000000"), Some("0"))
+        (Some("0.0000"), Some("0"))
     );
     assert_eq!(
         (said["fuel"].as_str(), said["gift"].as_str()),
@@ -2251,13 +2244,11 @@ fn an_invites_page_gives_its_addresses_in_the_scheme_it_was_asked_by(
 }
 
 #[test]
-#[ignore = "waits for Invite to pass PSI's own 4 places"]
 fn a_chain_booted_from_prod_default_signs_up_by_invite() {
     a_booted_default_set_signs_up_by_invite("ProdDefault");
 }
 
 #[test]
-#[ignore = "waits for Invite to pass PSI's own 4 places"]
 fn a_chain_booted_from_priv_default_signs_up_by_invite() {
     a_booted_default_set_signs_up_by_invite("PrivDefault");
 }
