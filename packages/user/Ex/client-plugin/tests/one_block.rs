@@ -195,7 +195,7 @@ fn the_loan_is_never_said_over_the_holdings_of_the_block_before(who: &str) {
     let mut host = world(who);
     let view = host.open(POSITION);
     host.wallet.late = true;
-    let (at, before, after) = collateral_and_a_purchase(&mut host, who, &view);
+    let (at, before, after) = a_purchase_unasked(&mut host, who, &view);
     host.block();
     // (Every answer since the purchase was sent: those before its block ended are of the block before.)
     let answers = host.answers(&view);
@@ -207,8 +207,8 @@ fn the_loan_is_never_said_over_the_holdings_of_the_block_before(who: &str) {
             "the answer stamped {block} is not the chain's of that block: {said}"
         );
     }
-    let (block, _, said) = answers.last().expect("the answer of the purchase's block");
-    assert_eq!((*block, told(said)), (at + 1, after), "{said}");
+    let last = answers.last().map(|(block, _, said)| (*block, told(said)));
+    assert_eq!(last, Some((at + 1, after)), "the purchase's block");
     // A block later: the same, of that block.
     host.block();
     assert_eq!(newest(&mut host, &view), (at + 2, after));
@@ -267,7 +267,7 @@ fn the_wallets_new_holdings_are_not_said_before_the_loan_they_were_bought_with()
         "the wallet has said the block and the exchange's events have not come"
     );
     host.send_held_block();
-    assert_eq!(newest(&mut host, &view), (at + 1, after));
+    assert_eq!(all_since(&mut host, &view), [(at + 1, after)]);
 }
 
 /// NO FREEZE. Where nothing of the person's margin account moves in a
@@ -360,7 +360,7 @@ fn a_second_purchase_before_the_wallet_said_the_first(stamped_with_the_second_bl
         "what was held after the first purchase is not said beside what is owed after the second"
     );
     host.held_arrives(None);
-    assert_eq!(newest(&mut host, &view), (at + 2, second));
+    assert_eq!(all_since(&mut host, &view), [(at + 2, second)]);
 }
 
 #[test]
@@ -561,18 +561,18 @@ fn the_empty_list_is_not_said_of_the_block_the_first_collateral_went_in() {
 /// AFTER A LOAD NO EVENT OF THE EXCHANGE HAS SAID THE ROWS YET: the part
 /// is read with the loan, and the wallet is taken at its word once the
 /// picture has heard the wallet's block. The person signs in again (the
-/// part is read anew); the view is told the whole answer. Then the wallet
-/// is ahead by a purchase: its new holdings are not said before the
-/// picture has heard that block.
+/// part is read anew). Then the wallet is ahead by a purchase: its new
+/// holdings are not said before the picture has heard that block, and
+/// then the whole answer is, and nothing else.
 #[test]
 fn after_a_load_the_wallets_new_holdings_wait_for_the_pictures_block() {
     let mut host = world("alice");
     let view = host.open(POSITION);
-    let (at, _, first) = collateral_and_a_purchase(&mut host, "alice", &view);
+    let (at, _, _) = collateral_and_a_purchase(&mut host, "alice", &view);
     host.block();
     host.becomes("bob");
     host.becomes("alice");
-    assert_eq!(newest(&mut host, &view), (at + 1, first));
+    host.answers(&view);
     margin_take(&mut host, "BUY", 500_000);
     let second = chains(&host, "alice");
     host.answers(&view);
@@ -583,5 +583,29 @@ fn after_a_load_the_wallets_new_holdings_wait_for_the_pictures_block() {
         "the wallet has said the block and the picture has not heard it"
     );
     host.send_held_block();
-    assert_eq!(newest(&mut host, &view), (at + 2, second));
+    assert_eq!(all_since(&mut host, &view), [(at + 2, second)]);
+}
+
+/// The scene of [`collateral_and_a_purchase`] with NOTHING ASKED of the
+/// plugin on the way (the block's number is the chain's own): for the test
+/// whose own lines hold the plugin to the purchase's block.
+fn a_purchase_unasked(host: &mut Host, who: &str, view: &Query) -> (u32, Whole, Whole) {
+    to_margin(host, QUOTE, 2_000_000);
+    host.block();
+    let (at, before) = (host.chain.head(), chains(host, who));
+    host.answers(view);
+    margin_take(host, "BUY", 2_000_000);
+    let after = chains(host, who);
+    after.1.expect("the purchase borrowed");
+    (at, before, after)
+}
+
+/// EVERY answer since last asked, in the order they came: the stamp of
+/// each and what it says. (Where a view is to go from one whole answer
+/// to the next with nothing between.)
+fn all_since(host: &mut Host, view: &Query) -> Vec<(u32, Whole)> {
+    host.answers(view)
+        .iter()
+        .map(|(block, _, said)| (*block, told(said)))
+        .collect()
 }
