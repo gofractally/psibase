@@ -11,12 +11,14 @@
 //! [`model::utilisation`], [`model::catch_up`]). This file says which rows
 //! are read and written, which transfers are sent and in what order.
 //!
-//! WHAT THE MODEL KEEPS INSIDE ITS OWN RUN and is therefore written here
-//! again, each a line: a loan's units (`b * UNIT` for the first, else
-//! `ceil(b * 2^32 * shares / sd)`), the part of `principal` and `cost` a
-//! payment takes (`floor(v * n / units)`), what a loan fetched
-//! (`floor(got * b / need)`), the rate's whole periods, and what the pool
-//! has lent (`(sd - earned - residual) / 2^32`).
+//! Called too, each written once, in the model: a loan's units
+//! ([`model::loan_units`]), the part of `principal` and `cost` a payment
+//! takes ([`model::paid_part`]), what a loan fetched ([`model::fetched`];
+//! [`model::fetched_at`] for the part that rests), the rate's whole periods
+//! ([`model::rate_periods`]), what the pool has lent ([`model::lent`]), an
+//! order row's kind read back ([`model::placed_kind`]) and how a margin
+//! order's loan is split between what trades at once and what rests
+//! ([`model::loan_split`]).
 //!
 //! THE ROWS. `PositionTable` by (account, market): one read and one write
 //! an action of the account. `StepTable` by (market, token, step): the
@@ -36,7 +38,7 @@ use crate::tables::*;
 use crate::two;
 use ex_model::margin as model;
 use ex_model::margin::{text, PositionParams};
-use ex_model::wide::{w as wide, W as Wide};
+use ex_model::wide::W as Wide;
 use ex_model::Faults;
 use psibase::services::tokens::{Address, Kind, Tag};
 use psibase::AccountNumber;
@@ -114,7 +116,7 @@ fn ratio_at(row: Option<&StepRow>, step: i32) -> Wide {
 
 /// What the pool's row of a token holds less than its count: whole atoms lent.
 pub fn lent(d: &DebtRow) -> i128 {
-    (d.sd as i128 - d.earned as i128 - d.residual as i128) >> model::FP
+    model::lent(d.sd, d.earned, d.residual, F)
 }
 
 /// The interest charged so far that is the pool's, whole atoms.
@@ -166,13 +168,13 @@ impl Debts {
                 d.earned = d.earned.checked_add(charged).ok_or(OVERFLOW)?;
                 d.time = now;
             }
-            let periods = (now.saturating_sub(d.rate_time) / pp.rate_period.max(1)) as u64;
+            let (periods, counted_to) = model::rate_periods(now, d.rate_time, pp.rate_period, F);
             if periods > 0 {
                 let limit = model::debt_limit(xd, pp.debt_limit_ppm);
                 let at_limit = d.shares > 0 && limit.is_some_and(|l| model::ceil_atoms(d.sd) >= l);
                 let used = model::utilisation(d.sd, xd);
                 d.rate = model::catch_up(d.rate, used, periods, at_limit, pp, F);
-                d.rate_time += periods as u32 * pp.rate_period;
+                d.rate_time = counted_to;
             }
         }
         Ok(())
@@ -465,15 +467,7 @@ impl<'a, W: World> Act<'a, W> {
         }
         let now = self.now;
         let d = self.debts().of(token);
-        let n = if d.shares == 0 {
-            b as u128 * model::UNIT
-        } else {
-            wide(model::fp(b))
-                .mul(wide(d.shares))
-                .div_ceil(wide(d.sd))
-                .to_u128()
-                .ok_or(OVERFLOW)?
-        };
+        let n = model::loan_units(b, d.sd, d.shares, F).ok_or(OVERFLOW)?;
         if d.sd == 0 {
             d.time = now;
         }
@@ -531,13 +525,7 @@ impl<'a, W: World> Act<'a, W> {
             debt.shares = debt.shares.checked_sub(n).ok_or(BOOKS)?;
             debt.residual += model::fp(pay) - removed;
             let units = p.units;
-            let part = |v: u64| {
-                wide(v)
-                    .mul(wide(n))
-                    .div_floor(wide(units))
-                    .to_u64()
-                    .unwrap_or(v)
-            };
+            let part = |v: u64| model::paid_part(v, n, units, F);
             p.principal -= part(p.principal);
             p.cost -= part(p.cost);
             p.units -= n;
@@ -651,11 +639,7 @@ impl<'a, W: World> Act<'a, W> {
     /// A margin take's end: the loan's books, then [`Act::margin_end`].
     /// `need`: what it handed over; `got`: what it received.
     pub(crate) fn margin_traded(&mut self, token: u32, b: u64, need: u128, got: u64) -> R<()> {
-        let fetched = if need == 0 {
-            0
-        } else {
-            (got as u128 * b as u128 / need) as u64
-        };
+        let fetched = model::fetched(got, b, need, F);
         self.margin_lend(token, b, fetched)?;
         self.margin_end()
     }
@@ -674,20 +658,16 @@ impl<'a, W: World> Act<'a, W> {
     ) -> R<(u64, u64)> {
         let held = self.held(token) as u128;
         let b = self.margin_fund(token, take.0 + offered as u128)?;
-        let b_take = take.0.saturating_sub(held).min(b as u128) as u64;
-        let b_rest = b - b_take;
-        let mut fetched = if take.0 == 0 {
-            0
-        } else {
-            (take.1 as u128 * b_take as u128 / take.0) as u64
-        };
+        let (b_take, b_rest) = model::loan_split(b, take.0, held, F);
+        let mut fetched = model::fetched(take.1, b_take, take.0, F);
         // What the loan that rests fetches at the order's price, rounded down.
         let at = ex_model::math::Price { m: at.m, x: at.x };
-        fetched += if buy {
-            ex_model::math::max_base(b_rest, at)
+        let side = if buy {
+            ex_model::math::BUY
         } else {
-            ex_model::math::quote_floor(b_rest, at).ok_or(OVERFLOW)?
+            ex_model::math::SELL
         };
+        fetched += model::fetched_at(b_rest, side, at, F).ok_or(OVERFLOW)?;
         // The margin row's own funds that rest are out of it.
         if offered > b_rest {
             self.mg.as_mut().ok_or(BOOKS)?.took_out = true;
@@ -810,6 +790,12 @@ pub fn moved<W: World>(w: &mut W, which: Move, market: u32, token: u32, amount: 
     }
     act.margin_end()?;
     act.done()
+}
+
+/// An order row's kind read back: the kind as placed, and whether it was
+/// placed from margin (the model's own reading).
+pub fn placed_kind(row: u8) -> (u8, bool) {
+    model::placed_kind(row)
 }
 
 /// Kept for the rules: an order of this kind or above is a margin order.

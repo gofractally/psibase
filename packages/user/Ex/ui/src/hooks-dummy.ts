@@ -700,7 +700,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         };
         if (token !== m.base && token !== m.quote) return said(a, 0, null, "not this market", { kind: "NOT_THIS_MARKET" });
         const has = into ? get(spot, token) : get(margin, token), most = into ? has : movableOf(token); // prettier-ignore
-        if (amount > has) return said(a, 0, most, "insufficient funds", { kind: "INSUFFICIENT", most: has });
+        // (as the plugin's: a refusal names the most this move can move, the quote's own `most`)
+        if (amount > has) return said(a, 0, most, "insufficient funds", { kind: "INSUFFICIENT", most });
         if (amount > most) return said(a, 0, most, "collateral in use", { kind: "COLLATERAL_IN_USE", most });
         const does = movedBy(a, token === m.base ? "base" : "quote", N(amount) / unit(token), into, P, RULES);
         return said(does.after, does.repays, most, null, null);

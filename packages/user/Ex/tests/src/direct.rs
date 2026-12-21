@@ -1100,6 +1100,13 @@ fn the_pool_does_not_lend_what_its_row_does_not_hold(chain: Chain) -> Result<(),
         .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
         .id() as u32;
     b.set_open(EX, 3).ok();
+    // Margin is open: the configuration says so (planted: the constant false).
+    let said =
+        super::queries::ask(&b.chain, None, "{ public { config { marginOpen open } } }").unwrap();
+    assert_eq!(
+        said,
+        serde_json::json!({ "public": { "config": { "marginOpen": true, "open": 3 } } })
+    );
     let figures = crate::MarginParams {
         debtLimitPpm: 0,
         stepCapPpm: 0,
@@ -1146,5 +1153,54 @@ fn the_pool_does_not_lend_what_its_row_does_not_hold(chain: Chain) -> Result<(),
         said["me"]["history"],
         serde_json::json!([{ "kind": "BORROWED", "side": "SELL", "order": third.u64("order"), "mode": "MARGIN", "borrowed": 100_000_000u64, "repaid": 0, "loanToken": base, "base": 0, "quote": 0, "fee": 0 }])
     );
+    Ok(())
+}
+
+/// `me.margin` IS READ A PAGE AT A TIME, the cursor a market's id. Bob
+/// owes in two markets (a margin sale of base he does not hold, in each).
+/// The first page of one row is the first market's and says there is more;
+/// the page after its cursor is the second market's and says there is no
+/// more; the page after that is empty. Alice, who owes nothing, has no row.
+/// (Planted: the page after a cursor begins at the cursor's own row.)
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn a_persons_positions_are_read_a_page_at_a_time(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let other = b.token(4, true);
+    b.fund(alice, other, 2_000_000_000);
+    let first = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    let second = b
+        .create_market(alice, other, quote, 1_000_000_000, 50_000_000_000, 1000)
+        .id() as u32;
+    assert!(first < second);
+    b.set_open(EX, 3).ok();
+    for market in [first, second] {
+        let moved = b.ex(bob).toMargin(market, quote, 500_000_000).trace;
+        assert_eq!(moved.error_text(), None);
+        let sold = b.take(bob, market, 1, 1, 1_000_000, ratio(1, u64::MAX), 0);
+        assert_eq!(sold.refused, None);
+        assert!(sold.u64("borrowed") > 0);
+    }
+    b.chain.start_block();
+    let page = |who: AccountNumber, arguments: &str| {
+        let query = format!(
+            "{{ me(user: \"{who}\") {{ margin({arguments}) {{ edges {{ cursor node {{ market token }} }} pageInfo {{ hasNextPage endCursor }} }} }} }}"
+        );
+        super::queries::ask(&b.chain, Some(who), &query).unwrap()["me"]["margin"].clone()
+    };
+    let one = page(bob, "first: 1");
+    assert_eq!(
+        one,
+        serde_json::json!({ "edges": [{ "cursor": first.to_string(), "node": { "market": first, "token": base } }], "pageInfo": { "hasNextPage": true, "endCursor": first.to_string() } })
+    );
+    let two = page(bob, &format!("first: 1, after: \"{first}\""));
+    assert_eq!(
+        two,
+        serde_json::json!({ "edges": [{ "cursor": second.to_string(), "node": { "market": second, "token": other } }], "pageInfo": { "hasNextPage": false, "endCursor": second.to_string() } })
+    );
+    let three = page(bob, &format!("first: 1, after: \"{second}\""));
+    assert_eq!(three["edges"], serde_json::json!([]));
+    assert_eq!(page(alice, "first: 100")["edges"], serde_json::json!([]));
     Ok(())
 }

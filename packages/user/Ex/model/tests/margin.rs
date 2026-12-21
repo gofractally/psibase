@@ -2005,6 +2005,18 @@ fn the_arithmetic_by_hand(f: Faults) -> Play {
     check("a loan resting in a bid", bid == Some(9), || {
         format!("1,000 quote at 100.125 fetch {bid:?}")
     })?;
+    // An order hands over 4 at once and rests the rest; its row held none of them and
+    // 10 are lent: 4 of the loan trade and 6 rest.
+    let split = margin::loan_split(10, 4, 0, f);
+    check("the loan of the part that trades", split == (4, 6), || {
+        format!("of a loan of 10 with 4 handed over at once: {split:?}")
+    })?;
+    // It hands over 8 at once and the row held 3 of them: the row's own trade first,
+    // 5 of the loan trade and 5 rest.
+    let split = margin::loan_split(10, 8, 3, f);
+    check("the row's own funds trade first", split == (5, 5), || {
+        format!("of a loan of 10 with 8 handed over at once, 3 of them the row's: {split:?}")
+    })?;
     // One second short of two hours: one period is whole.
     let (periods, _) = margin::rate_periods(7_199, 0, 3_600, f);
     check("the rate's whole periods", periods == 1, || {
@@ -2087,6 +2099,36 @@ fn a_run_makes_the_same(f: Faults) -> Play {
         (p.token, p.principal, p.cost) == (QUOTE, 149_750_150, 1_000_001),
         || format!("principal {} cost {}", p.principal, p.cost),
     )?;
+    // An order that trades AND rests. cyd holds 100,000,000 quote in her margin row
+    // and bids for 6,000,001 base at 150.75, above the pool's 150: a part is bought at
+    // once, the rest rests, and she borrows what the two lack. Her own quote trades
+    // first: the loan's part that traded fetched its part of the base bought, and the
+    // part that rests will fetch what it buys at 150.75.
+    let mut w = World::new(f);
+    w.act("cyd", to_margin(BASE, 20_000_000))?;
+    w.act("cyd", to_margin(QUOTE, 100_000_000))?;
+    let label = "an order that trades and rests, in a run";
+    let out = w.ok(label, "cyd", order(BUY, 6_000_001, 603))?;
+    let Answer::Place(got) = &out.result else {
+        panic!("not a placement: {:?}", out.result)
+    };
+    let b = out.more.lent.expect("a margin order").borrowed;
+    let handed = got.quote + got.fee;
+    let trades = handed.saturating_sub(100_000_000);
+    let rests = b.saturating_sub(trades);
+    let by_hand =
+        (got.base as u128 * trades as u128 / handed.max(1) as u128) as u64 + rests * 4 / 603;
+    let p = w.position("cyd").expect("a position").clone();
+    check(
+        label,
+        got.base > 0 && got.rested > 0 && trades > 0 && rests > 0 && p.cost == by_hand,
+        || {
+            format!(
+                "bought {} for {handed}, {} rest; lent {b}: {trades} trade and {rests} rest; cost {} and by hand {by_hand}",
+                got.base, got.rested, p.cost
+            )
+        },
+    )?;
     // The rate's periods, nothing lent: 5% down a whole period. The rows were made
     // at second 1.
     let mut w = World::new(f);
@@ -2134,6 +2176,8 @@ fn each_rule_a_service_calls_is_written_once() {
             (Fault::MgFetchedRoundsUp, "what a loan fetched"),
             (Fault::MgRestAskFetchedUp, "a loan resting in an ask"),
             (Fault::MgRestBidFetchedUp, "a loan resting in a bid"),
+            (Fault::MgSplitAllRests, "the loan of the part that trades"),
+            (Fault::MgSplitLoanFirst, "the row's own funds trade first"),
             (Fault::MgRatePeriodBegun, "the rate's whole periods"),
             (
                 Fault::MgRateTimeToNow,
@@ -2149,6 +2193,14 @@ fn each_rule_a_service_calls_is_written_once() {
             (Fault::MgFirstUnitsPlain, "the first loan's units, in a run"),
             (Fault::MgRestAskFetchedUp, "a resting ask's loan, in a run"),
             (Fault::MgRestBidFetchedUp, "a resting bid's loan, in a run"),
+            (
+                Fault::MgSplitAllRests,
+                "an order that trades and rests, in a run",
+            ),
+            (
+                Fault::MgSplitLoanFirst,
+                "an order that trades and rests, in a run",
+            ),
             (Fault::MgRatePeriodBegun, "no step before a period is whole"),
             (Fault::MgRateTimeToNow, "a period begun is counted on"),
         ],
@@ -2299,6 +2351,159 @@ fn a_file_holds_the_pool_before_the_trade() {
         &[(
             Fault::MgPoolAfterTrade,
             "a margin purchase is tested against the pool before it",
+        )],
+    );
+}
+
+// ----- the files that hold a resting loan, a loan's split and the pool lent out (21 Dec) --
+
+/// The file `margin-order-fetches` played clean up to its step `at`, a margin order of
+/// `who`'s; that step is then taken with `f` planted. What the position cost after it
+/// is the figure the file's own event 10 says.
+fn the_file_s_order(f: Faults, at: usize, who: &str, cost: u64, label: &str) -> Play {
+    let name = "margin-order-fetches";
+    let v = common::file(name);
+    let step = &v["steps"][at];
+    let said = step["expect"]["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .find(|e| e["name"] == "positionChanged" && e["fields"][0] == who)
+        .map(|e| e["fields"][7].as_str().expect("a cost").to_string());
+    assert_eq!(
+        (
+            step["sender"].as_str(),
+            step["action"].as_str(),
+            said.as_deref()
+        ),
+        (
+            Some(who),
+            Some("placeLimit"),
+            Some(cost.to_string().as_str())
+        ),
+        "{name}: step {at} is not the order looked for"
+    );
+    let mut m = common::state(name, at);
+    m.faults = f;
+    let act = ex_model::vector::action("placeLimit", &step["args"]).expect("the order");
+    let time = step["time"].as_u64().expect("a time") as u32;
+    let got = m.step(time, who, &act).map(|(next, _)| {
+        next.s2
+            .margin
+            .positions
+            .get(&(who.to_string(), MK))
+            .map(|p| p.cost)
+    });
+    check(label, got == Ok(Some(cost)), || {
+        format!("{who}'s order of step {at} leaves a cost of {got:?}, the file says {cost}")
+    })
+}
+
+fn the_file_s_ask(f: Faults) -> Play {
+    the_file_s_order(
+        f,
+        2,
+        "bob",
+        504_375_100,
+        "a file holds what a resting ask's loan will fetch",
+    )
+}
+
+fn the_file_s_bid(f: Faults) -> Play {
+    the_file_s_order(
+        f,
+        4,
+        "carol",
+        1_000_001,
+        "a file holds what a resting bid's loan will fetch",
+    )
+}
+
+fn the_file_s_split(f: Faults) -> Play {
+    the_file_s_order(
+        f,
+        7,
+        "dave",
+        5_003_772,
+        "a file holds a loan split between what trades and what rests",
+    )
+}
+
+/// The file `margin-lent-out` played clean up to its step 4, carol's order for a loan
+/// of one atom more than the pool's row holds; that step is then taken with `f` planted.
+fn the_file_s_loan(f: Faults) -> Play {
+    let name = "margin-lent-out";
+    let v = common::file(name);
+    let step = &v["steps"][4];
+    assert_eq!(
+        (
+            step["sender"].as_str(),
+            step["action"].as_str(),
+            step["expect"]["refused"].as_str()
+        ),
+        (Some("carol"), Some("placeLimit"), Some(text::LENT_OUT)),
+        "{name}: step 4 is not the order looked for"
+    );
+    let mut m = common::state(name, 4);
+    let row = m.ledger.balance(&Address::pool(MK), BASE);
+    let asked = step["args"]["order"]["amount"]
+        .as_str()
+        .and_then(|a| a.parse::<u64>().ok())
+        .expect("an amount");
+    assert_eq!(
+        asked,
+        row + 1,
+        "{name}: the order asks for {asked}, the pool's row holds {row}"
+    );
+    m.faults = f;
+    let act = ex_model::vector::action("placeLimit", &step["args"]).expect("the order");
+    let time = step["time"].as_u64().expect("a time") as u32;
+    let got = m.step(time, "carol", &act).map(|_| "taken");
+    check(
+        "a pool's row asked for what it has lent says so",
+        got == Err(text::LENT_OUT.to_string()),
+        || format!("carol's order of step 4 is {got:?}"),
+    )
+}
+
+#[test]
+fn files_hold_a_resting_loan_its_split_and_the_pool_lent_out() {
+    red(
+        "the file's ask",
+        the_file_s_ask,
+        &[(
+            Fault::MgRestAskFetchedUp,
+            "a file holds what a resting ask's loan will fetch",
+        )],
+    );
+    red(
+        "the file's bid",
+        the_file_s_bid,
+        &[(
+            Fault::MgRestBidFetchedUp,
+            "a file holds what a resting bid's loan will fetch",
+        )],
+    );
+    red(
+        "the file's order that trades and rests",
+        the_file_s_split,
+        &[
+            (
+                Fault::MgSplitLoanFirst,
+                "a file holds a loan split between what trades and what rests",
+            ),
+            (
+                Fault::MgSplitAllRests,
+                "a file holds a loan split between what trades and what rests",
+            ),
+        ],
+    );
+    red(
+        "the file's loan the pool's row cannot pay",
+        the_file_s_loan,
+        &[(
+            Fault::MgLentOutUnsaid,
+            "a pool's row asked for what it has lent says so",
         )],
     );
 }

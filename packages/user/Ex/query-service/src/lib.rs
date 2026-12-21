@@ -239,11 +239,12 @@ mod service {
             Side::Sell
         }
     }
+    /// The kind as placed, whatever the row keeps for a margin order
+    /// (the model's `placed_kind`).
     fn kind_of(wire: u8) -> OrderKind {
-        // A margin order's kind is its own kind and 2.
-        match wire {
-            0 | 2 => OrderKind::Standard,
-            1 | 3 => OrderKind::PostOnly,
+        match ex::margin::placed_kind(wire).0 {
+            0 => OrderKind::Standard,
+            1 => OrderKind::PostOnly,
             _ => OrderKind::Lend,
         }
     }
@@ -908,7 +909,7 @@ mod service {
             market: o.market,
             side: side_of(o.side),
             kind: kind_of(o.kind),
-            mode: if o.kind >= ex::margin::KIND_ORDER {
+            mode: if ex::margin::placed_kind(o.kind).1 {
                 Mode::Margin
             } else {
                 Mode::Spot
@@ -967,7 +968,7 @@ mod service {
                 grid_bits: math::GRID_BITS as i32,
                 max_levels: config().max_levels as i32,
                 min_take: config().min_take,
-                margin_open: false,
+                margin_open: Reader::new().config2().open & ex::two::part::MARGIN != 0,
                 open: Reader::new().config2().open,
                 built: ex::two::part::BUILT,
                 defaults: params_of(&Reader::new().config2().defaults),

@@ -319,12 +319,13 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
                 .collect()
         })
         .collect();
+    // (The pool's shares are called by their pool, the market's two tokens and "Pool": two words of the row.)
     assert_eq!(
         rows,
-        [
-            ["mint1.#1", "1,000", "0", "0", "3,000"],
-            ["mint1.#2", "200,000", "0", "0", "500,000"],
-            ["ex.#3", "1,000", "0", "0", "0"]
+        vec![
+            vec!["mint1.#1", "1,000", "0", "0", "3,000"],
+            vec!["mint1.#2", "200,000", "0", "0", "500,000"],
+            vec!["mint1.#1/mint1.#2", "Pool", "1,000", "0", "0", "0"]
         ],
         "{}",
         open.text()
