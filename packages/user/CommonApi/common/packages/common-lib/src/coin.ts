@@ -44,8 +44,8 @@
 // what nobody can see at that size; from it upward, in full. What a row cannot show is not counted for a row:
 // each value of a list says which look it has in a row (`row`), and values that share one are one look there. A
 // row is taken as 24 pixels on a screen of two device pixels a pixel or more: the ring's four patterns and four
-// outlines, the figure's centre, and five from eight repeats of a figure can be told apart there; eight from
-// twelve repeats, the marks and the pose cannot.
+// outlines, the figure's centre, and three, four, five, six and "many" repeats of a figure can be told apart
+// there; eight repeats from twelve, the marks and the pose cannot.
 //
 // THE COUNT (`coinLooks()` works it out from the lists; a test holds these figures to it). "Looks": as many
 // equally likely looks. "Half": the number of issuers (the ring) or of tokens among which two alike are as
