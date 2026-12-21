@@ -221,3 +221,53 @@ export function marksOf(history: Entry[]): Map<string, Mark> {
     }
     return marks;
 }
+
+// ---- the rest of the picture: requests, settings, and whether it follows the chain ------------------------------------
+
+/**
+ * A request you made: the schema's `Request`. Whoever holds its secret may record one favor you showed them
+ * against it, once, until it runs out. `name` is 32 bytes; `secret` is 32 bytes where THIS DEVICE made the
+ * request and still keeps it, and empty otherwise. `amount` 0: any amount. `from` empty: whoever holds the secret.
+ */
+export type Request = { name: Uint8Array; unit: number; amount: bigint; expiresAt: number; from: string; secret: Uint8Array; pending: boolean };
+
+/**
+ * The requests the chain lists: the schema's `Requests`. `chainTime`: the chain's own time they are as of, in
+ * seconds since 1970 (0: not read yet). It is the chain's, never a clock of the device.
+ */
+export type Requests = { rows: Request[]; more: boolean; chainTime: number };
+
+/** Your receiving setting, and whether the network can record favors: the schema's `Settings`. */
+export type Settings = { requestOnly: boolean; routingReady: boolean; pending: boolean };
+
+/** Why what is shown does not follow the chain by itself now: the schema's `NotFollowed`. Null while it does. */
+export type NotFollowed = { kind: string; text: string };
+
+/**
+ * What a screen has of one field of the picture: no answer yet, the answer, or the words the field failed with
+ * (the query stays open: a later answer takes the failure's place).
+ */
+export type Answer<T> = { state: "unknown" } | { state: "failed"; words: string } | { state: "known"; value: T };
+
+/**
+ * Whether a listed request has run out, as far as the picture says: ONLY where the chain's own time is past its
+ * last moment (the terminal view's `runs_out`: `expires_at < chain_time`). Of a request the chain's time has not
+ * passed, the picture does not say; a chain time of 0 is not known yet, and says it of none. No clock of the
+ * device has any part in it.
+ */
+export const ranOut = (request: Pick<Request, "expiresAt">, chainTime: number): boolean => request.expiresAt < chainTime;
+
+/** Bytes as a person reads them: hex digits, two a byte, in lower case. Only a view writes them so. */
+export const hexOf = (bytes: ArrayLike<number>): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+/**
+ * What a person typed or pasted as a request's secret: exactly 64 hex digits, in either case, are its 32 bytes;
+ * spaces around it are dropped. `null`: nothing was typed. `"wrong"`: something was, and it is not a secret.
+ * HERE, AND NOWHERE ELSE ON THE PAGE, A SECRET IS READ FROM TEXT.
+ */
+export function secretTyped(text: string): Uint8Array | null | "wrong" {
+    const digits = text.trim();
+    if (digits === "") return null;
+    if (!/^[0-9a-fA-F]{64}$/.test(digits)) return "wrong";
+    return Uint8Array.from({ length: 32 }, (_, at) => parseInt(digits.slice(2 * at, 2 * at + 2), 16));
+}
