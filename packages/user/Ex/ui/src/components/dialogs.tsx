@@ -516,7 +516,7 @@ function EditLending({ order, close, orders, extras, balances }: Common & { orde
             <AmountField id="e-price" label="Price" unit={<Tok t={m.quote} m={m} />} dec={px.qp} value={price} set={setPrice} />
             <AmountField id="e-amt" label="Amount" unit={label} dec={t.precision} value={text} set={setText} />
             <div className="sum">
-                {parsed && <div><span>Rests at</span><b id="e-rests">{parsed.shown}</b></div>}
+                {parsed && <div><span>Rests at</span><b id="e-rests">{px.rests(parsed.shown)}</b></div>}
                 <Max id="e-max" label="Max" atoms={max} token={t} unit={label} set={setText} />
             </div>
         </Frame>

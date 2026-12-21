@@ -421,7 +421,7 @@ export function OrderForm(props: {
                 <div><span>Available</span><b id="avail">{page.user ? <>{buy ? px.quote(have, px.qp) : px.base(have, px.bp)} <Tok t={buy ? market.quote : market.base} m={market} /></> : "—"}</b></div>
                 {type === "limit" && q && q.base > 0n && <div id="r-fills"><span>Fills to</span><b id="fills">{px.text(Number(price) || 0)}</b></div>}
                 {type === "limit" && parsed && (!q || q.rests > 0n || amount === 0n) && (
-                    <div id="r-rests"><span>Rests at</span><b id="rests" className="rest">{parsed.shown}</b></div>
+                    <div id="r-rests"><span>Rests at</span><b id="rests" className="rest">{px.rests(parsed.shown)}</b></div>
                 )}
                 {type === "market" && <div id="r-avg"><span>Avg. price</span><b id="avg">{q && q.base > 0n ? px.text(px.ratio(q)) : "—"}</b></div>}
                 {type === "market" && reachText && <div id="r-reach"><span>One order reaches to</span><b id="reach">{reachText} now</b></div>}

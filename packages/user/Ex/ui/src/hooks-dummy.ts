@@ -17,7 +17,7 @@ import type {
     Unread,
 } from "./hooks"; // prettier-ignore
 import { isShortName } from "./lib/names";
-import { fixed, priceDecimals } from "./lib/num";
+import { priceDecimals } from "./lib/num";
 import { buyRoom, enter, fee as feeOf, poolEntry, sellRoom } from "./lib/pool";
 import { baseCeil, baseFloor, compare, gridRatio, leastTake, minimumBase, parsePrice, quoteCeil, quoteFloor, rank, reach, restsAt, samePrice, step, stopReached, tooSmall } from "./lib/price";
 import { type TakenOf, take } from "./lib/take";
@@ -891,8 +891,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (!m) return null;
             const b = tok(m.base), q = tok(m.quote), limit = parsePrice(text, b.precision, q.precision, side), g = limit && restsAt(limit, side); // prettier-ignore
             if (!limit || !g) return null;
-            const v = priceOf(g, m), d = priceDecimals(v); // prettier-ignore
-            return { limit, rests_at: g, shown: v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: Math.max(d, q.precision) }) || fixed(v, d) };
+            // (As the plugin writes it: plain decimal text, no grouping, no trailing zeros, as many places as say it.)
+            const v = priceOf(g, m), places = Math.max(priceDecimals(v), q.precision); // prettier-ignore
+            return { limit, rests_at: g, shown: v.toFixed(places).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") };
         }), // prettier-ignore
 
         // ---------------------------------------------- plugin.schema: intents

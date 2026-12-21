@@ -102,6 +102,16 @@ describe("the page", () => {
         await type(doc.querySelector("#amount") as HTMLInputElement, "0.01");
         expect([go.textContent, doc.querySelector("#msg")?.textContent, go.disabled]).toEqual(["Buy BTC", "", false]);
         expect(doc.querySelector("#est")?.textContent).toBe("638.2813 USD");
+        // A PRICE IS WRITTEN ONE WAY IN THE FORM: where the order rests has the marks, and at least the places, that
+        // "Fills to" and every other price of the page have. (The plugin's own text of it has neither: "63750".)
+        await type(doc.querySelector("#amount") as HTMLInputElement, "");
+        await type(price, "63800");
+        expect([(await first(mockOf().parse_price(1, "BUY", "63800")))?.shown, doc.querySelector("#rests")?.textContent]).toEqual(["63750", "63,750.00"]);
+        // An order that trades in part and rests with what is left says both prices, the one as the other.
+        await type(price, "64500");
+        await type(doc.querySelector("#amount") as HTMLInputElement, "10");
+        await until(() => !!doc.querySelector("#fills") && !!doc.querySelector("#rests"));
+        expect([doc.querySelector("#fills")?.textContent, doc.querySelector("#rests")?.textContent]).toEqual(["64,500.00", "64,453.125"]);
     });
     it("a market order is held by the exchange's least alone, and the button says that figure: what a limit order's minimum would refuse is sold; under the least, the minimum of the token paid with is the off button's words and nothing is sent", async () => {
         const doc = await page("");
@@ -1481,6 +1491,58 @@ describe("the sheets: the button is off while the sheet knows the press would be
         await press(doc, "#dlg #ok");
         await until(() => !doc.querySelector("#dlg"));
         expect([over.mock.calls.length, back.mock.calls]).toEqual([0, [[1, 2, 80_000_000n]]]);
+    });
+    it("a lending order's move (stage 2): no price, a price that would trade now, no amount and more than there is are each said with no press; between two keys the button and its line stay as the last reading left them, and a press before the reading waits for it; where it would rest is written as every price of the page", async () => {
+        const doc = await page("stage2=on&atab=lending"), mock = mockOf(), move = vi.spyOn(mock, "move_lending_order"); // prettier-ignore
+        await until(() => !!doc.querySelector("#acct [data-edit]"));
+        await press(doc, "#acct [data-edit]");
+        await until(() => !!doc.querySelector("#e-rests"));
+        // (A buy that lends 3,191.4063 USD at 63,828.125; 25,000 more are at the exchange. As it stands there is nothing to move.)
+        expect([doc.querySelector("#dlg h3")?.textContent, field(doc, "#e-price").value, field(doc, "#e-amt").value, doc.querySelector("#e-rests")?.textContent, ...sheetSays(doc)]).toEqual(["Edit BTC/USD", "63828.125", "3191.4063", "63,828.125", "Move", "", true]);
+        await type(field(doc, "#e-price"), "");
+        expect(sheetSays(doc)).toEqual(["Move", "Enter a price", true]);
+        // (From here the readings of a price are held back until the test lets them come.)
+        const real = mock.parse_price.bind(mock), held: (() => void)[] = []; // prettier-ignore
+        vi.spyOn(mock, "parse_price").mockImplementation((m, side, text) => (handler) => {
+            let stop: (() => void) | null = null, stopped = false; // prettier-ignore
+            held.push(() => void (stopped || (stop = real(m, side, text)(handler))));
+            return () => (stopped = true, stop?.());
+        }); // prettier-ignore
+        const come = () => act(async () => held.splice(0).forEach((open) => open()));
+        // 70,000 is over the best offer: the order would trade.
+        await type(field(doc, "#e-price"), "70000");
+        await come();
+        expect([doc.querySelector("#e-rests")?.textContent, ...sheetSays(doc)]).toEqual(["70,000.00", "Move", "This price would trade now", true]);
+        // BETWEEN TWO KEYS (7000, then 70001: the one not read yet, the other over the offer too) nothing changes.
+        for (const typed of ["7000", "70001"]) {
+            await type(field(doc, "#e-price"), typed);
+            expect([typed, held.length > 0, ...sheetSays(doc)]).toEqual([typed, true, "Move", "This price would trade now", true]);
+        }
+        await come();
+        expect(sheetSays(doc)).toEqual(["Move", "This price would trade now", true]);
+        await press(doc, "#dlg #ok");
+        expect(move.mock.calls.length).toBe(0);
+        // Under the best offer: nothing against it.
+        await type(field(doc, "#e-price"), "64000");
+        await come();
+        expect([doc.querySelector("#e-rests")?.textContent, ...sheetSays(doc)]).toEqual(["63,984.375", "Move", "", false]);
+        // (Less than is lent would be taken back by notice: the button's name says so, and is off all the same.)
+        await type(field(doc, "#e-amt"), "");
+        expect(sheetSays(doc)).toEqual(["Give notice", "Enter an amount", true]);
+        await type(field(doc, "#e-amt"), "28191.4064");
+        expect(sheetSays(doc)).toEqual(["Move", "Not enough balance", true]);
+        await press(doc, "#dlg #ok");
+        expect(move.mock.calls.length).toBe(0);
+        await type(field(doc, "#e-amt"), "28191.4063");
+        expect(sheetSays(doc)).toEqual(["Move", "", false]);
+        // A PRESS BETWEEN TWO KEYS waits for the reading of the price typed, and that price is the one sent.
+        await type(field(doc, "#e-price"), "63990");
+        await press(doc, "#dlg #ok");
+        expect([held.length > 0, move.mock.calls.length]).toEqual([true, 0]);
+        await come();
+        await until(() => !doc.querySelector("#dlg"));
+        const limit = (await first(real(1, "BUY", "63990")))!.limit;
+        expect(move.mock.calls.map((c) => [c[1], c[2] > 0n])).toEqual([[limit, true]]);
     });
     it("entering the pool: what the reading of the amounts refuses is the reason, with no press; between two keys the button and its line stay as the last reading left them; a press before the reading waits for it", async () => {
         const doc = await page("atab=pool"), mock = mockOf(), enter = vi.spyOn(mock, "enter_pool"); // prettier-ignore

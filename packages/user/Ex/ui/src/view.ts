@@ -3,7 +3,7 @@
 import { createContext, useContext } from "react";
 
 import type { AutoState, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
-import { amount, fixed, gridNumber, priceDecimals, ratioNumber } from "./lib/num";
+import { amount, fixed, gridNumber, priceDecimals, priceText, ratioNumber } from "./lib/num";
 
 /** A limit order sent and not yet answered: shown in Open orders as pending. */
 export type Pending = { key: number; market: MarketId; side: Side; price: Price; base: Quantity };
@@ -94,6 +94,8 @@ export function prices(m: Market) {
         num: (p: Price) => gridNumber(p, bp, qp),
         ratio: (r: Ratio) => ratioNumber(r, bp, qp),
         text: (v: number) => fixed(v, d),
+        /** Where an order rests, from the plugin's own text of it: written as every price of the page is. */
+        rests: (shown: string) => priceText(shown, d),
         grid: (p: Price) => fixed(gridNumber(p, bp, qp), d),
         base: (q: Quantity, places = bp) => amount(q, bp, places),
         quote: (q: Quantity, places = qp) => amount(q, qp, places),

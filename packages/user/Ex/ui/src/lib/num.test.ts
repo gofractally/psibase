@@ -1,7 +1,7 @@
 // An amount is read exactly, whatever its size.
 import { describe, expect, it } from "vitest";
 
-import { about, amount, fieldText, fixed, parseAmount, priceDecimals } from "./num";
+import { about, amount, fieldText, fixed, parseAmount, priceDecimals, priceText } from "./num";
 
 describe("an amount for reading", () => {
     it("is exact past 2^53 of its smallest units: nothing of a 64-bit balance is lost", () => {
@@ -41,6 +41,13 @@ describe("a price, and a figure that is worked out", () => {
         expect([0.004567, 0.0123456, 0.25, 0.999994].map(written)).toEqual(["0.004567", "0.01235", "0.25000", "0.99999"]);
         expect([1.2344, 64062.5, 100].map(written)).toEqual(["1.234", "64,062.50", "100.00"]);
         expect([priceDecimals(0), priceDecimals(1e-30)]).toEqual([5, 18]);
+    });
+    it("a price the plugin wrote as plain text is written as every price of the page: its whole part grouped, at least the page's places, and none of its own lost", () => {
+        expect(["100625", "63828.125", "999", "1000", "1234567.5"].map((text) => priceText(text, 2))).toEqual(["100,625.00", "63,828.125", "999.00", "1,000.00", "1,234,567.50"]);
+        // (a small price keeps every place the plugin wrote; with no places asked for, a whole figure has no point)
+        expect([priceText("0.00000749", 5), priceText("0.5", 5), priceText("1000", 0), priceText("12,500.5", 2)]).toEqual(["0.00000749", "0.50000", "1,000", "12,500.50"]);
+        // What is no plain decimal is left as it is.
+        expect(["", "1e-7", "-5", "abc"].map((text) => priceText(text, 2))).toEqual(["", "1e-7", "-5", "abc"]);
     });
     it("a worked-out figure has four digits that say something, never more places than its token nor fewer than asked", () => {
         // (A pool's size in a token that is worth much: 0.6, not 1; fees of 0.0003, not 0.)
