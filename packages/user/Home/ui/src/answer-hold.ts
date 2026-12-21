@@ -57,8 +57,12 @@ export const ANSWERS = "data-answers";
 /** How an answer is marked while it takes no press (`aria-disabled="true"`), and what dock.css draws it by. */
 export const HELD = "aria-disabled";
 const MARKED = `[${ANSWERS}]`;
-/** A thing a press is meant for by itself: a press on one that is no answer is that thing's own. */
-const CONTROL = "button, a, input, select, textarea, summary, [tabindex]";
+/**
+ * A thing a press is meant for by itself: a press on one that is no answer is that thing's own. NOT what only a script
+ * gives the keys to (`tabindex="-1"`: a sheet's title bar, a notice's card, the dock's own places for the keys):
+ * that is the element's ground, and a press there while the answers are held takes the keys from nothing.
+ */
+const CONTROL = 'button, a, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])';
 
 /** An answer: where it stands, and its mark. */
 export type AnswerControl = StandingButton & {

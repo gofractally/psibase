@@ -367,6 +367,18 @@ describe("a question of the dock's own: when its answers take a press", () => {
         expect(at.fire("mousedown", null).prevented).toBe(false);
     });
 
+    it("the dock's own place for the keys (what only a script gives them to) is ground too: a press there while the answers are held takes the keys from nothing", () => {
+        const at = bar();
+        /** A title bar, a card: it has a `tabindex` of -1, and is no button. */
+        const parked = { closest: (selector: string): unknown => (selector.split(", ").includes("[tabindex]") ? parked : null) };
+        /** What a person's Tab reaches: a `tabindex` of 0. */
+        const reached = { closest: (selector: string): unknown => (selector.split(", ").some((one) => one.startsWith("[tabindex]")) ? reached : null) };
+        at.hold.drew("left 1");
+        expect([at.fire("mousedown", parked).prevented, at.fire("mousedown", reached).prevented]).toEqual([true, false]);
+        at.pass(STANDING_MS);
+        expect([at.fire("mousedown", parked).prevented, at.fire("mousedown", reached).prevented]).toEqual([false, false]);
+    });
+
     it("with no question up a press that begins on the element's own ground is the browser's: before any question, and after one went", () => {
         const at = bar();
         const words = { closest: () => null };

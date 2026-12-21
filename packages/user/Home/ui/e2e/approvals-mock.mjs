@@ -191,7 +191,7 @@ const refused = async ({ page, check }) => {
  * moment, 1000 ms (common-lib `STANDING_MS`), or the dock's own figure where the question kept one (1200 ms,
  * src/ask-hold.ts `ASK_HOLD_MS`). `typed`: a field of the page that the keys are in while the question comes up
  * (a person was typing). `keys`: the dock's own place for the keys while the question is first held (they go to the
- * primary answer when that hold ends). `opens`: a thing of the question's own that a person opens, and the answers
+ * primary answer when that hold ends), and words that stand on it (`ground`). `opens`: a thing of the question's own that a person opens, and the answers
  * stand lower for it.
  * `long`: the long names an app's listing gives move its answers when the dock's page draws again with them ("wide":
  * in a wide window only; a phone's sentence names the account alone, and its answer stands where it stood).
@@ -210,11 +210,11 @@ const QUESTIONS = {
             { what: "the window's close", does: "ask-close", at: "#ask-x" },
         ],
         ms: 1000,
-        keys: { from: "the title bar", at: "#ask > header" },
+        keys: { from: "the title bar", at: "#ask > header", ground: "#ask-app" },
         long: true,
         opens: { what: 'the "Details" of an action', at: "#ask-approve-list summary" },
     },
-    left: { what: "the notice that a role was left", within: "#role-left", answers: { "role-left-ok": "#role-left-ok" }, primary: "role-left-ok", ms: 1000, keys: { from: "the notice", at: "#role-left .card" }, long: true },
+    left: { what: "the notice that a role was left", within: "#role-left", answers: { "role-left-ok": "#role-left-ok" }, primary: "role-left-ok", ms: 1000, keys: { from: "the notice", at: "#role-left .card", ground: "#role-left-words" }, long: true },
 };
 /** The question that is up (src/approvals-mock.ts `played`), and the ways this walk plays it and reads it. */
 const answering = (page, touch, q) => {
@@ -541,6 +541,12 @@ const asked = (kind) => async ({ page, check, touch, picture }) => {
     made = await tap(q.primary);
     got = await play.got();
     check(made && got.length === 0 && (await play.keys()) === keysThen, `a press answers nothing, and the keys are where they were (${keysThen})`, { got, keys: await play.keys() });
+    if (q.keys) {
+        // (THE DOCK'S OWN PLACE FOR THE KEYS IS THE QUESTION'S GROUND: only a script gives it the keys, and a press on it while the answers are held takes them from nothing.)
+        const ground = await play.look(q.keys.ground);
+        if (ground?.inSight) await play.press(play.middle(ground));
+        check(!!ground?.inSight && (await play.keys()) === keysThen, `nor does a press on ${q.keys.from} itself take the keys while the answer is held: they are where they were (${keysThen})`, { ground, keys: await play.keys() });
+    }
     await play.pass(q.ms - 1);
     check(held(await looks()), "a millisecond before the moment after it is over, they are held still");
     await play.pass(1);

@@ -214,6 +214,8 @@ const ANSWER_FAULTS = [
     ["a press that begins on a held answer is stopped on its way, and may take the keys", A_DOWN, "if (!own && !takes()) event.stopPropagation();"],
     ["a press that begins beside the held answers, on the element's own ground, takes the keys", A_DOWN, "if (answer(event.target) && !takes()) event.preventDefault();"],
     ["with no question up a press that begins on the element's ground is kept from the keys all the same", A_DOWN, "if (!own && !takes()) event.preventDefault();"],
+    ["the dock's own place for the keys is taken for a control: a press there while the answers are held takes the keys", '[tabindex]:not([tabindex="-1"])', "[tabindex]"],
+    ["nothing with a tabindex is a control: a press on what a person's Tab reaches is kept from the keys while the answers are held", ', [tabindex]:not([tabindex="-1"])', ""],
     ["a held answer is taken for a control that is none: a press that begins on it takes the keys", A_OWN, A_OWN.replace("!answer(event.target) && ", "")],
     ["a key that was down already presses an answer", `        ${A_KEY}\n`, ""],
     ["a key pressed now is kept from an answer as one that was down is", A_KEY, A_KEY.replace("event.repeat === true && ", "")],

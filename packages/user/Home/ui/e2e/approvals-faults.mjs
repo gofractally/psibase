@@ -178,6 +178,7 @@ const FAULTS = [
     // ---- a role that was left: the notice's one answer ----
     { name: `"OK" of the notice that a role was left is not marked as an answer`, file: MADE, find: `"data-do": "role-left-ok", id: "role-left-ok", [ANSWERS]: ""`, put: `"data-do": "role-left-ok", id: "role-left-ok"` },
     { name: "the notice's card, the dock's own place for the keys, cannot have them", file: MADE, find: `el("div", { class: "card", tabindex: "-1" }`, put: `el("div", { class: "card" }` },
+    { name: "the dock's own place for the keys is taken for a control: a press on it while the answers are held takes the keys there", file: ANSWER, find: `[tabindex]:not([tabindex="-1"])`, put: "[tabindex]" },
     // ---- the dummy-hooks page's own ----
     { name: "an error is thrown whenever a picture is drawn", file: MOCK, find: `    if (!word) return;\n`, put: `    if (!word) return;\n    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n` },
 ];
