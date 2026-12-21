@@ -1,8 +1,8 @@
 // HOME · WHAT THE DOCK ITSELF ASKS A PERSON TO APPROVE, ON THE DUMMY-HOOKS PAGE (launcher-mock.tsx; approvals.ts): the
-// question about a host for an app's files, in the dock's bar, and the window of a send in a role in its three
-// states (the dock's own sheet; a layer's own page; refused). Drawn with Home's own style sheets, by the builders
-// Home's page draws them with, on sample words; the window's frame is put together here as main.ts `drawRoleAsk`
-// puts it together (its title bar, strip and foot are the page's).
+// questions of the dock's bar (a host for an app's files; a page of another network; an app that asked again at
+// once), and the window of a send in a role in its three states (the dock's own sheet; a layer's own page; refused).
+// Drawn with Home's own style sheets, by the builders Home's page draws them with, on sample words; the window's
+// frame is put together here as main.ts `drawRoleAsk` puts it together (its title bar, strip and foot are the page's).
 //
 // A QUESTION WITH ANSWERS OF THE DOCK'S OWN IS LIVE (issue 2945): its answers are held by what holds them in the
 // dock's page (answer-hold.ts), told what main.ts tells it (the question that is up, each time it is drawn), and a
@@ -12,6 +12,7 @@
 // THE STATES (a fragment of the address; each with `-long` for long names and long words):
 //   #host-ask        an app asks for a host for its files (live)
 //   #outside-ask     an app wants to open a page of another network in a window of its own (live)
+//   #block-offer     an app asked again at once: the offer to block it (live; "Not now" is its close, never held)
 //   #role-approve    a send in a role: the dock's own sheet, before a key is used
 //   #role-layer      a send in a role: the page of the account's own sign-in service is up
 //   #role-refused    a send in a role that the account's service refused, with the reason it gave
@@ -21,8 +22,8 @@
 //                    is and when it grows, and reads every press and key it was given (`ASKED_PAGE`, `askPlay`)
 import { STANDING_MS, standingParts } from "../../../CommonApi/common/packages/common-lib/src/standing";
 import { answerHold } from "./answer-hold";
-import { approvalBody, hostQuestion, layerWords, outsideQuestion, refusalSaid, refusedBy } from "./approvals";
-import { askingWords, namedApp, outsideWords } from "./arrive";
+import { approvalBody, blockOffer, hostQuestion, layerWords, outsideQuestion, refusalSaid, refusedBy } from "./approvals";
+import { askingWords, blockWords, namedApp, outsideWords } from "./arrive";
 import { ASK_HOLD_MS } from "./ask-hold";
 import { type HoldClock, holdAsk } from "./ask-hold-frame";
 import { type Entered, type Relay, approvalOf, pathWords, relayStart, stripOf } from "./roles-core";
@@ -198,7 +199,7 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
     answersUp = undefined;
     document.getElementById("bar")?.remove();
     document.getElementById("ask")?.remove();
-    const [, word, long] = /^#(host-ask|outside-ask|role-approve|role-layer|role-refused|page-ask|page-ask-live)(-long)?$/.exec(hash) ?? [];
+    const [, word, long] = /^#(host-ask|outside-ask|block-offer|role-approve|role-layer|role-refused|page-ask|page-ask-live)(-long)?$/.exec(hash) ?? [];
     if (!word) return;
     const asker = long ? LONG_APP : SHORT_APP;
     if (word === "page-ask" || word === "page-ask-live") {
@@ -283,6 +284,21 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
                 // (As main.ts `fillBar`.)
                 const host = wide ? "accounts.a-rather-long-name-of-another-network.example.org" : "bridge.example.org";
                 bar.replaceChildren(...(up ? outsideQuestion(el, { ...outsideWords({ ...(wide ? LONG_APP : SHORT_APP), host }), host }) : []));
+                bar.hidden = !up;
+            },
+        });
+        return;
+    }
+    if (word === "block-offer") {
+        const bar = el("div", { id: "bar" });
+        document.body.append(bar);
+        answersUp = played({
+            within: bar,
+            long: !!long,
+            draw(up, wide) {
+                // (As main.ts `fillBar`: a phone has the short sentence, and its "Not now" is a close control.)
+                const narrow = document.body.dataset.width === "narrow";
+                bar.replaceChildren(...(up ? blockOffer(el, blockWords(wide ? LONG_APP : SHORT_APP, narrow), narrow) : []));
                 bar.hidden = !up;
             },
         });

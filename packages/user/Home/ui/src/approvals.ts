@@ -89,6 +89,23 @@ export const outsideQuestion = (el: El, at: { who: string; opens: string; host: 
 ];
 
 // ---------------------------------------------------------------------
+// AN APP THAT ASKED AGAIN AT ONCE
+
+/** What the offer's two presses are pressed by (`data-do`). */
+export const BLOCK_YES = "block-yes";
+export const BLOCK_NO = "block-no";
+/**
+ * THE OFFER TO BLOCK IT, as the bar's children (the words: arrive.ts `blockWords`). "Block" IS AN ANSWER: the app's
+ * requests are refused from there on. "Not now" is the bar's close: nothing is decided by it, nobody is told and
+ * nothing is kept. (`narrow`: a phone has no room for the word, and it is a close control of 44.)
+ */
+export const blockOffer = (el: El, words: { said: string; then: string; block: string; no: string }, narrow: boolean): Node[] => [
+    el("span", { class: "grow", id: "block-offer" }, el("b", {}, words.said), " ", words.then),
+    el("button", { class: "press", type: "button", "data-do": BLOCK_YES, [ANSWERS]: "" }, words.block),
+    narrow ? el("button", { class: "bar-x", type: "button", "data-do": BLOCK_NO, "aria-label": words.no, title: words.no }, "×") : el("button", { class: "press quiet", type: "button", "data-do": BLOCK_NO }, words.no),
+];
+
+// ---------------------------------------------------------------------
 // A SEND IN A ROLE: THE DOCK'S OWN SHEET
 
 /**

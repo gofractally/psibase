@@ -91,7 +91,7 @@ import { answerHold } from "./answer-hold";
 import { ASK_HOLD_MS } from "./ask-hold";
 import { type AskHold, holdAsk } from "./ask-hold-frame";
 import "./roles.css";
-import { HOST_NO, HOST_YES, OUTSIDE_NO, OUTSIDE_OPEN, type RoleRefusal, approvalBody, hostQuestion, layerWords, notAsked, outsideQuestion, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
+import { BLOCK_NO, BLOCK_YES, HOST_NO, HOST_YES, OUTSIDE_NO, OUTSIDE_OPEN, type RoleRefusal, approvalBody, blockOffer, hostQuestion, layerWords, notAsked, outsideQuestion, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
@@ -3635,7 +3635,7 @@ document.addEventListener("click", (event) => {
         case "refused-ok":
             refused = undefined;
             return draw();
-        case "block-yes": {
+        case BLOCK_YES: {
             // THE PERSON BLOCKS THE APP THAT ASKED AGAIN AT ONCE: one of the account's settings, and what that app
             // has up now comes down undecided.
             const app = offer?.askerApp;
@@ -3645,7 +3645,7 @@ document.addEventListener("click", (event) => {
             if (asking?.askerApp === app) return endAsking(true);
             return draw();
         }
-        case "block-no":
+        case BLOCK_NO:
             offer = undefined;
             return draw();
         case "asks-allow": {
@@ -4766,14 +4766,11 @@ const fillBar = () => {
         // outside. Neither answer takes a press until it has stood where it is for the moment (`barAnswers`).
         bar.replaceChildren(...hostQuestion(el, { app: hostWanted.app, name: appOf(hostWanted.app)?.name ?? "", domain: hostWanted.domain, claimants: hostWanted.claimants, ...(underRoot(hostWanted.domain, here) ? {} : { outside: brand.name ?? networkName ?? "this network" }) }));
     } else if (offer) {
-        // (A phone has no room for the sentence: the short one, and "Not now" is a close control of 44.)
+        // (THE DOCK'S OWN OFFER, approvals.ts `blockOffer`. A phone has no room for the sentence: the short one, and
+        // "Not now" is a close control of 44. "Block" takes no press until it has stood where it is for the moment
+        // (`barAnswers`); "Not now" decides nothing and is never held.)
         const narrow = document.body.dataset.width === "narrow";
-        const words = blockWords({ app: offer.askerApp, name: appOf(offer.askerApp)?.name ?? "" }, narrow);
-        bar.replaceChildren(
-            el("span", { class: "grow", id: "block-offer" }, el("b", {}, words.said), " ", words.then),
-            el("button", { class: "press", type: "button", "data-do": "block-yes" }, words.block),
-            narrow ? el("button", { class: "bar-x", type: "button", "data-do": "block-no", "aria-label": words.no, title: words.no }, "×") : el("button", { class: "press quiet", type: "button", "data-do": "block-no" }, words.no),
-        );
+        bar.replaceChildren(...blockOffer(el, blockWords({ app: offer.askerApp, name: appOf(offer.askerApp)?.name ?? "" }, narrow), narrow));
     } else if (refused) {
         const words = refusedWords({ app: refused.app, name: storeKnown.get(refused.app)?.name ?? "", asker: { app: refused.askerApp, name: appOf(refused.askerApp)?.name ?? "" } });
         bar.replaceChildren(
@@ -4786,7 +4783,7 @@ const fillBar = () => {
     // WHICH QUESTION IS UP IN THE BAR NOW, said as it is drawn: one that was not up before is held from here, and
     // one that was is looked at (the same words in another place are a move). THE QUESTION ABOUT A HOST KEEPS THE
     // DOCK'S OWN FIGURE, `ASK_HOLD_MS`: it is what the supervisor asks of an "Allow" (`answerHost`, `shown_ms`).
-    barAnswers.drew(wanted ? `outside ${wanted.app} ${wanted.id}` : hostWanted ? `host ${hostWanted.app} ${hostWanted.id}` : undefined, !wanted && hostWanted ? { ms: ASK_HOLD_MS } : {});
+    barAnswers.drew(wanted ? `outside ${wanted.app} ${wanted.id}` : hostWanted ? `host ${hostWanted.app} ${hostWanted.id}` : offer ? `block ${offer.askerApp}` : undefined, !wanted && hostWanted ? { ms: ASK_HOLD_MS } : {});
     // WHILE THAT WINDOW IS OPEN, the dock says so IN ITS OWN HEADER, for as long as the window lives, whichever app
     // is in front: never over an app's page (for the bridge the window stays open the whole visit).
     const open = $("win");

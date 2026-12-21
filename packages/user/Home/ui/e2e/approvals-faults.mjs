@@ -138,6 +138,7 @@ const FAULTS = [
     { name: "a key pressed now is kept from an answer, as one that was down already is", file: ANSWER, find: A_KEY, put: A_KEY.replace("event.repeat === true && ", "") },
     { name: "the dock's page says it drew, and the answers are not looked at for a move", file: ANSWER, find: A_SAME, put: "if (question === up) void 0;" },
     { name: "another question is not held from its drawing: it has what the last one's answers had", file: ANSWER, find: A_NEW, put: A_NEW.replace("\n                held = true;", "") },
+    { name: "every drawing of the dock's page starts the answers' moment again, moved or not", file: ANSWER, find: A_SAME, put: "if (question === up && question === undefined) watch?.look();" },
     { name: "another question in the same element is taken for the one before", file: ANSWER, find: A_SAME, put: "if (question !== undefined && up !== undefined) watch?.look();" },
     { name: "a question's own figure is not kept: its answers are held for the pages' moment", file: ANSWER, find: A_WATCH, put: A_WATCH.replace("how.ms ?? STANDING_MS", "STANDING_MS") },
     { name: "the answers of the dock's own are held half as long", file: ANSWER, find: A_WATCH, put: A_WATCH.replace("how.ms ?? STANDING_MS", "(how.ms ?? STANDING_MS) / 2") },
@@ -155,6 +156,11 @@ const FAULTS = [
     // ---- a page of another network: its two answers ----
     { name: `"Open" of the question about a page of another network is not marked as an answer`, file: MADE, find: `"data-do": OUTSIDE_OPEN, [ANSWERS]: ""`, put: `"data-do": OUTSIDE_OPEN` },
     { name: `"Not now" of the question about a page of another network is not marked as an answer`, file: MADE, find: `"data-do": OUTSIDE_NO, [ANSWERS]: ""`, put: `"data-do": OUTSIDE_NO` },
+    // ---- an app that asked again at once: its one answer, and its close ----
+    { name: `"Block" of the offer to block an app is not marked as an answer`, file: MADE, find: `"data-do": BLOCK_YES, [ANSWERS]: ""`, put: `"data-do": BLOCK_YES` },
+    { name: `"Not now" of the offer to block an app, its close, is marked as an answer and held with it`, file: MADE, find: `el("button", { class: "press quiet", type: "button", "data-do": BLOCK_NO }, words.no)`, put: `el("button", { class: "press quiet", type: "button", "data-do": BLOCK_NO, [ANSWERS]: "" }, words.no)` },
+    { name: "the close control a phone has for the offer to block an app is marked as an answer and held with it", file: MADE, find: `"data-do": BLOCK_NO, "aria-label": words.no, title: words.no }`, put: `"data-do": BLOCK_NO, [ANSWERS]: "", "aria-label": words.no, title: words.no }` },
+    { name: "while a question's answers are held every press in it is stopped, its close's too", file: ANSWER, find: A_CLICK, put: A_CLICK.replace("!answer(event.target) || takes()", "takes()") },
     // ---- the dummy-hooks page's own ----
     { name: "an error is thrown whenever a picture is drawn", file: MOCK, find: `    if (!word) return;\n`, put: `    if (!word) return;\n    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n` },
 ];

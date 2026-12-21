@@ -191,10 +191,13 @@ const refused = async ({ page, check }) => {
  * moment, 1000 ms (common-lib `STANDING_MS`), or the dock's own figure where the question kept one (1200 ms,
  * src/ask-hold.ts `ASK_HOLD_MS`). `typed`: a field of the page that the keys are in while the question comes up
  * (a person was typing). `keys`: where the dock keeps the keys while the question is first held, and where they go.
+ * `long`: the long names an app's listing gives move its answers when the dock's page draws again with them ("wide":
+ * in a wide window only; a phone's sentence names the account alone, and its answer stands where it stood).
  */
 const QUESTIONS = {
     host: { what: "the question about a host", within: "#bar", answers: { "host-yes": '#bar [data-do="host-yes"]', "host-no": '#bar [data-do="host-no"]' }, primary: "host-yes", ms: 1200, typed: "#find", long: true },
     outside: { what: "the question about a page of another network", within: "#bar", answers: { "outside-open": '#bar [data-do="outside-open"]', "outside-no": '#bar [data-do="outside-no"]' }, primary: "outside-open", ms: 1000, typed: "#find", long: true },
+    block: { what: "the offer to block an app", within: "#bar", answers: { "block-yes": '#bar [data-do="block-yes"]' }, primary: "block-yes", close: { does: "block-no", at: '#bar [data-do="block-no"]' }, ms: 1000, typed: "#find", long: "wide" },
 };
 /** The question that is up (src/approvals-mock.ts `played`), and the ways this walk plays it and reads it. */
 const answering = (page, touch, q) => {
@@ -330,6 +333,21 @@ const asked = (kind) => async ({ page, check, touch, picture }) => {
     got = await play.got();
     check(made && got.join() === q.primary && !(await up()), `${finger} on ${q.primary}, once it has stood: the dock's page hears that press, and the question is taken down`, got);
 
+    // ---- ITS CLOSE, by which nothing is decided: never held ----
+    if (q.close) {
+        await play.ask();
+        const [answer, shut] = [await looks(), await play.look(q.close.at)];
+        check(held(answer) && !!shut && shut.inSight && shut.mark === null && !shut.disabled && shut.through === 1, "while the answer is held the question's close carries no mark and is drawn whole, in sight", { answer, shut });
+        made = await play.tap(q.close.at);
+        got = await play.got();
+        check(made && got.join() === q.close.does && !(await up()), `${finger} on the close while the answer is held: the dock's page hears it at once, and the question is taken down`, got);
+        await play.ask();
+        await play.keysTo(q.close.at);
+        await page.keyboard.press("Enter");
+        got = await play.got();
+        check(got.join() === q.close.does && !(await up()), "Enter on the close while the answer is held: heard at once", got);
+    }
+
     // ---- each other answer, and Enter ----
     if (other) {
         await play.ask();
@@ -364,8 +382,18 @@ const asked = (kind) => async ({ page, check, touch, picture }) => {
     got = await play.got();
     check(made && got.join() === q.primary, "and once that is over, it is heard", got);
 
+    // ---- THE DOCK'S PAGE DRAWS AGAIN, and nothing moved: the moment does not start again ----
+    await play.ask();
+    await play.pass(q.ms);
+    const drawnOnce = await looks();
+    await play.draw();
+    const drawnTwice = await looks();
+    made = await tap(q.primary);
+    got = await play.got();
+    check(free(drawnOnce) && free(drawnTwice) && names.every((name) => sameBox(drawnOnce[name], drawnTwice[name])) && made && got.join() === q.primary, "drawn again with the same words, the answers stand where they stood: they stay free, and a press is heard", { drawnOnce, drawnTwice, got });
+
     // ---- THE DOCK'S PAGE DRAWS AGAIN, with longer words: the answers stand elsewhere ----
-    if (q.long) {
+    if (q.long === true || (q.long === "wide" && page.viewportSize().width > 700)) {
         await play.ask();
         await play.pass(q.ms);
         if (q.typed) await play.keysTo(q.typed);
@@ -875,6 +903,7 @@ try {
     for (const [name, state, kind] of [
         ["the question about a host, answered", "#host-ask", "host"],
         ["the question about a page of another network, answered", "#outside-ask", "outside"],
+        ["the offer to block an app, answered", "#block-offer", "block"],
     ]) {
         await part(browser, `1280x800, ${name}`, { width: 1280, height: 800, state }, asked(kind));
         await part(browser, `390x844 dark, ${name}`, { ...phone, state }, asked(kind));
