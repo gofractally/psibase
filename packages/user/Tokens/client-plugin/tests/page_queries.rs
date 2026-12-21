@@ -18,15 +18,18 @@ const WALLET: &str = include_str!("../../ui/src/queries/wallet.graphql");
 const TOKENS: &str = include_str!("../../ui/src/queries/tokens.graphql");
 const GROUPS: &str = include_str!("../../ui/src/queries/groups.graphql");
 const FIGURES: &str = include_str!("../../ui/src/queries/figures.graphql");
+const TOKEN_LIST: &str = include_str!("../../ui/src/queries/tokenList.graphql");
+const OWN_NAMES: &str = include_str!("../../ui/src/queries/ownNames.graphql");
 
 /// Every query of the page that reads a token's details (the page holds
 /// each answer to one shape, `zTokenInfo`: a member the query does not
 /// select is not there, and the page then has no token at all).
-const TOKEN_READERS: [(&str, &str); 9] = [
+const TOKEN_READERS: [(&str, &str); 10] = [
     ("wallet", WALLET),
     ("tokens", TOKENS),
     ("groups", GROUPS),
     ("figures", FIGURES),
+    ("tokenList", TOKEN_LIST),
     ("token", TOKEN),
     (
         "findToken",
@@ -118,6 +121,83 @@ fn the_pages_figures_query_and_its_answer() {
         "psi"
     );
     kept("figures.answer", &answered.answer);
+}
+
+/// THE PERSON'S OWN LIST as the page reads it (`tokenList`, `ownNames`):
+/// as it comes, and after the person named a token and grouped the list
+/// by issuer. Three tokens of two issuers: psi in the user's balance, a
+/// bond of psi's that psi keeps for the user, and bob's gold.
+#[test]
+fn the_pages_token_list_query_and_its_answers() {
+    let token = |id: u32, issuer: &str, name: &str| {
+        format!(
+            r#"{{"id":{id},"precision":4,"flags":0,"issuer":"{issuer}","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"{name}"}}"#
+        )
+    };
+    let row = |trustee: &str, kind: u8, amount: u64, id: u32, token: String| {
+        format!(
+            r#"{{"node":{{"tokenId":{id},"trustee":"{trustee}","beneficiary":"alice","kind":{kind},"tag":"0","amount":"{amount}","terms":3,"orders":0,"token":{token}}}}}"#
+        )
+    };
+    let subscription = start();
+    answer_with(
+        subscription,
+        40,
+        &format!(
+            r#"{{"data":{{"mine":{{"edges":[{},{},{}],"pageInfo":{{"hasNextPage":false}}}},"heldByMe":{{"edges":[],"pageInfo":{{"hasNextPage":false}}}},"tokens":[]}}}}"#,
+            row("alice", 0, 980000, 1, token(1, "psi", "psi")),
+            row("psi", 16, 900000000, 5, token(5, "psi", "b2612201530")),
+            row("alice", 0, 12500, 7, token(7, "bob", "gold")),
+        ),
+    );
+    let list = Prepared::new(TOKEN_LIST);
+    let request = list.request(r#"{"search":""}"#);
+    kept("tokenList.request", &request);
+    let page = open(7, request);
+    let answered = item(page);
+    let said = list.read(&answered.answer);
+    assert_eq!(said["errors"], serde_json::Value::Null, "{said}");
+    assert_eq!(
+        said["data"]["tokenList"]["groups"][0]["tokens"][1]["tokenName"], "psi.b2612201530",
+        "{said}"
+    );
+    kept("tokenList.answer", &answered.answer);
+
+    let names = Prepared::new(OWN_NAMES);
+    let request = names.request(r#"{"tokens":[5,1]}"#);
+    kept("ownNames.request", &request);
+    let naming = open(8, request);
+    let _ = item(naming);
+
+    // The person names the bond, puts gold first and groups by issuer.
+    let call = |n: u64, method: &str, body: Vec<u8>| {
+        call_as(n, VIEW, "tokens", method, body).expect(method);
+    };
+    call(
+        900,
+        "name_token",
+        psio::to_pssz(&(5u32, "Roof fund".to_string())),
+    );
+    call(901, "move_token", psio::to_pssz(&(7u32, 1u32, false)));
+    call(902, "group_by_issuer", psio::to_pssz(&(true,)));
+    let answered = last(page);
+    let said = list.read(&answered.answer);
+    assert_eq!(said["errors"], serde_json::Value::Null, "{said}");
+    assert_eq!(
+        (
+            &said["data"]["tokenList"]["groups"][0]["issuer"],
+            &said["data"]["tokenList"]["groups"][1]["tokens"][1]["ownName"]
+        ),
+        (&serde_json::json!("bob"), &serde_json::json!("Roof fund")),
+        "{said}"
+    );
+    kept("tokenList.arranged.answer", &answered.answer);
+    let answered = last(naming);
+    assert_eq!(
+        names.read(&answered.answer)["data"]["ownNames"],
+        serde_json::json!(["Roof fund", ""])
+    );
+    kept("ownNames.answer", &answered.answer);
 }
 
 fn file(name: &str) -> String {

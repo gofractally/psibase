@@ -5,6 +5,15 @@
 export const failure = (kind: string, text: string) => `${kind}: ${text}`;
 
 /**
+ * WHAT A PLUGIN IS ANSWERED WHERE IT IS ONLY ASKED SOMETHING and does what only a press of the person, or a page of
+ * its own, has done (../../../DOCK-APPS.md, section 14): a transaction, a use of the person's key, a request to an
+ * outside host, a page or a question put before the person. The host's own failure (`host: ...`), in the one
+ * sentence, from both places that keep the rule: the host of the client plugins (host.ts `Open.reads`) and the
+ * legacy path's calls of this frame's own that only ask (../supervisor.ts `ownReads`).
+ */
+export const MAY_ONLY_READ = "this call may only read: the dock asked for itself, with no press of the person behind it";
+
+/**
  * A TRANSACTION THAT LEFT FOR THE NODE AND THEN FAILED: its failure carries `sent: true` beside its text, from where
  * that is known (../supervisor.ts `hostSubmit`: a push passed the door) to the host that asked (host.ts `toldOf`:
  * a background transaction that was sent and not applied is told to the person; one refused before it was sent is

@@ -5809,4 +5809,41 @@ impl ApiHandler for Tokens {
         state::decisions_changed();
         Err(shown_to_the_user(&request.id, &sender, &about).await)
     }
+
+    // ---- the person's own list: on this device (`own_list`) ----
+
+    async fn name_token(&self, token: u32, name: String) -> Result<()> {
+        own_view_only()?;
+        signed_in()?;
+        // (A name is given to a token there is; one is taken away from
+        // any number, so that a name of a token that is gone can go.)
+        if !name.trim().is_empty() {
+            known_token(token).await?;
+        }
+        crate::own_list::name_token(token, name).await
+    }
+
+    async fn move_token(&self, token: u32, beside: u32, after: bool) -> Result<()> {
+        own_view_only()?;
+        signed_in()?;
+        crate::own_list::move_token(token, beside, after).await
+    }
+
+    async fn move_issuer(&self, issuer: String, down: bool) -> Result<()> {
+        own_view_only()?;
+        signed_in()?;
+        crate::own_list::move_issuer(issuer, down).await
+    }
+
+    async fn group_by_issuer(&self, on: bool) -> Result<()> {
+        own_view_only()?;
+        signed_in()?;
+        crate::own_list::group_by_issuer(on).await
+    }
+
+    async fn fold_issuer(&self, issuer: String, folded: bool) -> Result<()> {
+        own_view_only()?;
+        signed_in()?;
+        crate::own_list::fold_issuer(issuer, folded).await
+    }
 }
