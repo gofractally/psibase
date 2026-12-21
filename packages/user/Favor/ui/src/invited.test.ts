@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 
-import { invitedBy } from "./invited";
+import { favorOf, invitedBy } from "./invited";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -11,7 +11,7 @@ afterEach(() => {
 });
 // The record as the invite service gives it to who is not the inviter: it names no account
 // (gofractally/psibase#2532). Whether the invite made THIS account is the plugin's word (`made_by_invite`).
-const record = { state: "used", inviter: "dan", fuel: "100.0000", gift: "100.0000", favor: "200.00000000", favorSymbol: "PSI", label: "PSI" };
+const record = { state: "used", inviter: "dan", fuel: "100.0000", gift: "100.0000", favor: "200.0000", favorSymbol: "PSI", label: "PSI" };
 /** The invite service's answer to the page's own request; what was asked is kept. */
 const answering = (data: unknown) => {
     const asked: string[] = [];
@@ -35,7 +35,7 @@ const plugin = (word: boolean | Error) => {
 test(`is the payer of a used invite the plugin says made this account (fault caught: the plugin is not asked, or about another invite)`, async () => {
     const asked = answering({ giftInvite: record });
     const { ids, made } = plugin(true);
-    assert.deepEqual(await invitedBy("dan", "7", "sat", made), { inviter: "dan", fuel: "100 PSI", gift: "100 PSI", favor: "200 PSI" });
+    assert.deepEqual(await invitedBy("dan", "7", "sat", made), { inviter: "dan", fuel: "100 PSI", gift: "100 PSI", favor: "200.00 PSI" });
     assert.deepEqual(ids, [7]);
     assert.deepEqual(asked.length, 1);
 });
@@ -70,4 +70,19 @@ test(`asks nothing with a name or an id that is none`, async () => {
     assert.deepEqual(await invitedBy("dan", "7 } x {", "sat", made), undefined);
     assert.deepEqual(asked.length, 0);
     assert.deepEqual(ids, []);
+});
+
+test(`an invite's favor is written by Favor's one rule, as the invite's own page writes it (fault caught: "200 PSI", the zeros cut)`, () => {
+    // As the invite service gives it: every place of PSI (4).
+    assert.equal(favorOf("200.0000", "PSI"), "200.00 PSI");
+    assert.equal(favorOf("0.0000", "PSI"), "0.00 PSI");
+    assert.equal(favorOf("1.2345", "PSI"), "1.2345 PSI");
+    assert.equal(favorOf("1.2300", "PSI"), "1.23 PSI");
+    assert.equal(favorOf("1200.5000", "PSI"), "1200.50 PSI");
+    // A unit of no places is written whole; of one place, with it.
+    assert.equal(favorOf("3000", "JPY"), "3000 JPY");
+    assert.equal(favorOf("2.5", "X"), "2.5 X");
+    // Nothing, or what is not an amount: nothing is said.
+    assert.equal(favorOf("", "PSI"), "");
+    assert.equal(favorOf("1,200.00", "PSI"), "");
 });

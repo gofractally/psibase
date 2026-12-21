@@ -202,6 +202,40 @@ export function pulledRound(deg: number, last: number, farthest: number, half: b
     return { value: BigInt(Math.max(0, Math.min(top, steps))) * step, turn: at };
 }
 
+// ---- a favor moves what stands --------------------------------------------------------------------------------
+//
+// Every favor recorded, and every favor returned, moves what stands along the same lane: toward their side when
+// a favor they showed you is recorded or when you record that they returned one, toward yours when they record
+// one you showed them. The good will does not move.
+
+/** Where a tie stands, as one place on the lane: above zero what you have shown them, below zero what they have shown you. */
+export const standsAt = (t: Drawn): bigint => t.shownByYou - t.shownToYou;
+
+/** The tie after what stands moves by `by` steps (below zero: toward their side). The good will each extends stays. */
+export function moved(t: Drawn, by: bigint): Drawn {
+    const at = standsAt(t) + by;
+    return { ...t, shownByYou: at > 0n ? at : 0n, shownToYou: at < 0n ? -at : 0n };
+}
+
+/** A stretch of the lane between two places (below zero: their side); `from` is left of `to`. */
+export type Span = { from: bigint; to: bigint };
+
+/** What a move of what stands leaves filled, takes away and adds; `null`: nothing. */
+export type Move = { stays: Span | null; goes: Span | null; comes: Span | null };
+
+/**
+ * A move of what stands from `now` to `then`, as the stretches of the lane it is drawn with. On one side of zero,
+ * the part nearer zero stays and the rest is added or taken away. Across zero, all that stood goes and what stands
+ * after comes on the other side.
+ */
+export function moveOf(now: bigint, then: bigint): Move {
+    const span = (a: bigint, b: bigint): Span | null => (a === b ? null : a < b ? { from: a, to: b } : { from: b, to: a });
+    const size = (x: bigint) => (x < 0n ? -x : x);
+    if ((now >= 0n && then >= 0n) || (now <= 0n && then <= 0n))
+        return { stays: span(0n, size(now) < size(then) ? now : then), goes: size(now) > size(then) ? span(then, now) : null, comes: size(then) > size(now) ? span(now, then) : null };
+    return { stays: null, goes: span(0n, now), comes: span(0n, then) };
+}
+
 // ---- the knob's step ------------------------------------------------------------------------------------------
 
 /**

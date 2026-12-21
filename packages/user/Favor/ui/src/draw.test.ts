@@ -2,7 +2,33 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { type Drawn, GAP, HEAD, along, arc, bar, beyond, frameOf, halfOf, keyed, point, pulledAlong, pulledRound, reach, ring, room, sideOf, stepOf, turn, turnOf, typed, written } from "./draw";
+import {
+    type Drawn,
+    GAP,
+    HEAD,
+    along,
+    arc,
+    bar,
+    beyond,
+    frameOf,
+    halfOf,
+    keyed,
+    point,
+    pulledAlong,
+    pulledRound,
+    reach,
+    ring,
+    room,
+    sideOf,
+    stepOf,
+    turn,
+    turnOf,
+    typed,
+    written,
+    moveOf,
+    moved,
+    standsAt,
+} from "./draw";
 
 const tie = (shownToYou: number, shownByYou: number, youExtend: number, theyExtend: number): Drawn => ({
     shownToYou: BigInt(shownToYou),
@@ -283,4 +309,31 @@ test("what a person typed becomes a whole number of the unit's smallest steps, o
     assert.equal(typed("0000000000000000000000001", 0), 1n);
     // What is written reads back as it was.
     for (const n of [0n, 1n, 99n, 100n, 1500n, 123456789n, 0xffff_ffff_ffff_ffffn]) for (const p of [0, 1, 2, 4, 8, 9]) assert.equal(typed(written(n, p), p), n);
+});
+
+test("a favor moves what stands along the lane, and never the good will (fault caught: a favor that changes what is extended)", () => {
+    const bob: Drawn = { shownToYou: 3500n, shownByYou: 0n, youExtend: 10000n, theyExtend: 10000n };
+    assert.equal(standsAt(bob), -3500n);
+    // bob showed you 10.00 more: further on their side.
+    assert.deepEqual(moved(bob, -1000n), { shownToYou: 4500n, shownByYou: 0n, youExtend: 10000n, theyExtend: 10000n });
+    // bob recorded a favor of 50.00 you showed him: across zero, onto your side. Of the two, at most one is not zero.
+    assert.deepEqual(moved(bob, 5000n), { shownToYou: 0n, shownByYou: 1500n, youExtend: 10000n, theyExtend: 10000n });
+    assert.deepEqual(moved(bob, 3500n), { shownToYou: 0n, shownByYou: 0n, youExtend: 10000n, theyExtend: 10000n });
+    assert.deepEqual(moved(bob, 0n), bob);
+});
+
+test("a move as it is drawn: what stays, what is taken away, what is added (fault caught: a return drawn as growth; a crossing of zero drawn on one side)", () => {
+    // On their side, growing: what stood stays, the rest comes.
+    assert.deepEqual(moveOf(-3500n, -4500n), { stays: { from: -3500n, to: 0n }, goes: null, comes: { from: -4500n, to: -3500n } });
+    // On your side, shrinking (a favor returned): the part nearer zero stays, the rest goes.
+    assert.deepEqual(moveOf(12000n, 10000n), { stays: { from: 0n, to: 10000n }, goes: { from: 10000n, to: 12000n }, comes: null });
+    // All of it returned: nothing stays.
+    assert.deepEqual(moveOf(12000n, 0n), { stays: null, goes: { from: 0n, to: 12000n }, comes: null });
+    // From even: all of it comes.
+    assert.deepEqual(moveOf(0n, -1000n), { stays: null, goes: null, comes: { from: -1000n, to: 0n } });
+    // Across zero: what stood on your side goes, what stands after comes on theirs.
+    assert.deepEqual(moveOf(1000n, -500n), { stays: null, goes: { from: 0n, to: 1000n }, comes: { from: -500n, to: 0n } });
+    // Nothing moves.
+    assert.deepEqual(moveOf(-3500n, -3500n), { stays: { from: -3500n, to: 0n }, goes: null, comes: null });
+    assert.deepEqual(moveOf(0n, 0n), { stays: null, goes: null, comes: null });
 });

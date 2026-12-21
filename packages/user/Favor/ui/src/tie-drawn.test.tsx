@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { type Drawn, arc, point } from "./draw";
-import { Asked, Stands, TieBar, TieRing, middleSize } from "./tie-drawn";
+import { Asked, Stands, TieBar, TieMove, TieRing, middleSize } from "./tie-drawn";
 
 const USD = { letters: "USD", places: 2 };
 const tie = (shownToYou: number, shownByYou: number, youExtend: number, theyExtend: number): Drawn => ({
@@ -155,4 +155,46 @@ test("the amount in the middle of the ring is written smaller the longer it is, 
     for (const text of ["0", "150.00", "1234567.8901", "12345678901.23", "184467440737095516.15"]) assert.ok(text.length * 0.6 * middleSize(text) <= 83 || middleSize(text) === 5.5, text);
     const html = renderToStaticMarkup(<TieRing who="bob" unit={USD} tie={bob} half={40000n} {...nothing} />);
     assert.match(html, /<tspan class="fd-rv1" x="60" y="60" style="font-size:10.5px">100\.00<\/tspan>/);
+});
+
+test("what a favor would do, drawn before it is recorded: what stands stays, what it adds is set apart, the amount rides over it, the words say how things would stand", () => {
+    // bob has shown you 35.00 of 100.00; he shows you 10.00 more.
+    const html = renderToStaticMarkup(<TieMove who="bob" unit={USD} tie={bob} by={-1000n} />);
+    assert.match(html, /data-testid="tie-move" data-now="-3500" data-then="-4500"/);
+    assert.equal(styleOf(html, "fd-track"), "left:0.000%;width:84.000%");
+    assert.equal(styleOf(html, "fd-seg fd-stays fd-them"), "right:50.000%;width:17.500%");
+    // Held at its end nearer even (a part too thin to see grows away from even): 35.00 from even, 5.00% of the lane wide.
+    assert.equal(styleOf(html, "fd-seg fd-comes fd-them"), "right:67.500%;width:5.000%");
+    assert.doesNotMatch(html, /fd-goes/);
+    assert.equal(styleOf(html, "fd-zero"), "left:42.000%");
+    assert.equal(styleOf(html, "fd-tip fd-moves"), "left:25.200%");
+    assert.match(text(html), /10\.00 USD after it: bob has shown you 45\.00 USD · room for 55\.00 more/);
+    // No knob and no button: nothing is set or recorded from this drawing.
+    assert.doesNotMatch(html, /data-testid="knob"|<button/);
+    assert.doesNotMatch(html, UNWANTED);
+});
+
+test("a favor returned is drawn as taken away, hollow, from the far end of what you have shown (fault caught: a return drawn as growth, or from zero)", () => {
+    // You have shown carol 120.00 (you extend 400.00, she 50.00); she returned 20.00.
+    const html = renderToStaticMarkup(<TieMove who="carol" unit={USD} tie={carol} by={-2000n} />);
+    assert.equal(styleOf(html, "fd-seg fd-stays fd-you"), `left:${((5000 / 45000) * 100).toFixed(3)}%;width:${((10000 / 45000) * 100).toFixed(3)}%`);
+    assert.equal(styleOf(html, "fd-seg fd-goes fd-you"), `left:${((15000 / 45000) * 100).toFixed(3)}%;width:${((2000 / 45000) * 100).toFixed(3)}%`);
+    assert.doesNotMatch(html, /fd-comes/);
+    assert.match(text(html), /20\.00 USD after it: you have shown carol 100\.00 USD · room for 300\.00 more/);
+});
+
+test("a favor that takes what stands across zero: all that stood goes, what stands after comes on the other side", () => {
+    const html = renderToStaticMarkup(<TieMove who="bob" unit={USD} tie={tie(0, 1000, 10000, 10000)} by={-1500n} />);
+    assert.match(html, /data-now="1000" data-then="-500"/);
+    assert.equal(styleOf(html, "fd-seg fd-goes fd-you"), "left:50.000%;width:5.000%");
+    assert.equal(styleOf(html, "fd-seg fd-comes fd-them"), "right:50.000%;width:2.500%");
+    assert.doesNotMatch(html, /fd-stays/);
+    assert.match(text(html), /15\.00 USD after it: bob has shown you 5\.00 USD · room for 95\.00 more/);
+});
+
+test("nothing typed yet: the lane as it stands, and no amount over it", () => {
+    const html = renderToStaticMarkup(<TieMove who="bob" unit={USD} tie={bob} by={0n} />);
+    assert.match(html, /data-now="-3500" data-then="-3500"/);
+    assert.doesNotMatch(html, /fd-moves|fd-comes|fd-goes/);
+    assert.match(text(html), /as it stands: bob has shown you 35\.00 USD · room for 65\.00 more/);
 });

@@ -36,3 +36,8 @@
 .fs-i:hover, .fs-i[aria-expanded="true"] { background: var(--soft); color: var(--text); }
 .fs-i-text { flex-basis: 100%; max-width: 68ch; color: var(--dim); font-size: 0.85em; }
 .fs-lead { margin: -6px 0 14px; font-size: 0.9em; }
+
+/* ---- the two sheets that record (record.tsx): the lane as it would be, or words where no lane can say it ---- */
+.sheet .fd-move { margin: 0 0 14px; }
+.fs-way { margin: 0 0 14px; color: var(--dim); font-size: 0.9em; }
+.sheet .rows + .quiet { margin: -6px 0 14px; }

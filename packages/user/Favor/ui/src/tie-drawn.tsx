@@ -14,7 +14,34 @@
 import { type KeyboardEvent, type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
 
 import { type Did, type Knob, atRest, did, drawnAt, wanted } from "./knob";
-import { type Drawn, type Frame, type Reach, RADIUS, arc, bar, beyond, frameOf, halfOf, keyed, point, pulledAlong, pulledRound, reach, ring, room, sideOf, stepOf, turn, turnOf, written } from "./draw";
+import {
+    type Drawn,
+    type Frame,
+    type Reach,
+    type Span,
+    HEAD,
+    RADIUS,
+    arc,
+    bar,
+    beyond,
+    frameOf,
+    halfOf,
+    keyed,
+    moveOf,
+    moved,
+    point,
+    pulledAlong,
+    pulledRound,
+    reach,
+    ring,
+    room,
+    sideOf,
+    standsAt,
+    stepOf,
+    turn,
+    turnOf,
+    written,
+} from "./draw";
 
 /** A unit as it is written after an amount (`USD`, `XAU`, `HOUR`), and how many decimal places its smallest step is. */
 export type UnitShown = { letters: string; places: number };
@@ -458,6 +485,63 @@ export function TieRing(props: TieProps & { half: bigint; letter?: string; onOpe
                 {!props.brief && <span className="fd-unit">{unit.letters}</span>}
             </div>
             <Under props={props} knob={knob} />
+        </div>
+    );
+}
+
+/**
+ * WHAT A FAVOR WOULD DO TO A TIE, drawn before it is recorded: the same lane, with what stands as it would be.
+ * `by`: how far what stands would move (below zero: toward their side). What stays is filled; what would be added
+ * is filled and set apart by a gap; what would be taken away is left hollow. The amount rides over the part that
+ * moves, and the words under it say how things would stand. No knob: nothing is set or recorded from here.
+ */
+export function TieMove({ who, unit, tie, by, face, me }: { who: string; unit: UnitShown; tie: Drawn; by: bigint; face?: ReactNode; me?: ReactNode }) {
+    const then = moved(tie, by);
+    // One lane for before and after: it reaches as far as either does.
+    const before = reach(tie);
+    const after = reach(then);
+    const left = before.theirs > after.theirs ? before.theirs : after.theirs;
+    const right = before.yours > after.yours ? before.yours : after.yours;
+    const f = frameOf([{ theirs: left, yours: right }], hundred(unit));
+    const whole = Number(left + right);
+    /** A place on the lane as a share of the track (0: the end of their side). */
+    const at = (x: bigint) => (whole === 0 ? 0 : Number(x + left) / whole);
+    const m = moveOf(standsAt(tie), standsAt(then));
+    // A part is held at its end nearer even: one too thin to see is drawn at a least width (tie-drawn.css), and grows away from even.
+    const part = (s: Span | null, kind: "stays" | "goes" | "comes") =>
+        s && (
+            <div
+                className={`fd-seg fd-${kind} fd-${s.to > 0n ? "you" : "them"}`}
+                data-testid={`move-${kind}`}
+                style={s.to > 0n ? { left: pct(at(s.from)), width: pct(at(s.to) - at(s.from)) } : { right: pct(1 - at(s.to)), width: pct(at(s.to) - at(s.from)) }}
+            />
+        );
+    const from = standsAt(tie) < standsAt(then) ? standsAt(tie) : standsAt(then);
+    const to = standsAt(tie) < standsAt(then) ? standsAt(then) : standsAt(tie);
+    const track = { left: 0, width: (whole === 0 ? 0 : whole / Number(f.span)) * (1 - HEAD) };
+    return (
+        <div className="fd-tie fd-move" data-testid="tie-move" data-now={standsAt(tie).toString()} data-then={standsAt(then).toString()}>
+            <div className="fd-barline">
+                {face}
+                <div className="fd-lane">
+                    <div className="fd-track" style={{ left: pct(track.left), width: pct(track.width) }}>
+                        {part(m.stays, "stays")}
+                        {part(m.goes, "goes")}
+                        {part(m.comes, "comes")}
+                    </div>
+                    <div className="fd-zero" style={{ left: pct(at(0n) * track.width) }} />
+                    {by !== 0n && (
+                        <output className="fd-tip fd-moves" style={{ left: pct(((at(from) + at(to)) / 2) * track.width) }}>
+                            {amount(by < 0n ? -by : by, unit)}
+                        </output>
+                    )}
+                </div>
+                {me}
+            </div>
+            <div className="fd-words" data-testid="tie-words">
+                {by === 0n ? "as it stands: " : "after it: "}
+                <Stands who={who} unit={unit} tie={then} />
+            </div>
         </div>
     );
 }

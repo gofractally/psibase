@@ -53,6 +53,22 @@
 /* While the knob is pulled nothing eases: it is under the finger. */
 .fd-live .fd-track, .fd-live .fd-fill, .fd-live .fd-over, .fd-live .fd-zero, .fd-live .fd-grab, .fd-live .fd-end { transition: none; }
 
+/* ---- what a favor would do to a tie (TieMove): the same lane, before it is recorded ---- */
+.fd-seg { position: absolute; top: 0; bottom: 0; box-sizing: border-box; }
+/* The part a favor moves is never drawn thinner than can be seen, however long the lane. */
+.fd-comes, .fd-goes { min-width: 8px; }
+.fd-stays.fd-them, .fd-comes.fd-them { background: var(--fd-them); }
+.fd-stays.fd-you, .fd-comes.fd-you { background: var(--fd-you); }
+/* What would be added: the same hue, set apart from what stands by a gap of the surface on each side. */
+.fd-comes { box-shadow: inset 2px 0 0 var(--card), inset -2px 0 0 var(--card); }
+/* What would be taken away: hollow, in its hue. */
+.fd-goes { background: var(--card); border: 1.5px dashed; }
+.fd-goes.fd-them { border-color: var(--fd-them); }
+.fd-goes.fd-you { border-color: var(--fd-you); }
+/* The amount rides over the part that moves, always. */
+.fd-move .fd-tip { opacity: 1; }
+.fd-move { padding-top: 14px; }
+
 /* ---- under a drawing: the words, Set and Cancel, what a press of their end said ---- */
 .fd-words { color: var(--dim); font-size: 0.85em; margin-top: 1px; }
 .fd-words b { color: var(--text); font-weight: 500; }
