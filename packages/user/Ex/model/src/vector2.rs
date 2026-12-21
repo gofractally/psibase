@@ -246,6 +246,7 @@ pub fn event2(e: &Event2) -> Value {
             crossed,
             part_ppm,
             accounts,
+            seq,
         }) => (
             "coverMade",
             json!([
@@ -260,7 +261,8 @@ pub fn event2(e: &Event2) -> Value {
                 s(from_pool),
                 s(crossed),
                 part_ppm,
-                accounts
+                accounts,
+                s(seq)
             ]),
         ),
         Event2::Cover(CoverEvent::Covered {

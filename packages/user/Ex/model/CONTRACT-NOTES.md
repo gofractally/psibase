@@ -153,6 +153,8 @@ follow and the entry goes.
     numbered from 1 (`Model::at_block`); the number within the block counts accepted actions that
     emitted `traded`, over all markets. What a driver compares is in `vectors/README.md`.
     Several trades in one block: `tests/live.rs::the_sequence_of_trades`.
+    (21 Dec: and the forced covers made, each with a number of its own before the trade of
+    its action: "A FORCED COVER IS A ROW OF THE TAPE" at the end of these notes.)
 28. **`sidePoolOf`** in event 0: the market whose share token is this market's base, else the one
     whose share token is its quote, else 0 (`events-report-config`).
 29. **Events 1 and 3 and list (9)'s aggregates.** `poolChanged` carries all of `X, Y, T, FX, FY`
@@ -9135,6 +9137,8 @@ THE EVENTS: 7, 13 and 15. The fixed order of one action becomes
   the pool's price before them); `partPpm` 0 for whole steps. It names no step and no
   account. A COVER IS NOT A `traded`: the tape shows it from this event (price `sold /
   bought`), and the transfers of a cover name no trade.
+  (21 Dec: the event has a thirteenth field, `seq`, and the tape's ring keeps the cover's
+  row under it: "A FORCED COVER IS A ROW OF THE TAPE" at the end of these notes.)
 - 15 `covered` (account, market, token, sold, repaid, charge), TO THE ACCOUNT ONLY: one for
   each position a cover touched. `sold`: atoms of the other token that left his margin row,
   the charge in it; `repaid`: atoms of the token owed he owes less (what he owed before less
@@ -10351,3 +10355,110 @@ NO amount, fee, level, reserve, debt, position or event order moves in any file.
 
 THE RULE FOR A MARKET MADE BETWEEN TWO SAMPLES keeps its own vector (`clock-first-sample`)
 and its hand test (`tests/hand2.rs`); nothing held it through these streams alone.
+
+## 21 Dec, 01:08: A FORCED COVER IS A ROW OF THE TAPE (event 13 takes a `seq`; the ring keeps its row; the read marks it)
+
+WHY (found by the plugin's builder): "the tape shows it from this event" could not be
+built. Event 13 had no number among the trades and no read answered a past cover, so a
+cover folded from the event was gone after a reload. In play (a), long, the hour's sale
+that covers the borrower gave 8, 7, 1, 11, 13, then the seller's own 3 with the block's
+number 0; a read of `trades` a block later answered that trade alone.
+
+NO TRADING RULE CHANGES: no amount, price, fee, transfer or order of events moves. What
+changes is how the tape is numbered and kept.
+
+1. THE NUMBER. `seq` = the block's number << 32 | the row's number in the block. Trades
+   and covers are counted TOGETHER, over the whole service, in the order made. A cover
+   takes the block's next number where it is made (`Run::cover_seq`: where its event 13 is
+   written, so two covers of one round take theirs in the order of their events). The
+   action's own trade, made after its covers, carries the number after them, in its event
+   3 and in the `t` of its transfers; so does a trade of a later action of the block. A
+   cover's own transfers name no trade, as before.
+   EVENT 13 `coverMade`, its fields in order: `market` u32, `token` u32, `cause` u8,
+   `time` u32, `bought` u64, `sold` u64, `fee` u64, `charge` u64, `fromPool` u64,
+   `crossed` u64, `partPpm` u32, `accounts` u32, `seq` u64. The twelve before `seq` are as
+   they were.
+2. THE RING'S ROW (`src/tape.rs`). The model now keeps the tape the index service keeps: a
+   ring a market, its newest 240 rows (`tape::TAPE`, the service's own number), a row
+   for each event 3 AND each event 13, in the order of their numbers. A cover's row takes
+   a place of the 240 and leaves as a trade's does. A row is made from its event's own
+   fields and the market's base token, nothing else (`tape::Row::of_trade`,
+   `tape::Row::of_cover`: one function for the model, the service and the plugin), so a
+   picture that folds events 3 and 13 and a fresh read hold the same rows.
+   A COVER'S ROW, from event 13:
+   - `seq`: the event's.
+   - `side`, `base`, `quote`: by the token owed. Base owed: base was BOUGHT: `side` 0,
+     `base` = `bought`, `quote` = `sold`. Quote owed: base was SOLD: `side` 1, `base` =
+     `sold`, `quote` = `bought`.
+   - `px`: `Px::floor(quote, base)` of those two: the cover's own average, quote a base,
+     the fee in it and the charge not (as in `sold`). NOT the pool's price after it, which
+     is what a trade's `px` is.
+   - `time`: the event's `time`, the cover's own moment (the coordinator, 21 Dec): by the
+     rule the cover is made at that second, inside the gap for cause 0 (in play (a) the
+     hour before the block that made it). It is never earlier than the market's block
+     before, where the gap begins, so the tape's times do not run back.
+   - `cover`: true.
+   NO ROW WHERE EITHER AMOUNT IS 0 (the coordinator, 21 Dec): an event 13 whose `bought`
+   or `sold` is 0 has its number like any other and NO row: there is no price then, and
+   a price of 0 is never on the tape. `Row::of_cover` answers none; the tape then has no
+   row of that number, and a page asked with that number, or with the number above it,
+   begins with the row under it. (Only a cover crossed whole against the other token's
+   cover for less than one atom could be one; no file and no stream makes it, so the
+   function is called directly in its test.) A trade's row is as it was: its price is
+   never worked out from its amounts.
+3. THE READ. `public { trades(market: .., last: .., before: ..) { seq side base quote
+   px { m x } time cover } }` (`Model::trades`): newest first, at most `last` and at most
+   100, the rows under the seq `before`. The row gains ONE trailing field, `cover`, a
+   Boolean: true, the row is a forced cover; false, a trade.
+4. NOTHING ELSE IS FED BY A COVER. In the model the one other figure a trade feeds is the
+   market's last price (`Market.last`, the read `market { last }`): a cover does not set
+   it. The candles, the day's figures, `prevClose`, the pool's points and a person's own
+   lines are the index service's and are not in the model; the vectors hold events, not
+   index rows, as before.
+
+THE STEP CHECK (`tape::check_step`, run after every accepted step by the vectors' runner
+and the random streams): each row of the action carries the block's next number, the
+block's count went on by as many, and the rings hold those rows after the ones they held.
+
+THE PLANTED FAULTS, each with what turns red (`tests/tape.rs`; the figures are those of
+play (a): long, the file's step 30, block 28: 0.01188809 BTC of hers sold for 502.3273
+USD, 42,254.67 a BTC, then the seller's 5 BTC; short, step 26, block 24: 624.7742 of her
+USD buy 0.00915732 BTC back, 68,226.75 a BTC):
+- `TpCoverSeqNotTaken` (family `cover-stream`): the trade after a cover carries the
+  cover's number; three covers of one clock step (`cover-stream-quiet`) and a trade later
+  in that block all carry one. The step check says it by two of its three texts (a cover
+  and a trade in one action; one cover and no trade, `play-interest`). (The check counts
+  the numbers by the events, not by the rows: a cover without a row has its number.)
+- `TpCoverNotKept`: the read after the block answers the trades alone; the step check's
+  third text; the picture of tests/live2.rs.
+- `TpCoverUnmarked`, `TpTradeMarked`: the mark on a cover's row and on a trade's.
+- `TpCoverSideTurned`, `TpCoverAmountsTurned`: the side and the two amounts, for one who
+  owed quote and for one who owed base.
+- `TpCoverPxOfPool`: the price, for each.
+- `TpCoverBlockTime`: the time (93,900, not the block's 97,500).
+- `TpBeforeInclusive`, `TpBeforeSkipsOne`: a page asked with the seq of the trade above a
+  cover begins with the cover's row, one asked with the cover's seq with the row under it;
+  pages of 1, 2 and 5 rows together are the tape, each row once.
+- `TpRingOneMore`: the ring holds 240 rows after 241 were written; her first cover's row
+  is the oldest after 267 and gone after 268 (six covers among the 240 before, five after).
+- `TpCoverZeroRowKept`: a cover with nothing bought or nothing sold, for each owed token,
+  by a direct call of the function; a ring written through it (a trade, that cover, a
+  trade) and its pages, with the two faults of `before` at that edge too.
+THE PICTURE (`tests/common/picture2.rs`, `tests/live2.rs`): the read `trades`, then a row
+for each event 3 and 13, equals a fresh read after every step of every stage 2 file.
+
+WHAT MOVED IN THE FILES: the 28 files that held an event 13 and no other (172 the same).
+Each old file against the new, leaf by leaf, both walked in parallel:
+- event 13 gains its thirteenth field, the twelve before it as they were: 236 events;
+- the `seq` of an event 3 made after a cover in its block: 108 events (107 by +1, one by
+  +2: two covers before it);
+- the `t` of that trade's transfers: 219 (217 by +1, two by +2).
+Nothing else: no difference of type or of keys, no other list's length, no other leaf.
+Counted again from the new files alone (a block changes when the time does; in a block a
+step's events 13 in order, then its event 3): all 236 events 13, all 1,212 events 3 and
+all 2,714 transfers that name a trade carry the number that count gives.
+
+FOR THE SERVICE'S DRIVER: event 13's `seq` is numbered as event 3's is, so a driver that
+maps a file's block to the chain's maps it the same way. FOR THE INDEX SERVICE: the ring's
+record is 34 bytes and 240 of them fill the row; the mark is one bit, and the record's
+`side` byte has room for it.
