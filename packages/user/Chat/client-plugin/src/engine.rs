@@ -131,6 +131,11 @@ pub struct Core {
     /// wait for a transaction (`chat::signal`), each for one account, as
     /// one or more events' data.
     pub signals: Vec<(Account, Vec<Vec<u8>>)>,
+    /// THE BADGE'S MEMORY ([`crate::badge`]): of each conversation that
+    /// holds something for the person, the line its notice is about, as
+    /// it was last looked up (none: it has no such line). A conversation
+    /// that changed since is not in it.
+    pub noticed: BTreeMap<Id, Option<crate::badge::Line>>,
 }
 
 thread_local! {
@@ -329,6 +334,8 @@ pub(crate) fn emit() -> events::api::Proxy<Notify> {
 
 pub fn changed(conv: &Id) {
     emit().changed(hex(conv));
+    // (Whatever a view reads again, the badge may be another for.)
+    crate::badge::touched(conv);
 }
 
 pub fn status_changed() {
@@ -1051,7 +1058,7 @@ pub fn conv_of_key(key: &str) -> Id {
 }
 
 /// How many of the newest messages of a conversation are looked at to count the unread ones again.
-const UNREAD_WINDOW: u32 = 512;
+pub(crate) const UNREAD_WINDOW: u32 = 512;
 
 /// A conversation's unread count, counted again from what was read on any
 /// device: the messages of others (among the newest [`UNREAD_WINDOW`])

@@ -347,6 +347,14 @@ interface! {
         fn login(user: String, service: String, chain: String);
         /// What the app says of itself on the user's landing page.
         fn card() -> psibase_client_plugin::card::Card;
+        /// What waits for the person in Chat, for the app's icon
+        /// (`psibase_client_plugin::badge`). `count`: the conversations
+        /// that hold something they have not viewed, each one however many
+        /// messages it holds; a message request is one until it is
+        /// accepted or declined. A notice for each of the newest of them,
+        /// about its newest unread message. Not unlocked on this device:
+        /// 0 and no notices. Answered to this app's own view only.
+        fn badge() -> psibase_client_plugin::badge::Badge;
 
         // ---- identity ----
         fn status() -> Status;
@@ -537,6 +545,8 @@ pub mod events {
             fn changed(conv: String);
             /// What `status()` answers changed.
             fn status();
+            /// What `badge()` answers is another value now: the whole of it.
+            fn badge_changed(badge: psibase_client_plugin::badge::Badge);
             /// Work waits for a transaction: call `sync()`.
             fn sync_wanted();
             /// Send this through `dock.peer` (`instance` empty: to every

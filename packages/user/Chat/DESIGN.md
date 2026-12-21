@@ -334,6 +334,9 @@ Carriers (the page reports, the plugin decides). BUILT (stage C).
 Calls (media is the page's; who may ring whom, state and verification are the plugin's). DECLARED, NOT BUILT, as above.
 - `call_start(conv, video) -> call`; `call_accept(call)`; `call_decline(call)`; `call_hangup(call)`; `call_sdp(call, cid, kind, sdp, fp_local, fp_remote)`
 - events: `call { call, conv, from, video, state: "ringing-out"|"ringing-in"|"connecting"|"active"|"ended", reason, verified, peers: [{ account, cid, verified }] }`, `call_sdp { call, cid, kind, sdp }`
+The app's icon (for Home; this page calls neither). BUILT.
+- `badge() -> { count, notices: [{ id, title, text, path, at }] }`: the form every app says its badge in (`psibase_client_plugin::badge`; here `client-plugin/src/badge.rs`). `count`: the conversations that hold something the person has not viewed, each ONE however many messages it holds; a request is one until it is accepted or declined. A notice for each of the newest eight of them, about its newest unread message: `title` as the list names the conversation, `text` the message's first line ("Picture", "Attachment" or "Missed call" where it has no words; of a request "Message request", never its words), `path` `/c/<conv>`, `id` and `at` from the time the message says and its id, never a device's clock. Before `unlock`, and while the account signed in is not the one whose seed is open: 0 and no notices (it does not fail with "locked").
+- event `badge_changed { badge }`: the whole value, said only when it is another than the account was last told.
 Events that ARE emitted: `changed { conv }` (read that conversation's line and thread again; an empty `conv`: the list), `status` (what `status()` answers changed), `sync_wanted` (call `sync()`), `typing { conv, account, on }` (said over a verified channel by a member of the conversation; never by the chain).
 
 ### The client plugin as built (stages B and D): decisions

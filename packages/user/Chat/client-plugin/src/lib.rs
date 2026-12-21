@@ -3,6 +3,7 @@
 //! The app's whole client side, the same bytes under any client.
 //!
 //! - [`answers`]: the one module of query text and answer parsing.
+//! - [`badge`]: what waits for the person, for the app's icon: the count and the notices.
 //! - [`store`]: the sealed tables on the device.
 //! - [`engine`]: memory, the receive and send pipelines, the work owed the chain.
 //! - [`carrier`]: which carrier takes a sealed message: the direct channels, or the chain's mailbox.
@@ -13,6 +14,7 @@
 pub use chat_client_api as api;
 
 pub mod answers;
+pub mod badge;
 pub mod carrier;
 pub mod direct;
 pub mod engine;
@@ -209,7 +211,7 @@ fn message_line(msg: Msg, at_ms: u64, me: Account, request: bool) -> api::Messag
 
 /// A conversation's title: a group's name, the other account's name, or,
 /// for the conversation of the user with itself, "Notes to self".
-fn title_of(me: Account, row: &ConvRow) -> String {
+pub(crate) fn title_of(me: Account, row: &ConvRow) -> String {
     if !row.group && row.peer == me {
         api::NOTES_TITLE.to_string()
     } else {
@@ -548,6 +550,8 @@ impl ApiHandler for Chat {
         if first {
             pcp::spawn(engine::follow());
         }
+        // (The account may be another now: what the plugin knows of this one is its badge.)
+        badge::look();
         Ok(())
     }
 
@@ -590,6 +594,13 @@ impl ApiHandler for Chat {
             n => card.notice = format!("{n} message requests wait for you"),
         }
         Ok(card)
+    }
+
+    async fn badge(&self) -> Result<pcp::badge::Badge> {
+        let _guard = lock().await;
+        let (of, value) = badge::now().await?;
+        // (To this app's own view, and only while `of` is the account signed in: the library refuses the rest.)
+        pcp::badge::answer(&of, value)
     }
 
     // ---- identity ----
