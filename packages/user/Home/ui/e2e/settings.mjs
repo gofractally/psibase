@@ -16,7 +16,8 @@
 //      account menu's "＋ New shared account", the invitation there, ONE press of "Accept": one transaction, no
 //      passkey prompt (the walks' own way of it: MultiAuth ui/e2e/accept-invite.mjs);
 //   7b. IN THAT ROLE: "Settings" is that role's own page, the person's sections are not there, and what is set there
-//      is kept apart from the person's own.
+//      is kept apart from the person's own. (The page the invitation was accepted on is in front when the role is
+//      entered: Home loads it afresh as the role, and the walk opens the menu once it is drawn again, `behindAgain`.)
 //
 // One engine and ONE SIZE a run (VIEW); with no VIEW, both sizes one after the other. Presses are made where the
 // thing is drawn: one that is not in the window, or that something is drawn over, or (narrow) that is smaller than
@@ -247,6 +248,24 @@ const menuSettings = async () => {
     await openMe();
     await press(page, '#panel-me [data-do="me-settings"]', "the account's menu");
     await until("Settings on the stage", async () => (await shown()).up);
+};
+/**
+ * AFTER A ROLE SWITCH THE PAGE BEHIND IS DRAWN AGAIN BEFORE THE WALK GOES ON. When the account in use changes, Home
+ * takes the page of the app in front down and loads it afresh as that account, a moment later (once its frame knows
+ * the role). The walk waits for that, as somebody does who sees the page go and come back: it does not open the menu
+ * into the gap. (2026-12-20, WebKit, 3 runs of 8: "Settings" pressed in the gap was up for an instant, and the page
+ * behind came back in front of it. That is Home's and is reported apart; this walk is of Settings in a role.)
+ * `app`: what was in front before the switch; none: no page is loaded afresh, and nothing is waited for.
+ */
+const behindAgain = async (app, as) => {
+    if (!app) return "";
+    await until(`${app}'s page, in front when the role was entered, drawn again as ${as} (Home loads it afresh after a role switch; the menu is not opened before)`, async () => {
+        const home = await page.evaluate(() => ({ active: window.__home?.active ?? null, frames: window.__home?.frames ?? [] }));
+        if (home.active !== app || !home.frames.includes(app)) return false;
+        const frame = page.frames().find((f) => hostOf(f) === `${app}.${root}`);
+        return !!frame && (await frame.evaluate(() => document.readyState === "complete" && document.body.getClientRects().length > 0));
+    });
+    return `${app}'s page was in front and was drawn again as ${as} before the menu was opened; `;
 };
 const toSection = async (id) => {
     await press(page, `#settings [data-settings-go="${id}"]`, "the list of sections");
@@ -493,9 +512,12 @@ await step(`7a. ${NAME} was invited to ${TEAM} and accepts on the page the accou
 
 // ------------------------------------------------------------------ 7b: in a role
 await step(`7b. as a member of ${TEAM}: "Settings" is that role's own page, the person's sections are not there, and Light set there leaves the person's Dark as it was`, async () => {
+    // (The page the invitation was accepted on is in front. Home loads it afresh as the role: `behindAgain`.)
+    const front = (await homeState()).active;
     await openMe();
     await press(page, `#panel-me [data-role-enter="${TEAM}"]`, "the account's menu, the shared accounts");
     await until(`in the role ${TEAM}`, async () => (await homeState()).role.join() === TEAM);
+    const waited = await behindAgain(front, TEAM);
     await menuSettings();
     const s = await until("the role's settings", async () => {
         const now = await shown();
@@ -516,7 +538,8 @@ await step(`7b. as a member of ${TEAM}: "Settings" is that role's own page, the 
     });
     check(kept[own] === "dark", `the person's own appearance is now ${kept[own]}: the role's choice was written to it`);
     check(Object.keys(kept).join() === [own, roles].join(), `the settings are kept under ${Object.keys(kept).join(", ")}`);
-    // (Out of the role, by the menu's own row; the person's settings are their own again.)
+    // (Out of the role, by the menu's own row; the person's settings are their own again. Settings is in front at
+    // this switch and no app is: Home loads no page afresh, so nothing is waited for but the person's own Settings.)
     await openMe();
     await press(page, "#panel-me #role-return", "the account's menu in a role");
     await until("out of the role", async () => (await homeState()).role.length === 0);
@@ -526,7 +549,7 @@ await step(`7b. as a member of ${TEAM}: "Settings" is that role's own page, the 
     });
     if (NARROW) await toSection("general");
     await until("Dark, as the person set it", async () => (await shown()).look === "look-dark" && (await homeState()).appearance === "dark");
-    return `"${s.title}"; kept as ${JSON.stringify(kept)}; back as ${NAME}: ${back.list.join()} with Dark`;
+    return `${waited}"${s.title}"; kept as ${JSON.stringify(kept)}; back as ${NAME}: ${back.list.join()} with Dark`;
 });
 
 await finish();
