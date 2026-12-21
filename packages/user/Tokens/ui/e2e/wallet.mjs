@@ -227,17 +227,8 @@ const person = async (label) => {
                 const asked = e.data?.type === "CLIENT_PLUGIN_REQUEST" ? e.data.action : undefined;
                 if (typeof asked === "string") window.__e2eNote?.({ asked, method: typeof e.data.method === "string" ? e.data.method : "", channel: typeof e.data.channel === "string" ? e.data.channel : "" });
             });
-            // and, for a step that says so (`hostInFrame`), the host in the frame itself, as in a
-            // browser with no SharedWorker (Supervisor host/frame.ts): what THAT host asks of the node
-            // is this page's own request, which the walk can answer in the node's place. THE FRAME IS
-            // GIVEN A BROWSER WITH NO SharedWorker, which is the case itself. (Not the frame's own
-            // `?host=frame`, written into its address as it starts: under Home that crashes the tab
-            // in Chromium as Home is loaded again, before anything of the host has run.)
-            try {
-                if (window.localStorage.getItem("__e2e-host-frame") === "in-frame") Object.defineProperty(window, "SharedWorker", { value: undefined, configurable: true, writable: true });
-            } catch {
-                // No storage here: the frame is left as it is.
-            }
+            // (Where the host lives is a step's to say, `hostInFrame`, by a document script of its own that is
+            // there only for that step. NOTHING HERE READS STORAGE: see there.)
         }
     });
     const page = await context.newPage();
@@ -2374,11 +2365,35 @@ await step("4L.2", "over the whole run, with everything each of the two was show
 
 /** The supervisor's host frame of a tab: its own document's (the wallet's page at its own address, or Home, which carries what the wallet's page asks). */
 const hostFrameOf = (tab) => tab.frames().find((f) => f.parentFrame() === tab.mainFrame() && f.url().startsWith(`https://supervisor.${root}/host.html`));
-/** Says where the host of `p`'s pages lives from the next load on: in the frame (`true`), or where it does by itself. */
+/**
+ * Says where the host of `p`'s pages lives from the next load on: in the frame itself (`true`), as in a browser with
+ * no SharedWorker (Supervisor host/frame.ts), or where it does by itself. What a host in the frame asks of the node
+ * is the page's own request, which the walk can answer in the node's place. THE FRAME IS GIVEN A BROWSER WITH NO
+ * SharedWorker, which is the case itself, by a document script of the tab that is there only while a step asks for
+ * it: added and taken away over the tab's own session with the browser.
+ *
+ * NO STORAGE IS READ FOR IT. Until gofractally/psibase#2933 this was a switch in the frame's localStorage, read in
+ * every host frame as its document was made. A document script that reads localStorage there, then, is given an
+ * EMPTY store in a new tab about one time in three (headless Chromium), and the document keeps that store: the frame
+ * says nobody is signed in and its requests go out with no token. (Nor the frame's own `?host=frame`, written into
+ * its address as it starts: under Home that crashes the tab in Chromium as Home is loaded again, before anything of
+ * the host has run.)
+ */
+const NO_SHARED_WORKER = `if (window.top !== window && window.location.pathname === "/host.html" && window.location.hostname.startsWith("supervisor.")) Object.defineProperty(window, "SharedWorker", { value: undefined, configurable: true, writable: true });`;
 const hostInFrame = async (p, on) => {
-    const frame = hostFrameOf(p.tab);
-    if (!frame) throw new Error("the page has no host frame of the supervisor's");
-    await frame.evaluate((on) => (on ? window.localStorage.setItem("__e2e-host-frame", "in-frame") : window.localStorage.removeItem("__e2e-host-frame")), on);
+    if (on && !hostFrameOf(p.tab)) throw new Error("the page has no host frame of the supervisor's");
+    if (!p.hostSwitch) {
+        // (A session of its own with the tab. Its `Page` is switched on first: a document script added over a
+        // session that has not done so is kept and never run.)
+        p.hostSwitch = { cdp: await p.context.newCDPSession(p.tab), script: undefined };
+        await p.hostSwitch.cdp.send("Page.enable");
+    }
+    const { cdp } = p.hostSwitch;
+    if (on && !p.hostSwitch.script) p.hostSwitch.script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: NO_SHARED_WORKER })).identifier;
+    if (!on && p.hostSwitch.script) {
+        await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: p.hostSwitch.script });
+        p.hostSwitch.script = undefined;
+    }
 };
 await step("4L.3", "the wallet's client plugin cannot be had (the node does not give its file): the page says that the wallet could not be loaded, why, and offers Try again; it is not blank and not an endless skeleton. Once the node gives the file, Try again shows the wallet, live, with no reload", a, async (page) => {
     let refuse = true;
