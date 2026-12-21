@@ -11,18 +11,32 @@
 //! has to be kept:
 //!
 //!   - a writer reads its last part, adds to it (or starts the next when it
-//!     is full) and stores that one part;
-//!   - a reader keeps the parts it has read. A full part is never asked
-//!     for again. Of the rest only ONE part can say whether anything
-//!     changed ([`asked`]): the kept part that was not full, or the part
-//!     after the last full one. Its CONTENT ID is asked first, which costs
-//!     no fetch: the same id as kept, or no such part where none is kept,
-//!     and nothing is fetched at all ([`unchanged`]).
+//!     is full) and stores that one part. It is the LAST part it holds, and
+//!     it never goes back to one before it;
+//!   - a reader keeps the parts it has read. Only ONE part can say whether
+//!     anything was added ([`asked`]): the last kept part where it is not
+//!     full, or the part after it where it is. Its CONTENT ID is asked
+//!     first, which costs no fetch: the same id as kept, or no such part
+//!     where none is kept, and nothing is fetched at all ([`unchanged`]).
 //!   - where that id is another, [`read`] fetches that part, AND READS ON:
 //!     for as long as the part it fetched is full it fetches the one after
 //!     it, a fetch a part, until one is not full or there is none. What was
 //!     added since may be more than one part, and no id is asked for on
 //!     the way.
+//!
+//! A PART THAT IS NOT FULL DOES NOT END WHAT IS KEPT OF A FILE. One can
+//! come to lie before the last: two writers stored one part at the same
+//! moment, and the one that had not filled it came second, after the other
+//! had begun the next; or a storing that filled a part was undone after
+//! the next was begun. Such a part is kept as it is: nothing is added to
+//! it, and it is not asked about, FOR AS LONG AS THE PARTS AFTER IT ARE
+//! THERE. Where they are there no more it is the last part again, and
+//! [`read`] asks about it before a writer adds to it: a writer that had
+//! not seen the parts after it may have added to it meanwhile. But a READ
+//! BY NUMBER cannot tell such a part from the file's end, so [`read`]
+//! ends at the first part it FETCHES that is not full. A caller that has
+//! a list of the parts there are reads those the list has by itself, and
+//! hands them here as what is kept.
 //!
 //! No host and no key here: where a part is kept, what its content id is
 //! and how it is sealed is the [`Store`]'s.
@@ -59,14 +73,19 @@ pub trait Store {
     async fn put(&self, n: usize, what: &Self::What) -> Result<(Self::Id, bool)>;
 }
 
-/// The full parts at the front of `held`: what is never asked for again.
+/// The parts of `held` that are not asked about again: every one but a
+/// last part that is not full. (One before the last that is not full is
+/// among them.)
 fn settled<T, I>(held: &[Part<T, I>]) -> usize {
-    held.iter().take_while(|part| part.full).count()
+    match held.last() {
+        Some(last) if !last.full => held.len() - 1,
+        _ => held.len(),
+    }
 }
 
-/// The number of the ONE part whose content id says whether the file
-/// changed since `held` was read: the first kept part that is not full, or
-/// the part after the last full one. (So a caller with many files can ask
+/// The number of the ONE part whose content id says whether anything was
+/// added to the file since `held` was read: the last kept part where it is
+/// not full, or the part after it. (So a caller with many files can ask
 /// for all those ids in one request.)
 pub fn asked<T, I>(held: &[Part<T, I>]) -> usize {
     settled(held)
@@ -77,41 +96,59 @@ pub fn asked<T, I>(held: &[Part<T, I>]) -> usize {
 pub fn unchanged<T, I: PartialEq>(held: &[Part<T, I>], now: Option<&I>) -> bool {
     match (held.get(settled(held)), now) {
         (Some(kept), Some(id)) => kept.id == *id,
-        // Every kept part is full and there is no part after them. (With
+        // The last kept part is full and there is no part after it. (With
         // nothing kept: there is no file.)
         (None, None) => true,
         _ => false,
     }
 }
 
-/// The parts of a file as they are now, given what was `held` of them.
+/// The parts of a file as they are now, given what was `held` of them:
+/// the parts before the last kept one as they are held (also one that is
+/// not full), and from the one [`asked`] on what the store has.
+///
+/// WHAT IS ANSWERED NEVER ENDS IN A PART THAT IS NOT FULL AND WAS ONLY
+/// HELD: its last part is one the store was just asked about, or is full,
+/// so a writer adds to nothing it did not look at. Where the last kept
+/// part is another now and NOTHING is in its place (the storing that began
+/// it was undone), the part before it is the last; where that one is not
+/// full it is asked about in its turn, and so on.
 pub async fn read<S: Store>(
     store: &S,
     held: &[Part<S::What, S::Id>],
 ) -> Result<Vec<Part<S::What, S::Id>>> {
-    let n = settled(held);
-    // A kept part that was not full: only its id is asked for first.
-    if let Some(kept) = held.get(n) {
-        if store.id(n).await?.as_ref() == Some(&kept.id) {
-            return Ok(held[..=n].to_vec());
+    let mut parts = held.to_vec();
+    loop {
+        // The last part is not full: only its id is asked for first.
+        if let Some(kept) = parts.last().filter(|kept| !kept.full) {
+            let n = parts.len() - 1;
+            if store.id(n).await?.as_ref() == Some(&kept.id) {
+                return Ok(parts);
+            }
+            parts.truncate(n);
+        }
+        // What the store has from there on: a part, and for as long as one is full the part after it.
+        let from = parts.len();
+        while parts.len() < MOST {
+            let Some((what, id, full)) = store.get(parts.len()).await? else {
+                break;
+            };
+            parts.push(Part { what, id, full });
+            if !full {
+                break;
+            }
+        }
+        // (Nothing was there, and what is left ends in a part that is not full: that one is asked about.)
+        if parts.len() > from || !parts.last().is_some_and(|last| !last.full) {
+            return Ok(parts);
         }
     }
-    let mut parts = held[..n].to_vec();
-    while parts.len() < MOST {
-        let Some((what, id, full)) = store.get(parts.len()).await? else {
-            break;
-        };
-        parts.push(Part { what, id, full });
-        if !full {
-            break;
-        }
-    }
-    Ok(parts)
 }
 
 /// Changes the file whose parts (just read) are `parts`: `change` is given
 /// the last part, or `fresh` when there is none or the last one is full,
-/// and that one part is stored.
+/// and that one part is stored. (The LAST part: a part before it that is
+/// not full is not gone back to.)
 pub async fn write<S: Store>(
     store: &S,
     mut parts: Vec<Part<S::What, S::Id>>,
@@ -190,8 +227,11 @@ mod tests {
             assert!(n <= parts.len(), "a part is stored after the one before it");
             self.storings.set(self.storings.get() + 1);
             let id = self.storings.get();
-            parts.truncate(n);
-            parts.push((what.clone(), id));
+            // (Any part can be stored again; the parts after it stay.)
+            match parts.get_mut(n) {
+                Some(part) => *part = (what.clone(), id),
+                None => parts.push((what.clone(), id)),
+            }
             self.stored.borrow_mut().push(size(what));
             Ok((id, size(what) >= FULL))
         }
@@ -299,6 +339,160 @@ mod tests {
         assert_eq!(again.len(), 7);
         assert_eq!(all(&again).last(), Some(&word(492)));
         assert_eq!(*memory.fetched.borrow(), [6], "the parts fetched");
+    }
+
+    /// The file of `count` things said, after a storing of part `n` that came late put it back as
+    /// it was one word before it filled; and what somebody holds who read every part there is (by
+    /// a list of them: by number nobody reads past a part that is not full).
+    fn file_with_a_part_put_back(count: usize, n: usize) -> (Memory, Vec<Kept>) {
+        let (memory, mut held) = file(count);
+        let mut what = held[n].what.clone();
+        what.pop();
+        let (id, full) = now(memory.put(n, &what)).unwrap();
+        assert!(!full && n + 1 < held.len());
+        held[n] = Part { what, id, full };
+        (memory, held)
+    }
+
+    /// 170 words: parts 0 and 1 of 82, part 2 with the 6 left. Part 1 was put back with 81.
+    #[test]
+    fn a_part_that_is_not_full_before_the_last_does_not_end_what_is_kept() {
+        let (memory, held) = file_with_a_part_put_back(170, 1);
+        // The one part asked about is the last.
+        assert_eq!(asked(&held), 2);
+        assert!(unchanged(&held, Some(&held[2].id)));
+        // Nothing new: one id, no fetch, and every kept part is still kept.
+        let again = now(read(&memory, &held)).unwrap();
+        assert_eq!(again, held);
+        assert_eq!(*memory.ids.borrow(), [2], "the ids asked for");
+        assert_eq!(
+            *memory.fetched.borrow(),
+            [] as [usize; 0],
+            "the parts fetched"
+        );
+    }
+
+    #[test]
+    fn what_is_said_next_goes_to_the_last_part_and_not_back_to_one_that_is_not_full() {
+        let (memory, held) = file_with_a_part_put_back(170, 1);
+        let written = say(&memory, &held, 170);
+        // What is stored: the parts before the last as they were, and the last with the thing said.
+        let mut last = held[2].what.clone();
+        last.push(word(170));
+        let stored: Vec<Words> = memory
+            .parts
+            .borrow()
+            .iter()
+            .map(|part| part.0.clone())
+            .collect();
+        assert_eq!(
+            stored,
+            [held[0].what.clone(), held[1].what.clone(), last.clone()]
+        );
+        // What the writer holds: the same, with the id of its storing.
+        let mut expected = held.clone();
+        expected[2] = Part {
+            what: last,
+            id: memory.parts.borrow()[2].1,
+            full: false,
+        };
+        assert_eq!(written, expected);
+        // Somebody who held the file before it was said reads the last part again, and keeps the
+        // part that is not full as they held it.
+        assert_eq!(now(read(&memory, &held)).unwrap(), written);
+    }
+
+    /// 246 words: three full parts of 82 and no fourth. Part 1 was put back with 81.
+    #[test]
+    fn after_a_full_last_part_the_next_is_looked_for_whatever_lies_before_it() {
+        let (memory, held) = file_with_a_part_put_back(246, 1);
+        assert_eq!(asked(&held), 3);
+        assert!(unchanged(&held, None));
+        // Nothing more yet: the part after the last is looked for, and is not there.
+        assert_eq!(now(read(&memory, &held)).unwrap(), held);
+        assert_eq!(*memory.fetched.borrow(), [3], "the parts fetched");
+        // What is said next begins the part after the last.
+        let written = say(&memory, &held, 246);
+        let mut expected = held.clone();
+        expected.push(Part {
+            what: vec![word(246)],
+            id: memory.parts.borrow().last().unwrap().1,
+            full: false,
+        });
+        assert_eq!(written, expected);
+    }
+
+    /// 170 words: parts 0 and 1 of 82, part 2 with the 6 left. Part 1 was put back with 80. THEN
+    /// PART 2 IS THERE NO MORE (the storing that began it was undone), and a writer who had not seen
+    /// it, and holds the file up to part 1, says one thing more: it goes into part 1.
+    #[test]
+    fn where_the_last_part_is_there_no_more_the_one_before_it_is_asked_about_before_it_is_added_to()
+    {
+        let (memory, mut held) = file_with_a_part_put_back(170, 1);
+        // (One word less still, so that one thing more does not fill it.)
+        let mut what = held[1].what.clone();
+        what.pop();
+        let (id, full) = now(memory.put(1, &what)).unwrap();
+        held[1] = Part { what, id, full };
+        memory.parts.borrow_mut().pop();
+        say(&memory, &held[..2], 900);
+        memory.forget_asks();
+        // WHAT IS SAID NEXT by whoever held all three is added to part 1 AS THE STORE HAS IT: the other
+        // writer's word stays.
+        let written = say(&memory, &held, 170);
+        let mut expected = held[1].what.clone();
+        expected.extend([word(900), word(170)]);
+        assert_eq!(
+            (written.len(), memory.parts.borrow()[1].0.clone()),
+            (2, expected)
+        );
+        // The last part held was asked about and looked for: there is none. The one before it is the
+        // last now, and is not full: IT WAS ASKED ABOUT TOO, and fetched, being another than is held.
+        assert_eq!(
+            (memory.ids.borrow().clone(), memory.fetched.borrow().clone()),
+            (vec![2, 1], vec![2, 1])
+        );
+    }
+
+    /// The same file, with part 1 put back with 81 and nobody adding to it: it is as it is held.
+    #[test]
+    fn where_the_last_part_is_there_no_more_and_the_one_before_it_is_as_held_one_id_more_is_asked()
+    {
+        let (memory, held) = file_with_a_part_put_back(170, 1);
+        memory.parts.borrow_mut().pop();
+        memory.forget_asks();
+        let again = now(read(&memory, &held)).unwrap();
+        assert_eq!(
+            (
+                again,
+                memory.ids.borrow().clone(),
+                memory.fetched.borrow().clone()
+            ),
+            (held[..2].to_vec(), vec![2, 1], vec![2])
+        );
+    }
+
+    /// 90 words: part 0 of 82, full, and part 1 with the 8 left, which is there no more.
+    #[test]
+    fn where_the_last_part_is_there_no_more_after_a_full_one_nothing_else_is_asked() {
+        let (memory, held) = file(90);
+        memory.parts.borrow_mut().pop();
+        let again = now(read(&memory, &held)).unwrap();
+        assert_eq!(
+            (
+                again,
+                memory.ids.borrow().clone(),
+                memory.fetched.borrow().clone()
+            ),
+            (held[..1].to_vec(), vec![1], vec![1])
+        );
+    }
+
+    /// (No list here: by number a part that is not full is where a read ends.)
+    #[test]
+    fn a_read_by_number_from_nothing_ends_at_the_first_part_that_is_not_full() {
+        let (memory, held) = file_with_a_part_put_back(170, 1);
+        assert_eq!(now(read(&memory, &[])).unwrap(), held[..2]);
     }
 
     #[test]
