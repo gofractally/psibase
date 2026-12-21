@@ -262,6 +262,8 @@ export function loanLines(e: Pick<Entry, "what" | "amount" | "repaid" | "loan_to
     const lines: [string, Quantity | null][] = [["Borrowed", e.what === "BORROW" ? null : e.borrowed], ["Repaid", repaidAlone(e) ? null : e.repaid], ["of which interest", e.interest]]; // prettier-ignore
     return lines.filter((line): line is [string, Quantity] => line[1] !== null && line[1] > 0n);
 }
+/** A forced cover, in the page's words: its line in History and its row among the past trades say the same. */
+export const FORCED_COVER = "Forced cover";
 /**
  * A FORCED COVER'S LINE, as the plugin says it. `coverSold`: what the exchange sold of the collateral, the line's
  * amount: base where base was sold (`side` SELL), quote where base was bought back. `coverCharge`: its charge and the

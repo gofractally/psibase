@@ -306,7 +306,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         let p = s.price, t = NOW - 3; // prettier-ignore
         for (let i = 0; i < n; i++) {
             const side: Side = rnd() < 0.5 ? "BUY" : "SELL", base = s.size * (0.02 + rnd() * 0.5); // prettier-ignore
-            out.push({ seq: (BigInt(48213 - i * 2) << 32n) | 1n, side, base: B(base * unit(s.base)), quote: B(base * p * unit(s.quote)), time: t });
+            out.push({ seq: (BigInt(48213 - i * 2) << 32n) | 1n, side, base: B(base * unit(s.base)), quote: B(base * p * unit(s.quote)), time: t, cover: false });
             p *= 1 + (rnd() - 0.5) * s.vol;
             t -= 2 + Math.floor(rnd() * 40);
             rnd(); // (the mock drew the pool's part here: kept, so the rows that follow are the mock's)
@@ -444,6 +444,13 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         const charge = (sold * COVER_CHARGE) / 1e6, repaid = (sold - charge) * price; // prettier-ignore
         return { time: hour.start + 3360, price, sold, charge, repaid, left: held - sold, owed: (held * price) / RULES.closes - repaid };
     })();
+    // (the cover on the market's tape, AS THE PLUGIN SAYS ONE: a marked row with a number of its own among the trades',
+    // at the cover's own second: what was sold after its charge, for what that paid back, so the cover's own average
+    // price. It is no trade: the last price, the day's figures and the candles are as they would be without it.)
+    if (cover) {
+        const k = M_(MARGIN_MARKET), older = k.trades.findIndex((t) => t.time < cover.time), i = older < 0 ? k.trades.length : older; // prettier-ignore
+        k.trades.splice(i, 0, { seq: BigInt(48214 - i * 2) << 32n, side: "SELL", base: B((cover.sold - cover.charge) * unit(3)), quote: B(cover.repaid * unit(2)), time: cover.time, cover: true });
+    }
     if (user && !bare) {
         // older rows first (keys rise with time): a long tail of fills, then the mock's rows
         const save = seed;
@@ -810,7 +817,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     }
     const sidePoolOf = (m: M): MarketId | null => poolOf(m.base)?.id ?? poolOf(m.quote)?.id ?? null;
     function view(m: M): Market {
-        const days = series(m, 86400), t = m.trades[0], today = now() - (now() % 86400); // prettier-ignore
+        // (the last price is the last TRADE's: a forced cover's row on the tape is no trade, and moves none of this)
+        const days = series(m, 86400), t = m.trades.find((row) => !row.cover), today = now() - (now() % 86400); // prettier-ignore
         const last: Ratio | null = t ? { quote: t.quote, base: t.base } : null;
         // today's candle (from 00:00 UTC), and the last price before it
         const day = days[0]?.start === today ? days[0] : null, before = day ? days[1] : days[0]; // prettier-ignore
@@ -962,7 +970,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (buy) m.asks = t.book;
         else m.bids = t.book;
         if (t.base > 0n) {
-            const trade: Trade = { seq: (BigInt(block + 1) << 32n) | BigInt(m.trades.length & 0xffff), side, base: t.base, quote: t.quote, time: now() };
+            const trade: Trade = { seq: (BigInt(block + 1) << 32n) | BigInt(m.trades.length & 0xffff), side, base: t.base, quote: t.quote, time: now(), cover: false };
             m.trades.unshift(trade);
             if (m.trades.length > TAPE_KEPT) m.trades.length = TAPE_KEPT;
             fold(m, trade);

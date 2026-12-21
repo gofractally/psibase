@@ -184,6 +184,17 @@ describe("each query of the contract is one prepared live query, and its answer 
         expect([typeof trade.seq, typeof trade.base, typeof trade.time]).toEqual(["bigint", "bigint", "number"]);
     });
 
+    it("the tape after a forced cover: the row the plugin marks is a cover and no other is, with the plugin's side and amounts; the rows' numbers have gaps", () => {
+        const said = cases["trades-cover"].data.trades as { seq: number; side: string; base: number; quote: number; cover: boolean }[];
+        const tape = answered("trades-cover", hooks.trades(1, 50, null)).value;
+        // (the premise: the play's tape has one cover among its trades, and it is not the oldest row)
+        const at = said.findIndex((row) => row.cover);
+        expect([said.filter((row) => row.cover).length, at > 0 && at < said.length - 1]).toEqual([1, true]);
+        expect(tape.map((row) => row.cover)).toEqual(said.map((row) => row.cover));
+        expect([tape[at].side, tape[at].base, tape[at].quote, tape[at].seq]).toEqual([said[at].side, big(said[at].base), big(said[at].quote), big(said[at].seq)]);
+        expect(tape.some((row, i) => i > 0 && tape[i - 1].seq - row.seq !== 1n)).toBe(true);
+    });
+
     it("a preview: where it rests is a grid price, the typed price an exact fraction", () => {
         const quote = answered("quote", opens.quote() as H.Live<H.Quote>).value;
         expect([typeof quote.rests, typeof quote.at_most, typeof quote.levels, quote.refused]).toEqual(["bigint", "bigint", "number", null]);

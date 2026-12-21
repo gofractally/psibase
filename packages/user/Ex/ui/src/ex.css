@@ -116,6 +116,9 @@ tr[data-mark]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #spread small{color:var(--ink3);font-size:12px;margin-left:auto}
 #traderows{overflow:auto;flex:1}
 .tr{min-height:24px;font-size:13px}
+/* (a forced cover among the past trades: its mark on a line of its own under its figures, at the row's left) */
+.tr.cover{row-gap:1px;padding-top:2px;padding-bottom:4px}
+.tr>.tag{grid-column:1/-1;justify-self:start;font-size:11px;padding:1px 7px}
 
 /* form */
 #form{grid-area:form;align-self:start;padding-bottom:12px}

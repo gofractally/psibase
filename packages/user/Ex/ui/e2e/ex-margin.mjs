@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history,sheet,coin,orders,position (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -34,6 +34,9 @@
 //   - "position": A POSITION'S ROW IS WHOLE WITHIN ITS PANE, with collateral of one token and of both, with short and
 //     with long names: no cell's figures run out of the cell, nothing reaches outside the row, a figure is on one
 //     line with its token, and a token is its coin and its short name;
+//   - "cover": A FORCED COVER AMONG THE PAST TRADES is a row as the others, its figures on one line, with History's
+//     words for it on a line under them at the row's left, whole and in view when the row is scrolled to; its colour
+//     is its side's (a sale's);
 //   - the strip is the same one row in Margin as in Spot;
 //   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
 //     is open, each form leads to the other, and a market whose margin is not open offers no switch;
@@ -481,6 +484,43 @@ for (const engine of ENGINES) {
                 }
                 await page.close();
             }
+        }
+        // ---- "cover": A FORCED COVER AMONG THE PAST TRADES. The market of the mock's covered long has one on its tape:
+        // a row as the others (price, amount and time on one line), and under them, at the row's left, the words
+        // History has for it, no wider than the words; scrolled to, the row is whole within the list and the mark is
+        // in view with nothing on top of it; the list is no wider than its pane. Its colour is its side's: the
+        // exchange sold, so a sale's, and not a purchase's.
+        if (part("cover") && !keptOnly) {
+            const page = await fresh("margin=covered", { tab: "trades" });
+            await page.waitForSelector("#traderows .tr");
+            await page.evaluate(() => document.fonts.ready.then(() => true));
+            const covers = await page.locator("#traderows [data-cover]").count();
+            ok(covers === 1, "the past trades of the covered market: the walk's premise, one row that is a forced cover", covers);
+            if (covers === 1) {
+                await page.locator("#traderows [data-cover]").scrollIntoViewIfNeeded();
+                const read = await page.evaluate(() => {
+                    const list = document.querySelector("#traderows"), box = list.getBoundingClientRect(), mark = list.querySelector("[data-cover]"), row = mark.parentElement; // prettier-ignore
+                    const r = row.getBoundingClientRect(), k = mark.getBoundingClientRect(), cells = [...row.children].filter((c) => c !== mark).map((c) => c.getBoundingClientRect()); // prettier-ignore
+                    const words = document.createRange();
+                    words.selectNodeContents(mark);
+                    const colour = (of) => of && getComputedStyle(of.firstElementChild).color, plain = [...list.querySelectorAll(".tr")].filter((t) => !t.querySelector("[data-cover]")); // prettier-ignore
+                    const top = document.elementFromPoint(k.left + k.width / 2, k.top + k.height / 2);
+                    return {
+                        says: mark.textContent, arrow: row.firstElementChild.textContent[0],
+                        inList: r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5 && k.right <= r.right + 0.5,
+                        inView: k.top >= 0 && k.bottom <= window.innerHeight && top === mark,
+                        whole: mark.scrollWidth <= mark.clientWidth, left: Math.round(k.left - r.left), slack: Math.round(k.width - words.getBoundingClientRect().width),
+                        oneLine: cells.length === 3 && cells.every((c) => Math.abs(c.top - cells[0].top) < 2 && Math.abs(c.height - cells[0].height) < 2),
+                        under: Math.round(k.top - Math.max(...cells.map((c) => c.bottom))),
+                        colours: [colour(row), colour(plain.find((t) => t.firstElementChild.textContent.startsWith("▼"))), colour(plain.find((t) => t.firstElementChild.textContent.startsWith("▲")))],
+                        scrolls: list.scrollWidth - list.clientWidth,
+                    }; // prettier-ignore
+                });
+                ok(read.says === "Forced cover" && read.inList && read.inView && read.whole, "a forced cover among the past trades: its mark does not say History's words, whole and in view within its row", read);
+                ok(read.oneLine && read.under >= -1 && read.left <= 16 && read.slack <= 20 && read.scrolls <= 0, "a forced cover among the past trades: its figures are not one line with the mark under them at the row's left, or the list is wider than its pane", read);
+                ok(read.arrow === "▼" && !!read.colours[1] && read.colours[0] === read.colours[1] && read.colours[0] !== read.colours[2], "a forced cover among the past trades: its colour is not its side's, a sale's", read.colours);
+            }
+            await page.close();
         }
         if (ONLY) {
             results.push(`done  ${where}: ${checks} checks`);
