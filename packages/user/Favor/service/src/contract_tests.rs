@@ -841,6 +841,139 @@ fn forwarding_pause_and_lowest_total_fee_with_alternative_paths() {
     f.ok(vec![q.action(B)]);
 }
 
+/// NOBODY PASSES A FAVOR ON OVER A TIE THEY HAVE NOT SET THEIR OWN SIDE OF.
+/// D extends B a large limit, and B has said nothing toward D: B's side of
+/// that tie extends nothing, keeps nothing and passes nothing on. A, whom B
+/// extends good will, finds no way to D by way of B, and a way sealed with
+/// the service's own key is refused where it is applied. B's own act over
+/// the same tie is B's to make. Once B sets its side toward D, passing on
+/// (a limit of 0 is enough), the way is found and recorded by way of B.
+#[test]
+fn nobody_passes_a_favor_on_over_a_tie_they_have_not_set_their_own_side_of() {
+    let f = Fixture::new();
+    f.line(D, B, 1000 * S, 0, true);
+    f.line(B, A, 100 * S, 0, true);
+    // B's side of its tie with D, as D's `set_line` left it: not set.
+    let side_of_b = |f: &Fixture| {
+        let l = f.row(B, D, USD);
+        if l.low == B {
+            (l.low_limit, l.low_fee, l.low_forward)
+        } else {
+            (l.high_limit, l.high_fee, l.high_forward)
+        }
+    };
+    f.unavailable(A, D, USD, S, "unset-side-01", None);
+    assert_eq!(side_of_b(&f), (0, 0, false));
+    assert_eq!(f.tie(B, D, USD)["yourForwarding"], false);
+    assert_eq!(f.tie(D, B, USD)["theirForwarding"], false);
+
+    // The same way, sealed with the service's own key (the query refused
+    // to): `pay` checks the one in between for itself, and refuses it.
+    let direct = f.preview(A, B, S, "unset-side-02", None);
+    let mut context = Envelope::parse(&direct.encoded_route).unwrap().context;
+    context.payee = D.value;
+    let by_way_of_b = |f: &Fixture, context: crypto::Context| {
+        let (first, second) = (f.row(A, B, USD), f.row(B, D, USD));
+        let hop = |line: &Line, end| Hop {
+            line: line.id,
+            amount: S,
+            revision: line.revision,
+            end,
+        };
+        Preview {
+            payee: D,
+            encoded_route: Envelope::seal(
+                &[42; 32],
+                context,
+                &[(A.value, hop(&first, false)), (B.value, hop(&second, true))],
+                &[31; crypto::RANDOM],
+            )
+            .unwrap(),
+            ..direct.clone()
+        }
+    };
+    f.reject(vec![by_way_of_b(&f, context.clone()).action(A)], INVALID);
+
+    // B's own act over the tie it has not set: B records a favor D showed
+    // it, directly. That is no passing on, and nothing of B's side changed.
+    let q = f.preview(B, D, 2 * S, "own-act-0001", None);
+    f.ok(vec![q.action(B)]);
+    assert_eq!(f.in_favor(D, B), 2 * S as i64);
+    assert_eq!(side_of_b(&f), (0, 0, false));
+    f.unavailable(A, D, USD, S, "unset-side-03", None);
+
+    // B sets its own side toward D: it extends nothing and keeps nothing,
+    // and passes favors on.
+    f.line(B, D, 0, 0, true);
+    assert_eq!(side_of_b(&f), (0, 0, true));
+    let q = f.preview(A, D, S, "by-way-of-b-1", None);
+    assert_eq!((q.total, q.fee), (S, 0));
+    f.ok(vec![q.action(A)]);
+    assert_eq!(f.in_favor(B, A), S as i64);
+    assert_eq!(f.in_favor(D, B), 3 * S as i64);
+    let passed: Vec<Receipt> = f
+        .chain
+        .open::<Receipt, Receipts>()
+        .get_index_pk()
+        .iter()
+        .filter(|r| r.owner == B && r.kind == PASSED_ON)
+        .collect();
+    assert_eq!(passed.len(), 1);
+    assert_eq!(
+        (passed[0].incoming, passed[0].outgoing, passed[0].sent),
+        (Some(A), Some(D), S)
+    );
+    // And the way sealed by hand is good now, at the tie's new revision.
+    context.reference = refer("by-way-of-b-2");
+    let mut again = by_way_of_b(&f, context);
+    again.reference = refer("by-way-of-b-2");
+    f.ok(vec![again.action(A)]);
+    // B stops passing on: the way is gone again.
+    f.line(B, D, 0, 0, false);
+    f.unavailable(A, D, USD, S, "unset-side-04", None);
+}
+
+/// An invite is the inviter's act: the inviter's side of the tie it makes
+/// passes favors on, and the newcomer's side, which the newcomer never
+/// set, passes nothing on until the newcomer sets it.
+#[test]
+fn an_invites_newcomer_passes_nothing_on_until_it_sets_its_own_side() {
+    let f = Fixture::with_invite();
+    // D is the newcomer, A the inviter.
+    f.ok(vec![f.invite_favor(D, A, INVITED)]);
+    let sides = |f: &Fixture| {
+        let line = f.row(A, D, PSI);
+        if line.low == A {
+            (line.low_forward, line.high_forward)
+        } else {
+            (line.high_forward, line.low_forward)
+        }
+    };
+    // A extends D more good will, so that the tie has room toward A; and
+    // D extends C good will, so that C has a way as far as D.
+    f.ok(vec![
+        Wrapper::pack_from(A).set_line(D, PSI, 2 * INVITED, 0, true),
+        Wrapper::pack_from(D).set_line(C, PSI, 100 * S, 0, true),
+    ]);
+    // C to A by way of the newcomer D: over D's side of the invite's tie.
+    f.unavailable(C, A, PSI, S, "newcomer-way-1", None);
+    assert_eq!(
+        sides(&f),
+        (true, false),
+        "the inviter's side, the newcomer's"
+    );
+    // D's own act over that tie is D's to make.
+    let q = f.preview_psi(D, A, S, "newcomer-own-1");
+    f.ok(vec![q.action(D)]);
+    // The newcomer sets its own side: now it passes favors on.
+    f.ok(vec![Wrapper::pack_from(D).set_line(A, PSI, 0, 0, true)]);
+    assert_eq!(sides(&f), (true, true));
+    let q = f.preview_psi(C, A, S, "newcomer-way-2");
+    f.ok(vec![q.action(C)]);
+    assert_eq!(f.in_favor_of(D, C), S as i64);
+    assert_eq!(f.in_favor_of(A, D), (INVITED + 2 * S) as i64);
+}
+
 #[test]
 fn smallest_unit_fee_rounding_hundred_percent_and_max_amount() {
     let f = Fixture::new();
@@ -969,6 +1102,12 @@ fn fixed_flexible_and_restricted_requests_are_checked_in_query_and_payment() {
         0,
         true,
     )]);
+    // B passes favors on toward C in BTC too (its own side, its own
+    // `set_line`): there is a way in BTC, so that it is the request's unit
+    // that refuses, not the lack of a way.
+    f.ok(vec![Wrapper::pack_from(B).set_line(C, BTC, 0, 0, true)]);
+    let open = f.preview_result(A, C, BTC, 2 * S, "btc-way-0001", None);
+    assert!(open.get("errors").is_none(), "{open}");
     f.unavailable(A, C, BTC, 2 * S, "wrong-unit-1", Some(&secret));
     f.unavailable(A, C, USD, 2 * S, "wrong-secret", Some(&[0; 32]));
     // A secret is 32 bytes: bytes of another length open nothing.
@@ -1192,6 +1331,12 @@ fn seven_hops_succeed_eight_hops_fail_and_route_replays_on_fresh_chain() {
     }
     for i in 1..users.len() {
         f.line(users[i], users[i - 1], 100 * S, 0, true);
+    }
+    // Each one in between sets its own side toward the next: nobody
+    // passes a favor on over a tie they have not set their own side of.
+    // (The eighth too, so that what stops the longer way is its length.)
+    for i in 1..users.len() - 1 {
+        f.line(users[i], users[i + 1], 0, 0, true);
     }
     let g = Fixture {
         chain: f.chain.fork(),
@@ -2483,6 +2628,7 @@ fn every_kind_of_entry_is_told_in_favor_words() {
     );
 
     // The ties, as each sees them. B extends A 100 and C extends B 100.
+    // A has not set its own side of its tie with B: it passes nothing on.
     assert_eq!(
         f.tie(A, B, USD),
         tie_json(
@@ -2490,7 +2636,7 @@ fn every_kind_of_entry_is_told_in_favor_words() {
             USD,
             [202 * S / 10, 0, 0, 100 * S, 798 * S / 10, 202 * S / 10],
             [0, 0],
-            [true, true]
+            [false, true]
         )
     );
     assert_eq!(
@@ -2500,7 +2646,7 @@ fn every_kind_of_entry_is_told_in_favor_words() {
             USD,
             [0, 202 * S / 10, 100 * S, 0, 202 * S / 10, 798 * S / 10],
             [0, 0],
-            [true, true]
+            [true, false]
         )
     );
     assert_eq!(
@@ -2547,7 +2693,8 @@ fn an_invites_favor_is_told_to_both_by_its_kind_and_no_note_is_reserved() {
             PSI,
             [200 * S, 0, 0, 200 * S, 0, 200 * S],
             [0, 0],
-            [true, true]
+            // The newcomer's side is not set; the inviter's passes on.
+            [false, true]
         )])
     );
     assert_eq!(
@@ -2561,7 +2708,7 @@ fn an_invites_favor_is_told_to_both_by_its_kind_and_no_note_is_reserved() {
             PSI,
             [0, 200 * S, 200 * S, 0, 200 * S, 0],
             [0, 0],
-            [true, true]
+            [true, false]
         )])
     );
     assert_eq!(f.told(D), [(INVITE_SHOWN_TO_YOU, "alice".into(), 200 * S)]);
@@ -2736,7 +2883,8 @@ fn the_client_plugins_queries_are_answered_and_read() {
             can_flow_to_them: 3 * S,
             your_fee_ppm: 0,
             their_fee_ppm: 250,
-            your_forwarding: true,
+            // A has not set its own side; B set its own to pass nothing on.
+            your_forwarding: false,
             their_forwarding: false,
         }
     );
@@ -3192,7 +3340,8 @@ fn a_favor_in_hours_is_recorded_and_returned_like_any_other() {
             HOUR,
             [150, 0, 0, 1000, 850, 150],
             [0, 0],
-            [true, true]
+            // A has not set its own side of the tie.
+            [false, true]
         )
     );
     // B records that A returned half an hour; no more than was shown can be.
@@ -3208,7 +3357,7 @@ fn a_favor_in_hours_is_recorded_and_returned_like_any_other() {
             HOUR,
             [0, 100, 1000, 0, 100, 900],
             [0, 0],
-            [true, true]
+            [true, false]
         )
     );
     assert_eq!(

@@ -86,6 +86,8 @@ mod service {
         pub your_fee_ppm: u32,
         pub their_fee_ppm: u32,
         /// Whether favors between others may go by way of you toward them.
+        /// False until you set your own side of the tie: whoever made the
+        /// tie set only its own.
         pub your_forwarding: bool,
         pub their_forwarding: bool,
     }

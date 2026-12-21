@@ -369,6 +369,13 @@ pub mod service {
     /// The sender's side of its tie with `peer` in `unit`: the good will it
     /// extends (`limit`, in the unit's smallest steps), what it keeps of a
     /// favor it passes on, and whether it passes favors on.
+    ///
+    /// The first `set_line` between two accounts makes their tie, and sets
+    /// the sender's side of it ONLY. The other side starts as nothing:
+    /// it extends nothing, keeps nothing and PASSES NOTHING ON, until
+    /// `peer` sets it with a `set_line` of its own. So nobody passes a
+    /// favor on over a tie they have not set their own side of: extending
+    /// somebody a large limit does not make them a way for others.
     #[action]
     fn set_line(peer: AccountNumber, unit: Unit, limit: u64, fee_ppm: u32, forwarding: bool) {
         self::peer(peer);
@@ -393,8 +400,10 @@ pub mod service {
                 balance: 0,
                 low_fee: 0,
                 high_fee: 0,
-                low_forward: true,
-                high_forward: true,
+                // Each side is its own account's to set: the sender's is
+                // set below, the other's is not set by this.
+                low_forward: false,
+                high_forward: false,
                 revision: 0,
             });
         if sender == line.low {
@@ -607,6 +616,11 @@ pub mod service {
     /// its own `set_line`, when it chooses), and no route, quote or
     /// signature of `newcomer` is involved.
     ///
+    /// The invite is the INVITER's act, so the inviter's side of the line
+    /// passes favors on, as its own `set_line` above would have said. The
+    /// newcomer's side is not set by it: it passes nothing on until the
+    /// newcomer sets it (`set_line`).
+    ///
     /// `amount` is in the smallest steps of `PSI` ([`INVITE_UNIT`]: the
     /// token's own 4 decimal places), and is recorded as it is given.
     ///
@@ -670,8 +684,10 @@ pub mod service {
                 },
                 low_fee: 0,
                 high_fee: 0,
-                low_forward: true,
-                high_forward: true,
+                // The inviter's side passes favors on; the newcomer's,
+                // which the newcomer has not set, does not.
+                low_forward: inviter_is_low,
+                high_forward: !inviter_is_low,
                 revision: 1,
             })
             .unwrap();

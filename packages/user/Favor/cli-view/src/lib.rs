@@ -721,14 +721,26 @@ fn open(form: Form, back: Mode) {
         let peer = tie.as_ref().map(|tie| tie.peer.clone()).unwrap_or_default();
         ui.fields = match form {
             Form::Extend => match &tie {
-                Some(tie) => vec![
-                    peer,
-                    letters,
-                    ui.units.figure(tie.you_extend, tie.unit),
-                    tie.your_fee_ppm.to_string(),
-                    if tie.your_forwarding { "y" } else { "n" }.to_string(),
-                ],
-                None => vec![
+                // Your side as it stands, where you have set it.
+                Some(tie)
+                    if favor_core::tie::side_is_set(
+                        tie.you_extend,
+                        tie.your_fee_ppm,
+                        tie.your_forwarding,
+                    ) =>
+                {
+                    vec![
+                        peer,
+                        letters,
+                        ui.units.figure(tie.you_extend, tie.unit),
+                        tie.your_fee_ppm.to_string(),
+                        if tie.your_forwarding { "y" } else { "n" }.to_string(),
+                    ]
+                }
+                // A new tie, and a tie whose other side made it (yours is
+                // not yet set: it says nothing): the defaults, which pass
+                // favors on. Nothing is so until the form is sent.
+                _ => vec![
                     peer,
                     letters,
                     String::new(),

@@ -429,9 +429,12 @@ fn entry(id: u32, kind: u8, peer: &str, amount: u64, memo: &str) -> api::Entry {
 /// favors of 3.5 hours, with good will of 10 hours each way. An hour has
 /// two places: 3.5 of them is 350.
 fn world() -> World {
+    // The newcomer's own side of the invite's tie is not set: it extends
+    // nothing, keeps nothing and passes nothing on.
     let invited = api::Tie {
         they_extend: 200 * P,
         can_flow_to_them: 200 * P,
+        your_forwarding: false,
         ..tie("dan", PSI, 200 * P, 0)
     };
     let friend = api::Tie {
@@ -1214,6 +1217,71 @@ fn what_is_not_a_unit_or_an_amount_of_it_is_said_before_anything_is_asked() {
         assert_eq!(w.line("Amount"), format!("Amount {amount}"));
         w.key("Esc");
     }
+}
+
+/// A side that is not yet set (it extends nothing, keeps nothing and
+/// passes nothing on: the other one made the tie) opens its form on a new
+/// tie's defaults, passing favors on; a side that was set opens on what
+/// it says, also where that is "pass nothing on".
+#[test]
+fn a_side_that_is_not_yet_set_opens_on_a_new_ties_defaults() {
+    let mut w = world().open();
+    // The newcomer's side of the invite's tie with dan.
+    w.key("Down");
+    w.key("Enter");
+    assert!(w.flat().contains("toward @dan: no; you keep 0 millionths"));
+    w.key("e");
+    assert_eq!(w.line("Person"), "Person dan");
+    assert_eq!(w.line("Unit"), "Unit PSI");
+    assert_eq!(w.line("Good will (0 ends it)"), "Good will (0 ends it)");
+    assert_eq!(w.line("You keep (millionths)"), "You keep (millionths) 0");
+    assert_eq!(w.line("Pass favors on (y/n)"), "Pass favors on (y/n) y");
+    // The amount is what is still to be typed.
+    w.type_in("200");
+    w.key("Enter");
+    let a = psio::from_pssz::<args::extend>(&w.last("extend").body).unwrap();
+    assert_eq!(
+        (a.peer.as_str(), a.unit, a.amount, a.fee_ppm, a.forwarding),
+        ("dan", PSI, 200 * P, 0, true)
+    );
+}
+
+/// A side that was set opens on what it says: also where that is "pass
+/// nothing on", and where all it says is that it passes favors on.
+#[test]
+fn a_side_that_was_set_opens_on_what_it_says() {
+    let mut w = World {
+        ties: vec![
+            // Extends good will, and was set to pass nothing on.
+            api::Tie {
+                you_extend: 500,
+                your_forwarding: false,
+                ..tie("bob", HOUR, 0, 0)
+            },
+            // Only passes favors on: no good will, nothing kept.
+            tie("carol", HOUR, 0, 0),
+        ],
+        ..world()
+    }
+    .open();
+    w.key("Enter");
+    w.key("e");
+    assert_eq!(w.line("Person"), "Person bob");
+    assert_eq!(
+        w.line("Good will (0 ends it)"),
+        "Good will (0 ends it) 5.00"
+    );
+    assert_eq!(w.line("Pass favors on (y/n)"), "Pass favors on (y/n) n");
+    w.key("Esc");
+    w.key("Down");
+    w.key("Enter");
+    w.key("e");
+    assert_eq!(w.line("Person"), "Person carol");
+    assert_eq!(
+        w.line("Good will (0 ends it)"),
+        "Good will (0 ends it) 0.00"
+    );
+    assert_eq!(w.line("Pass favors on (y/n)"), "Pass favors on (y/n) y");
 }
 
 /// An amount that is shown and then sent again (a tie's good will, in

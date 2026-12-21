@@ -34,9 +34,11 @@
 //! given them by the plugin.
 //!
 //! It also names the kinds of a history entry ([`entry::Kind`]), each a
-//! number: what a receipt stores and every answer gives.
+//! number: what a receipt stores and every answer gives; and it says when
+//! a side of a tie is not yet set ([`tie::side_is_set`]).
 
 pub mod entry;
+pub mod tie;
 
 /// A unit's code: a row of [`UNITS`].
 ///

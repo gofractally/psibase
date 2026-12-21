@@ -106,6 +106,10 @@ pub struct Tie {
     pub your_fee_ppm: u32,
     pub their_fee_ppm: u32,
     /// Whether favors between others may go by way of you toward them.
+    /// False until you set your own side of the tie (`extend`): the one
+    /// who made the tie set only their own side, and a side that is not
+    /// yet set extends nothing, keeps nothing and passes nothing on
+    /// (`favor_core::tie::side_is_set`).
     pub your_forwarding: bool,
     pub their_forwarding: bool,
 }
@@ -338,7 +342,9 @@ interface! {
         /// 0 ends your good will; what stands on record stays), with
         /// what you keep of a favor you pass on to them (`fee_ppm`,
         /// millionths, at most 1000000) and whether favors between others
-        /// may go by way of you toward them.
+        /// may go by way of you toward them. It sets YOUR side of the tie
+        /// and nothing of theirs: a tie you make leaves their side not
+        /// yet set, passing nothing on, until they extend you something.
         fn extend(peer: String, unit: u16, amount: u64, fee_ppm: u32, forwarding: bool) -> Done;
         /// A reference for ONE thing a person means to record: 16 bytes of
         /// the host's randomness (never a counter, never the clock). A

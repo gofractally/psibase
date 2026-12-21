@@ -38,6 +38,20 @@ from Carol to Alice puts 20.2 on Alice's side of her tie with Bob and 20 on
 Bob's side of his tie with Carol. The first person keeps nothing of their own
 favor.
 
+Whether somebody passes favors on toward a person is part of THEIR OWN side
+of their tie with that person, as their good will and what they keep are,
+and each side is its own account's alone to set. Whoever makes a tie sets
+only their own side; the other side is NOT YET SET: it extends nothing, keeps
+nothing and passes nothing on, until that account sets it (`set_line`).
+So NOBODY PASSES A FAVOR ON OVER A TIE THEY HAVE NOT SET THEIR OWN SIDE OF:
+if Carol extends Bob good will and Bob has said nothing toward Carol, no
+favor of Alice's goes to Carol by way of Bob, however much Carol extends.
+Bob's own acts over that tie are his to make (he can record a favor Carol
+showed him); once he sets his side toward Carol, passing on (a limit of 0 is
+enough), favors of others can go that way. An invite is the inviter's act:
+the inviter's side of the tie it makes passes favors on, the newcomer's does
+not until the newcomer sets it.
+
 Units are independent of each other: a favor is in one unit from end to
 end, and moves no tie of another.
 
@@ -143,7 +157,7 @@ real invite service passed need an `InviteService` package built with that
 
 | Action | Who | What |
 | --- | --- | --- |
-| `set_line(peer, unit, limit, fee_ppm, forwarding)` | you | The good will you extend `peer`, what you keep of a favor you pass on to them, and whether favors between others may go by way of you. |
+| `set_line(peer, unit, limit, fee_ppm, forwarding)` | you | Your side of your tie with `peer`: the good will you extend, what you keep of a favor you pass on to them, and whether favors between others may go by way of you. The first one between two accounts makes the tie; the other side is not yet set (limit 0, fee 0, passes nothing on). |
 | `pay(payee, unit, amount, max_total, encoded_route, reference, memo)` | you | Records a favor `payee` showed you, along the way a quote sealed. |
 | `settle(peer, unit, amount, nonce)` | you | Records that `peer` returned some of the favors you have shown them. |
 | `set_receiving(request_only)` | you | Whether a favor you showed somebody is recorded only against a request of yours. |
@@ -421,8 +435,11 @@ Each is one transaction and answers `Done` (as above; `reference` is null
 except for `record_return`).
 
 - `extend({"peer": "bob", "unit": 840, "amount": 10000, "fee_ppm": 0, "forwarding": true})`:
-  sets the good will you extend `bob`. `0` ends it; what stands on record
-  stays. `fee_ppm` is at most 1000000.
+  sets your side of your tie with `bob`: the good will you extend (`0` ends
+  it; what stands on record stays), what you keep (`fee_ppm`, at most
+  1000000) and whether favors between others may go by way of you toward
+  `bob`. Their side is theirs: on a tie you make it is not yet set, and
+  `their_forwarding` is false until they set it.
 - `reference()` → 16 bytes of the host's randomness: a reference for ONE
   thing a person means to record. A view asks for one when the person
   begins a return, and hands it back with every try of that return.
@@ -470,6 +487,11 @@ file. It is a view of the client plugin and nothing else.
 | A quote | `y` record it; Esc back |
 
 Lists are read 25 rows at a time.
+
+The form for good will opens on your side of the tie as it stands. Where
+your side is not yet set (the other one made the tie: `side_is_set` of
+`favor-core`), it opens as it does for somebody new: the amount to be typed,
+nothing kept, passing favors on; nothing is so until the form is sent.
 
 An amount is shown by ONE RULE (`shown` of `favor-core`, which every
 sentence of the plugin and every row of the view calls): at least two
@@ -581,6 +603,8 @@ state are inside the trust boundary: this is not privacy from validators.
 Queries answer only about the caller's own ties and history. Somebody who
 passed a favor on sees the two people next to them, the amounts and what they
 kept, and never the note. There is no public graph.
+
+Nobody passes a favor on over a tie they have not set their own side of.
 
 A quote to somebody who takes favors openly does tell the signed-in asker
 that a way exists and what it takes. With `request_only`, a quote needs a

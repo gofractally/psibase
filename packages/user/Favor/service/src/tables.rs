@@ -30,6 +30,9 @@ pub mod tables {
         pub balance: i64,
         pub low_fee: u32,
         pub high_fee: u32,
+        /// Whether each side passes favors between others on toward the
+        /// other. A side its own account has not set is `false` (with a
+        /// limit and a fee of 0): whoever made the tie set only its own.
         pub low_forward: bool,
         pub high_forward: bool,
         /// Changes to limits, fees or forwarding invalidate outstanding quotes.
