@@ -142,6 +142,8 @@ function walker(page, narrow) {
                 await page.waitForTimeout(40);
             }
         },
+        /** A FIELD OF THE SHEET THAT MUST BE FILLED IS EMPTY: its button is off, and its line says nothing (nothing was refused). */
+        sheetEmpty: () => w.until("the sheet's button off, and its line saying nothing", async () => (await page.isDisabled("#ok")) && (await w.text("#dmsg")) === ""),
         /**
          * THE SHEET AS IT IS FILLED IN WOULD BE REFUSED: its button is off and its line says why, with no press. The line
          * is in the window, and none of its words is cut off.
@@ -635,8 +637,8 @@ async function stage1(context, narrow, scheme, tag) {
     await w.press('#acct tr[data-token="2"] [data-fund="deposit"]');
     ok((await w.count("#d-side")) === 0, "stage 2 is off but a deposit asks Spot or Margin");
     await w.targets("the deposit sheet");
-    // Nothing typed, then more than her wallet has: the button is off and the sheet's line says why, with no press.
-    await w.sheetOff("Enter an amount");
+    // Nothing typed: the button is off and the sheet's line says nothing. Then more than her wallet has: off, and the line says why, with no press.
+    await w.sheetEmpty();
     await w.type("#d-amt", "82000.0001");
     await w.sheetOff("More than in your wallet");
     await w.type("#d-amt", "1,000.5");
@@ -699,7 +701,7 @@ async function stage1(context, narrow, scheme, tag) {
     await w.sheetOff("Not enough balance");
     await w.press("dialog .foot .ghost");
     await w.press('[data-pool="leave"]');
-    await w.sheetOff("Enter an amount");
+    await w.sheetEmpty();
     await w.type("#x-amt", "99999");
     await w.sheetOff("More than your shares");
     await w.type("#x-amt", "1");
@@ -762,8 +764,8 @@ async function stage1(context, narrow, scheme, tag) {
     ok((await w.count("#picker [data-mk]")) === 7, "the new market is not in the picker");
     await w.press("#newmk");
     ok((await w.text("dialog h3")) === "New market" && !(await page.isDisabled("#m-base")), "New market does not open");
-    // Nothing typed: the sheet's button is off and its line says why, with no press.
-    await w.sheetOff("Enter both amounts");
+    // Nothing typed: the sheet's button is off, and its line says nothing.
+    await w.sheetEmpty();
     await w.press("dialog .foot .ghost");
     ok((await w.count("dialog")) === 0, "Cancel does not close the sheet");
 
@@ -1116,7 +1118,7 @@ async function tokens(context, narrow, scheme, tag) {
     await w.until("the sheet's amounts are written with the short names", async () => /^1 USD = 0\.990* SAV27$/.test(await w.text("#m-price")));
     ok(!(await page.isDisabled("#ok")), `two tokens, two names and two amounts, yet Create is off: ${await w.text("#dmsg")}`);
     await w.type("#m-quote-name", "");
-    await w.sheetOff("Enter a short name");
+    await w.sheetEmpty();
     await w.type("#m-quote-name", "sav27");
     await w.until("named again, the market can be made", async () => !(await page.isDisabled("#ok")));
     if (!narrow) ok(await fits(), "the new market sheet, filled in, scrolls inside itself");
@@ -1137,7 +1139,7 @@ async function tokens(context, narrow, scheme, tag) {
     await w.until("and the first from the other", async () => (await both()) === "0.25 | 0.5");
     await w.type("#m-q", "");
     await w.until("emptied, the other is empty", async () => (await both()) === " | ");
-    await w.sheetOff("Enter an amount");
+    await w.sheetEmpty();
     await w.press("#m-bmax");
     await w.until("all of the one is as much as the other covers", async () => (await both()) === "0.5 | 1");
     ok(!(await page.isDisabled("#ok")), `both amounts filled, yet Create is off: ${await w.text("#dmsg")}`);

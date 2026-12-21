@@ -985,7 +985,9 @@ function StopsSheet({ market: id, close }: { market: MarketId; close: () => void
     const changed = kinds.filter((k) => typed[k] !== null && typed[k] !== field(had[k]));
     // a stop loss is on the losing side of the price, a take profit on the winning side: else it would be sent at once
     const wrong = kinds.find((k) => text[k] && Number(text[k]) > 0 && stopKind(side, Number(text[k]), P) !== k);
-    const why = wrong ? `${wrong === "STOP" ? "Stop loss" : "Take profit"}: ${(wrong === "STOP") === long ? "under" : "over"} ${px.text(P)}` : kinds.some((k) => text[k] && reads[k] === null) ? "Enter a price" : null;
+    const why = wrong ? `${wrong === "STOP" ? "Stop loss" : "Take profit"}: ${(wrong === "STOP") === long ? "under" : "over"} ${px.text(P)}` : null;
+    // (a price typed that is none: the button is off, and nothing is said of it)
+    const none = kinds.some((k) => text[k] && reads[k] === null);
     const send = () => {
         if (!changed.length || kinds.some((k) => text[k] && !reads[k])) return null;
         return (async (): Promise<Receipt> => {
@@ -1009,7 +1011,7 @@ function StopsSheet({ market: id, close }: { market: MarketId; close: () => void
         </label>
     ); // prettier-ignore
     return (
-        <Frame title={<>Stop / take profit · <Pair m={m} /></>} ok="Set" done="Set" why={why} disabled={!changed.length} close={close} send={send}>
+        <Frame title={<>Stop / take profit · <Pair m={m} /></>} ok="Set" done="Set" why={why} disabled={!changed.length || none} close={close} send={send}>
             {at("STOP")}
             {at("TAKE_PROFIT")}
             <div className="sum">

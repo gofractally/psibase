@@ -44,7 +44,8 @@ const SheetSend = createContext<(answer: Promise<Answered | null>) => void>(() =
  * was done was a step on the way, and the sheet goes on).
  *
  * THE BUTTON IS OFF WHILE THE SHEET KNOWS IT WOULD BE REFUSED, AND THE REASON STANDS IN THE SHEET'S MESSAGE LINE
- * (`why`): nobody presses to be told. Null: the sheet knows nothing against it, and a press sends. What a press was
+ * (`why`): nobody presses to be told. Null: the sheet knows nothing against it, and a press sends. A FIELD THAT MUST
+ * BE FILLED AND IS EMPTY IS NO REFUSAL TO TELL OF: the button is off (`disabled`) and the line says nothing. What a press was
  * answered with (a refusal the sheet could not know; the wallet's answer to an ask made inside the sheet) stands in
  * the same line, before the reason, until something in the sheet is changed: in the page's own words for it, with
  * the text as it came behind "Details" (`answer.tsx`). THE SHEET STAYS OPEN with what was typed, and its button can
@@ -143,10 +144,10 @@ function Fund({ what, token, within, close, market, balances, marginBalances }: 
     const max = deposit ? (row?.wallet ?? null) : mg ? movable : (row?.spot ?? 0n);
     const v = parseAmount(text, t.precision);
     // (What is in the wallet is known only where the wallet lets this app read: without it the deposit goes, and the wallet answers.)
-    const why = !v ? "Enter an amount" : max !== null && v > max ? (deposit ? "More than in your wallet" : mg ? "Over the margin limit" : "Not enough balance") : null;
+    const why = !v ? null : max !== null && v > max ? (deposit ? "More than in your wallet" : mg ? "Over the margin limit" : "Not enough balance") : null;
     const send = () => (deposit ? hooks.deposit(token, v, side, mg ? market.id : null, false) : mg ? hooks.withdraw_margin(market.id, token, v) : hooks.withdraw(token, v));
     return (
-        <Frame title={<>{deposit ? "Deposit " : "Withdraw "}{label}</>} ok={deposit ? "Deposit" : "Withdraw"} done={deposit ? "Deposited" : "Withdrawn"} why={why} close={close} send={send}>
+        <Frame title={<>{deposit ? "Deposit " : "Withdraw "}{label}</>} ok={deposit ? "Deposit" : "Withdraw"} done={deposit ? "Deposited" : "Withdrawn"} why={why} disabled={!v} close={close} send={send}>
             {features.stage2 && <Choice id="d-side" items={deposit ? [["SPOT", "To Spot"], ["MARGIN", "To Margin"]] : [["SPOT", "From Spot"], ["MARGIN", "From Margin"]]} value={side} set={setSide} />}
             <AmountField id="d-amt" label="Amount" unit={label} dec={t.precision} value={text} set={setText} />
             <div className="sum">
@@ -167,10 +168,10 @@ function Transfer({ token, close, market, balances, marginBalances }: Common & {
     const t = row?.token ?? mrow?.token ?? [market.base, market.quote].find((x) => x.id === token);
     if (!t) return null;
     const label = <Tok t={t} m={market} />, max = dir === "in" ? (row?.spot ?? 0n) : (mrow?.movable ?? 0n), v = parseAmount(text, t.precision); // prettier-ignore
-    const why = !v ? "Enter an amount" : v > max ? (dir === "in" ? "Not enough balance" : "Over the margin limit") : null;
+    const why = !v ? null : v > max ? (dir === "in" ? "Not enough balance" : "Over the margin limit") : null;
     const send = () => (dir === "in" ? hooks.to_margin(market.id, token, v) : hooks.to_spot(market.id, token, v));
     return (
-        <Frame title={<>Transfer {label}</>} ok="Transfer" done="Transferred" why={why} close={close} send={send}>
+        <Frame title={<>Transfer {label}</>} ok="Transfer" done="Transferred" why={why} disabled={!v} close={close} send={send}>
             <Choice id="t-dir" items={[["in", "Spot → Margin"], ["out", "Margin → Spot"]]} value={dir} set={setDir} />
             <AmountField id="t-amt" label="Amount" unit={label} dec={t.precision} value={text} set={setText} />
             <div className="sum"><Max id="t-max" label={dir === "in" ? "Max" : "Can move"} atoms={max} token={t} unit={label} set={setText} /></div>
@@ -194,12 +195,12 @@ function EnterPool({ id, close, balances }: Common & { id: number }) {
     const spot = (tid: number) => balances.find((x) => x.token.id === tid)?.spot ?? 0n;
     const converts = e ? (e.sold.base > 0n ? <>about {px.base(e.sold.base)} {b}</> : e.sold.quote > 0n ? <>about {px.quote(e.sold.quote)} {q}</> : null) : null;
     const back = e && (e.returned.base > 0n || e.returned.quote > 0n) ? <>{e.returned.base > 0n && <Of>{px.base(e.returned.base, px.bp)} {b}</Of>}{e.returned.base > 0n && e.returned.quote > 0n && " + "}{e.returned.quote > 0n && <Of>{px.quote(e.returned.quote, px.qp)} {q}</Of>}</> : null;
-    const why = nothing ? "Enter an amount" : verdict || null;
+    const why = nothing ? null : verdict || null;
     // (A press between two keys waits for the reading of what is typed: it is never nothing.)
     const enter = (r: PoolEntry): Promise<Receipt> => (r.refused ? Promise.resolve({ state: "REFUSED", id: null, refused: r.refused }) : hooks.enter_pool(id, base, quote, least(r.shares, settings.tolerance)));
     const send = () => (e ? enter(e) : first(hooks.pool_entry(id, base, quote)).then(enter));
     return (
-        <Frame title="Enter pool" ok="Enter" done="Entered pool" why={why} close={close} send={send}>
+        <Frame title="Enter pool" ok="Enter" done="Entered pool" why={why} disabled={nothing} close={close} send={send}>
             <AmountField id="p-base" label={tokenLabel(m.base, page.markets, m)} unit={b} dec={m.base.precision} value={bt} set={setB} />
             <div className="sum"><Max id="p-bmax" label="Available" atoms={spot(m.base.id)} token={m.base} unit={b} set={setB} /></div>
             <AmountField id="p-quote" label={tokenLabel(m.quote, page.markets, m)} unit={q} dec={m.quote.precision} value={qt} set={setQ} />
@@ -225,10 +226,10 @@ function ExitPool({ id, close, balances }: Common & { id: number }) {
     // its part of the reserves, and of the fees kept beside them
     const w = sharesWorth(m.pool, shares), pot = sharesWorth({ base: m.pool.fee_base, quote: m.pool.fee_quote, shares: m.pool.shares }, shares); // prettier-ignore
     const out = { base: w.base + pot.base, quote: w.quote + pot.quote };
-    const why = !shares ? "Enter an amount" : shares > mine ? "More than your shares" : null;
+    const why = !shares ? null : shares > mine ? "More than your shares" : null;
     const send = () => hooks.exit_pool(id, shares, least(out.base, settings.tolerance), least(out.quote, settings.tolerance));
     return (
-        <Frame title="Exit pool" ok="Exit" done={features.stage2 ? "Exiting" : "Exited pool"} why={why} close={close} send={send}>
+        <Frame title="Exit pool" ok="Exit" done={features.stage2 ? "Exiting" : "Exited pool"} why={why} disabled={!shares} close={close} send={send}>
             <AmountField id="x-amt" label="Shares" unit="shares" dec={m.base.precision} value={text} set={setText} />
             <div className="sum">
                 <Max id="x-max" label="Your shares" atoms={mine} token={{ ...m.base, id: m.share_token }} unit="shares" set={setText} />
@@ -253,12 +254,12 @@ function SellShares({ id, close, balances }: Common & { id: number }) {
     if (!m || !worst) return null;
     const px = prices(m), b = <Tok t={m.base} m={m} />, qn = <Tok t={m.quote} m={m} />; // prettier-ignore
     const mine = balances.find((x) => x.token.id === m.base.id)?.spot ?? 0n;
-    const why = !amt ? "Enter an amount" : amt > mine ? "More than your shares" : (unread ?? (verdict || null));
+    const why = !amt ? null : amt > mine ? "More than your shares" : (unread ?? (verdict || null));
     // (A press between two keys waits for the reading of what is typed.)
     const sell = (r: { refused: string | null }): Promise<Receipt> => (r.refused ? Promise.resolve({ state: "REFUSED", id: null, refused: r.refused }) : hooks.take(id, "SELL", amt, worst, 0n));
     const send = () => (q ? sell(q) : first(hooks.quote({ market: id, mode: "SPOT", side: "SELL", amount: amt, limit: worst, kind: "STANDARD", expires: null, auto: false }, 0n)).then(sell));
     return (
-        <Frame title={<>Sell {b}</>} ok="Sell" done="Sold" why={why} close={close} send={send} after={() => page.go(id)}>
+        <Frame title={<>Sell {b}</>} ok="Sell" done="Sold" why={why} disabled={!amt} close={close} send={send} after={() => page.go(id)}>
             <AmountField id="s-amt" label="Shares" unit="shares" dec={m.base.precision} value={text} set={setText} />
             <div className="sum">
                 <Max id="s-max" label="Your shares" atoms={mine} token={m.base} unit="shares" set={setText} />
@@ -421,11 +422,12 @@ export function NewMarket({ shares, amount, close, balances, listed }: Pick<Comm
     const off = there > 0n ? Number(((y - there) * 1_000_000n) / there) : null;
 
     const exists = page.markets.some((m) => m.fee_ppm === feePpm && ((m.base.id === base && m.quote.id === quote) || (m.base.id === quote && m.quote.id === base)));
+    // (a short name or an amount not yet given: the button is off, and nothing is said of it)
+    const empty = !(isShortName(nb) && isShortName(nq)) || !x || !y;
     const why = showWallet || asking ? null
         : !tb || !tq ? "Two tokens needed"
         : base === quote ? "Pick two different tokens"
-        : !(isShortName(nb) && isShortName(nq)) ? "Enter a short name"
-        : !x || !y ? (fill ? "Enter an amount" : "Enter both amounts")
+        : empty ? null
         : exists ? words("market exists")
         : x > available(base) ? `Not enough ${tokenLabel(tb, page.markets, within)}`
         : y > available(quote) ? `Not enough ${tokenLabel(tq, page.markets, within)}` : null; // prettier-ignore
@@ -453,7 +455,7 @@ export function NewMarket({ shares, amount, close, balances, listed }: Pick<Comm
         );
     }; // prettier-ignore
     return (
-        <Frame wide title="New market" ok={showWallet ? "Show wallet" : "Create"} done={showWallet ? "Wallet shown" : "Market created"} stay={showWallet} disabled={asking} why={why} close={close} send={send}
+        <Frame wide title="New market" ok={showWallet ? "Show wallet" : "Create"} done={showWallet ? "Wallet shown" : "Market created"} stay={showWallet} disabled={asking || (!showWallet && empty)} why={why} close={close} send={send}
             after={() => page.goWhenListed(base, quote, feePpm)} escape={() => (open ? (setOpen(null), true) : false)}>
             <AskAtOnce when={opened.current === true} />
             {row("b", "m-base", "Token", tb, btShown, typeB, allB, setBase, !!shares)}
@@ -531,18 +533,20 @@ function EditLending({ order, close, orders, extras, balances }: Common & { orde
     const g = parsed?.rests_at ?? null;
     const cross = !!g && !!m && (sell ? !!m.best_bid && rank(g) <= rank(m.best_bid) : !!m.best_ask && rank(g) >= rank(m.best_ask));
     // (A price being read between two keys: what the last reading said of it stands until this one says.)
-    const priced = useKept(`ep:${order}:${!price}`, !price || parsed === null ? "Enter a price" : parsed === undefined ? undefined : cross ? "This price would trade now" : "");
+    const priced = useKept(`ep:${order}:${!price}`, !price || parsed === null ? "" : parsed === undefined ? undefined : cross ? "This price would trade now" : "");
     if (!o || !m || !px || !t) return null;
     const label = <Tok t={t} m={m} />, offered = parseAmount(text, t.precision); // prettier-ignore
     const max = o.remaining + (balances.find((b) => b.token.id === t.id)?.spot ?? 0n);
     const away = !!g && (sell ? rank(g) > rank(o.price) : rank(g) < rank(o.price));
     const same = !!g && rank(g) === rank(o.price) && offered === o.remaining;
     const notice = (away || offered < o.remaining) && !!extras.find((x) => x.id === o.id)?.earning;
-    const why = priced || (!offered ? "Enter an amount" : offered > max ? "Not enough balance" : null);
+    // (no price, or none that is one, or no amount: the button is off, and nothing is said of it)
+    const empty = !price || parsed === null || !offered;
+    const why = empty ? null : priced || (offered > max ? "Not enough balance" : null);
     const move = (p: typeof parsed): Promise<Receipt> => (p ? hooks.move_lending_order(o.id, p.limit, sell ? offered : baseFloor(offered, p.rests_at)) : Promise.resolve({ state: "REFUSED", id: null, refused: "bad price" }));
     const send = () => (parsed !== undefined ? move(parsed) : first(hooks.parse_price(o.market, o.side, price)).then(move));
     return (
-        <Frame title={<>Edit <Pair m={m} /></>} ok={notice ? "Give notice" : "Move"} done={notice ? "Notice given" : "Moved"} disabled={same} why={why} close={close} send={send}>
+        <Frame title={<>Edit <Pair m={m} /></>} ok={notice ? "Give notice" : "Move"} done={notice ? "Notice given" : "Moved"} disabled={same || empty} why={why} close={close} send={send}>
             <AmountField id="e-price" label="Price" unit={<Tok t={m.quote} m={m} />} dec={px.qp} value={price} set={setPrice} />
             <AmountField id="e-amt" label="Amount" unit={label} dec={t.precision} value={text} set={setText} />
             <div className="sum">
