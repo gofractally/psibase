@@ -224,7 +224,7 @@ body {
 }
 .btn.ok {
     background: var(--ok);
-    color: #fff;
+    color: var(--background);
     border-color: transparent;
 }
 .btn.danger {
@@ -1394,10 +1394,10 @@ button.person:disabled,
     gap: 6px;
     flex: none;
 }
+/* (A control that is on is drawn pressed in, as the page draws what is pressed: it is a state, not the thing to do.) */
 .btn.ctl[aria-pressed="true"] {
-    background: var(--foreground);
-    color: var(--background);
-    border-color: transparent;
+    background: var(--muted);
+    border-color: currentColor;
 }
 .btn.ctl:disabled {
     opacity: 0.45;
@@ -1416,7 +1416,9 @@ button.person:disabled,
     align-items: center;
     gap: 2px 8px;
 }
+/* (Under the controls, in a line of its own; on a phone beside them while it is closed.) */
 .huddle-details {
+    flex-basis: 100%;
     font-size: 12px;
     color: var(--muted-foreground);
 }
@@ -1583,6 +1585,14 @@ button.person:disabled,
     gap: 6px;
     min-width: 0;
 }
+.huddle-mini-words b {
+    white-space: nowrap;
+}
+/* (A ring keeps its words whole: where the frame is narrow, Join and Decline go under them.) */
+.huddle-mini[data-state="ringing-in"] .huddle-back {
+    flex-basis: 220px;
+    min-width: min(100%, 220px);
+}
 .huddle-mini-title {
     min-width: 0;
     overflow: hidden;
@@ -1594,6 +1604,10 @@ button.person:disabled,
 }
 .huddle-mini .error {
     flex-basis: 100%;
+}
+/* (On the bar's tint the red of "Leave" is drawn nearer the page's own ink, to be read.) */
+.huddle-mini .btn.danger {
+    color: color-mix(in srgb, var(--destructive) 78%, var(--foreground));
 }
 
 /* ------------------------------------------------------------ a phone (the dock's "narrow")
@@ -1670,18 +1684,35 @@ button.person:disabled,
     .btn.ctl:not(.danger) .ctl-word {
         display: none;
     }
+    .huddle-details summary,
+    .huddle-back {
+        min-height: 44px;
+    }
     .huddle-details summary {
-        line-height: 32px;
+        line-height: 44px;
+    }
+    .huddle-details:not([open]) {
+        flex-basis: auto;
+    }
+    .huddle-row {
+        column-gap: 8px;
     }
     /* (A short frame keeps room for the thread under the pictures.) */
     .huddle-tiles {
-        max-width: calc(34dvh * 4 / 3);
+        max-width: calc(28dvh * 4 / 3);
     }
     .huddle-tiles[data-count="1"] {
-        max-width: calc(30dvh * 4 / 3);
+        max-width: calc(28dvh * 4 / 3);
     }
     .huddle-tiles[data-count="2"] {
-        max-width: calc(30dvh * 8 / 3);
+        max-width: calc(28dvh * 8 / 3);
+    }
+    .huddle-stage[data-layout="screen"] > .tile {
+        max-width: calc(26dvh * 16 / 10);
+    }
+    .huddle-stage[data-layout="screen"] .huddle-tiles .tile,
+    .huddle-stage[data-layout="screen"] .huddle-tiles .tile:last-child {
+        flex-basis: 72px;
     }
 }
 

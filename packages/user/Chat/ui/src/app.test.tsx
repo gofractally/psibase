@@ -1915,8 +1915,9 @@ describe("a huddle", () => {
         expect(["mute", "camera", "screen", "leave"].map((id) => control(id)!.disabled)).toEqual([true, true, false, false]);
         expect(all("huddle-why").map((why) => text(why.querySelector("span")))).toEqual(["Microphone and camera are off for Chat"]);
         expect([reasonOf(control("mute")), reasonOf(control("camera"))]).toEqual(["Microphone and camera are off for Chat Settings", "Microphone and camera are off for Chat Settings"]);
-        // (Who cannot be heard is drawn as muted.)
+        // (Who cannot be heard is drawn as muted: the control, and the person's own seat.)
         expect(control("mute")!.getAttribute("aria-pressed")).toBe("true");
+        expect(all("huddle-person").map((it) => [it.dataset.account, it.dataset.muted])).toEqual([["bob", "0"], ["alice", "1"]]);
         const before = pressed.length;
         await press(control("mute"));
         await press(control("camera"));
@@ -1925,7 +1926,7 @@ describe("a huddle", () => {
         expect(settings()).toBe(1);
         // The browser refused the camera: its own reason, and no way to Home's setting, which would not help.
         await say(() => rtc.devices({ microphone: "ok", camera: "refused" }));
-        expect([control("mute")!.disabled, control("mute")!.getAttribute("aria-pressed"), control("camera")!.disabled]).toEqual([false, "false", true]);
+        expect([control("mute")!.disabled, control("mute")!.getAttribute("aria-pressed"), control("camera")!.disabled, seat("alice")!.dataset.muted]).toEqual([false, "false", true, "0"]);
         expect([reasonOf(control("camera")), find("huddle-settings")]).toEqual(["This browser blocked the camera", null]);
         // Each kind of refusal has its own line.
         await say(() => rtc.devices({ microphone: "refused", camera: "not-allowed", screen: "unsupported" }));

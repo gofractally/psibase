@@ -150,11 +150,12 @@ const starts = (n: number): Hex => {
     void plugin.call("call_start", { conv: hex16(n), video: false });
     return current();
 };
-/** The person and Bob, in the conversation of the two: connected. */
+/** The person and Bob, in the conversation of the two: connected, straight to his device. */
 const two = (verified = true): Hex => {
     const call = starts(BOB);
     plugin.answered(call);
     plugin.connected(call, verified);
+    rtc.routed("bob", "direct");
     return call;
 };
 /** The person in the group's huddle with these people: connected. */
@@ -185,6 +186,8 @@ const SHOWS: Record<string, { at: number; put: () => unknown }> = {
             rtc.mine(call, { camera: true });
             rtc.person(call, "bob", { camera: true, speaking: true });
             rtc.person(call, "carol", { camera: true, muted: true });
+            rtc.routed("bob", "relayed");
+            rtc.routed("carol", "direct");
         },
     },
     four: {
@@ -294,8 +297,9 @@ const chatMock = {
         /** The person's own: that they speak; that their network is gone. */
         speaking: (on = true) => rtc.mine(current(), { speaking: on }),
         offline: (on = true) => rtc.mine(current(), { offline: on }),
-        /** Whether somebody's part of the call checked against their chat key. */
+        /** Whether somebody's part of the call checked against their chat key; and how the connection to them travels ("direct" or "relayed": said only inside "Details"). */
         verified: (account: string, ok = true) => plugin.verifies(current(), account, ok),
+        routed: (account: string, route: "direct" | "relayed") => rtc.routed(account, route),
         /** What this device may use: each of `microphone`, `camera`, `screen` is "ok", "not-allowed" (Home's setting), "refused" (the browser) or "unsupported". */
         devices: (patch: Partial<Devices>) => rtc.devices(patch),
         /** What the person pressed of the media, in order; and how often the way to Home's setting. */

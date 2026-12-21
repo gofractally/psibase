@@ -313,7 +313,9 @@ export const HuddlePanel = ({ call, info }: { call: CallLine; info: ConvInfo | n
     const rtc = useRtc();
     const { me, user, endCall, dismissCall } = useChat();
     const [error, setError] = useState("");
-    const media = rtc.media(call.call);
+    const sends = rtc.media(call.call);
+    // (A microphone that cannot be used is not heard: the person's own seat is drawn as muted, as their control is.)
+    const media = rtc.access().microphone === "ok" ? sends : { ...sends, muted: true };
     const seats = seatsOf(call, media, me, user, info);
     const live = inIt(call);
     const others = seats.filter((seat) => !seat.me);
@@ -375,6 +377,7 @@ export const HuddlePanel = ({ call, info }: { call: CallLine; info: ConvInfo | n
                         </ul>
                     )}
                     {live && <Controls call={call.call} onError={setError} />}
+                    {call.state === "active" && others.length > 0 && <Details seats={seats} info={info} />}
                 </div>
             )}
             {error && (
@@ -382,7 +385,6 @@ export const HuddlePanel = ({ call, info }: { call: CallLine; info: ConvInfo | n
                     {error}
                 </p>
             )}
-            {call.state === "active" && others.length > 0 && <Details seats={seats} info={info} />}
         </section>
     );
 };
