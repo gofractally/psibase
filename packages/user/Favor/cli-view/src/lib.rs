@@ -239,8 +239,6 @@ impl Units {
     }
 }
 
-/// The amount typed in a form, of the unit typed there: the number the
-/// plugin takes, or the sentence that says what an amount of it is.
 /// Bytes as a person reads them: hex digits. Only a view writes them so.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -267,6 +265,8 @@ pub fn secret_of(typed: &str) -> Option<[u8; 32]> {
     Some(secret)
 }
 
+/// The amount typed in a form, of the unit typed there: the number the
+/// plugin takes, or the sentence that says what an amount of it is.
 fn amount_of(text: &str, unit: &api::Unit) -> std::result::Result<u64, String> {
     match favor_core::typed(text, unit.places) {
         Some(amount) if amount <= api::MAX_AMOUNT => Ok(amount),
