@@ -4,15 +4,19 @@
 //
 // Like the drawn screens (screens.tsx), nothing here asks anything of the plugin: what a person asked for leaves
 // through the callbacks, and the page's part hands those to the plugin's `quote`, `record_favor` and
-// `record_return`. A request's secret and the reference a record is made under are the page's part too: the sheet
-// never holds either.
+// `record_return`. The reference a record is made under is the page's part too, and so is the secret a request's
+// link gave: the sheet holds neither. A secret typed or pasted by hand is read here (picture.ts `secretTyped`) and
+// leaves through the same callbacks, as its 32 bytes.
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { typed, written } from "./draw";
-import { type Tie, type Unit, amountOf } from "./picture";
-import { MAX_AMOUNT } from "./screens";
+import { type Tie, type Unit, amountOf, secretTyped } from "./picture";
+import { WHO_WORDS, quietProps } from "./quiet";
+import { type Names, MAX_AMOUNT, nameOf } from "./screens";
 import { TieMove } from "./tie-drawn";
 import { Field, Sheet } from "./ui";
+import { NO_UNIT, OPENS_ON, UnitPicker } from "./units";
+import { named, whoTyped } from "./who";
 import { NOT_READY, why } from "./words";
 
 /** The most a note may be: the plugin's limit, in bytes. */
@@ -63,13 +67,56 @@ export type Quoted = { amount: bigint; fee: bigint; total: bigint };
  */
 export const direct = (tie: Tie | null, amount: bigint): boolean => !!tie && amount > 0n && amount <= tie.canFlowToYou;
 
-export type RecordProps<Q extends Quoted> = {
+/** What is said where what was typed as a request's secret is not one (the terminal view's sentence). */
+export const NOT_A_SECRET = "That is not a request's secret (64 hex digits).";
+
+/**
+ * What a way is asked for: who showed the favor (their account, no "@"), the unit's code, the amount in the
+ * unit's smallest steps, and the secret of a request of theirs where one was typed in the sheet: its 32 bytes.
+ */
+export type Asked = { payee: string; unit: number; amount: bigint; secret: Uint8Array | null };
+
+/**
+ * What was typed in the sheet, as a way is asked for with it; or the first thing wrong with it, in words: said
+ * BEFORE ANYTHING IS ASKED of the plugin. `payee`: the account of the person on the screen, or what was typed as
+ * somebody's account. A secret is the 64 hex digits of a request's, in either case, with spaces around it dropped;
+ * nothing typed there: none.
+ */
+export function askedTyped(sheet: { payee: { account: string } | { typed: string }; unit: Unit | null; amount: string; memo: string; secret: string }, you?: string): Asked | { wrong: string } {
+    const from = "account" in sheet.payee ? sheet.payee : whoTyped(sheet.payee.typed, you);
+    if ("wrong" in from) return from;
+    if (!sheet.unit) return { wrong: NO_UNIT };
+    const read = amountTyped(sheet.amount, sheet.unit);
+    if ("wrong" in read) return read;
+    if (new TextEncoder().encode(sheet.memo).length > MAX_MEMO) return { wrong: `A note is at most ${MAX_MEMO} bytes.` };
+    const secret = secretTyped(sheet.secret);
+    if (secret === "wrong") return { wrong: NOT_A_SECRET };
+    return { payee: from.account, unit: sheet.unit.code, amount: read.amount, secret };
+}
+
+/** The person is on the screen: the sheet is about them, in one unit. */
+type OnScreen = {
     /** The person who showed you the favor, as they are named on the screen, and their account. */
     who: string;
     peer: string;
     unit: Unit;
     /** Your tie with them in this unit, as it is now; null: there is none. */
     tie: Tie | null;
+};
+/** The person is NOT on the screen: their account is typed in the sheet, and the unit picked there. */
+type Somebody = {
+    peer?: undefined;
+    /** The built-in units, by code: the plugin's `units`. */
+    units: ReadonlyMap<number, Unit>;
+    /** Your ties: their units are offered first, and a tie the typed account has in the unit is drawn. */
+    ties?: Tie[];
+    names?: Names;
+    /** The account that is signed in: refused as the other person before anything is asked. */
+    you?: string;
+    /** The code of the unit the sheet opens on. */
+    opensOn?: number;
+};
+export type RecordProps<Q extends Quoted> = (OnScreen | Somebody) & {
     /** The network can record favors (the plugin's `settings.routingReady`). */
     ready?: boolean;
     /** The amount a request's link asked for: what the sheet opens on. */
@@ -77,26 +124,49 @@ export type RecordProps<Q extends Quoted> = {
     face?: ReactNode;
     me?: ReactNode;
     /** Finds a way and seals it (the plugin's `quote`). It fails with the plugin's own sentence. */
-    onQuote: (asked: { payee: string; unit: number; amount: bigint }) => Promise<Q>;
-    /** Records the favor as quoted (the plugin's `record_favor`). */
-    onRecord: (quote: Q, memo: string) => Promise<unknown>;
+    onQuote: (asked: Asked) => Promise<Q>;
+    /** Records the favor as quoted (the plugin's `record_favor`). `secret`: the one the way was asked for with. */
+    onRecord: (quote: Q, memo: string, secret: Uint8Array | null) => Promise<unknown>;
     onClose: () => void;
 };
+
+/** What the secret's field says to a browser: an example of what is typed. */
+const SECRET_WORDS = { example: "3f9a…" };
 
 /**
  * RECORD A FAVOR SOMEBODY SHOWED YOU. First how much and a note: while it is typed, the lane shows where things
  * would stand if it is recorded on the tie between the two. Then the plugin finds a way and seals it, and what
  * will go on record is shown (the favor, what those who pass it on keep, what is put on your side); one press
  * records it as quoted. A quote that was refused is not offered again.
+ *
+ * FOR SOMEBODY WHO IS NOT ON THE SCREEN (no `peer`): their account is typed and the unit picked in the sheet.
+ * Where you have no tie with them in the unit there is no lane to draw, and the favor is said in words only.
+ *
+ * AGAINST A REQUEST: the secret of a request of theirs may be typed or pasted (64 hex digits); what is not one is
+ * said before anything is asked. A secret a request's LINK gave is the page's part, and is never in this sheet.
  */
-export function RecordSheet<Q extends Quoted>({ who, peer, unit, tie, ready = true, asked, face, me, onQuote, onRecord, onClose }: RecordProps<Q>) {
-    const [text, setText] = useState(asked ? written(asked, unit.places) : "");
+export function RecordSheet<Q extends Quoted>(props: RecordProps<Q>) {
+    const { ready = true, asked, face, me, onQuote, onRecord, onClose } = props;
+    const [account, setAccount] = useState("");
+    const [code, setCode] = useState<number | null>(() => {
+        if (props.peer !== undefined) return props.unit.code;
+        const opensOn = props.opensOn ?? OPENS_ON;
+        return props.units.has(opensOn) ? opensOn : null;
+    });
+    // Who the sheet is about, as it stands: the person on the screen, or whoever is typed so far.
+    const typedPeer = named(account);
+    const unit = props.peer !== undefined ? props.unit : code === null ? null : (props.units.get(code) ?? null);
+    const peer = props.peer !== undefined ? props.peer : typedPeer;
+    const who = props.peer !== undefined ? props.who : typedPeer === null ? "them" : nameOf(props.names, typedPeer);
+    const tie = props.peer !== undefined ? props.tie : (typedPeer !== null && unit && props.ties?.find((t) => t.peer === typedPeer && t.unit === unit.code)) || null;
+    const [text, setText] = useState(asked && unit ? written(asked, unit.places) : "");
     const [memo, setMemo] = useState("");
-    const [quote, setQuote] = useState<Q | null>(null);
+    const [secret, setSecret] = useState("");
+    const [quote, setQuote] = useState<{ quoted: Q; who: string; peer: string; unit: Unit; secret: Uint8Array | null } | null>(null);
     const [busy, setBusy] = useState(false);
     const [failure, setFailure] = useState("");
-    const steps = typed(text, unit.places) ?? 0n;
-    const title = `Record a favor ${who} showed you`;
+    const steps = unit ? (typed(text, unit.places) ?? 0n) : 0n;
+    const title = props.peer !== undefined ? `Record a favor ${who} showed you` : "Record a favor somebody showed you";
     const run = async <T,>(command: () => Promise<T>): Promise<T | undefined> => {
         setBusy(true);
         setFailure("");
@@ -109,18 +179,26 @@ export function RecordSheet<Q extends Quoted>({ who, peer, unit, tie, ready = tr
             setBusy(false);
         }
     };
+    /** What was said of what was typed before is over once something else is typed. */
+    const typedIn =
+        <T,>(set: (value: T) => void) =>
+        (value: T) => {
+            setFailure("");
+            set(value);
+        };
     const ask = async (event: FormEvent) => {
         event.preventDefault();
-        const read = amountTyped(text, unit);
+        const read = askedTyped({ payee: props.peer !== undefined ? { account: props.peer } : { typed: account }, unit, amount: text, memo, secret }, props.peer === undefined ? props.you : undefined);
         if ("wrong" in read) return setFailure(read.wrong);
-        if (new TextEncoder().encode(memo).length > MAX_MEMO) return setFailure(`A note is at most ${MAX_MEMO} bytes.`);
-        const quoted = await run(() => onQuote({ payee: peer, unit: unit.code, amount: read.amount }));
-        if (quoted) setQuote(quoted);
+        // (The unit is there: a way is asked for only with one.)
+        const to = { who: props.peer !== undefined ? props.who : nameOf(props.names, read.payee), peer: read.payee, unit: unit!, secret: read.secret };
+        const quoted = await run(() => onQuote(read));
+        if (quoted) setQuote({ quoted, ...to });
     };
     const record = async () => {
         if (!quote) return;
         const done = await run(async () => {
-            await onRecord(quote, memo);
+            await onRecord(quote.quoted, memo, quote.secret);
             return true;
         });
         if (done) onClose();
@@ -129,19 +207,21 @@ export function RecordSheet<Q extends Quoted>({ who, peer, unit, tie, ready = tr
     };
 
     if (quote) {
-        const onTie = quote.fee === 0n && direct(tie, quote.amount) ? tie : null;
+        const { quoted } = quote;
+        const onTie = quoted.fee === 0n && tie && tie.peer === quote.peer && tie.unit === quote.unit.code && direct(tie, quoted.amount) ? tie : null;
         return (
             <Sheet title={title} onClose={onClose} busy={busy} testid="sheet-record">
-                {onTie ? <TieMove who={who} unit={unit} tie={onTie} by={-quote.amount} face={face} me={me} /> : <p className="fs-way">{byOthers(quote, unit)}</p>}
+                {onTie ? <TieMove who={quote.who} unit={quote.unit} tie={onTie} by={-quoted.amount} face={face} me={me} /> : <p className="fs-way">{byOthers(quoted, quote.unit)}</p>}
                 <Rows
                     rows={[
-                        [`Favor ${who} showed you`, amountOf(quote.amount, unit), "amount"],
-                        ...(quote.fee > 0n
+                        [`Favor ${quote.who} showed you`, amountOf(quoted.amount, quote.unit), "amount"],
+                        ...(quoted.fee > 0n
                             ? ([
-                                  ["Kept by those who pass it on", amountOf(quote.fee, unit), "kept"],
-                                  ["Put on your side", amountOf(quote.total, unit), "total"],
+                                  ["Kept by those who pass it on", amountOf(quoted.fee, quote.unit), "kept"],
+                                  ["Put on your side", amountOf(quoted.total, quote.unit), "total"],
                               ] as [string, ReactNode, string][])
                             : []),
+                        ...(quote.secret ? ([["Against a request of theirs", "Yes", "request"]] as [string, ReactNode, string][]) : []),
                         ...(memo ? ([["Note", memo, "memo"]] as [string, ReactNode, string][]) : []),
                     ]}
                 />
@@ -164,42 +244,44 @@ export function RecordSheet<Q extends Quoted>({ who, peer, unit, tie, ready = tr
                         {NOT_READY}.
                     </p>
                 )}
-                <Field label={`How much, in ${unit.letters}`}>
+                {props.peer === undefined && (
+                    <>
+                        <Field label="Who showed you the favor">
+                            <input value={account} onChange={(event) => typedIn(setAccount)(event.target.value)} data-testid="field-account" {...quietProps(WHO_WORDS)} />
+                        </Field>
+                        <UnitPicker units={props.units} ties={props.ties} value={code} onPick={(picked) => typedIn(setCode)(picked.code)} />
+                    </>
+                )}
+                <Field label={unit ? `How much, in ${unit.letters}` : "How much"}>
                     <input
                         value={text}
-                        onChange={(event) => {
-                            setFailure("");
-                            setText(event.target.value.trim());
-                        }}
-                        inputMode={unit.places ? "decimal" : "numeric"}
+                        onChange={(event) => typedIn(setText)(event.target.value.trim())}
+                        inputMode={unit && unit.places === 0 ? "numeric" : "decimal"}
                         autoComplete="off"
-                        placeholder={written(0n, unit.places)}
+                        placeholder={unit ? written(0n, unit.places) : ""}
                         data-testid="field-amount"
                     />
                 </Field>
                 {/* The lane as it would be: only where the favor has room on the tie between the two, which is then the way. */}
-                {tie && direct(tie, steps) ? (
+                {unit && tie && direct(tie, steps) ? (
                     <TieMove who={who} unit={unit} tie={tie} by={-steps} face={face} me={me} />
-                ) : steps > 0n ? (
+                ) : unit && peer !== null && steps > 0n ? (
                     <p className="fs-way" data-testid="way">
                         {tie && tie.canFlowToYou > 0n ? `More than there is room for with ${who} directly (${amountOf(tie.canFlowToYou, unit)}).` : `There is no room for it with ${who} directly.`} A
                         way by people who pass favors on will be looked for; they may keep a part.
                     </p>
                 ) : (
-                    tie && <TieMove who={who} unit={unit} tie={tie} by={0n} face={face} me={me} />
+                    unit && tie && <TieMove who={who} unit={unit} tie={tie} by={0n} face={face} me={me} />
                 )}
                 <Field label="Note" hint="For the two of you. Optional.">
-                    <input
-                        value={memo}
-                        onChange={(event) => {
-                            setFailure("");
-                            setMemo(event.target.value);
-                        }}
-                        placeholder="Helped me move"
-                        autoComplete="off"
-                        data-testid="field-memo"
-                    />
+                    <input value={memo} onChange={(event) => typedIn(setMemo)(event.target.value)} placeholder="Helped me move" autoComplete="off" data-testid="field-memo" />
                 </Field>
+                <details data-testid="against-request">
+                    <summary>Record it against a request</summary>
+                    <Field label="Request secret" hint="64 digits and letters a to f, as they gave it to you.">
+                        <input value={secret} onChange={(event) => typedIn(setSecret)(event.target.value)} data-testid="field-secret" {...quietProps(SECRET_WORDS)} />
+                    </Field>
+                </details>
                 <Problem text={failure} />
                 <button type="submit" className="btn primary wide" disabled={busy || !ready} data-testid="record-quote">
                     {busy ? "Finding a way…" : "Continue"}

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { type Tie, type Unit, noTie } from "./picture";
-import { RecordSheet, ReturnSheet, amountTyped, byOthers, direct, returnTyped } from "./record";
+import { NOT_A_SECRET, RecordSheet, ReturnSheet, amountTyped, askedTyped, byOthers, direct, returnTyped } from "./record";
 
 const USD: Unit = { code: 840, letters: "USD", name: "US Dollar", places: 2 };
 const JPY: Unit = { code: 392, letters: "JPY", name: "Yen", places: 0 };
@@ -129,4 +129,73 @@ test("recording a favor returned: at most what you have shown them, all of it in
     assert.match(tag(html, "tie-move"), / data-now="12000" data-then="12000"/);
     assert.match(text(html), /Record favor returned$/);
     assert.doesNotMatch(html, UNWANTED);
+});
+
+// ---- against a request's secret, and with somebody who is not on the screen ---------------------------------------------
+
+const PSI: Unit = { code: 1002, letters: "PSI", name: "PSI", places: 4 };
+const UNITS = new Map([USD, JPY, PSI].map((unit) => [unit.code, unit]));
+const SECRET = "030b131b232b333b434b535b636b737b838b939ba3abb3bbc3cbd3dbe3ebf3fb";
+const BYTES = Uint8Array.from({ length: 32 }, (_, at) => at * 8 + 3);
+const typedIn = (more: Partial<Parameters<typeof askedTyped>[0]> = {}) => ({ payee: { account: "bob" }, unit: USD, amount: "10", memo: "", secret: "", ...more });
+const refused = (...given: Parameters<typeof askedTyped>) => (askedTyped(...given) as { wrong: string }).wrong;
+
+test("a way is asked for with the account, the unit's code, the amount in steps, and a typed secret as its 32 bytes (fault caught: the secret handed on as text)", () => {
+    assert.deepEqual(askedTyped(typedIn()), { payee: "bob", unit: 840, amount: 1000n, secret: null });
+    const against = askedTyped(typedIn({ secret: `  ${SECRET.toUpperCase()} ` }));
+    assert.deepEqual(against, { payee: "bob", unit: 840, amount: 1000n, secret: BYTES });
+    assert.ok("secret" in against && against.secret instanceof Uint8Array && against.secret.length === 32);
+    // Somebody typed: no @ kept, lower case.
+    assert.deepEqual(askedTyped(typedIn({ payee: { typed: " @Zed " }, unit: PSI, amount: "1.5" })), { payee: "zed", unit: 1002, amount: 15000n, secret: null });
+});
+
+test("what is not a request's secret is said before anything is asked, and so is everything else that is wrong (fault caught: 63 digits sent to the plugin)", () => {
+    assert.equal(NOT_A_SECRET, "That is not a request's secret (64 hex digits).");
+    assert.equal(refused(typedIn({ secret: SECRET.slice(1) })), NOT_A_SECRET);
+    assert.equal(refused(typedIn({ secret: `${SECRET}0` })), NOT_A_SECRET);
+    assert.equal(refused(typedIn({ secret: SECRET.replace("0", "g") })), NOT_A_SECRET);
+    assert.equal(refused(typedIn({ secret: `${SECRET.slice(0, 32)} ${SECRET.slice(32)}` })), NOT_A_SECRET);
+    assert.equal(refused(typedIn({ payee: { typed: "" } })), "Enter the person's account name, such as alice.");
+    assert.equal(refused(typedIn({ payee: { typed: "alice" } }), "alice"), "Choose somebody other than yourself.");
+    assert.equal(refused(typedIn({ unit: null })), "Choose a unit.");
+    assert.equal(refused(typedIn({ amount: "1,5" })), "Enter an amount in USD with at most 2 decimal places, such as 150.00. Use no commas.");
+    assert.equal(refused(typedIn({ memo: "é".repeat(129) })), "A note is at most 256 bytes.");
+    // The first thing wrong is the one said: who, then the unit, the amount, the note, the secret.
+    assert.equal(refused(typedIn({ payee: { typed: "" }, unit: null, amount: "", secret: "x" })), "Enter the person's account name, such as alice.");
+    assert.equal(refused(typedIn({ amount: "", secret: "x" })), "Enter an amount in USD with at most 2 decimal places, such as 150.00. Use no commas.");
+});
+
+test("the sheet has a field for a request's secret, closed until it is asked for, in both ways the sheet opens", () => {
+    for (const html of [renderToStaticMarkup(<RecordSheet who="@bob" peer="bob" unit={USD} tie={bob} {...never} />), renderToStaticMarkup(<RecordSheet units={UNITS} ties={[bob]} {...never} />)]) {
+        assert.match(html, /<details data-testid="against-request"><summary>Record it against a request<\/summary>/);
+        assert.doesNotMatch(tag(html, "against-request"), / open/);
+        const field = tag(html, "field-secret");
+        assert.match(field, / value=""/);
+        assert.match(field, / type="text"/);
+        assert.match(field, / autoComplete="off"/i);
+        assert.doesNotMatch(field, / name=| id=/);
+        assert.match(text(html), /Request secret 64 digits and letters a to f, as they gave it to you\./);
+        assert.doesNotMatch(html, UNWANTED);
+    }
+});
+
+test("for somebody who is not on the screen: who is typed and the unit picked; with nobody typed there is no lane and nothing said of a way", () => {
+    const html = renderToStaticMarkup(<RecordSheet units={UNITS} ties={[bob, carol]} {...never} />);
+    assert.match(tag(html, "sheet-record"), / aria-label="Record a favor somebody showed you"/);
+    // The fields, in the order they are asked: who, the unit, how much, a note.
+    assert.match(text(html), /Who showed you the favor Unit PSI · PSI USD US Dollar PSI PSI 1 more: type to find one\. How much, in PSI Note /);
+    const field = tag(html, "field-account");
+    assert.match(field, / placeholder="alice"/);
+    assert.doesNotMatch(field, / name=| id=| aria-label=/);
+    // The units the account has ties in are offered first; the sheet opens on PSI.
+    assert.match(tag(html, "unit-picker"), / data-unit="1002"/);
+    assert.match(tag(html, "field-amount"), / placeholder="0\.00"/);
+    assert.doesNotMatch(html, /data-testid="tie-move"|data-testid="way"/);
+    assert.doesNotMatch(tag(html, "record-quote"), / disabled=""/);
+    // Told to open on another unit, it does; the amount a link asked for is written in that unit.
+    const usd = renderToStaticMarkup(<RecordSheet units={UNITS} opensOn={840} asked={1050n} {...never} />);
+    assert.match(tag(usd, "unit-picker"), / data-unit="840"/);
+    assert.match(tag(usd, "field-amount"), / value="10\.50"/);
+    // No way is drawn or said for an amount while nobody is typed.
+    assert.doesNotMatch(usd, /data-testid="tie-move"|data-testid="way"/);
 });
