@@ -7330,6 +7330,154 @@ The app reads nothing more. If it asks again, the user is asked again.
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2801`;
 `packages/user/Tokens/client-plugin/src/plugin.rs:5255`
 
+##### `name_token` (plugin method)
+
+`name_token(token: u32, name: String)`
+
+Gives a token a name of the person's own, or takes that name away.
+
+The name is shown first where the wallet lists the person's tokens, always with the token's unique
+name beside it. It is one row of the plugin's kept table on this device, under the NUMBER of the
+signed-in account: nothing of it is on chain and nothing of it is sent to anybody. A name stays
+when its token leaves the list, so the token comes back under it; past 500 names the oldest name
+of a token that is not listed gives way to a new one.
+
+- Arguments: `token` the number of the token to name; `name` the person's own name for it, at most
+  24 characters of one line with the spaces around it dropped, or empty to take the name away.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:210`).
+- On chain: nothing.
+- Emits: nothing. The open live queries that select `tokenList` or `ownNames` are answered again.
+- Refused when: not the own view; not signed in; a name that is longer: `A name of your own is at
+  most 24 characters.`; a name that holds a line break, a tab or another control character: `A name of your own is one
+  line of text.`; a name that holds a character that is not shown or that turns the text around
+  it, or nothing that is shown: `A name of your own has no character that is not shown: type it
+  again.`; with a name, the token rule (a name is taken away from any number); a new name when 500
+  names are kept and each is of a token in the list: `You have named 500 of the tokens in your
+  list on this device: take a name away first.`; another page of the wallet wrote the list first, four
+  times over: `Your list was changed elsewhere at the same moment: try again.`
+- See also: `move_token`, `group_by_issuer`.
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3990`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:5859`;
+`packages/user/Tokens/client-plugin/src/own_list.rs:480`; test
+`packages/user/Tokens/client-plugin/tests/own_list.rs:277`
+
+##### `move_token` (plugin method)
+
+`move_token(token: u32, beside: u32, after: bool)`
+
+Moves a token in the person's order of their tokens.
+
+A token the person never moved is listed after those they did, by its number. The order is kept
+on this device, under the number of the signed-in account. No transaction.
+
+- Arguments: `token` the number of the token to move; `beside` the number of the token it is put
+  next to; `after` false to put it just before `beside`, true to put it just after.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:211`).
+- On chain: nothing.
+- Emits: nothing. The open live queries that select `tokenList` are answered again.
+- Refused when: not the own view; not signed in; `token` or `beside` is not a token the wallet
+  lists for the person, or they are the same token: `That token is not in your list.`; the list
+  was written elsewhere at the same moment, as `name_token`.
+- See also: `name_token`, `move_issuer`.
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3997`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:5870`;
+`packages/user/Tokens/client-plugin/src/own_list.rs:494`; test
+`packages/user/Tokens/client-plugin/tests/own_list.rs:277`
+
+##### `move_issuer` (plugin method)
+
+`move_issuer(issuer: String, down: bool)`
+
+Moves the group of one issuer's tokens one place up or down in the list grouped by issuer.
+
+At the end it would leave, nothing moves. The issuer is held by its number, so an account is one
+issuer whatever it is written as. Kept on this device. No transaction.
+
+- Arguments: `issuer` the account that issues the group's tokens, as a row of the list gave it;
+  `down` false to move the group one place up, true to move it one place down.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:212`).
+- On chain: nothing.
+- Emits: nothing. The open live queries that select `tokenList` are answered again.
+- Refused when: not the own view; not signed in; an account that issues none of the listed
+  tokens: `None of your tokens is issued by that account.`; the list was written elsewhere at the
+  same moment, as `name_token`.
+- See also: `group_by_issuer`, `fold_issuer`.
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4004`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:5876`;
+`packages/user/Tokens/client-plugin/src/own_list.rs:504`; test
+`packages/user/Tokens/client-plugin/tests/own_list.rs:415`
+
+##### `group_by_issuer` (plugin method)
+
+`group_by_issuer(on: bool)`
+
+Groups the person's list of tokens by issuer, or lists every token in the one order again.
+
+Kept on this device, under the number of the signed-in account. No transaction.
+
+- Arguments: `on` true to group the list by issuer, false to list every token in the one order.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:213`).
+- On chain: nothing.
+- Emits: nothing. The open live queries that select `tokenList` are answered again.
+- Refused when: not the own view; not signed in; the list was written elsewhere at the same
+  moment, as `name_token`.
+- See also: `move_issuer`, `fold_issuer`.
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4007`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:5882`;
+`packages/user/Tokens/client-plugin/src/own_list.rs:518`; test
+`packages/user/Tokens/client-plugin/tests/own_list.rs:415`
+
+##### `fold_issuer` (plugin method)
+
+`fold_issuer(issuer: String, folded: bool)`
+
+Folds the group of one issuer's tokens away in the list grouped by issuer, or opens it again.
+
+Kept on this device, under the number of the signed-in account. No transaction.
+
+- Arguments: `issuer` the account that issues the group's tokens, as a row of the list gave it;
+  `folded` true to fold the group away, false to open it.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:214`).
+- On chain: nothing.
+- Emits: nothing. The open live queries that select `tokenList` are answered again.
+- Refused when: not the own view; not signed in; an account that issues none of the listed
+  tokens: `None of your tokens is issued by that account.`; the list was written elsewhere at the
+  same moment, as `name_token`.
+- See also: `group_by_issuer`, `move_issuer`.
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4010`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:5888`;
+`packages/user/Tokens/client-plugin/src/own_list.rs:526`; test
+`packages/user/Tokens/client-plugin/tests/own_list.rs:415`
+
+##### `redraw_coin` (plugin method)
+
+`redraw_coin(token: u32)`
+
+Forgets the coins of one token that are kept on this device, so that its issuer's client plugin is
+asked for them once more.
+
+For a person who was told the issuer changed its drawing. A coin is asked for once and then kept:
+nothing else asks again, and nothing asks because time passed. Both sides at both sizes are
+forgotten, of this token only. No transaction.
+
+- Arguments: `token` the number of the token whose kept coins are forgotten.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:216`).
+- On chain: nothing.
+- Emits: nothing. The open live queries that select `coins` are answered again: first without the
+  coin (the wallet's own disc), and again when the issuer's plugin has drawn it.
+- Refused when: not the own view; not signed in.
+- See also: `name_token`.
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4019`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:5894`;
+`packages/user/Tokens/client-plugin/src/coins.rs:346`; test
+`packages/user/Tokens/client-plugin/tests/coins.rs:531`
+
 #### Methods (c): API for other apps' client plugins
 
 These are the methods another app's client plugin may call. They fall into four kinds: the read

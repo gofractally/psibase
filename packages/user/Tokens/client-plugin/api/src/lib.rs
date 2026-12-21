@@ -3982,8 +3982,11 @@ interface! {
         /// your own is at most 24 characters.`) or holds a character
         /// that is not written (`A name of your own is one line of
         /// text.`), a token that does not exist (`There is no token
-        /// <id>`), a 501st name (`You have named 500 tokens on this
-        /// device: take a name away first.`). Own view, signed in.
+        /// <id>`), a new name when 500 are kept and each is of a token
+        /// in the list (`You have named 500 of the tokens in your list
+        /// on this device: take a name away first.`; where a kept name
+        /// is of a token that is not listed, the oldest such name gives
+        /// way). Own view, signed in.
         fn name_token(token: u32, name: String);
         /// Moves `token` in the person's order of their tokens: to just
         /// before `beside`, or (`after`) to just after it. Both are
