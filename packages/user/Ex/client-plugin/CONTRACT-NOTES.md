@@ -2070,6 +2070,34 @@ each a capital letter or a digit.
   names, the market's row, the query's answer. Here that is
   `api::ShortName`: what the plugin packs into the action and what it
   reads event 0 with. The mock declares the same.
+- NO NAME IS NONE IN EVENT 0 (21 Dec). The service keeps none for no
+  name and for the empty text alike (its `name_of`), and its event
+  carries what it keeps. The packing leaves out a last field that is
+  none, so the record of a market without names ends at
+  `quotePrecision`, as the record of before the names did (27 bytes,
+  the first saying a fixed part of 26; with AURUM and ARGENT, 42). THE
+  MOCK SAID IT OTHERWISE UNTIL NOW: the same declared type, and for a
+  name not given `Some` of an empty text, which is two places and two
+  empty texts more. Found by the join with the real service ("the
+  chain's events are not the model's", at the first market made
+  without names). Nothing a view was told differed, since the plugin
+  reads none and an empty text alike as no name; the mock's bytes did,
+  and its events are held byte for byte to the service's. NOW the mock
+  says none (`mock-backends/src/ex.rs`, `short`): with both names, with
+  one, with neither, its record is what the library packs of the
+  declared record. The model's event holds the two names as plain
+  texts, "" for none, and packs nothing: unchanged. Test:
+  `client-plugin/tests/intents.rs`,
+  `a_name_a_market_was_not_given_is_none_in_its_event_and_the_list_says_the_market`
+  (four markets: no names, both, the base's alone, the quote's alone;
+  each record byte for byte the declared record's packing with none
+  where no name was given; the list a view watches says each market
+  by that event; under a readable and a hashed signed-in name), red
+  under each of six faults: the mock carrying a name not given as an
+  empty text; carrying no name; carrying each name as the other's;
+  carrying a quote name not given as an empty text beside a base
+  name, and the base's so beside a quote name; the plugin not taking
+  an event 0 that carries no name.
 - WHY THE BOUND IS PART OF THE SHAPE, MEASURED. The five older
   arguments alone pack with a one-byte header (29 bytes). With two
   optional strings of NO bound after them the header is four bytes (32

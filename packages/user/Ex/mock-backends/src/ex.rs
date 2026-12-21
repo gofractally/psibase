@@ -68,9 +68,17 @@ struct MarketCreated {
     side_pool_of: u32,
     quote_precision: u8,
     /// The two short names as the service declares them where they are packed: optional, bounded to 8
-    /// bytes; always carried, empty when none.
+    /// bytes. NO NAME IS NONE, as the service says it (it keeps none for no name and for the empty text
+    /// alike: [`short`]), never an empty text.
     base_name: Option<psio::pssz::BoundedString<8>>,
     quote_name: Option<psio::pssz::BoundedString<8>>,
+}
+
+/// A market's short name as event 0 carries it: none where the market was given none. (The packing
+/// leaves out a last field that is none, so the event of a market without names ends at
+/// `quote_precision`, as the event of before the names did.)
+fn short(name: &str) -> Option<psio::pssz::BoundedString<8>> {
+    (!name.is_empty()).then(|| psio::pssz::BoundedString(name.to_string()))
 }
 #[derive(PsszPack)]
 struct PoolChanged {
@@ -539,8 +547,8 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
                 base_precision: *base_precision,
                 side_pool_of: *side_pool_of,
                 quote_precision: *quote_precision,
-                base_name: Some(psio::pssz::BoundedString(base_name.clone())),
-                quote_name: Some(psio::pssz::BoundedString(quote_name.clone())),
+                base_name: short(base_name),
+                quote_name: short(quote_name),
             }),
         ),
         Event::PoolChanged {
