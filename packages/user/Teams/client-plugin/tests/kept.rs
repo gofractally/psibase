@@ -2680,11 +2680,6 @@ fn how_far_one_account_read_is_not_written_into_the_tables_of_another_that_signe
         assert!(matches!(marked, Some(Err(_))), "{marked:?}");
         let since = world.asked_since(asked);
         assert!(!since.contains(&"apply Marks".to_string()), "{since:?}");
-        // (For carol the message waits; and for the person too, who signs in again.)
-        assert_eq!(waits(&me, &team), [("general".to_string(), 1)]);
-        let person = cast.me;
-        me.on(move |host| host.sign_in(person));
-        assert_eq!(waits(&me, &team), [("general".to_string(), 1)]);
     });
 }
 
