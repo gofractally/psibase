@@ -419,6 +419,7 @@ export class MockRooms implements Rooms {
             const room = this.find(handle);
             if (room.standing !== "in") throw new Error("Join the room to write in it.");
             if (room.announce && !tagOf(room.owner === this.me, room.admins.get(this.me))) throw new Error("Only admins can post here.");
+            if (!text.trim()) throw new Error("A message has text.");
             const line = this.line(room, room.lines, this.me, text, (this.now = Math.max(this.now + 1000, Date.now())), { reply });
             room.readTo = line.id;
         });

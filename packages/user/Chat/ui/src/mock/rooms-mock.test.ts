@@ -16,4 +16,14 @@ describe("the made-up rooms", () => {
         await expect(rooms.create({ name: "Walkers", handle: "Chess Club", about: "", picture: null })).rejects.toThrow("A handle is made of");
         await expect(rooms.create({ name: "Walkers", handle: "chess-club", about: "", picture: null })).resolves.toBe("chess-club");
     });
+
+    it("take no message without text: one of spaces only is refused and is in no thread, and one with text is taken", async () => {
+        const rooms = new MockRooms("alice", NOON, false);
+        const held: number[] = [];
+        const stop = rooms.thread("travel", (thread) => held.push(thread.messages.length));
+        await expect(rooms.send("travel", "  ", null)).rejects.toThrow("A message has text");
+        await rooms.send("travel", "Hello.", null);
+        stop();
+        expect(held).toEqual([held[0], held[0] + 1]);
+    });
 });
