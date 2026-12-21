@@ -595,9 +595,10 @@ pub mod service {
             some(TokenName::from_exact(&name), NO_BOND),
         );
         Tokens::call().setOffer(token, Kind(HELD), Some(Terms(HELD_TERMS)));
-        // Its picture, where the bonds' face is in the store (`start` and
-        // `setIcons` put it there). Where it is not, the bond is made all
-        // the same and has none until `setIcons` names it.
+        // Its picture, where the bonds' face is in the store (`start`
+        // puts it there, and `setIcons` the face of a later version of
+        // this code). Where it is not, the bond is made all the same and
+        // has none until `setIcons` names it.
         if FilesQuery::call().fileSize(coins::BOND).is_some() {
             Tokens::call().setIcon(token, coins::BOND);
         }
@@ -612,12 +613,12 @@ pub mod service {
     /// token that has the picture is left as it is.
     fn put_pictures(c: &Config) {
         Files::call().put(
-            coins::PSI_PATH.to_string(),
+            coins::path(&coins::PSI),
             coins::PSI_SVG.to_vec(),
             coins::TIER,
         );
         Files::call().put(
-            coins::BOND_PATH.to_string(),
+            coins::path(&coins::BOND),
             coins::BOND_SVG.to_vec(),
             coins::TIER,
         );
@@ -702,15 +703,20 @@ pub mod service {
         put_pictures(&c);
     }
 
-    /// GIVES PSI'S TOKENS THEIR PICTURES (gofractally/psibase#2848), on a
-    /// chain where psi was started before it did so itself, or after the
-    /// pictures changed with this code: stores psi's coin and the face of
-    /// its bonds in this account's files (`/psi.svg`, `/bond.svg`),
-    /// registers the first with the token service as the picture of psi's
-    /// token, and the second as the picture of each bond named.
+    /// REGISTERS THE PICTURES THIS CODE HOLDS (gofractally/psibase#2848),
+    /// FOR WHEN A LATER VERSION OF IT CHANGES ONE. The pictures of psi's
+    /// tokens are constants of this code and `start` runs once: after an
+    /// upgrade that changes a picture, the new file is in nobody's files
+    /// and psi's token still names the old one. This stores psi's coin
+    /// and the face of its bonds in this account's files (each under a
+    /// name of its own content, `psi_core::coins::path`, so a picture
+    /// that was replaced stays for the tokens that still name it),
+    /// registers the first with the token service as the picture of
+    /// psi's token, and the second as the picture of each bond named.
     ///
-    /// - `bonds`: the closings whose bonds are given the bonds' face; at
-    ///   most 16. A bond made from now on has it from the start.
+    /// - `bonds`: the closings whose bonds are given the face this code
+    ///   holds; at most 16. A bond that is not named keeps the face it
+    ///   was made with; a bond made from now on has this one.
     ///
     /// Anybody: the pictures are this service's own, constants of its
     /// code, and nothing is decided by who asks. Sent again it changes

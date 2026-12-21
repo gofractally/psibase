@@ -2069,8 +2069,9 @@ fn the_package_brings_its_site_and_lists_itself_in_the_store(
 /// a start that registers nothing, or a picture the store does not have
 /// (the token service refuses it, and with it the start); a bond made
 /// without its picture, or with psi's; `setIcons` for psi alone, or
-/// changing something when sent again, or naming a bond that is not one;
-/// a picture that cannot be put back after it was taken away.
+/// changing something when sent again, or naming a bond that is not one,
+/// or not registering the pictures this code holds for tokens that name
+/// none or another.
 #[psibase::test_case(packages("Tokens", "Psi"))]
 fn psis_tokens_have_their_pictures_psi_from_its_start_and_a_bond_from_its_making(
     chain: psibase::Chain,
@@ -2083,7 +2084,7 @@ fn psis_tokens_have_their_pictures_psi_from_its_start_and_a_bond_from_its_making
     );
     // Before psi is started: no picture, no file, and nothing to dress.
     assert_eq!(t.icon(t.token), None);
-    assert_eq!(t.file(coins::PSI_PATH), None);
+    assert_eq!(t.file(&coins::path(&coins::PSI)), None);
     assert_eq!(err0(t.psi(carol).setIcons(vec![])), NOT_STARTED);
 
     t.psi(PSI)
@@ -2098,8 +2099,8 @@ fn psis_tokens_have_their_pictures_psi_from_its_start_and_a_bond_from_its_making
         .get()?;
     // FROM ITS START: the two files are psi's own, and psi's token has
     // psi's coin.
-    assert_eq!(t.file(coins::PSI_PATH), Some(psi_id.clone()));
-    assert_eq!(t.file(coins::BOND_PATH), Some(bond_id.clone()));
+    assert_eq!(t.file(&coins::path(&coins::PSI)), Some(psi_id.clone()));
+    assert_eq!(t.file(&coins::path(&coins::BOND)), Some(bond_id.clone()));
     assert_eq!(t.icon(t.token), Some(psi_id.clone()));
 
     // A BOND, FROM ITS MAKING: the bonds' face, not psi's coin.
@@ -2126,8 +2127,9 @@ fn psis_tokens_have_their_pictures_psi_from_its_start_and_a_bond_from_its_making
     assert_eq!(err0(t.psi(carol).setIcons(vec![1; 17])), TOO_MANY_BONDS);
     t.psi(carol).setIcons(vec![1; 16]).get()?;
 
-    // PUT BACK: pictures the issuer took away (as on a chain whose psi
-    // was started, and whose bonds were made, before they had any).
+    // REGISTERED AGAIN: tokens that do not name the pictures this code
+    // holds (here the issuer took them away; after an upgrade that
+    // changes a picture they name the earlier one).
     t.tok(PSI).removeIcon(t.token).get()?;
     t.tok(PSI).removeIcon(bond).get()?;
     assert_eq!((t.icon(t.token), t.icon(bond)), (None, None));

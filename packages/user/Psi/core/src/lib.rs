@@ -353,7 +353,8 @@ pub mod ui {
 /// service by the file's content id (`setIcon`), and that the wallet
 /// reads, checks and shows; no code of psi's draws a coin in anybody's
 /// browser. The service stores the two files in its own account's files
-/// and registers them (its `start` and `setIcons`).
+/// and registers them: at its `start`, at a bond's making, and with
+/// `setIcons` when a later version of this code changes a picture.
 ///
 /// - psi: the full moon in psi's night, with Psi cut into it.
 /// - a bond: a smaller moon under seven stars at dusk, the same for every
@@ -379,10 +380,22 @@ pub mod coins {
         0xe9, 0xa4, 0x44, 0x3a, 0x17, 0x3e, 0x8d, 0x01, 0x05, 0x38, 0xfe, 0xe3, 0xe1, 0x7f, 0xc2,
         0xf9, 0x0e, 0x9e, 0x30, 0xc5, 0x20,
     ];
-    /// Where the two files are in the account `psi`'s files: beside the
-    /// folder `site`, which an install replaces whole.
-    pub const PSI_PATH: &str = "/psi.svg";
-    pub const BOND_PATH: &str = "/bond.svg";
+    /// Where a picture is in the account `psi`'s files: at the top,
+    /// beside the folder `site` (which an install replaces whole), under
+    /// a name of its own content: `/coin-` and the first eight hex digits
+    /// of its digest. So a picture a later version of this code replaces
+    /// stays in the store, under its own name, for the tokens that still
+    /// name it: a bond keeps the face it was made with.
+    pub fn path(id: &[u8; 36]) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::from("/coin-");
+        for byte in &id[4..8] {
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 15) as usize] as char);
+        }
+        out.push_str(".svg");
+        out
+    }
     /// Where their bytes are kept: the tier every node has and serves,
     /// and no transaction reads (the file store's `REPLICATED`).
     pub const TIER: u8 = 1;
@@ -483,6 +496,9 @@ mod tests {
             coins::BOND
         );
         assert_ne!(coins::PSI, coins::BOND);
+        // Each under a name of its own content.
+        assert_eq!(coins::path(&coins::PSI), "/coin-828dd420.svg");
+        assert_eq!(coins::path(&coins::BOND), "/coin-6610d88e.svg");
     }
 
     #[test]
