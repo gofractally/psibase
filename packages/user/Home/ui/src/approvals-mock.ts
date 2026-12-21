@@ -17,6 +17,8 @@
 //                    "Cancel" and the window's close are its closes; the keys go to "Approve" when its first hold ends)
 //   #role-left       a role was left without the person asking: the dock's notice, over everything (live: "OK" is
 //                    its answer; the keys are on the notice's card until its first hold ends, then on "OK")
+//   #apart-note      this browser is entered as one account and this page as another: the dock's note over the
+//                    stage (live: both "Continue as …" and "Sign out" are its answers; it has no close)
 //   #role-layer      a send in a role: the page of the account's own sign-in service is up
 //   #role-refused    a send in a role that the account's service refused, with the reason it gave
 //   #page-ask        another app's own page in the dock's sheet. NOT A PICTURE: the sheet and the frame are kept by
@@ -26,9 +28,10 @@
 import { STANDING_MS } from "../../../CommonApi/common/packages/common-lib/src/standing";
 import { answerHold } from "./answer-hold";
 import { answerParts } from "./answer-parts";
-import { ROLE_APPROVE_ID, approvalBody, approveAnswer, blockOffer, hostQuestion, layerWords, outsideQuestion, refusalSaid, refusedBy, roleLeftNotice } from "./approvals";
+import { ROLE_APPROVE_ID, approvalBody, approveAnswer, blockOffer, hostQuestion, layerWords, outsideQuestion, partedQuestion, refusalSaid, refusedBy, roleLeftNotice } from "./approvals";
 import { askingWords, blockWords, namedApp, outsideWords } from "./arrive";
 import { ASK_HOLD_MS } from "./ask-hold";
+import { partedNote } from "./desk";
 import { type HoldClock, holdAsk } from "./ask-hold-frame";
 import { type Entered, type Relay, approvalOf, pathWords, relayStart, roleLeftWords, stripOf } from "./roles-core";
 import "./roles.css";
@@ -135,7 +138,8 @@ let askedUp: (() => void) | undefined;
  * dock's page does at an answer or at the question's close.
  *
  * `window.answerPlay` IS HOW A WALK PLAYS IT AND READS IT:
- *   got           what the page's own listener heard pressed, in order (`data-do`): a held press is not among them
+ *   got           what the page's own listener heard pressed, in order (`data-do`; "continue-1", "continue-2" for
+ *                 the note's `data-continue` presses): a held press is not among them
  *   clock         the clock of the hold: the page's own time until `stop`; from then it stands but for `pass`
  *   ms            how long this question's answers must have stood
  *   ask()         the question comes up anew, as when it is asked again: ANOTHER question, drawn where this one is
@@ -169,9 +173,10 @@ const played = (how: {
         hold.drew(up ? `question ${asked}` : undefined, { ...(how.ms === undefined ? {} : { ms: how.ms }), ...(how.keys ? { keys: how.keys } : {}) });
     };
     const heard = (event: MouseEvent) => {
-        const on = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-do]") : null;
+        const on = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-do], [data-continue]") : null;
         if (!on || !how.within.contains(on)) return;
-        got.push(on.dataset.do ?? "");
+        // (A "Continue as …" is named by its place among them: the account it names is a sample, long or short.)
+        got.push(on.dataset.do ?? `continue-${[...how.within.querySelectorAll("[data-continue]")].indexOf(on) + 1}`);
         up = false;
         draw();
     };
@@ -211,7 +216,8 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
     document.getElementById("bar")?.remove();
     document.getElementById("ask")?.remove();
     document.getElementById("role-left")?.remove();
-    const [, word, long] = /^#(host-ask|outside-ask|block-offer|role-left|role-approve|role-layer|role-refused|page-ask|page-ask-live)(-long)?$/.exec(hash) ?? [];
+    document.getElementById("note")?.remove();
+    const [, word, long] = /^#(host-ask|outside-ask|block-offer|apart-note|role-left|role-approve|role-layer|role-refused|page-ask|page-ask-live)(-long)?$/.exec(hash) ?? [];
     if (!word) return;
     const asker = long ? LONG_APP : SHORT_APP;
     if (word === "page-ask" || word === "page-ask-live") {
@@ -312,6 +318,20 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
                 const narrow = document.body.dataset.width === "narrow";
                 bar.replaceChildren(...(up ? blockOffer(el, blockWords(wide ? LONG_APP : SHORT_APP, narrow), narrow) : []));
                 bar.hidden = !up;
+            },
+        });
+        return;
+    }
+    if (word === "apart-note") {
+        // (As main.ts `draw`: the note hangs from under the dock's bar, over the stage, and comes down as it is shown.)
+        const note = el("div", { id: "note" });
+        document.getElementById("stage")?.append(note);
+        answersUp = played({
+            within: note,
+            long: !!long,
+            draw(up, wide) {
+                note.replaceChildren(...(up ? partedQuestion(el, partedNote(wide ? "a-very-long-acct1" : "alice", wide ? "another-long-acct2" : "bob")) : []));
+                note.hidden = !up;
             },
         });
         return;

@@ -218,6 +218,16 @@ const QUESTIONS = {
         long: true,
         opens: { what: 'the "Details" of an action', at: "#ask-approve-list summary" },
     },
+    // (Its "Continue as …" presses are named by their place: the accounts they name are samples, long or short.)
+    apart: {
+        what: "the note that this browser and this page are entered as two accounts",
+        within: "#note",
+        answers: { "continue-1": "#note .row > [data-continue]:nth-child(1)", "continue-2": "#note .row > [data-continue]:nth-child(2)", "sign-out": '#note [data-do="sign-out"]' },
+        primary: "continue-1",
+        ms: 1000,
+        typed: "#find",
+        long: true,
+    },
     left: { what: "the notice that a role was left", within: "#role-left", answers: { "role-left-ok": "#role-left-ok" }, primary: "role-left-ok", ms: 1000, keys: { from: "the notice", at: "#role-left .card", ground: "#role-left-words" }, long: true },
 };
 /** The question that is up (src/approvals-mock.ts `played`), and the ways this walk plays it and reads it. */
@@ -291,7 +301,7 @@ const answering = (page, touch, q) => {
         keys: () =>
             page.evaluate(() => {
                 const on = document.activeElement;
-                return !on || on === document.body ? "nobody" : on.matches("#ask > header") ? "the title bar" : on.matches("#role-left .card") ? "the notice" : on.getAttribute("data-do") || on.id || on.tagName.toLowerCase();
+                return !on || on === document.body ? "nobody" : on.matches("#ask > header") ? "the title bar" : on.matches("#role-left .card") ? "the notice" : on.getAttribute("data-do") || (on.hasAttribute("data-continue") ? `continue-${[...document.querySelectorAll("[data-continue]")].indexOf(on) + 1}` : "") || on.id || on.tagName.toLowerCase();
             }),
         /** The keys are put on a thing, as a person's Tab puts them there. */
         keysTo: (selector) => page.evaluate((sel) => document.querySelector(sel)?.focus({ preventScroll: true }), selector),
@@ -1103,6 +1113,7 @@ try {
         ["the question about a host, answered", "#host-ask", "host"],
         ["the question about a page of another network, answered", "#outside-ask", "outside"],
         ["the offer to block an app, answered", "#block-offer", "block"],
+        ["the note that this browser and this page are entered as two accounts, answered", "#apart-note", "apart"],
         ["a send in a role, the dock's sheet, answered", "#role-approve", "role"],
         ["the notice that a role was left, answered", "#role-left", "left"],
     ]) {

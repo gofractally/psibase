@@ -92,7 +92,7 @@ import { answerParts } from "./answer-parts";
 import { ASK_HOLD_MS } from "./ask-hold";
 import { type AskHold, holdAsk } from "./ask-hold-frame";
 import "./roles.css";
-import { BLOCK_NO, BLOCK_YES, HOST_NO, HOST_YES, OUTSIDE_NO, OUTSIDE_OPEN, ROLE_APPROVE_ID, type RoleRefusal, approvalBody, approveAnswer, blockOffer, roleLeftNotice, hostQuestion, layerWords, notAsked, outsideQuestion, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
+import { BLOCK_NO, BLOCK_YES, HOST_NO, HOST_YES, OUTSIDE_NO, OUTSIDE_OPEN, ROLE_APPROVE_ID, type RoleRefusal, approvalBody, approveAnswer, blockOffer, roleLeftNotice, hostQuestion, layerWords, notAsked, outsideQuestion, partedQuestion, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
@@ -1139,6 +1139,13 @@ const openSettingsPage = () => {
     $("settings").querySelector<HTMLElement>("#st-title, #st-top")?.focus({ preventScroll: true });
 };
 
+/**
+ * THE PRESSES OF THE NOTE THAT THIS BROWSER AND THIS PAGE ARE ENTERED AS TWO ACCOUNTS (approvals.ts
+ * `partedQuestion`; issue 2945) take no press, and no Enter or Space, until they have stood where they are for the
+ * pages' own moment (answer-hold.ts; common-lib `STANDING_MS`), counted from when the note came to rest and from
+ * every move of them. The note takes the keys from nothing and gives them to nothing: the design gave them to none.
+ */
+const noteAnswers = answerHold({ within: $("note"), keys: () => document.activeElement, nowhere: document.body, parts: answerParts(() => [$("note")]) });
 const draw = () => {
     const width = widthClass(window.innerWidth);
     document.body.dataset.width = width;
@@ -1212,13 +1219,13 @@ const draw = () => {
     if (who && apart !== undefined) {
         const words = partedNote(who, apart);
         note.hidden = false;
-        note.replaceChildren(
-            el("p", {}, words.said),
-            el("p", { class: "hint" }, words.hint),
-            el("div", { class: "row" }, ...words.presses.map((press, i) => el("button", { class: `press${i ? " quiet" : ""}`, "data-continue": press.account }, press.label)), el("button", { class: "press quiet", "data-do": "sign-out" }, "Sign out")),
-        );
+        note.replaceChildren(...partedQuestion(el, words));
+        // (IT CAME UP BY ITSELF, over whatever the person was doing: its presses take none until they have stood. `noteAnswers`)
+        noteAnswers.drew(`apart ${who} ${apart}`);
         return;
     }
+    // (No other note of the dock's asks anything: none has an answer.)
+    noteAnswers.drew();
     // THE DOCK IS TAKING A VISITOR TO SIGN IN (`sendVisitor`): it says that, and nothing else, until the tab leaves.
     if (going && active) {
         const words = sendingWords(known?.name ?? active);

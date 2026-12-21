@@ -17,7 +17,8 @@
 //
 // WHAT ANSWERS A QUESTION IS MARKED AS AN ANSWER (answer-hold.ts `ANSWERS`), by the builder that makes it: allowing,
 // refusing so that it is kept, opening another network's page or declining to, blocking an app, signing what is
-// sent in a role, and the OK after which a person's sends go out as themselves again. Such a control takes no press
+// sent in a role, the OK after which a person's sends go out as themselves again, and choosing who to continue as
+// (or signing out) where this browser and this page are entered as two accounts. Such a control takes no press
 // until it has stood where it is for the moment, and it is that file, not a builder, that holds it and marks it
 // held. A close by which nothing is decided is not marked: it is never held.
 //
@@ -139,6 +140,22 @@ export const roleLeftNotice = (el: El, words: string): { note: HTMLElement; card
     const card = el("div", { class: "card", tabindex: "-1" }, el("p", { id: "role-left-words" }, words), ok);
     return { note: el("div", { id: "role-left", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "role-left-words" }, card), card, ok };
 };
+
+// ---------------------------------------------------------------------
+// THIS BROWSER AND THIS PAGE ARE NOT ENTERED AS THE SAME ACCOUNT
+
+/**
+ * THE DOCK'S NOTE over the stage (the words: desk.ts `partedNote`), as the note's children: what is so, what to do,
+ * and its presses. EVERY ONE OF THEM IS AN ANSWER: a "Continue as …" (pressed by `data-continue`, the account) starts
+ * a round as that account, and "Sign out" ends this page's session. The note comes up by itself (the account was
+ * changed in another tab), over whatever the person was doing, and it has no close: nothing else is offered while it
+ * is up.
+ */
+export const partedQuestion = (el: El, words: { said: string; hint: string; presses: { account: string; label: string }[] }): Node[] => [
+    el("p", {}, words.said),
+    el("p", { class: "hint" }, words.hint),
+    el("div", { class: "row" }, ...words.presses.map((press, i) => el("button", { class: `press${i ? " quiet" : ""}`, "data-continue": press.account, [ANSWERS]: "" }, press.label)), el("button", { class: "press quiet", "data-do": "sign-out", [ANSWERS]: "" }, "Sign out")),
+];
 
 // ---------------------------------------------------------------------
 // A SEND IN A ROLE: A LAYER'S OWN PAGE

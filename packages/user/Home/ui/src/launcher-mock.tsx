@@ -66,10 +66,10 @@
 //   #signed-missed-many    three were; and two are told of now, one of them one of the three
 //   #signed-missed-more    more were than the supervisor lists (120; it lists 50); and twenty are told of now
 //   #signed-missed-asked   one was, and an app's page reads the record: Home's question stands over the notice
-//   #host-ask, #outside-ask, #block-offer, #role-approve, #role-left, #role-layer, #role-refused (each also with
+//   #host-ask, #outside-ask, #block-offer, #apart-note, #role-approve, #role-left, #role-layer, #role-refused (each also with
 //                          -long): what the dock itself asks a person to approve (approvals-mock.ts). LIVE where the
 //                          question has answers of the dock's own (`#host-ask`, `#outside-ask`, `#block-offer`,
-//                          `#role-approve`, `#role-left`): they are held until they have stood, drawn so, and then
+//                          `#apart-note`, `#role-approve`, `#role-left`): they are held until they have stood, drawn so, and then
 //                          take a press, which takes the question down ("asked again": load the address again).
 //                          The rest are pictures
 //   #page-ask, #page-ask-long  another app's own page in the dock's sheet, PLAYED for a walk: it says nothing by itself
