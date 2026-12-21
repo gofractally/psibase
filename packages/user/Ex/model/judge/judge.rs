@@ -270,6 +270,10 @@ fn our_market(ledger: Ledger, faults: Faults, at: u32) -> Model {
             base_amount: X0,
             quote_amount: Y0,
             fee_ppm: FEE,
+            // The tested model has no short names: none is given here, and the comparison
+            // reads nothing of them (nothing to compare, no finding).
+            base_name: String::new(),
+            quote_name: String::new(),
         },
     )
     .expect("our market");

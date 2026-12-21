@@ -8533,3 +8533,59 @@ what each became:
 - `vectors/README.md`, the pinned pool leg's source: `c++/notes/trade-spec-stage1.md`.
 A search of the model's folder and the vectors' for a home folder, a temporary folder or a
 machine's absolute path comes back empty.
+
+## 20 Dec, 18:25: (e) THE MARKET'S SHORT NAMES, BUILT in the model, exactly the declared shapes
+
+WHAT IS BUILT (the shapes of the section "20 Dec, 18:16", none changed):
+- `Action::CreateMarket` has `base_name` and `quote_name` as its last two fields; in a
+  step's `args` the keys `baseName` and `quoteName` may be absent (the older caller) or
+  `null`, both read as the empty text; `action_json` writes a key only for a name given.
+- A name is 0 to 8 characters, each `A` to `Z` or `0` to `9`; anything else is refused
+  `bad name`. ITS PLACE, from `create()`'s own order: `same token`, `no token`, `token not
+  listable`, `token frozen`, `bad fee`, then `bad name`, then `market exists`, `pool too
+  small`, `insufficient funds`: with the checks of the arguments' form, before anything is
+  read of what exists or of funds.
+- `Market` keeps `base_name` and `quote_name` as its last two fields; no action changes them.
+- Event 0 `marketCreated` has ten fields: the two names appended, ALWAYS carried, empty
+  when none.
+- The market's query answers `baseName` and `quoteName`. In a vector's `final` it is asked,
+  `public { market(id: N) { baseName quoteName } }`, of every market that was given a
+  name; the files of markets without names keep their queries as they were.
+- No rename, no uniqueness between markets.
+
+THE FILES. Six new, family `names`, in the folder itself: `names-given` (three markets:
+both names; eight characters with a digit and the other not written; an empty name and a
+name of one character; read back from event 0 and from the query), `names-absent` (the
+older caller: neither key), `names-too-long` (nine characters), `names-lowercase`,
+`names-bad-character` (a hyphen, a space, a full stop, a capital letter outside A to Z),
+`names-refusal-place`. Every file with a market was written again by `ex-vec gen`, none by
+hand: 150 files moved (98 in the folder itself, 52 in `stage2/`), 179 lines, and every one
+of those lines is an event 0 gaining its two fields, empty; nothing else moved in them
+(`target/g7/e/moved.py`, a scratch script, compares each changed line).
+
+FAULTS (family `names`), each caught by a `names-*` file and held by hand in
+`tests/hand.rs a_markets_short_names_are_checked_kept_and_said`: `NameNineAccepted`,
+`NameLowercaseAccepted`, `NameSymbolAccepted`, `NameCheckedAfterExists` (asked only after
+`market exists`), `NamesSwapped` (the row keeps them the wrong way round: the query
+answers `USD/BTC`), `NamesNotInEvent`.
+
+THE JUDGE: the tested model has no names. This model's market is made with none, and the
+comparison reads nothing of them: nothing to compare, no finding.
+
+READERS CHANGED AT THIS COMMIT (they build the action, take the event apart or build the
+row; each only gained the two fields, empty, or ignores them):
+- `client-plugin/src/preview.rs` (the row); `client-plugin/tests/`: `stream.rs` (2),
+  `intents.rs` (2), `seam.rs`, `live.rs`, `common/mod.rs` (2: one reads the five arguments
+  the plugin sends, the older caller's form, into an action with no names), `names.rs`;
+- `mock-backends/src/ex.rs` (takes event 0 apart: the two names are NOT sent on to the
+  plugin until the service's event has them), `mock-backends/tests/names.rs`;
+- `cli-view/tests/screen.rs` (2); `stress/src/lib.rs`;
+- the model's own tests and the judge.
+NOT TOUCHED, the service builder's: the service's chain tests (`tests/src/proportion.rs`,
+`tests/src/join/rig.rs`, `join/mod.rs`, `join/fold.rs`, `join/names.rs`) and the service.
+They do NOT compile against the model from this commit until the service's part lands, in
+the same merge; and the stage 1 service's vector tests are red against these files until it
+sends the two fields and reads the two arguments.
+
+NOT BUILT HERE: the plugin showing the names, the page asking for them (and converting what
+is typed), the terminal view showing them: this commit only keeps those crates building.

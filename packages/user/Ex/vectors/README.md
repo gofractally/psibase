@@ -6,6 +6,17 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-20: THE MARKET'S SHORT NAMES (family `names`, 6 files). `createMarket` has two more
+  fields at its end, `baseName` and `quoteName`, each optional: 0 to 8 characters, each a capital
+  letter A to Z or a digit. A key not written (an older caller) and the empty text are the same:
+  none given. Anything else is refused `bad name` (after `bad fee`, before `market exists`).
+  `marketCreated` has two fields more at its end, the two names, ALWAYS, empty when none: every
+  file with a market moved in that and in nothing else (150 files, 179 events). A market that
+  was given a name has one more query in its file's `final`,
+  `public { market(id: N) { baseName quoteName } }`; the files of markets without names keep
+  their queries as they were. Planted faults of the family `names`: `NameNineAccepted`,
+  `NameLowercaseAccepted`, `NameSymbolAccepted`, `NameCheckedAfterExists`, `NamesSwapped`,
+  `NamesNotInEvent`.
 - 2026-12-20: SHOWN = PAID. `levelChanged` has two fields more at its end, `due` and `n`: what the
   generation is still due and how many orders it has, as the action left them (never frozen; a
   swept generation says 0 and 0). The event is sent when either moved too, so a claim in an open
@@ -148,7 +159,7 @@ pool leg (`c++/notes/trade-spec-stage1.md` section 3 and A1) restated as a
 ## In this folder (package A, 2026-12-18, contract list (8))
 
 This file is the contract's `vectors/README.md` as of change list (14) of `actions.md`, copied (one line differs: the `poolChanged` example in "Format" has its seventh field, the block's time, which the contract's file still lacks; and the families `proportion`, rule 4b, and `proportion-enter`, rule 4c, are this tree's additions of 2026-12-19; and since point 6, 2026-12-20, the example's fee is the
-fee inside what is handed over and its pool query asks `product`). The 100 `.vec.json` files beside
+fee inside what is handed over and its pool query asks `product`). The 106 `.vec.json` files beside
 it are WRITTEN BY THE MODEL (`packages/user/Ex/model`, `ex-vec gen`) from the scripts in
 `model/src/scenarios.rs`; nobody typed an `expect`. The figures worked out by hand are held apart,
 in `model/tests/hand.rs` and `model/tests/live.rs`. To check a build against them: read each file,
@@ -224,7 +235,8 @@ fresh read after every step") is a property of a driver, not of a file: the mode
 - Thirteen files that show small amounts on purpose say `"min_take": "1"`; the four of
   `take-least` play at the default and set the figure in their own steps (`setMinTake`, rule
   tag `11b`).
-- `marketCreated` has an eighth field, the quote token's precision, and `configChanged` two:
+- `marketCreated` has an eighth field, the quote token's precision (and since the short names a
+  ninth and a tenth, `baseName` and `quoteName`), and `configChanged` two:
   `[maxLevels, "<minTake>"]`.
 
 ### `found/`: traces the stress driver finds (package G)

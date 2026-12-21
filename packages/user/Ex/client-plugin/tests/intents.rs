@@ -24,6 +24,8 @@ fn two_markets() -> Host {
             base_amount: 10_000_000,
             quote_amount: 5_000_000,
             fee_ppm: 1000,
+            base_name: String::new(),
+            quote_name: String::new(),
         },
     )
     .unwrap();
@@ -783,6 +785,8 @@ fn the_wallets_list_is_read_once_for_each_view_that_opens_it_and_never_at_a_bloc
             base_amount: 10_000_000,
             quote_amount: 20_000_000,
             fee_ppm: 3000,
+            base_name: String::new(),
+            quote_name: String::new(),
         },
     )
     .unwrap();
