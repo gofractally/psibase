@@ -138,6 +138,24 @@ named! {
         // sentences, which the plugin words with them: `plugin::figures`.)
         text: [token_name, route, to_claim, status, names],
     }
+    // (The person's own list. `own_name` is a name the PERSON typed for
+    // a token: it is no account, and is never read for one.)
+    TokenList {
+        accounts: [],
+        inside: [groups],
+        text: [no_match],
+    }
+    TokenGroup {
+        accounts: [issuer],
+        inside: [tokens],
+        text: [],
+    }
+    ListedToken {
+        // (`names`: as in `TokenFigures`.)
+        accounts: [],
+        inside: [token, figures],
+        text: [token_name, own_name, route, to_claim, status, names],
+    }
     Figure {
         accounts: [],
         inside: [],

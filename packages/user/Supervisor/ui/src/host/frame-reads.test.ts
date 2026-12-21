@@ -1,0 +1,148 @@
+// WHICH CALLS ONLY READ, SAID AT THE SUPERVISOR'S FRAME (frame.ts `onlyReads`; ../../../DOCK-APPS.md, section 14).
+// The dock's page asks an app's plugin for itself on a channel of its own (`dock/<app>`: the dock's, and no page of
+// the app). THERE A CALL ONLY READS UNLESS THE DOCK SAYS A PRESS OF THE PERSON IS BEHIND IT (`intent: true`), and a
+// live query only reads whatever is said: so a caller that says nothing opens nothing. Everywhere else (a page of an
+// app, at its own address or carried by the dock; the dock's own page with its own plugin; the terminal page) a call
+// is the page's own, as it was, whatever the message says. The frame decides, where the channel is known; the host
+// is handed the word (`reads`) and keeps it with the open call (host-reads-only.test.ts).
+// (The host here is a stand-in that records what it was handed.)
+import { CLIENT_PLUGIN_REQUEST } from "@psibase/common-lib/messaging";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+
+import type { Channel } from "./host";
+
+type Call = { channel: Channel; id: number; method: string; reads: unknown };
+type Live = { channel: Channel; id: number; reads: unknown };
+const hosts = vi.hoisted(() => ({ made: [] as { calls: unknown[]; lives: unknown[] }[] }));
+vi.mock("./worker.ts?worker&url", () => ({ default: "worker.js" }));
+vi.mock("./deps", () => ({ makeDeps: async (given: unknown) => given }));
+vi.mock("./host", async (original) => ({
+    ...(await original<typeof import("./host")>()),
+    ClientHost: class {
+        seen = { calls: [] as Call[], lives: [] as Live[] };
+        constructor() {
+            hosts.made.push(this.seen);
+        }
+        attach() {}
+        detach() {}
+        call(channel: Channel, id: number, method: string, _args: string, _beside?: unknown, reads?: unknown) {
+            this.seen.calls.push({ channel, id, method, reads });
+        }
+        live(channel: Channel, id: number, _query: Uint8Array, reads?: unknown) {
+            this.seen.lives.push({ channel, id, reads });
+        }
+        notBelow() {}
+        end() {}
+    },
+}));
+
+const NETWORK = "net.example:8443";
+const until = async (there: () => boolean) => {
+    for (let i = 0; i < 250 && !there(); ++i) await new Promise((r) => setTimeout(r, 20));
+    expect(there()).toBe(true);
+};
+const pageWindow = () => ({ postMessage: () => undefined }) as unknown as Window;
+
+let handle: (event: MessageEvent) => void;
+beforeAll(async () => {
+    (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`https://supervisor.${NETWORK}/host.html?host=frame`);
+    Object.defineProperty(window, "origin", { configurable: true, value: `https://supervisor.${NETWORK}` });
+    const { createClientPluginHost } = await import("./frame");
+    const frame = createClientPluginHost({ identity: async () => ({ user: undefined, token: undefined }), submit: async () => ({ block: 0, floor: 0 }) }, Promise.resolve("c0ffee"));
+    handle = frame.handle;
+});
+const callsOf = () => hosts.made.flatMap((h) => h.calls) as Call[];
+const livesOf = () => hosts.made.flatMap((h) => h.lives) as Live[];
+let nextId = 0;
+/** The one window of each origin's app here: a channel belongs to the window and origin that opened it. */
+const windows = new Map<string, Window>();
+/** A channel of `origin`'s app's window, as the frame was asked to open it; `call` and `live` post on it and answer what the host was handed for them. */
+const opened = (origin: string, channel: string, open: object = {}) => {
+    const window = windows.get(origin) ?? pageWindow();
+    windows.set(origin, window);
+    const post = (more: object) => handle({ data: { type: CLIENT_PLUGIN_REQUEST, channel, ...more }, origin: `https://${origin}.${NETWORK}`, source: window } as unknown as MessageEvent);
+    post({ action: "open", ...open });
+    return {
+        call: async (more: object = {}): Promise<Call> => {
+            const id = ++nextId;
+            post({ action: "call", id, method: "m", args: "{}", ...more });
+            await until(() => callsOf().some((c) => c.id === id));
+            return callsOf().find((c) => c.id === id)!;
+        },
+        live: async (more: object = {}): Promise<Live> => {
+            const id = ++nextId;
+            post({ action: "live", id, query: new Uint8Array([1, 2]), ...more });
+            await until(() => livesOf().some((l) => l.id === id));
+            return livesOf().find((l) => l.id === id)!;
+        },
+    };
+};
+
+describe("on the dock's own channel to an app's plugin (`dock/<app>`)", () => {
+    it("a call that says nothing ONLY READS: the host is handed the word, for that app's plugin, on a channel that is the dock's and no page", async () => {
+        const dock = opened("home", "dock/shop", { view: "shop" });
+        const call = await dock.call();
+        expect({ app: call.channel.app, shell: call.channel.shell, page: call.channel.page }).toEqual({ app: "shop", shell: "home", page: undefined });
+        expect(call.reads).toBe(true);
+    });
+
+    it("a call the dock says a press is behind (`intent: true`) is NOT one: the host is handed no word, and the call is as a page's own", async () => {
+        const dock = opened("home", "dock/shop", { view: "shop" });
+        expect((await dock.call({ intent: true })).reads).toBeUndefined();
+        // (And the next one that says nothing only reads again: the word is each call's.)
+        expect((await dock.call()).reads).toBe(true);
+    });
+
+    it("anything but `true` says nothing: such a call only reads", async () => {
+        const dock = opened("home", "dock/shop", { view: "shop" });
+        for (const intent of ["true", 1, {}, [true], null, false]) expect((await dock.call({ intent })).reads, JSON.stringify(intent)).toBe(true);
+        // (Nor does a word that it does NOT only read: there is no such word.)
+        expect((await dock.call({ reads: false })).reads).toBe(true);
+    });
+
+    it("a live query ONLY READS, whatever the message says", async () => {
+        const dock = opened("home", "dock/shop", { view: "shop" });
+        expect((await dock.live()).reads).toBe(true);
+        expect((await dock.live({ intent: true })).reads).toBe(true);
+        expect((await dock.live({ reads: false })).reads).toBe(true);
+    });
+});
+
+describe("everywhere else a call is the page's own, as it was, whatever the message says", () => {
+    it("the dock's own page with its own plugin (`dock/home`, which names no view): a page of that app", async () => {
+        const dock = opened("home", "dock/home");
+        const call = await dock.call();
+        expect({ app: call.channel.app, shell: call.channel.shell, page: call.channel.page }).toEqual({ app: "home", shell: undefined, page: true });
+        expect(call.reads).toBeUndefined();
+        expect((await dock.live()).reads).toBeUndefined();
+    });
+
+    it("a page of an app that the dock carries", async () => {
+        const carried = opened("home", "7/c", { view: "shop" });
+        const call = await carried.call();
+        expect({ app: call.channel.app, shell: call.channel.shell, page: call.channel.page }).toEqual({ app: "shop", shell: "home", page: true });
+        expect(call.reads).toBeUndefined();
+        expect((await carried.live()).reads).toBeUndefined();
+        // (A page cannot have its own call held to reading either: the word is the frame's, for the dock's channels.)
+        expect((await carried.call({ reads: true })).reads).toBeUndefined();
+    });
+
+    it("a page at the app's own address", async () => {
+        const page = opened("shop", "c");
+        const call = await page.call({ reads: true });
+        expect({ app: call.channel.app, shell: call.channel.shell, page: call.channel.page }).toEqual({ app: "shop", shell: undefined, page: true });
+        expect(call.reads).toBeUndefined();
+        expect((await page.live({ reads: true })).reads).toBeUndefined();
+    });
+
+    it("the terminal page, in the dock and at its own address: what the person types there is theirs, under that page's own narrower rule", async () => {
+        const inDock = opened("home", "9/t", { view: "shop", terminal: true });
+        const call = await inDock.call();
+        expect({ app: call.channel.app, shell: call.channel.shell, terminal: call.channel.terminal, page: call.channel.page }).toEqual({ app: "shop", shell: "home", terminal: true, page: undefined });
+        expect(call.reads).toBeUndefined();
+        const own = opened("cli", "t", { view: "shop" });
+        const typed = await own.call();
+        expect({ app: typed.channel.app, shell: typed.channel.shell }).toEqual({ app: "shop", shell: "cli" });
+        expect(typed.reads).toBeUndefined();
+    });
+});

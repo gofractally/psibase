@@ -34,6 +34,7 @@
 // HOW. When the browser is idle, at low priority, two files at a time, up
 // to a total size, not on a connection that asked to save data or is slow,
 // and once per app and version of its list (`warmApps`).
+import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { type WarmReport, type QualifiedPluginId, siblingUrl } from "@psibase/common-lib";
 
 import { HOME_PAGE_APP, appOfOrigin } from "./live/home-page";
@@ -53,9 +54,11 @@ const AT_ONCE = 2;
 export const AGAIN_AFTER_MS = 12 * 60 * 60 * 1000;
 
 const KEY = "psibase.warmed.v1";
-const APP = /^[a-z0-9][a-z0-9-]{0,31}$/;
+/** An app's name (its host's; the service of a plugin), by the tree's one rule: packages/shared-ui/lib/account-form.ts. */
+const APP = appNamePattern;
 const FILE = /^\/assets\/[A-Za-z0-9._-]{1,120}$/;
-const PLUGIN = /^([a-z0-9][a-z0-9-]{0,31}):([a-z0-9][a-z0-9-]{0,31})$/;
+/** `<service>:<plugin>`. The service is an app (`APP`); the plugin's own name is not an account's. */
+const PLUGIN = /^([^:]*):([a-z0-9][a-z0-9-]{0,31})$/;
 
 export interface WarmList {
     files: [string, number][];
@@ -76,7 +79,7 @@ export const readList = (raw: unknown): WarmList => {
     const plugins: QualifiedPluginId[] = [];
     for (const entry of Array.isArray(from.plugins) ? from.plugins : []) {
         const m = typeof entry === "string" ? PLUGIN.exec(entry) : null;
-        if (m) plugins.push({ service: m[1], plugin: m[2] });
+        if (m && APP.test(m[1])) plugins.push({ service: m[1], plugin: m[2] });
     }
     return { files: files.slice(0, MOST_FILES), plugins: plugins.slice(0, MOST_PLUGINS) };
 };

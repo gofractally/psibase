@@ -974,14 +974,14 @@ impl Model {
                     .is_some_and(|b| self.now >= b.matures_at)
                 {
                     true => {
-                        "r redeem for psi   t take out to your balance (type an amount for less)"
+                        "r redeem for psi, to your balance   t take out to your balance (type an amount for less)"
                     }
                     false => "t take out to your balance (type an amount for less)",
                 }
             }
             Some(Target::Bid(closing, term)) => match self.bid(closing, term) {
                 Some(bid) if self.now >= bid.matures_at => {
-                    "r redeem for psi   c take the bonds as tokens"
+                    "r redeem for psi, to your balance   c take the bonds as tokens"
                 }
                 Some(bid) if self.now > bid.closes_at => "c take the bonds as tokens",
                 _ => "nothing to do until the pool closes",
@@ -1195,8 +1195,14 @@ impl Model {
             Ok(()) => Ok(match ask {
                 Ask::Bid { .. } | Ask::BidBtc { .. } => "Paid in.",
                 Ask::Claim { .. } => "The bonds are yours, as tokens held at psi.",
-                Ask::Redeem { .. } | Ask::RedeemBonds { .. } => "Redeemed for psi, held at psi.",
-                Ask::ClaimDay { .. } => "The day's psi is yours, held at psi.",
+                // (Into the person's own balance where their wallet lets it or
+                // they said yes there; otherwise held at psi. True of both.)
+                Ask::Redeem { .. } | Ask::RedeemBonds { .. } => {
+                    "Redeemed. The psi is in your balance, or held at psi if you said no."
+                }
+                Ask::ClaimDay { .. } => {
+                    "The day's psi is yours: in your balance, or held at psi if you said no."
+                }
                 Ask::PayLine { .. } => "The line was paid what it was due.",
                 Ask::TakeOut { .. } => "Moved to your balance.",
                 Ask::Leave => "",
