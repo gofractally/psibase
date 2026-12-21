@@ -23,7 +23,8 @@ use xnotify_wire as wire;
 const AT: &str = "x-notify.psibase.io";
 const ALICE: AccountNumber = account!("alice");
 const BOB: AccountNumber = account!("bob");
-/// Apps: services of the chain that answer HTTP and know no `/x-notify/read`.
+/// Apps as every app of today is: each has a server that answers HTTP
+/// for it, and the server has no `noticeFor`.
 const WALLET: AccountNumber = account!("tokens");
 const CHAT: AccountNumber = account!("accounts");
 const FCM: &str = "https://fcm.googleapis.com/fcm/send/";
@@ -289,20 +290,19 @@ fn asking(chain: &Chain) -> bool {
 }
 
 /// WHAT THE NODE'S TIMER DOES AT ONCE AFTER A BLOCK'S EVENTS ARE HANDED
-/// OVER (a simulated node fires no timer): the apps are asked how what
-/// waits reads, until nothing waits for an app's words. A call in which
-/// an app's code dies ends with it, and the next goes on. Returns how
-/// many died.
+/// OVER (a simulated node fires no timer): an app a call is asked how
+/// what waits reads, until nothing waits for an app's words. NO CALL
+/// DIES: a test whose app's code dies makes the calls itself. Returns
+/// how many calls it took.
 fn ask_apps(chain: &Chain) -> usize {
-    let mut died = 0;
-    for _ in 0..8 {
-        if !asking(chain) {
-            break;
-        }
-        died += usize::from(ask_once(chain).error.is_some());
+    let mut calls = 0;
+    while asking(chain) {
+        assert!(calls < 20, "something still waits for an app's words");
+        let turn = ask_once(chain);
+        assert!(turn.error.is_none(), "{:?}", turn.error);
+        calls += 1;
     }
-    assert!(!asking(chain));
-    died
+    calls
 }
 
 /// A block's marked events handed over, AND WHAT THE NODE'S TIMER DOES
@@ -1678,10 +1678,13 @@ fn the_operator_s_settings_and_who_may_read_an_answer(
     let claims = check_wake_up(&chain, &wakes[0], "https://eu.push.psinet.example");
     assert_eq!(claims["sub"], "mailto:ops@psinet.example");
 
-    // Who answers for an app: the server it registered.
+    // Who answers for an app: the server it registered. (It has no
+    // `noticeFor`: it is not asked how the app's events read.)
     let app = operator(&chain, "GET", &format!("/apps?app={WALLET}"), None);
     assert_eq!(app["blocked"], false);
-    assert_ne!(app["reader"], WALLET.to_string().as_str());
+    assert_eq!(app["reader"], "tokens+1");
+    assert_eq!(app["words"], false);
+    assert_eq!(app["asked"], false);
 
     // A PAGE OF AN APP, OR OF ANOTHER SITE, READS NO ANSWER: with a
     // person's valid token it is refused, and so is its question whether
@@ -1871,6 +1874,7 @@ fn an_app_says_how_its_notice_reads(mut chain: psibase::Chain) -> Result<(), psi
     );
     let app = operator(&chain, "GET", "/apps?app=ntf-app", None);
     assert_eq!(app["reader"], "ntf-app");
+    assert_eq!(app["words"], true);
     assert_eq!(app["asked"], true);
     let exactly = vec![b'y'; wire::DATA_MAX];
     let over = vec![b'x'; wire::DATA_MAX + 1];
@@ -2026,17 +2030,24 @@ fn an_app_whose_code_dies_is_asked_once_and_ends_no_request(
     let app = operator(&chain, "GET", "/apps?app=ntf-app", None);
     assert_eq!(app["reader"], "ntf-app");
     assert_eq!(app["asked"], false);
-    // The time it had (a quarter of a second) is counted as used, for the
-    // app and for all apps: it was counted before the server was asked.
+    // The time it had (a quarter of a second) was counted as used before
+    // the server was asked, for the app and for all apps, and so it
+    // stands until a call of the timer finds the question still open.
     assert_eq!(app["usedMs"], 250);
     assert_eq!(app["allUsedMs"], 250);
     assert!(sent(&chain).is_empty());
-    // The next (a few were arranged, one after the other) asks it
-    // nothing, and the device is woken with what there is.
+    // The next (one was arranged after it, to close) asks it nothing,
+    // rights the count to the time that passed, and the device is woken
+    // with what there is.
     let second = ask_once(&chain);
     assert!(second.error.is_none(), "{:?}", second.error);
     assert!(!asking(&chain));
     assert_eq!(sent(&chain).len(), 1);
+    let app = operator(&chain, "GET", "/apps?app=ntf-app", None);
+    assert!(app["usedMs"].as_u64().unwrap() < 250, "{app}");
+    assert_eq!(app["usedMs"], app["allUsedMs"]);
+    assert_eq!(app["asked"], false);
+    assert_eq!(figures(&chain)["askDied"], 1);
     let given = notices(&pending(&chain, &device, &secret));
     assert_eq!(given.len(), 2);
     assert_eq!(given[0]["id"], id_of(100, &dies).as_str());
@@ -2156,7 +2167,7 @@ fn a_notice_that_only_counts_is_not_asked_about(
         .map(|notice| notice["askBy"].as_u64() != Some(0))
         .collect();
     assert_eq!(asked, [true, true, true, false, false]);
-    assert_eq!(ask_apps(&chain), 0);
+    assert_eq!(ask_apps(&chain), 1);
     let given = notices(&pending(&chain, &device, &secret));
     assert_eq!(given.len(), 4, "{given:?}");
     for (n, one) in given[..3].iter().enumerate() {
@@ -2373,6 +2384,220 @@ fn wait_ms(ms: u64) {
         .elapsed()
         .map_or(true, |gone| gone.as_millis() < u128::from(ms))
     {}
+}
+
+fn app_of(chain: &Chain, app: AccountNumber) -> Value {
+    operator(chain, "GET", &format!("/apps?app={app}"), None)
+}
+
+// ---- an app that has no words ---------------------------------------------------
+
+/// AN APP WHOSE SERVER HAS NO `noticeFor` IS NEVER ASKED: every app of
+/// today has a server and no such action. Nothing waits for it, no call
+/// of the timer is spent on it and dies of it, and none of the node's
+/// time is counted for it. Whether a server has the action is what the
+/// schema it published says.
+#[psibase::test_case(packages("Tokens", "XNotifyTest"))]
+fn a_server_without_the_action_is_never_asked(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        WALLET,
+    );
+    // (Somebody answers HTTP for it.)
+    assert!(app_of(&chain, WALLET)["reader"].is_string());
+    let transfer = event(WALLET, 0, &[ALICE], b"transfer 7");
+    let trace = hand_as(
+        &chain,
+        AccountNumber::new(0),
+        100,
+        now(&chain),
+        vec![transfer.clone()],
+    );
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    assert!(
+        !asking(&chain),
+        "a notice waits for the words of a server that has no noticeFor"
+    );
+    let turn = ask_once(&chain);
+    assert!(turn.error.is_none(), "{:?}", turn.error);
+    let app = app_of(&chain, WALLET);
+    assert_eq!(app["usedMs"], 0, "{app}");
+    assert_eq!(app["allUsedMs"], 0, "{app}");
+    assert_eq!(app["asked"], false, "{app}");
+    assert_eq!(app["words"], false, "{app}");
+    let look = look_once(&chain);
+    assert!(look.error.is_none(), "{:?}", look.error);
+    assert_eq!(sent(&chain).len(), 1);
+    let given = notices(&pending(&chain, &device, &secret));
+    assert_eq!(given.len(), 1);
+    assert_eq!(given[0]["id"], id_of(100, &transfer).as_str());
+    assert_eq!(given[0]["title"], WALLET.to_string().as_str());
+    assert_eq!(given[0]["text"], "New activity");
+    let day = figures(&chain);
+    assert_eq!(day["asked"], 0, "{day}");
+    assert_eq!(day["askDied"], 0, "{day}");
+    // The app whose server has it is asked.
+    let app = app_of(&chain, NTF);
+    assert_eq!(app["words"], true, "{app}");
+    assert_eq!(app["asked"], true, "{app}");
+    Ok(())
+}
+
+/// AN APP WHOSE CODE DIES IS CHARGED WHAT THE CLOCK SAYS PASSED, not all
+/// the time it might have had: the time is counted before the server
+/// runs, and righted by the next call that finds the question was never
+/// answered.
+#[psibase::test_case(packages("Tokens", "XNotifyTest"))]
+fn an_app_whose_code_dies_is_charged_what_passed_and_not_all_it_had(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    // (As much time in one call as an operator can give.)
+    operator(
+        &chain,
+        "POST",
+        "/config",
+        Some(json!({ "limits": { "askMs": 5000 } })),
+    );
+    register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        NTF,
+    );
+    let trace = hand_as(
+        &chain,
+        AccountNumber::new(0),
+        100,
+        now(&chain),
+        vec![event(NTF, 0, &[ALICE], b"dies")],
+    );
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    let first = ask_once(&chain);
+    assert!(
+        format!("{:?}", first.error).contains("the test app's code dies"),
+        "{:?}",
+        first.error
+    );
+    // The next call of the timer finds that the question was never
+    // answered, and asks the app nothing.
+    let second = ask_once(&chain);
+    assert!(second.error.is_none(), "{:?}", second.error);
+    assert!(!asking(&chain));
+    let app = app_of(&chain, NTF);
+    assert_eq!(app["asked"], false, "{app}");
+    let used = app["usedMs"].as_u64().unwrap();
+    let all = app["allUsedMs"].as_u64().unwrap();
+    assert!(
+        used < 5000 && all < 5000,
+        "an app that died at once is charged all it might have had: {app}"
+    );
+    assert_eq!(used, all, "{app}");
+    let day = figures(&chain);
+    assert_eq!(day["asked"], 1, "{day}");
+    assert_eq!(day["askDied"], 1, "{day}");
+    Ok(())
+}
+
+/// APPS WHOSE CODE DIES KEEP NO OTHER APP'S WORDS BACK: one call of the
+/// timer asks one app, and a block's events arrange a call for each app
+/// they are of. Four apps that die and one that answers, in one block:
+/// four calls die, and the fifth app's notice has its words.
+#[psibase::test_case(packages("Tokens", "XNotifyTest"))]
+fn apps_whose_code_dies_keep_no_other_app_s_words_back(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::http_server::Wrapper as HttpServer;
+    use psibase::services::packages::Wrapper as Packages;
+
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    operator(
+        &chain,
+        "POST",
+        "/config",
+        Some(json!({ "limits": { "nowHour": 100 } })),
+    );
+    // AN APP THAT SAYS IT WORDS ITS NOTICES AND DIES WHEN ASKED: an
+    // account that registered itself as its server and published a schema
+    // with the action, and has no code. (Names that sort before the test
+    // app's as numbers: asked first whatever the order is by.)
+    let schema = Packages::push_from(&chain, ALICE)
+        .getSchema(NTF)
+        .get()?
+        .expect("the test app's schema is published");
+    assert!(schema.actions.contains_key("noticeFor"));
+    let hostile: Vec<AccountNumber> = ('a'..='z')
+        .flat_map(|letter| [format!("dies{letter}"), format!("{letter}dies")])
+        .filter_map(|name| name.parse::<AccountNumber>().ok())
+        .filter(|app| app.value != 0 && app.value < NTF.value)
+        .take(4)
+        .collect();
+    assert_eq!(hostile.len(), 4);
+    for app in &hostile {
+        chain.new_account(*app).unwrap();
+        HttpServer::push_from(&chain, *app)
+            .registerServer(*app)
+            .get()?;
+        let mut theirs = schema.clone();
+        theirs.service = *app;
+        Packages::push_from(&chain, *app).setSchema(theirs).get()?;
+    }
+    chain.start_block();
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        NTF,
+    );
+    for app in &hostile {
+        turn_on(&chain, &people.alice, &device, *app, true);
+    }
+    let mut events: Vec<MarkedEvent> = hostile
+        .iter()
+        .map(|app| event(*app, 0, &[ALICE], b"paid 1"))
+        .collect();
+    let paid = event(NTF, 0, &[ALICE], b"paid 7");
+    events.push(paid.clone());
+    let trace = hand_as(&chain, AccountNumber::new(0), 100, now(&chain), events);
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    assert!(asking(&chain));
+    // THE NODE'S TIMER, for more than a second: every call that the
+    // hand-over arranged, and no other.
+    let mut died = 0;
+    for _ in 0..24 {
+        died += usize::from(timer_turn(&chain).error.is_some());
+        wait_ms(50);
+    }
+    assert!(
+        !asking(&chain),
+        "after {died} calls of the timer died, an app that answers was not asked"
+    );
+    assert_eq!(died, 4);
+    look_once(&chain);
+    assert_eq!(sent(&chain).len(), 1);
+    let given = notices(&pending(&chain, &device, &secret));
+    assert_eq!(given.len(), 5, "{given:?}");
+    for (one, app) in given.iter().zip(&hostile) {
+        assert_eq!(one["title"], app.to_string().as_str());
+        assert_eq!(one["text"], "New activity");
+    }
+    assert_eq!(given[4]["id"], id_of(100, &paid).as_str());
+    assert_eq!(given[4]["title"], "Paid 7");
+    let day = figures(&chain);
+    assert_eq!(day["asked"], 5, "{day}");
+    assert_eq!(day["askDied"], 4, "{day}");
+    Ok(())
 }
 
 // ---- the looks that are arranged --------------------------------------------------
