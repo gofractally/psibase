@@ -2433,6 +2433,18 @@
         }
       },
       {
+        "query": "public { market(id: 1) { chase { token top low since } } }",
+        "answer": {
+          "public": {
+            "market": {
+              "chase": [
+                { "token": 1, "top": "31345553013", "low": "31345679969", "since": 72001 }
+              ]
+            }
+          }
+        }
+      },
+      {
         "query": "public { market(id: 1) { surchargePot { base quote } } }",
         "answer": {
           "public": {

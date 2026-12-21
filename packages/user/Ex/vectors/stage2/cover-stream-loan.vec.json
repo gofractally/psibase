@@ -1804,11 +1804,11 @@
       "args": { "market": 1, "mode": 1, "side": 1, "amount": "1000000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "1000000", "quote": "155302218", "fee": "1002", "levels": 0, "stopped": 0, "surcharge": "0", "borrowed": "1001002", "repaid": "0", "covers": 1 },
+        "result": { "base": "1000000", "quote": "155302218", "fee": "1011", "levels": 0, "stopped": 0, "surcharge": "16", "borrowed": "1001011", "repaid": "0", "covers": 1 },
         "transfers": [
           { "token": 2, "from": "ex.taker.17.1", "to": "ex.ex.18.1", "amount": "1706303", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
-          { "token": 1, "from": "ex.ex.18.1", "to": "ex.maker.17.1", "amount": "1001002", "memo": "Margin borrow", "data": { "v": 1, "w": "borrow", "mk": 1 } },
-          { "token": 1, "from": "ex.maker.17.1", "to": "ex.ex.18.1", "amount": "1001002", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "1000000", "q": "155302218", "f": "1002", "t": "81604378624" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.maker.17.1", "amount": "1001011", "memo": "Margin borrow", "data": { "v": 1, "w": "borrow", "mk": 1 } },
+          { "token": 1, "from": "ex.maker.17.1", "to": "ex.ex.18.1", "amount": "1001011", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "1000000", "q": "155302218", "f": "1011", "t": "81604378624" } },
           { "token": 2, "from": "ex.ex.18.1", "to": "ex.maker.17.1", "amount": "155302218", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "1000000", "q": "155302218", "t": "81604378624" } }
         ],
         "events": [
@@ -1822,11 +1822,15 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "983281239", "152550454591", "1000000000", "1503", "2817077", 54001]
+            "fields": [1, "983281239", "152550454591", "1000000000", "1496", "2817077", 54001]
+          },
+          {
+            "name": "surchargeChanged",
+            "fields": [1, "16", "0"]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 1, "5509475904260004", "84062689914", "13549934609", 54001, 54001, "113649374088", "27315680284", 2]
+            "fields": [1, 1, "5509514558965668", "84063279701", "13549934609", 54001, 54001, "113649374088", "27315680284", 2]
           },
           {
             "name": "debtChanged",
@@ -1843,7 +1847,7 @@
               1,
               "1000000",
               "155302218",
-              "1002",
+              "1011",
               "1000000",
               0,
               { "m": 2602889006, "x": -24 },
@@ -1876,9 +1880,9 @@
               1,
               ["0", "185302218"],
               1,
-              "65597577496",
+              "65598167283",
               524,
-              "1001002",
+              "1001011",
               "155302218",
               "0"
             ]
@@ -1912,7 +1916,7 @@
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "983281239", "quote": "152550454591", "feeBase": "1503", "feeQuote": "2817077", "shares": "1000000000", "product": "150000000000000000000" } }
+            "market": { "pool": { "base": "983281239", "quote": "152550454591", "feeBase": "1496", "feeQuote": "2817077", "shares": "1000000000", "product": "150000000000000000000" } }
           }
         }
       },
@@ -1983,10 +1987,22 @@
         }
       },
       {
+        "query": "public { market(id: 1) { chase { token top low since } } }",
+        "answer": {
+          "public": {
+            "market": {
+              "chase": [
+                { "token": 1, "top": "31268804027", "low": "31269091029", "since": 54001 }
+              ]
+            }
+          }
+        }
+      },
+      {
         "query": "public { market(id: 1) { surchargePot { base quote } } }",
         "answer": {
           "public": {
-            "market": { "surchargePot": { "base": "0", "quote": "0" } }
+            "market": { "surchargePot": { "base": "16", "quote": "0" } }
           }
         }
       },

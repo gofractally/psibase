@@ -1058,6 +1058,13 @@ fn the_streams_keep_every_invariant() {
 }
 
 const MARGIN_SEEDS: [u64; 6] = [21, 22, 23, 24, 25, 26];
+/// One more seed for the cover streams (flavour 5): its stream meets a cover that interest
+/// made due INSIDE a gap where an invariant sees the gap ignored (rule 4c). One of the six
+/// did until a trade back began to pay (no chase): every take after a cover moved, and with
+/// them where each stream goes. (Of the seeds 21 to 59, 44 meets it by rule 4c and five
+/// more by rule 18 (b); the fault is held as well by its named check in `tests/margin.rs`,
+/// by the judge and by the cover stream files.)
+const GAP_SEED: u64 = 44;
 
 /// FLAVOUR 4, margin open: every invariant of the step check and both
 /// pictures after every accepted action, as in the other flavours, up to the
@@ -1123,7 +1130,7 @@ fn the_margin_streams_keep_every_invariant_through_forced_covers() {
 #[test]
 fn the_cover_streams_keep_every_invariant() {
     let mut all = Seen::default();
-    for seed in MARGIN_SEEDS {
+    for seed in MARGIN_SEEDS.into_iter().chain([GAP_SEED]) {
         let seen = fuzz(seed, 5, STEPS, Faults::NONE).unwrap_or_else(|t| panic!("{t}"));
         for i in 0..2 {
             all.covers[i] += seen.covers[i];
@@ -1202,9 +1209,10 @@ fn the_cover_streams_find_each_planted_fault() {
     for (fault, expected) in cases {
         let found = MARGIN_SEEDS
             .iter()
+            .chain([&GAP_SEED])
             .find_map(|seed| fuzz(*seed, 5, STEPS, Faults::one(*fault)).err());
         let text =
-            found.unwrap_or_else(|| panic!("{fault:?}: 9,000 actions and no invariant failed"));
+            found.unwrap_or_else(|| panic!("{fault:?}: 10,500 actions and no invariant failed"));
         println!("{fault:?}: {}", &text[..text.len().min(130)]);
         assert!(
             text.starts_with(expected),

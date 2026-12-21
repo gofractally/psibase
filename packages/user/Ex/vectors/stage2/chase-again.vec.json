@@ -2,7 +2,7 @@
   "v": 1,
   "name": "chase-again",
   "rules": ["NC1"],
-  "note": "THE CHASE ROW, WRITTEN AGAIN. Base is owed, and the maintenance margin is raised three times; each raise covers the one group in part first, and each cover buys base from the pool. (1) The first cover writes the row of base (event 7): `top` the pool's price before it, `low` its price after it (both as the clock's log), `since` the second. (2) 300 s later, half the window, the second cover: its `top` is not the pool's price before it but the price STILL STANDING from the first row, half way down the straight line from the first `top` to the first `low`, which is further from the pool's. (3) The margin is set back, a purchase lifts the pool's price (it hands the pool quote: no trade back), and exactly 600 s after the second cover the third is made: the second row has just ended and says nothing, so `top` is the pool's price before this cover. (ONE OF THE NO CHASE STREAMS: the judge runs these same steps through this model and the tested model and compares them after every step; the opening margin is set to the line's own figure so that a loan can stand near its line.)",
+  "note": "THE CHASE ROW, WRITTEN AGAIN. Base is owed, and the maintenance margin is raised three times; each raise covers the one group in part first, and each cover buys base from the pool. (1) The first cover writes the row of base (event 7): `top` the pool's price before it, `low` its price after it (both as the clock's log), `since` the second. (2) 300 s later, half the window, the second cover: its `top` is not the pool's price before it but the price STILL STANDING from the first row, half way down the straight line from the first `top` to the first `low`, which is further from the pool's. (3) The margin is set back, a purchase lifts the pool's price (it hands the pool quote: no trade back), and exactly 600 s after the second cover the third is made: the second row has just ended and says nothing, so `top` is the pool's price before this cover. (4) The margin is set back and 600 s pass: the file's last read answers the third row, ended. (ONE OF THE NO CHASE STREAMS: the judge runs these same steps through this model and the tested model and compares them after every step; the opening margin is set to the line's own figure so that a loan can stand near its line.)",
   "config": { "max_levels": 32, "min_take": "10000", "open": 35 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -770,6 +770,102 @@
           }
         ]
       }
+    },
+    {
+      "time": 901,
+      "sender": "ex",
+      "action": "setParams",
+      "args": {
+        "market": 1,
+        "params": {
+          "speedPpm": 50000,
+          "slowWindow": 600,
+          "exitRatePpm": 50000,
+          "exitDay": 86400,
+          "exitGapCap": 600,
+          "exitGenerationsMax": 8,
+          "surchargeCapPpm": 30000,
+          "deviationFloorPpm": 2500,
+          "openMarginPpm": 1000000,
+          "maintMarginPpm": 55000,
+          "penaltyPpm": 1000,
+          "debtLimitPpm": 500000,
+          "stepCapPpm": 1000000,
+          "stepsMax": 32,
+          "minBorrow": 10000,
+          "ratePeriod": 3600,
+          "rateGainPpm": 125000,
+          "rateMaxStepPpm": 50000,
+          "rateTargetPpm": 105573,
+          "rateFloorPpm": 5000,
+          "rateCeilingPpm": 5000000,
+          "rateInitialPpm": 50000,
+          "rateCatchupMax": 512,
+          "coverMin": 10000,
+          "chaseWindow": 600
+        }
+      },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": [
+          {
+            "name": "paramsChanged",
+            "fields": [
+              1,
+              {
+                "speedPpm": 50000,
+                "slowWindow": 600,
+                "exitRatePpm": 50000,
+                "exitDay": 86400,
+                "exitGapCap": 600,
+                "exitGenerationsMax": 8,
+                "surchargeCapPpm": 30000,
+                "deviationFloorPpm": 2500,
+                "openMarginPpm": 1000000,
+                "maintMarginPpm": 55000,
+                "penaltyPpm": 1000,
+                "debtLimitPpm": 500000,
+                "stepCapPpm": 1000000,
+                "stepsMax": 32,
+                "minBorrow": 10000,
+                "ratePeriod": 3600,
+                "rateGainPpm": 125000,
+                "rateMaxStepPpm": 50000,
+                "rateTargetPpm": 105573,
+                "rateFloorPpm": 5000,
+                "rateCeilingPpm": 5000000,
+                "rateInitialPpm": 50000,
+                "rateCatchupMax": 512,
+                "coverMin": 10000,
+                "chaseWindow": 600
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1501,
+      "sender": "maker",
+      "action": "poke",
+      "args": { "market": 1 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": [
+          {
+            "name": "clockChanged",
+            "fields": [1, "2035338291651071", 1501, "12875118541942", "31057965071", "31057965071"]
+          },
+          {
+            "name": "debtChanged",
+            "fields": [1, 1, "685545303224975", "10460566297", "29247120867", 1, 1501, "2179367499", "6213873732", 1]
+          }
+        ]
+      }
     }
   ],
   "final": {
@@ -836,7 +932,7 @@
                 "surchargeCapPpm": 30000,
                 "deviationFloorPpm": 2500,
                 "openMarginPpm": 1000000,
-                "maintMarginPpm": 200000,
+                "maintMarginPpm": 55000,
                 "penaltyPpm": 1000,
                 "debtLimitPpm": 500000,
                 "stepCapPpm": 1000000,
@@ -861,7 +957,19 @@
         "query": "public { market(id: 1) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": { "clock": { "time": 901, "slow": "2035206657075353", "variance": "15280869421114", "sample": "31057286467", "sum": "31057286467", "deviation": "15490000", "sellLimit": "1024714170", "buyLimit": "153887056054" } }
+            "market": { "clock": { "time": 1501, "slow": "2035338291651071", "variance": "12875118541942", "sample": "31057965071", "sum": "31057965071", "deviation": "15490000", "sellLimit": "1024548100", "buyLimit": "153911999869" } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { chase { token top low since } } }",
+        "answer": {
+          "public": {
+            "market": {
+              "chase": [
+                { "token": 1, "top": "31057286467", "low": "31057965071", "since": 901 }
+              ]
+            }
           }
         }
       },

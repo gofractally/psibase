@@ -1285,6 +1285,13 @@ fn the_chase_row(f: Faults, zero: bool) -> Play {
         },
     )?;
     w.now = second.since + window;
+    // (A poke first: the second row has ended and nothing has written another; the read
+    // still answers it, as the events' picture still holds it.)
+    w.ok(
+        "a poke at the window's end",
+        "cyd",
+        Action::Two(Action2::Poke { market: MK }),
+    )?;
     let (before, after) = raise(
         &mut w,
         200_000,
@@ -1317,7 +1324,8 @@ fn a_cover_that_buys_from_the_pool_writes_the_chase_row() {
                 Fault::ChaseNotWritten,
                 "the row says the pool's price before the cover, after it, and when",
             ),
-            (Fault::ChaseEventNotSent, "the picture"),
+                        (Fault::ChaseEventNotSent, "the picture"),
+            (Fault::ChaseReadDropsEnded, "the picture"),
             (
                 Fault::ChaseTopForgotten,
                 "inside the window the top is the price still standing, on the straight line",
@@ -1339,6 +1347,342 @@ fn a_cover_that_buys_from_the_pool_writes_the_chase_row() {
             Fault::ChaseZeroWrites,
             "with no window a cover writes no row",
         )],
+    );
+}
+
+/// What a pool leg pays on top, band by band (part 1's arithmetic, done here): each part
+/// of it inside a band pays `ceil(part * rate / (10^6 - rate))`, of which
+/// `floor(that * fee / rate)` is the market's and the rest surcharge. All of it, and the
+/// surcharge in it, for a reserve that goes from `from` to `to`.
+fn on_top(bands: &[(u64, u64)], from: u64, to: u64) -> (u64, u64) {
+    let (mut fee, mut surcharge) = (0u128, 0u128);
+    for (i, (start, rate)) in bands.iter().enumerate() {
+        let end = bands.get(i + 1).map_or(u64::MAX, |b| b.0);
+        let (a, b) = ((*start).max(from), end.min(to));
+        if a < b {
+            let f = ((b - a) as u128 * *rate as u128).div_ceil(1_000_000 - *rate as u128);
+            fee += f;
+            surcharge += f - f * 1_000 / *rate as u128;
+        }
+    }
+    (fee as u64, surcharge as u64)
+}
+
+/// NO CHASE, THE BANDS BY HAND (T `nc_sched`, `r4_schedule`). The pool and the row are set
+/// so that every figure is a power of two: the pool holds 2^31 base and 2^49 quote (price
+/// 2^18), and the chase row of base says a cover moved the price from 2^16 (`top`) to 2^17
+/// (`low`). THE ROW IS PLACED BY HAND: no cover moves a pool that far (the debt limit); the
+/// arithmetic is what is shown. A sale of base is a trade back. Right after the cover the
+/// standing price is 2^16, where the pool would hold 2^32 base: sixteen bands of 2^27 atoms
+/// from 2^31 to 2^32, the band that begins at `b` paying the fee and `1 - b^2 / 2^64`.
+fn the_chase_bands(f: Faults) -> Play {
+    let place = |x: u64, y: u64, low: i64| -> World {
+        let mut w = World::of(f, x, y, (4, 4));
+        w.m.s2.margin.chases.insert(
+            (MK, BASE),
+            Chase {
+                top: 16 << 32,
+                low,
+                since: w.now,
+            },
+        );
+        w
+    };
+    let w = place(1 << 31, 1 << 49, 17 << 32);
+    let bands = w.m.bands(MK, true, w.now);
+    // 1,000 + 10^6 - floor((16 + i)^2 * 10^6 / 1024), i = 0 to 15.
+    let rates: [u64; 16] = [
+        751_000, 718_774, 684_594, 648_461, 610_375, 570_336, 528_344, 484_399, 438_500, 390_649,
+        340_844, 289_086, 235_375, 179_711, 122_094, 62_524,
+    ];
+    let by_hand: Vec<(u64, u64)> = std::iter::once((0, 1_000))
+        .chain((0..16).map(|i| ((1u64 << 31) + (i << 27), rates[i as usize])))
+        .collect();
+    check(
+        "sixteen bands between the pool and the standing price, each paying what brings its price to it",
+        bands.len() == 18 && bands[..17] == by_hand[..],
+        || format!("the bands {bands:?}; by hand {by_hand:?}"),
+    )?;
+    // From 2^32 on the no chase bands say the fee; the surcharge's band there is at its cap.
+    check(
+        "from the standing price on, the surcharge's band where it is the greater",
+        bands[17] == (1 << 32, 30_000),
+        || format!("the last band {:?}", bands[17]),
+    )?;
+    // Half the window later the standing price is half way down the line (in the log):
+    // 2^16.5, where the pool would hold 2^31.75 = 3,611,622,602.8 base.
+    let half = w.m.s2.markets[&MK].params.cover.chase_window / 2;
+    let later = w.m.bands(MK, true, w.now + half);
+    let ends = later
+        .iter()
+        .rev()
+        .find(|b| b.1 > 30_000)
+        .map(|_| later[later.len() - 1].0);
+    check(
+        "half the window later the bands end at the price half way down the line",
+        ends == Some(3_611_622_602),
+        || format!("the bands {later:?}"),
+    )?;
+    // A second before the window ends the bands stand (the pool is above `low`); at its end
+    // there are none: the surcharge's bands alone, none over its cap.
+    let window = w.m.s2.markets[&MK].params.cover.chase_window;
+    let over = |at: u32| w.m.bands(MK, true, at).iter().any(|b| b.1 > 30_000);
+    check(
+        "the bands end with the window",
+        over(w.now + window - 1) && !over(w.now + window),
+        || {
+            format!(
+                "a second before {:?}; at the end {:?}",
+                w.m.bands(MK, true, w.now + window - 1),
+                w.m.bands(MK, true, w.now + window)
+            )
+        },
+    )?;
+    // THE CAP. A pool of 2^30 base (price 2^20) and the standing price 2^16: the first band
+    // would pay 1,000 + 937,500 and the second 912,866; both pay 900,000, and the third
+    // (from 2^30 * 22/16) its own 882,836.
+    let w = place(1 << 30, 1 << 50, 20 << 32);
+    let bands = w.m.bands(MK, true, w.now);
+    check(
+        "a band pays at most 900,000 ppm",
+        bands[1] == (1 << 30, 900_000) && bands[2] == (1_476_395_008, 882_836),
+        || format!("the bands {bands:?}"),
+    )
+}
+
+#[test]
+fn the_no_chase_bands_are_the_hand_figures() {
+    red(
+        "the no chase bands",
+        the_chase_bands,
+        &[
+            (
+                Fault::ChaseBandOffByOne,
+                "sixteen bands between the pool and the standing price, each paying what brings its price to it",
+            ),
+            (
+                Fault::ChaseDropsSurcharge,
+                "from the standing price on, the surcharge's band where it is the greater",
+            ),
+            (
+                Fault::ChaseFallNotStraight,
+                "half the window later the bands end at the price half way down the line",
+            ),
+            (Fault::ChaseWindowOff, "the bands end with the window"),
+            (Fault::ChaseCapOff, "a band pays at most 900,000 ppm"),
+        ],
+    );
+}
+
+/// NO CHASE, A TRADE BACK (r4 section 6: "the market maker shouldn't follow a liquidation
+/// sell off immediately"). Ann owes 1,000,000 base (a short that leaves the pool where the
+/// fee alone is paid: the surcharge of part 1 has no part in this play); the maintenance
+/// margin is raised and her cover buys base from the pool: the price rises. The margin is
+/// set back (nobody is covered from here on). Cyd sells 200,000 base in the same second,
+/// across several of the bands and inside them: his sale hands the pool the token the cover
+/// bought. He is paid the price BEFORE the cover, not the pool's: what he gets is no more
+/// than all he hands over would fetch at that price less the market's fee, and what he pays
+/// over the fee stays with the pool (the surcharge pot). Then a purchase lifts the price,
+/// and a sale of 600,000 is made a second before the window ends (it still pays) and at its
+/// end (the fee alone).
+fn a_trade_back(f: Faults) -> Play {
+    let mut w = World::new(f);
+    let mut params = w.m.s2.markets[&MK].params;
+    params.pos.open_margin_ppm = 1_000_000;
+    w.act("ex", Action::Two(Action2::SetParams { market: MK, params }))?;
+    let short = take(1, SELL, 1_000_000);
+    let puts = least_put(&w, "ann", QUOTE, 1_000_000, &short)?;
+    w.act("ann", to_margin(QUOTE, puts))?;
+    w.act("ann", short)?;
+    let pool = |w: &World| (w.m.markets[&MK].x, w.m.markets[&MK].y);
+    let before = pool(&w);
+    let mut raised = params;
+    raised.pos.maint_margin_ppm = 100_000;
+    w.ok(
+        "the margin is raised and a cover buys from the pool",
+        "ex",
+        Action::Two(Action2::SetParams {
+            market: MK,
+            params: raised,
+        }),
+    )?;
+    let (row, since) = (w.m.s2.margin.chases.get(&(MK, BASE)).copied(), w.now);
+    check(
+        "the margin is raised and a cover buys from the pool",
+        pool(&w).0 < before.0,
+        || format!("the pool was {before:?} and is {:?}", pool(&w)),
+    )?;
+    w.ok(
+        "the margin goes back",
+        "ex",
+        Action::Two(Action2::SetParams { market: MK, params }),
+    )?;
+    // The sale, and what it paid.
+    type Sale = ((u64, u64, u64), u64);
+    let sale = |w: &mut World, label: &str, amount: u64| -> Result<Sale, String> {
+        let bands = w.m.bands(MK, true, w.now);
+        let x0 = w.m.markets[&MK].x;
+        let out = w.ok(label, "cyd", take(0, SELL, amount))?;
+        let surcharge = out.more.take.map_or(0, |t| t.surcharge);
+        let by_hand = on_top(&bands, x0, w.m.markets[&MK].x);
+        check(
+            "a pool leg pays band by band, the bands laid out as the take begins",
+            (taken(&out).2, surcharge) == by_hand,
+            || {
+                format!(
+                    "{label}: fee and surcharge {:?}; by hand over {bands:?} from {x0} to {}: {by_hand:?}",
+                    (taken(&out).2, surcharge),
+                    w.m.markets[&MK].x
+                )
+            },
+        )?;
+        Ok((taken(&out), surcharge))
+    };
+    let pot = w.m.markets[&MK].sx;
+    let ((base, quote, fee), surcharge) = sale(&mut w, "a sale right after the cover", 200_000)?;
+    // All he hands over (base and fee), at the price before the cover, less the fee.
+    let (got, most) = (
+        quote as u128 * before.0 as u128 * 1_000_000,
+        (base + fee) as u128 * before.1 as u128 * 999_000,
+    );
+    check(
+        "a sale right after the cover is paid the price before it, not the pool's",
+        surcharge > 0 && got <= most && w.m.markets[&MK].sx == pot + surcharge,
+        || {
+            format!(
+                "he hands {base} and {fee} (surcharge {surcharge}) and gets {quote}; the pool before the cover {before:?}; the pot was {pot} and is {}",
+                w.m.markets[&MK].sx
+            )
+        },
+    )?;
+    // A purchase lifts the price (it hands the pool quote: no trade back, and no row).
+    w.ok("a purchase lifts the price", "dan", take(0, BUY, 2_000_000))?;
+    check(
+        "a purchase lifts the price",
+        w.m.s2.margin.chases.get(&(MK, BASE)).copied() == row,
+        || {
+            format!(
+                "the row {:?}; it was {row:?}",
+                w.m.s2.margin.chases.get(&(MK, BASE))
+            )
+        },
+    )?;
+    let window = params.cover.chase_window;
+    // The market's clock is stepped first (a poke): the surcharge's own bands are those of
+    // that second, as the sale's are.
+    let at = |secs: u32, label: &str| -> Result<u64, String> {
+        let mut then = World {
+            m: w.m.clone(),
+            now: since + secs,
+            picture: Picture2::read(&w.m),
+        };
+        then.ok(label, "lp", Action::Two(Action2::Poke { market: MK }))?;
+        Ok(sale(&mut then, label, 600_000)?.1)
+    };
+    let (still, ended) = (
+        at(window - 1, "a sale a second before the window ends")?,
+        at(window, "a sale at the window's end")?,
+    );
+    check(
+        "the charge ends with the window",
+        still > 0 && ended == 0,
+        || format!("the surcharge a second before the end {still}, at the end {ended}"),
+    )
+}
+
+#[test]
+fn a_trade_back_is_paid_the_price_before_the_cover() {
+    red(
+        "a trade back",
+        a_trade_back,
+        &[
+            (
+                Fault::ChaseNotWritten,
+                "a sale right after the cover is paid the price before it, not the pool's",
+            ),
+            (
+                Fault::ChaseBandsEachRound,
+                "a pool leg pays band by band, the bands laid out as the take begins",
+            ),
+            (Fault::ChaseWindowOff, "the charge ends with the window"),
+        ],
+    );
+}
+
+/// A PLUGIN THAT LOADS INSIDE A WINDOW stands where one that heard event 7 stands. The file
+/// `chase-again` is driven step by step. One picture is read before the first step and kept
+/// by the events alone. Another is read (the market's read, `chase { token top low since }`)
+/// right after the first cover, inside its window, and kept by the events from there. After
+/// every later step the two hold the same chase rows.
+fn a_load_inside_a_window(f: Faults) -> Play {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../vectors/stage2/chase-again.vec.json");
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("the file")).expect("JSON");
+    let mut m = ex_model::vector::setup(&v).expect("the file's world");
+    m.faults = f;
+    let mut heard = Picture2::read(&m);
+    let mut loaded: Option<Picture2> = None;
+    let (mut block, mut block_time, mut compared) = (0u32, None, 0);
+    for (i, step) in v["steps"].as_array().expect("steps").iter().enumerate() {
+        let time = step["time"].as_u64().expect("time") as u32;
+        if block_time != Some(time) {
+            block += 1;
+            block_time = Some(time);
+        }
+        m.at_block(block);
+        let act = ex_model::vector::action(step["action"].as_str().expect("action"), &step["args"])
+            .expect("an action");
+        let Ok((next, out)) = m.step(time, step["sender"].as_str().expect("sender"), &act) else {
+            continue;
+        };
+        m = next;
+        heard.step(&out);
+        if let Some(loaded) = loaded.as_mut() {
+            loaded.step(&out);
+            compared += 1;
+            check(
+                "a plugin that loads inside a window stands where one that heard event 7 stands",
+                loaded.chases == heard.chases,
+                || {
+                    format!(
+                        "after step {i}: loaded {:?}, heard {:?}",
+                        loaded.chases, heard.chases
+                    )
+                },
+            )?;
+        } else if let Some((_, row)) = ex_model::cover::chase_rows(&m, MK).first() {
+            let window = m.s2.markets[&MK].params.cover.chase_window;
+            check(
+                "the plugin loads inside the first cover's window",
+                time < row.since + window,
+                || format!("the row {row:?} at second {time}"),
+            )?;
+            loaded = Some(Picture2::read(&m));
+        }
+    }
+    check(
+        "the plugin loads inside the first cover's window",
+        compared > 0,
+        || "no cover wrote a row: nothing was loaded".to_string(),
+    )
+}
+
+#[test]
+fn a_plugin_that_loads_inside_a_window_holds_what_the_events_say() {
+    red(
+        "a load inside a window",
+        a_load_inside_a_window,
+        &[
+            (
+                Fault::ChaseNotWritten,
+                "the plugin loads inside the first cover's window",
+            ),
+            (
+                Fault::ChaseEventNotSent,
+                "a plugin that loads inside a window stands where one that heard event 7 stands",
+            ),
+        ],
     );
 }
 

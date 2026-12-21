@@ -181,7 +181,12 @@ faults! {
     ChaseFallNotStraight = "chase", "the standing price stays at the top until the window ends, not falling in a straight line";
     ChaseWindowOff = "chase", "the row still speaks at the window's last second";
     ChaseEventNotSent = "chase", "a chase row is written and event 7 is not sent";
-    ChaseZeroWrites = "", "with `chaseWindow` 0 a cover writes a chase row all the same";
+        ChaseZeroWrites = "", "with `chaseWindow` 0 a cover writes a chase row all the same";
+    ChaseBandOffByOne = "chase", "each no chase band begins where the next one should";
+    ChaseCapOff = "", "a no chase band pays more than 900,000 ppm";
+    ChaseDropsSurcharge = "chase", "while a chase row stands a pool leg pays the no chase bands alone, also where the surcharge's band is the greater";
+        ChaseReadDropsEnded = "chase", "the market's read leaves out a chase row whose window has ended";
+    ChaseBandsEachRound = "chase", "a take lays the no chase bands out again at every round, from the reserve as it then stands";
     CvCostEvenly = "cover-stream", "the groups of a whole cover pay equal shares of what was sold, not by what each owed";
     CvSurplusToFirst = "cover-stream", "what a whole cover leaves of a group goes to its first member, not to each by his units";
     MgCollateralPooled = "", "a loan's collateral is moved to the pool's row";

@@ -145,11 +145,15 @@ impl Picture2 {
             queue: BTreeMap::new(),
             exits: s.exits.clone(),
             debts: s.margin.debts.clone(),
+            // (The market's read, `chase { token top low since }`.)
             chases: s
-                .margin
-                .chases
-                .iter()
-                .map(|(k, c)| (*k, (c.top, c.low, c.since)))
+                .markets
+                .keys()
+                .flat_map(|market| {
+                    ex_model::cover::chase_rows(m, *market)
+                        .into_iter()
+                        .map(|(token, c)| ((*market, token), (c.top, c.low, c.since)))
+                })
                 .collect(),
             positions: BTreeMap::new(),
             applied: BTreeMap::new(),

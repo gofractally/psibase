@@ -9829,3 +9829,121 @@ none in bid (the bid supplied all of it) and none of quote in crossing (crossed 
 
 THE FILES THAT MOVED: nine cover stream files and `cover-filing-written-ratio` gained
 event 7 in the steps whose covers bought from the pool (62 events in all), and nothing else.
+
+## 20 Dec, 21:06: MARGIN PART 3, NO CHASE (2) AND (3): WHAT A TRADE BACK PAYS (T `nc_sched`, `r4_schedule`); THE READ `chase`; T's window in every cover stream
+
+WHAT IS BUILT. While a chase row of a token stands, a pool leg that hands the pool THAT
+token (the token a cover bought) pays the no chase bands (`clock::chase_schedule`, T
+`nc_sched`, r4.rs:306-325):
+- the reserve of that token at the price still standing, `ua` (from the kept product and the
+  line's log, as T takes it); none if `ua` is not more than 16 atoms past the pool's reserve;
+- SIXTEEN bands between the pool's reserve as the trade begins and `ua`, each from
+  `u0 + (ua - u0) * i / 16`; a band pays the market's fee and what brings the price at its
+  beginning to the price still standing: `fee + 1,000,000 - b * b * 1,000,000 / (ua * ua)`
+  ppm, at most 900,000; from `ua` on, the fee.
+- THE GREATER OF THE TWO at every reserve with the surcharge's own bands of part 1
+  (`Schedule::max_with`, T `Sched::max_with` through `r4_schedule`, r4.rs:350-352); the
+  limit's stop is part 1's.
+- LAID OUT ONCE A TRADE, from the pool's reserve as the take begins (`Run::chase2`; T's
+  `route_dir` takes its schedule once, model.rs:984). The surcharge's bands do not depend on
+  the reserve, the no chase bands do: laid out again as the take goes on they would be other
+  bands. An entry's conversion lays them out once for each token at its first pool leg.
+- BOOKED AS THE SURCHARGE: what a leg pays over the market's fee goes to the surcharge pot
+  of the token handed in, is told by event 9 and is the take's `surcharge`, part 1's shapes
+  unchanged. A cover's own purchase pays no band (T `buy_exact` buys on the curve; the
+  cover's fee and charge are its own).
+THE BANDS AS A READ of the model, for the tests and the judge: `Model::bands(market,
+base_in, time)`. The surcharge's part is that of the market's last clock step; the no chase
+line is read at `time`. Not a declared query: a page's quote is its own copy of the
+arithmetic.
+
+THE DECLARED READ (the coordinator's, 20 Dec; shape only here, the service and the plugin
+build from it). The market's read gains the chase rows, beside the clock, the parameters and
+the debts: `market(id) { chase { token top low since } }`: none, one or two entries, one a
+token that has a row, the base token first; `top` and `low` as strings (the clock's logs),
+`token` and `since` numbers. Answered from the row keyed (market, token): no scan.
+- A ROW WHOSE WINDOW HAS ENDED IS ANSWERED TOO (the model's read, `cover::chase_rows`): a
+  row is never removed, only written over, and event 7 tells only writes; a read that left
+  ended rows out would differ from the events' picture with no event between. Held by the
+  planted `ChaseReadDropsEnded`: red in the picture test (`the_chase_row`, a poke at the
+  window's end) and in the files (`chase-again` and `chase-back-after` end after the window).
+- IN A FILE'S `final`: the query is written only where the market has a row.
+- A PLUGIN THAT LOADS INSIDE A WINDOW stands where one that heard event 7 stands
+  (`tests/margin.rs`, `a_load_inside_a_window`: the file `chase-again` driven step by step,
+  one picture kept by the events from the start, one read right after the first cover and
+  kept by the events from there: the same rows after every later step; red with
+  `ChaseEventNotSent`).
+
+BY HAND, THE BANDS (`the_chase_bands`). A pool of 2^31 base at the price 2^18 and a row whose
+top is the price 2^16: the reserve at that price is 2^32, the bands begin every 2^27 atoms,
+and the first pays 1,000 + 750,000 ppm (a quarter of the pool's price is kept), then
+718,774, 684,594, 648,461, 610,375, 570,336, 528,344, 484,399, 438,500, 390,649, 340,844,
+289,086, 235,375, 179,711, 122,094 and 62,524; from 2^32 on the surcharge's own band, which
+is the greater there (30,000). Half the window later the bands end at 3,611,622,602, the
+reserve at the price half way down the line; at the window's end there are none. A pool of
+2^30 at the price 2^20 against the same top: the first two bands would pay 938,500 and
+912,866 and pay 900,000; the third its own 882,836.
+BY HAND, A TRADE BACK (`a_trade_back`). A short of 1,000,000 base that leaves the pool where
+the fee alone is paid; the margin is raised, the cover buys base from the pool, the margin
+goes back. A sale of 200,000 base in the same second pays, leg by leg, what the bands laid
+out before it say (the test walks them by hand), gets no more than all it hands over would
+fetch at the price BEFORE the cover less the market's fee, and what it pays over the fee is
+in the surcharge pot. A purchase then lifts the price; a sale of 600,000 a second before the
+window's end still pays, the same sale at the window's end pays the fee alone.
+Planted, each on its named check: `ChaseBandOffByOne`, `ChaseDropsSurcharge`,
+`ChaseFallNotStraight`, `ChaseWindowOff`, `ChaseCapOff` (the bands); `ChaseNotWritten`,
+`ChaseBandsEachRound`, `ChaseWindowOff` (the trade back).
+
+THE STREAMS (one definition, `scenarios2::chase_streams`, for the judge and for `ex-vec
+gen`; rule name NC2 on the three new files):
+- `chase-back-inside`: the cover buys 181,584 base; a sale of 50,000 base in the same second
+  pays 20 atoms over the fee, the same sale half the window later 16 (an atom a band: sums
+  this small are mostly rounding).
+- `chase-back-after`: a purchase of 1,000,000 base lifts the price first; 599 s after the
+  cover a sale of 50,000 pays 101 atoms over the fee (bands from 2,999 ppm down), one second
+  later, at the window's end, nothing over it.
+- `chase-back-far`: a short of 1,200,000 base, as far as the fee alone goes; its cover buys
+  442,354 and the average goes with the purchase, so the surcharge's bands begin INSIDE the
+  no chase bands. The bands a sale then pays: thirteen no chase bands from 1,884 ppm down to
+  1,221, then the surcharge's 1,189 where the fourteenth no chase band would pay less, then
+  the surcharge's own from 1,414 up. A sale of 4,000,000 base pays 11,873 atoms over the fee.
+- `chase-again` goes on: the margin is set back and 600 s pass, so that the file's last read
+  answers an ended row.
+
+AGAINST T, ONE REGIME (`judge/judge.rs`). The cover streams and the no chase streams all run
+with T's own figures, its window of 600 s with them; the regime with T's window at 0 is
+gone, and no stream stops at a trade back. After every step: the covers made, the chase row
+of each token, all the margin comparison reads, every holding, the pool, the fee pots, the
+SURCHARGE POTS; a take's SURCHARGE is T's (a take the limit stops is still declined); and
+after every action THE BANDS a pool leg pays for each token handed in are T's `schedule`,
+band for band. EQUAL at every step of the fourteen streams.
+- The trades back inside a window, by name and step: `loan` 56 (pays 16 atoms over the fee:
+  T's figure, sent before; her fee is 1,011 where it was 1,002, and the market's own part
+  995, floored a band); `back-inside` 4 and 6; `back-after` 6, and not 8; `back-far` 4.
+  Every take that paid over the fee is one of these.
+- A ROW FAR FROM THE POOL (a sixteenth of its price; no stream's cover leaves one) is put
+  into both models: the bands are T's, the first two capped at 900,000.
+- Planted, each red in the judge: `ChaseNotWritten`, `ChaseTopForgotten` (the row);
+  `ChaseFallNotStraight` (the bands of the first action half way, and the fee of the sale
+  half way: 64 against 58), `ChaseWindowOff` (the bands at the window's end; the sale at the
+  end pays), `ChaseBandOffByOne`, `ChaseDropsSurcharge` (the bands after the cover),
+  `ChaseBandsEachRound` (what `back-far`'s sale pays), `ChaseCapOff` (the far row).
+- The files `chase-*` are held to the judge's run like the cover files, and the faults of
+  the family `chase` must each turn a `chase-*` file red (`ex-vec faults`).
+
+NO DIFFERENCE FROM T FOUND in this piece, and no place where the owner's rule (no booked
+loss) keeps this model from following T. Said, as part 1 says it of its own bands: T bounds a
+reserve at 2^40 - 1 where it takes `ua`; this model bounds it at the largest number an amount
+can be; the two part only for reserves T's world does not hold.
+
+THE FUZZ STREAMS, ONE SEED MORE (`tests/fuzz2.rs`, `GAP_SEED`). The first whole run of this
+piece was RED in one test: with a trade back paying, every take after a cover moved, the six
+seeds' cover streams go elsewhere, and none of them any longer meets the planted
+`CvGapIgnored` where an invariant sees it. Seeds 21 to 59 tried: 44 meets it by rule 4c (as
+the test expects), five more by rule 18 (b), the rest not at all. Seed 44 is now run with the
+six, with no fault (green) and for the planted faults. The fault is held as before by its
+named check by hand, by the judge (`interest`, `quiet`) and by the cover stream files.
+
+THE FILES THAT MOVED: `cover-stream-loan` (its last sale pays the charge: fee 1,011,
+surcharge 16, event 9, the pots); the ten files with a row gained the `chase` read in
+`final`; `chase-again` gained its last three steps; three new files.

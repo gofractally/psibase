@@ -1459,6 +1459,8 @@ impl Run {
             };
             (fee, fee - own)
         };
+        // Margin, part 3: the no chase bands of this take, laid out once.
+        let chase = self.chase2(mk, !buy, ppm);
         while l.left > 0 && l.used < max {
             let found = if hidden { None } else { self.m.best(mk, book) };
             if let (false, Some((key, g))) = (buy, found) {
@@ -1484,7 +1486,15 @@ impl Run {
             }
             // Stage 2, the surcharge's bands over the reserve of the token handed in: the
             // rate of the band the pool stands in, and where that band ends.
-            let (rate, end) = self.schedule2(mk, !buy, ppm).at(if buy { y } else { x });
+            // PLANTED (ChaseBandsEachRound): laid out again from the reserve as it stands.
+            let chase = if f.has(Fault::ChaseBandsEachRound) {
+                self.chase2(mk, !buy, ppm)
+            } else {
+                chase.clone()
+            };
+            let (rate, end) = self
+                .schedule2(mk, !buy, ppm, &chase)
+                .at(if buy { y } else { x });
             // The hand-over (point 6, 4): with a level ahead the pool is
             // taken only while its reserve stands above the level's limit
             // on the kept product; otherwise the level comes first. Stage 2: the limit
@@ -2316,6 +2326,9 @@ impl Run {
         let excess = w(a).mul(w(ry0)).cmp(&w(b).mul(w(rx0)));
         let max = self.m.max_levels;
         let mut used = 0;
+        // Margin, part 3: the no chase bands of the conversion, laid out once for the token
+        // it hands the pool (at its first pool leg of that token).
+        let mut chases: [Option<Option<crate::clock::Schedule>>; 2] = [None, None];
         while used < max && excess.is_ne() {
             let sell = excess.is_gt();
             let m = self.m.markets[&mk].clone();
@@ -2344,9 +2357,17 @@ impl Run {
             // Stage 2, the surcharge's bands: the conversion's pool leg pays the rate of the
             // band the pool stands in and ends at that band's end (`edge`); the round after
             // it goes on in the next band.
-            let (rate, end) = self
-                .schedule2(mk, sell, ppm)
-                .at(if sell { m.x } else { m.y });
+            let chase = match &chases[sell as usize] {
+                Some(chase) => chase.clone(),
+                None => {
+                    let chase = self.chase2(mk, sell, ppm);
+                    chases[sell as usize] = Some(chase.clone());
+                    chase
+                }
+            };
+            let (rate, end) =
+                self.schedule2(mk, sell, ppm, &chase)
+                    .at(if sell { m.x } else { m.y });
             // The hand-over knows the fee, as a take's does.
             // PLANTED (EnterHandOverByPrice): as if the pool leg paid the market's fee.
             let over = if f.has(Fault::EnterHandOverByPrice) {

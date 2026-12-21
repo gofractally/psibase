@@ -581,10 +581,59 @@ impl Run {
         }
     }
 
-    /// The surcharge's bands for a pool leg of market `mk` that hands the pool base (`base_in`)
-    /// or quote: the fee alone, `fee_ppm`, while the protections are closed. (The stop is
-    /// [`Self::band2`]'s.)
-    pub(crate) fn schedule2(&self, mk: u32, base_in: bool, fee_ppm: u32) -> clock::Schedule {
+    /// Margin, part 3, NO CHASE: the bands a trade of this action pays where it hands the
+    /// pool base (`base_in`) or quote while a cover's row of that token stands. They are
+    /// laid out ONCE, from the pool's reserve as the trade begins (the tested `route_dir`
+    /// takes its schedule once, r4.rs:306-325 through `r4_schedule`). None: no row stands,
+    /// or the pool is at the standing price already.
+    pub(crate) fn chase2(&self, mk: u32, base_in: bool, fee_ppm: u32) -> Option<clock::Schedule> {
+        let d = if base_in { 0 } else { 1 };
+        let standing = self.chase_now(mk, d)?;
+        let m = &self.m.markets[&mk];
+        let reserve = if base_in { m.x } else { m.y };
+        let f = self.f();
+        // PLANTED (ChaseCapOff): a band pays whatever it comes to.
+        let cap = if f.has(Fault::ChaseCapOff) {
+            u64::MAX
+        } else {
+            clock::CHASE_CAP_PPM
+        };
+        let mut chase = clock::chase_schedule(m.k, standing, reserve, (fee_ppm, cap), base_in)?;
+        if f.has(Fault::ChaseBandOffByOne) {
+            // PLANTED: each band begins where the next one should.
+            for i in 1..chase.bands.len() - 1 {
+                chase.bands[i].0 = chase.bands[i + 1].0;
+            }
+        }
+        Some(chase)
+    }
+
+    /// The bands of a pool leg: the surcharge's (part 1), and with no chase bands laid out
+    /// for this trade ([`Self::chase2`]) the greater of the two at every reserve (the tested
+    /// `r4_schedule`, r4.rs:350-352).
+    pub(crate) fn schedule2(
+        &self,
+        mk: u32,
+        base_in: bool,
+        fee_ppm: u32,
+        chase: &Option<clock::Schedule>,
+    ) -> clock::Schedule {
+        let sc = self.surcharge2(mk, base_in, fee_ppm);
+        match chase {
+            None => sc,
+            // PLANTED (ChaseDropsSurcharge): the no chase bands alone.
+            Some(chase) if self.f().has(Fault::ChaseDropsSurcharge) => clock::Schedule {
+                bands: chase.bands.clone(),
+                stop: sc.stop,
+            },
+            Some(chase) => sc.max_with(chase),
+        }
+    }
+
+    /// The surcharge's own bands (part 1) for a pool leg of market `mk` that hands the pool
+    /// base (`base_in`) or quote: the fee alone, `fee_ppm`, while the protections are closed.
+    /// (The stop is [`Self::band2`]'s.)
+    fn surcharge2(&self, mk: u32, base_in: bool, fee_ppm: u32) -> clock::Schedule {
         let (Some(m2), true) = (self.m.s2.markets.get(&mk), self.is_open(bit::BAND)) else {
             return clock::Schedule::flat(fee_ppm);
         };

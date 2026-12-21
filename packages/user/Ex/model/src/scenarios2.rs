@@ -301,8 +301,9 @@ pub fn cover_streams() -> Vec<(&'static str, &'static str, Vec<StreamOp>)> {
 
 /// THE NO CHASE STREAMS: name, what it shows, the steps. `ex-vec gen` writes each as
 /// `chase-<name>`; the judge runs them through both models with the one window (600 s).
-/// The rule name: NC1, the row a cover writes (the pool's price before it, or the price
-/// still standing where that is further; the price after it; when).
+/// The rule names: NC1, the row a cover writes (the pool's price before it, or the price
+/// still standing where that is further; the price after it; when). NC2, what a trade back
+/// pays while the row stands: the no chase bands, or the surcharge's where it is the greater.
 pub fn chase_streams() -> Vec<(&'static str, &'static str, Vec<StreamOp>)> {
     use StreamOp::*;
     let mut again = vec![Put(TAKER, 1, 6_000_000), Sell(TAKER, 500_000)];
@@ -319,9 +320,45 @@ pub fn chase_streams() -> Vec<(&'static str, &'static str, Vec<StreamOp>)> {
         Wait(600),
         Poke(MAKER),
         Line(200_000),
+        Line(55_000),
+        Wait(600),
+        Poke(MAKER),
     ]);
+    // The short, the cover that buys base from the pool (181,584 atoms), the margin back.
+    let covered = [
+        Put(TAKER, 1, 6_000_000),
+        Sell(TAKER, 500_000),
+        Line(100_000),
+        Line(55_000),
+    ];
+    let mut inside = covered.to_vec();
+    inside.extend([
+        Take(OTHER, false, 50_000),
+        Wait(300),
+        Take(OTHER, false, 50_000),
+    ]);
+    let mut after = covered.to_vec();
+    after.extend([
+        Take(OTHER, true, 1_000_000),
+        Wait(599),
+        Take(OTHER, false, 50_000),
+        Wait(1),
+        Take(OTHER, false, 50_000),
+    ]);
+    // A larger short, as far as the fee alone goes; its cover buys some 436,000 base and the
+    // average goes with it: the surcharge's bands begin inside the no chase bands.
+    let far = vec![
+        Put(TAKER, 1, 14_400_000),
+        Sell(TAKER, 1_200_000),
+        Line(100_000),
+        Line(55_000),
+        Take(OTHER, false, 4_000_000),
+    ];
     vec![
-        ("again", "THE CHASE ROW, WRITTEN AGAIN. Base is owed, and the maintenance margin is raised three times; each raise covers the one group in part first, and each cover buys base from the pool. (1) The first cover writes the row of base (event 7): `top` the pool's price before it, `low` its price after it (both as the clock's log), `since` the second. (2) 300 s later, half the window, the second cover: its `top` is not the pool's price before it but the price STILL STANDING from the first row, half way down the straight line from the first `top` to the first `low`, which is further from the pool's. (3) The margin is set back, a purchase lifts the pool's price (it hands the pool quote: no trade back), and exactly 600 s after the second cover the third is made: the second row has just ended and says nothing, so `top` is the pool's price before this cover.", again),
+        ("again", "THE CHASE ROW, WRITTEN AGAIN. Base is owed, and the maintenance margin is raised three times; each raise covers the one group in part first, and each cover buys base from the pool. (1) The first cover writes the row of base (event 7): `top` the pool's price before it, `low` its price after it (both as the clock's log), `since` the second. (2) 300 s later, half the window, the second cover: its `top` is not the pool's price before it but the price STILL STANDING from the first row, half way down the straight line from the first `top` to the first `low`, which is further from the pool's. (3) The margin is set back, a purchase lifts the pool's price (it hands the pool quote: no trade back), and exactly 600 s after the second cover the third is made: the second row has just ended and says nothing, so `top` is the pool's price before this cover. (4) The margin is set back and 600 s pass: the file's last read answers the third row, ended.", again),
+        ("back-inside", "A TRADE BACK INSIDE THE WINDOW. Base is owed; the maintenance margin is raised and the cover buys base from the pool, then the margin is set back. In the same second another sells 50,000 base: his sale hands the pool the token the cover bought, and is paid the price before the cover, not the pool's: over the market's fee it pays the no chase charge, band by band (sixteen bands between the pool's reserve as the sale begins and the reserve at the price still standing), and the charge is booked as the surcharge. Half the window later the same sale pays less: the price still standing is half way down the line.", inside),
+        ("back-after", "A TRADE BACK JUST BEFORE THE WINDOW'S END AND AT IT. As `back-inside`, but a purchase first lifts the pool's price (it hands the pool quote: no charge). 599 s after the cover a sale of 50,000 base still pays the charge, down to the price that stands one second before the end; one second later, at the window's end, the same sale pays the market's fee alone.", after),
+        ("back-far", "A TRADE BACK PAST THE PRICE BEFORE THE COVER, WHERE THE SURCHARGE'S BANDS CROSS THE NO CHASE BANDS. A short of 1,200,000 base takes the pool's price as far from the average as the fee alone goes; its cover buys base back, and the average goes with the cover's purchase, so the surcharge's own bands (part 1) begin INSIDE the no chase bands. A sale of 4,000,000 base then pays, at every reserve, the greater of the two: the no chase band where the cover's price is the further, the surcharge's band from where it overtakes, and the surcharge's alone past the price before the cover.", far),
     ]
 }
 
@@ -480,9 +517,14 @@ fn covers() -> Vec<(String, Value)> {
         out.push(stream_vector(name, note, &stream));
     }
     for (name, note, stream) in chase_streams() {
+        let rules: &[&str] = if name.starts_with("back-") {
+            &["NC1", "NC2"]
+        } else {
+            &["NC1"]
+        };
         out.push(stream_file(
             &format!("chase-{name}"),
-            &["NC1"],
+            rules,
             "NO CHASE",
             note,
             &stream,

@@ -379,6 +379,16 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
             "query": format!("public {{ market(id: {id}) {{ clock {{ time slow variance sample sum deviation sellLimit buyLimit }} }} }}"),
             "answer": { "public": { "market": { "clock": { "time": m2.time, "slow": s(m2.slow), "variance": s(m2.dev.variance), "sample": s(m2.dev.sample), "sum": s(m2.dev.sum), "deviation": s(m2.dev.one(m2.params.deviation_floor_ppm)), "sellLimit": s(limits[0]), "buyLimit": s(limits[1]) } } } }
         }));
+        let chase: Vec<Value> = crate::cover::chase_rows(m, *id)
+            .iter()
+            .map(|(token, c)| json!({ "token": token, "top": s(c.top), "low": s(c.low), "since": c.since }))
+            .collect();
+        if !chase.is_empty() {
+            queries.push(json!({
+                "query": format!("public {{ market(id: {id}) {{ chase {{ token top low since }} }} }}"),
+                "answer": { "public": { "market": { "chase": chase } } }
+            }));
+        }
         queries.push(json!({
             "query": format!("public {{ market(id: {id}) {{ surchargePot {{ base quote }} }} }}"),
             "answer": { "public": { "market": { "surchargePot": { "base": s(mk.sx), "quote": s(mk.sy) } } } }
@@ -419,8 +429,9 @@ pub const RULES2: &[&str] = &[
     // the exact collateral a unit written), the charge, the whole cover and the crossing,
     // filing meets a written ratio.
     "CV1", "CV2", "CV3", "CV4", "CV5",
-    // Margin, part 3, no chase: the row a cover writes.
-    "NC1",
+    // Margin, part 3, no chase: the row a cover writes; what a trade back pays while it
+    // stands.
+    "NC1", "NC2",
 ];
 
 /// Every refusal of an action of these sub-stages, as (action, text): each

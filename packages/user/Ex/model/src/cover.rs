@@ -90,6 +90,25 @@ pub struct Chase {
     pub since: u32,
 }
 
+/// THE READ of a market's chase rows (`market(id) { chase { token top low since } }`): by
+/// the key (market, token), the base token's first; none, one or two. A row whose window
+/// has ended is answered like any other (the reader tests `since + chaseWindow`), so that a
+/// plugin that loads holds what one that heard event 7 holds.
+pub fn chase_rows(m: &crate::model::Model, market: u32) -> Vec<(u32, Chase)> {
+    let (Some(mk), Some(m2)) = (m.markets.get(&market), m.s2.markets.get(&market)) else {
+        return vec![];
+    };
+    [mk.base, mk.quote]
+        .into_iter()
+        .filter_map(|token| Some((token, *m.s2.margin.chases.get(&(market, token))?)))
+        // PLANTED (ChaseReadDropsEnded): a row whose window has ended is left out.
+        .filter(|(_, c)| {
+            !m.faults.has(Fault::ChaseReadDropsEnded)
+                || c.since as u64 + m2.params.cover.chase_window as u64 > m2.time as u64
+        })
+        .collect()
+}
+
 // THE OTHER ROWS ARE PART 2's, unchanged in shape: `Position`, `Step`, `Debt`.
 // What a cover writes in them:
 // - `Step.ratio`: after a cover in part, the exact collateral a unit the
@@ -1263,6 +1282,22 @@ impl Run {
 // ===== the reads ================================================================
 
 impl crate::model::Model {
+    /// THE BANDS a trade begun at `time` pays where its pool leg hands the pool base
+    /// (`base_in`) or quote, over the pool's reserve of that token: each the reserve at which
+    /// it begins and its rate, ppm. The surcharge's bands (part 1) and, while a chase row of
+    /// the token stands, the greater of them and the no chase bands at every reserve. What a
+    /// take lays out as it begins; a page's quote is its own copy of this arithmetic. The
+    /// surcharge's part is that of the market's last clock step (a take at a later second
+    /// steps the clock first); the no chase line is read at `time`.
+    pub fn bands(&self, market: u32, base_in: bool, time: u32) -> Vec<(u64, u64)> {
+        let Some(m) = self.markets.get(&market) else {
+            return vec![];
+        };
+        let run = self.run(time, "");
+        let chase = run.chase2(market, base_in, m.fee_ppm);
+        run.schedule2(market, base_in, m.fee_ppm, &chase).bands
+    }
+
     /// THE READ `coverLine(account, market)` at `time`. None: nothing is owed.
     pub fn cover_line(&self, account: &str, market: u32, time: u32) -> Option<CoverLine> {
         let p = self
